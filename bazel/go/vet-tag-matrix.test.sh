@@ -34,7 +34,13 @@ trap 'rm -rf "$work"' EXIT
 status=0
 failed=""
 
+want() { # <case>: whether this run checks it. A mutation pass runs its own case alone, so the
+         # suite costs one case per mutation rather than all of them.
+  [ -z "${LEGION_VET_TAG_MATRIX_CASE:-}" ] || [ "${LEGION_VET_TAG_MATRIX_CASE}" = "$1" ]
+}
+
 check() { # <case> <expected> <actual>
+  want "$1" || return 0
   if [ "$2" = "$3" ]; then
     echo "ok: $1"
   else
@@ -47,23 +53,27 @@ check() { # <case> <expected> <actual>
 }
 
 matrix() { # <module dir> <declared tags, comma separated> -> the sets, one per line
-  python3 - "$scanner" "$1" "$2" <<'PY'
-import json, subprocess, sys
-from pathlib import Path
-script, module, tags = sys.argv[1:4]
-files = sorted(str(path) for path in Path(module).glob("*.go"))
-request = {module: {"tags": [tag for tag in tags.split(",") if tag], "files": files,
-                    "platforms": [["linux", "amd64"], ["linux", "arm64"], ["darwin", "arm64"]],
-                    "release": 27}}
-Path(module + "/request.json").write_text(json.dumps(request))
-done = subprocess.run([sys.executable, script, module + "/request.json"],
-                      capture_output=True, text=True)
-if done.returncode != 0:
-    last = done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "no message"
-    print("REFUSED: " + ("names an undecidable built-in" if "does not model" in last else last))
-    raise SystemExit(0)
-print("\n".join(s or "(none)" for s in json.loads(done.stdout)[module]))
-PY
+  local dir=$1 tags=$2 files="" tagged="" out
+  for file in "$dir"/*.go; do files="$files\"$file\","; done
+  files=${files%,}
+  local IFS=,
+  for tag in $tags; do [ -z "$tag" ] || tagged="$tagged\"$tag\","; done
+  unset IFS
+  tagged=${tagged%,}
+  printf '{"%s":{"tags":[%s],"files":[%s],"platforms":[["linux","amd64"],["linux","arm64"],["darwin","arm64"]],"release":27}}' \
+    "$dir" "$tagged" "$files" > "$dir/request.json"
+  if ! out=$(python3 "$scanner" "$dir/request.json" 2>"$dir/stderr"); then
+    local last
+    last=$(tail -n 1 "$dir/stderr")
+    case "$last" in
+      *"does not model"*) echo "REFUSED: names an undecidable built-in" ;;
+      *) echo "REFUSED: $last" ;;
+    esac
+    return 0
+  fi
+  # the sets of the one module, one per line, an empty set printed as (none)
+  printf '%s\n' "$out" | sed 's/^{[^[]*\[//; s/\]}$//; s/", *"/\n/g; s/"//g' |
+    sed 's/^$/(none)/'
 }
 
 # sets: a file that needs a tag off, and one that needs it on while another is off, each want a
@@ -144,6 +154,7 @@ check plain \
 payload='(amd64 || arm64) || goexperiment.regabiargs'
 
 token() { # <case> <file text> <expected>
+  want "$1" || return 0
   local dir=$work/$1
   mkdir -p "$dir"
   printf '%b' "$2" > "$dir/file.go"
@@ -180,6 +191,7 @@ token separators \
 
 # malformed: a non-UTF-8 byte before the directive. The go command refuses such a file, so the
 # reading does too, naming the path; a replacing decode would read on and could change the header.
+if want malformed; then
 mkdir -p "$work/malformed"
 printf '// a comment with \377 a bad byte\n//go:build !smoke\n\npackage x\n' > "$work/malformed/file.go"
 out=$(matrix "$work/malformed" smoke)
@@ -187,6 +199,7 @@ case "$out" in
   REFUSED:*file.go\ is\ no\ UTF-8*) echo "ok: malformed" ;;
   *) echo "FAIL: malformed" >&2; echo "  actual: $out" >&2; failed="$failed malformed"; status=1 ;;
 esac
+fi
 
 # valid-plain: an ordinary UTF-8 file still reads its directive.
 mkdir -p "$work/valid-plain"
@@ -212,45 +225,52 @@ check valid-runes "smoke
 
 # Each case against the change that must fail it. The suite runs again over a copy of the scanner
 # with that change applied, and requires the case to be among the failures.
-mutate() { # <case> <python to apply to the scanner's text>
-  local case=$1 edit=$2 copy="$work/mutant-$1.py" out
-  python3 - "$script_dir/vet_tag_matrix.py" "$copy" "$edit" <<'PY'
+# Each case against the change that must fail it. One run writes every mutant, and the suite runs
+# again over each of them with that case alone (LEGION_VET_TAG_MATRIX, LEGION_VET_TAG_MATRIX_CASE),
+# so a case that survives the change it checks is a case that checks nothing.
+python3 - "$script_dir/vet_tag_matrix.py" "$work" <<'PY'
 import sys
 from pathlib import Path
-source, copy, edit = sys.argv[1:4]
+source, work = sys.argv[1:3]
 text = Path(source).read_text()
-changed = eval(edit, {"text": text})  # the mutation, written in the table below
-if changed == text:
-    raise SystemExit("the mutation changed nothing: " + edit)
-Path(copy).write_text(changed)
+MUTATIONS = {
+    'sets': 'text.replace("                    sets.append(first - off)", "                    pass  # no set past the first")',
+    'architecture': 'text.replace("\\"amd64\\": {\\"v1\\": True,", "\\"amd64\\": {\\"v1\\": False,")',
+    'release': 'text.replace("return 1 <= int(rest) <= release", "return int(rest) <= release")',
+    'words': 'text.replace("        refuse_undecidable(tree, first)\\n", "")',
+    'future': 'text.replace("return 1 <= int(rest) <= release", "return 1 <= int(rest)")',
+    'header': 'text.replace("in_block, rest = True, rest[2:].strip()", "rest = \\"\\"")',
+    'token-able': 'text.replace("    if rest and rest[0] not in (\\" \\", \\"\\\\t\\"):\\n        return None\\n", "")',
+    'token-nospace': 'text.replace("    if rest and rest[0] not in (\\" \\", \\"\\\\t\\"):\\n        return None\\n", "")',
+    'token-decoy': 'text.replace("    if rest and rest[0] not in (\\" \\", \\"\\\\t\\"):\\n        return None\\n", "")',
+    'token-space': 'text.replace("    if not line.startswith(_DIRECTIVE):\\n        return None\\n    rest = line[len(_DIRECTIVE):]", "    line = \\"//\\" + line[2:].strip() if line.startswith(\\"//\\") else line\\n    if not line.startswith(_DIRECTIVE):\\n        return None\\n    rest = line[len(_DIRECTIVE):]")',
+    'token-block': 'text.replace("        if not in_block:\\n            if line.startswith(\\"//\\"):\\n                out.append(line)", "        if True:\\n            if line.startswith(\\"//\\"):\\n                out.append(line)")',
+    'separators': 'text.replace("    return [line[:-1] if line.endswith(\\"\\\\r\\") else line for line in text.split(\\"\\\\n\\")]", "    return text.splitlines()")',
+    'carriage': 'text.replace("        text = path.read_bytes().decode(\\"utf-8\\")", "        text = path.read_text()")',
+    'valid-plain': 'text.replace("    for line in header_lines(source(path)):", "    for line in []:")',
+    'valid-mark': 'text.replace("    return text[1:] if text.startswith(\\"\\\\ufeff\\") else text", "    return text")',
+    'valid-runes': 'text.replace("        text = path.read_bytes().decode(\\"utf-8\\")", "        text = path.read_bytes().decode(\\"ascii\\")")',
+    'malformed': 'text.replace("        text = path.read_bytes().decode(\\"utf-8\\")", "        text = path.read_bytes().decode(\\"utf-8\\", errors=\\"replace\\")")',
+    'plain': 'text.replace("    if \\".\\" not in name:\\n        return True", "    if \\".\\" not in name:\\n        return name in tags")',
+}
+for case, edit in MUTATIONS.items():
+    changed = eval(edit, {"text": text})
+    if changed == text:
+        raise SystemExit("the mutation of case " + case + " changed nothing")
+    Path(work + "/mutant-" + case + ".py").write_text(changed)
+Path(work + "/mutants.txt").write_text("\n".join(MUTATIONS) + "\n")
 PY
-  out=$(LEGION_VET_TAG_MATRIX="$copy" bash "$script_dir/$(basename "$0")" 2>&1) || true
-  if printf '%s' "$out" | grep -q "^cases that failed:.* $case\b"; then
+
+while read -r case; do
+  out=$(LEGION_VET_TAG_MATRIX="$work/mutant-$case.py" LEGION_VET_TAG_MATRIX_CASE="$case" \
+    bash "$script_dir/$(basename "$0")" 2>&1) || true
+  if printf '%s' "$out" | grep -q "^cases that failed:.* $case\\b"; then
     echo "ok: case $case fails when the scanner is reverted"
   else
     echo "FAIL: case $case passes a scanner without the behaviour it checks" >&2
     printf '%s\n' "$out" | sed 's/^/    /' >&2
     status=1
   fi
-}
-
-mutate sets 'text.replace("                    sets.append(first - off)", "                    pass  # no set past the first")'
-mutate architecture 'text.replace("\"amd64\": {\"v1\": True,", "\"amd64\": {\"v1\": False,")'
-mutate release 'text.replace("return 1 <= int(rest) <= release", "return int(rest) <= release")'
-mutate words 'text.replace("        refuse_undecidable(tree, first)\n", "")'
-mutate future 'text.replace("return 1 <= int(rest) <= release", "return 1 <= int(rest)")'
-mutate header 'text.replace("in_block, rest = True, rest[2:].strip()", "rest = \"\"")'
-mutate token-able 'text.replace("    if rest and rest[0] not in (\" \", \"\\t\"):\n        return None\n", "")'
-mutate token-nospace 'text.replace("    if rest and rest[0] not in (\" \", \"\\t\"):\n        return None\n", "")'
-mutate token-decoy 'text.replace("    if rest and rest[0] not in (\" \", \"\\t\"):\n        return None\n", "")'
-mutate token-space 'text.replace("    if not line.startswith(_DIRECTIVE):\n        return None\n    rest = line[len(_DIRECTIVE):]", "    line = \"//\" + line[2:].strip() if line.startswith(\"//\") else line\n    if not line.startswith(_DIRECTIVE):\n        return None\n    rest = line[len(_DIRECTIVE):]")'
-mutate token-block 'text.replace("        if not in_block:\n            if line.startswith(\"//\"):\n                out.append(line)", "        if True:\n            if line.startswith(\"//\"):\n                out.append(line)")'
-mutate separators 'text.replace("    return [line[:-1] if line.endswith(\"\\r\") else line for line in text.split(\"\\n\")]", "    return text.splitlines()")'
-mutate carriage 'text.replace("        text = path.read_bytes().decode(\"utf-8\")", "        text = path.read_text()")'
-mutate valid-plain 'text.replace("    for line in header_lines(source(path)):", "    for line in []:")'
-mutate valid-mark 'text.replace("    return text[1:] if text.startswith(\"\\ufeff\") else text", "    return text")'
-mutate valid-runes 'text.replace("        text = path.read_bytes().decode(\"utf-8\")", "        text = path.read_bytes().decode(\"ascii\")")'
-mutate malformed 'text.replace("        text = path.read_bytes().decode(\"utf-8\")", "        text = path.read_bytes().decode(\"utf-8\", errors=\"replace\")")'
-mutate plain 'text.replace("    if \".\" not in name:\n        return True", "    if \".\" not in name:\n        return name in tags")'
+done < "$work/mutants.txt"
 
 exit "$status"
