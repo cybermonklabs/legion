@@ -149,6 +149,7 @@ func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int
 	// An Actions check is not complete evidence without its workflow attempt and completed suite.
 	now := time.Now()
 	run := statesRun{id: int64(pull.number)*100 + 1, name: statesWindowCIJob, status: "completed", conclusion: "success", startedAt: now, completedAt: now}
+	r.github.holdPullCI(pull, run)
 	repository := statesRepository(repo)
 	check := checkRunHook("completed", pull, pull.head, run)
 	check["repository"] = repository
