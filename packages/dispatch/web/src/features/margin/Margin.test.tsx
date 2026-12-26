@@ -3425,6 +3425,11 @@ test("opening a Change box in the margin reads no ask the box does not draw", as
   const getAsk = answerAskThreads(unanchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([askRow(unanchoredAsk)]);
+  const answerAsk = answerAskAnswers().mockResolvedValue({
+    ...unanchoredAsk,
+    answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
+    state: "answered",
+  });
   const everyAskReads = () =>
     listIssueAsks.mock.calls.filter(
       ([, state, document]) => state === "all" && document === undefined
@@ -3441,7 +3446,9 @@ test("opening a Change box in the margin reads no ask the box does not draw", as
   try {
     const card = await marginAskCard(unanchoredAsk.id, "needs-you");
     await user.click(within(card).getByRole("radio", { name: "Ship" }));
-    expect(everyAskReads(), "a press inside a card read the issue's every ask").toEqual([]);
+    await user.click(within(card).getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(everyAskReads(), "working in one card read the issue's every ask").toEqual([]);
 
     await user.click(
       within(screen.getByTestId("margin-sheet")).getByRole("tab", { name: "Comments" })
@@ -3449,6 +3456,7 @@ test("opening a Change box in the margin reads no ask the box does not draw", as
     await waitFor(() => expect(everyAskReads()).toHaveLength(1));
   } finally {
     view.unmount();
+    answerAsk.mockRestore();
     getAsk.mockRestore();
     getIssue.mockRestore();
     listIssueAsks.mockRestore();

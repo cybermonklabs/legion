@@ -305,6 +305,9 @@ export function MarginSheet({
         id="review-margin"
         onFocusCapture={reachForTheList}
         onPointerDownCapture={reachForTheList}
+        // A touch swipe that starts on a card scrolls the list and sends no wheel event, so the
+        // list's own scroll is a reach of its own.
+        onScroll={sheet.reach}
         onWheelCapture={sheet.reach}
         ref={(element) => {
           dialog.containerRef.current = element;
