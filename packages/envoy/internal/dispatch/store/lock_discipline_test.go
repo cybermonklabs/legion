@@ -191,17 +191,23 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 		t.Errorf("the runner's discipline is LockTimeout %v, a retry budget of %v and a first pause of %v that doubles up to %v, want production's 5s, 3m0s, 2s and 10s", pgmigrate.LockTimeout, pgmigrate.LockTimeoutRetryBudget, pgmigrate.LockTimeoutRetryPause, pgmigrate.LockTimeoutRetryPauseMax)
 	}
 	set := fstest.MapFS{
-		"migrations/0001_seen.up.sql": {Data: []byte("create table seen as select current_setting('lock_timeout') as lock_timeout")},
+		"migrations/0001_seen.up.sql": {Data: []byte(`create table seen as select
+			current_setting('lock_timeout') as lock_timeout,
+			(select setting::bigint from pg_settings where name = 'statement_timeout') as statement_ms`)},
 	}
 	if err := store.migrateThrough(ctx, set, 1); err != nil {
 		t.Fatalf("migrate through 0001: %v", err)
 	}
 	var seen string
-	if err := store.Pool.QueryRow(ctx, "select lock_timeout from seen").Scan(&seen); err != nil {
-		t.Fatalf("read the lock_timeout 0001 ran under: %v", err)
+	var statementMillis int64
+	if err := store.Pool.QueryRow(ctx, "select lock_timeout, statement_ms from seen").Scan(&seen, &statementMillis); err != nil {
+		t.Fatalf("read the lock_timeout and statement_timeout 0001 ran under: %v", err)
 	}
 	if seen != "5s" {
 		t.Errorf("a migration of a Store Open returned ran under lock_timeout %q, want 5s", seen)
+	}
+	if statementMillis != pgmigrate.MigrationStatementTimeout.Milliseconds() {
+		t.Errorf("a migration of a Store Open returned ran under statement_timeout %d ms, want %d ms", statementMillis, pgmigrate.MigrationStatementTimeout.Milliseconds())
 	}
 }
 

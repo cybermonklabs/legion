@@ -50,8 +50,8 @@ const FirstLockTimeout = 2 * time.Second
 // IndexBuildLockTimeout. Nothing stops a build or drop at the Deployment's 600 s progress
 // deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and a
 // drop goes on up to its statement_timeout (buildStatementTimeout: the bound the migration
-// declares, else IndexBuildStatementTimeout), a build until it ends (indexBuildSettings). Where
-// that is longer than what is left of the app container's startup probe of 30 minutes
+// declares, then Locking.StatementTimeout, else IndexBuildStatementTimeout), a build until it ends
+// (indexBuildSettings). Where that is longer than what is left of the app container's startup probe of 30 minutes
 // (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
 // packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first, and the
 // backend runs the statement on: pgx closes the connection and sends no cancel.
@@ -64,13 +64,14 @@ const IndexBuildLockTimeout = 5 * time.Minute
 // A statement in the runner's transaction keeps its locks until that transaction ends, so this
 // stops an unexpected long scan or rewrite from holding a table for an hour while leaving room
 // for ordinary migrations on a busy database. A non-transactional concurrent drop uses
-// IndexBuildStatementTimeout instead, unless the migration declares its own bound, and a
-// concurrent build runs with none (indexBuildSettings).
+// IndexBuildStatementTimeout instead, unless the migration declares its own bound or Locking sets
+// StatementTimeout, and a concurrent build runs with none (indexBuildSettings).
 const MigrationStatementTimeout = 5 * time.Minute
 
 // IndexBuildStatementTimeout is the statement_timeout ExecNonTransactional sets for the session of
-// a concurrent index drop where the migration declares no bound of its own
-// (Migration.StatementTimeout): twice IndexBuildLockTimeout, ten minutes, since a statement's first
+// a concurrent index drop where neither the migration nor Locking declares a bound.
+// Migration.StatementTimeout takes precedence over Locking.StatementTimeout.
+// The default is twice IndexBuildLockTimeout, ten minutes, since a statement's first
 // lock wait alone may take IndexBuildLockTimeout. In Dispatch's database the session would
 // otherwise start at the role's default (store.RoleStatementTimeout), which a statement waiting
 // behind serving pods outlasts. Ten minutes is under Dispatch's startup probe of 30 minutes, so a

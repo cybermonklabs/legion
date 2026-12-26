@@ -370,9 +370,9 @@
 // first statement (-- pgmigrate:statement-timeout <Go duration>, [Migration.StatementTimeout]),
 // which [Locking.Exec] sets for the migration's statements alone. [PinSession] leaves the
 // session's statement_timeout unchanged. For a concurrent drop, [ExecNonTransactional] sets the
-// session's statement_timeout to the migration's declared bound, or [IndexBuildStatementTimeout]
-// where it declares none. For a concurrent build, it sets the session's statement_timeout to 0
-// and, on a server that has it, transaction_timeout to 0 (indexBuildSettings in lock.go), and
+// session's statement_timeout to the migration's declared bound, then Locking.StatementTimeout,
+// or [IndexBuildStatementTimeout] where neither declares one. For a concurrent build, it sets the
+// session's statement_timeout to 0 and, on a server that has it, transaction_timeout to 0 (indexBuildSettings), and
 // [Load] and [ExecNonTransactional] refuse a build that declares a bound. Either restores the
 // earlier values on return. transaction_timeout alone is optional because PostgreSQL 16 has no
 // such setting.

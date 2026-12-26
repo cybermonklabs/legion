@@ -174,15 +174,15 @@ func Open(t testing.TB) *store.Store {
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
 // embedded set, runs each of templateSteps on it, in order (migrateTemplate), then builds the
 // search indexes (store.Store.BuildSearchIndexesOn) and drops the indexes this release retires
-// (store.Store.RetireIndexes), as a boot does after its migrations on a table this small and once
+// (store.Store.RetireIndexesOn), as a boot does after its migrations on a table this small and once
 // it serves: a build of Open's template. So every clone of it, and every Filled and Built copy,
 // holds the search indexes and no retired index, and a search reads them as on a booted server;
 // templateForm names both steps. The templates of a database history (migrateWith's callers) hold
 // no search index and every index their migrations built, as a boot of that history left them, and
 // the later Migrate a test runs over one builds and drops none either.
-// The migrations and search index builds run on one clock whose bounds end at the test binary's
+// The migrations, search index builds and retirement run on one clock whose bounds end at the test binary's
 // give-up (testwait.MainGiveUpAt, templateClock). Their lock_timeout and the migration retry budget
-// end there too; transactional statements' statement_timeout ends testwait.CleanupShare after it
+// end there too; transactional statements' and standalone drops' statement_timeout ends testwait.CleanupShare after it
 // (templateBounds, store.Store.MigrateOn). Concurrent builds keep statement_timeout and
 // transaction_timeout at 0 through the runner's existing build path. Each store copy keeps the
 // MainGiveUpAt Deadline throughStore set for session-settings restore and holder diagnosis.
@@ -212,7 +212,7 @@ func migrateWithThisTree(databaseURL string) error {
 		if _, err := database.BuildSearchIndexesOn(ctx, c, lockTimeout, statementTimeout); err != nil {
 			return fmt.Errorf("build the search indexes on the template: %w", err)
 		}
-		if _, err := database.RetireIndexes(ctx); err != nil {
+		if _, err := database.RetireIndexesOn(ctx, c, lockTimeout, statementTimeout); err != nil {
 			return fmt.Errorf("retire the retired indexes on the template: %w", err)
 		}
 		return nil

@@ -191,8 +191,8 @@ A store that another package's `OpenFrom` migrate or `Build` opens takes the bin
 Code under test that opens a store of its own, as a command's `run` does, takes the binary's give-up where the package's `TestMain` calls `pgmigrate.DefaultDeadlineForTest(testwait.MainGiveUpAt())`, which fills each zero `Deadline` in that process; a binary with no deadline, such as a test binary run as a server, keeps a deployment's bounds.
 `pgmigrate`'s, `internal/dispatch/store`'s and `internal/cipher/store`'s `TestMain` call `pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())` instead, so a watch armed to cut with a zero `Deadline` panics there wherever the binary has a deadline; one binary cannot call both.
 
-Open's template migrations and search-index builds run on store copies with the same clock and bounds (`Store.MigrateOn`, `Store.BuildSearchIndexesOn`, `onBounds`).
-Its transactional and concurrent-index lock waits, including a leftover's concurrent drop, take `templateBounds`' lock_timeout to `MainGiveUpAt`; transactional statements take statement_timeout to `CleanupShare` after it.
+Open's template migrations, search-index builds and index retirement run on store copies with the same clock and bounds (`Store.MigrateOn`, `Store.BuildSearchIndexesOn`, `Store.RetireIndexesOn`, `onBounds`).
+Its transactional and concurrent-index lock waits, including a leftover's concurrent drop, take `templateBounds`' lock_timeout to `MainGiveUpAt`; transactional statements and standalone drops take statement_timeout to `CleanupShare` after it unless a migration explicitly declares its own bound.
 Concurrent builds still disable statement_timeout and transaction_timeout through pgmigrate's existing build path.
 The copy keeps the store's Deadline, so the post-build restore keeps its existing `MainGiveUpAt` end.
 The search-index watch takes its pooled connection on that copy's clock and lock timeout too.

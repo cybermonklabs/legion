@@ -131,6 +131,9 @@ func TestATemplateBuildRunsStatementsUnderItsConfiguredBounds(t *testing.T) {
 	database, bounds := traceIndexBounds(t, openEmpty(t))
 	giveUp := time.Now().Add(2 * pgmigrate.MigrationStatementTimeout)
 	lockTimeout, statementTimeout := templateBounds(giveUp, true)
+	if statementTimeout <= lockTimeout || statementTimeout == pgmigrate.IndexBuildStatementTimeout {
+		t.Fatalf("the template statement allowance %s must differ from lock_timeout %s and the production DROP default %s", statementTimeout, lockTimeout, pgmigrate.IndexBuildStatementTimeout)
+	}
 	set := fstest.MapFS{
 		"migrations/0001_seen.up.sql": {Data: []byte(`create table seen as select
 			(select setting::bigint from pg_settings where name = 'lock_timeout') as lock_ms,
@@ -151,14 +154,65 @@ func TestATemplateBuildRunsStatementsUnderItsConfiguredBounds(t *testing.T) {
 	if statementMillis <= pgmigrate.MigrationStatementTimeout.Milliseconds() || statementMillis <= lockMillis {
 		t.Errorf("0001_seen ran under statement_timeout %d ms; want more than MigrationStatementTimeout's %d ms and than its lock_timeout's %d ms", statementMillis, pgmigrate.MigrationStatementTimeout.Milliseconds(), lockMillis)
 	}
-	concurrentSteps := len(bounds.rows)
-	expectedBounds := bounds.err == nil
-	for _, row := range bounds.rows {
-		expectedBounds = expectedBounds && row.lock == lockTimeout.Milliseconds() && row.statement == 0 && row.transaction == 0
+	if bounds.err != nil || len(bounds.rows) != 2 {
+		t.Fatalf("read the concurrent build and drop: rows=%+v, read error %v; want both operations", bounds.rows, bounds.err)
 	}
-	if concurrentSteps != 2 || !expectedBounds {
-		t.Errorf("the concurrent build and drop recorded %d steps, each under lock_timeout=%dms and statement_timeout=0: %t; want two such steps",
-			concurrentSteps, lockTimeout.Milliseconds(), expectedBounds)
+	for i, row := range bounds.rows {
+		wantStatement := int64(0)
+		drop := strings.Contains(row.sql, "drop index concurrently")
+		if i == 1 {
+			wantStatement = statementTimeout.Milliseconds()
+		}
+		if drop != (i == 1) || row.lock != lockTimeout.Milliseconds() || row.statement != wantStatement || row.transaction != 0 {
+			t.Errorf("concurrent operation %d ran under %+v; want drop=%t, lock_timeout=%dms, statement_timeout=%dms, transaction_timeout=0ms",
+				i, row, i == 1, lockTimeout.Milliseconds(), wantStatement)
+		}
+	}
+}
+
+func TestATemplateRetirementUsesItsBoundsWithoutChangingProduction(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, bounds := traceIndexBounds(t, Open(t))
+	end := time.Now().Add(2 * pgmigrate.IndexBuildLockTimeout)
+	for _, mode := range []string{"template", "unbounded template", "production"} {
+		for _, sql := range store.RetiredIndexRebuildsForTest() {
+			if _, err := database.Pool.Exec(ctx, sql); err != nil {
+				t.Fatalf("%s: rebuild the retired index: %v", mode, err)
+			}
+		}
+		bounds.rows, bounds.err = nil, nil
+		lockTimeout, statementTimeout := pgmigrate.IndexBuildLockTimeout, pgmigrate.IndexBuildStatementTimeout
+		var dropped []string
+		var err error
+		if mode == "production" {
+			dropped, err = database.RetireIndexes(ctx)
+		} else {
+			bounded := mode == "template"
+			lockTimeout, statementTimeout = templateBounds(end, bounded)
+			if bounded && (statementTimeout <= lockTimeout || statementTimeout == pgmigrate.IndexBuildStatementTimeout) {
+				t.Fatalf("template statement allowance %s does not distinguish lock bound %s and production DROP default %s", statementTimeout, lockTimeout, pgmigrate.IndexBuildStatementTimeout)
+			}
+			dropped, err = database.RetireIndexesOn(ctx, templateClock(end, bounded), lockTimeout, statementTimeout)
+		}
+		if err != nil || !slices.Equal(dropped, store.RetiredIndexes()) {
+			t.Fatalf("%s: retirement dropped %q, %v; want %q", mode, dropped, err, store.RetiredIndexes())
+		}
+		if bounds.err != nil || len(bounds.rows) != 1 {
+			t.Fatalf("%s: read the retirement DROP: rows=%+v, read error %v", mode, bounds.rows, bounds.err)
+		}
+		row := bounds.rows[0]
+		if !strings.HasPrefix(row.sql, "drop index concurrently") || row.lock != lockTimeout.Milliseconds() || row.statement != statementTimeout.Milliseconds() || row.transaction != 0 {
+			t.Errorf("%s: retirement ran under %+v; want DROP with lock_timeout=%dms, statement_timeout=%dms, transaction_timeout=0ms",
+				mode, row, lockTimeout.Milliseconds(), statementTimeout.Milliseconds())
+		}
+		for _, name := range dropped {
+			var remaining *string
+			if err := database.Pool.QueryRow(ctx, "select to_regclass($1)::text", name).Scan(&remaining); err != nil || remaining != nil {
+				t.Errorf("%s: retired index %s still resolves to %v, %v", mode, name, remaining, err)
+			}
+		}
+		t.Logf("%s: retirement read %+v", mode, row)
 	}
 }
 
@@ -292,6 +346,7 @@ func TestATemplateSearchIndexBuildFailsAtItsGiveUpWithItsLockHolder(t *testing.T
 
 type indexBuildBounds struct {
 	lock, statement, transaction int64
+	sql                          string
 }
 
 // indexBoundsReader reads on the same idle connection after the build settings are pinned and
@@ -305,7 +360,7 @@ func (r *indexBoundsReader) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 	if !strings.Contains(data.SQL, "create index concurrently") && !strings.Contains(data.SQL, "drop index concurrently") {
 		return ctx
 	}
-	var row indexBuildBounds
+	row := indexBuildBounds{sql: data.SQL}
 	err := conn.QueryRow(ctx, `select
 		max(setting::bigint) filter (where name = 'lock_timeout'),
 		max(setting::bigint) filter (where name = 'statement_timeout'),
