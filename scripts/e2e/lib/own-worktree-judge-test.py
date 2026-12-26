@@ -363,16 +363,17 @@ class CommandLineTest(unittest.TestCase):
         # answer came from nowhere the record holds, which is absent evidence rather than a bad read.
         row = placed('kubernetes')
         row['codegraph'] = {**read_query(),
-                            'runs': [codegraph_run(exit=-1, judged=False, invocation='3-100-1798253155789238756'),
+                            'runs': [codegraph_run(generation=2, pid=23, exit=-1, judged=False, invocation='2-23-1798253155789238756'),
                                      codegraph_run(exit=-1, judged=False, started='2026-12-25T10:23:00Z')]}
         answer = self.run_judge(row, 'placed')
         self.assertEqual(answer.returncode, 1)
         self.assertIn('no invocation of the joiner recorded an exit', answer.stdout)
-        # One cut off and one complete: the complete one is judged and the arm is clean.
+        # One cut off and one complete, and they are different sessions: the leftover the relaunch
+        # replaced, cut off mid-action, beside the joiner's own completed read.
         row['codegraph'] = {**read_query(),
-                            'runs': [codegraph_run(), codegraph_run(exit=-1, judged=False,
+                            'runs': [codegraph_run(), codegraph_run(generation=2, pid=23, exit=-1, judged=False,
                                                                     started='2026-12-25T10:23:00Z',
-                                                                    invocation='3-100-1798253155789238756')]}
+                                                                    invocation='2-23-1798253155789238756')]}
         self.assertEqual(self.run_judge(row, 'placed').stdout.strip(), 'PASS arm: all observations hold')
 
     def test_a_joiner_that_never_saw_the_lease_free_fails_and_says_so(self):

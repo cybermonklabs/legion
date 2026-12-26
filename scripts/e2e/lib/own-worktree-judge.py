@@ -213,15 +213,15 @@ def placed_failures(row):
             # invocation of the live process completed: the joiner's answer came from nowhere the
             # record holds. That is an absent answer, not a wrong one, and it is UNKNOWN rather than
             # a failed read, the same distinction a status that did not parse is given.
-            # One session reads once. Two complete invocations sharing a generation and a pid are
-            # one process reading twice, which a re-ask must not become: the step re-emits its first
-            # result and records the ask, so the record holds the whole trace and one query ran.
-            complete = {}
+            # One session reads once, counted over every invocation the record holds rather than
+            # the one the judge selects — the scope the build rule above already uses. A session is
+            # a generation and a pid together; a second ask of one session is answered from its
+            # first result and recorded as a re-ask, which runs no action and so is not a call.
+            calls = {}
             for ran in runs:
-                if ran['exit'] != -1:
-                    session = (ran['generation'], ran['pid'])
-                    complete.setdefault(session, set()).add(ran.get('invocation'))
-            if any(len(tokens) > 1 for tokens in complete.values()):
+                session = (require(ran, 'generation', int), require(ran, 'pid', int))
+                calls.setdefault(session, set()).add(ran.get('invocation'))
+            if any(len(tokens) > 1 for tokens in calls.values()):
                 failures.add('codegraph-read')
             judged = [ran for ran in runs if ran['judged']]
             if runs and not judged:

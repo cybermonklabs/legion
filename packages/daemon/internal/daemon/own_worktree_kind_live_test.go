@@ -488,7 +488,10 @@ func ownWorktreeCodegraphStep(builds bool) issueCreateStep {
 		// A role makes no CodeGraph call while the warm-up holds the lease, the status included: a
 		// read during a build fails with "database is locked", which is the whole reason for the
 		// wait. Where the lease outlasts it, the joiner runs nothing and says so.
-		`if [ "$still" = no ]; then codegraph status --json >"$m/` + ownWorktreeCodegraphStatus + `" 2>&1; ` + run + action + `; fi` +
+		// The status is written under this invocation's own token as well as the shared name, so a
+		// later invocation cannot take an earlier one's reading with it.
+		`if [ "$still" = no ]; then codegraph status --json >"$m/codegraph-$v-status.json" 2>&1; ` +
+		`cp "$m/codegraph-$v-status.json" "$m/` + ownWorktreeCodegraphStatus + `"; ` + run + action + `; fi` +
 		`; printf 'CODEGRAPH\taction\t%s\n' "$a"; printf 'CODEGRAPH\texit\t%s\n' "$e"`,
 		accept: func(output string) bool { return strings.Contains(output, "CODEGRAPH\texit\t") }}
 }
@@ -966,7 +969,14 @@ func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 		}
 		return read
 	}
-	q := ownWorktreeCodegraphReading(id, result.Output, kept(ownWorktreeCodegraphStatus), kept(ownWorktreeCodegraphRuns))
+	runsText := kept(ownWorktreeCodegraphRuns)
+	// The judged invocation's own status, not the shared file a later invocation may have written:
+	// the first reading finds which invocation is judged, the second reads that one's status.
+	status := ownWorktreeCodegraphStatus
+	if found := ownWorktreeCodegraphReading(id, result.Output, "", runsText); found.Judged() != "" {
+		status = "codegraph-" + found.Judged() + "-status.json"
+	}
+	q := ownWorktreeCodegraphReading(id, result.Output, kept(status), runsText)
 	q.Lease, q.Build = kept(ownWorktreeCodegraphLease), kept(ownWorktreeCodegraphBuild)
 	// Each invocation's own logs, named by its token, so an invocation keeps its own: a name made
 	// of the generation and the pid is one that two invocations of one process share, and the
@@ -984,6 +994,16 @@ func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 	p.r.note("task %s's first CodeGraph work: index %q, ran %v, last %q exit %d, build exit %d over %d tries, the warm-up's lease held %t, its record %q",
 		id, q.State, q.Actions, q.Action, q.Exit, q.BuildExit, q.BuildTries, q.LeaseHeld, q.Build)
 	return q
+}
+
+// Judged names the invocation the judge reads, or nothing where none completed.
+func (q ownWorktreeCodegraph) Judged() string {
+	for _, ran := range q.Runs {
+		if ran.Judged {
+			return ran.Invocation
+		}
+	}
+	return ""
 }
 
 // ownWorktreeCodegraphReading takes what the joiner ran last and how it ended from the agent's
