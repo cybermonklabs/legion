@@ -230,7 +230,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		{name: "fresh version order", open: func(t *testing.T) *Store {
 			before := migrationBefore(t, readerGrantVersion)
 			st := openMigratedTestStore(t, before)
-			migrateAbove(t, st, before, migrationBefore(t, readerTaskRunStartsGrantVersion))
+			applyAbove(t, st, migratedTemplates.migrations(t), before, migrationBefore(t, readerTaskRunStartsGrantVersion))
 			if err := st.MigrateThrough(t.Context(), migrationBefore(t, readerTaskRunStartsGrantVersion)); err != nil {
 				t.Fatal(err)
 			}
