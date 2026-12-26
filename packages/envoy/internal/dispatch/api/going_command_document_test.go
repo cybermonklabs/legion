@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -351,6 +352,32 @@ func TestKeyedReversalChecksTheArtifactOfItsHeldSuggestion(t *testing.T) {
 	requireCommandStatus(t, "omit a retired document from a fresh Undo receipt", fresh, http.StatusOK)
 	if undo := decodeBody[goingplan.Undo](t, fresh); undo.Run != plan.Run || len(undo.Lines) != 0 {
 		t.Fatalf("fresh Undo returned an effect for the retired document: %s", fresh.Body)
+	}
+}
+
+func TestAnUndoAnswersARemovedDocumentAsAHiddenOne(t *testing.T) {
+	t.Parallel()
+	undo := func(name string, take func(f commandDocumentFixture)) string {
+		f := newCommandDocument(t)
+		plan := f.approveDocument(t, commandDocumentWords, f.suggestChange(t), 0)
+		createTestIssue(t, f.bob, "VAULT", "Private work")
+		seedExec(t, f.db, "make another project private", `update projects set owner=$1, visibility='private' where key='VAULT'`,
+			commandWitnessBob)
+		take(f)
+		res := reverseCommand(f.alice, commandBarRuns+"/"+plan.Run)
+		requireCommandStatus(t, "Undo of a "+name+" document", res, http.StatusConflict)
+		if code, _ := refusalOf(t, res); code != apicode.GoingPlanChanged.Name() {
+			t.Errorf("Undo of a %s document gave the wrong refusal: %s", name, res.Body)
+		}
+		return res.Body.String()
+	}
+	removed := undo("removed", func(f commandDocumentFixture) { retireTestDocument(t, f.db, f.artifact) })
+	hidden := undo("hidden", func(f commandDocumentFixture) {
+		seedExec(t, f.db, "hide the document's project", `update projects set owner=$1, visibility='private' where key=$2`,
+			commandWitnessBob, commandWitnessProject)
+	})
+	if removed != hidden {
+		t.Errorf("Undo tells a removed document from a hidden one: %s and %s", removed, hidden)
 	}
 }
 

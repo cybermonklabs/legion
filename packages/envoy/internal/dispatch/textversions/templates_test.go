@@ -118,10 +118,10 @@ type staleRelation struct {
 }
 
 type staleRow struct {
-	id              string
-	seq             int32
-	startedAt       time.Time
-	stored, matched bool
+	id        string
+	seq       int32
+	startedAt time.Time
+	stored    bool
 }
 
 var staleRead staleRelation
@@ -307,10 +307,10 @@ func readStaleRelation(ctx context.Context, database *store.Store, dropped []str
 	for index := range read.rows {
 		row := &read.rows[index]
 		if err := database.Pool.QueryRow(ctx, `
-			select r.search = v.search, r.match_search = v.search
+			select r.search = v.search
 			  from `+store.TextVersions{Cut: row.startedAt}.SQL()+` r
 			  join search_text_versions v on v.kind = r.kind and v.id = r.id and v.event_seq = r.event_seq
-			 where r.kind = 'issue' and r.id = $1 and r.event_seq = $2`, row.id, row.seq).Scan(&row.stored, &row.matched); err != nil {
+			 where r.kind = 'issue' and r.id = $1 and r.event_seq = $2`, row.id, row.seq).Scan(&row.stored); err != nil {
 			return read, fmt.Errorf("read %s/%d through the relation at its start, %s: %w", row.id, row.seq, row.startedAt, err)
 		}
 	}
@@ -323,7 +323,10 @@ func readStaleRelation(ctx context.Context, database *store.Store, dropped []str
 					select coalesce(array_agg(r.id || '/' || r.event_seq || ' ' || ts_rank_cd(r.search, x.q)::text order by r.id, r.event_seq), '{}')
 					  from `+store.TextVersions{Cut: cut}.SQL()+` r
 					  cross join (select quote_literal($1::text)::tsquery as q) x
-					 where r.kind = 'issue' and r.match_search @@ regexp_replace(querytree(x.q), '<[0-9]*-?>', '&', 'g')::tsquery and r.search @@ x.q`, word).Scan(&hits); err != nil {
+					 where r.kind = 'issue' and r.search @@ x.q
+					   and exists (select from search_text_versions matched
+					                where matched.kind = r.kind and matched.id = r.id and matched.event_seq = r.event_seq
+					                  and matched.search @@ regexp_replace(querytree(x.q), '<[0-9]*-?>', '&', 'g')::tsquery)`, word).Scan(&hits); err != nil {
 					return nil, fmt.Errorf("search for %q at %s: %w", word, cut, err)
 				}
 				answers = append(answers, fmt.Sprintf("%q at %s: %v", word, cut.Format(time.RFC3339Nano), hits))

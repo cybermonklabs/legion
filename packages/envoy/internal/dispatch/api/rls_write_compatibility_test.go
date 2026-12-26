@@ -644,6 +644,7 @@ func compatibilityExtraSetup(route apiRoute) func(*testing.T, *routeTour) tourRe
 		}
 	case "/comments/{id}/followers/{session_id}":
 		return func(t *testing.T, tour *routeTour) tourRequest {
+			seedStoredSessions(t, tour.database, tourSession)
 			return tourRequest{Path: map[string]string{"id": tour.comment(t, tour.issue(t)), "session_id": tourSession}, As: tourPerson("alice")}
 		}
 	case "/me/asks/{id}/snooze":

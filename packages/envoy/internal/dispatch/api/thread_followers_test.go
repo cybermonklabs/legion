@@ -241,6 +241,7 @@ func TestTheThreadFollowRouteActsOnTheCallersOwnSessionAndRefusesAnAsksThread(t 
 func TestFollowerWritesRequireALiteralSubjectToken(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
+	seedStoredSessions(t, f.database, "run-holds/example")
 	ask := f.ask(t, answersSession, "Which database backs the queue?")
 	comment := f.comment(t, map[string]any{"body": "Which pool size?"}, "alice")
 	for _, tc := range []struct {

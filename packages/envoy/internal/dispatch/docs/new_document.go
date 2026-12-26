@@ -66,7 +66,9 @@ func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 // conversation's owner key), the slug the write took for it within that owner, its name, its
 // kind (doc, image or file), the role its slug gives it (nil for none) and who created it. The
 // row is never primary: an issue's spec is created with the issue, by the issue's own write.
+// ID is empty unless the slug holds a part of the id, which its caller then drew first.
 type NewArtifact struct {
+	ID        string
 	IssueKey  *string
 	Project   *string
 	Session   *string
@@ -135,14 +137,16 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 		return model.Artifact{}, graphstore.Uncaused{}, fmt.Errorf("encode JSON: %w", err)
 	}
 	artifact := model.Artifact{
-		IssueKey: row.IssueKey, Project: stringOf(row.Project), SessionID: row.Session,
+		ID: row.ID, IssueKey: row.IssueKey, Project: stringOf(row.Project), SessionID: row.Session,
 		RefKey: row.RefPrefix + "/" + row.Slug, Slug: row.Slug, Name: row.Name, Kind: row.Kind, Role: stringOf(row.Role),
 	}
 	if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 		return model.Artifact{}, graphstore.Uncaused{}, fmt.Errorf("decode artifact author: %w", err)
 	}
-	if err := ledger.tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&artifact.ID); err != nil {
-		return model.Artifact{}, graphstore.Uncaused{}, err
+	if artifact.ID == "" {
+		if err := ledger.tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&artifact.ID); err != nil {
+			return model.Artifact{}, graphstore.Uncaused{}, err
+		}
 	}
 	if artifact.CreatedAt, err = graphstore.StatementTime(ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
 		return model.Artifact{}, graphstore.Uncaused{}, err

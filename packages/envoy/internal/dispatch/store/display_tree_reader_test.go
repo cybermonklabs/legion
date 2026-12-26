@@ -31,13 +31,7 @@ func TestDisplayTreeCacheReadsOnlyRequestedVersionAndPairs(t *testing.T) {
 		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
 			return err
 		}
-		var raw int
-		if err := tx.QueryRow(ctx, `select count(*) from public.text_trees`).Scan(&raw); err != nil {
-			return err
-		}
-		if raw != 0 {
-			t.Fatalf("request reads %d raw cache rows, want none", raw)
-		}
+		requireClosedToRequest(t, tx, "text_trees")
 		rows, err := tx.Query(ctx, `select sum, mode, tree
 			from public.dispatch_read_display_trees($1, $2::bytea[], $3::smallint[])
 			order by mode`, version, [][]byte{first[:], second[:]}, []int16{0, 1})

@@ -74,10 +74,11 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	}
 	trace := &speedTrace{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	if got := served.priorityMembersFilled(ctx); got != membersDone {
+	reader := served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice")))
+	if got := served.priorityMembersFilled(reader); got != membersDone {
 		t.Fatalf("the server reads the fill of priority_members done = %t, want %t", got, membersDone)
 	}
-	if got := served.issueResolvedFilled(ctx); got != resolvedDone {
+	if got := served.issueResolvedFilled(reader); got != resolvedDone {
 		t.Fatalf("the server reads the fill of issue_resolved done = %t, want %t", got, resolvedDone)
 	}
 	wantPagedTextV2 := listingTextsV2.selectText(false, true, source)
@@ -101,8 +102,7 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 			t.Fatalf("%s sent a statement that is not the text of source %d it must send where a request that names an `advances` key sends source %d's", check.target, check.source, source)
 		}
 	}
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 1)}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 1)}}
+	mergeBase, generic := ownerServer(planCacheStore(t, database, "force_custom_plan", 1)), ownerServer(planCacheStore(t, database, "force_generic_plan", 1))
 	compare := func(t *testing.T, target string) listAnswer {
 		t.Helper()
 		want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
@@ -418,8 +418,7 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 
 	trace := &speedTrace{}
 	tracedHandler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 2)}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 2)}}
+	mergeBase, generic := ownerServer(planCacheStore(t, database, "force_custom_plan", 2)), ownerServer(planCacheStore(t, database, "force_generic_plan", 2))
 
 	wantOrder := []string{ab11, ab2, ab3, ab1, ab12, ab13}
 	for _, query := range []string{"", "advances=any", "advances=" + cicd + "&advances=" + ciFixes} {

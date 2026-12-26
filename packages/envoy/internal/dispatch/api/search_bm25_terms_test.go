@@ -121,11 +121,12 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 	w := newTermsWorld(t, "TERMSCORE")
 	ctx := context.Background()
 	chunked := "releases embedding us-central1  " + strings.Repeat("a ", 131054) + "releases embedding us-central1 " + bm25Padding(30)
-	if _, err := w.database.Pool.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-		values ('comment', 'chunked', now(), 'comment', 'chunked', $1, ''::tsvector)`, chunked); err != nil {
-		t.Fatalf("write a comment of %d bytes: %v", len(chunked), err)
+	chunkedID := w.comment(t, "A comment to lengthen.")
+	drainSearchItems(t, ctx, w.database)
+	if tag, err := w.database.Pool.Exec(ctx, `update search_items set text = $2 where kind = 'comment' and id = $1`, chunkedID, chunked); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("lengthen a comment to %d bytes: %v rows, %v", len(chunked), tag.RowsAffected(), err)
 	}
-	long := append(slices.Clone(w.long), "chunked")
+	long := append(slices.Clone(w.long), chunkedID)
 	probe := searchBM25Probe()
 	scores := termsScores(t, ctx, w.database, probe)
 	requireTermsScoresAsText(t, "the probe of the query's tokens", scores, long)

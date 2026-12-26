@@ -15,6 +15,7 @@ func TestAConversationFilesNewPostsDoNotInheritItsLatestWritersProject(t *testin
 	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})
 	const writerPerson = "writer@example.com"
 	seedMember(t, rig.database, rig.deps, writerPerson, "restricted", privateTestProject)
+	seedExec(t, rig.database, "the writer's upload session", `insert into agent_sessions (id, person) values ($1, $2)`, agentSession, writerPerson)
 	minted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 		"name": "private file writer", "scopes": []string{model.ScopePerson}, "projects": []string{privateTestProject},
 	}, writerPerson)

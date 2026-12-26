@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -101,7 +103,7 @@ func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing
 	askID := rig.ask(rewriteQuestion + " The store holds it.")
 	defined, question := rig.sentSideQuestion(askID)
 	rig.oweSideQuestion(defined.ID)
-	ctx := t.Context()
+	ctx := store.WithSystemWork(t.Context())
 	first, err := rig.served.claimSideQuestion(ctx, defined.ID)
 	if err != nil || first.at.IsZero() {
 		t.Fatalf("the first worker claims the question: %v, %v", first, err)
@@ -153,7 +155,8 @@ func TestADefinitionRecoveryAndDeliverySweepSendOneSideQuestion(t *testing.T) {
 	rig.listener.mu.Lock()
 	rig.listener.sendHold, rig.listener.sendArrived = hold, arrived
 	rig.listener.mu.Unlock()
-	if err := rig.served.resumeDefinition(ctx, defined.ID, "alice"); err != nil {
+	reading := rig.served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice")))
+	if err := rig.served.resumeDefinition(reading, defined.ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -162,7 +165,7 @@ func TestADefinitionRecoveryAndDeliverySweepSendOneSideQuestion(t *testing.T) {
 		t.Fatal("the recovered worker never started sending")
 	}
 	swept := make(chan error, 1)
-	go func() { swept <- rig.served.settleOwedDeliveries(ctx) }()
+	go func() { swept <- rig.served.background().SettleDeliveries(ctx) }()
 	select {
 	case err := <-swept:
 		if err != nil {
@@ -191,7 +194,7 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.ask(rewriteQuestion + " The store holds it.")
 	defined, _ := rig.sentSideQuestion(askID)
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 	rig.oweSideQuestion(defined.ID)
 	rig.endSideQuestionWait(defined.ID)
 	if err := rig.served.resumeSideQuestion(ctx, defined.ID); err != nil {
@@ -263,7 +266,7 @@ func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *te
 	askID := rig.ask(rewriteQuestion + " The store holds it.")
 	defined, question := rig.sentSideQuestion(askID)
 	rig.oweSideQuestion(defined.ID)
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 	claim, err := rig.served.claimSideQuestion(ctx, defined.ID)
 	if err != nil || claim.at.IsZero() {
 		t.Fatalf("claim the side question: %v, %v", claim, err)

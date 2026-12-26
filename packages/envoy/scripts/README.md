@@ -3211,7 +3211,8 @@ Times the coverage counts' fill and recount (`CountsDeps.fill` and `CountsDeps.r
 the recount in six states of `embeddings`, four of its visibility map and statistics and two after an embedder change,
 and judges them against the bounds the counts loop holds them to:
 four times the fill at the largest scale must stay within `coverageFillTimeout`, and four times the longest whole recount there within `coverageRecountTimeout`.
-The route reads the kept counts and never `main`'s coverage statement, so the test no longer times that statement as the route's.
+The route reads the kept counts only when every project is public, its caller is unrestricted and no comment or ask is author-only; otherwise it counts the caller's visible rows.
+The test times that filtered count in each state and fails if it exceeds `coverageStatementTimeout` at production's size or smaller.
 It runs `TestCoverageStatementScale` (`internal/dispatch/embedqueue`), which builds a synthetic corpus in a database of its own at each scale:
 `testdata/coverage_corpus.sql`, production's counts and proportions of 2026-11-17 times the scale
 (11,151 issues, 216,414 document versions and 984,012 window rows at scale 1),
@@ -3235,6 +3236,7 @@ and the `embedder` state unless the identity step dropped a vector; it logs how 
 The fill and each recount run under a bound of 3 hours rather than their own, so each is timed to its end, on a pool whose statements a tracer times, so each group statement's time is read too:
 the refresh of the issues' state rows, then the issue's group, the window kinds' group and each not-indexed kind's.
 After each recount it checks that the kept counts and `main`'s two statements answer the same rows in one snapshot, for the state's configured identity (the new one from `embedder` on).
+It also times the filtered count for a caller who sees every project while one is private, and compares its answer with `main`'s statement in that snapshot.
 It drops the database before the next scale.
 
 It runs as a Job in the cluster's `builds` namespace, never in an issue pod.
@@ -3261,8 +3263,8 @@ It prints the server's version and the settings the times depend on
 (`shared_buffers`, `work_mem`, `maintenance_work_mem`, `jit`, `max_parallel_workers_per_gather`, `effective_cache_size`),
 then the test's output: for each scale the corpus's counts, each window index's build time and size, the fill's time, the report kind by kind and the items;
 and for each state how many vectors its embedder change dropped, how many pages of `embeddings` the statistics record as all-visible and that share, the database's size,
-and the whole recount's time with each of its statements'.
-Each scale ends with a line that starts `coverage-scale: scale`, which names its items, the fill's time and each state's whole recount, each with its statements' times.
+and the whole recount's time with each of its statements', followed by the filtered count's time.
+Each scale ends with a line that starts `coverage-scale: scale`, which names its items, the fill's time, each state's whole recount and the filtered count's time.
 Read the result from the last line that starts `coverage-scale:`, which the script prints again, after every scale's line, as its last line.
 It names the scales and S, the largest of them, with its items;
 the fill at S and four times it against `coverageFillTimeout`;
@@ -3273,8 +3275,8 @@ and the item count at which the whole recount would reach `coverageRecountTimeou
 with the smaller of the two as a multiple of the 1 × corpus's items.
 It ends with the slowest state, the one with the smallest multiple, with the corpus size in items at which its whole recount would reach `coverageRecountTimeout` and that size's multiple,
 or the states where the recount did not grow between the two scales and no fit is defined.
-`pass` means four times the fill at S is within `coverageFillTimeout` and four times the longest whole recount at S within `coverageRecountTimeout`;
-`FAIL` means one of them is not.
+`pass` means four times the fill at S is within `coverageFillTimeout`, four times the longest whole recount at S is within `coverageRecountTimeout`, and each filtered count at production's size or smaller is within `coverageStatementTimeout`.
+`FAIL` means one of those bounds is exceeded.
 The script exits with the test's own status, and with 1 when the test printed no `coverage-scale:` line.
 CI never runs it: the test skips while `DISPATCH_COVERAGE_SCALE_URL` is unset.
 

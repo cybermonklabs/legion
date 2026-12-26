@@ -696,7 +696,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	long := threeByte(2 * contracts.SearchQueryMax)
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	asking.Header.Set("User-Agent", agent)
-	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))(context.Background(), long); err != nil {
+	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))(served.requestContext(context.Background()), long); err != nil {
 		t.Fatalf("the answerer's search of %d units: %v", text.Units16(long), err)
 	}
 	served.detached.Wait()
@@ -851,7 +851,7 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 		{"a U+0000", "egret", "\x00"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, err := search(context.Background(), row.start+row.rest)
+			_, err := search(served.requestContext(context.Background()), row.start+row.rest)
 			served.detached.Wait()
 			record := oneSearchRecord(t, database, "source = $1 and starts_with(words, $2)", searchorigin.AnswererSource, row.start)
 			if !utf8.ValidString(record.Words) || strings.IndexByte(record.Words, 0) >= 0 {

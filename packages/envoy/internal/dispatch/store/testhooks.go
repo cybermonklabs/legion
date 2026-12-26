@@ -83,3 +83,14 @@ func (p *Pool) AcquireAllIdleForTest(ctx context.Context) []*pgxpool.Conn {
 	}
 	return p.pool.AcquireAllIdle(ctx)
 }
+
+// SendRequestStatementForTest runs sql with args on q from a production file of package store,
+// so the request index check sees it as a statement that the server sent.
+func SendRequestStatementForTest(ctx context.Context, q Queryer, sql string, args ...any) error {
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	return rows.Err()
+}

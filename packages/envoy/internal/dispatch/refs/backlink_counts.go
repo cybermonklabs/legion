@@ -248,7 +248,7 @@ type backlinkTarget struct {
 // read is how an arm whose rows point at the address toID is written for the target: the address
 // the arm counts, the join that reaches it, the predicate that keys the arm on the addresses
 // bound as $1, and the expression the arm's own test of the address is written over. An arm over
-// an item's blocks is keyed on the item's id as text and reaches the block by its node id, the
+// an item's blocks is keyed on the item's id and reaches the block by its node id, the
 // two columns the blocks table is indexed on, so the pair is one lookup each way whichever end
 // the planner starts from; its test of the address is written over the blocks table's own node
 // id, the same value, which leaves the arm's other relation keyed on the join alone.
@@ -279,13 +279,18 @@ func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) 
 
 // currentBlockOfItem is the view's rule for a current block of the item, written over its blocks
 // table aliased part: counted is the address an arm over those blocks counts, the item's id as
-// text, and keyed the predicate that keys the arm on the addresses bound as $1 and keeps a block
+// text, and keyed the predicate that keys the arm on the uuids of the addresses bound as $1, since
+// row security keeps a condition on the id's text out of an index search, and keeps a block
 // only while it has a position, which a block its item removed has not (itemBlockCurrent). read
 // and readOnce both key their arms by it, so the two ways an arm is read count the same blocks
 // under the same item.
 func (t backlinkTarget) currentBlockOfItem() (counted, keyed string) {
-	counted = `part.` + t.item + `::text`
-	return counted, counted + t.addressed() + ` and part.position is not null`
+	id := `part.` + t.item
+	addressed := ` = any(` + canonicalUUIDArray("$1") + `)`
+	if t.one {
+		addressed = ` = ` + store.CanonicalUUID("$1::text")
+	}
+	return id + `::text`, id + addressed + ` and part.position is not null`
 }
 
 // addressed is the test every arm is keyed on: the one address bound as $1, or membership of

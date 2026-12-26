@@ -34,7 +34,7 @@ var contentRelations = []string{
 	"issue_links", "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules",
 	"item_person_mentions", "kept_delivery_expiries",
 	"meaning_vectors", "meaning_vectors_default", "message_block_state", "message_blocks", "message_deliveries",
-	"message_send_request_keys", "messages", "outbox_role_copy_expiries", "podview_metric_cache", "post_body_history",
+	"message_send_request_keys", "messages", "outbox_role_copy_expiries", "post_body_history",
 	"question_document_revisions", "question_owner_revisions", "question_project_revisions", "question_version_revisions",
 	"reference_excerpt_freshness", "reference_excerpt_owed", "route_roster", "search_coverage_issues",
 	"search_opened_hits", "search_records", "search_term_queue", "search_term_stats", "search_term_totals",
@@ -43,7 +43,7 @@ var contentRelations = []string{
 	"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "word_questions", "write_suggestions",
 	"block_grammar_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending", "document_search_backfill",
 	"embeddings_project_key_backfill", "going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
-	"podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
+	"podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
 	"search_coverage_filled", "search_items", "search_items_bm25_terms", "search_items_bm25_terms_fill", "search_items_fill",
 	"search_items_queue", "session_titles_backfill", "server_process_excerpts_owed_by_document",
 	"user_threads", "push_waits", "push_deliveries", "push_subscriptions", "request_keys", "request_key_steps",
@@ -215,6 +215,7 @@ func init() {
 	previous.On = "t.type = 'ask.edited' and p.id::text = t.payload ->> 'id'"
 	previous.Column = "previous_project_key"
 	event.Targets = append(event.Targets, copiedRowOf(previous))
+	event.Targets = append(event.Targets, rowOf("agent_sessions", "t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id')"))
 	event.Targets = append(event.Targets, copiedRowsOf(from{
 		secondProjectOf(comment), secondProjectOf(message),
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and p.message_id::text = t.payload ->> 'message_id' and p.attempt::text = t.payload ->> 'attempt'")),
@@ -238,25 +239,8 @@ func init() {
 	}
 	contentMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
 	documentRevisionSources(RowSecurityClasses, true)
-	queue := RowSecurityClasses["search_term_queue"]
-	queue.Class, queue.Parents, queue.Owner = RowSecurityLink, nil, "null::text"
-	queue.EachTarget, queue.Reader = true, true
-	RowSecurityClasses["search_term_queue"] = queue
-	for _, name := range []string{"comment_list_marks", "comment_watermarks"} {
-		table := RowSecurityClasses[name]
-		table.RetainedComment = true
-		for index, parent := range table.Parents {
-			if parent.Table == "comments" {
-				table.Parents[index].Copy = true
-			}
-		}
-		for index, target := range table.Targets {
-			if target.Table == "comments" {
-				table.Targets[index].Copy = true
-			}
-		}
-		RowSecurityClasses[name] = table
-	}
+	applyRetainedSearchMaintenance(RowSecurityClasses)
+	applyRetainedCommentMarks(RowSecurityClasses)
 	sessions := RowSecurityClasses["issue_sessions"]
 	sessions.ParentGuard = true
 	RowSecurityClasses["issue_sessions"] = sessions
@@ -292,7 +276,7 @@ var rowSecurityInitialActivation = func() map[string]bool {
 func RegisterRowSecuritySurface(classes RowSecurityList, surface string) {
 	for name, table := range classes {
 		if table.Surface == surface {
-			table.Unkeyed, table.Activated = false, true
+			table.Unkeyed, table.Activated = table.TargetOnly, true
 			classes[name] = table
 		}
 	}
@@ -308,12 +292,37 @@ func RowSecuritySurfaceActive(surface string) bool {
 	return false
 }
 
-func contentSQLRegistry() RowSecurityList {
-	classes := cloneRowSecurityClasses(contentMigrationRegistry)
+func applyRetainedCommentMarks(classes RowSecurityList) {
+	for _, name := range []string{"comment_list_marks", "comment_watermarks"} {
+		table := classes[name]
+		table.RetainedComment = true
+		for index, parent := range table.Parents {
+			if parent.Table == "comments" {
+				table.Parents[index].Copy = true
+			}
+		}
+		for index, target := range table.Targets {
+			if target.Table == "comments" {
+				table.Targets[index].Copy = true
+			}
+		}
+		classes[name] = table
+	}
+}
+
+func applyRetainedSearchMaintenance(classes RowSecurityList) {
+	queue := classes["search_term_queue"]
+	queue.Class, queue.Parents, queue.Owner = RowSecurityLink, nil, "null::text"
+	queue.EachTarget, queue.Reader = true, true
+	classes["search_term_queue"] = queue
+}
+
+func contentOnlyRegistry(source RowSecurityList) RowSecurityList {
+	classes := cloneRowSecurityClasses(source)
 	for name, table := range classes {
 		surface := RowSecurityClasses[name].Surface
 		if surface != "" && surface != "content" {
-			table.Activated = false
+			table.Activated, table.TargetOnly = false, false
 			if initial, ok := rowSecurityInitialActivation[name]; ok {
 				table.Unkeyed = initial
 			} else {
@@ -325,6 +334,141 @@ func contentSQLRegistry() RowSecurityList {
 	return classes
 }
 
+func contentSQLRegistry() RowSecurityList {
+	return contentOnlyRegistry(contentMigrationRegistry)
+}
+
+func contentRetainedCommentMarksRegistry() RowSecurityList {
+	classes := beforeSessionTuples(contentSQLRegistry())
+	applyRetainedCommentMarks(classes)
+	return classes
+}
+
+func contentRetainedSearchRegistry() RowSecurityList {
+	classes := contentRetainedCommentMarksRegistry()
+	applyRetainedSearchMaintenance(classes)
+	return classes
+}
+
+func contentFinalRegistry() RowSecurityList {
+	return contentOnlyRegistry(RowSecurityClasses)
+}
+
+func activePropagationTables(classes RowSecurityList) []string {
+	var active []string
+	for _, name := range slices.Sorted(maps.Keys(classes)) {
+		table := classes[name]
+		if table.installed() && len(table.CustomKeyColumns) == 0 {
+			active = append(active, name)
+		}
+	}
+	return active
+}
+
+func propagationFunctionOnly(rendered string) string {
+	function, _, found := strings.Cut(rendered, "\ncreate or replace trigger ")
+	if found {
+		return function + "\n"
+	}
+	return rendered
+}
+
+func propagationSwapSQL(before, after RowSecurityList) (string, error) {
+	beforeActive := activePropagationTables(before)
+	afterActive := activePropagationTables(after)
+	var sql strings.Builder
+	for _, parent := range slices.Sorted(maps.Keys(after)) {
+		oldSQL, err := before.propagateSQL(parent, beforeActive)
+		if err != nil {
+			return "", err
+		}
+		newSQL, err := after.propagateSQL(parent, afterActive)
+		if err != nil {
+			return "", err
+		}
+		if oldSQL == newSQL || newSQL == "" {
+			continue
+		}
+		sql.WriteString(propagationFunctionOnly(newSQL))
+	}
+	return sql.String(), nil
+}
+
+// RowSecurityRetainedCommentMarksSwapSQL renders propagation functions that change when retained comment marks take effect.
+func RowSecurityRetainedCommentMarksSwapSQL() (string, error) {
+	return propagationSwapSQL(beforeSessionTuples(contentSQLRegistry()), contentRetainedCommentMarksRegistry())
+}
+
+// RowSecurityRetainedCommentMarksDownSQL restores pre-20261226000501 comment mark stampers, propagation and helper functions.
+func RowSecurityRetainedCommentMarksDownSQL() (string, error) {
+	stage0 := beforeSessionTuples(contentSQLRegistry())
+	stage1 := contentRetainedCommentMarksRegistry()
+	var sql strings.Builder
+	sql.WriteString(`set local lock_timeout = '500ms';
+drop trigger comment_list_mark_source_before on public.comments;
+drop trigger zzz_comment_list_mark_source_after on public.comments;
+drop trigger comment_list_mark_scope_before on public.issues;
+drop trigger comment_list_mark_scope_before on public.artifacts;
+drop function public.comment_list_mark_source_capture();
+drop function public.comment_list_mark_scope_capture();
+drop function public.comment_list_mark_source_save(public.comments);
+`)
+	for _, name := range []string{"comment_list_marks", "comment_watermarks"} {
+		stamp, err := stage0.stampSQL(name)
+		if err != nil {
+			return "", err
+		}
+		sql.WriteString(stamp)
+	}
+	sql.WriteString(`create or replace function public.comment_list_mark(mark_issue_key text, mark_artifact_id uuid, mark_comment_id uuid) returns void
+language plpgsql security invoker as $$
+declare
+  raised bigint;
+begin
+  if mark_issue_key is not null then
+    insert into public.comment_watermarks as w (issue_key, seq)
+      values (mark_issue_key, coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.issue_key = mark_issue_key), 0) + 1)
+      on conflict (issue_key) where issue_key is not null
+      do update set seq = greatest(w.seq,
+        coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.issue_key = mark_issue_key), 0)) + 1
+      returning w.seq into raised;
+    insert into public.comment_list_marks (issue_key, comment_id, seq) values (mark_issue_key, mark_comment_id, raised)
+      on conflict (issue_key, comment_id) where issue_key is not null
+      do update set seq = excluded.seq;
+  elsif mark_artifact_id is not null then
+    insert into public.comment_watermarks as w (artifact_id, seq)
+      values (mark_artifact_id, coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.artifact_id = mark_artifact_id), 0) + 1)
+      on conflict (artifact_id) where artifact_id is not null
+      do update set seq = greatest(w.seq,
+        coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.artifact_id = mark_artifact_id), 0)) + 1
+      returning w.seq into raised;
+    insert into public.comment_list_marks (artifact_id, comment_id, seq) values (mark_artifact_id, mark_comment_id, raised)
+      on conflict (artifact_id, comment_id) where artifact_id is not null
+      do update set seq = excluded.seq;
+  end if;
+end $$;
+alter function public.comment_list_mark(text, uuid, uuid) reset all;
+grant execute on function public.comment_list_mark(text, uuid, uuid) to public;
+`)
+	swap, err := propagationSwapSQL(stage1, stage0)
+	if err != nil {
+		return "", err
+	}
+	sql.WriteString(swap)
+	sql.WriteString("drop table public.comment_list_mark_sources;\ndrop table public.comment_list_mark_scopes;\n")
+	return sql.String(), nil
+}
+
+// RowSecurityRetainedSearchSwapSQL renders propagation functions that change when retained search maintenance takes effect.
+func RowSecurityRetainedSearchSwapSQL() (string, error) {
+	return propagationSwapSQL(contentRetainedCommentMarksRegistry(), contentRetainedSearchRegistry())
+}
+
+// RowSecurityRetainedSearchDownSwapSQL restores Stage-1 propagation functions when rolling back retained search maintenance.
+func RowSecurityRetainedSearchDownSwapSQL() (string, error) {
+	return propagationSwapSQL(contentRetainedSearchRegistry(), contentRetainedCommentMarksRegistry())
+}
+
 func cloneRowSecurityClasses(source RowSecurityList) RowSecurityList {
 	classes := maps.Clone(source)
 	for name, table := range classes {
@@ -333,22 +477,27 @@ func cloneRowSecurityClasses(source RowSecurityList) RowSecurityList {
 		table.Changes = slices.Clone(table.Changes)
 		table.CustomKeyColumns = slices.Clone(table.CustomKeyColumns)
 		table.CopyChanges = slices.Clone(table.CopyChanges)
+		table.KeyOrder = slices.Clone(table.KeyOrder)
 		classes[name] = table
 	}
 	return classes
 }
 
-// RowSecurityContentSQL renders the content migration with later surfaces left inactive.
+// RowSecurityContentSQL renders every content stage in migration order.
 func RowSecurityContentSQL() (string, error) {
-	rendered, err := RowSecuritySQL(contentSQLRegistry(), contentSQLTables())
+	rendered, err := RowSecurityContentMigrations()
 	if err != nil {
 		return "", err
 	}
-	return "-- Stored content keys are stamped and propagated in the writer transaction; request policies compare stored keys only.\n-- Existing rows are filled in committed batches, with no key constraint before completion.\n" + rendered, nil
+	var sql strings.Builder
+	for _, migration := range rendered {
+		sql.WriteString(migration.Up)
+	}
+	return sql.String(), nil
 }
 
 func visibleToWriter(column string) string {
-	return "(nullif(current_setting('dispatch.viewer_open', true), '') is null or " + column + " = any(public.dispatch_viewer_projects()))"
+	return "(" + viewerAbsent + " or " + column + " = any((select public.dispatch_viewer_projects())::text[]))"
 }
 
 func goingEvidenceReadPolicy(name string) (RowSecurityPolicy, bool) {
@@ -367,12 +516,20 @@ func goingEvidenceReadPolicy(name string) (RowSecurityPolicy, bool) {
 }
 
 func goingEvidenceSourcePresent(classes RowSecurityList, name string) string {
+	return goingEvidenceSourcePresentFrom(classes, name, nil)
+}
+
+func goingEvidenceSourcePresentFrom(classes RowSecurityList, name string, read *stampSourceCache) string {
 	var sources []string
 	for _, parent := range classes[name].Targets {
 		if !parent.Copy || parent.Second || parent.Column != "" || parent.Table == "going_requests" {
 			continue
 		}
-		sources = append(sources, "exists (select from public."+parent.Table+" p where "+parent.On+")")
+		exists := "exists (select from public." + parent.Table + " p where " + parent.On + ")"
+		if read != nil {
+			exists = read.exists(parent, "")
+		}
+		sources = append(sources, exists)
 	}
 	present := "(" + strings.Join(sources, " or ") + ")"
 	if name == "going_events" {

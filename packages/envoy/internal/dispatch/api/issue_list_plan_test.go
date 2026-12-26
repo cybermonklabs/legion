@@ -19,6 +19,7 @@ type analyzedNode struct {
 	RelationName     string         `json:"Relation Name,omitempty"`
 	IndexName        string         `json:"Index Name,omitempty"`
 	CTEName          string         `json:"CTE Name,omitempty"`
+	FunctionName     string         `json:"Function Name,omitempty"`
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
 	IndexCond        string         `json:"Index Cond,omitempty"`
 	Filter           string         `json:"Filter,omitempty"`
@@ -76,6 +77,42 @@ func (node analyzedNode) everyNode() []analyzedNode {
 	return nodes
 }
 
+const inheritanceFunction = "dispatch_issue_inheritance"
+
+// inheritanceWalk is one climb from a list's issues to their parents. The climb is a function's, since a parent can be
+// hidden from the reader, so the plan shows only the function's call and the read of the keys it starts from.
+type inheritanceWalk struct {
+	term        string
+	call, start analyzedNode
+}
+
+func (node analyzedNode) inheritanceWalks(t *testing.T) []inheritanceWalk {
+	t.Helper()
+	var walks []inheritanceWalk
+	var visit func(node analyzedNode, term string, starts []analyzedNode)
+	visit = func(node analyzedNode, term string, starts []analyzedNode) {
+		if name, isTerm := strings.CutPrefix(node.SubplanName, "CTE "); isTerm {
+			term, starts = name, nil
+		}
+		for _, child := range node.Plans {
+			if child.Relationship == "InitPlan" && !strings.HasPrefix(child.SubplanName, "CTE ") {
+				starts = append(slices.Clone(starts), child)
+			}
+		}
+		if node.FunctionName == inheritanceFunction {
+			if len(starts) != 1 {
+				t.Fatalf("the walk of %s has %d reads that can give its keys, want one", term, len(starts))
+			}
+			walks = append(walks, inheritanceWalk{term: term, call: node, start: starts[0]})
+		}
+		for _, child := range node.Plans {
+			visit(child, term, starts)
+		}
+	}
+	visit(node, "", nil)
+	return walks
+}
+
 var joinTypes = []string{"Nested Loop", "Hash Join", "Merge Join"}
 
 func analyzePlan(t *testing.T, database *store.Store, statement string, arguments ...any) (analyzedNode, string) {
@@ -129,22 +166,15 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 			if len(joins) < 6 {
 				t.Errorf("%s attaches its values through %d joins, want one for each of the six:\n%s", name, len(joins), text)
 			}
-			walks := 0
-			for _, node := range plan.everyNode() {
-				if node.NodeType != "Recursive Union" {
-					continue
-				}
-				walks++
-				if len(node.Plans) == 0 {
-					t.Fatalf("%s has a parent walk with no base term:\n%s", name, text)
-				}
-				if base := node.Plans[0]; base.Rows > float64(limit) || base.Loops > 1 {
-					t.Errorf("%s starts a parent walk from %.0f keys over %.0f loops, want at most the page's %d over one loop:\n%s",
-						name, base.Rows, base.Loops, limit, text)
+			walks := plan.inheritanceWalks(t)
+			for _, walk := range walks {
+				if walk.start.Rows > float64(limit) || walk.start.Loops > 1 || walk.call.Loops > 1 {
+					t.Errorf("%s starts the walk of %s from %.0f keys over %.0f loops and runs it %.0f times, want at most the page's %d once:\n%s",
+						name, walk.term, walk.start.Rows, walk.start.Loops, walk.call.Loops, limit, text)
 				}
 			}
-			if walks != speedPageWalks {
-				t.Errorf("%s runs %d parent walks, want %d: %s:\n%s", name, walks, speedPageWalks, speedPageWalksAre, text)
+			if len(walks) != speedPageWalks {
+				t.Errorf("%s runs %d parent walks, want %d: %s:\n%s", name, len(walks), speedPageWalks, speedPageWalksAre, text)
 			}
 		})
 	}
@@ -273,25 +303,21 @@ func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 			}
 			name, filtered := listing.name, len(listing.levels) > 0 || listing.none
 			walks := 0
-			for _, node := range plan.everyNode() {
-				if node.SubplanName != "CTE priority_inherited_chain" {
+			for _, walk := range plan.inheritanceWalks(t) {
+				if walk.term != "priority_inherited" {
 					continue
 				}
 				walks++
-				if node.NodeType != "Recursive Union" || len(node.Plans) == 0 {
-					t.Fatalf("%s plans the priority filter's walk as %s with %d inputs, want a recursive union with its base term:\n%s",
-						name, node.name(), len(node.Plans), text)
-				}
-				base := node.Plans[0]
 				switch {
-				case !filtered && base.Loops != 0:
-					t.Errorf("%s starts the priority filter's walk over %.0f loops, want never:\n%s", name, base.Loops, text)
-				case filtered && (node.Loops != 1 || base.Loops != 1):
-					t.Errorf("%s runs the priority filter's walk over %.0f loops from a base term run over %.0f, want one each:\n%s",
-						name, node.Loops, base.Loops, text)
-				case filtered && (base.Rows == 0 || base.Rows > candidates):
+				case !filtered && (walk.start.Loops != 0 || walk.call.Loops != 0):
+					t.Errorf("%s reads the keys of the priority filter's walk over %.0f loops and runs it %.0f times, want never:\n%s",
+						name, walk.start.Loops, walk.call.Loops, text)
+				case filtered && (walk.call.Loops != 1 || walk.start.Loops != 1):
+					t.Errorf("%s runs the priority filter's walk over %.0f loops from keys read over %.0f, want one each:\n%s",
+						name, walk.call.Loops, walk.start.Loops, text)
+				case filtered && (walk.start.Rows == 0 || walk.start.Rows > candidates):
 					t.Errorf("%s starts the priority filter's walk from %.0f issues, want at least one and at most LIST's %.0f with no priority of their own:\n%s",
-						name, base.Rows, candidates, text)
+						name, walk.start.Rows, candidates, text)
 				}
 			}
 			if walks != 1 {

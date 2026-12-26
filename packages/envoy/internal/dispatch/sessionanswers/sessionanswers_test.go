@@ -566,7 +566,6 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
-	const index = "events_person_words_destinations"
 	for _, statement := range []struct {
 		name, sql                      string
 		args                           []any
@@ -581,17 +580,14 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		plan, _ := explaintest.AnalyzedPlan(t, ctx, database.Pool, bound, statement.args...)
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, bound, asRequest, statement.args...)
 		scans := 0
 		ownerRead := false
 		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Index == index && node.Loops > 0 {
+			if node.FunctionName == destinationKeys && node.Loops > 0 {
 				scans++
-				if node.Loops != 1 || node.Rows != 1 ||
-					!strings.Contains(node.IndexCond, "published_destinations @>") ||
-					!strings.Contains(node.IndexCond, "created_at >=") ||
-					!strings.Contains(node.IndexCond, "created_at <=") {
-					t.Errorf("%s did not read one matching row under both bounds: %+v", statement.name, node)
+				if node.Loops != 1 || node.Rows != 1 {
+					t.Errorf("%s did not find one matching event under both bounds: %+v", statement.name, node)
 				}
 			}
 			ownerRead = ownerRead || (node.Relation == "issues" && node.Loops > 0 && node.Rows == 1)
@@ -600,8 +596,8 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 			}
 		}
 		if scans != 1 {
-			t.Fatalf("%s should scan %s once, got %d:\n%s",
-				statement.name, index, scans, explaintest.Outline(t, plan))
+			t.Fatalf("%s should call %s once, got %d:\n%s",
+				statement.name, destinationKeys, scans, explaintest.Outline(t, plan))
 		}
 		if statement.memberEvidence && !ownerRead {
 			t.Errorf("%s did not read the message's project owner:\n%s", statement.name, explaintest.Outline(t, plan))

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -12,8 +13,9 @@ import (
 func contentIssueChildrenKeyCase() rowSecurityKeyCase {
 	tables := []string{"issue_external_links", "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules"}
 	return rowSecurityKeyCase{
-		Name:   "issue-links-roles-and-task-stamps",
-		Tables: tables,
+		Name:              "issue-links-roles-and-task-stamps",
+		Tables:            tables,
+		MoveNotApplicable: "No request changes an issue's project, so a row below an issue keeps the project it was written with.",
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
 			contentExec(t, database, `insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-1', 'https://example.test/old-writer', 'url')`)
@@ -32,9 +34,6 @@ func contentIssueChildrenKeyCase() rowSecurityKeyCase {
 			}
 			contentExec(t, database, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('KEYCASE-1', 1, 'paragraph-task-markers-v1')`)
 		},
-		Move: func(t *testing.T, database *Store) {
-			contentExec(t, database, `update issues set project_key = 'SEEDB' where key = 'KEYCASE-1'`)
-		},
 		WriteOld: func(t *testing.T, database *Store) {
 			contentExec(t, database, `delete from issue_external_links where issue_key = 'KEYCASE-1'`)
 			contentExec(t, database, `insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-1', 'https://example.test/old-writer-updated', 'url')`)
@@ -45,12 +44,8 @@ func contentIssueChildrenKeyCase() rowSecurityKeyCase {
 			contentExec(t, database, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('KEYCASE-1', 2, 'paragraph-task-markers-v1') on conflict (issue_key) do update set counted_version = excluded.counted_version, rule = excluded.rule`)
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
-			want := "SEEDA"
-			if phase == "moved" {
-				want = "SEEDB"
-			}
 			for _, table := range tables {
-				contentWant(t, database, "select string_agg(distinct project_key, ',') from "+pgx.Identifier{"public", table}.Sanitize(), want)
+				contentWant(t, database, "select string_agg(distinct project_key, ',') from "+pgx.Identifier{"public", table}.Sanitize(), "SEEDA")
 			}
 			contentWant(t, database, `select claim || ':' || works_step::text || ':' || daemon_proven::text from issue_role_session_holders where session = 'modern-worker'`, "modern-claim:true:true")
 			legacy := "legacy-worker"
@@ -77,9 +72,10 @@ func contentIssueTargetsKeyCase() rowSecurityKeyCase {
 			contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('KEYCASE-2', 'blocked_by', 'KEYCASE-1')`)
 		},
 		Move: func(t *testing.T, database *Store) {
-			contentExec(t, database, `update issues set project_key = 'SEEDB' where key = 'KEYCASE-1'`)
-			contentExec(t, database, `update issues set project_key = 'BETA' where key = 'KEYCASE-3'`)
-			contentExec(t, database, `update issues set project_key = 'GAMMA' where key = 'KEYCASE-4'`)
+			contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key) values ('ALPHA', 'KEYCASE-1', 'KEYCASE-4') on conflict (project_key, issue_key) do update set root_key = excluded.root_key`)
+			contentExec(t, database, `insert into issue_filings (project_key, issue_key, filed_at, filer_role, filer_issue, class, root_key) values ('ALPHA', 'KEYCASE-1', '2026-01-02', 'implementer', 'KEYCASE-2', 'out_of_tree', 'KEYCASE-4') on conflict (issue_key) do update set filer_issue = excluded.filer_issue, root_key = excluded.root_key`)
+			contentExec(t, database, `delete from issue_links where issue_key = 'KEYCASE-2'`)
+			contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('KEYCASE-2', 'blocked_by', 'KEYCASE-3')`)
 		},
 		WriteOld: func(t *testing.T, database *Store) {
 			contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key, work_hours, written_build) values ('ALPHA', 'KEYCASE-1', 'KEYCASE-3', 2, 'older-build') on conflict (project_key, issue_key) do update set work_hours = excluded.work_hours, written_build = excluded.written_build`)
@@ -90,7 +86,7 @@ func contentIssueTargetsKeyCase() rowSecurityKeyCase {
 		Verify: func(t *testing.T, database *Store, phase string) {
 			facts, filings, target := "{GAMMA,SEEDA}", "{BETA,GAMMA,SEEDA}", "SEEDA"
 			if phase == "moved" {
-				facts, filings, target = "{BETA,SEEDB}", "{BETA,GAMMA,SEEDB}", "SEEDB"
+				facts, filings, target = "{BETA,SEEDA}", "{BETA,SEEDA,SEEDB}", "GAMMA"
 			}
 			contentWant(t, database, `select project_key || ':' || target_project_keys::text from issue_facts`, "ALPHA:"+facts)
 			contentWant(t, database, `select project_key || ':' || target_project_keys::text from issue_filings`, "ALPHA:"+filings)
@@ -211,23 +207,24 @@ func TestIssueLinksRequireBothEndpointsAndReplaceTheirTargetProtection(t *testin
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('KEYCASE-1', 'blocked_by', 'KEYCASE-2')`)
-	for _, row := range []struct {
-		projects string
-		want     []string
-	}{
-		{"SEEDA,SEEDB", []string{"KEYCASE-2"}},
-		{"SEEDA", []string{}},
-		{"SEEDB", []string{}},
-	} {
+	require := func(projects string, want []string) {
+		t.Helper()
 		var targets []string
-		if err := contentIssueRequest(t.Context(), database, row.projects, func(tx pgx.Tx) error {
+		if err := contentIssueRequest(t.Context(), database, projects, func(tx pgx.Tx) error {
 			return tx.QueryRow(t.Context(), `select coalesce(array_agg(target_key), '{}') from issue_links`).Scan(&targets)
-		}); err != nil || !slices.Equal(targets, row.want) {
-			t.Fatalf("reader of %s sees targets %v (%v), want %v", row.projects, targets, err, row.want)
+		}); err != nil || !slices.Equal(targets, want) {
+			t.Fatalf("reader of %s sees targets %v (%v), want %v", projects, targets, err, want)
 		}
 	}
-	contentExec(t, database, `update issues set project_key = 'GAMMA' where key = 'KEYCASE-2'`)
+	require("SEEDA,SEEDB", []string{"KEYCASE-2"})
+	require("SEEDA", []string{})
+	require("SEEDB", []string{})
+	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-3', 'GAMMA', 3, 'replacement blocker', '00000000000000000003', '{"kind":"user","id":"carol"}')`)
+	contentExec(t, database, `delete from issue_links where issue_key = 'KEYCASE-1' and kind = 'blocked_by' and target_key <> 'KEYCASE-3'`)
+	contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('KEYCASE-1', 'blocked_by', 'KEYCASE-3')`)
 	contentWant(t, database, `select project_key || ':' || target_project_key from issue_links`, "SEEDA:GAMMA")
+	require("SEEDA,SEEDB", []string{})
+	require("GAMMA,SEEDA", []string{"KEYCASE-3"})
 }
 
 func TestExternalLinkRequestsKeepTheirServerCheckReadObligations(t *testing.T) {
@@ -242,13 +239,7 @@ func TestExternalLinkRequestsKeepTheirServerCheckReadObligations(t *testing.T) {
 	}
 	contentWant(t, database, `select count(*)::text from check_states_owed where issue_key = 'KEYCASE-1'`, "1")
 	if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
-		var count int
-		if err := tx.QueryRow(t.Context(), `select count(*) from check_states_owed`).Scan(&count); err != nil {
-			return err
-		}
-		if count != 0 {
-			t.Fatalf("request reads %d server check obligations, want none", count)
-		}
+		requireClosedToRequest(t, tx, "check_states_owed")
 		_, err := tx.Exec(t.Context(), `delete from issue_external_links where issue_key = 'KEYCASE-1'`)
 		return err
 	}); err != nil {
@@ -267,4 +258,32 @@ func contentIssueRequest(ctx context.Context, database *Store, projects string, 
 		}
 		return read(tx)
 	})
+}
+
+func asCredential(ctx context.Context, tx pgx.Tx, person, project string) error {
+	var sees []string
+	if err := tx.QueryRow(ctx, `select array_agg(key) from projects`).Scan(&sees); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+		return err
+	}
+	return SetViewer(ctx, tx, Viewer{Person: person, HeldTo: project, Sees: sees, Open: true})
+}
+
+func contentCredentialWrite(t *testing.T, database *Store, person, project, statement string, args ...any) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if err := asCredential(ctx, tx, person, project); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, statement, args...)
+		if err == nil && tag.RowsAffected() != 1 {
+			err = fmt.Errorf("changed %d rows, want one", tag.RowsAffected())
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("write as %s with the credential of %q: %s: %v", person, project, statement, err)
+	}
 }

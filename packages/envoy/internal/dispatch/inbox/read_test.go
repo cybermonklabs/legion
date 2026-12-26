@@ -463,6 +463,45 @@ func TestReadRowsAreTheReadersOwn(t *testing.T) {
 	}
 }
 
+func TestReadAnswersOnlyTheAsksARequestNames(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	for _, test := range []struct {
+		name    string
+		askIDs  []string
+		want    []string
+		waiting int
+	}{
+		{"no list", nil, []string{s.mine[0], s.mine[1], s.others[0]}, 2},
+		{"an empty list", []string{}, nil, 0},
+		{"one of the reader's asks and bob's", []string{s.mine[1], s.others[0]}, []string{s.mine[1], s.others[0]}, 1},
+	} {
+		for _, countsOnly := range []bool{false, true} {
+			r := request(t, alice, inbox.WaitingOnAnyone, inbox.StateInbox)
+			r.AskIDs, r.CountsOnly = test.askIDs, countsOnly
+			page := read(t, s.db.Pool, r)
+			if counts := page.Counts; counts.AsksWaiting != test.waiting || counts.ThreadsUnread != 2 {
+				t.Errorf("%s, counts only %t: counts %+v, want %d asks waiting and 2 unread threads", test.name, countsOnly, counts, test.waiting)
+			}
+			if countsOnly {
+				continue
+			}
+			var got []string
+			for _, row := range page.Asks {
+				got = append(got, row.ID)
+			}
+			slices.Sort(got)
+			slices.Sort(test.want)
+			if !slices.Equal(got, test.want) {
+				t.Errorf("%s: asks %v, want %v", test.name, got, test.want)
+			}
+			if entries := len(test.want) + 3; len(page.Entries) != entries || page.Total != entries {
+				t.Errorf("%s: %d entries and total %d, want %d of each", test.name, len(page.Entries), page.Total, entries)
+			}
+		}
+	}
+}
+
 func TestReadCounts(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)

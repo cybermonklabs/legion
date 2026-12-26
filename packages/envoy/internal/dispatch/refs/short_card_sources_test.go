@@ -242,6 +242,7 @@ func TestShortCardMetadataRequiresItsCallerReadableRun(t *testing.T) {
 	database := storetest.Open(t)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		createReferenceProject(t, tx, "META")
+		createReferenceProject(t, tx, "OTHER")
 		_, err := tx.Exec(ctx, `insert into people (email, member_kind) values ('alice', 'full')
 			on conflict (email) do update set member_kind=excluded.member_kind`)
 		return err
@@ -261,7 +262,7 @@ func TestShortCardMetadataRequiresItsCallerReadableRun(t *testing.T) {
 	}
 	requests := storetest.Request(t, database)
 	target := Target{Kind: graphstore.KindInteraction, ID: run}
-	check := func(want bool) {
+	checkViewed := func(viewed, unviewed bool) {
 		t.Helper()
 		resolved := replayReader(t, ctx, database.Pool, author)
 		readCtx := store.WithViewer(ctx, store.Viewer{Person: resolved.Viewer.Person,
@@ -270,20 +271,25 @@ func TestShortCardMetadataRequiresItsCallerReadableRun(t *testing.T) {
 			name string
 			q    store.Queryer
 			who  model.Actor
+			want bool
 		}{
-			{"request role without attached viewer", requests.Pool, author},
-			{"request role with attached viewer", requests.Pool, resolved},
-			{"owner transport with attached viewer", database.Pool, resolved},
+			{"request role without attached viewer", requests.Pool, author, unviewed},
+			{"request role with attached viewer", requests.Pool, resolved, viewed},
+			{"owner transport with attached viewer", database.Pool, resolved, viewed},
 		} {
 			nodes, err := Nodes(readCtx, test.q, test.who, []Target{target})
 			if err != nil {
 				t.Fatalf("%s: %v", test.name, err)
 			}
 			node, found := nodes[target]
-			if found != want {
-				t.Fatalf("%s found=%t node=%+v, want %t", test.name, found, node, want)
+			if found != test.want {
+				t.Fatalf("%s found=%t node=%+v, want %t", test.name, found, node, test.want)
 			}
 		}
+	}
+	check := func(want bool) {
+		t.Helper()
+		checkViewed(want, want)
 	}
 	check(true)
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility='private', owner='bob' where key='META'`); err != nil {
@@ -295,6 +301,10 @@ func TestShortCardMetadataRequiresItsCallerReadableRun(t *testing.T) {
 	}
 	check(true)
 	if _, err := database.Pool.Exec(ctx, `delete from going_requests where id=$1`, run); err != nil {
+		t.Fatal(err)
+	}
+	checkViewed(true, false)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility='private', owner='bob' where key='OTHER'`); err != nil {
 		t.Fatal(err)
 	}
 	check(false)

@@ -599,12 +599,12 @@ func topLevelMember(body []byte, name string) (start, end int, found bool) {
 }
 
 func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
-	kind := ""
+	var kind, keys string
 	switch fresh.(type) {
 	case shapedComment, model.Comment:
-		kind = "comment.created"
+		kind, keys = "comment.created", "dispatch_comment_created_event_keys"
 	case shapedMessage, model.Message:
-		kind = "message.created"
+		kind, keys = "message.created", "dispatch_message_state_event_keys"
 	default:
 		return nil
 	}
@@ -616,7 +616,8 @@ func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	var eventID int64
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select id from events where issue_key is not distinct from $2
-		  and artifact_id is not distinct from $3::uuid and type = $4 and payload->>'id' = $1
+		  and artifact_id is not distinct from $3::uuid and type = $4
+		  and id = any(array(select found.id from public.`+keys+`(array[$1::text]) found))
 		order by id desc limit 1
 	`, id, issue, artifact, kind).Scan(&eventID)
 	if err != nil {

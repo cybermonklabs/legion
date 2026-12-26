@@ -174,17 +174,33 @@ func (list *longCommentList) grow(t *testing.T, n int) {
 	list.world.settle(t)
 }
 
-// A comment list's validator and the update of a kept list must not examine more application rows
-// as untouched comments accumulate. Count every relation scan outside the system catalogs,
-// including rejected rows and repeated loops, rather than rows returned: a selective answer can
-// still scan the list. Buffer counts include backend-local catalog cache work that varies
-// independently of list length, while a full scan of a compact list can fit within the buffer
-// allowance. The row count detects that work even when the logged buffer totals do not.
+// A comment list's validator and the update of a kept list read as much of the database for a list
+// eight times as long. The validator reads the list's watermark alone, which every write a
+// comment's document is decided from raises (20261221224053_comment_list_scope_marks), and no
+// comment; the update reads the comments marked since the kept list and nothing of the others. So a
+// 304 and a read after one comment is posted each touch the same buffers, give or take a page of an
+// index grown deeper, whether the issue holds 60 comments or 480: what a reader polling a large issue
+// pays does not grow with it. Each read is counted on the statements it sends, each run again under
+// EXPLAIN (readListWork), so the count does not hang on the machine's load. A connection that first
+// runs the list's stamp reads some 130 catalogue pages more for the names in it, so each statement
+// counts at its second run on one connection. The rows examined are held as well: a read of every
+// comment of a compact list fits in the buffers allowed.
 func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) {
 	t.Parallel()
 	list := newLongCommentList(t, "COSTL")
-	pool, target := list.database.Pool, list.target
+	target := list.target
 	type cost struct{ conditional, update listReadCost }
+	work := func() listReadCost {
+		t.Helper()
+		sent := list.recorder.take()
+		connection, err := list.database.Pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatalf("take a connection to explain the read on: %v", err)
+		}
+		defer connection.Release()
+		readListWork(t, connection, sent, true)
+		return readListWork(t, connection, sent, true)
+	}
 	measure := func(n int) cost {
 		t.Helper()
 		list.grow(t, n)
@@ -195,7 +211,7 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 			t.Fatalf("GET %s of %d comments with the validator just given: status=%d, want 304", target, list.held, conditional.Code)
 		}
 		var measured cost
-		measured.conditional = readListWork(t, pool, list.recorder.take(), true)
+		measured.conditional = work()
 		list.world.comment(t, map[string]any{"body": "One more."})
 		list.held++
 		list.world.settle(t)
@@ -203,14 +219,20 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 		if updated.Code != http.StatusOK {
 			t.Fatalf("GET %s of %d comments after one more: status=%d, want 200", target, list.held, updated.Code)
 		}
-		if list.served.commentLists.get(commentListKey{owner: list.world.issue, trees: true, sight: commentListSight(t, list.served, "alice")}) == nil {
+		if list.served.commentLists.get(commentListKey{owner: list.world.issue, trees: true}) == nil {
 			t.Fatalf("GET %s of %d comments kept no list, so no update was measured", target, list.held)
 		}
-		measured.update = readListWork(t, pool, list.recorder.take(), true)
+		measured.update = work()
 		return measured
 	}
 	short, long := measure(60), measure(480)
 	const slack = 64
+	if long.conditional.buffers > short.conditional.buffers+slack {
+		t.Errorf("a 304 reads %d buffers of a list of %d comments and %d of one of about 60: the validator reads the comments", long.conditional.buffers, list.held, short.conditional.buffers)
+	}
+	if long.update.buffers > short.update.buffers+slack {
+		t.Errorf("an update after one comment reads %d buffers of a list of %d comments and %d of one of about 60: the update reads comments no mark names", long.update.buffers, list.held, short.update.buffers)
+	}
 	if long.conditional.rows > short.conditional.rows+slack {
 		t.Errorf("a 304 examines %.0f rows of a list of %d comments and %.0f of one of about 60: the validator reads the comments",
 			long.conditional.rows, list.held, short.conditional.rows)
@@ -334,13 +356,16 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentOfTheBlockAReplyQuotes(t *t
 	readers := map[string]model.Actor{"alice": privateNodeAuthor(), "bob": privateNodeReader()}
 	quoted := map[string]string{"alice": `"` + private.Artifact.ID + `"`, "bob": "null"}
 
-	ctx := store.WithSystemWork(t.Context())
-	basis, err := served.readCommentListBasis(ctx, issueOwner(world.issue))
+	everybody := served.commentListWarmReader(served.lifetime)
+	basis, err := served.readCommentListBasis(everybody, issueOwner(world.issue))
 	if err != nil {
 		t.Fatalf("read the list's basis: %v", err)
 	}
-	if _, err := served.commentListAnswer(ctx, everyReader, issueOwner(world.issue), "", world.issue, true, basis); err != nil {
+	if _, err := served.commentListAnswer(everybody, everyReader, issueOwner(world.issue), "", world.issue, true, basis); err != nil {
 		t.Fatalf("warm the list as every reader: %v", err)
+	}
+	if served.commentLists.get(commentListKey{owner: world.issue, trees: true}) == nil {
+		t.Fatal("the warmed list is not the one that everybody shares")
 	}
 	etags := map[string]string{}
 	for index, login := range []string{"alice", "bob", "alice", "bob", "bob", "alice"} {
@@ -394,7 +419,7 @@ func TestARequestWriterInvalidatesAKeptCommentListWhoseDependentsAreHidden(t *te
 	if got := questionDocumentOf(t, beforeBody, root, "alice's list before the anchor changed"); got != first.Artifact.ID {
 		t.Fatalf("the root names %s before the write, want %s", got, first.Artifact.ID)
 	}
-	key := commentListKey{owner: world.issue, trees: true, sight: commentListSight(t, served, "alice")}
+	key := commentListKey{owner: world.issue, trees: true}
 	before := served.commentLists.get(key)
 	if before == nil || keptRowOf(before, root) == nil || keptRowOf(before, reply) == nil || keptRowOf(before, unrelated) == nil {
 		t.Fatal("alice's read kept no complete comment list")

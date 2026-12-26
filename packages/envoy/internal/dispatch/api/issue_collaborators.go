@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -137,6 +138,10 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 		return issueCollaborators{}, err
 	}
 	defer tx.Rollback(ctx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return issueCollaborators{}, err
+	}
 	var assignee *string
 	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
 		return issueCollaborators{}, err
@@ -157,11 +162,14 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 		return issueCollaborators{}, fmt.Errorf("read issue role holders by session: %w", err)
 	}
 	held.addStored(stored.Holders...)
-	if err := tx.Commit(ctx); err != nil {
+	if err := dropHiddenCollaborators(ctx, tx, viewer, sessions, held); err != nil {
 		return issueCollaborators{}, err
 	}
-	agents, err := s.collaboratorAgents(ctx, sessions, roleHolderAgentsOf(key, held))
+	agents, err := s.collaboratorAgents(ctx, tx, viewer, sessions, roleHolderAgentsOf(key, held))
 	if err != nil {
+		return issueCollaborators{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return issueCollaborators{}, err
 	}
 	return issueCollaborators{
@@ -170,6 +178,30 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 		Agents:         agents,
 		LegionRegistry: legionRegistryOK,
 	}, nil
+}
+
+func dropHiddenCollaborators(
+	ctx context.Context, q store.Queryer, viewer model.Viewer, sessions map[string]*collaboratorTally, held collaboratorRoleHolders,
+) error {
+	if viewerSeesEveryRow(viewer) {
+		return nil
+	}
+	ids := make([]string, 0, len(sessions)+len(held))
+	for id := range sessions {
+		ids = append(ids, id)
+	}
+	for pair := range held {
+		if _, tallied := sessions[pair.Session]; !tallied {
+			ids = append(ids, pair.Session)
+		}
+	}
+	seen, err := visibleSessions(ctx, q, ids, viewer)
+	if err != nil {
+		return fmt.Errorf("read which collaborators the caller sees: %w", err)
+	}
+	maps.DeleteFunc(sessions, func(id string, _ *collaboratorTally) bool { return !seen[id] })
+	maps.DeleteFunc(held, func(pair issueRoleHolder, _ collaboratorRoleHolderRecord) bool { return !seen[pair.Session] })
+	return nil
 }
 
 func tallyCollaboratorEvents(
@@ -309,7 +341,8 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 }
 
 func (s *server) collaboratorAgents(
-	ctx context.Context, sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent,
+	ctx context.Context, q store.Queryer, viewer model.Viewer,
+	sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent,
 ) ([]collaboratorAgent, error) {
 	chosen := make(map[string]int, len(roleHolderAgents))
 	for index, entry := range roleHolderAgents {
@@ -348,16 +381,23 @@ func (s *server) collaboratorAgents(
 	for index, agent := range agents {
 		ids[index] = agent.SessionID
 	}
-	titles, err := delivery.ResolveSessionTitles(ctx, s.deps.Store.Pool, ids)
+	titles, err := s.collaboratorTitles(ctx, q, viewer, ids)
 	if err != nil {
 		return nil, fmt.Errorf("resolve collaborator titles: %w", err)
 	}
 	for index := range agents {
-		if title, ok := titles[agents[index].SessionID]; ok {
+		if title := titles[agents[index].SessionID]; title != "" {
 			agents[index].Title = &title
 		}
 	}
 	return agents, nil
+}
+
+func (s *server) collaboratorTitles(ctx context.Context, q store.Queryer, viewer model.Viewer, ids []string) (map[string]string, error) {
+	if viewerSeesEveryRow(viewer) || len(ids) == 0 {
+		return delivery.ResolveSessionTitles(ctx, q, ids)
+	}
+	return s.visibleSessionTitlesOn(ctx, q, ids)
 }
 
 func newCollaboratorAgent(id string, tally *collaboratorTally) collaboratorAgent {

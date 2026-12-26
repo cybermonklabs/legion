@@ -359,16 +359,16 @@ func refuseHiddenResultProject(ctx context.Context, q queryer, caller, project s
 
 func refuseHiddenResultCheck(ctx context.Context, q queryer, caller, checkIssue, value string) error {
 	var project string
-	var private bool
+	var private, found bool
 	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
 		var err error
-		project, private, err = issueProject(ctx, q, checkIssue)
+		project, private, found, err = issueProject(ctx, q, checkIssue)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	if project == "" {
+	if !found {
 		return unknownCheck(value)
 	}
 	return refuseHiddenResultProject(ctx, q, caller, project, private, value)
@@ -582,7 +582,7 @@ func (s *server) recordResultUnderOwnerLocks(
 		return recordedCheckResult{}, err
 	}
 	if input.CarriedFrom != nil {
-		if err := keepGoingCopyProtection(ctx, tx, "check_results", result.ID, input.carryProtection); err != nil {
+		if err := keepGoingCopyProtection(ctx, tx, keepCheckResultProtection, result.ID, input.carryProtection); err != nil {
 			return recordedCheckResult{}, err
 		}
 	}

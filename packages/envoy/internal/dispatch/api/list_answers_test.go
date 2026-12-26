@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -796,5 +797,91 @@ func TestAnEventPagesAskCountsLeaveOutAHiddenProjectsReferences(t *testing.T) {
 			}
 			requireEventAskBacklinkCount(t, listRead(t, rig.handler, path, listReadOptions{login: "bob", etag: alice.Header().Get("ETag")}), ask.ID, 1)
 		})
+	}
+}
+
+func TestCommentValidatorsFollowOnePersonsMembershipWithTheSameProjects(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory(), settle: time.Hour})
+	issue := rig.issue(t, brokerTestProject, "Same reader membership change", nil)
+	document := createProjectDocument(t, rig.handler, brokerTestProject, "Same reader comment list", "# Shared\n")
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	seedMember(t, rig.database, rig.deps, "carol", "full", "")
+	file := uploadConversationFile(t, rig, "carol", "membership-source.txt", "Carol's personal source.")
+	source := createdID(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+file.Artifact.ID+"/comments",
+		map[string]any{"body": "Carol's personal quote."}, "carol"))
+	for _, target := range []string{"/api/v1/issues/" + issue + "/comments", "/api/v1/artifacts/" + document.ID + "/comments"} {
+		requireTaken(t, "write the visible comment", dispatchRequest(t, rig.handler, http.MethodPost, target,
+			map[string]any{"body": "Visible to the same reader."}, "bob"), http.StatusCreated)
+	}
+	quotedIssue, quotedDocument := uuid.NewString(), uuid.NewString()
+	seedExec(t, rig.database, "a project issue comment retaining personal source protection", `
+		insert into comments (id, issue_key, author, body, answers, replies_to_quote)
+		values ($1::uuid, $2, '{"kind":"user","id":"bob"}', 'Copied personal issue words.', $3::uuid, 'Carol personal quote')`,
+		quotedIssue, issue, source)
+	seedExec(t, rig.database, "a project document comment retaining personal source protection", `
+		insert into comments (id, artifact_id, author, body, answers, replies_to_quote)
+		values ($1::uuid, $2::uuid, '{"kind":"user","id":"bob"}', 'Copied personal document words.', $3::uuid, 'Carol personal quote')`,
+		quotedDocument, document.ID, source)
+	rig.makePrivate(t)
+	full, err := access.Resolve(t.Context(), rig.database.Pool, model.BrowserActor("bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range full.Sees {
+		seedMember(t, rig.database, rig.deps, "bob", "full", project)
+	}
+	full, err = access.Resolve(t.Context(), rig.database.Pool, model.BrowserActor("bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{
+		"/api/v1/issues/" + issue + "/comments",
+		"/api/v2/issues/" + issue + "/comments",
+		"/api/v1/artifacts/" + document.ID + "/comments",
+		"/api/v2/artifacts/" + document.ID + "/comments",
+	}
+	tags := map[string]string{}
+	assert := func(path string, response *httptest.ResponseRecorder, copied bool) {
+		t.Helper()
+		requireTaken(t, "read membership-specific comments", response, http.StatusOK)
+		secret := "Copied personal issue words."
+		if strings.Contains(path, "/artifacts/") {
+			secret = "Copied personal document words."
+		}
+		if strings.Contains(response.Body.String(), secret) != copied || !strings.Contains(response.Body.String(), "Visible to the same reader.") {
+			t.Fatalf("same-person comment projection copied=%t at %s: %s", copied, path, response.Body)
+		}
+	}
+	for _, path := range paths {
+		response := listRead(t, rig.handler, path, listReadOptions{login: "bob"})
+		assert(path, response, true)
+		tags[path] = listETagOf(t, response, "full member's comment page")
+		assert(path, listRead(t, rig.handler, path, listReadOptions{login: "bob"}), true)
+		requireNotModified(t, listRead(t, rig.handler, path, listReadOptions{login: "bob", etag: tags[path]}), tags[path], "unchanged full membership")
+	}
+	seedMember(t, rig.database, rig.deps, "bob", "restricted", "")
+	limited, err := access.Resolve(t.Context(), rig.database.Pool, model.BrowserActor("bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !full.Open || full.Restricted || limited.Open || !limited.Restricted || !slices.Equal(full.Sees, limited.Sees) {
+		t.Fatalf("need one person with changed membership and unchanged projects: full=%+v limited=%+v", full, limited)
+	}
+	limitedTags := map[string]string{}
+	for _, path := range paths {
+		answered := rig.served.listAnswers.answered()
+		response := listRead(t, rig.handler, path, listReadOptions{login: "bob", etag: tags[path]})
+		assert(path, response, false)
+		limitedTags[path] = listETagOf(t, response, "limited member's comment page")
+		if limitedTags[path] == tags[path] || rig.served.listAnswers.answered() != answered {
+			t.Fatal("changed membership reused the full member's validator or kept bytes")
+		}
+		assert(path, listRead(t, rig.handler, path, listReadOptions{login: "bob"}), false)
+		requireNotModified(t, listRead(t, rig.handler, path, listReadOptions{login: "bob", etag: limitedTags[path]}), limitedTags[path], "unchanged limited membership")
+	}
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	for _, path := range paths {
+		assert(path, listRead(t, rig.handler, path, listReadOptions{login: "bob", etag: limitedTags[path]}), true)
 	}
 }

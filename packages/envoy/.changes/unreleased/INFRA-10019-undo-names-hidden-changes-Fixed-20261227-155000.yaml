@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Where a project is private, `PUT /api/v2/going-runs/{id}/reversal` reverses the changes whose items the person can see and says how many others it left out, in `unavailable`: changes of an item that does not exist or is not available to the person, and changes that link one. If that is every change of the run, the undo is refused with `409 GOING_PLAN_CHANGED`. It answered `200` with no lines before.
+time: 2026-12-27T15:50:00Z
+custom:
+  Issue: INFRA-10019

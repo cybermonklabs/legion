@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -379,7 +380,7 @@ func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.A
 	judge := &specFormJudge{
 		form: f, q: q, lock: act == specform.ActApproval || act == specform.ActParentApproval,
 		skip: map[string]bool{}, approved: map[string]approvedSpec{},
-		defined: map[string][]requestTerm{}, governing: map[string][]requestTerm{},
+		defined: map[string][]specform.Term{}, governing: map[string][]specform.Term{},
 	}
 	for _, document := range documents {
 		judge.skip[document.ArtifactID] = true
@@ -397,6 +398,7 @@ func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.A
 		document := specFormDocument{artifact: artifact, version: named.Version, specScope: scope}
 		var extracted *specform.Extracted
 		if scope.inScope() || act == actRead {
+			noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: artifact.ID})
 			texts, err := judge.read(ctx, &document)
 			if err != nil {
 				return specFormResult{}, err
@@ -427,9 +429,23 @@ func (f SpecForm) refuseSpecForm(ctx context.Context, tx pgx.Tx, documents []mod
 		if err != nil {
 			return specFormResult{}, err
 		}
+		held.noteSources(ctx)
 		return result, held
 	}
 	return result, nil
+}
+
+// noteSources notes each document whose terms the refusal quotes, beside the documents of its
+// request. heldTo has taken out those that the caller may not read.
+func (r *specFormRefusal) noteSources(ctx context.Context) {
+	for _, finding := range r.findings {
+		if finding.Source != "" {
+			noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: finding.Source})
+		}
+	}
+	for _, unread := range r.unread {
+		noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: unread.ArtifactID})
+	}
 }
 
 // (refuseSpecForm at ActApproval): a text of one of those documents that breaks the form refuses
@@ -480,13 +496,8 @@ type specFormJudge struct {
 	base           *specform.Context
 	namesByProject map[string][]string
 	approved       map[string]approvedSpec
-	defined        map[string][]requestTerm
-	governing      map[string][]requestTerm
-}
-
-type requestTerm struct {
-	artifactID string
-	specform.Term
+	defined        map[string][]specform.Term
+	governing      map[string][]specform.Term
 }
 
 func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (specform.Extracted, error) {
@@ -507,8 +518,8 @@ func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (s
 	if document.root != nil {
 		where := listedWhere(document.artifact.Name, document.version, *document.artifact.IssueKey)
 		for _, term := range extracted.Terms {
-			term.Where, term.Issue = where, *document.artifact.IssueKey
-			j.defined[*document.root] = append(j.defined[*document.root], requestTerm{artifactID: document.artifact.ID, Term: term})
+			term.Where, term.Issue, term.Source = where, *document.artifact.IssueKey, document.artifact.ID
+			j.defined[*document.root] = append(j.defined[*document.root], term)
 		}
 	}
 	return extracted, nil
@@ -532,13 +543,13 @@ func (j *specFormJudge) judge(ctx context.Context, document *specFormDocument, e
 		}
 		context.SystemNames = approved.systemNames(j.skip)
 		for _, governing := range j.governingUnder(*document.root, approved) {
-			if governing.artifactID != document.artifact.ID {
-				compared = append(compared, governing.Term)
+			if governing.Source != document.artifact.ID {
+				compared = append(compared, governing)
 			}
 		}
 		for _, other := range j.defined[*document.root] {
-			if other.artifactID != document.artifact.ID {
-				defined = append(defined, other.Term)
+			if other.Source != document.artifact.ID {
+				defined = append(defined, other)
 			}
 		}
 		document.list = approved.read()
@@ -639,7 +650,7 @@ func specFormMarkdown(ctx context.Context, q queryer, artifact model.Artifact, v
 	return stored.Text, stored.SchemaVersion, nil
 }
 
-func specFormStrings(ctx context.Context, q queryer, query string) ([]string, error) {
+func specFormStrings(ctx context.Context, q store.Queryer, query string) ([]string, error) {
 	rows, err := q.Query(ctx, query)
 	if err != nil {
 		return nil, err

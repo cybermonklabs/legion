@@ -61,7 +61,8 @@ func (h *goingEvidenceSnapshotTrace) TraceBatchStart(ctx context.Context, conn *
 	return ctx
 }
 
-func (*goingEvidenceSnapshotTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (*goingEvidenceSnapshotTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+}
 
 func (h *goingEvidenceSnapshotTrace) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
 	h.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{})

@@ -52,6 +52,10 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 }
 
 func (s *server) writeProjectedStatusChange(w http.ResponseWriter, r *http.Request, status int, answer any) {
+	if !viewerHidesRows(r.Context()) {
+		WriteJSON(w, status, answer)
+		return
+	}
 	encoded, err := json.Marshal(answer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

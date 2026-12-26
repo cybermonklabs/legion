@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 
 go_library(
     name = "storewriters",
-    srcs = ["storewriters.go"],
+    srcs = [
+        "protection_maintenance.go",
+        "storewriters.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/lint/storewriters",
     visibility = [
         "//bazel/go:__pkg__",
@@ -20,10 +23,11 @@ go_library(
 go_analysis_test(
     name = "storewriters_test",
     size = "small",
-    srcs = ["storewriters_test.go"],
-    data = glob(["testdata/**"]),
-    deps = [
-        ":storewriters",
-        "@org_golang_x_tools//go/analysis/analysistest",
+    srcs = [
+        "protection_maintenance_test.go",
+        "storewriters_test.go",
     ],
+    data = glob(["testdata/**"]),
+    embed = [":storewriters"],
+    deps = ["@org_golang_x_tools//go/analysis/analysistest"],
 )

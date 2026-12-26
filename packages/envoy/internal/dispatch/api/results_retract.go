@@ -205,7 +205,7 @@ func refuseRetractionOfUncoveredCheck(ctx context.Context, q queryer, caller, ch
 	return nil
 }
 
-func projectOfRetractedCheck(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
+func projectOfRetractedCheck(ctx context.Context, q store.Queryer, r *http.Request) (project string, private, found bool, err error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
 		from check_results c

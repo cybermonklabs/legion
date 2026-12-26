@@ -322,7 +322,7 @@ func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 		values ($1, $2, 'rewriting', $3, $4)`, id, run.run, askedBy, original); err != nil {
 		t.Fatalf("seed the ask's running rewrite: %v", err)
 	}
-	tx, err := w.rig.served.begin(t.Context())
+	tx, err := w.raw.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	}
 	rewritten := subject.Text
 	rewritten.Body += " Read the original wording."
-	_, refusal, err := w.rig.served.applyAskRewrite(t.Context(), run, subject.Text, rewritten,
+	_, refusal, err := w.rig.served.applyAskRewrite(w.rig.served.postContext(), run, subject.Text, rewritten,
 		model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: person})
 	if err != nil || refusal != "" {
 		t.Fatalf("seed the rewritten ask: refusal=%q error=%v", refusal, err)

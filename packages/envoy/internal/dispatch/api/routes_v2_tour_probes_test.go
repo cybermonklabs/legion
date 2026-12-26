@@ -97,6 +97,20 @@ func sessionOwnerRows(t *testing.T, database *store.Store) map[string]bool {
 	return held
 }
 
+// otherAgentSessions is agent_sessions' fingerprint without the session that tie names: the server
+// records a proven session's use with its tie, before the request is read.
+func otherAgentSessions(t *testing.T, database *store.Store, tie string) string {
+	t.Helper()
+	session, _, _ := strings.Cut(tie, " ")
+	var fingerprint string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) || ':' || coalesce(sum(hashtextextended(s::text, 0)), 0) from agent_sessions s where s.id <> $1`,
+		session).Scan(&fingerprint); err != nil {
+		t.Fatalf("read agent_sessions: %v", err)
+	}
+	return fingerprint
+}
+
 func refusedWriteProblems(before, after map[string]string, proofsBefore, proofsAfter map[dpopProof]bool, ownersBefore, ownersAfter map[string]bool, proof dpopProof, carried bool, wantTie string) []string {
 	var problems []string
 	for _, table := range slices.Sorted(maps.Keys(after)) {

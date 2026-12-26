@@ -25,7 +25,7 @@ const failSecondAskMark = `
 		end if;
 		return null;
 	end $$;
-	create trigger fail_second_ask_mark before update on asks
+	create trigger fail_second_ask_mark before update of node_kind on asks
 		for each statement execute function fail_second_ask_mark();`
 
 // If this test fails because it is brittle, delete it.

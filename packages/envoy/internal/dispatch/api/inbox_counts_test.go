@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -386,7 +385,7 @@ func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 		t.Fatalf("store the conversation ask: %v", err)
 	}
 	var recipients []model.WriteRecipient
-	if err := server.addRecordedWriteRecipients(t.Context(), model.Event{
+	if err := server.addRecordedWriteRecipients(store.WithSystemWork(t.Context()), model.Event{
 		Type: "ask.opened", Payload: map[string]any{"id": askID},
 	}, func(recipient model.WriteRecipient) {
 		recipients = append(recipients, recipient)
@@ -520,10 +519,12 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	checkUnread(public, true)
 	checkUnread(private, true)
 	seedMember(t, database, deps, "bob", "restricted", "")
-	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies?limit=1", nil, "bob"); response.Code != http.StatusForbidden ||
-		!strings.Contains(response.Body.String(), apicode.RestrictedMember.Name()) {
-		t.Errorf("a restricted member's read of its replies answered %d %s, want the gate's 403 %s",
-			response.Code, response.Body.String(), apicode.RestrictedMember.Name())
+	if page := getMyReplies(t, handler, "bob", "?limit=1"); page.Total != 0 || len(page.Rows) != 0 {
+		t.Errorf("a limited member with no projects reads replies %+v and total %d, want none", page.Rows, page.Total)
+	}
+	seedMember(t, database, deps, "bob", "restricted", countsPublicProject)
+	if page := getMyReplies(t, handler, "bob", "?limit=1"); page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].ThreadID != public {
+		t.Errorf("a limited member of the public project reads replies %+v and total %d, want only %s", page.Rows, page.Total, public)
 	}
 	seedMember(t, database, deps, "bob", "full", "")
 	held := beginGateHold(t, database, "Bob's Inbox marks")

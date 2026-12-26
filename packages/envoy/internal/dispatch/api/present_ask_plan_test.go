@@ -2,23 +2,20 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
-
-const askPayloadIndex = "events_ask_payload_id"
 
 // If this test fails because it is brittle, delete it.
 func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
@@ -43,8 +40,10 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("mark the answer delivered: %s, %v", tag, err)
 	}
-	types := asof.AskStateTypes()
-	seedExec(t, db, "outside asks and all their state event types", `
+	// The follower reads search comment and follow events too. Without rows of those types, their small partial
+	// indexes cost less than the ids that the functions give.
+	types := append(asof.AskStateTypes(), "comment.created", "ask.follower_added")
+	seedExec(t, db, "outside asks and the event types that an ask's reads search", `
 		with other_asks as (
 			insert into asks (id, issue_key, author, question, options)
 			select md5('outside ask ' || n)::uuid, $1, '{"kind":"user","id":"alice"}', 'An unrelated ask', '[]'
@@ -52,7 +51,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		)
 		insert into events (issue_key, seq, type, actor, payload, notify)
 		select i.key, i.last_seq + row_number() over (), s.type, '{"kind":"user","id":"alice"}',
-		       jsonb_build_object('id', a.id), false
+		       jsonb_build_object('id', a.id, 'ask_id', a.id), false
 		from issues i cross join other_asks a cross join unnest($2::text[]) as s(type)
 		where i.key = $1`, noise.Key, types)
 	if err := testdb.ExecSetupMaintenance(ctx, db.Pool, `analyze events`); err != nil {
@@ -82,75 +81,43 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		}
 	}
 	statements := probe.recorded()
-	explain := func(q explaintest.Queryer, index string, payloadKeys *explaintest.IndexKeys) int {
+	requirePresentKeys := func(t testing.TB, plan json.RawMessage, subject string) {
 		t.Helper()
-		readEvents := map[string]int{}
-		indexUses := 0
-		for _, s := range statements {
-			if !planned(s.sql) {
-				continue
-			}
-			var raw []byte
-			if err := q.QueryRow(ctx, "explain (format json) "+s.sql, dismissedScaleArgs(s.args)...).Scan(&raw); err != nil {
-				t.Fatalf("%s: explain %s: %v", s.read.route, s.sql, err)
-			}
-			plan := explaintest.OnePlan(t, raw)
-			scansEvents := false
-			for _, scan := range explaintest.Nodes(t, plan) {
-				scansEvents = scansEvents || scan.Relation == "events"
-				if scan.Index != index {
-					continue
-				}
-				indexUses++
-				if index == "events_ask_state" {
-					t.Errorf("%s reads %s in statement:\n%s", s.read.route, index, s.sql)
-				} else {
-					t.Logf("control: %s reads %s (%s)", s.read.route, index, scan.Type)
-				}
-			}
-			if scansEvents {
-				readEvents[s.read.route]++
-				if payloadKeys != nil && s.read.route == singleAskRoute {
-					payloadKeys.RequireIndexKeyed(t, plan, askPayloadIndex, s.read.route+": "+s.sql, explaintest.CondRequired)
-				}
-			}
+		if keys := calledEventKeys(t, plan); !slices.Contains(keys, "dispatch_ask_event_keys") || slices.Contains(keys, "dispatch_ask_state_event_keys") {
+			t.Errorf("%s finds its events by %v, want dispatch_ask_event_keys, which searches events_ask_payload_id, and not dispatch_ask_state_event_keys:\n%s",
+				subject, keys, plan)
 		}
-		for _, read := range routes {
-			if readEvents[read.route] == 0 {
-				t.Errorf("%s: no recorded statement planned an events read", read.route)
-			}
+	}
+	readEvents := map[string]int{}
+	for _, s := range statements {
+		if !planned(s.sql) || !strings.Contains(s.sql, "events") {
+			continue
 		}
-		if payloadKeys != nil && readEvents[singleAskRoute] < 3 {
-			t.Errorf("%s: %d statements read events, want at least 3", singleAskRoute, readEvents[singleAskRoute])
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, db.Pool, s.sql, requestSettings, dismissedScaleArgs(s.args)...)
+		if !slices.ContainsFunc(explaintest.Nodes(t, plan), func(node explaintest.Node) bool { return node.Relation == "events" }) {
+			continue
 		}
-		return indexUses
+		readEvents[s.read.route]++
+		subject := s.read.route + ": " + s.sql
+		keys := calledEventKeys(t, plan)
+		// An approval's follower can begin with the hand-back of its ask, a type that events_ask_state alone holds.
+		if !strings.Contains(s.sql, asof.FollowerActorSQL("f")) && (s.read.route == singleAskRoute || len(keys) > 0) {
+			requirePresentKeys(t, plan, subject)
+		}
+		if s.read.route == singleAskRoute {
+			requireEventsByKeys(t, plan, subject, keys...)
+		}
+	}
+	for _, read := range routes {
+		if readEvents[read.route] == 0 {
+			t.Errorf("%s: no recorded statement planned an events read", read.route)
+		}
+	}
+	if readEvents[singleAskRoute] < 3 {
+		t.Errorf("%s: %d statements read events, want at least 3", singleAskRoute, readEvents[singleAskRoute])
 	}
 
-	const twin = "events_ask_state_types_only"
-	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	explain(tx, "events_ask_state", explaintest.NewIndexKeys(tx))
-	if _, err := tx.Exec(ctx, `drop index events_ask_payload_id`); err != nil {
-		t.Fatalf("remove the competing index for both control plans: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
-		t.Fatal(err)
-	}
-	if explain(tx, "events_ask_state", nil) != 0 {
-		return
-	}
-	literals := make([]string, len(types))
-	for i, kind := range types {
-		literals[i] = store.QuoteLiteral(kind)
-	}
-	if _, err := tx.Exec(ctx, `create index `+twin+` on events ((payload->>'id'), id desc)
-		include (created_at) where type in (`+strings.Join(literals, ", ")+")"); err != nil {
-		t.Fatalf("build the type-list-only control index: %v", err)
-	}
-	if explain(tx, twin, nil) == 0 {
-		t.Fatalf("none of the present ask statements chose %s", twin)
-	}
+	atCut := planAsRequest(t, db, `select e.id from `+asof.AskEventsAtCut("$1::text[]", "now()"), []string{ask.ID})
+	explaintest.RequireControlFails(t, "the read of an ask's events at a cut", "the control", "a present read from a read at a cut",
+		atCut, func(t testing.TB) { requirePresentKeys(t, atCut, "the read at a cut") })
 }

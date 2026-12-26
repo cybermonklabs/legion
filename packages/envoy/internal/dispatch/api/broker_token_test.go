@@ -2151,9 +2151,6 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	}
 }
 
-// TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie holds canonical session
-// recording until the broker's first answer expires. Recheck must refuse a revoked credential
-// before whoami or a socket upgrade proceeds.
 func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -2170,11 +2167,18 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 			t.Parallel()
 			fake := clocktest.New(time.Now())
 			rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = fake.Now })
+			seedExec(t, rig.database, "restrict the deployment so the request waits for its tie",
+				`insert into projects (key, name, default_assignee, owner, visibility) values ('PRIVATE', 'Private', 'alice', 'alice', 'private')`)
 			caller := newBrokerCaller(t)
 			const token = "a-token-whose-first-tie-waits"
 			answer := liveNamedTokenAt(caller.jkt, fake.Now())
 			sent := fake.Now()
 			rig.broker.Says(token, answer)
+			if _, err := store.RecordSessionUse(t.Context(), rig.database.Pool, store.SessionUse{
+				Session: answer.Session, Person: answer.Person, Project: brokerTestProject, Projects: answer.Projects, Broker: true,
+			}); err != nil {
+				t.Fatalf("record the session's use before holding its tie: %v", err)
+			}
 
 			hold, err := rig.database.Pool.Begin(t.Context())
 			if err != nil {
@@ -2185,8 +2189,8 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 			if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
 				t.Fatalf("read the holding backend: %v", err)
 			}
-			if _, err := hold.Exec(t.Context(), `lock table public.agent_sessions in access exclusive mode`); err != nil {
-				t.Fatalf("hold canonical session recording: %v", err)
+			if _, err := hold.Exec(t.Context(), `lock table public.session_owners in share mode`); err != nil {
+				t.Fatalf("hold inserts of a session's tie to its person: %v", err)
 			}
 
 			path, handler := "/api/v1/whoami", rig.handler
@@ -2205,12 +2209,13 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 				handler.ServeHTTP(response, request)
 				answered <- response
 			}()
-			testwait.UntilBeforeAnswer(t, "the request's session recording waits on the held table", "the request", answered, func() (bool, bool) {
+			testwait.UntilBeforeAnswer(t, "the request's tie waits on the held session_owners table", "the request", answered, func() (bool, bool) {
 				var waits bool
 				err := hold.QueryRow(t.Context(), `
 					select exists (
 						select 1 from pg_locks
-						where not granted and $1 = any(pg_blocking_pids(pid))
+						where locktype = 'relation' and relation = 'public.session_owners'::regclass
+							and mode = 'RowExclusiveLock' and not granted and $1 = any(pg_blocking_pids(pid))
 					)`, holder).Scan(&waits)
 				return waits, err == nil && waits
 			})
@@ -2223,7 +2228,7 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 				rig.broker.Says(token, liveNamedTokenAt(caller.jkt, released))
 			}
 			if err := hold.Rollback(t.Context()); err != nil {
-				t.Fatalf("release the person's session-owner lock: %v", err)
+				t.Fatalf("release the hold on session ties: %v", err)
 			}
 			response := <-answered
 

@@ -16,6 +16,11 @@ const OwnerReadsVersionAddress OwnerRule = "resolve the address of a visible fil
 // Previous ownership must not hide stale current projections from the writer that replaces it.
 const OwnerCopiesDocumentKeys OwnerRule = "copy a document version's protection to its current projections"
 
+// OwnerMaintainsDocumentAnchors moves the anchors of a document's asks and comments with the text
+// of a permitted write, and finds the rows whose marks a table edit would remove. An anchor that the
+// writer cannot see must follow the text too. The writer is told only of rows its own read returns.
+const OwnerMaintainsDocumentAnchors OwnerRule = "maintain the anchors of a document's asks and comments"
+
 // OwnerMaintainsDocumentWork reads and changes only a permitted document write's compaction
 // and settlement markers. Those server-owned rows must stay hidden from ordinary request SQL.
 const OwnerMaintainsDocumentWork OwnerRule = "maintain an authorized document's owed work"

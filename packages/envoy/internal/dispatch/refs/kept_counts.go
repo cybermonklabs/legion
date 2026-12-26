@@ -140,7 +140,7 @@ func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []strin
 		select coalesce(array_agg(asked.id), '{}') as ids from unnest($1::text[]) asked (id)
 		where not exists (select 1 from stored s where s.id = asked.id)
 	)`
-		live = strings.ReplaceAll(live, `any($1)`, `any((select missing.ids from missing)::text[])`)
+		live = strings.ReplaceAll(live, `$1`, `(select missing.ids from missing)::text[]`)
 		gate = `not exists (select 1 from stored s where s.id = live.to_id)
 			and cardinality((select missing.ids from missing)) > 0`
 	}

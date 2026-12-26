@@ -12,81 +12,89 @@ import (
 )
 
 const (
-	rowSecurityNewMessage = "91000000-0000-4000-8000-000000000001"
-	rowSecuritySource     = "91000000-0000-4000-8000-000000000002"
-	rowSecurityAlphaQuote = "91000000-0000-4000-8000-000000000003"
-	rowSecurityBetaQuote  = "91000000-0000-4000-8000-000000000004"
-	rowSecurityAlphaOwner = "91000000-0000-4000-8000-000000000005"
-	rowSecurityBetaOwner  = "91000000-0000-4000-8000-000000000006"
+	rowSecurityFile         = "91000000-0000-4000-8000-000000000001"
+	rowSecurityAsk          = "91000000-0000-4000-8000-000000000002"
+	rowSecurityDefinition   = "91000000-0000-4000-8000-000000000003"
+	rowSecurityOwnerComment = "91000000-0000-4000-8000-000000000004"
+	rowSecurityQuote        = "91000000-0000-4000-8000-000000000005"
+	rowSecuritySource       = "91000000-0000-4000-8000-000000000006"
 )
 
-const rowSecurityInsertIssueMessage = `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote)
-	values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'new child', $2, 'source')`
+const rowSecurityInsertDefinition = `insert into definitions (id, person, ask_id, words)
+	values ($1, 'carol', $2, '{word}')`
 
-const rowSecurityInsertDelivery = `insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-	values ($1, $2, 'btw', 'recipient', 'sent')`
+const rowSecurityInsertDefinitionKey = `insert into request_keys (login, idempotency_key, request_digest, method, path, source_relation, source_id)
+	values ('carol', 'new-child-request', 'digest', 'POST', '/api/v2/definitions', 'definitions', $1)`
 
-const rowSecurityInsertSendKey = `insert into message_send_request_keys (message_id, send_request_key)
-	values ($1, 'new-child-request')`
+const rowSecurityEditAsk = `update asks set question = 'beta question', edited_at = now() where id = $1`
 
-const rowSecurityMoveSource = `update messages
-	set author = '{"kind":"session","id":"writer","project":"BETA"}', body = 'beta source',
-		in_reply_to = $2, replies_to_quote = 'beta quote'
-	where id = $1`
+const rowSecurityInsertIntent = `insert into delivery_intents (post_kind, post_id, target, attempt, addressee, dedupe_id, reason, delivery)
+	values ('comment', $1, 'person:dave', 1, 'person:dave', 'new-child-delivery', 'mention', 'btw')`
 
-const rowSecurityAlphaIssueMessage = `{
-	"issue_key":"ALPHA-1", "author":{"kind":"user","id":"carol"}, "body":"new child",
-	"project_key":"ALPHA", "owner":null, "parties":null,
-	"target_project_keys":["ALPHA"], "target_owner_required":false, "target_parties":[],
-	"copied_project_keys":["ALPHA"], "copied_owner_required":false, "copied_parties":[],
+const rowSecurityInsertFallbackCopy = `insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
+	values ($1, 'new-child', 1, 'recipient')`
+
+const rowSecurityEditSource = `update comments set body = 'beta source', edited_at = now() where id = $1`
+
+const rowSecurityEditedAsk = `{
+	"author":{"kind":"user","id":"carol","project":"ALPHA"}, "question":"beta question",
+	"project_key":"BETA", "writer_project":"BETA", "writer_person":"carol", "writer_recorded":true
+}`
+
+const rowSecurityAlphaDefinition = `{
+	"person":"carol", "words":["word"], "project":"ALPHA", "owner":null, "parties":null,
 	"writer_project":null, "writer_person":"carol", "writer_recorded":false,
 	"writer_decides":false, "writer_project_known":true, "writer_origin":"parent", "recipient_project":null
 }`
 
-const rowSecurityBetaIssueMessage = `{
-	"issue_key":"ALPHA-1", "author":{"kind":"user","id":"carol"}, "body":"new child",
-	"project_key":"BETA", "owner":null, "parties":null,
-	"target_project_keys":["ALPHA"], "target_owner_required":false, "target_parties":[],
-	"copied_project_keys":["ALPHA"], "copied_owner_required":false, "copied_parties":[],
+const rowSecurityBetaDefinition = `{
+	"person":"carol", "words":["word"], "project":"BETA", "owner":null, "parties":null,
 	"writer_project":null, "writer_person":"carol", "writer_recorded":false,
 	"writer_decides":false, "writer_project_known":true, "writer_origin":"parent", "recipient_project":null
+}`
+
+const rowSecurityAlphaDefinitionKey = `{
+	"source_relation":"definitions", "source_id":"` + rowSecurityDefinition + `",
+	"subject_project":"ALPHA", "owner":null, "parties":null,
+	"target_project_keys":[], "target_owner_required":false, "target_parties":[],
+	"copied_project_keys":[], "copied_owner_required":false, "copied_parties":[]
 }`
 
 const rowSecurityAlphaSource = `{
-	"author":{"kind":"session","id":"writer","project":"ALPHA"}, "body":"alpha source", "target":"session:recipient",
+	"author":{"kind":"user","id":"carol","project":"ALPHA"}, "body":"alpha source",
 	"project_key":"ALPHA", "owner":null, "parties":null,
 	"target_project_keys":["ALPHA"], "target_owner_required":true, "target_parties":["person:carol","person:dave"],
 	"copied_project_keys":["ALPHA"], "copied_owner_required":true, "copied_parties":["person:carol","person:dave"],
-	"writer_project":"ALPHA", "writer_person":null, "writer_recorded":false,
+	"writer_project":"ALPHA", "writer_person":"carol", "writer_recorded":false,
 	"writer_decides":true, "writer_project_known":true, "writer_origin":"legacy-actor", "recipient_project":null
 }`
 
 const rowSecurityBetaSource = `{
-	"author":{"kind":"session","id":"writer","project":"BETA"}, "body":"beta source", "target":"session:recipient",
+	"author":{"kind":"user","id":"carol","project":"ALPHA"}, "body":"beta source",
 	"project_key":"BETA", "owner":null, "parties":null,
-	"target_project_keys":["ALPHA","BETA"], "target_owner_required":true, "target_parties":["person:carol"],
-	"copied_project_keys":["ALPHA","BETA"], "copied_owner_required":true, "copied_parties":["person:carol"],
-	"writer_project":"BETA", "writer_person":null, "writer_recorded":false,
-	"writer_decides":true, "writer_project_known":true, "writer_origin":"legacy-actor", "recipient_project":null
+	"target_project_keys":["ALPHA"], "target_owner_required":true, "target_parties":["person:carol","person:dave"],
+	"copied_project_keys":["ALPHA"], "copied_owner_required":true, "copied_parties":["person:carol","person:dave"],
+	"writer_project":"BETA", "writer_person":"carol", "writer_recorded":true,
+	"writer_decides":true, "writer_project_known":true, "writer_origin":"credential", "recipient_project":null
 }`
 
-const rowSecurityAlphaDelivery = `{
-	"attempt":1, "delivery":"btw", "session_id":"recipient", "state":"sent",
+const rowSecurityAlphaIntent = `{
+	"attempt":1, "delivery":"btw", "addressee":"person:dave", "state":"pending",
 	"project_key":"ALPHA", "owner":null, "parties":null,
 	"target_project_keys":["ALPHA"], "target_owner_required":true, "target_parties":["person:carol","person:dave"],
 	"copied_project_keys":["ALPHA"], "copied_owner_required":true, "copied_parties":["person:carol","person:dave"]
 }`
 
-const rowSecurityBetaDelivery = `{
-	"delivery":"btw", "session_id":"recipient", "state":"sent",
+const rowSecurityBetaIntent = `{
+	"attempt":1, "delivery":"btw", "addressee":"person:dave", "state":"pending",
 	"project_key":"BETA", "owner":null, "parties":null,
-	"target_project_keys":["ALPHA","BETA"], "target_owner_required":true, "target_parties":["person:carol"],
-	"copied_project_keys":["ALPHA","BETA"], "copied_owner_required":true, "copied_parties":["person:carol"]
+	"target_project_keys":["ALPHA"], "target_owner_required":true, "target_parties":["person:carol","person:dave"],
+	"copied_project_keys":["ALPHA"], "copied_owner_required":true, "copied_parties":["person:carol","person:dave"]
 }`
 
-const rowSecurityBetaSendKey = `{
-	"send_request_key":"new-child-request", "project_key":"BETA", "owner":null, "parties":null,
-	"target_project_keys":["ALPHA","BETA"], "target_owner_required":true, "target_parties":["person:carol"],
+const rowSecurityBetaFallbackCopy = `{
+	"destination":"new-child", "session_id":"recipient", "project_key":"BETA", "owner":null, "parties":null,
+	"target_project_keys":["ALPHA"], "target_owner_required":true, "target_parties":["person:carol","person:dave"],
 	"copied_project_keys":[], "copied_owner_required":false, "copied_parties":[]
 }`
 
@@ -99,21 +107,21 @@ func TestRowSecurityNewChildBeforeParentMove(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := testwait.Context(t)
 			database := openTestStore(t)
-			seedRowSecurityIssueMove(t, database)
+			seedRowSecurityAsk(t, database)
 			child, childPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-			if _, err := child.Exec(ctx, rowSecurityInsertIssueMessage, rowSecurityNewMessage, rowSecuritySource); err != nil {
-				t.Fatalf("insert an uncommitted old-writer message: %v", err)
+			if _, err := child.Exec(ctx, rowSecurityInsertDefinition, rowSecurityDefinition, rowSecurityAsk); err != nil {
+				t.Fatalf("insert an uncommitted definition: %v", err)
 			}
-			if _, err := child.Exec(ctx, rowSecurityInsertDelivery, rowSecurityNewMessage, 1); err != nil {
-				t.Fatalf("copy the uncommitted message into a delivery: %v", err)
+			if _, err := child.Exec(ctx, rowSecurityInsertDefinitionKey, rowSecurityDefinition); err != nil {
+				t.Fatalf("copy the uncommitted definition into a keyed answer: %v", err)
 			}
-			requireRowSecurityFields(t, child.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, rowSecurityNewMessage), rowSecurityAlphaIssueMessage)
+			requireRowSecurityFields(t, child.QueryRow(ctx, `select to_jsonb(t) from definitions t where id = $1`, rowSecurityDefinition), rowSecurityAlphaDefinition)
 
-			mover, moverPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-			moved := startRowSecurityStatement(t, ctx, mover, `update issues set project_key = 'BETA' where key = 'ALPHA-1'`)
+			mover, moverPID := beginCredentialTransaction(t, ctx, database, "carol", "BETA")
+			moved := startRowSecurityStatement(t, ctx, mover, rowSecurityEditAsk, rowSecurityAsk)
 			moveErr, early := awaitBlockedBy(t, database, childPID, moverPID, moved)
 			if early {
-				t.Errorf("the issue move answered before the child transaction ended: %v", moveErr)
+				t.Errorf("the ask edit answered before the child transaction ended: %v", moveErr)
 			}
 			if commitChild {
 				if err := child.Commit(ctx); err != nil {
@@ -123,32 +131,27 @@ func TestRowSecurityNewChildBeforeParentMove(t *testing.T) {
 				t.Fatalf("roll back the new child: %v", err)
 			}
 			if !early {
-				moveErr = testwait.Receive(t, "the issue move after the child transaction ends", moved)
+				moveErr = testwait.Receive(t, "the ask edit after the child transaction ends", moved)
 			}
 			if moveErr != nil {
-				t.Fatalf("move the issue: %v", moveErr)
+				t.Fatalf("edit the ask: %v", moveErr)
 			}
 			if err := mover.Commit(ctx); err != nil {
-				t.Fatalf("commit the issue move: %v", err)
+				t.Fatalf("commit the ask edit: %v", err)
 			}
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from issues t where key = 'ALPHA-1'`), `{"project_key":"BETA"}`)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from asks t where id = $1`, rowSecurityAsk), rowSecurityEditedAsk)
 			if !commitChild {
-				var childExists, deliveryExists bool
-				if err := database.Pool.QueryRow(ctx, `select exists (select from messages where id = $1),
-					exists (select from message_deliveries where message_id = $1)`, rowSecurityNewMessage).Scan(&childExists, &deliveryExists); err != nil {
+				var childExists, copyExists bool
+				if err := database.Pool.QueryRow(ctx, `select exists (select from definitions), exists (select from request_keys)`).Scan(&childExists, &copyExists); err != nil {
 					t.Fatal(err)
 				}
-				if childExists || deliveryExists {
-					t.Fatalf("rolled-back message exists=%t, delivery exists=%t", childExists, deliveryExists)
+				if childExists || copyExists {
+					t.Fatalf("rolled-back definition exists=%t, keyed answer exists=%t", childExists, copyExists)
 				}
 				return
 			}
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, rowSecurityNewMessage), rowSecurityBetaIssueMessage)
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from message_deliveries t where message_id = $1 and attempt = 1`, rowSecurityNewMessage), `{
-				"project_key":"ALPHA", "owner":null, "parties":null,
-				"target_project_keys":["ALPHA"], "target_owner_required":false, "target_parties":[],
-				"copied_project_keys":["ALPHA"], "copied_owner_required":false, "copied_parties":[]
-			}`)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from definitions t where id = $1`, rowSecurityDefinition), rowSecurityBetaDefinition)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from request_keys t`), rowSecurityAlphaDefinitionKey)
 		})
 	}
 }
@@ -156,22 +159,22 @@ func TestRowSecurityNewChildBeforeParentMove(t *testing.T) {
 func TestRowSecurityNewChildAfterParentMove(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
-	seedRowSecurityIssueMove(t, database)
-	mover, moverPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	if _, err := mover.Exec(ctx, `update issues set project_key = 'BETA' where key = 'ALPHA-1'`); err != nil {
-		t.Fatalf("move the issue without committing: %v", err)
+	seedRowSecurityAsk(t, database)
+	mover, moverPID := beginCredentialTransaction(t, ctx, database, "carol", "BETA")
+	if _, err := mover.Exec(ctx, rowSecurityEditAsk, rowSecurityAsk); err != nil {
+		t.Fatalf("edit the ask without committing: %v", err)
 	}
 	child, childPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	inserted := startRowSecurityStatement(t, ctx, child, rowSecurityInsertIssueMessage, rowSecurityNewMessage, rowSecuritySource)
+	inserted := startRowSecurityStatement(t, ctx, child, rowSecurityInsertDefinition, rowSecurityDefinition, rowSecurityAsk)
 	insertErr, early := awaitBlockedBy(t, database, moverPID, childPID, inserted)
 	if early {
-		t.Errorf("the child insert answered before the issue move committed: %v", insertErr)
+		t.Errorf("the child insert answered before the ask edit committed: %v", insertErr)
 	}
 	if err := mover.Commit(ctx); err != nil {
-		t.Fatalf("commit the issue move: %v", err)
+		t.Fatalf("commit the ask edit: %v", err)
 	}
 	if !early {
-		insertErr = testwait.Receive(t, "the child insert after the issue move commits", inserted)
+		insertErr = testwait.Receive(t, "the child insert after the ask edit commits", inserted)
 	}
 	if insertErr != nil {
 		t.Fatalf("insert the late child: %v", insertErr)
@@ -179,8 +182,8 @@ func TestRowSecurityNewChildAfterParentMove(t *testing.T) {
 	if err := child.Commit(ctx); err != nil {
 		t.Fatalf("commit the late child: %v", err)
 	}
-	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from issues t where key = 'ALPHA-1'`), `{"project_key":"BETA"}`)
-	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, rowSecurityNewMessage), rowSecurityBetaIssueMessage)
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from asks t where id = $1`, rowSecurityAsk), rowSecurityEditedAsk)
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from definitions t where id = $1`, rowSecurityDefinition), rowSecurityBetaDefinition)
 }
 
 func TestRowSecurityCopiedProtectionIsFreshAfterParentWait(t *testing.T) {
@@ -194,180 +197,103 @@ func TestRowSecurityCopiedProtectionIsFreshAfterParentWait(t *testing.T) {
 			database := openTestStore(t)
 			seedRowSecurityCopiedSource(t, database)
 			child, childPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-			mover, moverPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-			wantDelivery := rowSecurityBetaDelivery
+			mover, moverPID := beginCredentialTransaction(t, ctx, database, "carol", "BETA")
+			wantIntent := rowSecurityBetaIntent
 			if childFirst {
-				if _, err := child.Exec(ctx, rowSecurityInsertDelivery, rowSecuritySource, 1); err != nil {
-					t.Fatalf("insert an uncommitted copied delivery: %v", err)
+				if _, err := child.Exec(ctx, rowSecurityInsertIntent, rowSecuritySource); err != nil {
+					t.Fatalf("insert an uncommitted copied delivery intent: %v", err)
 				}
-				if _, err := child.Exec(ctx, rowSecurityInsertSendKey, rowSecuritySource); err != nil {
-					t.Fatalf("insert an uncommitted live request key: %v", err)
+				if _, err := child.Exec(ctx, rowSecurityInsertFallbackCopy, rowSecuritySource); err != nil {
+					t.Fatalf("insert an uncommitted live fallback copy: %v", err)
 				}
-				requireRowSecurityFields(t, child.QueryRow(ctx, `select to_jsonb(t) from message_deliveries t where message_id = $1 and attempt = 1`, rowSecuritySource), rowSecurityAlphaDelivery)
-				moved := startRowSecurityStatement(t, ctx, mover, rowSecurityMoveSource, rowSecuritySource, rowSecurityBetaQuote)
+				requireRowSecurityFields(t, child.QueryRow(ctx, `select to_jsonb(t) from delivery_intents t where post_id = $1`, rowSecuritySource), rowSecurityAlphaIntent)
+				moved := startRowSecurityStatement(t, ctx, mover, rowSecurityEditSource, rowSecuritySource)
 				moveErr, early := awaitBlockedBy(t, database, childPID, moverPID, moved)
 				if early {
-					t.Errorf("the non-key source move answered before the child transaction ended: %v", moveErr)
+					t.Errorf("the source edit answered before the child transaction ended: %v", moveErr)
 				}
 				if err := child.Commit(ctx); err != nil {
-					t.Fatalf("commit the delivery and live request key: %v", err)
+					t.Fatalf("commit the delivery intent and live fallback copy: %v", err)
 				}
 				if !early {
-					moveErr = testwait.Receive(t, "the source move after the children commit", moved)
+					moveErr = testwait.Receive(t, "the source edit after the children commit", moved)
 				}
 				if moveErr != nil {
-					t.Fatalf("move the source: %v", moveErr)
+					t.Fatalf("edit the source: %v", moveErr)
 				}
 				if err := mover.Commit(ctx); err != nil {
-					t.Fatalf("commit the source move: %v", err)
+					t.Fatalf("commit the source edit: %v", err)
 				}
-				wantDelivery = rowSecurityAlphaDelivery
+				wantIntent = rowSecurityAlphaIntent
 			} else {
-				if _, err := mover.Exec(ctx, rowSecurityMoveSource, rowSecuritySource, rowSecurityBetaQuote); err != nil {
-					t.Fatalf("move the source without committing: %v", err)
+				if _, err := mover.Exec(ctx, rowSecurityEditSource, rowSecuritySource); err != nil {
+					t.Fatalf("edit the source without committing: %v", err)
 				}
-				inserted := startRowSecurityStatement(t, ctx, child, rowSecurityInsertDelivery, rowSecuritySource, 1)
+				inserted := startRowSecurityStatement(t, ctx, child, rowSecurityInsertIntent, rowSecuritySource)
 				insertErr, early := awaitBlockedBy(t, database, moverPID, childPID, inserted)
 				if early {
-					t.Errorf("the copied insert answered before the source move committed: %v", insertErr)
+					t.Errorf("the copied insert answered before the source edit committed: %v", insertErr)
 				}
 				if err := mover.Commit(ctx); err != nil {
-					t.Fatalf("commit the source move: %v", err)
+					t.Fatalf("commit the source edit: %v", err)
 				}
 				if !early {
-					insertErr = testwait.Receive(t, "the copied insert after the source move commits", inserted)
+					insertErr = testwait.Receive(t, "the copied insert after the source edit commits", inserted)
 				}
 				if insertErr != nil {
-					t.Fatalf("insert the late copied delivery: %v", insertErr)
+					t.Fatalf("insert the late copied delivery intent: %v", insertErr)
 				}
-				if _, err := child.Exec(ctx, rowSecurityInsertSendKey, rowSecuritySource); err != nil {
-					t.Fatalf("insert the live request key after the source wait: %v", err)
+				if _, err := child.Exec(ctx, rowSecurityInsertFallbackCopy, rowSecuritySource); err != nil {
+					t.Fatalf("insert the live fallback copy after the source wait: %v", err)
 				}
 				if err := child.Commit(ctx); err != nil {
 					t.Fatalf("commit the late children: %v", err)
 				}
 			}
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, rowSecuritySource), rowSecurityBetaSource)
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from message_deliveries t where message_id = $1 and attempt = 1`, rowSecuritySource), wantDelivery)
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from message_send_request_keys t where message_id = $1`, rowSecuritySource), rowSecurityBetaSendKey)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t where id = $1`, rowSecuritySource), rowSecurityBetaSource)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from delivery_intents t where post_id = $1`, rowSecuritySource), wantIntent)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comment_fallback_copies t where comment_id = $1`, rowSecuritySource), rowSecurityBetaFallbackCopy)
 		})
 	}
 }
 
-func TestRowSecurityFixedSnapshotChildIsFreshOrAborted(t *testing.T) {
-	for _, isolation := range []pgx.TxIsoLevel{pgx.RepeatableRead, pgx.Serializable} {
-		t.Run(string(isolation), func(t *testing.T) {
-			ctx := testwait.Context(t)
-			database := openTestStore(t)
-			seedRowSecurityCopiedSource(t, database)
-			var protectionIsUnique bool
-			if err := database.Pool.QueryRow(ctx, `select exists (
-				select from pg_index i
-				cross join lateral unnest(i.indkey) with ordinality k(attnum, position)
-				join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
-				where i.indrelid = 'public.messages'::regclass and i.indisunique and k.position <= i.indnkeyatts
-					and a.attname <> 'id')`).Scan(&protectionIsUnique); err != nil {
-				t.Fatalf("inspect the fixed-snapshot source's unique keys: %v", err)
-			}
-			if protectionIsUnique {
-				t.Fatal("fixture requires messages protection to change without changing a unique key")
-			}
-			snapshot, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{IsoLevel: isolation})
-			requireRowSecurityFields(t, snapshot.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, rowSecuritySource), rowSecurityAlphaSource)
-			changeRow(t, database, rowSecurityMoveSource, rowSecuritySource, rowSecurityBetaQuote)
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, rowSecuritySource), rowSecurityBetaSource)
-
-			_, insertErr := snapshot.Exec(ctx, rowSecurityInsertDelivery, rowSecuritySource, 1)
-			if insertErr == nil {
-				insertErr = snapshot.Commit(ctx)
-			} else if err := snapshot.Rollback(context.Background()); err != nil {
-				t.Fatalf("roll back the refused fixed-snapshot child: %v", err)
-			}
-			if insertErr != nil {
-				if !ReadSQLState(insertErr).Is("40001") {
-					t.Errorf("fixed-snapshot fixture returned %v; only SQLSTATE 40001 proves a safe serialization abort", insertErr)
-				}
-				var committed bool
-				if err := database.Pool.QueryRow(ctx, `select exists (select from message_deliveries where message_id = $1 and attempt = 1)`, rowSecuritySource).Scan(&committed); err != nil {
-					t.Fatal(err)
-				}
-				if committed {
-					t.Error("the aborted fixed-snapshot insertion left a committed delivery")
-				}
-			} else {
-				requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from message_deliveries t where message_id = $1 and attempt = 1`, rowSecuritySource), rowSecurityBetaDelivery)
-			}
-			changeRow(t, database, rowSecurityInsertDelivery, rowSecuritySource, 2)
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from message_deliveries t where message_id = $1 and attempt = 2`, rowSecuritySource), rowSecurityBetaDelivery)
-		})
-		t.Run("mover_"+string(isolation), func(t *testing.T) {
-			ctx := testwait.Context(t)
-			database := openTestStore(t)
-			seedRowSecurityCopiedSource(t, database)
-			mover, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{IsoLevel: isolation})
-			requireRowSecurityFields(t, mover.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, rowSecuritySource), rowSecurityAlphaSource)
-			child, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-			if _, err := child.Exec(ctx, rowSecurityInsertSendKey, rowSecuritySource); err != nil {
-				t.Fatalf("insert a live request key after the mover's snapshot: %v", err)
-			}
-			if err := child.Commit(ctx); err != nil {
-				t.Fatalf("commit the live request key after the mover's snapshot: %v", err)
-			}
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from message_send_request_keys t where message_id = $1`, rowSecuritySource), `{
-				"send_request_key":"new-child-request", "project_key":"ALPHA", "owner":null, "parties":null,
-				"target_project_keys":["ALPHA"], "target_owner_required":true, "target_parties":["person:carol","person:dave"],
-				"copied_project_keys":[], "copied_owner_required":false, "copied_parties":[]
-			}`)
-			_, moveErr := mover.Exec(ctx, rowSecurityMoveSource, rowSecuritySource, rowSecurityBetaQuote)
-			if moveErr == nil {
-				moveErr = mover.Commit(ctx)
-			} else if err := mover.Rollback(context.Background()); err != nil {
-				t.Fatalf("roll back the refused fixed-snapshot move: %v", err)
-			}
-			if moveErr != nil {
-				if !ReadSQLState(moveErr).Is("40001") {
-					t.Errorf("fixed-snapshot mover fixture returned %v; only SQLSTATE 40001 proves a safe serialization abort", moveErr)
-				}
-				requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, rowSecuritySource), rowSecurityAlphaSource)
-				requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from message_send_request_keys t where message_id = $1`, rowSecuritySource), `{
-					"send_request_key":"new-child-request", "project_key":"ALPHA", "owner":null, "parties":null,
-					"target_project_keys":["ALPHA"], "target_owner_required":true, "target_parties":["person:carol","person:dave"],
-					"copied_project_keys":[], "copied_owner_required":false, "copied_parties":[]
-				}`)
-			} else {
-				requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, rowSecuritySource), rowSecurityBetaSource)
-				requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from message_send_request_keys t where message_id = $1`, rowSecuritySource), rowSecurityBetaSendKey)
-			}
-		})
-	}
-}
-
-func seedRowSecurityIssueMove(t *testing.T, database *Store) {
+func seedRowSecurityAsk(t *testing.T, database *Store) {
 	t.Helper()
-	for _, project := range []string{"ALPHA", "BETA"} {
-		plant(t, database, "projects", map[string]any{"key": project})
-	}
-	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA", "number": 1})
-	changeRow(t, database, `insert into messages (id, author, target, body)
-		values ($1, '{"kind":"session","id":"writer","project":"ALPHA"}', 'session:recipient', 'source')`, rowSecuritySource)
+	seedRowSecurityFile(t, database)
+	changeRow(t, database, `insert into asks (id, artifact_id, author, question)
+		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'alpha question')`, rowSecurityAsk, rowSecurityFile)
 }
 
 func seedRowSecurityCopiedSource(t *testing.T, database *Store) {
 	t.Helper()
+	seedRowSecurityFile(t, database)
+	changeRow(t, database, `insert into asks (id, artifact_id, author, question)
+		values ($1, $2, '{"kind":"user","id":"dave"}', 'owner question')`, rowSecurityAsk, rowSecurityFile)
+	changeRow(t, database, `insert into comments (id, artifact_id, author, body, ask_id)
+		values ($1, $2, '{"kind":"user","id":"carol"}', 'alpha owner', $3)`, rowSecurityOwnerComment, rowSecurityFile, rowSecurityAsk)
+	changeRow(t, database, `insert into comments (id, artifact_id, author, body, reply_to, replies_to_quote)
+		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'alpha quote', $3, 'alpha owner')`, rowSecurityQuote, rowSecurityFile, rowSecurityOwnerComment)
+	changeRow(t, database, `insert into comments (id, artifact_id, author, body, reply_to, replies_to_quote)
+		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'alpha source', $3, 'alpha quote')`, rowSecuritySource, rowSecurityFile, rowSecurityQuote)
+	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from comments t where id = $1`, rowSecuritySource), rowSecurityAlphaSource)
+}
+
+func seedRowSecurityFile(t *testing.T, database *Store) {
+	t.Helper()
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
-	changeRow(t, database, `insert into messages (id, author, target, body)
-		values ($1, '{"kind":"user","id":"carol"}', 'person:dave', 'alpha owner')`, rowSecurityAlphaOwner)
-	changeRow(t, database, `insert into messages (id, author, target, body)
-		values ($1, '{"kind":"user","id":"carol"}', 'person:erin', 'beta owner')`, rowSecurityBetaOwner)
-	changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote)
-		values ($1, '{"kind":"session","id":"writer","project":"ALPHA"}', 'session:recipient', 'alpha quote', $2, 'alpha owner')`, rowSecurityAlphaQuote, rowSecurityAlphaOwner)
-	changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote)
-		values ($1, '{"kind":"session","id":"writer","project":"BETA"}', 'session:recipient', 'beta quote', $2, 'beta owner')`, rowSecurityBetaQuote, rowSecurityBetaOwner)
-	changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote)
-		values ($1, '{"kind":"session","id":"writer","project":"ALPHA"}', 'session:recipient', 'alpha source', $2, 'alpha quote')`, rowSecuritySource, rowSecurityAlphaQuote)
-	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1`, rowSecuritySource), rowSecurityAlphaSource)
+	changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ($1, 'writer', 'file', 'File', 'file', '{"kind":"user","id":"carol","project":"ALPHA"}')`, rowSecurityFile)
+}
+
+func beginCredentialTransaction(t *testing.T, ctx context.Context, database *Store, person, project string) (pgx.Tx, uint32) {
+	t.Helper()
+	tx, pid := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+	if err := asCredential(ctx, tx, person, project); err != nil {
+		t.Fatalf("take the credential of %s for %s: %v", person, project, err)
+	}
+	return tx, pid
 }
 
 func beginRowSecurityTransaction(t *testing.T, ctx context.Context, database *Store, options pgx.TxOptions) (pgx.Tx, uint32) {

@@ -69,7 +69,7 @@ func ReadEventPostMarks(ctx context.Context, q store.Queryer, ids map[ItemKind][
 		arguments = append(arguments, ids[kind])
 		selects = append(selects, fmt.Sprintf(`
 		select '%s'::text, id::text, edited_at, deleted_at, deleted_by, %s from %s
-		where id::text = any($%d::text[]) and (edited_at is not null or deleted_at is not null)`, kind, quoteCleared, items, len(arguments)))
+		where id = any(%s) and (edited_at is not null or deleted_at is not null)`, kind, quoteCleared, items, canonicalUUIDArray(fmt.Sprintf("$%d", len(arguments)))))
 	}
 	if len(selects) == 0 {
 		return marks, nil

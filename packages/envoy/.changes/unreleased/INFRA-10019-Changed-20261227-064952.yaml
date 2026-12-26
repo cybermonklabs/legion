@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A request's database role holds no right on a table that only the server's own work uses. A statement of a request that names one fails with `permission denied for table`, where it found no row and reported nothing before.
+time: 2026-12-27T06:49:52Z
+custom:
+  Issue: INFRA-10019

@@ -58,7 +58,7 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", r.PathValue("id"))
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && message.Target == nil {
+	if unaddressed(err) || err == nil && message.Target == nil {
 		writeError(w, r, apicode.MessageNotFound, "message not found")
 		return
 	}
@@ -248,7 +248,7 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	}
 	ctx := r.Context()
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", r.PathValue("id"))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if unaddressed(err) {
 		writeError(w, r, apicode.MessageNotFound, "message not found")
 		return
 	}
@@ -752,7 +752,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	defer tx.Rollback(r.Context())
 	message, err := s.loadMessage(r.Context(), tx, "", r.PathValue("id"))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if unaddressed(err) {
 		writeError(w, r, apicode.MessageNotFound, "message not found")
 		return
 	}

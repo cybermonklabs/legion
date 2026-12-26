@@ -12,7 +12,6 @@ begin
   end if;
 end $$;
 revoke all on public.question_document_removals from public, dispatch_app;
-grant select on public.question_document_removals to dispatch_app;
 alter table public.question_document_removals enable row level security;
 create policy dispatch_row_security on public.question_document_removals to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on public.question_document_removals using (not (select public.dispatch_request_role()));
@@ -40,22 +39,40 @@ create trigger artifacts_question_document_removal_finish after delete on public
   for each statement execute function public.question_document_removal_proof();
 
 create or replace function public.question_document_revisions_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.question_document_revisions; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.question_document_revisions%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+source_0_present boolean := false;
+source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
+source_scalar_0 text := null;
+
 begin
 if tg_op = 'UPDATE' then replacing := (new.artifact_id is distinct from old.artifact_id); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
 t := new;
-perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
-if (tg_op = 'INSERT' or replacing) and (t.artifact_id is not null and not (exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id))) and not found then
+source_scalar_0 := (case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id)) then
+if true then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
+    perform 1 from public.artifacts p where (p.id = t.artifact_id) order by p.id for key share;
+  end if;
+  with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+end if;
+end if;
+if (tg_op = 'INSERT' or replacing) and (t.artifact_id is not null and not (exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id))) and not source_0_present then
   raise exception 'the named parent of question_document_revisions is missing' using errcode = 'foreign_key_violation';
 end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
-		select * from (select 0 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.artifacts p where p.id = t.artifact_id union all select 1 as place, (null::text)::text as project, (case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties ) homes
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, (null::text)::text as project, (source_scalar_0)::text as owner, (array(select distinct person from unnest(array[(source_scalar_0)::text]) person where person like 'person:%'))::text[] as parties ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 else
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
-		select * from (select 0 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.artifacts p where p.id = t.artifact_id union all select 1 as place, (null::text)::text as project, (case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties ) homes
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, (null::text)::text as project, (source_scalar_0)::text as owner, (array(select distinct person from unnest(array[(source_scalar_0)::text]) person where person like 'person:%'))::text[] as parties ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 end if;
 new.project_key := k.key_project_key;
@@ -65,24 +82,43 @@ return new;
 end
 $$;
 revoke all on function public.question_document_revisions_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.question_document_revisions for each row execute function public.question_document_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.question_document_revisions for each row execute function public.question_document_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.question_document_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_document_revisions_row_security_stamp();
 create or replace function public.question_version_revisions_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.question_version_revisions; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.question_version_revisions%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+source_0_present boolean := false;
+source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
+source_scalar_0 text := null;
+
 begin
 if tg_op = 'UPDATE' then replacing := (new.artifact_id is distinct from old.artifact_id); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
 t := new;
-perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
-if (tg_op = 'INSERT' or replacing) and (t.artifact_id is not null and not (exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id))) and not found then
+source_scalar_0 := (case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id)) then
+if true then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
+    perform 1 from public.artifacts p where (p.id = t.artifact_id) order by p.id for key share;
+  end if;
+  with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+end if;
+end if;
+if (tg_op = 'INSERT' or replacing) and (t.artifact_id is not null and not (exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id))) and not source_0_present then
   raise exception 'the named parent of question_version_revisions is missing' using errcode = 'foreign_key_violation';
 end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
-		select * from (select 0 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.artifacts p where p.id = t.artifact_id union all select 1 as place, (null::text)::text as project, (case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties ) homes
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, (null::text)::text as project, (source_scalar_0)::text as owner, (array(select distinct person from unnest(array[(source_scalar_0)::text]) person where person like 'person:%'))::text[] as parties ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 else
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
-		select * from (select 0 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.artifacts p where p.id = t.artifact_id union all select 1 as place, (null::text)::text as project, (case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties ) homes
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, (null::text)::text as project, (source_scalar_0)::text as owner, (array(select distinct person from unnest(array[(source_scalar_0)::text]) person where person like 'person:%'))::text[] as parties ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 end if;
 new.project_key := k.key_project_key;
@@ -92,28 +128,56 @@ return new;
 end
 $$;
 revoke all on function public.question_version_revisions_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.question_version_revisions for each row execute function public.question_version_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.question_version_revisions for each row execute function public.question_version_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.question_version_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_version_revisions_row_security_stamp();
 create or replace function public.question_owner_revisions_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.question_owner_revisions; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.question_owner_revisions%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+source_0_present boolean := false;
+source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
+source_1_present boolean := false;
+source_fact_1_present boolean := false; source_fact_1_project text; source_fact_1_owner text; source_fact_1_parties text[];
+source_scalar_0 text := null;
+
 begin
 if tg_op = 'UPDATE' then replacing := (new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
 t := new;
-perform 1 from public.issues p where p.key = t.issue_key for key share;
-if (tg_op = 'INSERT' or replacing) and (t.issue_key is not null) and not found then
+source_scalar_0 := (case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing) then
+if true then
+  if tg_op = 'INSERT' or replacing then
+    perform 1 from public.issues p where (p.key = t.issue_key) order by p.key for key share;
+  end if;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+end if;
+end if;
+if (tg_op = 'INSERT' or replacing) and (t.issue_key is not null) and not source_0_present then
   raise exception 'the named parent of question_owner_revisions is missing' using errcode = 'foreign_key_violation';
 end if;
-perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
-if (tg_op = 'INSERT' or replacing) and (t.artifact_id is not null and not (exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id))) and not found then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id)) then
+if true then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
+    perform 1 from public.artifacts p where (p.id = t.artifact_id) order by p.id for key share;
+  end if;
+  with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_1.present, false), source_home_1.project, source_home_1.owner, source_home_1.parties into source_1_present, source_fact_1_present, source_fact_1_project, source_fact_1_owner, source_fact_1_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_1 on true;
+end if;
+end if;
+if (tg_op = 'INSERT' or replacing) and (t.artifact_id is not null and not (exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id))) and not source_1_present then
   raise exception 'the named parent of question_owner_revisions is missing' using errcode = 'foreign_key_violation';
 end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
-		select * from (select 0 as place, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from public.issues p where p.key = t.issue_key union all select 1 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.artifacts p where p.id = t.artifact_id union all select 2 as place, (null::text)::text as project, (case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties ) homes
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, (source_fact_1_project)::text as project, (source_fact_1_owner)::text as owner, (source_fact_1_parties)::text[] as parties where source_fact_1_present union all select 2 as place, (null::text)::text as project, (source_scalar_0)::text as owner, (array(select distinct person from unnest(array[(source_scalar_0)::text]) person where person like 'person:%'))::text[] as parties ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 else
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
-		select * from (select 0 as place, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from public.issues p where p.key = t.issue_key union all select 1 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.artifacts p where p.id = t.artifact_id union all select 2 as place, (null::text)::text as project, (case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties ) homes
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, (source_fact_1_project)::text as project, (source_fact_1_owner)::text as owner, (source_fact_1_parties)::text[] as parties where source_fact_1_present union all select 2 as place, (null::text)::text as project, (source_scalar_0)::text as owner, (array(select distinct person from unnest(array[(source_scalar_0)::text]) person where person like 'person:%'))::text[] as parties ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 end if;
 new.project_key := k.key_project_key;
@@ -123,7 +187,8 @@ return new;
 end
 $$;
 revoke all on function public.question_owner_revisions_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.question_owner_revisions for each row execute function public.question_owner_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "issue_key", "owner", "parties", "project_key" on public.question_owner_revisions for each row execute function public.question_owner_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.question_owner_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_owner_revisions_row_security_stamp();
 create or replace function question_document_bump(bump_artifact_id uuid) returns void language plpgsql
   set enable_seqscan = off set enable_bitmapscan = off as $$
 begin

@@ -7,6 +7,11 @@ import (
 
 const refusedStatementLength = 80
 
+// Through is the last time a statement reads events of, for an argument of a function that searches public.events:
+// Bind writes the cut in its place, and no time ends the read of a statement it does not bind. The events shadow still
+// decides which events a bound statement reads, so the argument only keeps the function from finding those after the cut.
+const Through = `('infinity'::timestamptz /* the cut */)`
+
 type RefusedError struct {
 	Statement string
 	Reason    string
@@ -46,10 +51,11 @@ func Bind(sql string, cut Cut) (string, error) {
 		return sql, nil
 	}
 	list := shadowList(cut, &scan.named)
+	bound := sql[:first.start] + "with " + list + "\n" + sql[first.start:]
 	if head.with {
-		return sql[:head.headerEnd] + " " + list + "," + sql[head.headerEnd:], nil
+		bound = sql[:head.headerEnd] + " " + list + "," + sql[head.headerEnd:]
 	}
-	return sql[:first.start] + "with " + list + "\n" + sql[first.start:], nil
+	return strings.ReplaceAll(bound, Through, cut.Literal()), nil
 }
 
 func passes(word string) bool {

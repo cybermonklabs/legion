@@ -49,11 +49,12 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 
 // VisibleProjectsSQL answers one caller's viewer in one row: every project it sees as a sorted
-// jsonb array, whether it is a restricted member, whether any project is private, and whether
-// Resolve answers its list as Viewer.Lists. Its parameters are $1 the person (null for a credential that names
-// none), $2 whether the credential is a broker token, whose person reads as a full member when no
-// people row holds them (the broker signs in only people of its sign-in domain), $3 whether it is
-// an agent credential rather than a browser, and $4 its list of projects (null or empty for none).
+// jsonb array, whether it is a restricted member, whether any project is private, whether
+// Resolve retains its list, and whether its credential session has a tuple mark.
+// Its parameters are $1 the person (null for a credential that names none), $2 whether the
+// broker issued the credential, $3 whether it is an agent rather than a browser,
+// $4 its listed projects (null or empty for none), and $5 its session (null for none).
+// A broker's person reads as a full member when no people row holds them.
 //
 // A project passes when the person sees it (accessrule.PersonSeesProjectSQL; a credential of no person
 // has no person's limit) and the credential's list covers it, which is CredentialCovers in SQL: a
@@ -70,7 +71,7 @@ const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 // present projects. Resolve's other access tables have no shadows. Keep the statement in a
 // variable so the keyed-write analyzer can inspect the SQL that Resolve sends.
 var VisibleProjectsSQL = visibleProjectsMarker + `
-		select resolved.*
+		select resolved.*, ` + store.SessionTuplesMarkedSQL(`$5::text`) + `
 		from (values ($1::text, $2::boolean, $3::boolean, $4::text[]))
 			as credential(person, broker, agent, listed)
 		cross join lateral (` + visibleProjectsForCredential + `) as resolved`
@@ -421,7 +422,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if credential.Session != nil {
 		viewer.Session = *credential.Session
 	}
-	held, err := readVisibleProjects(ctx, q, &viewer, credential.Person, credential.Broker, credential.Agent, credential.Listed)
+	held, err := readVisibleProjects(ctx, q, &viewer, credential.Person, credential.Broker, credential.Agent, credential.Listed, credential.Session)
 	if err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
@@ -433,10 +434,10 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	return viewer, nil
 }
 
-func readVisibleProjects(ctx context.Context, q store.Queryer, viewer *model.Viewer, person *string, broker, agent bool, listed []string) (held bool, err error) {
+func readVisibleProjects(ctx context.Context, q store.Queryer, viewer *model.Viewer, person *string, broker, agent bool, listed []string, session *string) (held bool, err error) {
 	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
-		return q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed).
-			Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held)
+		return q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed, session).
+			Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held, &viewer.SessionTuplesMarked)
 	})
 	return held, err
 }
@@ -491,7 +492,7 @@ func RecordedViewer(ctx context.Context, q store.Queryer, recorded model.Actor) 
 	if recorded.Kind == "session" {
 		viewer.Session = recorded.ID
 	}
-	if _, err := readVisibleProjects(ctx, q, &viewer, person, false, false, nil); err != nil {
+	if _, err := readVisibleProjects(ctx, q, &viewer, person, false, false, nil, nil); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what a recorded author sees: %w", err)
 	}
 	viewer.Open = !viewer.Restricted

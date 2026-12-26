@@ -27,6 +27,12 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 		{"full outsider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, []string{"public", "public", "unplaced", "missing"}},
 		{"limited private person", model.Viewer{Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, []string{"private", "unplaced"}},
 		{"limited unrelated person", model.Viewer{Person: alice, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, []string{"private"}},
+		{"full member, nothing private, sees nothing", model.Viewer{Open: true}, []string{"public", "private", "unplaced", "missing", "public"}},
+		{"full member, nothing private, sees one project", model.Viewer{Open: true, Sees: []string{"PUB"}}, []string{"public", "private", "unplaced", "missing", "public"}},
+		{"full member, nothing private, sees both projects", model.Viewer{Open: true, Sees: []string{"PRIV", "PUB"}}, []string{"public", "private", "unplaced", "missing", "public"}},
+		{"limited member, nothing private, sees nothing", model.Viewer{Person: bob, Restricted: true}, []string{"unplaced"}},
+		{"limited member, nothing private, sees one project", model.Viewer{Person: bob, Restricted: true, Sees: []string{"PUB"}}, []string{"public", "unplaced", "public"}},
+		{"limited member, nothing private, sees both projects", model.Viewer{Person: bob, Restricted: true, Sees: []string{"PRIV", "PUB"}}, []string{"public", "private", "unplaced", "public"}},
 		{"server", *model.ServerViewer, []string{"public", "private", "unplaced", "missing", "public"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

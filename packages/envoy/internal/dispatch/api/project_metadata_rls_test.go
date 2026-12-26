@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestProjectListsFilterRowsAndTotalsWithoutRestrictingThePeopleDirectory(t *testing.T) {
+func TestProjectListsFilterRowsAndTotals(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
 	seedExec(t, f.database, "project list markers", `
@@ -35,15 +35,15 @@ func TestProjectListsFilterRowsAndTotalsWithoutRestrictingThePeopleDirectory(t *
 			t.Fatalf("all-public %s omitted a project: %s", path, public.Body)
 		}
 	}
-	directories := map[string]string{}
-	for _, path := range []string{"/api/v1/people", "/api/v1/users", "/api/v2/users"} {
-		public := f.send(t, http.MethodGet, path, nil, accessFull)
-		requireTaken(t, "authenticated people directory", public, http.StatusOK)
-		directories[path] = public.Body.String()
-	}
 	f.makePrivate(t, "HIDDEN")
 	for _, login := range []string{accessFull, accessRestricted} {
-		for _, path := range []string{"/api/v1/projects", "/api/v2/projects?include=default_assignee", "/api/v1/settings/project-default-assignees"} {
+		paths := []string{"/api/v1/projects", "/api/v2/projects?include=default_assignee", "/api/v1/settings/project-default-assignees"}
+		if login == accessRestricted {
+			paths = paths[:2]
+			refused := f.send(t, http.MethodGet, "/api/v1/settings/project-default-assignees", nil, login)
+			wantAccess(t, "/api/v1/settings/project-default-assignees as "+login, refused, http.StatusForbidden, apicode.RestrictedMember)
+		}
+		for _, path := range paths {
 			response := f.send(t, http.MethodGet, path, nil, login)
 			requireTaken(t, "visible project list as "+login, response, http.StatusOK)
 			if !strings.Contains(response.Body.String(), "ALLOWED") || strings.Contains(response.Body.String(), "HIDDEN") || strings.Contains(response.Body.String(), "hidden project marker") {
@@ -56,13 +56,6 @@ func TestProjectListsFilterRowsAndTotalsWithoutRestrictingThePeopleDirectory(t *
 				}
 			}
 		}
-		for path, want := range directories {
-			response := f.send(t, http.MethodGet, path, nil, login)
-			requireTaken(t, "project-independent directory as "+login, response, http.StatusOK)
-			if response.Body.String() != want {
-				t.Errorf("%s changed with project visibility or member kind: %s; want %s", path, response.Body, want)
-			}
-		}
 	}
 	after := f.send(t, http.MethodGet, "/api/v2/projects?limit=1&offset=1", nil, accessFull)
 	requireTaken(t, "offset after the sole visible project", after, http.StatusOK)
@@ -73,6 +66,42 @@ func TestProjectListsFilterRowsAndTotalsWithoutRestrictingThePeopleDirectory(t *
 	requireTaken(t, "owner's complete project list", owner, http.StatusOK)
 	if got := decodeBody[page[projectV2]](t, owner); got.Total != 2 || len(got.Items) != 2 {
 		t.Fatalf("owner lost an authorized project: %s", owner.Body)
+	}
+}
+
+func TestThePeopleListsAnswerNoLimitedMember(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	const named, name = "jordan.blake@example.com", "Jordan Blake"
+	seedExec(t, f.database, "a person with a name", `insert into people (email, name) values ($1, $2)`, named, name)
+	f.project(t, "HIDDEN")
+	paths := []string{"/api/v1/people", "/api/v1/users", "/api/v2/users"}
+	lists := map[string]string{}
+	for _, path := range paths {
+		public := f.send(t, http.MethodGet, path, nil, accessFull)
+		requireTaken(t, path+" while every project is public", public, http.StatusOK)
+		lists[path] = public.Body.String()
+		for _, email := range []string{accessOwner, accessAdmin, accessFull, accessRestricted, named} {
+			if !strings.Contains(lists[path], `"`+email+`"`) {
+				t.Errorf("%s as a full member leaves out %s: %s", path, email, lists[path])
+			}
+		}
+	}
+	if !strings.Contains(lists["/api/v1/people"], name) {
+		t.Errorf("/api/v1/people as a full member leaves out the name: %s", lists["/api/v1/people"])
+	}
+	f.makePrivate(t, "HIDDEN")
+	for _, path := range paths {
+		full := f.send(t, http.MethodGet, path, nil, accessFull)
+		requireTaken(t, path+" as a full member who does not see a project", full, http.StatusOK)
+		if full.Body.String() != lists[path] {
+			t.Errorf("%s as a full member changed with a project's visibility: %s; want %s", path, full.Body, lists[path])
+		}
+		limited := f.send(t, http.MethodGet, path, nil, accessRestricted)
+		wantAccess(t, path+" as a limited member", limited, http.StatusForbidden, apicode.RestrictedMember)
+		if body := limited.Body.String(); strings.Contains(body, "@") || strings.Contains(body, name) {
+			t.Errorf("%s names a person to a limited member: %s", path, body)
+		}
 	}
 }
 

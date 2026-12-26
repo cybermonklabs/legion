@@ -78,7 +78,7 @@ func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, serve
 	hub.OnDisconnected(func() { disconnected <- struct{}{} })
 	hubDone, loopDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(hubDone); hub.Run(ctx) }()
-	go func() { defer close(loopDone); served.runGitHubSnippetEvictions(ctx, wake) }()
+	go func() { defer close(loopDone); served.background().RunGitHubSnippetEvictions(ctx, wake) }()
 	testcleanup.Add(t, func() {
 		cancel()
 		testwait.Receive(t, "authority listener stopped", hubDone)
@@ -139,7 +139,7 @@ func TestGitHubAuthorityEventHintEvictsBothProcessesAndReachesBrowserRelay(t *te
 	for _, served := range rig.servers {
 		startSnippetAuthorityListener(t, rig, served)
 	}
-	subscription, err := rig.servers[1].eventRelay.subscribe(testwait.Context(t), 16)
+	subscription, err := rig.servers[1].eventRelay.subscribe(store.WithSystemWork(testwait.Context(t)), 16)
 	if err != nil {
 		t.Fatal(err)
 	}

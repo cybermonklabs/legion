@@ -327,11 +327,11 @@ func (s *server) planStatusChangeUnderLocks(
 	var credential access.Credential
 	if callerProject != "" {
 		credential = listedCredential(ctx, callerProject)
-		project, private, err := issueProject(ctx, tx, key)
+		project, private, found, err := issueProject(ctx, tx, key)
 		if err != nil {
 			return statusChangePlan{}, nil, err
 		}
-		if project == "" || !access.CredentialCovers(credential, project, private) {
+		if !found || !access.CredentialCovers(credential, project, private) {
 			return statusChangePlan{}, nil, outsideProjectScopeError(callerProject)
 		}
 	}

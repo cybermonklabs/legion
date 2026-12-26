@@ -221,7 +221,7 @@ func TestLiveArtifactEventsProjectPrivateWritersOnStreamAndReplay(t *testing.T) 
 		Artifact model.Artifact `json:"artifact"`
 	}](t, created).Artifact
 	edited := rig.send(t, writerToken, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
-		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Readable streamed revision."}},
+		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "Readable streamed revision."}},
 		"summary": "Readable revision",
 	})
 	requireTaken(t, "write the streamed revision", edited, http.StatusOK)
@@ -247,9 +247,9 @@ func TestLiveArtifactEventsProjectPrivateWritersOnStreamAndReplay(t *testing.T) 
 			var published struct {
 				model.Event
 				Payload struct {
-					Artifact model.Artifact `json:"artifact"`
-					ArtifactID string `json:"artifact_id"`
-					Version model.Version `json:"version"`
+					Artifact   model.Artifact `json:"artifact"`
+					ArtifactID string         `json:"artifact_id"`
+					Version    model.Version  `json:"version"`
 				} `json:"payload"`
 			}
 			if err := json.Unmarshal(frame.Event, &published); err != nil {
@@ -261,7 +261,7 @@ func TestLiveArtifactEventsProjectPrivateWritersOnStreamAndReplay(t *testing.T) 
 			seen[event.Type] = true
 			var canonical struct {
 				Actor model.Actor `json:"actor"`
-				Seq int `json:"seq"`
+				Seq   int         `json:"seq"`
 			}
 			var stored []byte
 			if err := rig.database.Pool.QueryRow(t.Context(), `select jsonb_build_object('actor', actor, 'seq', seq) from events where id = $1`,

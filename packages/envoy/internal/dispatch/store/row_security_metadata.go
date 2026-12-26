@@ -37,6 +37,19 @@ type RowSecurityMetadata struct {
 	CopyColumns  []string
 }
 
+// Withholding a person's own mark event only for a hidden session would disclose that the
+// session exists. Its payload holds only their login and the session id they supplied. A policy
+// knows no scopes: each reader of the event log withholds these marks from a credential without
+// the person scope (api: ownMarksInSight, readableAgentMarks).
+func ownAgentMarkReadPolicy(name string) (RowSecurityPolicy, bool) {
+	if name != "events" {
+		return RowSecurityPolicy{}, false
+	}
+	return RowSecurityPolicy{Name: "dispatch_own_agent_mark_read", Command: "SELECT", Permissive: true,
+		Roles: []string{RequestRole}, Using: `"type" = 'user_agent_state.updated'
+		and ("payload" ->> 'login') = (select public.dispatch_viewer_person())`}, true
+}
+
 // RowSecurityMetadataFor returns the canonical stored-key, completeness, expected-key, provenance
 // and policy-source metadata for table, covering generic, Source and specialized search relations.
 func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityMetadata, error) {
@@ -46,6 +59,9 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	}
 	if table == "issues" {
 		return issueRowSecurityMetadata(classes)
+	}
+	if entry.TargetOnly {
+		return RowSecurityMetadata{}, fmt.Errorf("row security: %s keeps only its target, and its source is not settled", table)
 	}
 	if slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s has unresolved repository ownership authority; legacy routing is not ownership evidence", table)
@@ -87,6 +103,9 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	}
 	if policy, evidence := goingEvidenceReadPolicy(table); evidence {
 		metadata.Policies = append(metadata.Policies, policy, goingEvidenceReaderPolicy(table))
+	}
+	if policy, marks := ownAgentMarkReadPolicy(table); marks {
+		metadata.Policies = append(metadata.Policies, policy)
 	}
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
@@ -153,6 +172,9 @@ func (l RowSecurityList) placementOfRow(name string) RowSecurityPlacement {
 }
 
 func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMetadata {
+	// A record keeps the project that its session had when the record was written, so for a session placed later this
+	// policy alone is wider than the search-records route, which asks for the session as it is now. Every other
+	// request statement on search_records names one record by its id and gives none of its words.
 	readPolicy := searchRecordPredicate("", RowSecurityViewer{
 		Projects: "(select public.dispatch_viewer_projects())",
 		Open:     "(select public.dispatch_viewer_open())",
@@ -176,7 +198,10 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 				` case when t.caller_kind = 'session' then 'session:' || t.caller_id` +
 				` when t.caller_kind in ('user', 'token') or (t.caller_kind = 'broker-token' and t.caller_id not like 'service:%' and t.caller_id not like 'ci-results:%')` +
 				` then 'person:' || public.user_threads_login(t.caller_id) else 'deployment' end as key_maker_key,` +
-				` case when t.caller_kind = 'session' then (select s.project_key from public.agent_sessions s where s.id = t.caller_id) end as key_maker_project_key`,
+				` case when t.caller_kind = 'session' then case` +
+				` when t.filter_project_keys is null or t.filter_projects_truncated is null or t.maker_key is null` +
+				` then (select s.project_key from public.agent_sessions s where s.id = t.caller_id)` +
+				` else t.maker_project_key end end as key_maker_project_key`,
 			Placement: RowSecurityPlacement{
 				RowProject:         "null::text",
 				WriterDecides:      "false",

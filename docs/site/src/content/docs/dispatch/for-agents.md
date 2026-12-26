@@ -139,8 +139,8 @@ for, else its same-project parent's assignee, else its project's default. An API
 `unassigned: true` leaves the issue unassigned. `dispatch issue` names the assignee Dispatch
 chose, and `dispatch whoami` names the person the token acts for.
 
-To select an ask's recipient at creation, send `asked_of` with the person's email to
-`POST /api/v1/issues/{key}/asks` or `POST /api/v1/artifacts/{id}/asks`. To find email addresses,
+To select an ask's recipient at creation, send `asked_of` with the email of a signed-in person who can read the project to
+`POST /api/v1/issues/{key}/asks` or `POST /api/v1/artifacts/{id}/asks` (a person who cannot read the project is refused `400 ASSIGNEE_NOT_ALLOWED`, as on handing an ask on). To find email addresses,
 use `GET /api/v1/people`. The directory returns names and emails; a name is null until a sign-in
 supplies it. A time-cut token cannot read the present-only directory.
 

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type agentResponse struct {
@@ -32,8 +33,7 @@ func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 		from asks a
 		left join issues i on i.key = a.issue_key
 		where a.state = 'open'
-			and a.author->>'kind' = 'session'
-			and a.author->>'id' = any($1::text[])
+			and a.id = any(array(select found.id from public.dispatch_session_ask_keys($1::text[]) found))
 			and (i.key is null or i.closed_at is null)
 		group by a.author->>'id'
 	`, sessionIDs)
@@ -58,15 +58,9 @@ func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 }
 
 const agentLastActivityQuery = `
-		select s.id, e.created_at
-		from unnest($1::text[]) s(id)
-		cross join lateral (
-			select created_at
-			from events
-			where actor->>'kind' = 'session' and actor->>'id' = s.id
-			order by created_at desc
-			limit 1
-		) e
+		select e.actor->>'id', e.created_at
+		from events e
+		where e.id = any(array(select found.id from public.dispatch_session_last_event_keys($1::text[]) found))
 	`
 
 func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (map[string]time.Time, error) {
@@ -194,6 +188,10 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 }
 
 func (s *server) visibleSessionTitles(ctx context.Context, ids []string) (map[string]string, error) {
+	return s.visibleSessionTitlesOn(ctx, s.deps.Store.Pool, ids)
+}
+
+func (s *server) visibleSessionTitlesOn(ctx context.Context, q store.Queryer, ids []string) (map[string]string, error) {
 	viewer, err := s.requestViewer(ctx)
 	if err != nil {
 		return nil, err
@@ -219,7 +217,7 @@ func (s *server) visibleSessionTitles(ctx context.Context, ids []string) (map[st
 				and title_source.title = stored.title
 			left join public.agent_sessions held on held.id = listed.id`
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, ids, access.VisibilityArgument(viewer))
+	rows, err := q.Query(ctx, statement, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
 	}
@@ -303,6 +301,10 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 }
 
 func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
+	return visibleSessions(ctx, s.deps.Store.Pool, ids, viewer)
+}
+
+func visibleSessions(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
 	seen := make(map[string]bool, len(ids))
 	if viewerSeesEveryRow(viewer) || len(ids) == 0 {
 		for _, id := range ids {
@@ -310,7 +312,7 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 		}
 		return seen, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
+	rows, err := q.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
 	}

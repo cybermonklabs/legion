@@ -6,13 +6,24 @@ title: Backfills
 A row of Dispatch belongs to a project or to an owner, which its key columns name.
 A migration adds those columns empty, with a trigger that sets them on each later insert, and one background job of the server fills the rows stored before it (`store.FillKeys`).
 The job starts after boot and holds the lease `key-fill`, so one process fills at a time.
-It walks each table in committed batches of 64 blocks.
-A batch that waits more than 500 ms for a lock, or runs more than 5 s, is tried again at half its size, down to one block.
-A failure at one block ends the pass, and the leased job tries again later.
+On a database that already held rows when the job's control row was made, the job starts paused, and an operator starts it with one statement; on a new database it runs at once.
+It keeps to a share of the time and a write-ahead log rate, which `DISPATCH_KEY_FILL_DUTY` and `DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND` set.
+The [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) has the operator's steps, and says what happens while the meaning vector fill runs too.
+It starts each table with batches of 64 blocks.
+A batch has half the connection's current PostgreSQL `deadlock_timeout` to take its progress-row lock, fill its rows and commit.
+The server's `transaction_timeout` bounds that whole span, including time between statements and the commit, rather than giving each statement a new budget.
+An overrun terminates that backend; the pool retires its connection and the fill retries from its committed progress at half the batch size, after a one-second pause.
+The batch also keeps its 500 ms lock wait and 5 s statement bounds.
+When one block does not fit, the fill takes it in row-offset parts, narrowing those parts down to one row if needed.
+Each part commits its filled rows and its `stale` and `filled` counts together, while `next_block` stays at the unfinished block.
+After a completed block, the step grows toward 64 blocks only when the transaction used less than half its time limit.
+A one-row transaction timeout ends the pass with an error naming the table and its bound, and the leased job tries again later.
 A walk that found a row to fill is followed by another, and the table is done after a walk that found none.
 
-`key_fills` holds a row for each table: `next_block`, where the next batch starts; `filled`, the rows filled so far; and `done_at`, when the table was done.
-A process that stops loses at most one batch, and the next one goes on from `next_block`.
+`key_fills` holds a row for each table: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `started_at`, when a fill first began to write the table; and `done_at`, when the table was done.
+Before the first block of a table, the job commits `started_at` and waits until each transaction that was open then has ended, in every database of the server.
+It holds no lock while it waits, and it waits again after a restart, so a long transaction delays the fill and the fill delays no request.
+A process that stops loses at most one uncommitted batch, and the next one repeats any unfinished block from its beginning.
 To see what is left, run this as the tables' owner:
 
 ```sql

@@ -94,6 +94,11 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		found = slices.DeleteFunc(found, func(match matchedCheck) bool {
 			return !seesResultProject(ctx, readCtx, caller, match.project, match.private)
 		})
+		for _, match := range found {
+			if match.check.IssueKey != issueKey {
+				noteRefusalItem(ctx, refusalItem{Table: "issues", ID: match.check.IssueKey})
+			}
+		}
 	}
 	if pin != 0 {
 		if len(found) == 0 {
@@ -265,9 +270,10 @@ const projectRequiresDesignApproval = `cardinality(p.gated_steps) > 0`
 
 const verificationApprovalApplies = "(not " + inboxsql.IssueGateRoot + " or " + projectRequiresDesignApproval + ")"
 
-var latestVerificationApprovalSQL = docs.StandingDesignVersionSQL(
-	"(case when " + verificationApprovalApplies + " then a.id end)",
-)
+var latestVerificationApprovalSQL = `
+	select standing.version
+	from (select case when ` + verificationApprovalApplies + ` then a.id end as id offset 0) approvable
+	cross join lateral (` + docs.StandingDesignVersionSQL("approvable.id") + `) standing`
 
 var approvedCheckCandidateSQL = `
 	select approved.version from (` + latestVerificationApprovalSQL + `) approved

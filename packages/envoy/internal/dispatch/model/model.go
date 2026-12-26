@@ -281,6 +281,7 @@ type Member struct {
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
+// SessionTuplesMarked is a snapshot-local maintenance fact excluded from reader identity.
 type Viewer struct {
 	Person, Session string
 	Restricted      bool
@@ -290,7 +291,14 @@ type Viewer struct {
 	AnyPrivate      bool
 	Lists           []string
 	// HeldTo is the credential's single project scope, empty when it has none.
-	HeldTo string
+	HeldTo              string
+	SessionTuplesMarked bool `json:"-"`
+}
+
+// SeesEveryRow reports whether no rule of who sees a project can hide a row from v: the server itself, or a full member
+// while every project is public.
+func (v Viewer) SeesEveryRow() bool {
+	return v.All || v.Open && !v.AnyPrivate
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
@@ -3714,13 +3722,8 @@ func NameReferenceChanges(payload map[string]any, changes ReferenceChanges) {
 // is named by its node id (`<document ref_key>#<block id>`, the id its graph read reports), by Ref,
 // its reference as refs.BlockRef spells it, and by ArtifactID, its document's uuid, whose panel
 // lists the edges at its blocks; a write names one whose inbound edges, or whose text, it moved.
-type ChangedReference struct {
-	Kind       string  `json:"kind"`
-	ID         string  `json:"id"`
-	IssueKey   *string `json:"issue_key,omitempty"`
-	ArtifactID *string `json:"artifact_id,omitempty"`
-	Ref        string  `json:"ref,omitempty"`
-}
+// Project nil permits historical address inference; "" requires current item authorization.
+type ChangedReference = contracts.DispatchReference
 
 // EventBody is the body an event carries and whether that is only its first part. A body is
 // bounded block by block now (itemblocks.Check, contracts.DispatchBlockUnits on each block and

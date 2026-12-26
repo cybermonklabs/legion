@@ -46,7 +46,8 @@ func TestEachRowStatementResolvesInboxAccess(t *testing.T) {
 			if strings.Count(st.text, `request_visibility as materialized (`) != 1 ||
 				strings.Count(st.text, `jsonb_to_record(`) != 1 ||
 				!strings.Contains(st.text, `(select arg from request_visibility)`) ||
-				!strings.Contains(st.text, `from public.projects`) {
+				!strings.Contains(st.text, `public.projects`) ||
+				!strings.Contains(st.text, `public.dispatch_any_project_private()`) {
 				t.Fatal("row statement must resolve access once against present tables and use the result")
 			}
 			if !slices.ContainsFunc(st.args, func(arg any) bool {
@@ -92,12 +93,14 @@ func TestAKeptStatementIsTheStatementBuiltForItsRequest(t *testing.T) {
 					for _, owner := range owners {
 						for _, types := range [][]string{nil, {"question", "thread"}} {
 							for _, who := range []string{reader, "dispatch-agent"} {
-								requests = append(requests, Request{
-									Reader: reader, Who: model.Actor{ID: who}, State: state, WaitingOn: waitingOn,
-									Credential: credentials[who],
-									Types:      types, Issue: owner.issue, Artifact: owner.artifact, CountsOnly: counting,
-									Trees: trees, RewriteBound: time.Duration(len(requests)+1) * time.Second,
-								})
+								for _, askIDs := range [][]string{nil, {}, {"6f0c6f3e-0f6e-4a43-9a0e-9b2e3c1d2a11"}} {
+									requests = append(requests, Request{
+										Reader: reader, Who: model.Actor{ID: who}, State: state, WaitingOn: waitingOn,
+										Credential: credentials[who],
+										Types:      types, Issue: owner.issue, Artifact: owner.artifact, AskIDs: askIDs,
+										CountsOnly: counting, Trees: trees, RewriteBound: time.Duration(len(requests)+1) * time.Second,
+									})
+								}
 							}
 						}
 					}

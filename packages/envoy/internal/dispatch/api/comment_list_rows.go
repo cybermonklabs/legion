@@ -22,7 +22,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -40,6 +42,7 @@ type commentListKey struct {
 	filter   string
 	trees    bool
 	sight    string
+	reader   string
 }
 
 type commentListRow struct {
@@ -97,8 +100,19 @@ var commentListStorageSQL = store.StorageIdentity{
 		"comment_list_mark_document(uuid, text)",
 		"comment_quoted_item(text)",
 	},
-	Parts: []string{"select nullif(" + store.RowSecurityRetainedCommentStorage().SQL() + ", '')"},
+	Parts: []string{
+		"select nullif(" + store.RowSecurityRetainedCommentStorage().SQL() + ", '')",
+		commentListReservedSQL,
+	},
 }.SQL()
+
+// A comment or an ask that its node reserves for its author is in that person's list alone, and row
+// security hides from everybody else that there is one, so while one exists the stamp names the
+// person that a list was read for.
+var commentListReservedSQL = `select case when exists (
+		select from graph_nodes item where item.kind in ('` + graphstore.KindAsk + `', '` + graphstore.KindComment + `')
+		and ` + refs.MayBeRefusedRow(graphstore.KindComment, "item") + `
+	) then concat('reserved for ', public.dispatch_viewer_person()) else 'shared' end`
 
 func (s *commentListStamp) settle() {
 	if s.storage == "" {
@@ -143,7 +157,7 @@ func newCommentListCache(limit int64) *commentListCache {
 }
 
 func commentListEntrySize(key commentListKey, kept *commentList) int64 {
-	return kept.charge + int64(len(key.owner)+len(key.filter)+len(key.sight)) + commentListEntryBytes
+	return kept.charge + int64(len(key.owner)+len(key.filter)+len(key.sight)+len(key.reader)) + commentListEntryBytes
 }
 
 func (c *commentListCache) get(key commentListKey) *commentList {
@@ -178,7 +192,7 @@ func (c *commentListCache) put(key commentListKey, kept *commentList) {
 		entry.list, entry.size = kept, size
 		c.order.MoveToFront(element)
 	default:
-		key.owner, key.filter = strings.Clone(key.owner), strings.Clone(key.filter)
+		key.owner, key.filter, key.reader = strings.Clone(key.owner), strings.Clone(key.filter), strings.Clone(key.reader)
 		c.items[key] = c.order.PushFront(&commentListEntry{key: key, list: kept, size: size})
 		c.held += size
 	}
@@ -212,13 +226,20 @@ func (c *commentListCache) nearlyFull() bool {
 	return c.held >= c.limit/4*3
 }
 
+func commentListReader(ctx context.Context) string {
+	if viewer, held := viewerFrom(ctx); held && !viewer.Open {
+		return viewer.Person
+	}
+	return ""
+}
+
 func (s *server) commentListAnswer(ctx context.Context, who model.Actor, owner owner, filter, name string, trees bool, basis commentListBasis) (*commentList, error) {
-	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: basis.sight}
+	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: basis.sight, reader: commentListReader(ctx)}
 	var answer *commentList
 	var err error
 	if kept := s.commentLists.get(key); kept != nil && kept.createdAt.Equal(basis.createdAt) &&
 		kept.storage == basis.storage && kept.epoch == basis.epoch {
-		answer, err = s.updateCommentList(ctx, who, kept, owner, filter, trees)
+		answer, err = s.updateCommentList(ctx, who, kept, owner, filter, trees, basis)
 	} else {
 		answer, err = s.buildCommentList(ctx, who, owner, filter, trees, basis)
 	}
@@ -243,14 +264,14 @@ func (s *server) buildCommentList(ctx context.Context, who model.Actor, owner ow
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := shapedComments(comments, reader)
 	reader.resolve()
-	rows, err := newCommentListRows(comments, reads, scopes, readerCredential(who))
+	rows, err := newCommentListRows(ctx, comments, reads, scopes, readerCredential(who))
 	if err != nil {
 		return nil, err
 	}
 	return newCommentList(basis.commentListStamp, basis.createdAt, rows, nil), nil
 }
 
-func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *commentList, owner owner, filter string, trees bool) (*commentList, error) {
+func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *commentList, owner owner, filter string, trees bool, basis commentListBasis) (*commentList, error) {
 	_, value, err := commentOwnerColumn(owner)
 	if err != nil {
 		return nil, err
@@ -264,8 +285,13 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := conversationVisibility(ctx, tx); err != nil {
+	snapshot, _, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
 		return nil, err
+	}
+	if listAnswerSight(snapshot) != basis.sight {
+		_ = tx.Rollback(ctx)
+		return s.buildCommentList(ctx, who, owner, filter, trees, basis)
 	}
 	var now commentListStamp
 	var marked commentListMarkColumns
@@ -338,13 +364,16 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		blocks[index] = newReplyBlockRead(asked[index].ReplyBlock, reader)
 	}
 	reader.resolve()
-	freshRows, err := newCommentListRows(fresh, reads, scopes, credential)
+	freshRows, err := newCommentListRows(ctx, fresh, reads, scopes, credential)
 	if err != nil {
 		return nil, err
 	}
 	rebuilt := make(map[*commentListRow]*commentListRow, len(again))
 	for index, row := range again {
 		block, err := json.Marshal(blocks[index])
+		if err == nil {
+			block, _, err = redactHiddenActors(ctx, block)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("encode the list answer: %w", err)
 		}
@@ -419,11 +448,14 @@ var replyBlockMember = []byte(`"reply_block":`)
 
 var questionDocumentMember = []byte(`,"question_document":`)
 
-func newCommentListRows(comments []model.Comment, reads []shapedComment, scopes map[string]commentScopes, credential string) ([]*commentListRow, error) {
+func newCommentListRows(ctx context.Context, comments []model.Comment, reads []shapedComment, scopes map[string]commentScopes, credential string) ([]*commentListRow, error) {
 	rows := make([]*commentListRow, len(reads))
 	for index := range reads {
 		encoded, err := json.Marshal(&reads[index])
 		if err != nil {
+			return nil, fmt.Errorf("encode the list answer: %w", err)
+		}
+		if encoded, _, err = redactHiddenActors(ctx, encoded); err != nil {
 			return nil, fmt.Errorf("encode the list answer: %w", err)
 		}
 		read := scopes[comments[index].ID]

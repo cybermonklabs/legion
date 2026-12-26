@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -237,17 +236,11 @@ var userAgentStatesQuery = `
 	from direct_marks
 	full join unread on unread.session_id = direct_marks.session_id
 	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
-	where $3::text is not null or ` + access.SessionClause("coalesce(direct_marks.session_id, unread.session_id, pinned.session_id)", "$4") + `
 	order by 1
 `
 
 func (s *server) loadUserAgentStates(ctx context.Context, login string, sessionID *string) (userAgentStates, error) {
-	viewer, err := s.requestViewer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	args := append(unreadDirectRepliesArgs(login, sessionID), access.VisibilityArgument(viewer))
-	rows, err := s.deps.Store.Pool.Query(ctx, userAgentStatesQuery, args...)
+	rows, err := s.deps.Store.Pool.Query(ctx, userAgentStatesQuery, unreadDirectRepliesArgs(login, sessionID)...)
 	if err != nil {
 		return nil, err
 	}
@@ -302,12 +295,29 @@ type userAgentStateInput struct {
 	Pinned        *bool    `json:"pinned"`
 }
 
+const agentMarkEvent = "user_agent_state.updated"
+
 func userAgentStateEvent(actor model.Actor, sessionID string) model.Event {
 	return model.Event{
-		Type:    "user_agent_state.updated",
+		Type:    agentMarkEvent,
 		Actor:   actor,
 		Payload: model.UserAgentStateEventPayload{Login: actor.ID, SessionID: sessionID},
 	}
+}
+
+func (s *server) appendMarkEvent(ctx context.Context, tx pgx.Tx, event model.Event) (model.Event, error) {
+	if event.Type != agentMarkEvent {
+		return s.appendEvent(ctx, tx, event)
+	}
+	var appended model.Event
+	err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		var err error
+		store.QueueAsOwner(batch, store.OwnerRecordsAgentMarkEvent, func(batch *store.WriteBatch) {
+			err = s.deps.Events.QueueAppend(batch, event, func(written model.Event) { appended = written })
+		})
+		return err
+	})
+	return appended, err
 }
 
 func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
@@ -351,7 +361,7 @@ func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, ses
 			return userAgentState{}, err
 		}
 	} else {
-		event, err := s.appendEvent(ctx, tx, userAgentStateEvent(actor, sessionID))
+		event, err := s.appendMarkEvent(ctx, tx, userAgentStateEvent(actor, sessionID))
 		if err != nil {
 			return userAgentState{}, err
 		}

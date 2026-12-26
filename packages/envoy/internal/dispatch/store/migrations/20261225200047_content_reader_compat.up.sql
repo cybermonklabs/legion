@@ -15,8 +15,10 @@ begin
 end
 $$;
 revoke all on function public.content_reader_person_sync() from public;
-create trigger content_reader_person_sync after insert or update of visibility, made_by on public.graph_nodes
-    for each row when (new.kind in ('ask', 'comment')) execute function public.content_reader_person_sync();
+create trigger content_reader_person_sync_insert after insert on public.graph_nodes
+    for each row when (new.kind in ('ask', 'comment') and new.visibility = 'author') execute function public.content_reader_person_sync();
+create trigger content_reader_person_sync_update after update of visibility, made_by on public.graph_nodes
+    for each row when (new.kind in ('ask', 'comment') and (old.visibility = 'author' or new.visibility = 'author')) execute function public.content_reader_person_sync();
 
 -- Maintenance triggers reach their complete stored work even when the requesting writer cannot read an older projection.
 alter function public.block_grammar_owe() security definer;
@@ -67,41 +69,3 @@ revoke all on function public.comment_side_table_watermark() from public;
 alter function public.events_session_title() security definer;
 alter function public.events_session_title() set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.events_session_title() from public;
-
--- Protection-only maintenance does not change a kept list's semantic watermark.
-create or replace function public.comment_watermarks_guard() returns trigger
-language plpgsql set search_path = pg_catalog, public, pg_temp as $$
-begin
-    if tg_op = 'DELETE' then
-        raise exception 'a comment list''s watermark is never deleted';
-    end if;
-    if new.seq = old.seq and new.issue_key is not distinct from old.issue_key and new.artifact_id is not distinct from old.artifact_id
-        and (to_jsonb(new) is distinct from to_jsonb(old) or pg_trigger_depth() > 1) then
-        return new;
-    end if;
-    if new.seq <= old.seq or new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id then
-        raise exception 'a comment list''s watermark only rises, and keeps its list';
-    end if;
-    return new;
-end
-$$;
-revoke all on function public.comment_watermarks_guard() from public;
-
-create or replace function public.comment_list_marks_guard() returns trigger
-language plpgsql set search_path = pg_catalog, public, pg_temp as $$
-begin
-    if tg_op = 'DELETE' then
-        raise exception 'a comment''s mark is never deleted';
-    end if;
-    if new.seq = old.seq and new.issue_key is not distinct from old.issue_key and new.artifact_id is not distinct from old.artifact_id
-        and new.comment_id = old.comment_id and (to_jsonb(new) is distinct from to_jsonb(old) or pg_trigger_depth() > 1) then
-        return new;
-    end if;
-    if new.seq <= old.seq or new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id
-        or new.comment_id <> old.comment_id then
-        raise exception 'a comment''s mark only rises, and keeps its list and its comment';
-    end if;
-    return new;
-end
-$$;
-revoke all on function public.comment_list_marks_guard() from public;

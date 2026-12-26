@@ -31,16 +31,17 @@ var knownSessionsStatement = `
 		when stored.present then stored.title
 		when ` + access.SessionContentClause("asked.id", "$2") + ` then listed.title end
 	from unnest($1::text[]) with ordinality as asked (id, position)
+	cross join lateral (select 'session:' || asked.id as target offset 0) addressed
 	left join listed on listed.id = asked.id
 	left join lateral public.session_title_readable(asked.id, $2::jsonb) stored on true
 	where ` + access.SessionClause("asked.id", "$2") + ` and (listed.id is not null
-	   or exists (select 1 from events e
-	              where e.actor->>'kind' = 'session' and e.actor->>'id' = asked.id)
+	   or asked.id in (select e.actor->>'id' from events e
+	                   where e.id = any(array(select found.id from public.dispatch_session_last_event_keys($1::text[]) found)))
 	   or exists (select 1 from messages m
-	              where m.in_reply_to is null and m.target = 'session:' || asked.id)
+	              where m.in_reply_to is null and m.target = addressed.target)
 	   or exists (select 1 from message_deliveries d where d.session_id = asked.id)
 	   or exists (select 1 from comment_deliveries c
-	              where c.session_id = asked.id or (c.state = 'pending' and c.target = 'session:' || asked.id))
+	              where c.session_id = asked.id or (c.state = 'pending' and c.target = addressed.target))
 	   or exists (select 1 from artifacts a where a.session_id = asked.id)
 	   or exists (select 1 from ask_followers f where f.session_id = asked.id))
 	order by asked.position`

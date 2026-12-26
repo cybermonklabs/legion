@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -80,6 +81,30 @@ type ViewerSource func(ctx context.Context) (*PreparedViewer, error)
 // Its returned context carries transaction-local caller state; failure rolls back before BeginTx returns.
 type TransactionViewerSource func(context.Context, pgx.Tx, pgx.TxOptions) (context.Context, *PreparedViewer, error)
 
+// TransactionViewerRestartError requests a new snapshot after bounded work outside the transaction.
+// The first Deadline bounds every restart of one Begin call. Expired is its deadline's cause.
+// AfterRollback runs only after the failed attempt releases its connection.
+type TransactionViewerRestartError struct {
+	Deadline      time.Time
+	Expired       error
+	AfterRollback func(context.Context) error
+}
+
+func (*TransactionViewerRestartError) Error() string {
+	return "store: the transaction viewer requires a new snapshot"
+}
+
+type transactionViewerAttemptKey struct{}
+
+// TransactionViewerWorkContext is the current Begin call's bounded admission context.
+// The source must derive a returned transaction context from ctx, not from this temporary bound.
+func TransactionViewerWorkContext(ctx context.Context) context.Context {
+	if work, ok := ctx.Value(transactionViewerAttemptKey{}).(context.Context); ok {
+		return work
+	}
+	return ctx
+}
+
 type scopeKey struct{}
 type transactionViewerSourceKey struct{}
 
@@ -113,6 +138,20 @@ func WithViewer(ctx context.Context, viewer Viewer) context.Context {
 // carries.
 func WithSystemWork(ctx context.Context) context.Context {
 	return context.WithValue(ctx, scopeKey{}, &scope{system: true})
+}
+
+// ViewerPerson answers the person whose viewer a statement sent under ctx runs under, empty for a credential of no
+// person. It reports false under the server's own work and where ctx carries no viewer.
+func ViewerPerson(ctx context.Context) (person string, carried bool, err error) {
+	held, _ := ctx.Value(scopeKey{}).(*scope)
+	if held == nil || held.viewer == nil {
+		return "", false, nil
+	}
+	prepared, err := held.viewer(ctx)
+	if err != nil || prepared == nil {
+		return "", false, err
+	}
+	return prepared.settings[settingPerson], true, nil
 }
 
 // SetViewer replaces all five transaction-local settings without changing the transaction's role.

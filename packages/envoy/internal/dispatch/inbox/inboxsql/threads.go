@@ -80,14 +80,14 @@ func MyRepliesPageRestFor(param string) string {
 		from message_replies r join messages m on m.in_reply_to = r.id
 	)
 	select p.thread_id::text, p.kind,
-	       case p.kind
-	         when 'ask' then ` + AskItemRefExpression + `
+	       ` + ItemRef(`case p.kind
+	         when 'ask' then `+AskItemRefExpression+`
 	         when 'comment' then case
 	           when i.key is not null then '/issues/' || i.key || '/comments/' || p.thread_id::text
 	           else '/projects/' || ar.project_key || '/documents/' || ar.slug || '?comment=' || p.thread_id::text
 	         end
 	         else '/issues/' || i.key || '/messages/' || p.thread_id::text
-	       end,
+	       end`) + `,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       coalesce(a.question, root.body, mroot.body, ''),
 	       coalesce(root.edited_at, mroot.edited_at),

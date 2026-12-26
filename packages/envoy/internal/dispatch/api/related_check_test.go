@@ -281,6 +281,31 @@ func TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord(t *testing.T) 
 	}
 }
 
+func TestRelatedCheckMeaningListsTheSameItemOnceProjectLabelsAreFilled(t *testing.T) {
+	t.Parallel()
+	const title, spec = "Nightly backups overrun their window", "The backup job runs past six in the morning."
+	const text = "Archive snapshots finish late"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		text:                            queryVector(),
+	}}
+	handler, database, srv := meaningServer(t, embedder)
+	createSuggestionProject(t, handler, "FILLED")
+	key := createSearchIssue(t, handler, "FILLED", title, spec)
+	processAllPending(t, database, embedder)
+	srv = onHeldClock(srv)
+	for _, filled := range []bool{false, true} {
+		recordEmbeddingProjectKeyFill(t, database, filled)
+		suggestions := awaitRelatedCheck(t, srv, relatedInput{project: "FILLED", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
+		if suggestions.Outcome != relatedFound || suggestions.Search != relatedMeaningAndKeywords || suggestions.SearchNote != "" {
+			t.Fatalf("labels filled=%t: suggestions = %+v, want found by meaning and keywords", filled, suggestions)
+		}
+		if owners := relatedOwnerKeys(suggestions.Related); !slices.Equal(owners, []string{key}) {
+			t.Fatalf("labels filled=%t: related owners = %v, want %s alone", filled, owners, key)
+		}
+	}
+}
+
 // The same item behind a full page of keyword matches. The check pages suggestionSearchDepth
 // rows, and ten items each holding one chosen word of the text fill it; the eleventh item holds
 // no word of the text at all and only means the same. It is listed because the check scores its
@@ -411,7 +436,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	started := fakeClockEpoch.Add(-time.Second)
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answer, _ := srv.runRelatedCheck(withHeldViewer(request, everyProjectViewer), relatedInput{project: "MSLOW", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(everyProjectViewer)}, started)
+		answer, _ := srv.runRelatedCheck(withHeldViewer(request, serverViewerOf("MSLOW")), relatedInput{project: "MSLOW", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(everyProjectViewer)}, started)
 		answered <- answer
 	}()
 	embedding := testwait.Receive(t, "the meaning stage to call the embedder", embedder.called)
@@ -458,7 +483,7 @@ func moveToRelatedAllowance(t *testing.T, clk *clocktest.Fake, allowance time.Du
 
 func checkOnTheSide(srv *server, ctx context.Context, input relatedInput) <-chan *displaymodel.Suggestions {
 	answered := make(chan *displaymodel.Suggestions, 1)
-	go func() { answered <- srv.relatedCheck(withHeldViewer(ctx, everyProjectViewer), input) }()
+	go func() { answered <- srv.relatedCheck(withHeldViewer(ctx, serverViewerOf(input.project)), input) }()
 	return answered
 }
 
@@ -703,8 +728,9 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	}
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
 	answered := make(chan []decisionBlockCheck, 1)
+	editing := srv.requestContext(withRequestViewer(t.Context(), model.BrowserActor("alice")))
 	go func() {
-		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
+		answered <- srv.decisionBlockChecks(editing, artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
 			return srv.viewerOf(ctx, model.BrowserActor("alice"))
 		})
 	}()
@@ -797,7 +823,9 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx pgx.Tx, input relatedInput) *displaymodel.Suggestions {
 	t.Helper()
 	database := srv.deps.System
-	answered := checkOnTheSide(srv, t.Context(), input)
+	checking := srv.requestContext(withRequestViewer(t.Context(), model.BrowserActor("alice")))
+	answered := make(chan *displaymodel.Suggestions, 1)
+	go func() { answered <- srv.relatedCheck(checking, input) }()
 	waitForDatabaseLocks(t, lockTx, 1)
 	checkEnd := moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
 	recordEnd := checkEnd.Add(relatedRecordTimeout)

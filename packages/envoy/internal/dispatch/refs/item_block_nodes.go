@@ -291,8 +291,8 @@ func ItemBlockTextsAt(ctx context.Context, q store.Queryer, kind ItemKind, revis
 		versions = append(versions, int64(revision))
 	}
 	rows, err := q.Query(ctx, `
-		select requested.node_id, `+itemBlockTextAtSQL(tables, "requested.item_id::uuid", "requested.block_id", "requested.revision")+`
-		from unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) requested(node_id, item_id, block_id, revision)
+		select requested.node_id, `+itemBlockTextAtSQL(tables, "requested.item_id", "requested.block_id", "requested.revision")+`
+		from unnest($1::text[], $2::uuid[], $3::text[], $4::bigint[]) requested(node_id, item_id, block_id, revision)
 	`, nodes, items, blocks, versions)
 	if err != nil {
 		return nil, fmt.Errorf("read %s block texts at revisions: %w", kind, err)

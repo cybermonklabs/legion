@@ -37,11 +37,34 @@ func seedUnlabelledEmbeddings(t *testing.T, database *Store, issues int) int64 {
 	`, issues); err != nil {
 		t.Fatalf("seed %d issues: %v", issues, err)
 	}
-	unlabelled, err := database.Pool.Exec(ctx, "update embeddings set project_key = null")
-	if err != nil {
+	var rows int64
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`alter table public.embeddings disable trigger zz_row_security_stamp`,
+			`alter table public.embeddings disable trigger zz_row_security_stamp_unfilled`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		unlabelled, err := tx.Exec(ctx, "update embeddings set project_key = null")
+		if err != nil {
+			return err
+		}
+		rows = unlabelled.RowsAffected()
+		for _, statement := range []string{
+			`alter table public.embeddings enable trigger zz_row_security_stamp`,
+			`alter table public.embeddings enable trigger zz_row_security_stamp_unfilled`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		t.Fatalf("unlabel the stored rows: %v", err)
 	}
-	if rows := unlabelled.RowsAffected(); rows != int64(issues) {
+	if rows != int64(issues) {
 		t.Fatalf("%d embeddings rows were stored for %d issues; the trigger that writes them is what this fixture rests on", rows, issues)
 	}
 	return int64(issues)

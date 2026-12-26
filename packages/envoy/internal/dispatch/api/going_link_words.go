@@ -241,7 +241,7 @@ func (r *goingAnswerItems) read(query string, into []*string, args ...any) bool 
 	default:
 		var protection goingCopyProtection
 		protection.add(source)
-		if err := keepGoingCopyProtection(r.ctx, r.q, "going_runs", r.run, protection); err != nil {
+		if err := keepGoingCopyProtection(r.ctx, r.q, keepGoingRunProtection, r.run, protection); err != nil {
 			r.err = err
 			return false
 		}

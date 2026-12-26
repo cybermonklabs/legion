@@ -19,25 +19,39 @@ import (
 
 var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes))
 
-var interactionNodesStatements = sync.OnceValue(func() [2]string {
-	prefix := `
+type interactionStatements struct {
+	everyRow, bare, viewed string
+}
+
+// The sources of a short answer are stored with its going_requests row, so without that row nobody can judge whether a
+// reader may see them. Only a reader from whom nothing is hidden still gets a run whose row is gone.
+var interactionNodesStatements = sync.OnceValue(func() interactionStatements {
+	everyRow := `
 		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'` + graphstore.AttributeWords + `', '')
 		from graph_nodes held
-		where kind = $1 and id = any($2) and state <> $3 and ` + VisibleKindRow(graphstore.KindInteraction, "held", "$4") + `
+		where kind = $1 and id = any($2) and state <> $3 and ` + VisibleKindRow(graphstore.KindInteraction, "held", "$4")
+	held := everyRow + `
 			and (held.attributes->>'` + graphstore.AttributeSource + `' is distinct from '` + graphstore.SourceGoingRequests + `'
-				or exists (select from going_requests r where r.id = ` + store.CanonicalUUID("held.id") + `
-					and ` + graphstore.AuthorCredentialIsSQL("r.author", "$4")
-	return [2]string{prefix + `))`, prefix + ` and ` + shortCardStoredReadable("going_requests", "r", "$5") + `))`}
+				or exists (select from (select ` + store.CanonicalUUID("held.id") + ` as id offset 0) run
+					join going_requests r on r.id = run.id
+					where ` + graphstore.AuthorCredentialIsSQL("r.author", "$4")
+	return interactionStatements{
+		everyRow: everyRow, bare: held + `))`,
+		viewed: held + ` and ` + shortCardStoredReadable("going_requests", "r", "$5") + `))`,
+	}
 })
 
 // Edges carry no frames because their unpaged answers must not grow with a run's entire output.
 // A read of the run's own address loads its frames separately under the replay predicate.
 func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	statements := interactionNodesStatements()
-	statement := statements[0]
+	statement := statements.bare
 	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(who)}
-	if who.Viewer != nil {
-		statement = statements[1]
+	switch {
+	case who.Viewer != nil && who.Viewer.SeesEveryRow():
+		statement = statements.everyRow
+	case who.Viewer != nil:
+		statement = statements.viewed
 		args = append(args, access.VisibilityArgument(*who.Viewer))
 	}
 	rows, err := q.Query(ctx, statement, args...)
@@ -77,7 +91,7 @@ var interactionFramesStatement = sync.OnceValue(func() string {
 		        and frame.to_kind = '` + graphstore.KindValue + `' and frame.asserted)
 		end)::text
 		from graph_nodes held
-		cross join lateral (select ` + store.CanonicalUUID("held.id") + ` as id) run
+		cross join lateral (select ` + store.CanonicalUUID("held.id") + ` as id offset 0) run
 		where held.kind = $1 and held.id = $2 and held.state <> $3
 			and held.attributes->>'` + graphstore.AttributeSource + `' is distinct from '` + graphstore.InteractionSourceAgentRun + `'
 			and ` + VisibleKindRow(graphstore.KindInteraction, "held", "$4")

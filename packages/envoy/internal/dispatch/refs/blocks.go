@@ -1161,7 +1161,7 @@ const DocumentWindowKind = "document_block"
 
 // WindowKinds is every kind an embeddings window row is written under, as a literal SQL list. A
 // statement naming them as literals is one the planner can prove embeddings_window_owner's
-// partial predicate for, whatever a parameter holds (writeWindows).
+// partial predicate for, whatever a parameter holds.
 const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_part')`
 
 // blockEmbeddingStatesStatement is the read BlockEmbeddingStates sends, and
@@ -1170,8 +1170,8 @@ const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 const blockEmbeddingStatesStatement = `
 		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
 		from embeddings e cross join unnest(e.covers) as covered(block_id)
-		where e.kind = $1 and e.kind in ` + WindowKinds + `
-		  and split_part(e.id, '#', 1) = $2
+		where e.kind = $1::text
+		  and e.id = any(array(select found.id from public.dispatch_embedding_window_keys($1::text, array[$2::text]) found))
 		group by covered.block_id
 	`
 
@@ -1180,13 +1180,7 @@ const blockEmbeddingStatesStatement = `
 // a vector of its current text for, model.BlockEmbeddingPending while one of them waits for its
 // vector. A block no window covers is in no entry of the map, which a reader of one block reads
 // as model.BlockNotEmbedded - a block the indexer puts in no window, and every block of an owner
-// whose windows are not written yet. The read names the window kinds as literals beside the
-// parameter, as every read and write of a window does (writeWindows), so the planner can prove
-// embeddings_window_owner's partial predicate and reach the owner's rows through that index.
-//
-// It lives here, with the writes of the rows it reads, so the list of window kinds is held in
-// one place: this package's WindowKinds, migration 20261102233630's index predicate and the
-// column the two of them name.
+// whose windows are not written yet.
 func BlockEmbeddingStates(ctx context.Context, q store.Queryer, kind, ownerKey string) (map[string]string, error) {
 	rows, err := q.Query(ctx, blockEmbeddingStatesStatement, kind, ownerKey)
 	if err != nil {
@@ -1370,10 +1364,8 @@ type blockState struct {
 // reads it. The delete cannot race the enqueue: it names only ids the new set does not hold, and
 // the enqueue writes only ids it does.
 //
-// The delete names the kind twice, as the parameter and in the literal list of every window
-// kind, because a generic plan knows nothing of what the parameter holds: the literal list is
-// what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
-// rows through that index.
+// The owner's rows come from dispatch_embedding_window_keys, which reads embeddings_window_owner:
+// a policy keeps a request's own condition on an expression of the id out of that index.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
 	if err != nil {
@@ -1431,13 +1423,19 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 			on conflict (kind, owner_key) do update
 			  set block_state = excluded.block_state, written_at = excluded.written_at
 		),
+		locked as materialized (
+			select e.kind, e.id from embeddings e
+			where e.kind = $1
+			  and e.id = any(array(select held.id from public.dispatch_embedding_window_keys($1, array[$2::text]) held))
+			order by e.kind, e.id for update of e
+		),
 		dropped as (
-			delete from embeddings
-			where kind = $1 and kind in ` + WindowKinds + `
-			  and split_part(id, '#', 1) = $2 and id <> all($4::text[])
+			delete from embeddings e using locked
+			where e.kind = locked.kind and e.id = locked.id and e.id <> all($4::text[])
 		)
 		select embeddings_enqueue_window($1, $2 || '#' || w.suffix, w.text, w.covers)
 		from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])
+		where (select count(*) from locked) >= 0
 	`, append([]any{kind, ownerKey, payload, ids}, state.args...), nil
 }
 
@@ -1573,6 +1571,7 @@ func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []
 			select a.ref_key || '#' || t.id as node_id
 			from unnest($2::text[]) as t (id)
 			cross join (select ref_key from artifacts where id = $1::uuid) a
+			offset 0
 		) b
 		where exists (select 1 from refs r where r.to_kind = 'block' and r.to_id = b.node_id)
 		   or exists (select 1 from block_refs r where r.to_kind = 'block' and r.to_id = b.node_id)
@@ -1874,10 +1873,12 @@ func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtif
 		       r.created_at, r.created_version
 		from block_refs r
 		join document_blocks f on f.artifact_id = r.artifact_id and f.block_id = r.block_id
-		cross join lateral (`+movedTarget(`r.to_id`)+`
+		cross join lateral (
+			select landed.node_id, landed.ask_id::uuid as ask_id from (`+movedTarget(`r.to_id`)+`
+			) landed offset 0
 		) target
 		left join document_blocks t on t.node_id = target.node_id and t.artifact_id = $2::uuid
-		left join asks k on k.id = case when target.ask_id is not null then target.ask_id::uuid end and k.block_artifact_id = $2::uuid
+		left join asks k on k.id = target.ask_id and k.block_artifact_id = $2::uuid
 		where r.artifact_id = $1::uuid and r.to_kind = 'block'
 		  and (t.node_id is not null and `+blockRefListed("r", "t.node_id")+` or k.id is not null and r.kind = 'mentions')
 		order by r.created_at desc, r.from_node, coalesce(t.node_id, k.id::text)`, fromArtifact, toArtifact)
@@ -2042,7 +2043,7 @@ func BlockTargets(
 	writing.Ancestors = append(writing.Ancestors, ancestors...)
 
 	const ordinaryTargets = `
-		select d.node_id, d.type, a.ref_key, coalesce(a.issue_key, ''), false
+		select d.node_id, d.type, a.id::text, a.ref_key, coalesce(a.issue_key, ''), false
 		from document_blocks d join artifacts a on a.id = d.artifact_id
 		where d.node_id = any($1)`
 	statement, args := ordinaryTargets, []any{elsewhere}
@@ -2056,7 +2057,7 @@ func BlockTargets(
 		}
 		statement = `
 			with targets as materialized (
-				select d.node_id, d.type, a.ref_key, a.issue_key, i.parent_key
+				select d.node_id, d.type, a.id, a.ref_key, a.issue_key, i.parent_key
 				from document_blocks d join artifacts a on a.id = d.artifact_id
 				left join issues i on i.key = a.issue_key
 				where d.node_id = any($1) and (not (d.node_id = any($2)) or (` +
@@ -2071,7 +2072,7 @@ func BlockTargets(
 				from (select distinct issue_key, parent_key from targets
 				      where node_id = any($2) and issue_key is not null) k
 			)
-			select t.node_id, t.type, t.ref_key, coalesce(t.issue_key, ''), coalesce(m.in_tree, false)
+			select t.node_id, t.type, t.id::text, t.ref_key, coalesce(t.issue_key, ''), coalesce(m.in_tree, false)
 			from targets t left join membership m on m.issue_key = t.issue_key and t.node_id = any($2)`
 		args = []any{elsewhere, qualified, access.VisibilityArgument(viewer), VisibilityArg(actor), slices.Concat([]string{writing.Issue}, writing.Ancestors)}
 	}
@@ -2081,14 +2082,14 @@ func BlockTargets(
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var nodeID, typ, document, issue string
+		var nodeID, typ, artifact, document, issue string
 		var sharesTree bool
-		if err := rows.Scan(&nodeID, &typ, &document, &issue, &sharesTree); err != nil {
+		if err := rows.Scan(&nodeID, &typ, &artifact, &document, &issue, &sharesTree); err != nil {
 			return pmdoc.BlockWriting{}, nil, fmt.Errorf("scan a block %s points at: %w", artifactID, err)
 		}
 		target := found[nodeID]
 		target.Types = append(target.Types, typ)
-		target.Document, target.Issue = document, issue
+		target.Artifact, target.Document, target.Issue = artifact, document, issue
 		target.InIssueTree = sharesTree
 		found[nodeID] = target
 	}
@@ -2123,7 +2124,8 @@ func blockFirstVersion(alias, artifact, block string) string {
 // whose block index is owed first holds (OwedBlockNode).
 func madeThereSQL(artifact, version string) string {
 	return `(` + version + ` = 1 or exists (
-		select 1 from document_indexed_versions i where i.artifact_id = ` + artifact + ` and i.version = ` + version + ` - 1
+		select 1 from (select ` + version + ` - 1 as version offset 0) previous
+		join document_indexed_versions i on i.artifact_id = ` + artifact + ` and i.version = previous.version
 	))`
 }
 

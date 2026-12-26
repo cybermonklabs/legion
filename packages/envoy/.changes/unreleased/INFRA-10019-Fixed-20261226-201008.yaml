@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While a release rolls out, removing a person from a project or giving the project to another owner hides that person's sessions from them in the agent list of the earlier build too. Two database triggers write the record that the earlier build reads, for each session tied to a person who no longer sees the project.
+time: 2026-12-26T20:10:08Z
+custom:
+  Issue: INFRA-10019

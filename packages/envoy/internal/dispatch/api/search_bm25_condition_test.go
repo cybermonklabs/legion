@@ -317,7 +317,7 @@ func TestAnUnreadableMatchNeitherAppearsNorCountsTowardTheCutoff(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered(t *testing.T) {
+func TestAnUnreadableMatchNeitherCountsTowardTheGateNorIsAnswered(t *testing.T) {
 	t.Parallel()
 	f, open, vault, parameters := seedUnreadableConditionMatches(t)
 	ctx := context.Background()
@@ -333,21 +333,23 @@ func TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered(t *testing.T) {
 		return bm25BodyList(bm25ReadAnswerOf(t, ctx, f.database, read, searchBM25Narrow, parameters))
 	}
 
-	passes, fails := explain(readAt(3)), explain(readAt(2))
-	requireConditionFirstBodies(t, "bob's read at a candidate limit of 3", passes, kinds)
-	requireOrderedBody(t, "bob's read at a candidate limit of 2", fails, "comment")
-	if got := bm25ConditionCandidatesRead(t, fails); got != 3 {
-		t.Errorf("bob's read at a candidate limit of 2 read %v candidates, want three, VAULT's comment among them", got)
+	passes, fails := explain(readAt(2)), explain(readAt(1))
+	requireConditionFirstBodies(t, "bob's read at a candidate limit of 2", passes, kinds)
+	if got := bm25ConditionCandidatesRead(t, passes); got != 2 {
+		t.Errorf("bob's read at a candidate limit of 2 read %v candidates, want OPEN's two and not VAULT's comment", got)
 	}
-	for limit, answered := range map[int][]string{3: body(readAt(3)), 2: body(readAt(2))} {
+	requireOrderedBody(t, "bob's read at a candidate limit of 1", fails, "comment")
+	for limit, answered := range map[int][]string{2: body(readAt(2)), 1: body(readAt(1))} {
 		requireOpenNotVault(t, fmt.Sprintf("bob's read at a candidate limit of %d", limit), answered, open, vault)
 	}
 
-	explaintest.RequireControlFails(t, "bob's read at a candidate limit of 3", "the control",
-		"a read whose gate the unreadable candidate failed from one whose gate passed",
-		passes, func(tb testing.TB) { requireOrderedBody(tb, "the control", passes, "comment") })
-	if answered := body(bm25ReadWithoutOwnerFilter(t, readAt(3))); !slices.Contains(answered, "comment "+vault) {
-		t.Errorf("the read at a candidate limit of 3 without its owner filter answers %v, want VAULT's comment %s, so the owner filter is what holds it out",
+	without := bm25ReadWithoutOwnerFilter(t, readAt(2))
+	control := explain(without)
+	explaintest.RequireControlFails(t, "bob's read at a candidate limit of 2 without its owner filter", "the control",
+		"a read whose gate counted only the rows its reader may read from one whose gate counted every row that meets the condition",
+		control, func(tb testing.TB) { requireConditionFirstBodies(tb, "the control", control, kinds) })
+	if answered := body(without); !slices.Contains(answered, "comment "+vault) {
+		t.Errorf("the read at a candidate limit of 2 without its owner filter answers %v, want VAULT's comment %s, so the owner filter is what holds it out",
 			answered, vault)
 	}
 }

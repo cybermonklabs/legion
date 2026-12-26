@@ -67,6 +67,22 @@ var sessionStorageCompatibilityFor10022 = []sessionStorageCompatibility{
 			"public.session_reached_projects":      "api/agents.go:253-258 ownedPodSessionsStatement directly rejects reached evidence; a project listed while public has no reached pair until this visibility-change trigger writes it",
 		},
 	},
+	{
+		function: "public.record_project_grant_removed()",
+		trigger:  "public.project_access.project_access_grant_removed_reached",
+		tables:   []string{"public.session_reached_projects"},
+		oldBuildUses: map[string]string{
+			"public.session_reached_projects": "api/agents.go:253-258 ownedPodSessionsStatement rejects any reached pair; with no written pair and no listed project, only this pair hides an own-pod session from the person whose grant was removed",
+		},
+	},
+	{
+		function: "public.record_project_owner_changed()",
+		trigger:  "public.projects.projects_owner_changed_reached",
+		tables:   []string{"public.session_reached_projects"},
+		oldBuildUses: map[string]string{
+			"public.session_reached_projects": "api/agents.go:253-258 ownedPodSessionsStatement rejects any reached pair; with no written pair and no listed project, only this pair hides an own-pod session from the previous owner",
+		},
+	},
 }
 
 type sessionStorageObject struct {

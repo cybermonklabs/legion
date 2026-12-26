@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -154,28 +155,74 @@ func TestAWriteRecordsTheSessionItNames(t *testing.T) {
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
 	f := accessFixture{handler: handler, database: database, deps: deps}
 	seedMember(t, database, deps, accessFull, "full", "")
-	visible := f.project(t, "PUB")
-	f.project(t, "PRIV")
+	seedStoredSessions(t, database, "hidden-session")
+	visible, hidden := f.project(t, "PUB"), f.project(t, "PRIV")
 	f.makePrivate(t, "PRIV")
 	created := f.send(t, http.MethodPost, "/api/v1/issues/"+visible+"/asks", map[string]any{"question": "Which option?"}, accessFull)
 	requireTaken(t, "create a visible ask", created, http.StatusCreated)
 	ask := decodeBody[model.Ask](t, created)
+	hiddenCreated := f.send(t, http.MethodPost, "/api/v1/issues/"+hidden+"/asks", map[string]any{"question": "Private question"}, accessOwner)
+	requireTaken(t, "create a hidden ask", hiddenCreated, http.StatusCreated)
+	hiddenAsk := decodeBody[model.Ask](t, hiddenCreated)
 	holdToProjects(t, database, map[string]string{
 		"graph_nodes":  `case when kind = 'session' then 'PRIV' else project_key end`,
 		"graph_tuples": `case when from_kind = 'session' or to_kind = 'session' then 'PRIV' else 'PUB' end`,
 	})
-	for _, method := range []string{http.MethodPut, http.MethodDelete} {
-		response := f.send(t, method, "/api/v1/asks/"+ask.ID+"/followers/hidden-session", nil, accessFull)
-		requireTaken(t, "change the follow of a hidden session", response, http.StatusNoContent)
+	type refusal struct {
+		status int
+		code   apicode.Code
 	}
+	for _, mode := range []struct {
+		name, asks, key  string
+		followed         int
+		invalid, missing refusal
+	}{
+		{
+			"unkeyed", "/api/v1/asks/", "", http.StatusNoContent,
+			refusal{http.StatusBadRequest, apicode.AskIDInput}, refusal{http.StatusNotFound, apicode.NotFound},
+		},
+		// A PUT and a DELETE take an Idempotency-Key on /api/v2 alone.
+		{
+			"keyed", "/api/v2/asks/", "session-follow-", http.StatusOK,
+			refusal{http.StatusNotFound, apicode.AskNotFound}, refusal{http.StatusNotFound, apicode.AskNotFound},
+		},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			keyOf := func(name string) string {
+				if mode.key == "" {
+					return ""
+				}
+				return mode.key + name
+			}
+			follower := mode.asks + ask.ID + "/followers/hidden-session"
+			requireTaken(t, "follow for a session with a hidden node",
+				keyedRequest(t, handler, http.MethodPut, follower, nil, accessFull, keyOf(http.MethodPut)), mode.followed)
+			requireTaken(t, "leave for a session with a hidden node",
+				keyedRequest(t, handler, http.MethodDelete, follower, nil, accessFull, keyOf(http.MethodDelete)), http.StatusNoContent)
+			for _, test := range []struct {
+				name, id string
+				want     refusal
+			}{
+				{"invalid-ask", "not-an-id", mode.invalid},
+				{"hidden-ask", hiddenAsk.ID, mode.missing},
+				{"missing-ask", "ffffffff-ffff-4fff-8fff-ffffffffffff", mode.missing},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					response := keyedRequest(t, handler, http.MethodPut, mode.asks+test.id+"/followers/hidden-session", nil, accessFull, keyOf(test.name))
+					wantAccess(t, test.name, response, test.want.status, test.want.code)
+				})
+			}
+		})
+	}
+	t.Run("invalid-key", func(t *testing.T) {
+		response := keyedRequest(t, handler, http.MethodPut, "/api/v2/asks/not-an-id/followers/hidden-session", nil, accessFull, "press 1")
+		wantAccess(t, "invalid key before malformed ask validation", response, http.StatusBadRequest, apicode.KeyInvalid)
+	})
 	var held bool
 	if err := database.Pool.QueryRow(context.Background(), `select asserted from graph_tuples
 		where from_kind = 'ask' and from_id = $1 and kind = 'followed_by' and to_id = 'hidden-session'
 		order by seq desc limit 1`, ask.ID).Scan(&held); err != nil || held {
 		t.Fatalf("the session no longer follows: asserted=%t, %v", held, err)
-	}
-	if response := f.send(t, http.MethodPut, "/api/v1/asks/not-an-id/followers/hidden-session", nil, accessFull); response.Code != http.StatusBadRequest {
-		t.Fatalf("invalid ask id: %d %s", response.Code, response.Body)
 	}
 }
 

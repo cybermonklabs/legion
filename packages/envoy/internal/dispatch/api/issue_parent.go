@@ -331,11 +331,11 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 	if parent == key {
 		return errorf(apicode.ParentInput, "an issue cannot be its own parent")
 	}
-	parentProject, parentPrivate, err := issueProject(ctx, tx, parent)
+	parentProject, parentPrivate, found, err := issueProject(ctx, tx, parent)
 	if err != nil {
 		return err
 	}
-	if parentProject == "" || (caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), parentProject, parentPrivate)) {
+	if !found || (caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), parentProject, parentPrivate)) {
 		return parentNotFound(parent)
 	}
 	above, err := refs.IssueAncestors(ctx, tx, parent)
@@ -513,11 +513,11 @@ func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, call
 		return waits.selfRefused(issue)
 	}
 	for _, target := range targets {
-		targetProject, targetPrivate, err := issueProject(ctx, tx, target)
+		targetProject, targetPrivate, found, err := issueProject(ctx, tx, target)
 		if err != nil {
 			return err
 		}
-		if targetProject == "" {
+		if !found {
 			return waits.notFound(target)
 		}
 		if targetProject != project && caller != "" &&

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -106,20 +107,52 @@ func planCacheStore(t *testing.T, database *store.Store, mode string, connection
 	return planned
 }
 
+func ownerServer(database *store.Store) *server {
+	return &server{deps: Deps{Store: database, System: database}}
+}
+
 type forcedPlan struct {
-	mode    string
-	handler http.Handler
-	store   *store.Store
-	trace   *speedTrace
+	mode     string
+	handler  http.Handler
+	requests *store.Pool
+	trace    *speedTrace
 }
 
 func newForcedPlan(t *testing.T, database *store.Store, mode string) forcedPlan {
 	t.Helper()
 	trace := &speedTrace{}
-	handler, served, _, _ := newRegisteredTestServer(t, testServerOptions{
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: planCacheStore(t, database, mode, 1), tracer: trace, identity: headerIdentity(database),
 	})
-	return forcedPlan{mode: mode, handler: handler, store: served, trace: trace}
+	return forcedPlan{mode: mode, handler: handler, requests: served.deps.Store.Pool, trace: trace}
+}
+
+func (p forcedPlan) connection(ctx context.Context) (*pgxpool.Conn, error) {
+	return onlyConnection(ctx, p.requests)
+}
+
+// onlyConnection takes the one connection of the request pool requests. Only that connection holds the plans that the
+// requests ran under.
+func onlyConnection(ctx context.Context, requests *store.Pool) (*pgxpool.Conn, error) {
+	idle := requests.AcquireAllIdleForTest(ctx)
+	if len(idle) != 1 {
+		for _, connection := range idle {
+			connection.Release()
+		}
+		return nil, fmt.Errorf("the request pool has %d idle connections, want its one", len(idle))
+	}
+	return idle[0], nil
+}
+
+// readAsRequest gives tx the request's role and a viewer of every project. The projects are read as the tables' owner,
+// since the request role sees none until it has a viewer.
+func readAsRequest(ctx context.Context, tx pgx.Tx) error {
+	for _, setting := range append([]string{"set local role none"}, requestSettings...) {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			return fmt.Errorf("%s: %w", setting, err)
+		}
+	}
+	return nil
 }
 
 func (p forcedPlan) read(t *testing.T, target string) *httptest.ResponseRecorder {
@@ -143,7 +176,7 @@ type forcedPlanReading struct {
 func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) forcedPlanReading {
 	t.Helper()
 	ctx := context.Background()
-	connection, err := p.store.Pool.Acquire(ctx)
+	connection, err := p.connection(ctx)
 	if err != nil {
 		t.Fatalf("take the forced plan's connection: %v", err)
 	}
@@ -173,7 +206,7 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 
 func (p forcedPlan) explainPlanted(t *testing.T, statement speedStatement) forcedPlanReading {
 	t.Helper()
-	connection, err := p.store.Pool.Acquire(context.Background())
+	connection, err := p.connection(context.Background())
 	if err != nil {
 		t.Fatalf("take the forced plan's connection: %v", err)
 	}
@@ -194,8 +227,16 @@ func analysed(t *testing.T, connection *pgxpool.Conn, statement speedStatement, 
 			t.Errorf("deallocate the statement: %v", err)
 		}
 	}()
+	tx, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the statement's plan: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := readAsRequest(ctx, tx); err != nil {
+		t.Fatalf("read the statement's plan as a request: %v", err)
+	}
 	var raw []byte
-	if err := connection.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
 		t.Fatalf("explain the statement under %s: %v", reading.mode, err)
 	}
 	var plans []explainedPlan

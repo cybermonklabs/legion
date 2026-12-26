@@ -116,6 +116,31 @@ func TestSessionNamesNeverGrantRowContent(t *testing.T) {
 	}
 }
 
+// TestAnExpiredListenerRecordStillRecordsTheProjectsItReached: an earlier build that serves beside this one hides a
+// session by every private project that a listener record ever listed for it, so an expired record writes the pair and
+// a later record that lists less removes none.
+func TestAnExpiredListenerRecordStillRecordsTheProjectsItReached(t *testing.T) {
+	database := seedAccess(t)
+	ctx := t.Context()
+	for _, record := range []struct{ name, statement string }{
+		{"an expired record that lists PRIV", `insert into route_roster (answered, sessions, sent_at, expires_at)
+			values (true, '[{"session_id":"ses_late","projects":["PRIV"]}]', now() - interval '2 hours', now() - interval '1 hour')`},
+		{"a fresh record that lists PUB alone", `update route_roster set sessions = '[{"session_id":"ses_late","projects":["PUB"]}]',
+			sent_at = now(), expires_at = now() + interval '1 hour'`},
+	} {
+		if _, err := database.Pool.Exec(ctx, record.statement); err != nil {
+			t.Fatalf("write %s: %v", record.name, err)
+		}
+		var reached int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from session_reached_projects where session_id = 'ses_late' and project_key = 'PRIV'`).Scan(&reached); err != nil {
+			t.Fatalf("read ses_late's reached pairs: %v", err)
+		}
+		if reached != 1 {
+			t.Errorf("after %s, ses_late has reached PRIV %d times, want once", record.name, reached)
+		}
+	}
+}
+
 func TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath(t *testing.T) {
 	database := seedAccess(t)
 	ctx := context.Background()
