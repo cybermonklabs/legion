@@ -67,7 +67,7 @@ func TestPreparedPullCheckRoute(t *testing.T) {
 		}
 		answer := decodeBody[preparedPullCheckResult](t, response)
 		if answer.Reason != reason || (answer.Pull != nil) != (reason == "prepared") {
-			t.Fatalf("prepared pull answer = %s, want reason %q and pull only on success", response.Body, reason)
+			t.Errorf("prepared pull answer = %s, want reason %q and pull only on success", response.Body, reason)
 		}
 		if answer.Pull != nil && *answer.Pull != (preparedPull{Repository: preparedFixtureRepo, Number: 47, Branch: branch, Head: preparedFixtureHead, BaseRef: "main"}) {
 			t.Fatalf("prepared pull = %+v, want acme/widgets#47 at %s on %s targeting main", answer.Pull, preparedFixtureHead, branch)
@@ -90,16 +90,17 @@ func TestPreparedPullCheckRoute(t *testing.T) {
 	eventAt := time.Now().UTC().Truncate(time.Second)
 	allInputs := []string{preparedFixtureI, preparedFixtureR, preparedFixtureWorkR}
 	for _, tc := range []struct {
-		name, reason string
-		status       int
-		fields       map[string]any
-		github       preparedPullGitHubCase
-		compares     []string
-		lists        int32
-		named        int32
-		stored       bool
-		linkedAway   bool
-		omit         string
+		name, reason      string
+		status            int
+		fields            map[string]any
+		github            preparedPullGitHubCase
+		compares          []string
+		lists             int32
+		named             int32
+		stored            bool
+		linkedAway        bool
+		linkDuringCompare bool
+		omit              string
 	}{
 		{name: "no_open_pull", reason: "pull_missing", github: preparedPullGitHubCase{noPull: true}, lists: 1},
 		{name: "two_open_pulls_ignore_expected_number", reason: "pull_ambiguous", fields: map[string]any{"number": 47}, github: preparedPullGitHubCase{second: true}, lists: 1},
@@ -129,9 +130,14 @@ func TestPreparedPullCheckRoute(t *testing.T) {
 		{name: "head_moves_during_comparison", reason: "pull_changed", github: preparedPullGitHubCase{move: true}, compares: allInputs, lists: 2, named: 1},
 		{name: "listed_only", reason: "prepared", compares: allInputs, lists: 2, named: 2},
 		{name: "zero_attempt_with_exact_expectations", reason: "prepared", fields: map[string]any{"attempt": 0, "number": 47, "head": preparedFixtureHead}, compares: allInputs, lists: 2, named: 2},
-		{name: "stored_and_listed", reason: "prepared", stored: true, compares: allInputs, lists: 2},
+		{name: "stored_and_listed", reason: "prepared", stored: true, compares: allInputs, lists: 2, named: 2},
 		{name: "stored_does_not_hide_another_open_pull", reason: "pull_ambiguous", stored: true, github: preparedPullGitHubCase{second: true}, lists: 1},
-		{name: "stored_does_not_override_current_head", reason: "pull_mismatch", stored: true, fields: map[string]any{"head": preparedFixtureHead}, github: preparedPullGitHubCase{head: preparedMovedHead}, lists: 1},
+		{name: "stored_does_not_override_current_head", reason: "pull_changed", stored: true, github: preparedPullGitHubCase{head: preparedMovedHead}, lists: 1},
+		{
+			name: "stored_pull_loses_attribution_during_comparison", reason: "pull_not_owned",
+			fields: map[string]any{"number": 47, "head": preparedFixtureHead},
+			stored: true, linkDuringCompare: true, compares: allInputs, lists: 2, named: 2,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.stored {
@@ -156,6 +162,34 @@ func TestPreparedPullCheckRoute(t *testing.T) {
 				link([]map[string]string{{"url": "https://github.com/acme/widgets/pull/47"}})
 				defer link([]map[string]string{})
 			}
+			const pullURL = "https://github.com/acme/widgets/pull/47"
+			var otherIssue string
+			if tc.linkDuringCompare {
+				other := rig.routeTour.issue(t)
+				otherIssue = other.Key
+				setDefaultRepository(t, rig.handler, legionProjectOf(otherIssue), preparedFixtureRepo)
+				var checked bool
+				if err := rig.database.Pool.QueryRow(t.Context(), `
+					select exists (select from pull_request_heads where repo = $1 and number = 47
+						and issue_key = $2 and head_ref = $3 and head_sha = $4 and base_ref = 'main'
+						and state = 'open' and checked_at = $5 and event_at = $5
+						and attribution_complete and attribution_rule = $6)
+				`, preparedFixtureRepo, rig.issue.Key, branch, preparedFixtureHead, eventAt, delivery.AttributionRuleVersion).Scan(&checked); err != nil || !checked {
+					t.Fatalf("setup needs an exact checked row for the original issue: present=%t err=%v", checked, err)
+				}
+				tc.github.onLastCompare = func() {
+					if _, err := rig.database.Pool.Exec(t.Context(), `
+						insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_pr')
+					`, otherIssue, pullURL); err != nil {
+						t.Errorf("commit the competing link before the head is marked unread: %v", err)
+					}
+				}
+				defer func() {
+					if _, err := rig.database.Pool.Exec(t.Context(), `delete from issue_external_links where issue_key = $1 and url = $2`, otherIssue, pullURL); err != nil {
+						t.Errorf("remove the competing fixture link: %v", err)
+					}
+				}()
+			}
 			beforeRows := preparedPullRows(t, rig)
 			beforeEvents := rig.eventCount(t, rig.issue.Key, "")
 			github := servePreparedPullGitHub(t, rig, branch, eventAt, tc.github)
@@ -172,26 +206,40 @@ func TestPreparedPullCheckRoute(t *testing.T) {
 			if got := github.comparisons(); !slices.Equal(got, tc.compares) || github.lists.Load() != tc.lists || github.named.Load() != tc.named {
 				t.Errorf("GitHub reads = compares %v, lists %d, named %d, want %v, %d, %d", got, github.lists.Load(), github.named.Load(), tc.compares, tc.lists, tc.named)
 			}
+			if tc.linkDuringCompare {
+				var linkedIssue string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select issue_key from issue_external_links where url = $1`, pullURL).Scan(&linkedIssue); err != nil || linkedIssue != otherIssue {
+					t.Errorf("committed pull link = %q (%v), want %q", linkedIssue, err, otherIssue)
+				}
+			}
 			if rows, events := preparedPullRows(t, rig), rig.eventCount(t, rig.issue.Key, ""); rows != beforeRows || events != beforeEvents {
-				t.Errorf("prepared pull check changed recorded pull rows or issue events: got %d rows and %d events, want %d and %d", rows, events, beforeRows, beforeEvents)
+				t.Errorf("prepared pull check changed recorded evidence: got %s and %d issue events, want %s and %d", rows, events, beforeRows, beforeEvents)
 			}
 		})
 	}
-	t.Run("plan_changes_during_comparison", func(t *testing.T) {
-		next := "/plans/" + uuid.NewString()
-		github := servePreparedPullGitHub(t, rig, branch, eventAt, preparedPullGitHubCase{
-			onLastCompare: func() {
-				response := rig.call(t, http.MethodPut, next, rig.daemon, legacyPlan(2))
-				if response.Code != http.StatusOK {
-					t.Errorf("change the selected plan during the comparison: %d %s", response.Code, response.Body)
-				}
-			},
+	for _, tc := range []struct {
+		name       string
+		generation int
+	}{
+		{name: "plan_retargeted_at_same_generation_and_version", generation: 1},
+		{name: "plan_changes_during_comparison", generation: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := "/plans/" + uuid.NewString()
+			github := servePreparedPullGitHub(t, rig, branch, eventAt, preparedPullGitHubCase{
+				onLastCompare: func() {
+					response := rig.call(t, http.MethodPut, next, rig.daemon, legacyPlan(tc.generation))
+					if response.Code != http.StatusOK {
+						t.Errorf("change the selected plan during the comparison: %d %s", response.Code, response.Body)
+					}
+				},
+			})
+			call(t, preparedPullBody(rig.issue.Key), http.StatusOK, "plan_changed")
+			if got := github.comparisons(); !slices.Equal(got, allInputs) || github.lists.Load() != 2 || github.named.Load() != 2 {
+				t.Errorf("plan-change control read %v, %d lists and %d named pulls, want %v, 2 lists and 2 named pulls", got, github.lists.Load(), github.named.Load(), allInputs)
+			}
 		})
-		call(t, preparedPullBody(rig.issue.Key), http.StatusOK, "plan_changed")
-		if got := github.comparisons(); !slices.Equal(got, allInputs) || github.lists.Load() != 2 {
-			t.Errorf("plan-change control read %v and %d lists, want %v and 2 lists", got, github.lists.Load(), allInputs)
-		}
-	})
+	}
 }
 
 func TestPreparedPullCheckRequiresOwnProvedDaemon(t *testing.T) {
@@ -224,13 +272,16 @@ func TestPreparedPullCheckRequiresOwnProvedDaemon(t *testing.T) {
 	wantStatus(t, "hide a private issue from a foreign daemon", rig.call(t, http.MethodPost, preparedPullRoute, foreign, preparedPullBody(rig.issue.Key)), http.StatusNotFound)
 }
 
-func preparedPullRows(t *testing.T, rig taskWorkflowRig) int {
+func preparedPullRows(t *testing.T, rig taskWorkflowRig) string {
 	t.Helper()
-	var count int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_heads where lower(repo) = 'acme/widgets'`).Scan(&count); err != nil {
+	var rows string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select coalesce(jsonb_agg(to_jsonb(h) order by h.repo, h.number), '[]'::jsonb)::text
+		from pull_request_heads h where lower(h.repo) = 'acme/widgets'
+	`).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
-	return count
+	return rows
 }
 
 type preparedPullGitHubCase struct {
