@@ -246,6 +246,13 @@ export function MarginSheet({
   });
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
   useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
+  // Reaching for the margin's own list is opening it or scrolling it. A press inside a card or a
+  // composer is the reader working on that one item, and reads nothing of the issue's other asks.
+  const reachForTheList = (event: { target: EventTarget | null }) => {
+    const node = event.target instanceof Element ? event.target : null;
+    if (node?.closest("[data-margin-item], [data-margin-composer]") != null) return;
+    sheet.reach();
+  };
   const modalSheet = compactSheet && sheet.expanded;
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -302,8 +309,11 @@ export function MarginSheet({
         data-margin-sheet=""
         data-testid="margin-sheet"
         id="review-margin"
-        onFocusCapture={sheet.reach}
-        onPointerDownCapture={sheet.reach}
+        onFocusCapture={reachForTheList}
+        onPointerDownCapture={reachForTheList}
+        // A touch swipe that starts on a card scrolls the list and sends no wheel event, so the
+        // list's own scroll is a reach of its own.
+        onScroll={sheet.reach}
         onWheelCapture={sheet.reach}
         ref={(element) => {
           dialog.containerRef.current = element;
