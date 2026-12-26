@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
@@ -85,11 +86,33 @@ func TestHello(t *testing.T) {
 `,
 }
 
+// checkout is a tree the tests analyse. env holds the settings of the go command that every run
+// of it for this checkout is given, rather than the process's own environment: a test that keeps
+// its settings to itself runs beside the others.
 type checkout struct {
 	t    *testing.T
 	dir  string
 	pkg  string
 	tags []string
+	env  []string
+}
+
+// TestMain gives every test of this binary one Go build cache. That cache is content-addressed,
+// so what one test compiled is what the next would compile, and the standard library of a
+// fixture's test binary is built once for the binary rather than once for each test. Each test
+// keeps its own GOPATH and module cache: a module cache holds a module's files under its version
+// alone, and the tests here write different files under one version.
+func TestMain(m *testing.M) {
+	cache, err := os.MkdirTemp("", "testkeys-build-cache")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("GOCACHE", cache)
+	code := testwait.Run(m)
+	if err := os.RemoveAll(cache); err != nil {
+		panic(err)
+	}
+	os.Exit(code)
 }
 
 func newCheckout(t *testing.T, files ...map[string]string) *checkout {
@@ -108,13 +131,25 @@ func newCheckout(t *testing.T, files ...map[string]string) *checkout {
 		}
 	}
 	cache := t.TempDir()
+	c := &checkout{t: t, dir: dir, pkg: "./app"}
 	for name, value := range map[string]string{
 		"GOWORK": "off", "GOFLAGS": "", "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOENV": "off",
-		"GOCACHE": filepath.Join(cache, "build"), "GOPATH": filepath.Join(cache, "path"), "GOMODCACHE": filepath.Join(cache, "mod"),
+		"GOPATH": filepath.Join(cache, "path"), "GOMODCACHE": filepath.Join(cache, "mod"),
 	} {
-		t.Setenv(name, value)
+		c.set(name, value)
 	}
-	return &checkout{t: t, dir: dir, pkg: "./app"}
+	return c
+}
+
+// set gives the go command of this checkout one setting, in place of any it holds under that name.
+func (c *checkout) set(name, value string) {
+	c.env = slices.DeleteFunc(c.env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
+	c.env = append(c.env, name+"="+value)
+}
+
+// goEnv is the environment of a go command this checkout runs itself, such as a go test run.
+func (c *checkout) goEnv() []string {
+	return append(os.Environ(), c.env...)
 }
 
 func (c *checkout) write(name, body string) {
@@ -140,14 +175,21 @@ func (c *checkout) edit(name, old, replacement string) {
 	}
 }
 
-func (c *checkout) run(e *Engine) *Result {
+// load lists the test binary of the checkout's package, as a go test run with opt builds it and
+// with the checkout's own settings of the go command.
+func (c *checkout) load(opt golist.Options) *golist.Binary {
 	c.t.Helper()
-	ctx := context.Background()
-	bin, err := golist.Load(ctx, c.dir, c.pkg, golist.Options{Tags: c.tags})
+	opt.Env = append(slices.Clone(c.env), opt.Env...)
+	bin, err := golist.Load(context.Background(), c.dir, c.pkg, opt)
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	res, err := e.Run(ctx, bin)
+	return bin
+}
+
+func (c *checkout) run(e *Engine) *Result {
+	c.t.Helper()
+	res, err := e.Run(context.Background(), c.load(golist.Options{Tags: c.tags}))
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -220,6 +262,7 @@ func changes(before, after *Result, test string) []Change {
 }
 
 func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t)
 	e := engine()
 	first := c.run(e)
@@ -282,6 +325,7 @@ func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
 }
 
 func TestADeclarationKeyCoversWhatItReferences(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t)
 	e := engine()
 	before := c.run(e).Graph.DeclKeys()
@@ -512,6 +556,7 @@ func TestBuild(t *testing.T) {}
 }
 
 func TestEditsThatChangeWhatATestRunsChangeItsKey(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, constructs)
 	c.pkg = "./more"
 	all := []string{"TestAlias", "TestBuild", "TestCapture", "TestCapture/compare", "TestData", "TestEmbedded", "TestFlow", "TestFlow/create", "TestFlow/read",
@@ -577,6 +622,7 @@ func (c *checkout) noKey(want string) {
 }
 
 func TestCodeThatIsNotFollowedLeavesNoKey(t *testing.T) {
+	t.Parallel()
 	test := map[string]string{"low/low_test.go": "package low\n\nimport \"testing\"\n\nfunc TestLoad(t *testing.T) { _ = Load() }\n\nfunc TestOther(t *testing.T) {}\n"}
 	for name, c := range map[string]struct {
 		files  map[string]string
@@ -591,6 +637,7 @@ func TestCodeThatIsNotFollowedLeavesNoKey(t *testing.T) {
 		}, "example.com/fixture/low joins declarations by //go:linkname in low.go"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			checkout := newCheckout(t, test, c.files)
 			checkout.pkg = "./low"
 			checkout.noKey(c.reason)
@@ -645,13 +692,14 @@ func newUser(t *testing.T, proxy string, files map[string]string) *checkout {
 	maps.Copy(all, files)
 	c := newCheckout(t, all)
 	c.pkg = "./use"
-	t.Setenv("GOPROXY", "file://"+filepath.ToSlash(proxy))
-	t.Setenv("GOSUMDB", "off")
-	t.Setenv("GOFLAGS", "-mod=mod -modcacherw")
+	c.set("GOPROXY", "file://"+filepath.ToSlash(proxy))
+	c.set("GOSUMDB", "off")
+	c.set("GOFLAGS", "-mod=mod -modcacherw")
 	return c
 }
 
 func TestAModuleIsKeyedByItsVersionAndChecksumOrByItsFilesWhenADirectoryReplacesIt(t *testing.T) {
+	t.Parallel()
 	proxy := t.TempDir()
 	module(t, proxy, "v1.0.0", map[string]string{"third.go": third})
 	module(t, proxy, "v1.1.0", map[string]string{"third.go": third})
@@ -671,7 +719,7 @@ func TestAModuleIsKeyedByItsVersionAndChecksumOrByItsFilesWhenADirectoryReplaces
 			if err := os.Remove(filepath.Join(c.dir, "go.sum")); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("GOMODCACHE", t.TempDir())
+			c.set("GOMODCACHE", t.TempDir())
 		}, all},
 		{"the directory that replaces it", func() { c.write("go.mod", gomod+replaced) }, all},
 		{"a function of that directory", func() { c.edit("third/third.go", "return 1", "return 3") }, []string{"TestN"}},
@@ -690,6 +738,7 @@ func TestAModuleIsKeyedByItsVersionAndChecksumOrByItsFilesWhenADirectoryReplaces
 }
 
 func TestAModuleDependencyThatCanReachCodeNothingMentionsLeavesNoKey(t *testing.T) {
+	t.Parallel()
 	const linking = "package third\n\nimport _ \"unsafe\"\n\n"
 	const plain = "package third\n\nfunc N() int { return 1 }\n"
 	lister := linking + "//go:linkname typelinks reflect.typelinks\nfunc typelinks()\n\nfunc New() any { return reader{} }\n\ntype reader struct{}\n\nfunc (reader) String() string { typelinks(); return \"\" }\n\nfunc N() int { return 1 }\n"
@@ -783,10 +832,11 @@ func TestAModuleDependencyThatCanReachCodeNothingMentionsLeavesNoKey(t *testing.
 		"it only reads the clock": {map[string]string{"third.go": linking + "//go:linkname nanotime runtime.nanotime\nfunc nanotime() int64\n\nfunc N() int { return int(nanotime()) }\n"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			proxy := t.TempDir()
 			module(t, proxy, "v1.0.0", c.files)
 			checkout := newUser(t, proxy, nil)
-			t.Setenv("CGO_ENABLED", "1")
+			checkout.set("CGO_ENABLED", "1")
 			if c.reason != "" {
 				checkout.noKey(c.reason)
 				return
@@ -807,6 +857,7 @@ func TestAModuleDependencyThatCanReachCodeNothingMentionsLeavesNoKey(t *testing.
 }
 
 func TestAnotherChoiceOfADependencysFilesIsReadAgain(t *testing.T) {
+	t.Parallel()
 	proxy := t.TempDir()
 	module(t, proxy, "v1.0.0", map[string]string{
 		"third.go":   "package third\n\nfunc N() int { return 1 }\n",
@@ -827,6 +878,8 @@ func TestAnotherChoiceOfADependencysFilesIsReadAgain(t *testing.T) {
 	}
 }
 
+// This test is the one here that sets a variable of the process, CPATH, which the compiler the
+// analysis asks what its C code includes reads from its own environment. So it runs alone.
 func TestAHeaderOutsideADependencysModuleJoinsTheKeyWithItsBytes(t *testing.T) {
 	shared := t.TempDir()
 	header := filepath.Join(shared, "value.h")
@@ -854,7 +907,7 @@ func TestAHeaderOutsideADependencysModuleJoinsTheKeyWithItsBytes(t *testing.T) {
 			proxy := t.TempDir()
 			module(t, proxy, "v1.0.0", c.files)
 			checkout := newUser(t, proxy, nil)
-			t.Setenv("CGO_ENABLED", "1")
+			checkout.set("CGO_ENABLED", "1")
 			if c.path {
 				t.Setenv("CPATH", shared)
 			}
@@ -883,6 +936,7 @@ func TestAHeaderOutsideADependencysModuleJoinsTheKeyWithItsBytes(t *testing.T) {
 }
 
 func TestACompilerThatStopsAnsweringLeavesNoKeyThoughTheStoreHoldsOne(t *testing.T) {
+	t.Parallel()
 	cc := filepath.Join(t.TempDir(), "cc")
 	answer := func(script string) {
 		if err := os.WriteFile(cc, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
@@ -894,8 +948,8 @@ func TestACompilerThatStopsAnsweringLeavesNoKeyThoughTheStoreHoldsOne(t *testing
 	module(t, proxy, "v1.0.0", map[string]string{"third.go": "package third\n\nimport \"C\"\n\nfunc N() int { return 1 }\n",
 		"third.c": "#include <stdio.h>\n"})
 	c := newUser(t, proxy, nil)
-	t.Setenv("CGO_ENABLED", "1")
-	t.Setenv("CC", cc)
+	c.set("CGO_ENABLED", "1")
+	c.set("CC", cc)
 	e := engine()
 	e.NeedGraph = false
 	for name, key := range byName(c.run(e)) {
@@ -913,6 +967,7 @@ func TestACompilerThatStopsAnsweringLeavesNoKeyThoughTheStoreHoldsOne(t *testing
 }
 
 func TestTheAuditedTypeListerCountsOnlyWhereItsListingIsNamed(t *testing.T) {
+	t.Parallel()
 	const reason = "m/own can list the binary's types, and so reach code that nothing mentions"
 	for source, want := range map[string]string{"func f() { reflect2.TypeOf(1) }": "", `func f() { reflect2.TypeByName("x") }`: reason} {
 		r := &run{e: engine(), own: map[string]bool{"m/own": true}, states: []*pkgState{
@@ -949,6 +1004,7 @@ func TestOrder(t *testing.T) {
 }
 
 func TestAVariableThatGivesItsPackageAnInitTaskChangesTheKey(t *testing.T) {
+	t.Parallel()
 	const inlined = "package z\n\nfunc one() int { return 1 }\n\nvar N = one()\n"
 	c := newCheckout(t, initOrder)
 	c.pkg = "./late/t"
@@ -968,6 +1024,7 @@ func TestAVariableThatGivesItsPackageAnInitTaskChangesTheKey(t *testing.T) {
 }
 
 func TestEachSettingOfTheGoCommandIsInEveryKey(t *testing.T) {
+	t.Parallel()
 	bin := &golist.Binary{Env: map[string]string{}}
 	before := settingsOf(bin, nil)
 	for _, name := range []string{"GOVERSION", "GOOS", "GOARCH", "GOEXPERIMENT", "GOAMD64", "GOARM64", "GOFLAGS", "CGO_ENABLED", "CC", "CXX", "CGO_CFLAGS", "CGO_LDFLAGS"} {
@@ -979,11 +1036,9 @@ func TestEachSettingOfTheGoCommandIsInEveryKey(t *testing.T) {
 }
 
 func TestADependencyThatCannotBeKeyedLeavesNoKeyInTheBinary(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t)
-	bin, err := golist.Load(context.Background(), c.dir, c.pkg, golist.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	bin := c.load(golist.Options{})
 	i := slices.IndexFunc(bin.Packages, func(p *golist.Package) bool { return p.Path == "testing" })
 	bin.Packages[i].Unknown = "Bazel builds it otherwise"
 	res, err := engine().Run(context.Background(), bin)
@@ -998,6 +1053,7 @@ func TestADependencyThatCannotBeKeyedLeavesNoKeyInTheBinary(t *testing.T) {
 }
 
 func TestAPackageThatDoesNotTypeCheckLeavesNoKeyInTheBinary(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t)
 	c.edit("lib/lib.go", "func Unreached() int { return 1 }", "func Unreached() int { return \"one\" }")
 	for name, key := range byName(c.run(engine())) {
@@ -1150,6 +1206,7 @@ func sortedNames(groups map[string][]string) map[string][]string {
 }
 
 func TestTestsThatShareAWrittenVariableAreReportedAndKeepTheirKeys(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, sharedState)
 	c.pkg = "./shared"
 	e := engine()
@@ -1203,15 +1260,16 @@ func TestPlain(t *testing.T) {
 }
 
 func TestOurOwnCgoLeavesNoKeyAndAPureBuildIsKeyedByItsPureFiles(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, cgoFixture)
 	c.pkg = "./user"
 	all := []string{"TestPlain", "TestUses"}
-	t.Setenv("CGO_ENABLED", "1")
+	c.set("CGO_ENABLED", "1")
 	c.noKey("example.com/fixture/cg compiles cg.go, and testkeys follows Go code alone")
 	if err := os.Remove(filepath.Join(c.dir, "cg", "helper.c")); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CGO_ENABLED", "0")
+	c.set("CGO_ENABLED", "0")
 	c.steps(all, []step{
 		{"the file that a build without cgo compiles", func() { c.edit("cg/cg_pure.go", "return 3", "return 5") }, []string{"TestUses"}},
 		{"the file that only a build with cgo compiles", func() { c.edit("cg/cg.go", "return 3;", "return 4;") }, nil},
@@ -1219,8 +1277,9 @@ func TestOurOwnCgoLeavesNoKeyAndAPureBuildIsKeyedByItsPureFiles(t *testing.T) {
 }
 
 func TestAGoFlagThatTheAnalysisDoesNotKnowLeavesNoKey(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t)
-	t.Setenv("GOFLAGS", "-gcflags=all=-N")
+	c.set("GOFLAGS", "-gcflags=all=-N")
 	c.noKey("GOFLAGS holds -gcflags=all=-N")
 }
 
@@ -1254,6 +1313,7 @@ func Example_unchecked() { fmt.Println(One()) }
 }
 
 func TestAFuzzTargetAndAnExampleHaveKeys(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, runFixture)
 	c.pkg = "./run"
 	c.steps([]string{"ExampleOne", "FuzzValue", "TestTwo"}, []step{
@@ -1264,6 +1324,8 @@ func TestAFuzzTargetAndAnExampleHaveKeys(t *testing.T) {
 	})
 }
 
+// Each case of this test gives auditedC, which the analysis reads, a list of its own, so the
+// cases run one after another and the test runs alone.
 func TestBazelsCCodeIsKeyedOnlyFromAnAuditedModuleThatNoFileOfTheRepositoryCanStandIn(t *testing.T) {
 	const cgo = "package third\n\nimport \"C\"\n\nfunc N() int { return 1 }\n"
 	audited := func(module string) string { return module }
@@ -1321,7 +1383,7 @@ func TestBazelsCCodeIsKeyedOnlyFromAnAuditedModuleThatNoFileOfTheRepositoryCanSt
 			proxy := t.TempDir()
 			module(t, proxy, "v1.0.0", c.files)
 			checkout := newUser(t, proxy, nil)
-			t.Setenv("CGO_ENABLED", "1")
+			checkout.set("CGO_ENABLED", "1")
 			for name, body := range c.repo {
 				if err := os.MkdirAll(filepath.Dir(filepath.Join(checkout.dir, name)), 0o755); err != nil {
 					t.Fatal(err)
@@ -1333,10 +1395,7 @@ func TestBazelsCCodeIsKeyedOnlyFromAnAuditedModuleThatNoFileOfTheRepositoryCanSt
 					t.Fatalf("git %v: %v: %s", args, err, out)
 				}
 			}
-			bin, err := golist.Load(context.Background(), checkout.dir, checkout.pkg, golist.Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			bin := checkout.load(golist.Options{})
 			i := slices.IndexFunc(bin.Packages, func(p *golist.Package) bool { return p.Path == "example.com/third" })
 			saved := auditedC
 			t.Cleanup(func() { auditedC = saved })
@@ -1374,6 +1433,7 @@ func TestBazelsCCodeIsKeyedOnlyFromAnAuditedModuleThatNoFileOfTheRepositoryCanSt
 }
 
 func TestCScanFindsEveryIncludeThatAPreprocessorCould(t *testing.T) {
+	t.Parallel()
 	for src, want := range map[string]string{
 		"#include <a.h>\n": "a.h",
 		"  /* a\n */ # /* b */ inc\\ \nlude \\\n\"a.h\"\n":                                 "a.h",
@@ -1402,6 +1462,8 @@ func TestCScanFindsEveryIncludeThatAPreprocessorCould(t *testing.T) {
 	}
 }
 
+// Each case of this test gives auditedC a list of its own, as the Bazel C test above does, so it
+// runs alone too.
 func TestNativeAssemblyNeedsAnAuditedModuleAndEveryConditionalIncludeMustPass(t *testing.T) {
 	for name, c := range map[string]struct {
 		files  map[string]string
@@ -1438,10 +1500,7 @@ func TestNativeAssemblyNeedsAnAuditedModuleAndEveryConditionalIncludeMustPass(t 
 					t.Fatalf("git %v: %v: %s", args, err, out)
 				}
 			}
-			bin, err := golist.Load(context.Background(), checkout.dir, checkout.pkg, golist.Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			bin := checkout.load(golist.Options{})
 			if c.listed {
 				saved := auditedC
 				t.Cleanup(func() { auditedC = saved })
@@ -1465,6 +1524,7 @@ func TestNativeAssemblyNeedsAnAuditedModuleAndEveryConditionalIncludeMustPass(t 
 }
 
 func TestCAuditReadsEverySourceAndRejectsForbiddenIncludes(t *testing.T) {
+	t.Parallel()
 	for name, files := range map[string]map[string]string{
 		"computed include in unused C++":           {"other.cpp": "#if 0\n#include HEADER\n#endif\n"},
 		"computed include in unused assembly":      {"other.asm": "#if 0\n#include HEADER\n#endif\n"},
@@ -1492,6 +1552,7 @@ func TestCAuditReadsEverySourceAndRejectsForbiddenIncludes(t *testing.T) {
 }
 
 func TestOnlySelectedRuntimeLinksAreRefusedButEveryAuditedOwnSymbolIsRefused(t *testing.T) {
+	t.Parallel()
 	r := &run{e: engine(), own: map[string]bool{"example.com/own": true}, audited: []link{{"dep", "runtime.CallLeFuncWithErr"}}}
 	if why := r.dependencyReason(context.Background()); why != "" {
 		t.Fatalf("an inactive-platform runtime symbol left no key: %s", why)
@@ -1503,6 +1564,7 @@ func TestOnlySelectedRuntimeLinksAreRefusedButEveryAuditedOwnSymbolIsRefused(t *
 }
 
 func TestSelectedAssemblySymbolsAreReadEvenWithoutTheModuleAudit(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "third.s")
 	if err := os.WriteFile(file, []byte("MOVQ example·com∕own·Hidden(SB), AX\n"), 0o644); err != nil {
 		t.Fatal(err)

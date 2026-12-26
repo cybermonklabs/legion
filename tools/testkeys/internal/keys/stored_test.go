@@ -20,6 +20,7 @@ func analysed(res *Result) []string {
 }
 
 func TestAnEditAnalysesItsPackageAndThoseThatDependOnItAndNoOther(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		edit     func(c *checkout)
@@ -51,6 +52,7 @@ func TestAnEditAnalysesItsPackageAndThoseThatDependOnItAndNoOther(t *testing.T) 
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			c := newCheckout(t)
 			e := engine()
 			first := c.run(e)
@@ -84,6 +86,7 @@ func TestAnEditAnalysesItsPackageAndThoseThatDependOnItAndNoOther(t *testing.T) 
 }
 
 func TestEveryPackageOfTheBinaryIsAnalysedOnceAndThenNoMore(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t)
 	e := engine()
 	first := c.run(e)
@@ -102,6 +105,7 @@ func TestEveryPackageOfTheBinaryIsAnalysedOnceAndThenNoMore(t *testing.T) {
 }
 
 func TestARecordOfAnotherBuildIsNeverRead(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t)
 	e := engine()
 	plain := c.run(e)
@@ -114,11 +118,7 @@ func TestARecordOfAnotherBuildIsNeverRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			bin, err := golist.Load(ctx, c.dir, c.pkg, tc.opt)
-			if err != nil {
-				t.Fatal(err)
-			}
-			other, err := e.Run(ctx, bin)
+			other, err := e.Run(ctx, c.load(tc.opt))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -133,6 +133,7 @@ func TestARecordOfAnotherBuildIsNeverRead(t *testing.T) {
 }
 
 func TestADamagedOrForeignRecordMakesTheRunAnalyseAgain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		write func(st store.Store, key string, was []byte)
@@ -155,6 +156,7 @@ func TestADamagedOrForeignRecordMakesTheRunAnalyseAgain(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			c := newCheckout(t)
 			e := engine()
 			first := c.run(e)
@@ -172,6 +174,7 @@ func TestADamagedOrForeignRecordMakesTheRunAnalyseAgain(t *testing.T) {
 }
 
 func TestAStaleSummaryUnderTheCurrentKeyGivesAnotherKeyThanAFreshRun(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t)
 	e := engine()
 	before := c.run(e)
@@ -207,10 +210,7 @@ func TestAStaleSummaryUnderTheCurrentKeyGivesAnotherKeyThanAFreshRun(t *testing.
 func recordKeys(t *testing.T, e *Engine, c *checkout) map[string]string {
 	t.Helper()
 	ctx := context.Background()
-	bin, err := golist.Load(ctx, c.dir, c.pkg, golist.Options{Tags: c.tags})
-	if err != nil {
-		t.Fatal(err)
-	}
+	bin := c.load(golist.Options{Tags: c.tags})
 	r := &run{e: e, bin: bin, own: map[string]bool{}, headers: map[string]string{}, variant: variantOf(bin)}
 	if err := r.read(); err != nil {
 		t.Fatal(err)
@@ -230,6 +230,7 @@ func recordKeys(t *testing.T, e *Engine, c *checkout) map[string]string {
 }
 
 func TestTheAnalysedListNamesEveryPackageTheRunRead(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t)
 	e := engine()
 	first := c.run(e)

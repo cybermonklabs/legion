@@ -15,6 +15,7 @@ go_binary(
 
 go_test(
     name = "subtestnames_test",
+    size = "small",  # keep
     srcs = ["main_test.go"],
     embed = [":subtestnames_lib"],
     tools = ["go_sdk"],  # keep

@@ -25,7 +25,7 @@ go_library(
 
 go_test(
     name = "keys_test",
-    size = "large",  # keep
+    size = "small",  # keep
     srcs = [
         "keys_test.go",
         "stored_test.go",
@@ -34,6 +34,7 @@ go_test(
     embed = [":keys"],
     tools = ["go_sdk"],  # keep
     deps = [
+        "//packages/envoy/testwait",
         "//tools/testkeys/internal/golist",
         "//tools/testkeys/internal/store",
         "//tools/testkeys/internal/summary",

@@ -298,6 +298,7 @@ var subtestNames = []string{
 }
 
 func TestEachConstantNamedSubtestHasAKeyOfWhatItRuns(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, subtestFixture)
 	c.pkg = "./subs"
 	tests := func(old, replacement string) func() {
@@ -373,7 +374,7 @@ func TestEachConstantNamedSubtestHasAKeyOfWhatItRuns(t *testing.T) {
 func ranNames(t *testing.T, c *checkout) []string {
 	t.Helper()
 	run := exec.Command("go", "test", "-count=1", "-v", c.pkg)
-	run.Dir = c.dir
+	run.Dir, run.Env = c.dir, c.goEnv()
 	out, err := run.CombinedOutput()
 	var ran []string
 	for _, line := range strings.Split(string(out), "\n") {
@@ -392,6 +393,7 @@ func ranNames(t *testing.T, c *checkout) []string {
 }
 
 func TestTheNamesOfTheSubtestsAreTheNamesGoReports(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, subtestFixture)
 	c.pkg = "./subs"
 	keyed := slices.Sorted(maps.Keys(byName(c.run(engine()))))
@@ -420,12 +422,7 @@ func TestTheNamesOfTheSubtestsAreTheNamesGoReports(t *testing.T) {
 // variant runs the engine over the binary that opt builds, where c.run builds the plain one.
 func (c *checkout) variant(e *Engine, opt golist.Options) *Result {
 	c.t.Helper()
-	ctx := context.Background()
-	bin, err := golist.Load(ctx, c.dir, c.pkg, opt)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	res, err := e.Run(ctx, bin)
+	res, err := e.Run(context.Background(), c.load(opt))
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -433,6 +430,7 @@ func (c *checkout) variant(e *Engine, opt golist.Options) *Result {
 }
 
 func TestEveryBuildVariantKeysEverySubtest(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		opt  golist.Options
@@ -441,6 +439,7 @@ func TestEveryBuildVariantKeysEverySubtest(t *testing.T) {
 		{"the race detector", golist.Options{Race: true, Env: []string{"CGO_ENABLED=1"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			c := newCheckout(t, subtestFixture)
 			c.pkg = "./subs"
 			e := engine()
@@ -466,6 +465,7 @@ func TestEveryBuildVariantKeysEverySubtest(t *testing.T) {
 }
 
 func TestASubtestOfATestOfTwoPackagesCoversBoth(t *testing.T) {
+	t.Parallel()
 	const inside = "package subs\n\nimport \"testing\"\n\nfunc TestSiblings(t *testing.T) {\n\tt.Run(\"first\", func(t *testing.T) {\n\t\tif first() != 1 {\n\t\t\tt.Fatal(\"first\")\n\t\t}\n\t})\n}\n"
 	const outside = "package subs_test\n\nimport \"testing\"\n\nfunc TestSiblings(t *testing.T) {\n\tt.Run(\"first\", func(t *testing.T) {\n\t\tt.Log(\"outside\")\n\t})\n}\n"
 	c := newCheckout(t, map[string]string{
@@ -492,6 +492,7 @@ func TestASubtestOfATestOfTwoPackagesCoversBoth(t *testing.T) {
 }
 
 func TestTheWalkNamesWhatItReadsBeforeAHelperCallsItselfAgain(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, map[string]string{
 		"subs/subs.go": "package subs\n\nfunc first() int { return 1 }\n",
 		"subs/subs_test.go": `package subs
@@ -529,6 +530,7 @@ func TestCycle(t *testing.T) {
 }
 
 func TestASubtestNamedLikeANumberedOneLeavesItsParentWithoutNames(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, map[string]string{
 		"subs/subs.go": "package subs\n\nfunc first() int { return 1 }\n",
 		"subs/subs_test.go": `package subs
@@ -559,13 +561,11 @@ func TestAmbiguous(t *testing.T) {
 }
 
 func TestTheGraphNamesTheSubtestsOfABinaryOnce(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, subtestFixture)
 	c.pkg = "./subs"
 	res := c.run(engine())
-	bin, err := golist.Load(context.Background(), c.dir, c.pkg, golist.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	bin := c.load(golist.Options{})
 	if len(bin.Tests) == 0 {
 		t.Fatal("the binary holds no test package")
 	}
@@ -582,6 +582,7 @@ func TestTheGraphNamesTheSubtestsOfABinaryOnce(t *testing.T) {
 }
 
 func TestASubtestThatCanSeeAnotherHoldsItsKey(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, map[string]string{
 		"subs/subs.go": `package subs
 
@@ -659,6 +660,7 @@ func TestApart(t *testing.T) {
 }
 
 func TestAClosureTheWalkCannotNameIsInTheKeyOfTheNameItTakes(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, map[string]string{
 		"subs/subs.go": "package subs\n\nfunc inner() int { return 1 }\n",
 		"subs/subs_test.go": `package subs
@@ -712,6 +714,7 @@ func TestBoth(t *testing.T) {
 // Its caller keeps the names it writes itself, and the helper's whole declaration runs for each of
 // them, so an edit in the closure it registers moves their keys.
 func TestAHelperThatTakesTheTestOutOfATestingTBNamesNothingOfItsOwn(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, map[string]string{
 		"subs/subs.go": "package subs\n\nfunc inner() int { return 1 }\n",
 		"subs/subs_test.go": `package subs
@@ -740,6 +743,7 @@ func TestHidden(t *testing.T) {
 }
 
 func TestAHelperRegistrationIsSeenBySiblingsAndByAMethod(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, map[string]string{
 		"subs/subs.go": `package subs
 
@@ -816,6 +820,7 @@ func TestMethod(t *testing.T) {
 }
 
 func TestCodeThatRegistersWithoutANameIsInTheKeysOfTheNamesBesideIt(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, map[string]string{
 		"subs/subs.go": "package subs\n\nfunc ok() bool { return true }\n",
 		"subs/subs_test.go": `package subs
@@ -910,6 +915,7 @@ func TestLoopReadsAfter(t *testing.T) {
 }
 
 func TestTheCodeAfterASubtestCanReadHowItWent(t *testing.T) {
+	t.Parallel()
 	c := newCheckout(t, map[string]string{
 		"subs/subs.go": "package subs\n\nfunc ok() bool { return true }\n",
 		"subs/subs_test.go": `package subs
