@@ -107,7 +107,7 @@ class SetArtifacts:
             return None
         _, version, meta = chosen
         declared = meta.get("version")
-        return max(version, declared) if type(declared) is int else None
+        return version if type(declared) is int and declared == version else None
 
     def _read(self, data, version, *, blind_gate=False):
         if blind_gate and version < 3:

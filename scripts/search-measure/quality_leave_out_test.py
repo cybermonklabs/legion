@@ -363,6 +363,14 @@ class LeaveOutGateTest(unittest.TestCase):
             _, err = self.gate("--leave-out-cases", "blue parcel", status=1)
         self.assertEqual(err, "--leave-out-cases row 1: expected ISSUE/FILE@VERSION\n")
 
+    def test_invalid_gate_options_fail_closed_when_the_header_and_filename_disagree(self):
+        for declared in (0, 1):
+            with self.subTest(declared=declared):
+                self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v2-jsonl-gz/versions/1"] = data(
+                    dict(agent(), context=context()), meta={**header(2), "version": declared})
+                _, err = self.gate("--leave-out-cases", "blue parcel", status=1)
+                self.assertEqual(err, "--leave-out-cases row 1: expected ISSUE/FILE@VERSION\n")
+
     def test_v3_gate_refuses_an_invalid_saved_run_without_a_held_out_id(self):
         self.version_three()
         qid = self.held[-1]
