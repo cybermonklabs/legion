@@ -609,7 +609,7 @@ var mentionDeliveryQuery = `
 // settled or not: a row settled published or skipped that copy once, so the event's own publish
 // skips the destination for good (mentionDeliveries.held).
 const mentionFallbackHoldsQuery = `
-	select comment_id::text, destination
+	select comment_id::text, destination, published
 	from comment_fallback_copies
 	where comment_id = any($1::text[]::uuid[])
 `
@@ -744,8 +744,13 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 		return fmt.Errorf("load the batch's fallback copies: %w", err)
 	}
 	var destination string
-	if _, err := pgx.ForEachRow(held, []any{&commentID, &destination}, func() error {
-		of(commentID).held[destination] = struct{}{}
+	var published bool
+	if _, err := pgx.ForEachRow(held, []any{&commentID, &destination, &published}, func() error {
+		if published {
+			of(commentID).held.reached(destination)
+		} else {
+			of(commentID).held.unsent(destination)
+		}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("load the batch's fallback copies: %w", err)

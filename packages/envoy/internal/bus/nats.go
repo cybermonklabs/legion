@@ -2143,6 +2143,14 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	return ack, err
 }
 
+// EnvelopeMsgIDOn is the Nats-Msg-Id StoredMsgID gives item when its Topic is topic: the id of a
+// copy stored on item.Topic under another name's id, as Dispatch's outbox stores a copy on a
+// session's agent subject under a project under the id of the subject's old form.
+func EnvelopeMsgIDOn(item contracts.Envelope, topic string) string {
+	item.Topic = topic
+	return StoredMsgID(item)
+}
+
 var ErrUnacknowledged = errors.New("the stream did not acknowledge the publish, so it may hold the message")
 
 func sendUnanswered(err error) bool {

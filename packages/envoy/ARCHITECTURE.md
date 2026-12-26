@@ -188,6 +188,10 @@ The three share one module, which pins their dependency versions, and one image;
   Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
+  Dispatch reads a recorded name through `subjectnames` instead.
+  It reads a role's topic by its claim key (`contracts.RoleClaimOf`), as the listener's role lanes read it, so the old-form twin of a free-form role under a project is another role.
+  It keeps an issue's old and project names as two names, because Dispatch publishes an issue's event under both and the stream stores both copies.
+  A session's answers bind an exact list of the session's forms (its old form, its `_` form and its form under each project Dispatch holds), because an index on the recorded names matches no wildcard.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 

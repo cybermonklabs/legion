@@ -183,6 +183,11 @@ What the two processes share, and what each keeps to itself:
   a listener that did not answer is stored too, so every process reads `unknown` and answers the agents list `503 ENVOY_UNAVAILABLE` for the next five seconds together (`api/issue_route_status.go`).
   A refresh of the answer between two page reads can still move issues across a page boundary, as any change does under offset paging.
 
+- The subscriber routes read the listener's filtered queries alone.
+  The `/api/v1` and `/api/v2` issue and document subscriber lists ask the listener `GET /v1/interests/?subject=` for each base subject of their owner, whose rows the listener narrows to the topics that deliver it, and `GET /v1/sessions?ids=` for the sessions those rows name, in groups of at most 200, never either whole list (`api/subscribers.go`).
+  A removal reads `GET /v1/interests/{session}?subject=` for each base subject.
+  An answer that names a session the read did not ask for, a listener's that ignores `ids=`, is refused with `503 ENVOY_UNAVAILABLE` and logged at Error (`envoy.Client.SessionsByID`).
+
 - GitHub's rate limits hold every process.
   GitHub budgets the App and each installation, not a process, and may ban an integration that keeps sending requests while limited.
   The REST transport records limits in `github_rate_limits` (migration `0160`) and checks the shared hold before it sends a request.

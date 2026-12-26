@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -49,6 +50,20 @@ var errIntentFenced = errors.New("delivery intent relay: publisher hold lost")
 // intentSubject is the unique destination subject of intent in an event's destination list.
 func intentSubject(intentID string) string {
 	return intentSubjectPrefix + intentID
+}
+
+func sessionHoldsRole(deps Deps, key string) func(context.Context, string) bool {
+	sessionID, ok := subjectnames.AgentSession(key)
+	if !ok {
+		return nil
+	}
+	return func(ctx context.Context, role string) bool {
+		res, err := resolveRole(ctx, deps, role)
+		if err != nil {
+			return true
+		}
+		return res.Holder == sessionID
+	}
 }
 
 // intentRole returns the role token if intent targets a role ("role:<name>"), or "".
@@ -418,17 +433,7 @@ func (o *Outbox) relayIntentLane(
 			// which writes nothing the rule reads. An expired intent sends nothing, so the rule,
 			// which orders sends, does not hold it.
 			if !relayOnly && intent.EventID != nil && !intent.GivesUp() {
-				var holds func(context.Context, string) bool
-				if sessionID, ok := strings.CutPrefix(lane.key, contracts.AgentTopicPrefix); ok {
-					holds = func(ctx context.Context, role string) bool {
-						res, rErr := resolveRole(ctx, o.deps, role)
-						if rErr != nil {
-							return true
-						}
-						return res.Holder == sessionID
-					}
-				}
-				by, err := copyrule.Holder(ctx, o.deps.intentStore().Pool, *intent.EventID, lane.key, holds)
+				by, err := copyrule.Holder(ctx, o.deps.intentStore().Pool, *intent.EventID, lane.key, sessionHoldsRole(o.deps, lane.key))
 				if err != nil {
 					if ctx.Err() == nil {
 						slog.Error("dispatch outbox: read copy rule for delivery intent",

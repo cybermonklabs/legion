@@ -14647,7 +14647,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestLayoutIssueMapSeed"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestLegionIssueAndBoardKeepEqualDependencySpellings"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestMatchingTopics"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestNewDeliveryRowGivesEveryColourFacetAValue"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestNewDepsRefusesAnInputWithNoDocumentService"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestNewDepsRefusesNewIssueSettingsNoIssueCouldTake"]	300	-
@@ -14677,7 +14676,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestServedOpenAPIDocument"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestShutdownEndsPendingLateStopWork"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestShutdownStillHandsAnInTimeStopAnswerToTheCaller"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestSubscribersShowADeadSessionsLastHeartbeat"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheApprovePolicyRefusesAListThatDoesNotMapOntoTheTable"]	300	-

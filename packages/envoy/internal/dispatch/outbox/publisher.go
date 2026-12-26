@@ -1,5 +1,5 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347,dispatch://INFRA-7349
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347,dispatch://INFRA-7349
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package outbox
 
 import (
@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -98,20 +99,10 @@ type Deps struct {
 	// resolveRoleHolders): role claims read from the role bucket and holders read from the
 	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
 	// roles.Buckets for both, reading on Publisher's connection.
-	RoleClaims roles.ClaimStore
-	Sessions   roles.SessionLookup
-	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
-	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
-	// next (handOverKept), and where the expiry pass reads the listeners' expiry notices, the
-	// copies they name and the stream's identity (passKeptExpiries). cmd/dispatch passes the same
-	// bus.Client it publishes through, whose grant covers those reads. A nil reader makes no
-	// handover at all, as a nil role reader is errNoRoleReaders: the kept copy then waits for the
-	// listener's next handover of the lane - the role's next claim, a keep, the registration that
-	// makes a session holding the role live again or the claim route's refresh that does, or the
-	// sweep (handOverKept) - which is what this package's tests that publish through a stand-in
-	// with no stream behind it leave it to. A nil reader reads no notice either. New bounds each
-	// of its calls at probeTimeout (boundedKeptLanes).
-	KeptLanes KeptLaneReader
+	RoleClaims        roles.ClaimStore
+	Sessions          roles.SessionLookup
+	KeptLanes         KeptLaneReader
+	KeptExpiryNotices KeptExpiryNoticeReader
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
 	// stored: the message that tells the issue's people which events a role did not take within
@@ -382,7 +373,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		// for good, so a retry of an event that also has a failed destination sends neither.
 		delivered := publishedDestinationSet(pending[index].destinations)
 		for subject := range pending[index].refused {
-			delivered[subject] = struct{}{}
+			delivered.unsent(subject)
 		}
 		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
 		if pending[index].due {
@@ -769,7 +760,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		owed = append(owed, model.OwedAnySession)
 	}
 	for _, dest := range event.destinationsOf {
-		if _, ok := event.delivered[dest.subject]; ok || slices.Contains(reached, dest.subject) {
+		if event.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
 			continue
 		}
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
@@ -785,7 +776,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 				key = contracts.RoleTopicPrefix + role
 			}
 		case dest.role != "":
-			key = dest.subject
+			key = subjectnames.OldForm(dest.subject)
 		case key == ownerTopicKey:
 			key = model.OwedTopicFamily
 		}
@@ -1286,7 +1277,7 @@ type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
 	actions        []mentionAction
-	delivered      map[string]struct{}
+	delivered      recordedSubjects
 	mentions       mentionDeliveries
 	mentionPending bool
 	directRefusals map[string]struct{}
@@ -1320,7 +1311,7 @@ func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.seen[dest.subject]; ok {
 		return
 	}
-	if _, ok := d.mentions.held[dest.subject]; ok {
+	if d.mentions.held.has(dest.subject) {
 		return
 	}
 	d.seen[dest.subject] = struct{}{}
@@ -1478,7 +1469,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 					failures, failed = append(failures, holdErr), append(failed, action)
 					continue
 				}
-				selected.mentions.held[action.destination] = struct{}{}
+				selected.mentions.held.unsent(action.destination)
 			}
 		}
 		if !performed {
@@ -2119,12 +2110,42 @@ func commentedDocument(event model.Event) string {
 	return document
 }
 
-func publishedDestinationSet(subjects []string) map[string]struct{} {
-	delivered := make(map[string]struct{}, len(subjects))
+type recordedSubjects map[string]struct{}
+
+func publishedDestinationSet(subjects []string) recordedSubjects {
+	delivered := make(recordedSubjects, len(subjects))
 	for _, subject := range subjects {
-		delivered[subject] = struct{}{}
+		delivered.reached(subject)
 	}
 	return delivered
+}
+
+func (s recordedSubjects) reached(subject string) {
+	s[subjectnames.OldForm(subject)] = struct{}{}
+}
+
+func (s recordedSubjects) unsent(subject string) {
+	s[recordedKey(subject)] = struct{}{}
+}
+
+func (s recordedSubjects) has(subject string) bool {
+	_, ok := s[recordedKey(subject)]
+	return ok
+}
+
+func recordedKey(subject string) string {
+	if refusedAgentSubject(subject) {
+		return subject
+	}
+	return subjectnames.OldForm(subject)
+}
+
+func refusedAgentSubject(subject string) bool {
+	if !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
+		return false
+	}
+	session, ok := subjectnames.AgentSession(subject)
+	return !ok || subjectnames.OldForm(subject) != subject || !native.ValidSubjectToken(session)
 }
 
 // Envelope is the envelope the outbox publishes event under and each subject it publishes it on
