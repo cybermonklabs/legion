@@ -54,6 +54,20 @@ func newHostOrigins(serverURL string, served, former []string) (hostOrigins, err
 	return table, nil
 }
 
+func PasskeyOrigins(serverURL string, served []string) ([]string, error) {
+	table, err := newHostOrigins(serverURL, served, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(table.origins) != 0 {
+		return table.origins, nil
+	}
+	if table.canonical == "" {
+		return nil, nil
+	}
+	return []string{table.canonical}, nil
+}
+
 func tableOrigins(name string, entries []string) ([]tableOrigin, error) {
 	origins := make([]tableOrigin, 0, len(entries))
 	for index, entry := range entries {

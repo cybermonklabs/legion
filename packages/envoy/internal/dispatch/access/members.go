@@ -122,10 +122,7 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	}
 	var seen []string
 	if kind == model.MemberRestricted {
-		if err := store.LockMachineLoginApprovals(ctx, tx, login); err != nil {
-			return model.Member{}, err
-		}
-		if seen, err = lockProjectsSeenAsFull(ctx, tx, login); err != nil {
+		if seen, err = lockRestrictedMemberWrite(ctx, tx, login); err != nil {
 			return model.Member{}, err
 		}
 	}
@@ -137,8 +134,19 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	if err != nil {
 		return model.Member{}, fmt.Errorf("lock a member's row: %w", err)
 	}
+	return writeLockedMemberKind(ctx, tx, login, model.MemberKind(previous), kind, seen)
+}
+
+func lockRestrictedMemberWrite(ctx context.Context, tx pgx.Tx, login string) ([]string, error) {
+	if err := store.LockMachineLoginApprovals(ctx, tx, login); err != nil {
+		return nil, err
+	}
+	return lockProjectsSeenAsFull(ctx, tx, login)
+}
+
+func writeLockedMemberKind(ctx context.Context, tx pgx.Tx, login string, previous, kind model.MemberKind, seen []string) (model.Member, error) {
 	answer := model.Member{Email: login, MemberKind: string(kind)}
-	if model.MemberKind(previous) == kind {
+	if previous == kind {
 		return answer, nil
 	}
 	if kind == model.MemberRestricted {

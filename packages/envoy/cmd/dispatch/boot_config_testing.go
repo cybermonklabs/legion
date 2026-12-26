@@ -118,6 +118,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_SEARCH_INDEX_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_INDEX_RETRY=%q (expected at most %s, a deployment's retry of the background search index build: a test shortens it, never lengthens it)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), api.SearchIndexBuildRetry))
 	}
+	problems.invalid("DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE", testHookBool(env, "DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE", boot.TestHooksEnabled, &boot.TestPasskeyLinksAvailable))
 	problems.invalid("DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", testHookBool(env, "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", boot.TestHooksEnabled, &boot.SearchIndexBackground))
 	problems.invalid(blockIndexWakeSetting, testHookBool(env, blockIndexWakeSetting, boot.TestHooksEnabled, &boot.BlockIndexTestWake))
 	problems.invalid(cursorFillBatchSetting, testHookCount(env, cursorFillBatchSetting, boot.TestHooksEnabled, &boot.CursorFillBatchSize))

@@ -236,6 +236,7 @@ type routeRow struct {
 	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner     bool
 	NoRequestKey           bool
+	CheckRequestKeyOnly    bool
 	NoSession              bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool

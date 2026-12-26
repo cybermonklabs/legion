@@ -130,6 +130,7 @@ var Unmodelled = map[string]map[string]string{
 		"RefuseKey":               "how its keyed write refuses a key",
 		"KeyedFor":                "the recovery a body variant of its keyed write selects",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
+		"CheckRequestKeyOnly":     "that its keyed write checks the Idempotency-Key's form and keeps no key while passkey links are held (createPasskeyLink); register keys the route either way, so keyedwrite still judges its handler",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
 		"WritesContent":           "that it writes a document's content, which the delete-count check and its tests read",
 		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",

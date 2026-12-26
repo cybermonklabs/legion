@@ -96,6 +96,12 @@ import type {
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
+  PasskeyAssertion,
+  PasskeyEnrollmentOptions,
+  PasskeyEnrollmentStart,
+  PasskeyRegistration,
+  PasskeyRequestOptions,
+  PasskeySignedIn,
   StatusChangeEntry,
   TargetCandidate,
   UserIssueState,
@@ -2367,6 +2373,38 @@ export class DispatchApiClient {
 
   deletePushSubscription(id: string, bounds: WriteBounds) {
     return this.remove("/api/v2/me/push-subscriptions/{id}", { id }, bounds);
+  }
+
+  createPasskeyLink(email: string, bounds: WriteBounds) {
+    return this.post("/api/v2/members/{email}/passkey-links", { email }, undefined, bounds);
+  }
+
+  private passkeyStep<T>(path: string, body: unknown): Promise<T> {
+    return this.json<T>(
+      `/auth/passkey/${path}`,
+      {
+        body: JSON.stringify(body),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      },
+      REQUEST_DEADLINE_MS
+    );
+  }
+
+  passkeyEnrollmentOptions(token: string): Promise<PasskeyEnrollmentOptions> {
+    return this.passkeyStep("register/begin", { token } satisfies PasskeyEnrollmentStart);
+  }
+
+  passkeyEnroll(credential: PasskeyRegistration): Promise<PasskeySignedIn> {
+    return this.passkeyStep("register/finish", credential);
+  }
+
+  passkeySignInOptions(): Promise<PasskeyRequestOptions> {
+    return this.passkeyStep("login/begin", {});
+  }
+
+  passkeySignIn(credential: PasskeyAssertion): Promise<PasskeySignedIn> {
+    return this.passkeyStep("login/finish", credential);
   }
 
   logout(): Promise<{ ok: true }> {

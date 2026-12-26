@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -36,7 +37,14 @@ func (state *startupState) startLateBackgroundLoops() {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
-	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.SettleDeliveries)
+	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases, func(ctx context.Context) error {
+		if state.passkeys != nil {
+			if err := state.passkeys.SweepUninvited(ctx); err != nil {
+				slog.Warn("dispatch: passkey access recheck failed", "error", err)
+			}
+		}
+		return background.SettleDeliveries(ctx)
+	})
 	go (&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
 	if !boot.MigrateStep {
 		state.startEventStoreMigrations()

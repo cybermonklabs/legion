@@ -141,6 +141,8 @@ func Refusal(err error) (apicode.Code, string) {
 		return apicode.NoIdentity, "unauthorized"
 	case errors.Is(err, ErrSignInUnavailable):
 		return apicode.SigninUnavailable, signInUnavailableMessage
+	case errors.Is(err, ErrInvitationsUnreadable):
+		return apicode.MembershipUnreadable, ErrInvitationsUnreadable.Error()
 	}
 	return apicode.IdentityError, "identity resolution failed"
 }

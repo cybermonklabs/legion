@@ -92,6 +92,7 @@ func (r *storeWriterRig) asProjectDaemon(t *testing.T, method, path, project str
 }
 
 var v2CreateCalls = map[string]v2CreateCall{
+	"POST /api/v2/members/{email}/passkey-links":    {postCall: noObject},
 	"POST /api/v2/issues":                           {postCall: postCalls["POST /api/v1/issues"]},
 	"POST /api/v2/issues/{key}/artifacts":           {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"]},
 	"POST /api/v2/projects/{key}/artifacts":         {postCall: postCalls["POST /api/v1/projects/{key}/artifacts"]},

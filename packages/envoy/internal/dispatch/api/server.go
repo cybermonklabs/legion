@@ -128,6 +128,10 @@ type Deps struct {
 	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go, servesServiceToken). Empty names none, and those
 	// routes admit no caller.
 	AccessAccounts []ServiceSubject
+	// WorkspaceAddress reports which addresses must sign in through the configured Google domain.
+	WorkspaceAddress func(email string) bool
+	// PasskeyLinksAvailable allows an administrator to admit a restricted member by passkey.
+	PasskeyLinksAvailable bool
 	// PrivacyStores maps verified service-account pairs to the stores they represent.
 	PrivacyStores PrivacyStores
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
@@ -564,8 +568,10 @@ type DepsInput struct {
 	AgentTokens      *auth.SharedAgentTokens
 	CIStamps         CIStamps
 	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS; see Deps.
-	Admins         []string
-	AccessAccounts []ServiceSubject
+	Admins                []string
+	AccessAccounts        []ServiceSubject
+	WorkspaceAddress      func(email string) bool
+	PasskeyLinksAvailable bool
 	// PrivacyStores is the configured service-account-to-store list. See Deps.
 	PrivacyStores PrivacyStores
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
@@ -864,6 +870,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		CIStamps:                     input.CIStamps,
 		Admins:                       input.Admins,
 		AccessAccounts:               input.AccessAccounts,
+		WorkspaceAddress:             input.WorkspaceAddress,
+		PasskeyLinksAvailable:        input.PasskeyLinksAvailable,
 		PrivacyStores:                input.PrivacyStores,
 		NewIssueLabel:                newIssue.Label,
 		NewIssueSession:              newIssue.Session,
@@ -2697,19 +2705,15 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 	return &actor
 }
 
-// writeAuthenticationError answers a caller that did not resolve: 401 NO_IDENTITY, or 503
-// SIGNIN_UNAVAILABLE for a person whose lapsed confirmation the sign-in issuer could not renew,
-// with the code and message identity.Refusal gives each, as identity.WriteError renders them;
-// anything else as writeHandlerError does. Only identity's own sentinels reach identity.Refusal,
-// so a service-account token's issuer outage (serviceTokenActor's OIDC_ISSUER_UNAVAILABLE) never
-// reads as the sign-in issuer's.
+// writeAuthenticationError uses identity's refusal classification for sign-in errors.
+// Other errors go through the normal handler writer, including typed service-account errors.
 func (s *server) writeAuthenticationError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, identity.ErrNoIdentity) || errors.Is(err, identity.ErrSignInUnavailable) {
-		code, message := identity.Refusal(err)
-		writeError(w, r, code, message)
+	code, message := identity.Refusal(err)
+	if code == apicode.IdentityError {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeHandlerError(w, r, err)
+	writeError(w, r, code, message)
 }
 
 func (s *server) requireAuthenticated(w http.ResponseWriter, r *http.Request) bool {

@@ -243,6 +243,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
+	"internal/dispatch/store/passkeys.go":       {"MakeLinkTx", "lockPasskeyAccountTx"},
 	"internal/dispatch/store/pool.go":           {"TakeGraphQLSlot"},
 	"internal/dispatch/store/search_items.go":   {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
 	"internal/dispatch/textversions/restore.go": {"lockCursorRow"},
@@ -256,6 +257,8 @@ type exemption struct {
 // Exemptions are the statements that wait under the role's default statement_timeout on purpose,
 // keyed by module-relative file and then by location, each with its reason.
 var Exemptions = map[string]map[string][]exemption{
+	"internal/dispatch/access/invitations.go": {
+		"PrepareInvitedMember": {{"select member_kind from people where email = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/access/members.go": {
 		"SetMemberKind": {{"select member_kind from people where email = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/access/store.go": {

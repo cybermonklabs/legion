@@ -133,6 +133,12 @@ title: Identity
 
 The people Dispatch has seen, either way, are the assignee picker's options and the only names an issue may be assigned to.
 
+Passkey enrollment starts at `/enroll#<token>`; enrollment and sign-in use the four `/auth/passkey/*` endpoints.
+The first enrollment makes the member restricted; an administrator may mark them full afterward.
+An owner must transfer their projects or access groups before first enrollment.
+Creating an enrollment link remains held with `409 RESTRICTED_MEMBER_UNAVAILABLE`.
+Deleting a person's passkeys ends all of their browser sessions when they had passkeys or a passkey confirmation, but does not revoke unused enrollment links.
+
 `DISPATCH_INSECURE_COOKIE=1` omits the `Secure` attribute for local plain-HTTP testing.
 Do not use it on an HTTPS deployment.
 

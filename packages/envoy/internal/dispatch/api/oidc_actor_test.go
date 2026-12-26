@@ -199,6 +199,31 @@ func TestAServiceTokenIssuerOutageAndASignInOutageEachAnswerTheirOwnCode(t *test
 	}
 }
 
+func TestAuthenticationErrorWireRefusals(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{identity.ErrNoIdentity, http.StatusUnauthorized, "NO_IDENTITY"},
+		{identity.ErrSignInUnavailable, http.StatusServiceUnavailable, "SIGNIN_UNAVAILABLE"},
+		{identity.ErrInvitationsUnreadable, http.StatusServiceUnavailable, "MEMBERSHIP_UNREADABLE"},
+		{errors.New("identity store read failed"), http.StatusInternalServerError, "INTERNAL"},
+	} {
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(version+"/"+row.code, func(t *testing.T) {
+				request := httptest.NewRequest(http.MethodGet, "/api/"+version+"/me", nil)
+				answer := httptest.NewRecorder()
+				(&server{}).writeAuthenticationError(answer, request, fmt.Errorf("fixture: %w", row.err))
+				if answer.Code != row.status || !strings.Contains(answer.Body.String(), `"code":"`+row.code+`"`) {
+					t.Fatalf("HTTP %d %s, want %d %s", answer.Code, answer.Body.String(), row.status, row.code)
+				}
+			})
+		}
+	}
+}
+
 func TestSuppliedServiceIsIgnored(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)

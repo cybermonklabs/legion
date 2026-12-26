@@ -791,9 +791,10 @@ var (
 // resolve with (identity.Refusal): no person, a sign-in issuer that cannot be reached, and any
 // other failure of the identity itself.
 var (
-	NoIdentity        = both("NO_IDENTITY", http.StatusUnauthorized)
-	SigninUnavailable = both("SIGNIN_UNAVAILABLE", http.StatusServiceUnavailable)
-	IdentityError     = both("IDENTITY_ERROR", http.StatusInternalServerError)
+	NoIdentity           = both("NO_IDENTITY", http.StatusUnauthorized)
+	SigninUnavailable    = both("SIGNIN_UNAVAILABLE", http.StatusServiceUnavailable)
+	MembershipUnreadable = both("MEMBERSHIP_UNREADABLE", http.StatusServiceUnavailable)
+	IdentityError        = both("IDENTITY_ERROR", http.StatusInternalServerError)
 )
 
 // The router's codes, which it writes in front of the routes, /api/v2 and /api/v1 alike.
@@ -808,6 +809,12 @@ var (
 	// request from a trusted proxy (DISPATCH_TRUSTED_PROXY_RANGES) whose X-Forwarded-For that proxy
 	// could not have written (routes' resolveClientAddress).
 	ForwardedForInvalid = both("FORWARDED_FOR_INVALID", http.StatusBadRequest)
+)
+
+// The administrator's passkey routes are served only in /api/v2.
+var (
+	PasskeyLinkNotInvited     = v2Only("PASSKEY_LINK_NOT_INVITED", http.StatusConflict)
+	PasskeyLinkWorkspaceEmail = v2Only("PASSKEY_LINK_WORKSPACE_EMAIL", http.StatusConflict)
 )
 
 // The codes of a person's Rewrite and Define (the api package's ask_rewrite.go, definitions.go and

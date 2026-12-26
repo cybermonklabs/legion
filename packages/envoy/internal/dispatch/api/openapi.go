@@ -744,7 +744,7 @@ var callerCodes = []apicode.Code{
 	apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
 	apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
 	apicode.ProofStoreUnavailable,
-	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
+	apicode.NoIdentity, apicode.SigninUnavailable, apicode.MembershipUnreadable, apicode.IdentityError,
 }
 
 // refuseUnstorableParameters), and the server's own fault (INTERNAL);

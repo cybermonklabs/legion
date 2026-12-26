@@ -201,6 +201,8 @@ filegroup(
         "fixtures/approval-readers/v1-artifact-trees.json",
         "fixtures/approval-readers/v1-reviews-trees.json",
         "fixtures/approval-readers/write-answers.json",
+        "fixtures/chromium-passkey-create.json",
+        "fixtures/chromium-passkey-get.json",
         "fixtures/rendered-answers.json",
         "fixtures/short-thumbprint.json",
         ":files_fixtures_dispatch_api_all",
@@ -607,6 +609,17 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/chromium-passkey-create.json",
+        "fixtures/chromium-passkey-get.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/identity:__pkg__",
     ],
 )
 

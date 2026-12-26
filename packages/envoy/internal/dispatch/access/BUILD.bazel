@@ -6,6 +6,7 @@ go_library(
         "access.go",
         "answer.go",
         "credential.go",
+        "invitations.go",
         "items.go",
         "listed.go",
         "members.go",

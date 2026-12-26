@@ -32,6 +32,13 @@ type tourRefusal struct {
 }
 
 var tourRefusals = map[string][]tourRefusal{
+	"POST /api/v2/members/{email}/passkey-links": {
+		{Name: "an unlisted email", Change: refusalPath("email", "unlisted@example.com"), Code: apicode.PasskeyLinkNotInvited},
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
+	},
+	"DELETE /api/v2/members/{email}/passkey-set": {
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
+	},
 	"PUT /api/v2/going-runs/{id}/plan-review": {
 		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
 	},

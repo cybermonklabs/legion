@@ -65,6 +65,8 @@ type bootConfig struct {
 	NATSDisabled                  bool
 	NATSReplicas                  int
 	TestHooksEnabled              bool
+	TestSignInDomainIssuer        bool
+	TestPasskeyLinksAvailable     bool
 	TestCutoverHoldDirectory      string
 	BlockIndexTestWake            bool
 	CursorFillBatchSize           int

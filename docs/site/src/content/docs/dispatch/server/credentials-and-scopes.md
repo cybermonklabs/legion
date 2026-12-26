@@ -86,7 +86,7 @@ A broker token gets the same credential refusals as the API.
 A limited broker token gets the same refusals as on `GET /ws/live`:
 `403 AS_OF_TOKEN_NOT_SERVED` for a read-only token with a cut, `403 READ_ONLY_TOKEN` for any other read-only token, `403 RESULTS_ONLY_TOKEN` for a results token, and `403 APPROVE_ONLY_TOKEN` for an approve-only token.
 With an absent or blank `Authorization` header, the socket checks the sign-in as the API does:
-`401 NO_IDENTITY`, or `503 SIGNIN_UNAVAILABLE` if the issuer cannot renew a lapsed confirmation.
+`401 NO_IDENTITY`, `503 SIGNIN_UNAVAILABLE` if the issuer cannot renew a lapsed confirmation, or `503 MEMBERSHIP_UNREADABLE` if Dispatch cannot read the passkey listing.
 Each refusal is JSON, names nothing of the credential, and carries `X-Dispatch-Process` ([Which process served a socket](/legion/dispatch/server/processes/#running-more-than-one-process)).
 A broker token's socket reads the room's project as `GET /api/v1/artifacts/{id}` reads it for the same token, with the token's own list and never as the browser of the token's person, so a room of a project the token does not see answers `404` as a room no document has (`404 ARTIFACT_NOT_FOUND`, [API errors](/legion/dispatch/server/api-errors/)).
 A broker token's socket is read-only for its whole life, whatever the token may write:
@@ -520,7 +520,8 @@ The sight gate holds every route, read or write, to what its caller sees (`inter
 Every route states a sight class, and the server refuses to start with a route that states none.
 The gate resolves the caller's viewer (`access.Resolve`) and carries it to the prefix layer and the handler.
 Every class but `sightOwn` and `sightDeployment` reads that viewer, and refuses a caller whose credential does not resolve or whose lookup fails, such as `503 SIGNIN_UNAVAILABLE` while the identity service cannot answer, with that refusal: no request reaches a handler with a viewer nobody read.
-`GET /ws/doc/{room}` refuses a sign-in it could not read as the document service does, `401`, or `503` where the sign-in issuer cannot be reached.
+`GET /ws/doc/{room}` refuses an ended sign-in with `401` and an unavailable sign-in check with `503`: `SIGNIN_UNAVAILABLE`, or `MEMBERSHIP_UNREADABLE` if Dispatch cannot read the passkey listing.
+A `503` does not end the sign-in; try connecting again.
 A broker token that names a project writes a project's row under the project check, not the gate: its list decides the write, a write that names a private project's document by its id is held to what its person reads too, and a restricted member's token writes the projects it lists alone, so a public project it does not list answers `403 PROJECT_SCOPE`.
 The gate still reads what such a write's person sees, once, in front of the project check, and refuses a caller it could not read, a store error or a timeout among the causes, with that failure, never falling back to the list.
 When a handler checks what the caller may see, its viewer includes the project the token names.
