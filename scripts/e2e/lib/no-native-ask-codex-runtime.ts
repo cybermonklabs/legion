@@ -189,17 +189,20 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       );
       requireCase(route === "backend" || route === "terminal", "Unknown Codex wire");
       if (!taps.has(socket)) {
-        if (route === "backend" && options.shareDefaultSqlite) {
-          const launch = dirname(socket);
+        if (route === "backend") {
+          const launch = dirname(target);
           requireCase(
             dirname(launch) === directory &&
               basename(launch).startsWith("dispatch-codex-") &&
-              basename(socket) === "sock",
-            "The queue control must target its own launch directory"
+              basename(target) === "sock" &&
+              socket === `${target}.tap`,
+            "The backend tap must use a separate socket beside its native launcher socket"
           );
-          const sqlite = join(launch, "sqlite");
-          rmdirSync(sqlite);
-          symlinkSync(home, sqlite, "dir");
+          if (options.shareDefaultSqlite) {
+            const sqlite = join(launch, "sqlite");
+            rmdirSync(sqlite);
+            symlinkSync(home, sqlite, "dir");
+          }
         }
         const observe = (direction: WireRow["direction"], connection: number, packet: Fields) => {
           const row: WireRow = {
@@ -265,6 +268,17 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     const terminalLog = join(evidence, `${name}.tty`);
     const started = join(directory, `${name}.start`);
     const hosted = argv[0] === dispatch && argv[1] === "codex";
+    const launcher =
+      options.control?.target === "launcher" ? dispatch : join(rig.work, "cli/dispatch.js");
+    const commandArgs = hosted
+      ? [
+          process.execPath,
+          "--preload",
+          join(import.meta.dir, "no-native-ask-codex-tap.ts"),
+          launcher,
+          ...argv.slice(1),
+        ]
+      : argv;
     let submitted: { slash: string; offset: number } | undefined;
     const tmux = ["tmux", "-S", socket, "-f", join(directory, "tmux.conf")];
     const command = [
@@ -279,7 +293,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       "50",
       "-c",
       cwd,
-      `while [ ! -e ${shellLine([started])} ]; do sleep 0.02; done; exec ${shellLine(overlay(argv))}`,
+      `while [ ! -e ${shellLine([started])} ]; do sleep 0.02; done; exec ${shellLine(overlay(commandArgs))}`,
     ];
     const execute = (args: string[], allowance = false) => run([...tmux, ...args], {}, allowance);
     const screen = () => execute(["capture-pane", "-p", "-t", "codex", "-S", "-100"], true).stdout;
@@ -656,8 +670,7 @@ fi
 if (( $# >= 3 )) && [[ \${*: -3: 2} == 'app-server --listen' && \${!#} == unix://*/sock ]]; then
   endpoint=\${!#}
   target=\${endpoint#unix://}
-  capture backend "$target" "$target.native"
-  set -- "\${@:1:$#-1}" "unix://$target.native"
+  capture backend "$target.tap" "$target"
   exec "$codex" "$@" 2>>"$CODEX_PROOF_BACKEND_LOG"
 fi
 exec "$codex" "$@"
