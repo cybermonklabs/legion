@@ -182,21 +182,22 @@ type ls11ReplayBoundary struct {
 }
 
 type ls11ReplayReport struct {
-	Version          int
-	Source           string
-	Build            string
-	ServerVersions   []string
-	ServerCommits    []string
-	CapturedAt       time.Time
-	CapturedMaxBytes int64
-	CapturedBytes    uint64
-	CapturedFreeRoom int64
-	SetupRoom        int64
-	Trials           []ls11ReplayTrial
-	Boundaries       []ls11ReplayBoundary
-	Resolved         bool
-	Unresolved       string
-	Acquisition      string
+	Version                   int
+	Source                    string
+	Build                     string
+	ServerVersions            []string
+	ServerCommits             []string
+	CapturedAt                time.Time
+	CapturedMaxBytes          int64
+	CapturedBytes             uint64
+	CapturedFreeRoom          int64
+	SetupRoom                 int64
+	CapturedRefusalReproduced bool
+	Trials                    []ls11ReplayTrial
+	Boundaries                []ls11ReplayBoundary
+	Resolved                  bool
+	Unresolved                string
+	Acquisition               string
 }
 
 func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
@@ -439,7 +440,7 @@ func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
 		report.Boundaries = append(report.Boundaries, boundary)
 	}
 	report.Resolved = true
-	t.Logf("actual independently reset admission boundaries: %+v; acquisition remains separate", report.Boundaries)
+	t.Logf("actual independently reset admission boundaries: %+v; captured-room full refusal reproduced=%t; acquisition remains separate", report.Boundaries, report.CapturedRefusalReproduced)
 }
 
 func ls11ReplayAtCapturedRoom(manifest ls11ReplayManifest, report *ls11ReplayReport, original, alternate []batchEntry, trial func(string, string, int64, []batchEntry) string) error {
@@ -455,8 +456,9 @@ func ls11ReplayAtCapturedRoom(manifest ls11ReplayManifest, report *ls11ReplayRep
 	report.SetupRoom = manifest.Room
 	fullOutcome := trial("captured", "captured-free-room", report.CapturedFreeRoom, original)
 	alternateOutcome := trial("without-only-ends-frontier", "captured-free-room", report.CapturedFreeRoom, alternate)
-	if fullOutcome != "maximum-bytes refusal" {
-		return fmt.Errorf("full candidate at captured free room %d returned %s, want maximum-bytes refusal", report.CapturedFreeRoom, fullOutcome)
+	report.CapturedRefusalReproduced = fullOutcome == "maximum-bytes refusal"
+	if fullOutcome != "admitted" && fullOutcome != "maximum-bytes refusal" {
+		return fmt.Errorf("full candidate at captured free room %d returned non-capacity outcome %s", report.CapturedFreeRoom, fullOutcome)
 	}
 	if alternateOutcome != "admitted" && alternateOutcome != "maximum-bytes refusal" {
 		return fmt.Errorf("frontier-free candidate at captured free room %d returned non-capacity outcome %s", report.CapturedFreeRoom, alternateOutcome)

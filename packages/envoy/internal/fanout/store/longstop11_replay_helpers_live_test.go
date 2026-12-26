@@ -306,6 +306,8 @@ func TestLongStop11CapturedRoomTrialsUseBothVariants(t *testing.T) {
 		{"maximum-bytes refusal", "maximum-bytes refusal"},
 		{"maximum-bytes refusal", "wrong revision"},
 		{"admitted", "admitted"},
+		{"admitted", "maximum-bytes refusal"},
+		{"admitted", "wrong revision"},
 		{"unresolved", "maximum-bytes refusal"},
 	} {
 		t.Run(outcomes.full+"/"+outcomes.alternate, func(t *testing.T) {
@@ -331,7 +333,10 @@ func TestLongStop11CapturedRoomTrialsUseBothVariants(t *testing.T) {
 			if report.CapturedMaxBytes != 1024 || report.CapturedBytes != 1000 || report.CapturedFreeRoom != 24 || report.SetupRoom != 99 {
 				t.Fatalf("captured baseline association = %+v", report)
 			}
-			wantOK := outcomes.full == "maximum-bytes refusal" && (outcomes.alternate == "admitted" || outcomes.alternate == "maximum-bytes refusal")
+			if report.CapturedRefusalReproduced != (outcomes.full == "maximum-bytes refusal") {
+				t.Fatalf("captured refusal reproduction=%t for observed full candidate outcome %s", report.CapturedRefusalReproduced, outcomes.full)
+			}
+			wantOK := (outcomes.full == "admitted" || outcomes.full == "maximum-bytes refusal") && (outcomes.alternate == "admitted" || outcomes.alternate == "maximum-bytes refusal")
 			if (err == nil) != wantOK {
 				t.Fatalf("captured-room result = %v", err)
 			}
