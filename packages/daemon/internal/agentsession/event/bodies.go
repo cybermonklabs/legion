@@ -57,6 +57,7 @@ type ModelReply struct {
 	Finish      string `json:"finish"`
 	Fault       *Fault `json:"fault,omitempty"`
 	RequestSeq  int64  `json:"request_seq"`
+	AttemptID   string `json:"attempt_id,omitempty"`
 }
 
 // Usage is what a model call consumed, with agentloop.Usage's fields.
@@ -69,6 +70,14 @@ type Usage struct {
 	CostUSD    float64 `json:"cost_usd"`
 	Metered    bool    `json:"metered"`
 	Estimated  bool    `json:"estimated,omitempty"`
+}
+
+// ModelCharge records priced usage from one model attempt without storing its rejected reply.
+type ModelCharge struct {
+	Turn      int    `json:"turn"`
+	Step      int    `json:"step"`
+	AttemptID string `json:"attempt_id"`
+	Usage     Usage  `json:"usage"`
 }
 
 // Fault is a provider's failure of a model call.
