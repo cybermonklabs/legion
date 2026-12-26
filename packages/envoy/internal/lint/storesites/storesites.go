@@ -45,7 +45,10 @@
 // its census: the facts analyzer (storesitecalls) exports, for each package of the module, the
 // sites, the helpers an interface hides and the functions the run's build leaves out, of the
 // package and of each package its non-test files import, directly or through another; and an
-// object fact for each exported helper and string builder. The rule is judged in the passes of
+// object fact for each exported helper, string builder and retained execution entry. Lowered
+// execution definitions belong once to their lowering package; imported entries resolve them
+// through the package closure. Runtime contributions retain their owning source until root
+// assembly attaches them to obligations. The rule is judged in the passes of
 // cmd/listener and cmd/dispatch over the packages their non-test files reach, so a package only a
 // test imports is outside it, and a package is held from the change at which a binary first
 // imports it. It reports, at the call, each site the register does not list, with the entry to
@@ -152,6 +155,8 @@ type Package struct {
 	InterfaceMethods []methodSite
 	Implementations  []executionImplementation
 	ExecutionMethods []register.Source
+	Execution        []executionFunction
+	Contributions    []executionContribution
 	// Unseen is each function a file the run leaves out declares, where a build with no tag
 	// selects the file.
 	Unseen []string
@@ -194,6 +199,11 @@ type Unclassified struct {
 	At       report.Site
 }
 
+type executionContribution struct {
+	Source    register.Source
+	Locations []register.Location
+}
+
 func summarise(pass *analysis.Pass, list register.List) *census {
 	result := &census{}
 	if !report.InModule(pass.Pkg.Path()) {
@@ -203,7 +213,7 @@ func summarise(pass *analysis.Pass, list register.List) *census {
 	closure := carried(pass, files)
 	own := Package{Path: pass.Pkg.Path(), Unseen: unseen(pass)}
 	if pass.Pkg.Path() != recorder {
-		f := newFinder(pass, list, files)
+		f := newFinder(pass, list, files, closure)
 		own.ExecutionMethods = f.executionMethodSources()
 		own.Implementations = f.executionInterfaceUses(files, closure)
 		own.Sites, own.Unclassified = f.sites(files)
@@ -211,6 +221,8 @@ func summarise(pass *analysis.Pass, list register.List) *census {
 		own.Hidden = f.hidden(files, closure)
 		f.exportFacts()
 		own.Calls = f.callContexts
+		own.Execution = f.executionDefinitions()
+		own.Contributions = f.executionContributions()
 	}
 	closure[own.Path] = own
 	for _, path := range slices.Sorted(maps.Keys(closure)) {
@@ -301,7 +313,7 @@ func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 // exportFacts exports the fact of each exported function whose result the rule folds or that is
 // a helper.
 func (f *finder) exportFacts() {
-	for fn := range f.decls {
+	for _, fn := range slices.SortedFunc(maps.Keys(f.decls), func(a, b *types.Func) int { return cmp.Compare(a.Pos(), b.Pos()) }) {
 		if !fn.Exported() {
 			continue
 		}
@@ -317,6 +329,72 @@ func (f *finder) exportFacts() {
 			f.pass.ExportObjectFact(fn, &funcFact{Returns: sum.returns, Entries: sum.entries, Execution: fact})
 		}
 	}
+}
+
+func (f *finder) executionDefinitions() []executionFunction {
+	var definitions []executionFunction
+	if f.execution == nil {
+		return nil
+	}
+	for _, id := range slices.Sorted(maps.Keys(f.execution.functions)) {
+		if !f.importedExecution[id] {
+			definitions = append(definitions, *f.execution.functions[id])
+		}
+	}
+	return definitions
+}
+
+func (f *finder) executionContributions() []executionContribution {
+	if f.execution == nil {
+		return nil
+	}
+	var contributions []executionContribution
+	for _, source := range slices.SortedFunc(maps.Keys(f.execution.contributions), executionInterfaceSourceCompare) {
+		locations := slices.Clone(f.execution.contributions[source])
+		slices.SortFunc(locations, func(a, b register.Location) int { return strings.Compare(executionKey(a), executionKey(b)) })
+		contributions = append(contributions, executionContribution{Source: source, Locations: locations})
+	}
+	return contributions
+}
+
+func (f *finder) importExecution(e *ssaExecution, entry string) bool {
+	if f.executionImports[entry] == nil {
+		return false
+	}
+	var visit func(string)
+	visit = func(id string) {
+		if _, held := e.functions[id]; held {
+			return
+		}
+		function := f.executionImports[id]
+		if function == nil {
+			return
+		}
+		copy := *function
+		copy.Definitions = slices.Clone(function.Definitions)
+		copy.Blocks = slices.Clone(function.Blocks)
+		for i := range copy.Blocks {
+			copy.Blocks[i].Instructions = slices.Clone(function.Blocks[i].Instructions)
+			copy.Blocks[i].Predecessors = slices.Clone(function.Blocks[i].Predecessors)
+			copy.Blocks[i].Successors = slices.Clone(function.Blocks[i].Successors)
+		}
+		e.functions[id] = &copy
+		f.importedExecution[id] = true
+		for _, definition := range function.Definitions {
+			if definition.Op == "function" {
+				visit(definition.Text)
+			}
+		}
+		for _, block := range function.Blocks {
+			for _, instruction := range block.Instructions {
+				if instruction.Op == "closure" {
+					visit(instruction.Text)
+				}
+			}
+		}
+	}
+	visit(entry)
+	return true
 }
 
 func (f *finder) hidden(files []*ast.File, closure map[string]Package) []Hidden {

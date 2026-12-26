@@ -15,7 +15,7 @@ import (
 )
 
 // IndexVersion identifies the derived semantic index format.
-const IndexVersion = "storesites-semantic-v4"
+const IndexVersion = "storesites-semantic-v5"
 
 // Selection is the production build selection whose untagged sources are judged.
 type Selection struct {

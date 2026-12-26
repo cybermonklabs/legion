@@ -65,27 +65,21 @@ func TestSemanticIndexRequiresReachingInvocation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, key := range list.Sites {
-				if key.Function == row.function && reached[key.SiteKey] != slices.Contains(row.want, key.Ordinal) {
-					t.Errorf("reached[%s] = %t, want ordinals %v", key.SiteKey, reached[key.SiteKey], row.want)
+			var want []register.SiteKey
+			for _, ordinal := range row.want {
+				want = append(want, register.SiteKey{Package: root, Function: row.function, Call: streamInfo, Store: "S", Ordinal: ordinal})
+			}
+			if row.function == "unused" || row.function == "ignoredAlias" {
+				want = append(want, register.SiteKey{Package: root, Function: "ignore", Call: streamInfo, Store: "S"})
+			}
+			if len(reached) != len(want) {
+				t.Fatalf("reached %v, want exactly %v", reached, want)
+			}
+			for _, entry := range list.Sites {
+				if reached[entry.SiteKey] != slices.Contains(want, entry.SiteKey) {
+					t.Errorf("reached[%s] = %t, want exactly %v", entry.SiteKey, reached[entry.SiteKey], want)
 				}
 			}
 		})
-	}
-	for _, function := range []string{"reassigned", "captured"} {
-		line := 22
-		if function == "captured" {
-			line = 31
-		}
-		reached, _, err := consumer.Attribute(root, []storeaudit.Record{{Store: "S", Verb: register.VerbInfo, Frames: []storeaudit.Frame{native, frame(function, line)}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		first := register.SiteKey{Package: root, Function: function, Call: streamInfo, Store: "S"}
-		second := first
-		second.Ordinal = 1
-		if !reached[first] || reached[second] {
-			t.Errorf("%s omitted second invocation reached %v", function, reached)
-		}
 	}
 }

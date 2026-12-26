@@ -59,32 +59,26 @@ func produce(root string, list register.List) (*register.Index, error) {
 	if len(problems) != 0 {
 		return nil, fmt.Errorf("semantic index analysis: %s", strings.Join(problems, "\n"))
 	}
-	index := &register.Index{Version: register.IndexVersion, Selection: selection}
-	seen := map[string]bool{}
+	var parts []*register.Index
+	seenRoots := map[string]bool{}
 	for _, action := range graph.Roots {
 		part, ok := action.Result.(*register.Index)
 		if !ok || part == nil {
 			return nil, fmt.Errorf("semantic index root %s returned no index", action.Package.PkgPath)
 		}
-		for _, pkg := range part.Packages {
-			if seen[pkg] {
-				continue
-			}
-			seen[pkg] = true
-			index.Packages = append(index.Packages, pkg)
-			for _, site := range part.Sites {
-				if site.Package == pkg {
-					index.Sites = append(index.Sites, site)
-				}
-			}
-			for _, call := range part.Calls {
-				if call.At.Package == pkg {
-					index.Calls = append(index.Calls, call)
-				}
-			}
+		if !slices.Contains(roots, action.Package.PkgPath) || seenRoots[action.Package.PkgPath] {
+			return nil, fmt.Errorf("semantic index has an unexpected or duplicate root %s", action.Package.PkgPath)
 		}
+		seenRoots[action.Package.PkgPath] = true
+		parts = append(parts, part)
 	}
-	slices.Sort(index.Packages)
+	if len(seenRoots) != len(roots) {
+		return nil, fmt.Errorf("semantic index analyzed %d roots, need %d", len(seenRoots), len(roots))
+	}
+	index, err := lintsites.ComposeIndexes(selection, parts)
+	if err != nil {
+		return nil, err
+	}
 	dirs := map[string]bool{}
 	for _, pkg := range index.Packages {
 		rel, ok := strings.CutPrefix(pkg, "github.com/sjawhar/envoy/")

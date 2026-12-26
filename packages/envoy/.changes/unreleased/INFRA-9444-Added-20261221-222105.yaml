@@ -29,9 +29,11 @@ body: |-
   connection, rejects serving processes that exit early, and observes retried missing-store opens.
   Its derived source index uses the analyzer's typed call allocation and register matching.
   Go SSA preserves callable aliases, constrained callbacks, closure captures, deferred effects and
-  control-dependent invocation paths. Attribution requires one connected execution of a confirmed
-  request and rejects indistinguishable competing origins without crediting a replaced or unused
-  callback.
+  control-dependent invocation paths. Imported returned callables keep their owning keys, and both
+  binary roots retain their concrete interface paths without mixing witnesses. Attribution uses
+  one connected execution of a confirmed request and rejects indistinguishable sibling calls,
+  replaced callbacks and unused callbacks. Typed raw transports load without inventing confirmation;
+  existing Raw observations follow their subjects through message publication callbacks.
   Repeated object reads retain independent receiver and linked-target keys through helpers,
   including same-bucket links, their observed verbs and native operations.
   Requests sent by a caller's trace observer retain their nested ancestry but prove only their own

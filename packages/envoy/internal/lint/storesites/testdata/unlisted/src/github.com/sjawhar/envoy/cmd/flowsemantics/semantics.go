@@ -470,3 +470,151 @@ func nilSelectDefault(js nats.JetStreamContext) {
 	}
 	lookup("S")
 }
+
+func aliasedChildWriter(js nats.JetStreamContext) {
+	lookup := js.StreamInfo
+	alias := &lookup
+	done := make(chan struct{})
+	go func() {
+		*alias = js.StreamInfo
+		close(done)
+	}()
+	<-done
+	lookup("S")
+}
+
+func immutableAsyncCapture(js nats.JetStreamContext) {
+	lookup := js.StreamInfo
+	go func() {
+		lookup("S")
+	}()
+}
+
+var savedBoolean *bool
+
+func flipSavedBoolean() {
+	*savedBoolean = !*savedBoolean
+}
+
+func globalPointee(js nats.JetStreamContext) {
+	lookup := js.StreamInfo
+	enabled := true
+	savedBoolean = &enabled
+	flipSavedBoolean()
+	if enabled {
+		lookup = js.StreamInfo
+	}
+	lookup("S")
+}
+
+func callbackBox(callback lookupFunc) *lookupFunc {
+	return &callback
+}
+
+func distinctConstructorCells(js nats.JetStreamContext) {
+	initial := js.StreamInfo
+	first := callbackBox(initial)
+	second := callbackBox(initial)
+	*first = js.StreamInfo
+	(*second)("S")
+}
+
+func positive(value int) bool {
+	return value > 0
+}
+
+func independentPredicates(js nats.JetStreamContext, first, second int) {
+	lookup := js.StreamInfo
+	if positive(first) && !positive(second) {
+		lookup = js.StreamInfo
+	}
+	lookup("S")
+}
+
+func knownIndependentPredicates(js nats.JetStreamContext) {
+	independentPredicates(js, 1, 0)
+}
+
+func lastCallback(callbacks ...lookupFunc) {
+	callbacks[len(callbacks)-1]("S")
+}
+
+func boundedSliceView(js nats.JetStreamContext) {
+	callbacks := lookupSlice{js.StreamInfo, js.StreamInfo}
+	lastCallback(callbacks[:1]...)
+}
+
+func unknownSliceOffset(js nats.JetStreamContext, offset int) {
+	callbacks := lookupSlice{js.StreamInfo, js.StreamInfo}
+	callbacks[offset:][0]("S")
+}
+
+func nonemptyMapRange(js nats.JetStreamContext) {
+	lookup := js.StreamInfo
+	for range map[int]bool{1: true} {
+		lookup = js.StreamInfo
+	}
+	lookup("S")
+}
+
+func integerDivision(js nats.JetStreamContext) {
+	lookup := js.StreamInfo
+	number := 4
+	number /= 2
+	if number == 2 {
+		lookup = js.StreamInfo
+	}
+	lookup("S")
+}
+
+func narrowIntegerWrap(js nats.JetStreamContext) {
+	lookup := js.StreamInfo
+	number := uint8(255)
+	number++
+	if number == 0 {
+		lookup = js.StreamInfo
+	}
+	lookup("S")
+}
+
+func recoverNilLoad(write func()) {
+	defer func() {
+		if recover() != nil {
+			write()
+		}
+	}()
+	var pointer *int
+	_ = *pointer
+}
+
+func unusedNilLoadRecovery(js nats.JetStreamContext) {
+	lookup := js.StreamInfo
+	recoverNilLoad(func() {
+		lookup = js.StreamInfo
+	})
+	lookup("S")
+}
+
+func joinedClosureWriter(js nats.JetStreamContext, index int) {
+	lookup := js.StreamInfo
+	writers := []func(){func() {
+		lookup = js.StreamInfo
+	}, func() {}}
+	invokeWriter(writers[index])
+	lookup("S")
+}
+
+type scalarCounter struct{ number int }
+
+func unrelatedScalarWrite(counter *scalarCounter, js nats.JetStreamContext) {
+	counter.number++
+	js.StreamInfo("S")
+}
+
+func knownAsyncRequest(js nats.JetStreamContext) {
+	var group sync.WaitGroup
+	group.Go(func() {
+		js.StreamInfo("S")
+	})
+	group.Wait()
+}

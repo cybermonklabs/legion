@@ -1,5 +1,5 @@
 # gazelle:ignore
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "indexgen",
@@ -16,5 +16,16 @@ go_library(
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/checker",
         "@org_golang_x_tools//go/packages",
+    ],
+)
+
+go_test(
+    name = "indexgen_test",
+    size = "small",
+    srcs = ["produce_test.go"],
+    embed = [":indexgen"],
+    deps = [
+        "//packages/envoy/internal/lint/storesites",
+        "//packages/envoy/internal/storesites",
     ],
 )

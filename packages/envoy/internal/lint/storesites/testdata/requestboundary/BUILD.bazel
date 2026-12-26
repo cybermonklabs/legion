@@ -7,5 +7,8 @@ go_library(
     srcs = ["reads.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/storesites/testdata/requestboundary",
     visibility = ["//packages/envoy/internal/lint/storesites:__pkg__"],
-    deps = ["@com_github_nats_io_nats_go//:nats_go"],
+    deps = [
+        "//packages/envoy/internal/siterecord",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
 )

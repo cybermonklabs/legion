@@ -20,6 +20,7 @@ type Invocation struct {
 	Function string `json:"function"`
 	Path     string `json:"path"`
 	Line     int    `json:"line"`
+	Column   int    `json:"column,omitempty"`
 	EndLine  int    `json:"end_line"`
 }
 
@@ -47,8 +48,11 @@ type BooleanArgument struct {
 	Boolean   Boolean `json:"boolean"`
 }
 
-// Call retains a typed call target and its boolean actuals for runtime path substitution.
+// Call retains a typed target, its analysis-local activation links and boolean actuals for runtime path substitution.
 type Call struct {
+	Root            string            `json:"root,omitempty"`
+	Context         string            `json:"context,omitempty"`
+	TargetContext   string            `json:"target_context,omitempty"`
 	At              Invocation        `json:"at"`
 	Package         string            `json:"package"`
 	Function        string            `json:"function"`
@@ -60,6 +64,7 @@ type Call struct {
 
 // Location is a correlated runtime call span and its connected inner-to-outer call edges.
 type Location struct {
+	Root      string  `json:"root,omitempty"`
 	Path      string  `json:"path"`
 	Line      int     `json:"line"`
 	EndLine   int     `json:"end_line"`

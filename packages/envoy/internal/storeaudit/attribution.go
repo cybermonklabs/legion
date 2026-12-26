@@ -136,12 +136,12 @@ func NewAttributor(index *storesites.Index) (*Attributor, error) {
 			if location.Target != nil {
 				target := callable{location.Target.Package, canonicalFunction(location.Target.Function)}
 				_, known := out.targets[target]
-				if (target.pkg == legacyAPI || target.pkg == modernAPI) && !known {
+				if (target.pkg == legacyAPI || target.pkg == modernAPI) && !known && !rawTransport(target) {
 					return nil, fmt.Errorf("semantic index execution has an unknown native target %s.%s for %s", location.Target.Package, location.Target.Function, site.Origin.Path)
 				}
 			}
 			for i, edge := range location.Edges {
-				if !out.validCall(edge) {
+				if !out.validCall(edge) || edge.Root != location.Root {
 					return nil, fmt.Errorf("semantic index has an invalid execution edge for %s", site.Origin.Path)
 				}
 				if i == 0 {
@@ -207,6 +207,18 @@ func nativeReceiver(method storesites.Method) (receiver, wrapper string) {
 	return "", ""
 }
 
+func rawTransport(target callable) bool {
+	if target.pkg != legacyAPI {
+		return false
+	}
+	switch target.function {
+	case "(*Conn).Request", "(*Conn).RequestWithContext", "(*Conn).RequestMsg", "(*Conn).RequestMsgWithContext",
+		"(*Conn).Publish", "(*Conn).PublishRequest", "(*Conn).PublishMsg":
+		return true
+	}
+	return false
+}
+
 func validOrigin(origin storesites.Origin) bool {
 	return origin.Path != "" && origin.Line > 0 && origin.Column > 0
 }
@@ -217,7 +229,7 @@ func validSource(source storesites.Source) bool {
 
 func (a *Attributor) validCall(call storesites.Call) bool {
 	at := call.At
-	return at.Package != "" && at.Function != "" && at.Path != "" && at.Line > 0 && at.EndLine >= at.Line && call.Package != "" && call.Function != "" &&
+	return at.Package != "" && at.Function != "" && at.Path != "" && at.Line > 0 && at.Column >= 0 && at.EndLine >= at.Line && call.Package != "" && call.Function != "" &&
 		!slices.ContainsFunc(call.Implementations, func(source storesites.Source) bool {
 			if source.Origin == (storesites.Origin{}) {
 				_, native := a.targets[callable{source.Package, canonicalFunction(source.Function)}]
@@ -284,7 +296,8 @@ func sameCallable(firstPackage, firstFunction, secondPackage, secondFunction str
 }
 
 func sameCall(first, second storesites.Call) bool {
-	return first.At == second.At && first.Package == second.Package && first.Function == second.Function &&
+	return first.Root == second.Root && first.Context == second.Context && first.TargetContext == second.TargetContext &&
+		first.At == second.At && first.Package == second.Package && first.Function == second.Function &&
 		first.TargetOrigin == second.TargetOrigin && slices.Equal(first.Arguments, second.Arguments) && slices.Equal(first.Guards, second.Guards) &&
 		slices.Equal(first.Implementations, second.Implementations)
 }
@@ -380,19 +393,26 @@ func prefixMatches(edges []storesites.Call, frames []runtimeFrame) bool {
 		if !invocationMatches(edge.At, frames[i]) {
 			return false
 		}
-		if i > 0 && !callTargetMatches(edge, frames[i-1].pkg, frames[i-1].function, frames[i-1].File, frames[i-1].Line) {
+		if i > 0 && (!callTargetMatches(edge, frames[i-1].pkg, frames[i-1].function, frames[i-1].File, frames[i-1].Line) ||
+			edge.TargetContext != "" && edges[i-1].Context != "" && edge.TargetContext != edges[i-1].Context) {
 			return false
 		}
 	}
 	return true
 }
 
-func (a *Attributor) nativeMatch(origin *indexedOrigin, path requestPath, verb storesites.Verb) (matches, complete bool) {
+func (a *Attributor) nativeMatch(origin *indexedOrigin, path requestPath, verb storesites.Verb, frame int) (matches, complete bool) {
 	target := origin.location.Target
 	if target != nil && target.Package == recorderAPI && target.Function == "Raw" {
 		if path.raw {
 			return true, true
 		}
+		if path.native != "" {
+			return false, true
+		}
+		return true, false
+	}
+	if target != nil && rawTransport(callable{target.Package, canonicalFunction(target.Function)}) {
 		if path.native != "" {
 			return false, true
 		}
@@ -406,15 +426,19 @@ func (a *Attributor) nativeMatch(origin *indexedOrigin, path requestPath, verb s
 		if path.raw && (call != "" || len(origin.nativeCalls) > 0) {
 			return false, true
 		}
-		return true, target != nil && path.raw
+		return true, frame > 0 && target != nil && path.raw
 	}
 	if call != "" && call != path.native ||
 		len(origin.nativeCalls) > 0 && !slices.Contains(origin.nativeCalls, path.native) ||
 		!slices.Contains(a.operations[path.native].method.Verbs, verb) {
 		return false, true
 	}
-	if target == nil && len(origin.nativeCalls) == 0 {
-		return true, false
+	if frame == 0 && call == "" {
+		if len(origin.location.Edges) == 0 || !slices.ContainsFunc(origin.location.Edges[0].Implementations, func(source storesites.Source) bool {
+			return a.targets[callable{source.Package, canonicalFunction(source.Function)}] == path.native
+		}) {
+			return true, false
+		}
 	}
 	if origin.role == "" {
 		return true, true
@@ -457,7 +481,7 @@ func (a *Attributor) Attribute(mainPackage string, records []Record) (map[stores
 		for i, frame := range path.frames {
 			for _, origin := range a.frames[frameKey{frame.pkg, frame.function, filepath.Base(frame.File), frame.Line}] {
 				key, listed := origin.keys[record.Store]
-				if !listed || !slices.Contains(origin.verbs, record.Verb) || !sourcePathMatches(origin.location.Path, frame.File) || !prefixMatches(origin.location.Edges, path.frames[i:]) {
+				if origin.location.Root != "" && origin.location.Root != mainPackage || !listed || !slices.Contains(origin.verbs, record.Verb) || !sourcePathMatches(origin.location.Path, frame.File) || !prefixMatches(origin.location.Edges, path.frames[i:]) {
 					continue
 				}
 				if i > 0 {
@@ -469,7 +493,7 @@ func (a *Attributor) Attribute(mainPackage string, records []Record) (map[stores
 						continue
 					}
 				}
-				selected, complete := a.nativeMatch(origin, path, record.Verb)
+				selected, complete := a.nativeMatch(origin, path, record.Verb, i)
 				if !selected {
 					foreign = true
 					continue
@@ -495,7 +519,7 @@ func (a *Attributor) Attribute(mainPackage string, records []Record) (map[stores
 				}
 				states := []executionPath{{condition, map[storesites.SiteKey]bool{}}}
 				for _, match := range matches {
-					if seed == nil || match.frame != 0 || match.origin.binding != seed.origin.binding || !sameTarget(match.origin.location.Target, seed.origin.location.Target) || !edgePrefix(match.origin.location.Edges, edges) {
+					if seed == nil || match.frame != 0 || match.origin.location.Root != edges[0].Root || match.origin.binding != seed.origin.binding || !sameTarget(match.origin.location.Target, seed.origin.location.Target) || !edgePrefix(match.origin.location.Edges, edges) {
 						continue
 					}
 					guards := guardSet{}
@@ -538,7 +562,7 @@ func (a *Attributor) Attribute(mainPackage string, records []Record) (map[stores
 			rooted = true
 			prefix := seed.origin.location.Edges
 			if len(prefix) == 0 {
-				prefix = []storesites.Call{{At: storesites.Invocation{
+				prefix = []storesites.Call{{Root: seed.origin.location.Root, At: storesites.Invocation{
 					Package: seed.origin.location.Package, Function: seed.origin.location.Function,
 					Path: seed.origin.location.Path, Line: seed.origin.location.Line, EndLine: seed.origin.location.EndLine,
 				}}}
@@ -550,7 +574,7 @@ func (a *Attributor) Attribute(mainPackage string, records []Record) (map[stores
 		if !rooted && composed {
 			frame := path.frames[0]
 			for _, call := range a.calls[frameKey{frame.pkg, frame.function, filepath.Base(frame.File), frame.Line}] {
-				if !invocationMatches(call.At, frame) {
+				if call.Root != "" && call.Root != mainPackage || !invocationMatches(call.At, frame) {
 					continue
 				}
 				native := a.targets[callable{call.Package, canonicalFunction(call.Function)}]
@@ -569,7 +593,9 @@ func (a *Attributor) Attribute(mainPackage string, records []Record) (map[stores
 			}
 			if len(path.frames) > 0 && path.native == "" && !path.raw {
 				frame := path.frames[0]
-				if len(a.calls[frameKey{frame.pkg, frame.function, filepath.Base(frame.File), frame.Line}]) > 0 {
+				if slices.ContainsFunc(a.calls[frameKey{frame.pkg, frame.function, filepath.Base(frame.File), frame.Line}], func(call storesites.Call) bool {
+					return call.Root == "" || call.Root == mainPackage
+				}) {
 					return nil, nil, fmt.Errorf("semantic index lacks request causal evidence for %s at %s:%d", record.Store, frame.File, frame.Line)
 				}
 			}
@@ -616,9 +642,13 @@ func (a *Attributor) executions(path requestPath, prefix []storesites.Call, visi
 			return
 		}
 		frame, callee := path.frames[i], path.frames[i-1]
-		continued := false
+		continued, applicable := false, false
 		for _, call := range a.calls[frameKey{frame.pkg, frame.function, filepath.Base(frame.File), frame.Line}] {
-			if !invocationMatches(call.At, frame) || !callTargetMatches(call, callee.pkg, callee.function, callee.File, callee.Line) {
+			if call.Root != edges[0].Root || !invocationMatches(call.At, frame) || !callTargetMatches(call, callee.pkg, callee.function, callee.File, callee.Line) {
+				continue
+			}
+			applicable = true
+			if call.TargetContext != "" && edges[i-1].Context != "" && call.TargetContext != edges[i-1].Context {
 				continue
 			}
 			continued = true
@@ -626,7 +656,7 @@ func (a *Attributor) executions(path requestPath, prefix []storesites.Call, visi
 			extend()
 			edges = edges[:i]
 		}
-		if !continued {
+		if !continued && !applicable {
 			visit(edges)
 		}
 	}
@@ -706,7 +736,7 @@ func composeMatches(states []executionPath, matches []executionMatch, edges []st
 	for frame := 1; frame < len(edges); frame++ {
 		var candidates []executionMatch
 		for _, match := range matches {
-			if match.frame == frame && edgePrefix(match.origin.location.Edges, edges[frame:]) {
+			if match.frame == frame && match.origin.location.Root == edges[0].Root && edgePrefix(match.origin.location.Edges, edges[frame:]) {
 				candidates = append(candidates, match)
 			}
 		}

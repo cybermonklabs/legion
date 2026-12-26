@@ -137,9 +137,14 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The analyzer derives the audit's source-origin-to-register-key index from the same typed discovery and matching that judge the register.
   The pinned Go SSA front end owns language evaluation; a package-local provenance and effect analysis retains callable identities, captured cells and control-dependent alternatives across package facts.
+  Package facts own lowered definitions once; exported function facts reference their entries, so imported callable execution keeps its owning source without copying every transitive body per export.
+  Runtime witnesses retain their binary root through composition, because the two binaries can wire different concrete implementations of one shared interface.
+  Analysis-local activation links keep one caller's known arguments from selecting another invocation's unspecialized path; these links add no runtime marker.
   Unknown effects remain uncertainty rather than restoring an earlier binding.
   The audit requires a connected typed application path within one confirmed native request before crediting helper-level obligations; indistinguishable competing alternatives fail without credit.
+  Separate source call expressions remain competing applications even when runtime frames report the same line; one request cannot credit their sibling ordinals.
   An abstract interface edge accepts only concrete implementations established by typed bindings, with each intervening application frame explained by the same connected path.
+  A typed raw transport target is valid discovery data but proves no confirmation; an existing Raw observation earns a witness only when its subject flows to a typed publication.
   Independent object receiver and linked-target obligations retain native operation, API, role and verb through helper facts and runtime selection, including links back into a constant receiver's bucket.
   One cached Bazel action runs the generator from its staged exact-source tree with the selected Go SDK and offline module proxy.
   The audit reads that declared build input with prebuilt binaries and refuses a missing or mismatched index instead of accepting an external direct-Go index or reconstructing keys from syntax.

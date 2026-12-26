@@ -105,3 +105,126 @@ func TestSemanticIndexKeepsExecutionAlternatives(t *testing.T) {
 		})
 	}
 }
+
+func TestSemanticIndexKeepsImportedReturnedOrigins(t *testing.T) {
+	const root = "github.com/sjawhar/envoy/cmd/returnedcallables"
+	const imported = "github.com/sjawhar/envoy/internal/returnedcallables"
+	list := register.List{Sites: []register.Site{
+		site(imported, "Give", streamInfo, "S", 0, register.VerbInfo),
+		site(imported, "GiveWrapped", streamInfo, "S", 0, register.VerbInfo),
+		site(root, "inward", streamInfo, "S", 0, register.VerbInfo),
+	}}
+	results := analysistest.Run(t, filepath.Join(analysistest.TestData(), "unlisted"), IndexAnalyzer(list, []string{root}), root)
+	if len(results) != 1 || results[0].Result == nil {
+		t.Fatalf("index analysis results: %v", results)
+	}
+	index := results[0].Result.(*register.Index)
+	consumer, err := storeaudit.NewAttributor(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name   string
+		frames []storeaudit.Frame
+		want   register.SiteKey
+	}{
+		{
+			name: "imported returned native",
+			frames: []storeaudit.Frame{
+				{Function: root + ".returned", File: "main.go", Line: 10},
+			},
+			want: register.SiteKey{Package: imported, Function: "Give", Call: streamInfo, Store: "S"},
+		},
+		{
+			name: "caller created callback",
+			frames: []storeaudit.Frame{
+				{Function: imported + ".Invoke", File: "calls.go", Line: 12},
+				{Function: root + ".inward", File: "main.go", Line: 14},
+			},
+			want: register.SiteKey{Package: root, Function: "inward", Call: streamInfo, Store: "S"},
+		},
+		{
+			name: "imported unexported generic literal",
+			frames: []storeaudit.Frame{
+				{Function: imported + ".wrap[...].func1", File: "calls.go", Line: 21},
+				{Function: root + ".wrapped", File: "main.go", Line: 19},
+			},
+			want: register.SiteKey{Package: imported, Function: "GiveWrapped", Call: streamInfo, Store: "S"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			native := storeaudit.Frame{Function: "github.com/nats-io/nats%2ego.(*js).StreamInfo", File: "jsm.go", Line: 1}
+			frames := append([]storeaudit.Frame{native}, row.frames...)
+			reached, unlisted, err := consumer.Attribute(root, []storeaudit.Record{{Store: "S", Verb: register.VerbInfo, Frames: frames}})
+			if err != nil || len(unlisted) != 0 || len(reached) != 1 || !reached[row.want] {
+				t.Fatalf("reached %v, unlisted %v, error %v; want only %v", reached, unlisted, err, row.want)
+			}
+		})
+	}
+}
+
+func TestSemanticIndexComposesBothRootImplementations(t *testing.T) {
+	const shared = "github.com/sjawhar/envoy/internal/rootcomposition"
+	const first = "github.com/sjawhar/envoy/cmd/rootcompositiona"
+	const second = "github.com/sjawhar/envoy/cmd/rootcompositionb"
+	const call = "(" + shared + ".Lookup).StreamInfo"
+	key := register.SiteKey{Package: shared, Function: "Invoke", Call: call, Store: "S"}
+	list := register.List{
+		Sites: []register.Site{{SiteKey: key, Verbs: []register.Verb{register.VerbInfo}}},
+		Helpers: []register.Helper{{
+			Call: call, Param: 0, Names: register.FormStream, Verbs: []register.Verb{register.VerbInfo},
+		}},
+	}
+	results := analysistest.Run(t, filepath.Join(analysistest.TestData(), "unlisted"), IndexAnalyzer(list, []string{first, second}), first, second)
+	if len(results) != 2 {
+		t.Fatalf("index analysis returned %d roots, want 2", len(results))
+	}
+	var parts []*register.Index
+	for _, result := range results {
+		if result.Result == nil {
+			t.Fatal("index analysis returned no index")
+		}
+		parts = append(parts, result.Result.(*register.Index))
+	}
+	forward, err := ComposeIndexes(register.Selection{}, parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(parts)
+	reversed, err := ComposeIndexes(register.Selection{}, parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, index := range []*register.Index{forward, reversed} {
+		consumer, err := storeaudit.NewAttributor(index)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []struct {
+			name, root, implementation string
+			credit                     bool
+		}{
+			{"first root", first, first, true},
+			{"second root", second, second, true},
+			{"second implementation under first edges", first, second, false},
+			{"first implementation under second edges", second, first, false},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				frames := []storeaudit.Frame{
+					{Function: "github.com/nats-io/nats%2ego.(*js).StreamInfo", File: "jsm.go", Line: 1},
+					{Function: row.implementation + ".forwarder.StreamInfo", File: "main.go", Line: 11},
+					{Function: shared + ".Invoke", File: "calls.go", Line: 10},
+					{Function: row.root + ".Run", File: "main.go", Line: 15},
+				}
+				reached, unlisted, err := consumer.Attribute(row.root, []storeaudit.Record{{Store: "S", Verb: register.VerbInfo, Frames: frames}})
+				if row.credit {
+					if err != nil || len(unlisted) != 0 || len(reached) != 1 || !reached[key] {
+						t.Fatalf("reached %v, unlisted %v, error %v; want only %v", reached, unlisted, err, key)
+					}
+				} else if len(reached) != 0 {
+					t.Fatalf("cross-root witness reached %v; want no credit", reached)
+				}
+			})
+		}
+	}
+}

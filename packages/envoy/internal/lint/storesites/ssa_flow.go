@@ -10,8 +10,12 @@ import (
 	register "github.com/sjawhar/envoy/internal/storesites"
 )
 
-func (e *ssaExecution) context(function string, arguments, bindings []executionValue, state executionState, deferred bool) *executionContext {
+func (e *ssaExecution) context(function string, arguments, bindings []executionValue, state executionState, deferred bool, application string, repeated bool) *executionContext {
 	fn := e.functions[function]
+	if fn == nil {
+		return nil
+	}
+	footprint := executionFootprint(append(slices.Clone(arguments), bindings...), state.Memory)
 	arguments = slices.Clone(arguments)
 	bindings = slices.Clone(bindings)
 	for i := range arguments {
@@ -20,14 +24,10 @@ func (e *ssaExecution) context(function string, arguments, bindings []executionV
 	for i := range bindings {
 		bindings[i] = executionContextValue(bindings[i], 0)
 	}
-	if fn == nil {
-		return nil
-	}
-	footprint := executionFootprint(append(slices.Clone(arguments), bindings...), state.Memory)
 	input := map[string]executionValue{}
 	async := map[string]bool{}
 	for cell, value := range state.Memory {
-		if footprint[cell] || strings.HasPrefix(cell, "global:") {
+		if footprint[cell] {
 			input[cell] = value
 			if state.Async[cell] {
 				async[cell] = true
@@ -35,14 +35,15 @@ func (e *ssaExecution) context(function string, arguments, bindings []executionV
 		}
 	}
 	key := executionKey(struct {
-		Function            string
-		Arguments, Bindings []executionValue
-		Memory              map[string]executionValue
-		Async               map[string]bool
-		Observation         *executionObservation
-		Adoption            *register.Invocation
-		Panic, Deferred     bool
-	}{function, arguments, bindings, input, async, state.Observation, state.Adoption, state.Panicking, deferred})
+		Function, Application string
+		Repeated              bool
+		Arguments, Bindings   []executionValue
+		Memory                map[string]executionValue
+		Async                 map[string]bool
+		Observation           *executionObservation
+		Adoption              *register.Invocation
+		Panic, Deferred       bool
+	}{function, application, repeated, arguments, bindings, input, async, state.Observation, state.Adoption, state.Panicking, deferred})
 	if known := e.contexts[key]; known != nil {
 		return known
 	}
@@ -55,7 +56,8 @@ func (e *ssaExecution) context(function string, arguments, bindings []executionV
 	if count >= 64 {
 		return nil
 	}
-	context := &executionContext{Key: key, Function: fn, Arguments: arguments, Bindings: bindings, Memory: input, Async: async, Observation: state.Observation, Adoption: state.Adoption, Panicking: state.Panicking, Deferred: deferred, Slot: len(e.order)}
+	context := &executionContext{Key: key, Function: fn, Arguments: arguments, Bindings: bindings, Memory: input, Async: async, Observation: state.Observation, Adoption: state.Adoption, Panicking: state.Panicking, Deferred: deferred, Repeated: repeated, Slot: len(e.order)}
+	context.Identity = fmt.Sprintf("%s:%d", e.finder.pass.Pkg.Path(), context.Slot)
 	e.contexts[key] = context
 	e.order = append(e.order, context)
 	return context
@@ -71,7 +73,7 @@ func (e *ssaExecution) root(function *executionFunction) {
 		}
 		arguments = append(arguments, value)
 	}
-	context := e.context(function.ID, arguments, nil, executionState{}, false)
+	context := e.context(function.ID, arguments, nil, executionState{}, false, "", false)
 	if context != nil {
 		context.Root = true
 		e.roots = append(e.roots, context)
@@ -107,6 +109,7 @@ func (e *ssaExecution) solve() {
 	for round := 0; ; round++ {
 		changed := false
 		before := len(e.order)
+		effects := e.effectVersion
 		for i := 0; i < len(e.order); i++ {
 			context := e.order[i]
 			if context.Widened || len(context.Events)+len(context.Exits) >= 256 {
@@ -136,7 +139,13 @@ func (e *ssaExecution) solve() {
 				}
 			}
 		}
-		if !changed && before == len(e.order) {
+		if effects != e.effectVersion && round < 128 {
+			for _, context := range e.order {
+				context.Exits, context.Events, context.Calls = nil, nil, nil
+			}
+			continue
+		}
+		if !changed && before == len(e.order) && effects == e.effectVersion {
 			break
 		}
 		if round >= 128 {
@@ -169,7 +178,7 @@ func (e *ssaExecution) widen(context *executionContext) {
 	callable := executionValue{Kind: "func", Callable: &executionCallable{Function: context.Function.ID, Bindings: context.Bindings}}
 	out, events, _ := e.opaque(context, callable, context.Arguments, executionCall{Results: context.Function.Results}, 0, state)
 	for _, state := range out {
-		exit := executionExit{Memory: state.Memory, Async: state.Async, Uncertain: true, Panicking: state.Panicking, Observation: state.Observation}
+		exit := executionExit{Memory: state.Memory, Async: state.Async, Writes: state.Writes, Uncertain: true, Panicking: state.Panicking, Observation: state.Observation}
 		for _, kind := range context.Function.Results {
 			exit.Results = append(exit.Results, executionUnknown(kind))
 		}
@@ -196,14 +205,17 @@ func (e *ssaExecution) project(event executionEvent) {
 	if at.Line == 0 {
 		return
 	}
+	if e.contributions == nil {
+		e.contributions = map[register.Source][]register.Location{}
+	}
 	for _, origin := range event.Origins {
-		position, ok := e.positions[origin]
-		if !ok {
-			continue
-		}
+		origin = executionOriginFunction(origin)
 		binding, target := event.Binding, event.Target
 		location := register.Location{Package: at.Package, Function: at.Function, Path: at.Path, Line: at.Line, EndLine: at.EndLine, Edges: event.Edges, Target: &target, Binding: &binding, Guards: event.Guards, Uncertain: event.Uncertain}
-		if !slices.ContainsFunc(e.locations[position], func(known register.Location) bool { return executionEqual(known, location) }) {
+		if !slices.ContainsFunc(e.contributions[origin], func(known register.Location) bool { return executionEqual(known, location) }) {
+			e.contributions[origin] = append(e.contributions[origin], location)
+		}
+		if position, ok := e.positions[origin]; ok && !slices.ContainsFunc(e.locations[position], func(known register.Location) bool { return executionEqual(known, location) }) {
 			e.locations[position] = append(e.locations[position], location)
 		}
 	}
@@ -215,6 +227,7 @@ func executionDefinitions(function *executionFunction, state *executionState) {
 		switch definition.Op {
 		case "constant":
 			value = executionValue{Kind: definition.Kind, Known: definition.Known, Number: definition.Number, Text: definition.Text, Nil: definition.Text == "nil"}
+			value.Symbol = function.ID + ":constant:" + strconv.Itoa(definition.Value)
 			if definition.Kind == "bool" {
 				value.Boolean = register.Boolean{Known: true, Value: definition.Number != 0, Parameter: -1}
 			}
@@ -231,6 +244,7 @@ func executionDefinitions(function *executionFunction, state *executionState) {
 				state.Memory[cell] = unknown
 			}
 		}
+		value = executionInteger(value, definition.Bits, definition.Unsigned)
 		state.Values[definition.Value] = value
 	}
 }
@@ -250,11 +264,15 @@ func executionJoinState(a, b executionState) executionState {
 	for cell := range b.Async {
 		out.Async[cell] = true
 	}
+	for cell := range b.Writes {
+		executionWrite(&out, cell)
+	}
 	if !executionEqual(a.Deferred, b.Deferred) {
 		out.Deferred = nil
 		out.DeferredUnknown = true
 		for key, value := range out.Memory {
 			out.Memory[key] = executionHavoc(value)
+			executionWrite(&out, key)
 		}
 	}
 	if !executionEqual(a.Observation, b.Observation) {
@@ -352,7 +370,7 @@ func (e *ssaExecution) evaluate(context *executionContext) ([]executionExit, []e
 					for _, terminal := range block.Instructions[opIndex+1:] {
 						if terminal.Op == "return" && terminal.Source.Origin.Line > 0 {
 							source := terminal.Source
-							current.Exit = register.Invocation{Package: source.Package, Function: source.Function, Path: source.Origin.Path, Line: source.Origin.Line, EndLine: source.Origin.Line}
+							current.Exit = register.Invocation{Package: source.Package, Function: source.Function, Path: source.Origin.Path, Line: source.Origin.Line, Column: source.Origin.Column, EndLine: source.Origin.Line}
 							break
 						}
 					}
@@ -366,13 +384,13 @@ func (e *ssaExecution) evaluate(context *executionContext) ([]executionExit, []e
 							result.Resuming = false
 							queue = append(queue, pending{function.Recover, -1, result})
 						} else {
-							exits = append(exits, executionExit{Memory: result.Memory, Guards: result.Guards, Async: result.Async, Uncertain: result.Uncertain, Panicking: true, Exceptional: true})
+							exits = append(exits, executionExit{Memory: result.Memory, Guards: result.Guards, Async: result.Async, Writes: result.Writes, Uncertain: result.Uncertain, Panicking: true, Exceptional: true})
 						}
 						continue
 					}
 					switch op.Op {
 					case "return":
-						exit := executionExit{Memory: result.Memory, Guards: result.Guards, Async: result.Async, Uncertain: result.Uncertain, Panicking: result.Panicking, Recovered: result.Recovered, Observation: result.Observation}
+						exit := executionExit{Memory: result.Memory, Guards: result.Guards, Async: result.Async, Writes: result.Writes, Uncertain: result.Uncertain, Panicking: result.Panicking, Recovered: result.Recovered, Observation: result.Observation}
 						for _, id := range op.Args {
 							exit.Results = append(exit.Results, result.Values[id])
 						}
@@ -382,7 +400,7 @@ func (e *ssaExecution) evaluate(context *executionContext) ([]executionExit, []e
 							result.Panicking = false
 							queue = append(queue, pending{function.Recover, -1, result})
 						} else {
-							exits = append(exits, executionExit{Memory: result.Memory, Guards: result.Guards, Async: result.Async, Uncertain: result.Uncertain, Panicking: true, Exceptional: true})
+							exits = append(exits, executionExit{Memory: result.Memory, Guards: result.Guards, Async: result.Async, Writes: result.Writes, Uncertain: result.Uncertain, Panicking: true, Exceptional: true})
 						}
 					case "if":
 						value := result.Values[op.Args[0]]
@@ -395,7 +413,7 @@ func (e *ssaExecution) evaluate(context *executionContext) ([]executionExit, []e
 							}
 							if possible {
 								if successor <= item.Block {
-									branch.Guards = executionLoopGuards(branch.Guards, function)
+									branch.Guards = executionLoopGuards(branch.Guards)
 								}
 								queue = append(queue, pending{successor, item.Block, branch})
 							}
@@ -404,7 +422,7 @@ func (e *ssaExecution) evaluate(context *executionContext) ([]executionExit, []e
 						for _, successor := range block.Successors {
 							branch := result
 							if successor <= item.Block {
-								branch.Guards = executionLoopGuards(branch.Guards, function)
+								branch.Guards = executionLoopGuards(branch.Guards)
 							}
 							queue = append(queue, pending{successor, item.Block, branch})
 						}
@@ -422,9 +440,9 @@ func (e *ssaExecution) evaluate(context *executionContext) ([]executionExit, []e
 	return executionUnique(exits), executionUnique(events), executionUnique(calls)
 }
 
-func executionLoopGuards(guards []register.Guard, function *executionFunction) []register.Guard {
+func executionLoopGuards(guards []register.Guard) []register.Guard {
 	return slices.DeleteFunc(slices.Clone(guards), func(guard register.Guard) bool {
-		return guard.Boolean.Package == function.Source.Package && guard.Boolean.Function == function.Source.Function && guard.Boolean.Parameter < 0
+		return guard.Boolean.Parameter < 0
 	})
 }
 
@@ -446,6 +464,24 @@ func (e *ssaExecution) transfer(context *executionContext, op executionInstructi
 	args := make([]executionValue, len(op.Args))
 	for i, id := range op.Args {
 		args[i] = state.Values[id]
+	}
+	var exceptional []executionState
+	var exceptionalEvents []executionEvent
+	var exceptionalCalls []register.Call
+	if op.Op == "unary" && op.Text == "*" && len(args) > 0 && !args[0].Nil && (args[0].Unknown || len(args[0].Address) == 0) {
+		exceptional, exceptionalEvents, exceptionalCalls = e.exception(context, executionCopy(state))
+	}
+	if op.Op == "unary" && op.Text == "*" && len(args) > 0 && args[0].Nil {
+		return e.exception(context, state)
+	}
+	if op.Op == "binary" && (op.Text == "/" || op.Text == "%") && len(args) > 1 && args[1].Known && args[1].Number == 0 {
+		return e.exception(context, state)
+	}
+	if (op.Op == "index" || op.Op == "indexaddr") && len(args) > 1 {
+		length := executionLength(state, args[0])
+		if args[1].Known && length.Known && (args[1].Number < 0 || args[1].Number >= length.Number) {
+			return e.exception(context, state)
+		}
 	}
 	result := executionUnknown(op.Kind)
 	switch op.Op {
@@ -471,17 +507,23 @@ func (e *ssaExecution) transfer(context *executionContext, op executionInstructi
 		case "makechan":
 			kind = "chan"
 		}
-		result = executionValue{Kind: kind, Address: []executionAddress{{Cell: cell}}}
+		result = executionValue{Kind: kind, Address: []executionAddress{{Cell: cell, Shared: op.Repeated || context.Repeated}}}
 		memory := executionZero(op.Text)
 		if op.Op != "alloc" || op.Text == "array" || op.Text == "struct" {
-			memory = executionValue{Kind: "aggregate", Fields: map[string]executionValue{}}
+			memory = executionValue{Kind: "aggregate", Default: true, Fields: map[string]executionValue{}}
 		}
 		length := op.Length
 		if op.Op == "makeslice" && len(args) > 0 && args[0].Known {
 			length = int(args[0].Number)
 		}
-		if length > 0 {
+		if memory.Fields != nil {
 			memory.Fields["length"] = executionConstant("int", int64(length))
+			if op.Op == "makeslice" && (len(args) == 0 || !args[0].Known) {
+				memory.Fields["length"] = executionUnknown("int")
+			}
+		}
+		if old, exists := state.Memory[cell]; exists {
+			memory = executionJoinValue(old, memory)
 		}
 		state.Memory[cell] = memory
 	case "closure":
@@ -490,7 +532,7 @@ func (e *ssaExecution) transfer(context *executionContext, op executionInstructi
 			callable.Origin = executionOriginFunction(op.Source)
 		}
 		result = executionValue{Kind: "func", Callable: callable}
-	case "copy":
+	case "copy", "convert":
 		if len(args) > 0 {
 			result = args[0]
 			result.Kind = op.Kind
@@ -516,16 +558,17 @@ func (e *ssaExecution) transfer(context *executionContext, op executionInstructi
 			result = executionValue{Kind: "tuple", Elements: []executionValue{value, known}}
 		}
 	case "store":
+		e.recordWrites(op, args[0])
 		executionStore(&state, args[0], args[1])
 	case "fieldaddr":
 		result = executionPath(args[0], "f"+strconv.Itoa(op.Index))
 	case "indexaddr":
-		result = executionPath(args[0], executionIndex(args[1]))
+		result = executionIndexPath(args[0], args[1])
 	case "field":
 		result = executionField(args[0], "f"+strconv.Itoa(op.Index), op.Kind)
 	case "index":
 		if len(args[0].Address) > 0 {
-			result = executionLoad(state, executionPath(args[0], executionIndex(args[1])), op.Kind)
+			result = executionLoad(state, executionIndexPath(args[0], args[1]), op.Kind)
 		} else {
 			result = executionField(args[0], executionIndex(args[1]), op.Kind)
 		}
@@ -548,15 +591,21 @@ func (e *ssaExecution) transfer(context *executionContext, op executionInstructi
 			result = executionUnary(op.Text, args[0])
 		}
 	case "binary":
-		result = executionBinary(op.Text, args[0], args[1], op.Kind)
+		result = executionIntegerBinary(op.Text, args[0], args[1], op.Kind)
 	case "slice":
-		result = args[0]
-		result.Kind = "slice"
-		if len(args) > 1 && args[1].Known && args[1].Number != 0 {
-			result.Unknown = true
-		}
+		result = executionSliceView(state, args[0], args[1], args[2], op.Args[1] != 0, op.Args[2] != 0)
 	case "mapstore":
-		executionStore(&state, executionPath(args[0], executionIndex(args[1])), args[2])
+		path := executionIndex(args[1])
+		for _, address := range args[0].Address {
+			old := state.Memory[address.Cell]
+			length := executionField(old, "length", "int")
+			if _, exists := old.Fields[path]; length.Known && !exists && path != "*" {
+				executionStore(&state, executionPath(args[0], "length"), executionConstant("int", length.Number+1))
+			} else if path == "*" {
+				executionStore(&state, executionPath(args[0], "length"), executionUnknown("int"))
+			}
+		}
+		executionStore(&state, executionPath(args[0], path), args[2])
 	case "lookup":
 		result = executionLoad(state, executionPath(args[0], executionIndex(args[1])), op.Kind)
 		if op.Index == 1 {
@@ -568,7 +617,7 @@ func (e *ssaExecution) transfer(context *executionContext, op executionInstructi
 		if len(args[0].Elements) == 2 {
 			iterator := args[0]
 			index, container := iterator.Elements[1], iterator.Elements[0]
-			length := executionLoad(state, executionPath(container, "length"), "int")
+			length := executionLength(state, container)
 			if index.Known && length.Known {
 				if index.Number >= length.Number {
 					result = executionValue{Kind: "tuple", Elements: []executionValue{executionConstant("bool", 0), executionUnknown("int"), executionUnknown("other")}}
@@ -625,18 +674,23 @@ func (e *ssaExecution) transfer(context *executionContext, op executionInstructi
 	default:
 		for cell := range executionFootprint(args, state.Memory) {
 			state.Memory[cell] = executionHavoc(state.Memory[cell])
+			executionWrite(&state, cell)
 		}
 	}
 	if result.Kind == "bool" && !result.Known && result.Boolean.Package == "" {
-		result.Boolean = executionFreshBoolean(context.Function, op)
+		result.Boolean = executionFreshBoolean(context, op)
+	}
+	if result.Kind == "string" && result.Symbol == "" {
+		result.Symbol = fmt.Sprintf("%s:%d:value:%d", context.Function.ID, context.Slot, op.Value)
 	}
 	if result.Unknown && result.Symbol == "" {
-		result.Symbol = context.Function.ID + ":value:" + strconv.Itoa(op.Value)
+		result.Symbol = fmt.Sprintf("%s:%d:value:%d", context.Function.ID, context.Slot, op.Value)
 	}
+	result = executionInteger(result, op.Bits, op.Unsigned)
 	if op.Value != 0 {
 		state.Values[op.Value] = result
 	}
-	return []executionState{state}, nil, nil
+	return append(exceptional, state), exceptionalEvents, exceptionalCalls
 }
 
 func executionSelectValue(directions string, index int64) executionValue {
@@ -649,10 +703,23 @@ func executionSelectValue(directions string, index int64) executionValue {
 	return executionValue{Kind: "tuple", Elements: elements}
 }
 
+func (e *ssaExecution) exception(context *executionContext, state executionState) ([]executionState, []executionEvent, []register.Call) {
+	state.Panicking = true
+	out, events, calls := e.runDefers(context, state)
+	for i := range out {
+		if out[i].Recovered {
+			out[i].Panicking, out[i].Resuming = false, true
+		} else {
+			out[i].Escaping = true
+		}
+	}
+	return out, events, calls
+}
+
 func (e *ssaExecution) invoke(context *executionContext, callable executionValue, arguments []executionValue, call executionCall, valueID int, state executionState, deferred bool) ([]executionState, []executionEvent, []register.Call) {
 	if call.Raw {
 		if len(arguments) > 2 {
-			state.Observation = &executionObservation{At: call.At, Subject: arguments[2]}
+			state.Observation = &executionObservation{At: call.At, Context: context.Identity, Subject: arguments[2]}
 		}
 		if valueID != 0 {
 			state.Values[valueID] = executionResult(call.Results)
@@ -669,7 +736,7 @@ func (e *ssaExecution) invoke(context *executionContext, callable executionValue
 			}
 			return []executionState{state}, nil, nil
 		}
-		return nil, nil, nil
+		return e.exception(context, state)
 	}
 	if callable.Callable == nil {
 		return e.opaque(context, callable, arguments, call, valueID, state)
@@ -678,19 +745,34 @@ func (e *ssaExecution) invoke(context *executionContext, callable executionValue
 	if function == nil {
 		return e.opaque(context, callable, arguments, call, valueID, state)
 	}
+	if function.Source.Package == "sync" && function.Source.Function == "(*WaitGroup).Go" && len(arguments) == 2 {
+		callback := arguments[1]
+		asyncCall := call
+		asyncCall.Value, asyncCall.Arguments, asyncCall.Results = 0, nil, nil
+		out, events, calls := e.asynchronous(context, callback, nil, asyncCall, state)
+		if callback.Callable != nil {
+			if body := e.functions[callback.Callable.Function]; body != nil {
+				runtimeCall := register.Call{At: call.At, Package: "sync", Function: "(*WaitGroup).Go"}
+				callbackCall := register.Call{At: register.Invocation{Package: "sync", Function: "(*WaitGroup).Go.1", Path: "waitgroup.go", Line: 258, Column: 3, EndLine: 258}, Package: body.Source.Package, Function: body.Source.Function, TargetOrigin: body.Source.Origin}
+				calls = append(calls, runtimeCall, callbackCall)
+			}
+		}
+		return out, events, calls
+	}
 	guards := slices.Clone(state.Guards)
 	for i, parameter := range context.Function.Parameters {
 		if i < len(context.Arguments) && parameter.Kind == "bool" && parameter.Index >= 0 && context.Arguments[i].Known {
 			guards = append(guards, register.Guard{Boolean: executionParameterBoolean(context.Function, parameter), Value: context.Arguments[i].Number != 0})
 		}
 	}
-	edge := register.Call{At: call.At, Package: function.Source.Package, Function: function.Source.Function, TargetOrigin: function.Source.Origin, Implementations: call.Implementations, Guards: guards}
+	edge := register.Call{Context: context.Identity, At: call.At, Package: function.Source.Package, Function: function.Source.Function, TargetOrigin: function.Source.Origin, Implementations: call.Implementations, Guards: guards}
 	for i, parameter := range function.Parameters {
 		if i < len(arguments) && parameter.Kind == "bool" && parameter.Index >= 0 {
 			edge.Arguments = append(edge.Arguments, register.BooleanArgument{Parameter: parameter.Index, Boolean: executionBoolean(arguments[i])})
 		}
 	}
-	if function.Native != "" || function.External && (call.Request || call.Helper) {
+	rawPublication := function.External && executionRawPublication(function.Source, state.Observation, arguments, state)
+	if function.Native != "" || function.External && (call.Request || call.Helper) || rawPublication {
 		origin := callable.Callable.Origin
 		if origin.Package == "" {
 			origin = executionOriginFunction(call.Origin)
@@ -705,9 +787,11 @@ func (e *ssaExecution) invoke(context *executionContext, callable executionValue
 		if context.Function.Transparent {
 			event.Edges = nil
 		}
-		if function.Native == "" && state.Observation != nil && executionObservedSubject(state.Observation.Subject, arguments, state) {
+		if rawPublication || (function.Native == "" && call.Request && state.Observation != nil && executionObservedSubject(state.Observation.Subject, arguments, state)) {
+			at := state.Observation.At
+			event.Binding = register.Source{Package: at.Package, Function: at.Function, Origin: register.Origin{Path: at.Path, Line: at.Line, Column: at.Column}}
 			event.Target = register.Source{Package: recorder, Function: "Raw"}
-			event.Edges = []register.Call{{At: state.Observation.At, Package: recorder, Function: "Raw", Guards: state.Guards}}
+			event.Edges = []register.Call{{Context: state.Observation.Context, At: at, Package: recorder, Function: "Raw", Guards: state.Guards}}
 		}
 		if valueID != 0 {
 			state.Values[valueID] = executionResult(call.Results)
@@ -738,10 +822,11 @@ func (e *ssaExecution) invoke(context *executionContext, callable executionValue
 		}
 		return out, events, calls
 	}
-	callee := e.context(function.ID, arguments, callable.Callable.Bindings, state, deferred)
+	callee := e.context(function.ID, arguments, callable.Callable.Bindings, state, deferred, executionApplication(context, call), call.Repeated || context.Repeated)
 	if callee == nil {
 		return e.opaque(context, callable, arguments, call, valueID, state)
 	}
+	edge.TargetContext = callee.Identity
 	var events []executionEvent
 	var out []executionState
 	if callee.Widened {
@@ -758,7 +843,7 @@ func (e *ssaExecution) invoke(context *executionContext, callable executionValue
 		}
 		event.Guards = guards
 		event.Uncertain = event.Uncertain || state.Uncertain
-		if function.Transparent && callable.Callable.Origin.Package != "" {
+		if function.Transparent && callable.Callable.Origin.Package != "" && !(event.Target.Package == recorder && event.Target.Function == "Raw") {
 			event.Binding = callable.Callable.Origin
 			event.Origins = append(slices.Clone(event.Origins), event.Binding)
 		}
@@ -766,6 +851,7 @@ func (e *ssaExecution) invoke(context *executionContext, callable executionValue
 			if len(event.Edges) == 0 && event.Target.Package != "" && event.Target.Function != "" {
 				direct := edge
 				direct.Package, direct.Function, direct.TargetOrigin = event.Target.Package, event.Target.Function, event.Target.Origin
+				direct.TargetContext = ""
 				event.Edges = []register.Call{direct}
 			} else if len(event.Edges) > 0 && event.Edges[len(event.Edges)-1].At.Package == function.Source.Package && event.Edges[len(event.Edges)-1].At.Function == function.Source.Function {
 				event = executionAppendEdge(event, edge)
@@ -792,6 +878,9 @@ func (e *ssaExecution) invoke(context *executionContext, callable executionValue
 		maps.Copy(next.Memory, exit.Memory)
 		next.Observation = exit.Observation
 		maps.Copy(next.Async, exit.Async)
+		for cell := range exit.Writes {
+			executionWrite(&next, cell)
+		}
 		next.Uncertain = next.Uncertain || exit.Uncertain
 		if exit.Exceptional {
 			next.Panicking = true
@@ -829,7 +918,7 @@ func executionObservedSubject(subject executionValue, arguments []executionValue
 	var matches func(executionValue) bool
 	seen := map[string]bool{}
 	matches = func(value executionValue) bool {
-		if subject.Symbol != "" && value.Symbol == subject.Symbol || subject.Known && value.Known && subject.Kind == "string" && value.Kind == "string" && subject.Text == value.Text {
+		if subject.Symbol != "" && value.Symbol == subject.Symbol {
 			return true
 		}
 		for _, child := range value.Elements {
@@ -861,6 +950,31 @@ func executionObservedSubject(subject executionValue, arguments []executionValue
 	return false
 }
 
+func executionRawPublication(target register.Source, observation *executionObservation, arguments []executionValue, state executionState) bool {
+	if observation == nil || target.Package != "github.com/nats-io/nats.go" {
+		return false
+	}
+	switch target.Function {
+	case "(*Conn).PublishMsg", "(*Conn).RequestMsg":
+		if len(arguments) > 1 {
+			return executionObservedSubject(observation.Subject, []executionValue{executionLoad(state, executionPath(arguments[1], "f0"), "string")}, state)
+		}
+	case "(*Conn).RequestMsgWithContext":
+		if len(arguments) > 2 {
+			return executionObservedSubject(observation.Subject, []executionValue{executionLoad(state, executionPath(arguments[2], "f0"), "string")}, state)
+		}
+	case "(*Conn).PublishRequest", "(*Conn).Publish", "(*Conn).Request":
+		if len(arguments) > 1 {
+			return executionObservedSubject(observation.Subject, []executionValue{arguments[1]}, state)
+		}
+	case "(*Conn).RequestWithContext":
+		if len(arguments) > 2 {
+			return executionObservedSubject(observation.Subject, []executionValue{arguments[2]}, state)
+		}
+	}
+	return false
+}
+
 func executionResult(kinds []string) executionValue {
 	if len(kinds) == 1 {
 		return executionUnknown(kinds[0])
@@ -887,7 +1001,7 @@ func (e *ssaExecution) unknownEvents(values []executionValue, memory map[string]
 		relevant = true
 		origins = append(origins, origin)
 		if at.Line == 0 && origin.Origin.Line > 0 {
-			at = register.Invocation{Package: origin.Package, Function: origin.Function, Path: origin.Origin.Path, Line: origin.Origin.Line, EndLine: origin.Origin.Line}
+			at = register.Invocation{Package: origin.Package, Function: origin.Function, Path: origin.Origin.Path, Line: origin.Origin.Line, Column: origin.Origin.Column, EndLine: origin.Origin.Line}
 		}
 		if at.Line > 0 {
 			events = append(events, executionEvent{Origins: []register.Source{origin}, Binding: origin, At: at, Uncertain: true})
@@ -916,7 +1030,7 @@ func (e *ssaExecution) unknownEvents(values []executionValue, memory map[string]
 				}
 				if op.Op == "origin" || op.Op == "closure" && op.Known {
 					source := op.Source
-					addOrigin(executionOriginFunction(source), register.Invocation{Package: source.Package, Function: source.Function, Path: source.Origin.Path, Line: source.Origin.Line, EndLine: source.Origin.Line})
+					addOrigin(executionOriginFunction(source), register.Invocation{Package: source.Package, Function: source.Function, Path: source.Origin.Path, Line: source.Origin.Line, Column: source.Origin.Column, EndLine: source.Origin.Line})
 				}
 				if op.Op == "closure" {
 					visitFunction(op.Text)
@@ -935,7 +1049,7 @@ func (e *ssaExecution) unknownEvents(values []executionValue, memory map[string]
 				visitValue(binding)
 			}
 		}
-		for _, address := range value.Address {
+		for _, address := range append(slices.Clone(value.Address), value.Regions...) {
 			if !seenCells[address.Cell] {
 				seenCells[address.Cell] = true
 				visitValue(memory[address.Cell])
@@ -967,20 +1081,21 @@ func (e *ssaExecution) opaque(context *executionContext, callable executionValue
 	footprint := executionFootprint(values, state.Memory)
 	memory := map[string]executionValue{}
 	for cell, value := range state.Memory {
-		if callable.Callable == nil || footprint[cell] || strings.HasPrefix(cell, "global:") {
+		if footprint[cell] {
 			memory[cell] = value
 			state.Memory[cell] = executionHavoc(value)
+			executionWrite(&state, cell)
 		}
 	}
-	events, origins, relevant := e.unknownEvents(values, memory, call)
-	state.Uncertain = state.Uncertain || relevant
+	events, origins, _ := e.unknownEvents(values, memory, call)
 	if valueID != 0 {
 		value := executionResult(call.Results)
 		value.Origins = origins
+		value.Regions = executionValueRegions(executionValue{Elements: values})
 		for i := range value.Elements {
 			value.Elements[i].Origins = origins
 		}
-		value.Symbol = context.Function.ID + ":opaque:" + strconv.Itoa(valueID)
+		value.Symbol = fmt.Sprintf("%s:%d:opaque:%d", context.Function.ID, context.Slot, valueID)
 		state.Values[valueID] = value
 	}
 	return []executionState{state}, events, nil
@@ -1009,7 +1124,7 @@ func (e *ssaExecution) builtin(context *executionContext, callable executionValu
 			} else if value.Kind == "string" && value.Known {
 				result = executionConstant("int", int64(len(value.Text)))
 			} else {
-				result = executionLoad(state, executionPath(value, "length"), "int")
+				result = executionLength(state, value)
 			}
 		}
 	case "append":
@@ -1046,6 +1161,7 @@ func (e *ssaExecution) runDefers(context *executionContext, state executionState
 		state.Uncertain = true
 		for cell, value := range state.Memory {
 			state.Memory[cell] = executionHavoc(value)
+			executionWrite(&state, cell)
 		}
 	}
 	states := []executionState{state}
@@ -1071,43 +1187,52 @@ func (e *ssaExecution) runDefers(context *executionContext, state executionState
 
 func (e *ssaExecution) asynchronous(context *executionContext, callable executionValue, arguments []executionValue, call executionCall, state executionState) ([]executionState, []executionEvent, []register.Call) {
 	inner := executionCopy(state)
+	inner.Writes = map[string]bool{}
 	for cell := range executionFootprint(append([]executionValue{callable}, arguments...), state.Memory) {
 		if e.mutableCell(cell) {
 			inner.Async[cell], state.Async[cell] = true, true
 		}
 	}
-	call.At, call.Origin = register.Invocation{}, register.Source{}
+	application := call.Origin
+	call.At = register.Invocation{}
 	if state.Adoption != nil {
 		call.At = *state.Adoption
 	}
-	_, events, calls := e.invoke(context, callable, arguments, call, 0, inner, false)
+	call.Origin = application
+	out, events, calls := e.invoke(context, callable, arguments, call, 0, inner, false)
+	for _, child := range out {
+		for cell := range child.Writes {
+			if _, shared := state.Memory[cell]; shared {
+				state.Async[cell] = true
+				executionWrite(&state, cell)
+			}
+		}
+	}
 	return []executionState{state}, events, calls
 }
 
 func (e *ssaExecution) mutableCell(cell string) bool {
-	if strings.HasPrefix(cell, "global:") {
-		return true
+	return strings.HasPrefix(cell, "global:") || len(e.writers[cell]) > 1
+}
+
+func (e *ssaExecution) recordWrites(op executionInstruction, address executionValue) {
+	if e.writers == nil {
+		e.writers = map[string]map[string]bool{}
 	}
-	function, tail, ok := strings.Cut(cell, "@")
-	if !ok {
-		return true
-	}
-	id, _, _ := strings.Cut(tail, ".")
-	allocation, err := strconv.Atoi(id)
-	if err != nil {
-		return true
-	}
-	body := e.functions[function]
-	if body == nil {
-		return true
-	}
-	writes := 0
-	for _, block := range body.Blocks {
-		for _, op := range block.Instructions {
-			if op.Op == "store" && len(op.Args) > 0 && op.Args[0] == allocation {
-				writes++
+	for _, target := range address.Address {
+		if e.writers[target.Cell] == nil {
+			e.writers[target.Cell] = map[string]bool{}
+		}
+		writer := executionID(op.Source)
+		if !e.writers[target.Cell][writer] {
+			e.writers[target.Cell][writer] = true
+			if len(e.writers[target.Cell]) == 2 {
+				e.effectVersion++
 			}
 		}
 	}
-	return writes > 1
+}
+
+func executionApplication(context *executionContext, call executionCall) string {
+	return fmt.Sprintf("%d/%s", context.Slot, executionID(call.Origin))
 }
