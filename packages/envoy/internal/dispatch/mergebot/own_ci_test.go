@@ -53,6 +53,8 @@ const (
 	ownCINotReady
 )
 
+type ownCIAnnotationPages []any
+
 type ownCIWorld struct {
 	mu          sync.Mutex
 	runs        []map[string]any
@@ -119,6 +121,18 @@ func (w *ownCIWorld) serve(t *testing.T) func(http.ResponseWriter, *http.Request
 				w.requests["annotations"]++
 				http.Error(rw, `{"message":"Not Found"}`, http.StatusNotFound)
 				return
+			}
+			if pages, paged := annotations.(ownCIAnnotationPages); paged {
+				page, err := strconv.Atoi(r.URL.Query().Get("page"))
+				if err != nil || page < 1 || page > len(pages) || pages[page-1] == nil {
+					w.requests["annotations"]++
+					http.NotFound(rw, r)
+					return
+				}
+				if page < len(pages) {
+					rw.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"next\"", githubtest.URL(r, path+"?page="+strconv.Itoa(page+1))))
+				}
+				annotations = pages[page-1]
 			}
 			write("annotations", annotations)
 		case strings.HasPrefix(path, prefix+"/actions/runs/") && strings.HasSuffix(path, "/artifacts"):
@@ -375,6 +389,15 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 	timeoutFiles := func(t *testing.T) map[string][]byte {
 		return map[string][]byte{"bep.json": ownCIBuildStream(t), "event.json": event.file()}
 	}
+	withAnnotations := func(annotations any) func(*testing.T, *ownCIWorld) {
+		return func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			w.annotations[ownCICheckRun] = annotations
+		}
+	}
+	timeout := map[string]any{"annotation_level": "failure", "message": ownCITimeoutNote}
+	warning := map[string]any{"annotation_level": "warning", "message": "The runner is low on disk space."}
+	failure := map[string]any{"annotation_level": "failure", "message": "The checkout failed to write a file."}
 	type row struct {
 		name     string
 		world    func(*testing.T, *ownCIWorld)
@@ -410,6 +433,17 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "stopped_at_limit_required", want: ownCINotReady, required: []string{"ci", "private-names"},
 			world: func(t *testing.T, w *ownCIWorld) { fixture(t, w, timeoutFiles(t)) },
 			pr:    func(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci"} }},
+		{name: "additional_failure_annotation", want: ownCINotReady, world: withAnnotations([]any{timeout, warning, failure})},
+		{name: "additional_failure_annotation_first", want: ownCINotReady, world: withAnnotations([]any{failure, warning, timeout})},
+		{name: "duplicate_timeout_annotation", want: ownCINotReady, world: withAnnotations([]any{timeout, timeout})},
+		{name: "empty_annotations", want: ownCINotReady, world: withAnnotations([]any{})},
+		{name: "malformed_annotation", want: ownCIUnreadFact, world: withAnnotations([]any{timeout, map[string]any{"annotation_level": true}})},
+		{name: "annotation_level_missing", want: ownCIUnreadFact, world: withAnnotations([]any{timeout, map[string]any{"message": "The checkout failed to write a file."}})},
+		{name: "timeout_annotation_on_later_page", want: ownCIReady, world: withAnnotations(ownCIAnnotationPages{[]any{warning}, []any{timeout}})},
+		{name: "additional_failure_annotation_on_later_page", want: ownCINotReady, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any{failure}})},
+		{name: "annotation_page_unread", want: ownCIUnreadFact, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, nil})},
+		{name: "annotation_page_empty_before_later_failure", want: ownCIUnreadFact, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any{}, []any{failure}})},
+		{name: "annotation_page_null_after_timeout", want: ownCIUnreadFact, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any(nil)})},
 		{name: "failure_before_timeout", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": withLines(ownCIBuildStream(t),
 				`{"id":{"targetCompleted":{"label":"//packages/envoy/internal/dispatch/mergebot:mergebot","configuration":{"id":"k8"}}},"completed":{"failureDetail":{"message":"compile error"}}}`)})
