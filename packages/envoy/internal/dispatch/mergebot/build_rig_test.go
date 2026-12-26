@@ -640,8 +640,12 @@ func (r *buildRig) setPod(owner string, pod BuildPod, hidden bool) {
 }
 
 func (r *buildRig) planObjects() map[string][]byte {
-	data, _ := json.Marshal(r.plan())
-	return map[string][]byte{BuildPlanObject: data}
+	p := r.plan()
+	inventory := slices.Clone(p.Targets)
+	for _, target := range p.Dropped {
+		inventory = append(inventory, buildTarget{Label: target.Label})
+	}
+	return map[string][]byte{BuildPlanObject: mustJSON(p), BuildInventoryObject: mustJSON(inventory)}
 }
 
 func bepLine(label, result string) string {

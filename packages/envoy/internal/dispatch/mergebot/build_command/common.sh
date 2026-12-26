@@ -40,7 +40,14 @@ mb_manifest() {
 	sha256sum "$out/run-manifest.json" | cut -d' ' -f1 >"$RUNNER_TEMP/legion-remote-test-manifest.sha256"
 }
 
-[[ $(git rev-parse HEAD) == "$MB_COMMIT" ]] || { echo "merge-bot: the checkout is not $MB_COMMIT" >&2; exit 2; }
+mb_check_checkout() {
+	local commit dirty
+	commit=$(git rev-parse HEAD) || exit 2
+	dirty=$(git status --porcelain --untracked-files=normal) || exit 2
+	[[ $commit == "$MB_COMMIT" && -z $dirty ]] ||
+		{ echo "merge-bot: the checkout does not match the tree of $MB_COMMIT" >&2; exit 2; }
+}
+mb_check_checkout
 # The base files that sandboxed tests read, staged as full_suite in bazel/full-suite.sh stages them.
 snapshots=$(mktemp -d "$RUNNER_TEMP/change-base.XXXXXX")/snapshots
 python3 bazel/stage-change-base.py --fetch-missing-blobs "$MB_BASE" "$snapshots"

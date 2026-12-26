@@ -342,8 +342,11 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r.read()
 		objects := r.planObjects()
 		m := buildManifest{Pod: pod.Name, PodUID: pod.UID, JobUID: workerUID, Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
-		gen := r.bkt.write(r.tester.Settings.object(plan, BuildPlanObject), objects[BuildPlanObject])
-		m.Objects = []buildManifestObject{{Name: BuildPlanObject, Generation: gen, Size: int64(len(objects[BuildPlanObject])), SHA256: sha256Hex(objects[BuildPlanObject])}}
+		for _, name := range []string{BuildPlanObject, BuildInventoryObject} {
+			data := objects[name]
+			gen := r.bkt.write(r.tester.Settings.object(plan, name), data)
+			m.Objects = append(m.Objects, buildManifestObject{Name: name, Generation: gen, Size: int64(len(data)), SHA256: sha256Hex(data)})
+		}
 		data := mustJSON(m)
 		r.bkt.write(r.tester.Settings.object(plan, BuildManifestObject), data)
 		r.bkt.write(r.tester.Settings.object(plan, BuildClaimObject), []byte(pod.Name+" 2026-12-25T12:00:00Z"))

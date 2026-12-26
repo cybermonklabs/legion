@@ -51,10 +51,16 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 	t.Parallel()
 	t.Run("an Arm part", func(t *testing.T) { t.Parallel(); planCommandRun(t, false) })
 	t.Run("no Arm part", func(t *testing.T) { t.Parallel(); planCommandRun(t, true) })
+	t.Run("dirty checkout", func(t *testing.T) { t.Parallel(); planCommandOnCheckout(t, false, true) })
 }
 
 func planCommandRun(t *testing.T, noArm bool) {
-	for _, tool := range []string{"bash", "jq", "awk", "sha256sum", "stat"} {
+	planCommandOnCheckout(t, noArm, false)
+}
+
+func planCommandOnCheckout(t *testing.T, noArm, dirty bool) {
+	t.Helper()
+	for _, tool := range []string{"bash", "git", "jq", "awk", "sha256sum", "stat"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("no %s on PATH", tool)
 		}
@@ -66,11 +72,17 @@ func planCommandRun(t *testing.T, noArm bool) {
 			t.Fatal(err)
 		}
 	}
-	commit := strings.Repeat("c", 40)
+	writePartFixture(t, checkout, "BUILD.bazel", "# root package\n")
+	runPartFixture(t, checkout, "git", "init", "-q")
+	runPartFixture(t, checkout, "git", "add", ".")
+	runPartFixture(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "original tree")
+	commit := runPartFixture(t, checkout, "git", "rev-parse", "HEAD")
+	if dirty {
+		writePartFixture(t, checkout, "BUILD.bazel", "# different tree; HEAD did not move\n")
+	}
 	files := map[string]string{
 		"bazel":   fakeBazel,
 		"curl":    fakeCurl,
-		"git":     "#!/bin/sh\necho " + commit + "\n",
 		"python3": "#!/bin/sh\nmkdir -p \"$4\" && echo base > \"$4/go.mod\"\n",
 	}
 	for name, text := range files {
@@ -86,8 +98,18 @@ func planCommandRun(t *testing.T, noArm bool) {
 	if noArm {
 		cmd.Env = append(cmd.Env, "FAKE_NO_ARM=1")
 	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("the plan command: %v\n%s", err, out)
+	output, err := cmd.CombinedOutput()
+	if dirty {
+		if err == nil || !strings.Contains(string(output), "the checkout does not match the tree of "+commit) {
+			t.Fatalf("plan accepted a different tree at %s: %v\n%s", commit, err, output)
+		}
+		if files, err := os.ReadDir(uploads); err != nil || len(files) != 0 {
+			t.Fatalf("published evidence from a dirty tree: %v, %v", files, err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("the plan command: %v\n%s", err, output)
 	}
 	data, err := os.ReadFile(filepath.Join(uploads, BuildPlanObject))
 	if err != nil {
@@ -96,6 +118,17 @@ func planCommandRun(t *testing.T, noArm bool) {
 	var p buildPlan
 	if err := json.Unmarshal(data, &p); err != nil {
 		t.Fatal(err)
+	}
+	var inventory []buildTarget
+	objects, err := os.ReadFile(filepath.Join(uploads, BuildInventoryObject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(objects, &inventory); err != nil {
+		t.Fatal(err)
+	}
+	if got := checkPlan(Staging{SHA: commit, BaseSHA: strings.Repeat("b", 40)}, settings, p, inventory, 2); got != "" {
+		t.Fatalf("the plan and its unfiltered checkout inventory do not reconcile: %s", got)
 	}
 	var labels []string
 	for _, target := range p.Targets {

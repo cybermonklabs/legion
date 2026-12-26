@@ -57,14 +57,15 @@ const (
 
 // BuildRead is a run's state after one step.
 type BuildRead struct {
-	State         BuildReadState
-	Moved         bool
-	Reason        string
-	Failures      RunFailures
-	Evidence      []BuildEvent
-	TargetReports *BuildTargetReportBatch
-	Cause         *Cause
-	Replayed      bool
+	State             BuildReadState
+	Moved             bool
+	Reason            string
+	Failures          RunFailures
+	Evidence          []BuildEvent
+	TargetReports     *BuildTargetReportBatch
+	Cause             *Cause
+	MissingTestOutput string
+	Replayed          bool
 }
 
 func replayResult(events []BuildEvent) (BuildRead, bool) {
@@ -72,7 +73,7 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 		if e.Kind != BuildResult {
 			continue
 		}
-		read := BuildRead{Reason: e.Reason, Cause: e.Cause, Replayed: true}
+		read := BuildRead{Reason: e.Reason, Cause: e.Cause, MissingTestOutput: e.MissingTestOutput, Replayed: true}
 		switch e.Result {
 		case "passed":
 			read.State = BuildPassed
@@ -176,7 +177,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		}
 	}
 	budget := t.Settings.MaxRunBytes
-	planEvidence, why, err := t.trustJob(ctx, s, plan, []string{BuildPlanObject}, &budget)
+	planEvidence, why, err := t.trustJob(ctx, s, plan, []string{BuildPlanObject, BuildInventoryObject}, &budget)
 	if err != nil {
 		return BuildRead{}, err
 	}
@@ -187,7 +188,11 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	if err := json.Unmarshal(planEvidence.objects[BuildPlanObject], &p); err != nil {
 		return t.lose(ctx, s, push.N, jobs, plan, "plan.json does not decode: "+err.Error())
 	}
-	if why := checkPlan(s, t.Settings, p, t.Settings.Parts); why != "" {
+	var inventory []buildTarget
+	if err := json.Unmarshal(planEvidence.objects[BuildInventoryObject], &inventory); err != nil {
+		return t.lose(ctx, s, push.N, jobs, plan, "target inventory does not decode: "+err.Error())
+	}
+	if why := checkPlan(s, t.Settings, p, inventory, t.Settings.Parts); why != "" {
 		return t.abandon(ctx, s, push.N, jobs, "the plan is inconsistent: "+why)
 	}
 	if planEvidence.manifest.TargetsSHA256 != p.TargetsSHA256 {
@@ -503,19 +508,37 @@ func (t *BuildTester) abandon(ctx context.Context, s Staging, push int, jobs []*
 	return BuildRead{State: BuildNoResult, Moved: true, Reason: reason}, nil
 }
 
+func (read BuildRead) forDecision() BuildRead {
+	if read.TargetReports == nil {
+		return read
+	}
+	for _, report := range read.TargetReports.Reports {
+		if report.MissingOutput {
+			read.MissingTestOutput = report.Target
+			if read.State == BuildPassed {
+				read.State = BuildNoResult
+				read.Reason = "missing test output for " + report.Target
+			}
+			break
+		}
+	}
+	return read
+}
+
 func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int, read BuildRead, dbNow time.Time, main *MainBuildSubject) error {
 	result := map[BuildReadState]string{BuildPassed: "passed", BuildFailed: "failed", BuildNoResult: "none"}[read.State]
 	if result == "" || read.Replayed {
 		return nil
 	}
-	e := BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow}
+	e := BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow, MissingTestOutput: read.MissingTestOutput}
 	if main != nil {
 		e.MainCommit, e.MainBase = main.Commit, main.Base
 		if read.State == BuildFailed {
 			cause := FindCause(read.Failures.Jobs, nil)
+			cause.Complete = cause.Complete && read.MissingTestOutput == ""
 			e.Cause = &cause
 		}
-	} else if read.TargetReports != nil {
+	} else if read.TargetReports != nil && read.State != BuildNoResult {
 		if t.PublishTargetReports == nil {
 			return errors.New("the build tester has no CI publisher for target reports")
 		}
@@ -569,7 +592,7 @@ func (b *Bot) advanceMainBuild(ctx context.Context, repo string) error {
 		return err
 	}
 	main := MainBuildSubject{Commit: s.SHA, Base: s.BaseSHA}
-	return t.recordBuildResult(ctx, s, push.N, read, now, &main)
+	return t.recordBuildResult(ctx, s, push.N, read.forDecision(), now, &main)
 }
 
 func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
@@ -577,6 +600,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	if err != nil {
 		return false, err
 	}
+	read = read.forDecision()
 	if err := t.recordBuildResult(ctx, s, push.N, read, dbNow, nil); err != nil {
 		return false, err
 	}
@@ -616,6 +640,7 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 		base = t.buildBaseFiles(ctx, s)
 	}
 	cause := read.Failures.StagingCause(changes, base)
+	cause.Complete = cause.Complete && read.MissingTestOutput == ""
 	return t.Journal.RecordBuildCause(ctx, BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push.N, Cause: &cause, At: dbNow})
 }
 

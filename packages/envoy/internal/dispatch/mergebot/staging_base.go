@@ -85,6 +85,7 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 		return result, true, nil
 	}
 	var files []BaseFile
+	predecessorState := BuildPending
 	if t.PredecessorRunAt != nil {
 		ref, err := t.PredecessorRunAt(ctx, s)
 		if err != nil {
@@ -96,6 +97,7 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 			return nil
 		}
 		if accepted {
+			predecessorState = run.State
 			files = buildBaseFilesOf(ref, run)
 		}
 	}
@@ -122,11 +124,14 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 		}
 		accepted, result = ref, run
 	}
+	if accepted.valid() && predecessorState != BuildPending && predecessorState != result.State {
+		return nil
+	}
 	return append(files, buildBaseFilesOf(accepted, result)...)
 }
 
 func buildBaseFilesOf(ref BuildRunRef, run BuildRead) []BaseFile {
-	if !ref.valid() || run.State != BuildFailed || FindCause(run.Failures.Jobs, nil).Unknown != "" {
+	if !ref.valid() || run.State != BuildFailed || run.MissingTestOutput != "" || FindCause(run.Failures.Jobs, nil).Unknown != "" {
 		return nil
 	}
 	var files []BaseFile

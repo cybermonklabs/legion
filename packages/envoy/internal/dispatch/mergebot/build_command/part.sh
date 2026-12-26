@@ -31,6 +31,7 @@ if [[ -s $out/share ]]; then
 		output_base=$(bazel info "${bazel_args[@]}" output_base) || output_base=''
 	fi
 	read -r machine_before cgroup_before <<<"$(mb_oom_counts)"
+	mb_check_checkout
 	bazel test "${bazel_args[@]}" "--remote_download_regex=.*testlogs/.*/(test[.](xml|log)|test_attempts/attempt_[0-9]+[.](xml|log))$" "--build_event_json_file=$out/bep.json" "--build_metadata=COMMIT_SHA=$MB_COMMIT" -- "${share[@]}" || exit_code=$?
 	oom_after=$(mb_oom_counts)
 fi
@@ -155,6 +156,7 @@ for (label, run, shard), output_lists in sorted(attempts.items()):
             remaining -= len(data)
 PY
 fi
+mb_check_checkout
 mb_put target-tags.json "$out/target-tags.json"
 while IFS= read -r -d '' report; do
 	mb_put "${report#"$out"/}" "$report"

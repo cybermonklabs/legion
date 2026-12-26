@@ -25,12 +25,14 @@ func testWholeTreeBuildBase(t *testing.T) {
 		github      bool
 		otherCommit bool
 		disagree    bool
+		mainPassed  bool
 		lands       bool
 	}{
 		{name: "base_other_layout_used", via: viaMain, baseOutcome: "failed", lands: true},
 		{name: "base_predecessor_used", via: viaPredecessor, baseOutcome: "failed", lands: true},
 		{name: "unlinked_ended_staging_not_used", baseOutcome: "failed"},
 		{name: "base_sources_disagree_not_used", via: viaPredecessor, baseOutcome: "failed", disagree: true},
+		{name: "base_pass_disagrees_with_predecessor_failure", via: viaPredecessor, baseOutcome: "failed", mainPassed: true},
 		{name: "base_options_differ_not_used", via: viaMain, baseOutcome: "failed", otherOption: true},
 		{name: "base_run_not_accepted_not_used", via: viaMain, baseOutcome: "none"},
 		{name: "base_run_not_ended_no_wait", via: viaMain},
@@ -82,13 +84,17 @@ func testWholeTreeBuildBase(t *testing.T) {
 				case viaPredecessor:
 					predecessor[sha] = mergebot.BuildRunRef{Staging: baseID, Push: 1}
 				}
-				if tc.disagree {
-					other := wholeTreeLegFile(t)
-					other.Targets[0].Records = append(other.Targets[0].Records, "one more record from the full run on main")
+				if tc.disagree || tc.mainPassed {
 					otherID := recordWholeTreeBuildBase(t, r, sha, baseJob)
-					appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: otherID, Push: 1, Kind: mergebot.BuildResult, Result: "failed",
-						MainCommit: sha, MainBase: "earlier-main",
-						FailedParts: []mergebot.BuildFailedPart{{Job: baseJob, File: other}}})
+					otherResult := mergebot.BuildEvent{Staging: otherID, Push: 1, Kind: mergebot.BuildResult, Result: "passed",
+						MainCommit: sha, MainBase: "earlier-main"}
+					if !tc.mainPassed {
+						other := wholeTreeLegFile(t)
+						other.Targets[0].Records = append(other.Targets[0].Records, "one more record from the full run on main")
+						otherResult.Result = "failed"
+						otherResult.FailedParts = []mergebot.BuildFailedPart{{Job: baseJob, File: other}}
+					}
+					appendWholeTreeBuildEvent(t, r, otherResult)
 					mainRuns[sha] = []mergebot.BuildRunRef{{Staging: otherID, Push: 1}}
 				}
 			}

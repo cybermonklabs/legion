@@ -199,7 +199,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
 		{name: "run_bytes_over_cap", want: "Dispatch holds for a run", run: func(t *testing.T, r *buildRig) BuildRead {
-			r.tester.Settings.MaxRunBytes = int64(len(r.planObjects()[BuildPlanObject])) + 64
+			r.tester.Settings.MaxRunBytes = int64(len(r.planObjects()[BuildPlanObject])+len(r.planObjects()[BuildInventoryObject])) + 64
 			return r.partsRun(nil)
 		}},
 		{name: "bep_without_build_finished", want: "no buildFinished event", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -230,14 +230,31 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			r.read()
 			p := r.plan()
 			p.Dropped = append(p.Dropped, buildDropped{Label: p.Targets[0].Label, Reason: droppedManual})
-			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: map[string][]byte{BuildPlanObject: mustJSON(p)}})
+			objects := r.planObjects()
+			objects[BuildPlanObject] = mustJSON(p)
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: objects})
 			return r.read()
 		}},
 		{name: "plan_drops_a_target_for_no_known_reason", want: "for the reason", run: func(t *testing.T, r *buildRig) BuildRead {
 			r.read()
 			p := r.plan()
 			p.Dropped = append(p.Dropped, buildDropped{Label: "//x:gone", Reason: "because"})
-			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: map[string][]byte{BuildPlanObject: mustJSON(p)}})
+			objects := r.planObjects()
+			objects[BuildPlanObject] = mustJSON(p)
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: objects})
+			return r.read()
+		}},
+		{name: "plan_and_parts_omit_a_target", want: "the plan omits targets in the inventory", run: func(t *testing.T, r *buildRig) BuildRead {
+			r.read()
+			objects := r.planObjects()
+			p := r.plan()
+			p.Targets = p.Targets[:1]
+			p.TargetsSHA256 = targetsSHA256([]string{p.Targets[0].Label})
+			p.Parts[1].Targets = nil
+			objects[BuildPlanObject] = mustJSON(p)
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: objects, manifest: func(m *buildManifest) {
+				m.TargetsSHA256 = p.TargetsSHA256
+			}})
 			return r.read()
 		}},
 		{name: "delete_uid_mismatch", run: func(t *testing.T, r *buildRig) BuildRead {

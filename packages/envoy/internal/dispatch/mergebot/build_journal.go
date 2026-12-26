@@ -109,6 +109,7 @@ type BuildEvent struct {
 	TargetReportsDigest string            `json:"target_reports_digest,omitempty"`
 	MainCommit          string            `json:"main_commit,omitempty"`
 	MainBase            string            `json:"main_base,omitempty"`
+	MissingTestOutput   string            `json:"missing_test_output,omitempty"`
 	At                  time.Time
 	RecordedAt          time.Time `json:"-"`
 

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -22,6 +23,7 @@ const (
 	BuildManifestObject = "run-manifest.json"
 	BuildClaimObject    = "one-shot-claim"
 	BuildPlanObject     = "plan.json"
+	BuildInventoryObject = "all-targets.json"
 	BuildPartObject     = "part.json"
 	BuildBEPObject      = "bep.json"
 	BuildExitObject     = "group.exit"
@@ -249,7 +251,7 @@ func targetsSHA256(labels []string) string {
 	return sha256Hex([]byte(b.String()))
 }
 
-func checkPlan(s Staging, settings BuildSettings, p buildPlan, parts int) string {
+func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget, parts int) string {
 	labels := make([]string, len(p.Targets))
 	for i, target := range p.Targets {
 		labels[i] = target.Label
@@ -269,7 +271,18 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, parts int) string
 		return fmt.Sprintf("the plan's Bazel options %q are not the settings' %q", p.BazelOptions, settings.BazelOptions)
 	}
 	listed := map[string]bool{}
+	inventory := make(map[string]bool, len(all))
+	for _, target := range all {
+		if _, seen := inventory[target.Label]; seen || target.Label == "" {
+			return fmt.Sprintf("the target inventory has an empty or repeated label %q", target.Label)
+		}
+		inventory[target.Label] = target.Test
+	}
 	for _, target := range p.Targets {
+		if want, listed := inventory[target.Label]; !listed || want != target.Test {
+			return fmt.Sprintf("the plan changes or invents target %s", target.Label)
+		}
+		delete(inventory, target.Label)
 		listed[target.Label] = true
 	}
 	dropped := map[string]bool{}
@@ -282,7 +295,14 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, parts int) string
 		case dropped[d.Label]:
 			return fmt.Sprintf("the plan drops target %s twice", d.Label)
 		}
+		if _, exists := inventory[d.Label]; !exists {
+			return fmt.Sprintf("the plan drops target %s, which the inventory does not contain", d.Label)
+		}
+		delete(inventory, d.Label)
 		dropped[d.Label] = true
+	}
+	if len(inventory) != 0 {
+		return fmt.Sprintf("the plan omits targets in the inventory: %q", slices.Sorted(maps.Keys(inventory)))
 	}
 	seen := map[string]int{}
 	for i, part := range p.Parts {

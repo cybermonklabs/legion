@@ -15,7 +15,7 @@ const buildReportJUnit = `<testsuites><testsuite name="fixture"><testcase classn
 
 const buildReportXMLPath = "testlogs/a/a_test/test.xml"
 
-func buildTargetReportFixture(t *testing.T, exit int, bep string, xmls map[string]string) map[string]any {
+func buildTargetReportFixture(t *testing.T, exit int, bep string, xmls map[string]string) (map[string]any, BuildRead) {
 	t.Helper()
 	r := newBuildRig(t)
 	primary := r.partObjects(1, exit, nil)
@@ -44,16 +44,16 @@ func buildTargetReportFixture(t *testing.T, exit int, bep string, xmls map[strin
 	}
 	for _, report := range batch.Reports {
 		if report["target"] == "//a:a_test" {
-			return report
+			return report, read
 		}
 	}
 	t.Fatalf("reports = %+v, want //a:a_test", batch.Reports)
-	return nil
+	return nil, BuildRead{}
 }
 
 func TestBuildTargetReportsCachedXMLKeepsCases(t *testing.T) {
 	t.Parallel()
-	report := buildTargetReportFixture(t, 0, cachedBuildReportBEP, map[string]string{buildReportXMLPath: buildReportJUnit})
+	report, _ := buildTargetReportFixture(t, 0, cachedBuildReportBEP, map[string]string{buildReportXMLPath: buildReportJUnit})
 	want := map[string]string{"pkg.Suite.success": "PASSED", "broken": "FAILED", "unevaluated": "SKIPPED"}
 	got := map[string]string{}
 	for _, raw := range report["cases"].([]any) {
@@ -67,7 +67,7 @@ func TestBuildTargetReportsCachedXMLKeepsCases(t *testing.T) {
 
 func TestBuildTargetReportsBlockedTestKeepsBEPReason(t *testing.T) {
 	t.Parallel()
-	report := buildTargetReportFixture(t, 1, `{"id":{"targetCompleted":{"label":"//a:a_test"}},"aborted":{"reason":"ANALYSIS_FAILURE","description":"a dependency failed to configure"}}`, nil)
+	report, _ := buildTargetReportFixture(t, 1, `{"id":{"targetCompleted":{"label":"//a:a_test"}},"aborted":{"reason":"ANALYSIS_FAILURE","description":"a dependency failed to configure"}}`, nil)
 	if report["failure"] != "ANALYSIS_FAILURE: a dependency failed to configure" || report["result"] != "" || report["external"] != true || len(report["cases"].([]any)) != 0 || report["missing_output"] == true {
 		t.Fatalf("blocked report = %v; want the BEP failure, no result or cases, and external from tags", report)
 	}
@@ -80,9 +80,12 @@ func TestBuildTargetReportsMissingXMLLeavesNoResult(t *testing.T) {
 			if tc.xml != "" {
 				xmls[buildReportXMLPath] = tc.xml
 			}
-			report := buildTargetReportFixture(t, 0, cachedBuildReportBEP, xmls)
+			report, read := buildTargetReportFixture(t, 0, cachedBuildReportBEP, xmls)
 			if report["missing_output"] != true || report["result"] != "" || len(report["cases"].([]any)) != 0 {
 				t.Fatalf("report without JUnit = %v; want missing output and no result or cases", report)
+			}
+			if got := read.forDecision(); got.State != BuildNoResult || got.MissingTestOutput != "//a:a_test" {
+				t.Fatalf("recorded result = %+v; want no authority without //a:a_test XML", got)
 			}
 		})
 	}
@@ -133,7 +136,7 @@ func TestBuildTargetReportsDistinguishPartialAndCompleteShards(t *testing.T) {
 			if row.secondXML != "" {
 				xmls["testlogs/a/a_test/shard_2_of_2/test.xml"] = row.secondXML
 			}
-			report := buildTargetReportFixture(t, 0, bep, xmls)
+			report, _ := buildTargetReportFixture(t, 0, bep, xmls)
 			if report["result"] != row.wantResult || (report["missing_output"] == true) != row.wantMissing ||
 				!reflect.DeepEqual(report["cases"], row.wantCases) {
 				t.Fatalf("report = %v, want result %q, missing_output %t and cases %v", report, row.wantResult, row.wantMissing, row.wantCases)

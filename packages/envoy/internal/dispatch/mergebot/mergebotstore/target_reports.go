@@ -77,7 +77,8 @@ func (s *Store) targetReportBatches(ctx context.Context, repo, commit string, st
 func completeTargetBatch(batch mergebot.BuildTargetReportBatch, base string, expected []mergebot.BuildReportMember) bool {
 	sel := batch.Selection
 	if sel == nil || sel.Commit != batch.Commit || sel.Base != base || len(expected) == 0 || !slices.Equal(sel.Members, expected) ||
-		sel.Reached == nil || sel.Universe == nil || sel.NotSelected == nil || len(sel.NotSelected) != 0 || len(sel.Reached) != len(sel.Universe) || batch.Reports == nil || len(sel.Reached) != len(batch.Reports) {
+		len(sel.Reached) == 0 || sel.NotSelected == nil || len(sel.NotSelected) != 0 || len(sel.Reached) != len(sel.Universe) ||
+		batch.Reports == nil || len(sel.Reached) != len(batch.Reports) {
 		return false
 	}
 	inventory := make(map[string]bool, len(sel.Universe))
@@ -138,7 +139,7 @@ func (e groupTargetEvidence) Proves(number int, head string, check mergebot.Grou
 	}
 	r, selected := e.reports[check.Target]
 	if !selected {
-		return false, false
+		return true, false
 	}
 	if !slices.Contains(r.Members, member) || r.MissingOutput || r.Failure != "" || r.Result != "PASSED" || r.External && r.Cached {
 		return true, false

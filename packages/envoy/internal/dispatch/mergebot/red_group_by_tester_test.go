@@ -119,13 +119,6 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 	t.Run("build_base_match_lands", func(t *testing.T) {
 		r, g, records, finish := testerBuildStaging(t)
 		base := recordTesterBuildBase(t, r, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
-		baseCommit := r.group.BaseSHA
-		r.b.BuildTester.MainRunsAt = func(_ context.Context, repo, commit string) ([]mergebot.BuildRunRef, error) {
-			if repo != stagingRepo || commit != baseCommit {
-				return nil, nil
-			}
-			return []mergebot.BuildRunRef{{Staging: base, Push: 1}}, nil
-		}
 		r.step(t)
 		started := r.first(t)
 		finish(started, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
@@ -133,7 +126,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		r.step(t)
 		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 		_, events := testerBuildResult(t, r, started, "failed")
-		requireTesterBuildBase(t, events, mergebot.BuildRunRef{Staging: base, Push: 1})
+		requireTesterBuildBase(t, events, base)
 		if err := finishFailureRecords(t, r); err != nil {
 			t.Fatal(err)
 		}
@@ -546,17 +539,19 @@ func testerBuildStaging(t *testing.T) (*stagingRig, *landingGitHub, *testerMainF
 	r.b.NewStagingTester = mergebot.TesterBuild
 	r.g.noRuns = true
 	tester, finish := mergebot.NewBuildLandingRigForTest(t, r.s, []string{"--config=ci"}, testerReachedTarget, testerUnrelatedTarget)
+	tester.MainRunsAt = r.s.MainBuildRunsAt
+	tester.PredecessorRunAt = r.s.PredecessorBuildRunAt
 	r.b.BuildTester = tester
 	return r, g, records, finish
 }
 
-func recordTesterBuildBase(t *testing.T, r *stagingRig, file *mergebot.FailedTargetsFile) uuid.UUID {
+func recordTesterBuildBase(t *testing.T, r *stagingRig, file *mergebot.FailedTargetsFile) mergebot.BuildRunRef {
 	t.Helper()
 	id := uuid.Must(uuid.NewV7())
 	_, err := r.p.Exec(t.Context(), `insert into merge_bot_stagings
-		(repo,id,group_id,base_sha,members,sha,tree,commits,started_at,ended_at,verdict,tester)
-		values ($1,$2,$3,'earlier','[]',$4,'base-tree','[]',now()-interval '2 days',now()-interval '1 day','lands','build')`,
-		stagingRepo, id, uuid.New(), r.group.BaseSHA)
+		(repo,id,group_id,base_sha,members,sha,tree,commits,started_at,ended_at,started_mode,ended_mode,verdict,tester)
+		values ($1,$2,$3,'earlier','[]','earlier-staging-tip','base-tree','[]',now()-interval '2 days',now()-interval '1 day','land','land','lands','build')`,
+		stagingRepo, id, uuid.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,14 +560,19 @@ func recordTesterBuildBase(t *testing.T, r *stagingRig, file *mergebot.FailedTar
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{
-		Repo: stagingRepo, Staging: id, Push: 1, Kind: mergebot.BuildResult, Result: "failed",
-		MainCommit: r.group.BaseSHA, MainBase: "earlier",
-		FailedParts: []mergebot.BuildFailedPart{{Job: "base-p2", File: file}},
-	}); err != nil {
+	ref := mergebot.BuildRunRef{Staging: id, Push: 2}
+	intent := mergebot.BuildEvent{Repo: stagingRepo, Staging: id, Push: ref.Push, Kind: mergebot.BuildMainIntent,
+		MainCommit: r.group.BaseSHA, MainBase: "earlier"}
+	if err := r.s.AppendBuildEvent(t.Context(), intent); err != nil {
 		t.Fatal(err)
 	}
-	return id
+	result := intent
+	result.Kind, result.Result = mergebot.BuildResult, "failed"
+	result.FailedParts = []mergebot.BuildFailedPart{{Job: "base-p2", File: file}}
+	if err := r.s.AppendBuildEvent(t.Context(), result); err != nil {
+		t.Fatal(err)
+	}
+	return ref
 }
 
 func requireTesterBuildBase(t *testing.T, events []mergebot.BuildEvent, base mergebot.BuildRunRef) {

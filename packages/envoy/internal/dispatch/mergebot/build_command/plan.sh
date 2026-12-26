@@ -11,5 +11,9 @@ jq -n --arg commit "$MB_COMMIT" --arg base "$MB_BASE" --arg options "$MB_BAZEL_O
 	 dropped: ($dropped | split("\n") | map(select(. != "") | split(" ") | {label: .[0], reason: .[1]})),
 	 parts: ([range(1; $parts + 1) as $p | {part: $p, arch: "amd64", targets: [$rows[] | select(.part == $p) | .label]}]
 		+ ([$rows[] | select(.part == $parts + 1) | .label] as $arm | if $arm == [] then [] else [{part: ($parts + 1), arch: "arm64", targets: $arm}] end))}' >"$out/plan.json"
+mb_check_checkout
+jq -Rn '[inputs | split(" ") | {label: .[-1], test: (.[0] | endswith("_test"))}]' \
+	<"$out/label-kinds.every" >"$out/all-targets.json"
+mb_put all-targets.json "$out/all-targets.json"
 mb_put plan.json "$out/plan.json"
 mb_manifest
