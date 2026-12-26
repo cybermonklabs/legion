@@ -15,6 +15,10 @@ def _debian_image_debs_impl(ctx):
     data = []
     controls = []
     ca = None
+    rules = [
+        'load(%r, "debian_package_tar")' % str(Label("//bazel/images:debian.bzl")),
+        'package(default_visibility = ["//visibility:public"])',
+    ]
     for deb in locked:
         name = deb["name"]
         archive = name + ".deb"
@@ -26,13 +30,21 @@ def _debian_image_debs_impl(ctx):
             matches = [name + "/" + entry.basename for entry in members if entry.basename.startswith(prefix)]
             if len(matches) != 1:
                 fail("%s %s: expected one %s member, got %s" % (name, deb["version"], prefix, matches))
-            manifest.append(matches[0])
+            member = matches[0]
+
+            # Ubuntu ships Zstandard members, which rules_pkg does not accept.
+            # Normalize data and control members to a common format, including
+            # ca-certificates' payload.
+            if member.endswith(".tar.zst"):
+                target = name + "_" + prefix.split(".")[0]
+                rules.append("debian_package_tar(name = %r, src = %r)" % (target, member))
+                member = ":" + target
+            manifest.append(member)
         if name == "ca-certificates":
             ca = data[-1]
     if ca == None:
         fail("%s %s: ca-certificates is missing from the image lock" % (ctx.attr.lock, ctx.attr.arch))
-    ctx.file("BUILD.bazel", "\n".join([
-        'package(default_visibility = ["//visibility:public"])',
+    ctx.file("BUILD.bazel", "\n".join(rules + [
         'filegroup(name = "data", srcs = %s)' % repr(data),
         'filegroup(name = "controls", srcs = %s)' % repr(controls),
         'filegroup(name = "ca", srcs = %s)' % repr([ca]),
@@ -47,6 +59,30 @@ debian_image_debs = repository_rule(
 )
 
 _TAR = "@tar.bzl//tar/toolchain:type"
+
+def _debian_package_tar_impl(ctx):
+    tar = ctx.toolchains[_TAR]
+    archive = ctx.actions.declare_file(ctx.label.name + ".tar")
+    ctx.actions.run_shell(
+        command = 'bash "$@"',
+        arguments = [ctx.file._script.path, tar.tarinfo.binary.path, ctx.file.src.path, archive.path],
+        inputs = [ctx.file._script, ctx.file.src],
+        tools = tar.default.files,
+        outputs = [archive],
+        env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"},
+        mnemonic = "DebianPackageTar",
+    )
+    return [DefaultInfo(files = depset([archive]))]
+
+debian_package_tar = rule(
+    implementation = _debian_package_tar_impl,
+    attrs = {
+        "src": attr.label(allow_single_file = [".tar.zst"], mandatory = True),
+        "_script": attr.label(default = Label("//bazel/images:debian-tar.sh"), allow_single_file = True),
+    },
+    toolchains = [_TAR],
+    doc = "Normalize a Debian package's Zstandard member to a nonempty uncompressed tar.",
+)
 
 def _merged_usr_layer_impl(ctx):
     tar = ctx.toolchains[_TAR]
@@ -87,6 +123,7 @@ def debian_layers(name, base, repos):
         name = name + "_packages_mapped",
         packages = ":" + name + "_packages_unmapped",
     )
+
     # The move into usr/ can repeat a path, which Docker refuses in a layer; pkg_tar keeps the first entry of each.
     pkg_tar(
         name = name + "_packages",
