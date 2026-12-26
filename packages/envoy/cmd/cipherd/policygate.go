@@ -107,7 +107,12 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 			fmt.Fprintf(stderr, "policy gate: %v\n", err)
 			return 2
 		}
-		report, err = collectPolicyGate(ctx, cfg, *controls, githubBase, getenv, deps)
+		githubHost, err := gateTestGitHubHost(cfg.Secrets.Store(), getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "policy gate: %v\n", err)
+			return 2
+		}
+		report, err = collectPolicyGate(ctx, cfg, *controls, githubBase, githubHost, getenv, deps)
 		if err != nil {
 			report.Unknown = append(report.Unknown, err.Error())
 			report.AllowUnknown = false
@@ -308,7 +313,31 @@ func gateTestGitHubBase(storeName string, getenv func(string) string) (string, e
 	return raw, nil
 }
 
-func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool, githubBase string, getenv func(string) string, deps gateDependencies) (policygate.Report, error) {
+// gateTestGitHubHost reads the host the gate builds its request cases for. The broker's own
+// start refuses this setting in production through the same guard (main.go, its table names
+// BROKER_AIRLOCK_TEST_GITHUB_API_HOST), but the gate subcommand does not take that path, so it
+// applies the guard itself, for the host alone and whether or not a base is set.
+func gateTestGitHubHost(storeName string, getenv func(string) string) (string, error) {
+	const setting = "BROKER_AIRLOCK_TEST_GITHUB_API_HOST"
+	raw := strings.TrimSpace(getenv(setting))
+	if raw == "" {
+		return "", nil
+	}
+	backend, err := backends.Lookup(storeName)
+	if err != nil {
+		return "", err
+	}
+	if err := refuseAirlockTestSettingsInProduction(config.Config{AirlockTestGitHubAPIHost: raw}, backend); err != nil {
+		return "", err
+	}
+	host, err := config.ParseAirlockTestHost(setting, raw)
+	if err != nil {
+		return "", err
+	}
+	return host, nil
+}
+
+func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool, githubBase, githubHost string, getenv func(string) string, deps gateDependencies) (policygate.Report, error) {
 	profiles, err := readProfiles(cfg.ProfilesFile, cfg.Configuration.RegisteredServices)
 	if err != nil {
 		return policygate.Report{}, fmt.Errorf("read the profiles: %w", err)
@@ -390,6 +419,7 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 	in := policygate.Inputs{
 		Inputs:             conversion,
 		JudgeEnabled:       cfg.JudgeEnabled,
+		RequestHost:        githubHost,
 		RegisteredServices: cfg.Configuration.RegisteredServices,
 		GitHubAppFieldOff:  cfg.Configuration.GitHubAppFieldOff,
 		Revision:           evidence.head.Revision, Groups: groupSource, Principals: evidence.principals,

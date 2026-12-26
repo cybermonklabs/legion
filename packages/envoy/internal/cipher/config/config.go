@@ -2703,6 +2703,12 @@ func MintedEntryDigest(profileDigest string, upstream PrivateUpstream) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ParseAirlockTestHost checks the syntax of a stand-in host setting. It is the syntax alone: a
+// caller outside the broker's own start applies refuseAirlockTestSettingsInProduction itself.
+func ParseAirlockTestHost(setting, value string) (string, error) {
+	return parseAirlockTestHost(setting, value)
+}
+
 func parseAirlockTestHost(setting, value string) (string, error) {
 	host := strings.TrimSpace(value)
 	if host == "" {

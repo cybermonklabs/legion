@@ -32,6 +32,11 @@ type Inputs struct {
 	Groups             record.Groups
 	GitHubAppFieldOff  bool
 	JudgeEnabled       bool
+	// RequestHost is the GitHub API host the request cases are built for. Empty is
+	// githubname.APIHost, which is what a production start uses: the broker's local stack names
+	// its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST, and without it every case of a
+	// proxied profile stops at that kind's host check before either side decides anything.
+	RequestHost string
 	RegisteredServices []string
 	Projects           func(context.Context, policy.Requester, []string) (policy.Requester, error)
 	Repositories       func(ctx context.Context, credential, owner string) (RepositorySample, error)

@@ -1,6 +1,7 @@
 package policygate
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -395,8 +396,12 @@ func hasConfiguredAppProfile(in Inputs) bool {
 }
 
 func requestCases(ctx context.Context, in Inputs, p requestProfile, cache map[[2]string][]string, report *Report) []requestCase {
+	// The stand-in host where the local stack names one, so a proxied profile's cases reach a
+	// decision instead of stopping at the kind's host check. A production start names none and
+	// uses githubname.APIHost, the only host a deployment's rules bind.
+	host := cmp.Or(in.RequestHost, githubname.APIHost)
 	newRequest := func(method, path string, repos ...string) ghrequest.Request {
-		return ghrequest.Request{APIHost: true, Host: githubname.APIHost, Method: method, Path: path, Repositories: repos}
+		return ghrequest.Request{APIHost: true, Host: host, Method: method, Path: path, Repositories: repos}
 	}
 	if p.scope.Value == githubname.ValueApp {
 		return []requestCase{{req: newRequest("GET", "/app"), variant: "app-value"}}
