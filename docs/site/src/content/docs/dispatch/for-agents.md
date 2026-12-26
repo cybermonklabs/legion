@@ -586,8 +586,7 @@ route does not declare is refused
 `400 QUERY_KEY_UNKNOWN`, naming the key and every key the route declares, so a misspelt filter is
 never read as no filter,
 and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
-`GET /api/v2/delivery/measures`, `GET /api/v2/delivery/pipeline`,
-`GET /api/v2/delivery/timeline`, `GET` and `PUT /api/v2/settings/delivery`,
+`GET` and `PUT /api/v2/settings/delivery`,
 `GET /api/v2/projects/{key}/legion/board`, `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
 no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and

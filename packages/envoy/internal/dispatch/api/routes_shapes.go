@@ -78,30 +78,12 @@ type projectPlansQuery struct {
 	Limit          int    `query:"limit"`
 }
 
-type deliveryWindowQuery struct {
-	From        string   `query:"from"`
-	To          string   `query:"to"`
-	Q           string   `query:"q"`
-	Repo        []string `query:"repo"`
-	ParentAgent []string `query:"parent_agent"`
-	Issue       []string `query:"issue"`
-	Priority    []string `query:"priority"`
-	Component   []string `query:"component"`
-	Author      []string `query:"author"`
-	Rework      []string `query:"rework"`
-	Deployed    []string `query:"deployed"`
-}
-
 type issueResultsQuery struct {
 	At          string `query:"at"`
 	AsOf        string `query:"as_of"`
 	Results     string `query:"results" enum:"standing"`
 	Check       string `query:"check"`
 	Comparisons string `query:"comparisons" enum:"none"`
-}
-
-type deliveryPipelineQuery struct {
-	At string `query:"at"`
 }
 
 type issueListQuery struct {

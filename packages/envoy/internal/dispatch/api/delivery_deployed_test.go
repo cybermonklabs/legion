@@ -2,10 +2,8 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
-	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -118,9 +116,9 @@ func (h attributedHistory) window(from, to time.Duration, facets ...string) stri
 
 func TestTheDeliveryViewMarksAPullRequestOfEitherRepositoryDeployed(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	history := seedAttributedHistory(t, t.Context(), database.Pool)
-	body := getDeliveryTimeline(t, handler, history.window(-time.Hour, 6*time.Hour))
+	body := getDeliveryTimeline(t, database, history.window(-time.Hour, 6*time.Hour))
 	byID := map[string]delivery.DeliveryPRView{}
 	for _, pr := range body.PRs {
 		byID[pr.ID] = pr
@@ -151,10 +149,10 @@ func TestTheDeliveryViewMarksAPullRequestOfEitherRepositoryDeployed(t *testing.T
 
 func TestEachReaderOfADeployReadsTheStoredAttribution(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	history := seedAttributedHistory(t, t.Context(), database.Pool)
 
-	body := getDeliveryTimeline(t, handler, history.window(-time.Hour, 6*time.Hour))
+	body := getDeliveryTimeline(t, database, history.window(-time.Hour, 6*time.Hour))
 	shipped := map[int64][]string{}
 	for _, run := range body.Runs {
 		for _, pr := range run.PRs {
@@ -165,19 +163,19 @@ func TestEachReaderOfADeployReadsTheStoredAttribution(t *testing.T) {
 		t.Errorf("the deploy runs ship %v, want run 502 to ship acme/widgets#1 alone", shipped)
 	}
 
-	widgets := getDeliveryMeasures(t, handler, history.window(-time.Hour, 6*time.Hour, "repo", "acme/widgets")).Measures
+	widgets := getDeliveryMeasures(t, database, history.window(-time.Hour, 6*time.Hour, "repo", "acme/widgets")).Measures
 	if got := widgets.DeployFrequency.DeploysWithPRs; got != 1 {
 		t.Errorf("acme/widgets has %d deploys with pull requests, want 1 (run 502)", got)
 	}
 	if got := widgets.LeadTime.MergeToProduction.MaxMinutes; got == nil || *got != 240 {
 		t.Errorf("acme/widgets's longest merge to production is %v minutes, want 240 (run 502's deploy)", showFloat(got))
 	}
-	legion := getDeliveryMeasures(t, handler, history.window(-time.Hour, 6*time.Hour, "repo", "acme/legion")).Measures
+	legion := getDeliveryMeasures(t, database, history.window(-time.Hour, 6*time.Hour, "repo", "acme/legion")).Measures
 	if got := legion.LeadTime.MergeToProduction.MaxMinutes; got == nil || *got != 300 {
 		t.Errorf("acme/legion's longest merge to production is %v minutes, want 300 (its route deploy)", showFloat(got))
 	}
 
-	waiting := getDeliveryTimeline(t, handler, history.window(150*time.Minute, 6*time.Hour)).Waiting
+	waiting := getDeliveryTimeline(t, database, history.window(150*time.Minute, 6*time.Hour)).Waiting
 	want := []delivery.DeliveryWaitingPRView{
 		{MergedAt: history.merged, DeployedAt: new(history.merged.Add(4 * time.Hour))},
 		{MergedAt: history.merged.Add(10 * time.Minute)},
@@ -194,7 +192,7 @@ func TestEachReaderOfADeployReadsTheStoredAttribution(t *testing.T) {
 
 func TestTheDeliveryViewSendsLeadTimedFalseForAPullRequestMergedBeforeTheFirstDeploy(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	history := seedAttributedHistory(t, t.Context(), database.Pool)
 	early, sha := history.merged.Add(-2*time.Hour), fmt.Sprintf("%040x", 1006)
 	if err := delivery.UpsertPullRequest(t.Context(), database.Pool, delivery.DeliveryPullRequest{
@@ -210,41 +208,31 @@ func TestTheDeliveryViewSendsLeadTimedFalseForAPullRequestMergedBeforeTheFirstDe
 	}
 
 	query := history.window(-3*time.Hour, 6*time.Hour)
-	for _, version := range []string{"v1", "v2"} {
-		target := "/api/" + version + "/delivery/timeline?" + query
-		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s: status = %d, body = %s", target, response.Code, response.Body.String())
+	body := decodeDeliveryBody[struct {
+		PRs []map[string]any `json:"prs"`
+	}](t, database, deliveryLiveTimeline, query)
+	byID := map[string]map[string]any{}
+	for _, pr := range body.PRs {
+		id, _ := pr["id"].(string)
+		byID[id] = pr
+	}
+	for _, want := range []struct {
+		id        string
+		status    delivery.DeployedStatus
+		leadTimed bool
+	}{
+		{"acme/widgets#6", delivery.DeployedStatusDeployed, false},
+		{"acme/widgets#1", delivery.DeployedStatusDeployed, true},
+		{"acme/widgets#3", delivery.DeployedStatusWaiting, false},
+	} {
+		pr, listed := byID[want.id]
+		if !listed {
+			t.Errorf("the timeline lists no %s: %v", want.id, slices.Sorted(maps.Keys(byID)))
+			continue
 		}
-		var body struct {
-			PRs []map[string]any `json:"prs"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-			t.Fatalf("decode GET %s: %v, body = %s", target, err, response.Body.String())
-		}
-		byID := map[string]map[string]any{}
-		for _, pr := range body.PRs {
-			id, _ := pr["id"].(string)
-			byID[id] = pr
-		}
-		for _, want := range []struct {
-			id        string
-			status    delivery.DeployedStatus
-			leadTimed bool
-		}{
-			{"acme/widgets#6", delivery.DeployedStatusDeployed, false},
-			{"acme/widgets#1", delivery.DeployedStatusDeployed, true},
-			{"acme/widgets#3", delivery.DeployedStatusWaiting, false},
-		} {
-			pr, listed := byID[want.id]
-			if !listed {
-				t.Errorf("GET %s lists no %s: %v", target, want.id, slices.Sorted(maps.Keys(byID)))
-				continue
-			}
-			if pr["deployed_status"] != string(want.status) || pr["lead_timed"] != want.leadTimed {
-				t.Errorf("GET %s: %s has deployed_status %v and lead_timed %#v, want %s and %t",
-					target, want.id, pr["deployed_status"], pr["lead_timed"], want.status, want.leadTimed)
-			}
+		if pr["deployed_status"] != string(want.status) || pr["lead_timed"] != want.leadTimed {
+			t.Errorf("%s has deployed_status %v and lead_timed %#v, want %s and %t",
+				want.id, pr["deployed_status"], pr["lead_timed"], want.status, want.leadTimed)
 		}
 	}
 }

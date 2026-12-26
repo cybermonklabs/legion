@@ -35,7 +35,6 @@ var (
 	PriorityMissing          = Condition{"priority missing"}
 	ResultMissing            = Condition{"result missing"}
 	AgentTokenMissing        = Condition{"agent token missing"}
-	SessionGroupMissing      = Condition{"session group missing"}
 	NearCopyCheckMissing     = Condition{"near-copy check missing"}
 	GoingRequestMissing      = Condition{"going request missing"}
 	BlockMissing             = Condition{"block missing"}
@@ -59,9 +58,6 @@ var (
 	// a member of POST /api/v2/projects/{key}/architecture-syncs's repos) that the project has no
 	// source from, before the route acts or while it runs.
 	ArchitectureSourceMissing = Condition{"architecture source missing"}
-	// DeployRunMissing is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that names no
-	// run of the deployment's deploy repository Dispatch holds.
-	DeployRunMissing = Condition{"deploy run missing"}
 	// SearchRecordMissing is the {id} of a search record (POST
 	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
 	// search's record is not stored yet, which a hit opened before that store ends meets.
@@ -81,9 +77,6 @@ var (
 
 // The conditions of a path value written in no form the object it names takes.
 var (
-	// RunIDMalformed is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that is no
-	// positive integer, the form of a GitHub run id.
-	RunIDMalformed = Condition{"run id malformed"}
 	// SessionIDMalformed is a {session_id} that is no session id: empty, or holding /, ?, #,
 	// whitespace, a control character or <>"'`[]| (text.IsSessionID).
 	SessionIDMalformed = Condition{"session id malformed"}
@@ -713,19 +706,9 @@ var (
 	SearchRecordsWindowOverADay = Condition{"search records window over 24 hours"}
 )
 
-// The conditions of what a session group, a project, an architecture source and a priority write
+// The conditions of what a project, an architecture source and a priority write
 // refuses.
 var (
-	// SessionGroupInvalid is a session group's name or sessions the write refuses, or an edit
-	// that would leave it empty.
-	SessionGroupInvalid = Condition{"session group invalid"}
-	// SessionAlreadyGrouped is a session another group holds.
-	SessionAlreadyGrouped = Condition{"session already grouped"}
-	// SessionGroupNameHeld is a session group's name another group has.
-	SessionGroupNameHeld = Condition{"session group name held"}
-	// SessionGroupNameTitled is a session group's name that is the title of a session outside
-	// the group.
-	SessionGroupNameTitled = Condition{"session group name is a session title"}
 	// ProjectInputInvalid is a project's key, name, default assignee, gated steps or default
 	// repository the write refuses, or a patch that names none of them.
 	ProjectInputInvalid = Condition{"project input invalid"}
@@ -925,11 +908,6 @@ var (
 	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
 	// date, YYYY-MM-DD.
 	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
-	// ProjectTelemetryQueryInvalid is a project's telemetry read whose query names no window it
-	// reads: GET /api/v2/projects/{key}/delivery's from or to that is no RFC3339 time, a from not
-	// before its to, or a window wider than 84 days, and GET /api/v2/projects/{key}/pipeline's at
-	// that is no RFC3339 time.
-	ProjectTelemetryQueryInvalid = Condition{"project telemetry query invalid"}
 )
 
 // The conditions of what the caller's credential covers.
@@ -1005,9 +983,6 @@ var (
 	// BrokerUnconfigured is a request to a route that relays to the secrets broker, on a Dispatch
 	// configured with none (DISPATCH_AGENT_SECRETS_URL unset).
 	BrokerUnconfigured = Condition{"secrets broker unconfigured"}
-	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
-	// on a Dispatch that holds none (no delivery_settings row).
-	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
 	// MergeBotUnconfigured is a request to a merge-bot read, GET /api/v2/merge-bot/groups or
 	// /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
 	MergeBotUnconfigured = Condition{"merge bot unconfigured"}

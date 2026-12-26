@@ -86,7 +86,7 @@ func TestTheDeliveryViewsCountAnInheritedP0(t *testing.T) {
 	conn := newFakeLiveConn()
 	held, kinds := subscribeDeliveryViews(t, rig, conn)
 	rig.settle(t)
-	fresh := freshUnownedP0(t, rig.handler, held["m"])
+	fresh := freshUnownedP0(t, rig, held["m"])
 	for _, want := range []p0Want{{seed.m0c, true}, {seed.m2c, false}} {
 		name := seed.names.name(want.key)
 		if got := rig.isP0(want.key); got != want.p0 {
@@ -98,7 +98,7 @@ func TestTheDeliveryViewsCountAnInheritedP0(t *testing.T) {
 			}
 		}
 		if got := fresh[want.key]; got != want.p0 {
-			t.Errorf("GET /api/v1/delivery/measures lists %s on unowned_p0: %t, want %t", name, got, want.p0)
+			t.Errorf("a fresh measures read lists %s on unowned_p0: %t, want %t", name, got, want.p0)
 		}
 	}
 }
@@ -132,10 +132,10 @@ func TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents(t *testing.T) {
 	} {
 		point := holdRecomputes(t, pause)
 		step.write()
-		fresh := freshUnownedP0(t, rig.handler, held["m"])
+		fresh := freshUnownedP0(t, rig, held["m"])
 		for _, want := range step.wants {
 			if got := fresh[want.key]; got != want.p0 {
-				t.Fatalf("after %s, GET /api/v1/delivery/measures lists %s on unowned_p0: %t, want %t", step.name, seed.names.name(want.key), got, want.p0)
+				t.Fatalf("after %s, a fresh measures read lists %s on unowned_p0: %t, want %t", step.name, seed.names.name(want.key), got, want.p0)
 			}
 		}
 		rig.waitForEventCursor(t, eventHead(t, rig.database), "the events of "+step.name)
@@ -162,9 +162,9 @@ func TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents(t *testing.T) {
 					t.Errorf("after %s, the %s view's live body lists %s on unowned_p0: %t, want %t", step.name, kind, seed.names.name(want.key), got, want.p0)
 				}
 			}
-			want := unownedP0Fields(t, getBody(t, rig.handler, windowTarget(t, deliveryLiveMeasures, held[sub], "")), deliveryLiveMeasures)
+			want := unownedP0Fields(t, freshViewBody(t, rig.handler, rig.database, deliveryLiveMeasures, held[sub], ""), deliveryLiveMeasures)
 			if got := unownedP0Fields(t, held[sub], kind); !reflect.DeepEqual(got, want) {
-				t.Fatalf("after %s, the %s view's measures hold %v; GET /measures answers %v", step.name, kind, got, want)
+				t.Fatalf("after %s, the %s view's measures hold %v; a fresh read answers %v", step.name, kind, got, want)
 			}
 		}
 		for _, want := range step.wants {
@@ -192,8 +192,8 @@ func TestAPriorityChangeWithNoEventShowsAtTheNextFreshRead(t *testing.T) {
 	if !unownedP0Keys(t, snapshot.Body, deliveryLiveMeasures)[seed.c1] {
 		t.Errorf("a new subscription's snapshot does not list %s on unowned_p0, though it takes P0 from R2", c1)
 	}
-	if !freshUnownedP0(t, rig.handler, snapshot.Body)[seed.c1] {
-		t.Errorf("GET /api/v1/delivery/measures does not list %s on unowned_p0, though it takes P0 from R2", c1)
+	if !freshUnownedP0(t, rig, snapshot.Body)[seed.c1] {
+		t.Errorf("a fresh measures read does not list %s on unowned_p0, though it takes P0 from R2", c1)
 	}
 	rig.settle(t)
 	if !rig.isP0(seed.c1) {

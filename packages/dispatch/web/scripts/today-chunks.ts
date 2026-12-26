@@ -15,7 +15,6 @@ import {
 
 const NEW_PAGE_SRC = "src/features/issue-page/IssueOutlinePage.tsx";
 const DASHBOARD_SRC = "src/features/dashboard/DashboardTab.tsx";
-const DELIVERY_SRC = "src/features/delivery/DeliveryPage.tsx";
 
 const ISSUE_PAGE_DIR = "/web/src/features/issue-page/";
 
@@ -37,9 +36,6 @@ const NOT_ON_DASHBOARD: readonly string[] = ["issue-tree.ts", "useIssueTree.ts",
 
 const THREADS_DIR = "threads/";
 
-const ECHARTS_DIRS: readonly string[] = ["/node_modules/echarts/", "/node_modules/zrender/"];
-const ECHARTS_MAX_BYTES = 600_000;
-
 const MODULES_OPTION = "--modules";
 
 const LISTS_MODULES = import.meta.main && process.argv[2] === MODULES_OPTION;
@@ -51,7 +47,6 @@ interface Chunk {
   bytes: number;
   issuePageModules: string[];
   modules: string[];
-  holdsECharts: boolean;
 }
 
 function dynamicEntryKey(manifest: ReadonlyMap<string, ManifestChunk>, src: string): string | null {
@@ -66,12 +61,10 @@ function readChunk(outDir: string, manifest: Map<string, ManifestChunk>, key: st
   if (entry === undefined) throw new Error(`the manifest holds no ${key}`);
   const issuePageModules: string[] = [];
   const modules: string[] = [];
-  let holdsECharts = false;
   for (const source of mapSources(outDir, entry.file)) {
     modules.push(repoPath(source));
     const at = source.lastIndexOf(ISSUE_PAGE_DIR);
     if (at !== -1) issuePageModules.push(source.slice(at + ISSUE_PAGE_DIR.length));
-    if (ECHARTS_DIRS.some((dir) => source.includes(dir))) holdsECharts = true;
   }
   return {
     key,
@@ -80,7 +73,6 @@ function readChunk(outDir: string, manifest: Map<string, ManifestChunk>, key: st
     bytes: statSync(join(outDir, entry.file)).size,
     issuePageModules,
     modules,
-    holdsECharts,
   };
 }
 
@@ -111,12 +103,12 @@ export function routeChunkRule(
   const breaks: string[] = [];
   const lines: string[] = [];
   if (routes.length === 0) {
-    breaks.push("rule (5): the route list holds no route, so the rule reads nothing");
+    breaks.push("rule (4): the route list holds no route, so the rule reads nothing");
   }
 
   const entries = htmlEntryKeys(manifest);
   if (entries.length === 0) {
-    breaks.push("rule (5): the manifest names no HTML entry chunk, so the rule reads no route");
+    breaks.push("rule (4): the manifest names no HTML entry chunk, so the rule reads no route");
   }
   const { staticKeys, pages } = routePageChunks(manifest, routes, modulesOf);
   const isStaticKey = new Set(staticKeys);
@@ -130,27 +122,27 @@ export function routeChunkRule(
     if (load === "lazy") {
       if (isStatic) {
         breaks.push(
-          `rule (5): route ${id} is lazy, but ${src} is in ${file}, which the HTML entry chunk imports statically, so the first load downloads its page`
+          `rule (4): route ${id} is lazy, but ${src} is in ${file}, which the HTML entry chunk imports statically, so the first load downloads its page`
         );
       } else if (file === undefined) {
         breaks.push(
-          `rule (5): route ${id} is lazy, but ${src} is in the source map of no chunk the HTML entry chunk reaches`
+          `rule (4): route ${id} is lazy, but ${src} is in the source map of no chunk the HTML entry chunk reaches`
         );
       }
     } else {
       if (dynamicEntryKey(manifest, src) !== null) {
         breaks.push(
-          `rule (5): route ${id} is eager, but ${src} is a dynamic entry of the manifest, so its page is a chunk of its own`
+          `rule (4): route ${id} is eager, but ${src} is a dynamic entry of the manifest, so its page is a chunk of its own`
         );
       }
       if (!isStatic) {
         breaks.push(
-          `rule (5): route ${id} is eager, but ${src} is in the source map of no chunk the HTML entry chunk imports statically, itself included`
+          `rule (4): route ${id} is eager, but ${src} is in the source map of no chunk the HTML entry chunk imports statically, itself included`
         );
       }
     }
     if (file !== undefined && breaks.length === broke) {
-      lines.push(`rule (5): route ${id} ${load} ${src} in ${file}`);
+      lines.push(`rule (4): route ${id} ${load} ${src} in ${file}`);
     }
   }
   return { breaks, lines };
@@ -166,10 +158,6 @@ function main(outDir: string): number {
   if (newPage === null) breaks.push(`no dynamic entry chunk has the src ${NEW_PAGE_SRC}`);
   const dashboard = dynamicEntryKey(manifest, DASHBOARD_SRC);
   if (dashboard === null) breaks.push(`no dynamic entry chunk has the src ${DASHBOARD_SRC}`);
-  const delivery = dynamicEntryKey(manifest, DELIVERY_SRC);
-  if (delivery === null) {
-    breaks.push(`rule (4): no dynamic entry chunk has the src ${DELIVERY_SRC}`);
-  }
 
   const lazyPages = new Set([newPage, dashboard].filter((key) => key !== null));
   const read = new Map<string, Chunk>();
@@ -229,46 +217,6 @@ function main(outDir: string): number {
         }
       }
     }
-  }
-
-  const echartsChunks = [...manifest]
-    .filter(([, entry]) => entry.file.endsWith(".js"))
-    .map(([key]) => key)
-    .sort()
-    .map(chunkOf)
-    .filter((chunk) => chunk.holdsECharts);
-  printSet("(4) The ECharts chunks", echartsChunks);
-  if (echartsChunks.length === 0) {
-    breaks.push(
-      `rule (4): no chunk's source map lists a module below ${ECHARTS_DIRS.join(" or ")}, though the Delivery page draws its timeline with ECharts`
-    );
-  }
-  if (delivery !== null) {
-    const deliveryName = chunkName(chunkOf(delivery));
-    const outside = closure(manifest, entries, allImports, new Set([delivery]));
-    for (const chunk of echartsChunks.filter(({ key }) => outside.includes(key))) {
-      const importers = outside
-        .filter((key) => {
-          const entry = manifest.get(key);
-          return entry !== undefined && allImports(entry).includes(chunk.key);
-        })
-        .map((key) => chunkName(chunkOf(key)));
-      breaks.push(
-        `rule (4): ${chunkName(chunk)}, ${chunk.bytes} bytes, holds ECharts and ${
-          importers.length === 0
-            ? "is an entry chunk"
-            : `is imported by ${importers.join(", ")}, which the entry chunks reach without entering the Delivery page's chunk, ${deliveryName}`
-        }`
-      );
-    }
-  }
-  const echartsBytes = totalBytes(echartsChunks);
-  if (echartsBytes > ECHARTS_MAX_BYTES) {
-    breaks.push(
-      `rule (4): the ECharts chunks hold ${echartsBytes} bytes, more than ${ECHARTS_MAX_BYTES}: ${echartsChunks
-        .map((chunk) => `${chunkName(chunk)}, ${chunk.bytes} bytes`)
-        .join("; ")}`
-    );
   }
 
   const routeRule = routeChunkRule(manifest, ROUTES, (key) => chunkOf(key).modules);

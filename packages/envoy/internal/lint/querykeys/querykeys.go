@@ -27,7 +27,14 @@ var Analyzer = &analysis.Analyzer{
 var Exceptions = map[string]string{
 	"session": "the global parameter openapi.go adds to every operation (actingPerson)",
 	"cursor":  "read only to refuse it, 400 INVALID_QUERY (parseIssuePage)",
+
+	"component":    deliveryViewKey,
+	"deployed":     deliveryViewKey,
+	"parent_agent": deliveryViewKey,
+	"rework":       deliveryViewKey,
 }
+
+const deliveryViewKey = "a key of a delivery live view's query, which no route takes (parseDeliverySelection)"
 
 var ReadsThroughAHelper = []string{
 	`artifacts.go: FormValue(field)`,

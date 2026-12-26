@@ -59,6 +59,7 @@ type Reconcile struct {
 	clock             reconcileClock
 	parentReadEvery   time.Duration
 	buildCommit       string
+	warnedRuns        map[warnedProductionRun]struct{}
 	log               *slog.Logger
 }
 
@@ -117,7 +118,7 @@ func (r *Reconcile) FirstPassAtStart() *Reconcile {
 // TickEvery makes Run tick on interval rather than ReconcileInterval, for an end-to-end test
 // whose window is seconds rather than minutes (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, under
 // the test hooks). A non-positive interval leaves the default in place. A deployment never sets
-// it: five minutes is what the Delivery page's freshness row promises.
+// it.
 func (r *Reconcile) TickEvery(interval time.Duration) *Reconcile {
 	r.interval = interval
 	return r
@@ -293,6 +294,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)
 	}
+	record("warn of deploy runs that count as no deploy", r.warnOfRunsThatCountAsNoDeploy(ctx, settings, now))
 	recordRead("attribute merged pull requests to deploys", r.reconcileDeployAttribution(ctx))
 	if written, err := RecordDeployedEvents(ctx, r.pool, settings, r.events); err != nil {
 		record("record issue.deployed events", err)
