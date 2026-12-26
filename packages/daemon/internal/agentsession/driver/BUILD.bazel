@@ -252,7 +252,10 @@ go_test_part(
         args = ["-test.run", anchored(tests)],
         deadline = 60,
         shared = True,
-        visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+        visibility = [
+            "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+            "//packages/daemon/internal/agentsession/e2e:__pkg__",
+        ],
     )
     for name, tests in [
         ("driver_turns_test", TURN_TESTS[::2]),

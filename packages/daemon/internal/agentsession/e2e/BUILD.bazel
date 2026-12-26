@@ -851,7 +851,7 @@ go_control_run_test(
     message = "the metering-gap request went to \"small\", want big",
     patch = "controls/measure-tail-by-index.patch",
     services = ["postgres"],
-    test = "//packages/daemon/internal/agentsession/driver:driver_test",
+    test = "//packages/daemon/internal/agentsession/driver:driver_turns_test",
 )
 
 # keep
@@ -865,7 +865,7 @@ go_control_run_test(
     message = "want soft, after a shake that left the request too large",
     patch = "controls/accept-ineffective-shake.patch",
     services = ["postgres"],
-    test = "//packages/daemon/internal/agentsession/driver:driver_test",
+    test = "//packages/daemon/internal/agentsession/driver:driver_state_test",
 )
 
 # keep
