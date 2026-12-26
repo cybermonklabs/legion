@@ -1183,6 +1183,7 @@ bun_script_test(
 )
 
 _MULTIPROCESS_DATA = _BUILT_DATA + [
+    "BUILD.bazel",
     ":e2e_harness_data",
     "//packages/contracts:dist",
 ]
