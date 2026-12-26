@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "legion-atefake_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/atefake/cmd/legion-atefake",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/atefake",
+        "@dev_ate_go_substrate//api/ateapi/v1:ateapi",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_google_protobuf//encoding/protojson",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+go_binary(
+    name = "legion-atefake",
+    embed = [":legion-atefake_lib"],
+    visibility = ["//visibility:public"],
+)

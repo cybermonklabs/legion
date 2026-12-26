@@ -118,6 +118,7 @@ bun run docs:dev
 | Path | What it holds |
 | --- | --- |
 | `packages/daemon/` | The Legion daemon and the `legion` CLI, in Go, with the role prompts the binary embeds, and the worker image's Dockerfile. |
+| `packages/atefake/` | A local Agent Substrate test server and the `legion-atefake` command. |
 | `packages/envoy/` | Go: the Envoy listener, Dispatch's server (`cmd/dispatch`), the Secrets Broker (`cmd/cipherd`) and its `agent-secrets` clients. |
 | `packages/dispatch/` | Dispatch's web app, in React, which Dispatch's server serves. |
 | `packages/proof-editor/` | Dispatch's document editor, copied from [proof-sdk](https://github.com/EveryInc/proof-sdk). |
@@ -174,6 +175,43 @@ bazel/test-inventory.sh                                      # check every track
 go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change (needs Docker and Bun; its tsc row copies each side's tree, untracked files and installed node_modules included, the head's beside it, which for --head HEAD is beside the checkout, whose parent must be writable, and the base's beside its worktree in the report's temporary directory, so both places need room for a copy; the row removes each copy when it ends, but an interrupted run, or a row the report stops waiting for, leaves the head's copy behind, a .quality-tsc-twin-* directory, which `rm -rf ../.quality-tsc-twin-*` run in the checkout removes, and an interrupted run also leaves that temporary directory, a quality-run-* directory under $TMPDIR, else /tmp, with the base worktree and the base's copy in it, which `rm -rf "${TMPDIR:-/tmp}"/quality-run-*` and then `git worktree prune` in the checkout remove)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
+
+### Exercise actor lifecycle calls locally
+
+`legion-atefake` runs trusted test commands as local processes, not as isolated virtual machines.
+Start the server on loopback, then create and run an actor from a second terminal:
+
+```sh
+go -C packages/atefake run ./cmd/legion-atefake serve --listen 127.0.0.1:8543 --state "$(mktemp -d)"
+```
+
+```sh
+go -C packages/atefake run ./cmd/legion-atefake ctl create --actor demo
+go -C packages/atefake run ./cmd/legion-atefake ctl resume --actor demo
+go -C packages/atefake run ./cmd/legion-atefake ctl suspend --actor demo
+go -C packages/atefake run ./cmd/legion-atefake ctl get --actor demo
+```
+
+Pass `serve --config FILE` to define template commands and worker slots. For example,
+`{"templates":{"local":{"command":["sleep","60"]}},"workers":{"local":{"class":"test"}}}`
+defines one command and one labeled worker. The command receives the paths `ATEFAKE_SHARE`,
+`ATEFAKE_VOLUME` and `ATEFAKE_METADATA`. The last path stands in for the guest's SystemInfo mount,
+with `actor-name`, `atespace`, `actor-uid` and `activation-uid` files.
+
+On Linux the server uses a delegated cgroup v2 directory when available; set `cgroup_root` in the
+configuration to require one. Without it, suspend stops the process group, so it cannot freeze
+children that leave the group. A warm resume keeps memory while that local process is alive.
+Once the process dies, the fake can start a new process with the same volume, but it cannot
+restore a dead process's memory. Egress policies are recorded, not enforced.
+
+`ctl drain --worker NAME` stops new placement on that worker without signaling its actors.
+Use `ctl terminate --worker NAME` to simulate worker shutdown.
+It sends `SIGTERM` to the worker's actors and stops any that remain assigned when the shutdown budget expires.
+Use `serve --termination-budget` to shorten the budget in a test.
+
+Tests in another Go workspace can import `github.com/sjawhar/legion/atefake`. Add the fork
+replacement from `packages/atefake/go.mod` to the consuming module or workspace: Go does not
+apply a dependency's replacements.
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `packages/daemon/internal/prompts/roles/pod.md` keeps in the pod the tests and files a role
