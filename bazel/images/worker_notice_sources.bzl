@@ -16,6 +16,29 @@ def _github_pin(pin):
         fail("expected a GitHub tool pin, got %s" % pin)
     return (repo, "v" + version)
 
+# Bazel's own downloader gives eight attempts inside about fourteen seconds against a sustained
+# 5xx, which is below the floor every retry of this repository's CI keeps: at least five attempts,
+# the last starting at least 120 seconds after the first. Neither
+# --http_connector_retry_max_timeout nor --experimental_repository_downloader_retries moves that,
+# so the ladder is here, on the same 10/20/40/80 waits the Dockerfiles' retry() uses. A warm
+# repository cache answers from disk and reaches none of this.
+_WAITS = [10, 20, 40, 80]
+
+def _download(ctx, url, output, sha256):
+    for attempt in range(len(_WAITS) + 1):
+        if ctx.download(
+            url = url,
+            output = output,
+            sha256 = sha256,
+            # A new ref must prove its bytes even when the old ref used the same digest.
+            canonical_id = url,
+            allow_fail = True,
+        ).success:
+            return
+        if attempt < len(_WAITS):
+            ctx.execute(["sleep", str(_WAITS[attempt])], timeout = _WAITS[attempt] + 10)
+    fail("worker notice source did not download after %d attempts: %s" % (len(_WAITS) + 1, url))
+
 def _worker_notice_sources_impl(ctx):
     pins = _docker_args(ctx.read(ctx.attr.dockerfile))
     cli_manifest = json.decode(ctx.read(ctx.attr.codegraph_install))
@@ -110,13 +133,7 @@ def _worker_notice_sources_impl(ctx):
             if len(sha256) != 64:
                 fail("worker notice source requires a SHA-256: " + url)
             files.append(output)
-            ctx.download(
-                url = url,
-                output = output,
-                sha256 = sha256,
-                # A new ref must prove its bytes even when the old ref used the same digest.
-                canonical_id = url,
-            )
+            _download(ctx, url, output, sha256)
     ctx.file("BUILD.bazel", """
 load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")
 pkg_files(
