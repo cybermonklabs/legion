@@ -39,6 +39,10 @@ type explainedStatement struct {
 	plan explainedPlan
 }
 
+func tracerControl(bounds *taskProgressBounds) map[string]bool {
+	return map[string]bool{bounds.beginQuery(): true, "commit": true, "rollback": true}
+}
+
 type loopTracer struct {
 	control map[string]bool
 	armed   atomic.Bool
@@ -248,9 +252,9 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	keys := seedCountedIssues(t, database, 1000)
 	requireTaskOwed(t, database, "once the counted issues have committed,")
 
-	tracer := &loopTracer{control: map[string]bool{taskProgressLimits.beginQuery(): true, "commit": true, "rollback": true}}
+	bounds := publishBoundsOff(testwait.UntilGiveUp(t))
+	tracer := &loopTracer{control: tracerControl(bounds)}
 	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer })
-	// Initialize the pool's connection and cancellation channel outside the bubble.
 	conn, err := traced.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("open the traced connection: %v", err)
@@ -266,7 +270,7 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 		})
 		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		waits := make(chan loopWait, 64)
-		service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
+		service.taskProgressTest = &taskProgressTest{bounds: bounds, waiting: recordWaits(service, waits)}
 		loop := runTaskProgressLoopIn(t, context.WithValue(t.Context(), loopMark{}, true), service)
 		lastWait := func() loopWait {
 			synctest.Wait()
@@ -292,7 +296,6 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 		}
 
 		fake.Advance(time.Hour)
-		// This sleep advances only the bubble's clock. Wait for any work it woke to finish.
 		time.Sleep(time.Minute + 5*time.Second)
 		synctest.Wait()
 		if sent := tracer.statements()[boot:]; len(sent) != 0 {
@@ -367,8 +370,10 @@ func TestAPassReadsTheOwedRowsAPageAtATime(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `analyze task_progress_owed`); err != nil {
 		t.Fatalf("read the owed rows' statistics: %v", err)
 	}
-	tracer := &loopTracer{control: map[string]bool{taskProgressLimits.beginQuery(): true, "commit": true, "rollback": true}}
+	bounds := publishBoundsOff(testwait.UntilGiveUp(t))
+	tracer := &loopTracer{control: tracerControl(bounds)}
 	service, _ := taskProgressService(t, storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer }))
+	service.taskProgressTest = &taskProgressTest{bounds: bounds}
 	tracer.armed.Store(true)
 	passed := make(chan bool, 1)
 	go func() { passed <- service.ReconcileTaskProgress(context.WithValue(ctx, loopMark{}, true)) }()
@@ -432,7 +437,7 @@ func TestTheStepThatOwesTheStampsOfAnotherRuleReadsThemThroughTheirIndex(t *test
 	if err := database.Pool.QueryRow(ctx, `select count(distinct issue_key) from task_progress_owed`).Scan(&owed); err != nil || owed != 600 {
 		t.Fatalf("after the step %d issues are owed (%v), want the 600 a stamp of another rule vouches for", owed, err)
 	}
-	control := map[string]bool{taskProgressLimits.beginQuery(): true, "commit": true, "rollback": true}
+	control := tracerControl(&taskProgressLimits)
 	var pages []loopStatement
 	for _, statement := range tracer.statements() {
 		if !control[statement.sql] {

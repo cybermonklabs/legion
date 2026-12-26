@@ -102,7 +102,6 @@ func reportLatencyPercentiles(b *testing.B, latencies []time.Duration) time.Dura
 	return percentileOf(latencies, 50)
 }
 
-// percentileOf is the percentile'th percentile of sorted, which holds at least one value.
 func percentileOf(sorted []time.Duration, percentile int) time.Duration {
 	return sorted[min(len(sorted)*percentile/100, len(sorted)-1)]
 }
@@ -136,6 +135,7 @@ func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, m
 	deps.Settle = time.Hour
 	service := New(deps)
 	testcleanup.Add(b, func() {
+		drainToGiveUp(b, service)
 		if err := docstest.Shutdown(b, context.Background(), service); err != nil {
 			b.Errorf("shut the document service down: %v", err)
 		}

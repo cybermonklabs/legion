@@ -15,16 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	StallWarning = 250 * time.Millisecond
-	Base         = 3 * time.Second
-	Extension    = 3 * time.Second
-	Poll         = 250 * time.Millisecond
-	Drain        = 30 * time.Second
-	OwnHoldBound = 5 * time.Second
-)
+const StallWarning = 250 * time.Millisecond
 
 type Warning struct {
 	PendingFor      time.Duration
@@ -42,8 +36,8 @@ func (w Warning) heldFor() time.Duration {
 	return min(w.PendingFor, w.At.Sub(w.HolderSince))
 }
 
-func (w Warning) ownHold(ownDatabase string) bool {
-	return w.heldFor() >= OwnHoldBound && w.Named && w.Database == ownDatabase
+func (w Warning) heldIn(database string) bool {
+	return w.Named && w.Database == database
 }
 
 func FromLine(line string) Warning {
@@ -111,70 +105,26 @@ func Wait[T any](t *testing.T, what string, arrived <-chan T, warnings func() []
 	return wait(t, what, arrived, NewWatch(t, warnings, ownDatabase, probe), detail)
 }
 
-type judge interface {
-	Failure(what string) string
-}
-
-func wait[T any](t *testing.T, what string, arrived <-chan T, watch judge, detail func() string) T {
+func wait[T any](t *testing.T, what string, arrived <-chan T, watch *Watch, detail func() string) T {
 	t.Helper()
-	ticker := time.NewTicker(Poll)
-	defer ticker.Stop()
-	for {
+	var result T
+	watch.Poll(t, what, detail, func() bool {
 		select {
-		case result := <-arrived:
-			return result
-		case <-ticker.C:
-			failure := watch.Failure(what)
-			if failure == "" {
-				continue
-			}
-			select {
-			case result := <-arrived:
-				return result
-			default:
-			}
-			if detail != nil {
-				failure += "\n" + detail()
-			}
-			t.Fatal(failure)
-			var none T
-			return none
+		case result = <-arrived:
+			return true
+		default:
+			return false
 		}
-	}
-}
-
-func poll(t *testing.T, watch judge, what string, every time.Duration, detail func() string, condition func() bool) {
-	t.Helper()
-	for !condition() {
-		if failure := watch.Failure(what); failure != "" {
-			if condition() {
-				return
-			}
-			if detail != nil {
-				failure += "\n" + detail()
-			}
-			t.Fatal(failure)
-		}
-		time.Sleep(every)
-	}
-}
-
-func drainOf(t *testing.T) time.Time {
-	if deadline, ok := t.Deadline(); ok {
-		return deadline.Add(-Drain)
-	}
-	return time.Time{}
+	})
+	return result
 }
 
 type Watch struct {
-	warnings func() []Warning
-	probe    Querier
-	began    time.Time
-	before   int
-	seen     int
-	rose     time.Time
-	drain    time.Time
-	current  state
+	warnings    func() []Warning
+	ownDatabase string
+	probe       Querier
+	reading     context.Context
+	before      int
 }
 
 type Querier interface {
@@ -183,124 +133,72 @@ type Querier interface {
 
 func NewWatch(t *testing.T, warnings func() []Warning, ownDatabase string, probe Querier) *Watch {
 	t.Helper()
-	now := time.Now()
-	return &Watch{warnings: warnings, probe: probe, began: now, before: len(warnings()), rose: now, drain: drainOf(t),
-		current: state{ownDatabase: ownDatabase}}
+	return &Watch{warnings: warnings, ownDatabase: ownDatabase, probe: probe, reading: testwait.ReadingContext(t), before: len(warnings())}
 }
 
-func (w *Watch) Failure(what string) string {
-	now := time.Now()
-	if since := w.warnings()[w.before:]; len(since) > w.seen {
-		w.current.warnings += len(since) - w.seen
-		w.seen = len(since)
-		w.current.last = since[len(since)-1]
-		w.rose = now
-	}
-	w.observe(now)
-	elapsed := w.current.elapsed.Round(time.Millisecond)
-	if !w.drain.IsZero() && !now.Before(w.drain) {
-		return fmt.Sprintf("%s did not arrive in the %v the run had left; the event horizon's newest stall warning was %s",
-			what, elapsed, w.current.lastText())
-	}
-	verdict := verdictOf(w.current)
-	var probed string
-	if (verdict == noSignal || verdict == signalStopped) && w.probe != nil {
-		switch held, found, err := readHolder(w.probe); {
-		case err != nil:
-			probed = fmt.Sprintf("; reading the database's oldest event writer failed too: %v", err)
-		case !found:
-			probed = "; and no event write of the database is open now"
-		default:
-			held.Text = "(read by the wait itself, the horizon's warning not yet logged) " + held.Text
-			w.current.warnings++
-			w.current.last = held
-			w.rose = now
-			w.observe(now)
-			verdict = verdictOf(w.current)
-		}
-	}
-	switch verdict {
-	case noSignal:
-		return fmt.Sprintf("%s did not arrive in %v, and the event horizon never said it was held back by an open transaction%s",
-			what, elapsed, probed)
-	case signalStopped:
-		return fmt.Sprintf("%s did not arrive in %v, and the event horizon stopped saying it was held back %v ago%s; its newest stall warning was %s",
-			what, elapsed, w.current.sinceNewWarning.Round(time.Millisecond), probed, w.current.lastText())
-	case ownHold:
-		return fmt.Sprintf("%s did not arrive in %v, and the event horizon says a client of the test's own database %s (%s) has held it back for %v; its newest stall warning was %s",
-			what, elapsed, w.current.ownDatabase, w.current.last.Client, w.current.last.heldFor(), w.current.lastText())
-	}
-	return ""
-}
-
-func (w *Watch) observe(now time.Time) {
-	w.current.elapsed = now.Sub(w.began)
-	w.current.sinceNewWarning = now.Sub(w.rose)
-}
-
-func (w *Watch) Poll(t *testing.T, what string, every time.Duration, detail func() string, condition func() bool) {
+func NewWatchInProcess(t *testing.T, own *store.Store) *Watch {
 	t.Helper()
-	poll(t, w, what, every, detail, condition)
+	return &Watch{ownDatabase: own.Pool.Config().ConnConfig.Database, probe: own.Pool, reading: testwait.ReadingContext(t)}
 }
 
-type InProcessWatch struct {
-	probe       Querier
-	ownDatabase string
-	began       time.Time
-	drain       time.Time
-	read        time.Time
-	readErr     error
-	held        Warning
-	heldAt      time.Time
+// String is the watch's account of the horizon, which a wait that gave up prints as its last
+// reading. A watch that reads warnings says how many stall warnings the horizon has logged since
+// the watch began, none included, and names the newest, which names the holder from the horizon's
+// own diagnosis. A watch with a probe then reads the database's oldest event writer itself, as
+// the hold stands at the give-up, or says what that read failed with. A holder in the test's own
+// database is named as one, with its client and how long its transaction had stood.
+func (w *Watch) String() string {
+	var account []string
+	if w.warnings != nil {
+		account = append(account, w.warned())
+	}
+	if w.probe != nil {
+		account = append(account, w.holder())
+	}
+	return strings.Join(account, "; ")
 }
 
-func NewWatchInProcess(t *testing.T, own *store.Store) *InProcessWatch {
+func (w *Watch) warned() string {
+	since := w.warnings()[w.before:]
+	account := fmt.Sprintf("the event horizon logged %d stall warnings while the test waited", len(since))
+	if len(since) == 0 {
+		return account
+	}
+	newest := since[len(since)-1]
+	if newest.heldIn(w.ownDatabase) {
+		account += fmt.Sprintf("; the newest names a client of the test's own database %s (%s) whose transaction had held it back for %v",
+			w.ownDatabase, newest.Client, newest.heldFor())
+	}
+	return account + "; the newest: " + newest.Text
+}
+
+func (w *Watch) holder() string {
+	held, found, err := readHolder(w.reading, w.probe)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("reading the database's oldest event writer failed: %v", err)
+	case !found:
+		return "no event write of the database is open now"
+	case held.heldIn(w.ownDatabase):
+		return fmt.Sprintf("the database's oldest event writer is a client of the test's own database %s (%s) whose transaction had stood for %v: %s",
+			w.ownDatabase, held.Client, held.heldFor().Round(time.Millisecond), held.Text)
+	}
+	return "the database's oldest event writer is " + held.Text
+}
+
+func (w *Watch) Poll(t *testing.T, what string, detail func() string, condition func() bool) {
 	t.Helper()
-	return newInProcessWatch(t, own.Pool.Config().ConnConfig.Database, own.Pool)
-}
-
-func newInProcessWatch(t *testing.T, ownDatabase string, probe Querier) *InProcessWatch {
-	return &InProcessWatch{probe: probe, ownDatabase: ownDatabase, began: time.Now(), drain: drainOf(t)}
-}
-
-func (w *InProcessWatch) Failure(what string) string {
-	now := time.Now()
-	elapsed := now.Sub(w.began).Round(time.Millisecond)
-	if !w.drain.IsZero() && !now.Before(w.drain) {
-		newest := "none: no read since the wait began found an event write of the database open"
-		if !w.heldAt.IsZero() {
-			newest = fmt.Sprintf("read %v before this failure, when that holder had held its transaction id for %v: %s",
-				now.Sub(w.heldAt).Round(time.Millisecond), w.held.PendingFor.Round(time.Millisecond), w.held.Text)
+	returned := false
+	defer func() {
+		if !returned && detail != nil {
+			t.Log(detail())
 		}
-		failure := fmt.Sprintf("%s did not arrive in the %v the run had left; the newest event writer the wait read of the database was %s",
-			what, elapsed, newest)
-		if w.readErr != nil {
-			failure += fmt.Sprintf("; its last read of the holder failed: %v", w.readErr)
-		}
-		return failure
-	}
-	if now.Sub(w.began) < Base || now.Sub(w.read) < Poll || (!w.heldAt.IsZero() && now.Sub(w.heldAt) < Extension) {
-		return ""
-	}
-	w.read = now
-	held, found, err := readHolder(w.probe)
-	w.readErr = err
-	if !found {
-		return ""
-	}
-	w.held, w.heldAt = held, now
-	if !held.ownHold(w.ownDatabase) {
-		return ""
-	}
-	return fmt.Sprintf("%s did not arrive in %v, and a client of the test's own database %s (%s) has held the event horizon back for %v, by the wait's own read of the database's oldest event writer: %s",
-		what, elapsed, w.ownDatabase, held.Client, held.heldFor(), held.Text)
+	}()
+	testwait.Until(t, what, func() (*Watch, bool) { return w, condition() })
+	returned = true
 }
 
-const probeTimeout = 2 * time.Second
-
-func readHolder(db Querier) (Warning, bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-	defer cancel()
+func readHolder(ctx context.Context, db Querier) (Warning, bool, error) {
 	var kind, state, application, database, query string
 	var pid int32
 	var started *time.Time
@@ -356,43 +254,6 @@ func (r closingRow) Scan(dest ...any) error {
 func WaitInProcess[T any](t *testing.T, what string, arrived <-chan T, own *store.Store) T {
 	t.Helper()
 	return wait(t, what, arrived, NewWatchInProcess(t, own), nil)
-}
-
-type state struct {
-	elapsed         time.Duration
-	sinceNewWarning time.Duration
-	warnings        int
-	last            Warning
-	ownDatabase     string
-}
-
-func (s state) lastText() string {
-	if s.warnings == 0 {
-		return "(none since the wait began)"
-	}
-	return s.last.Text
-}
-
-type verdict int
-
-const (
-	waitOn verdict = iota
-	noSignal
-	signalStopped
-	ownHold
-)
-
-func verdictOf(s state) verdict {
-	switch {
-	case s.warnings > 0 && s.last.ownHold(s.ownDatabase):
-		return ownHold
-	case s.warnings == 0 && s.elapsed >= Base:
-		return noSignal
-	case s.warnings > 0 && s.sinceNewWarning >= Extension:
-		return signalStopped
-	default:
-		return waitOn
-	}
 }
 
 type FirstFrame struct {
@@ -459,5 +320,5 @@ func persistedThrough(ctx context.Context, horizon *events.Horizon, newest int64
 
 func PollInProcess(t *testing.T, what string, own *store.Store, condition func() bool) {
 	t.Helper()
-	poll(t, NewWatchInProcess(t, own), what, 10*time.Millisecond, nil, condition)
+	NewWatchInProcess(t, own).Poll(t, what, nil, condition)
 }

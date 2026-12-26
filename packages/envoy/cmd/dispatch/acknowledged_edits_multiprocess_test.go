@@ -1119,8 +1119,13 @@ func awaitReceived(t *testing.T, editor *docstest.Peer, marker string) {
 
 func awaitNoSettlementOwed(t *testing.T, pair *dispatchPair, artifactID string) {
 	t.Helper()
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "the document's owed settlement to commit", func() (string, bool) {
-		return "owed", !settlementOwed(t, pair.database, artifactID)
+		owed, err := trySettlementOwed(reading, pair.database, artifactID)
+		if err != nil {
+			return err.Error(), false
+		}
+		return "owed", !owed
 	})
 }
 

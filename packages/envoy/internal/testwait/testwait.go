@@ -229,6 +229,31 @@ func Context(t testing.TB) context.Context {
 	return ctx
 }
 
+// ReadingContext gives the context a wait's readings run under. A wait asks once more after the
+// moment it gives up and prints that last reading, so a reading under Context, whose deadline is
+// that moment, would fail in the one attempt the give-up prints. This one ends CleanupShare later,
+// still inside the binary's own alarm, and bounds no wait; under -timeout 0 it is Context's. It is
+// here rather than in one package because the waits of several packages read through it.
+func ReadingContext(t testing.TB) context.Context {
+	end, bounded := GiveUpAt(t)
+	if !bounded {
+		return Context(t)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), end.Add(CleanupShare()))
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// MainReadingContext is ReadingContext for a reading of InHelper's, whose code has no t: it ends
+// CleanupShare after MainGiveUpAt, and the caller cancels it once the wait returns.
+func MainReadingContext() (context.Context, context.CancelFunc) {
+	end, bounded := MainGiveUpAt()
+	if !bounded {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithDeadline(context.Background(), end.Add(CleanupShare()))
+}
+
 func Span(t testing.TB, d time.Duration, why string) {
 	t.Helper()
 	requireWhy(t, "Span", why, whyNoProofReaches)

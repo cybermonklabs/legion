@@ -6,8 +6,7 @@ defect_causes_test.go 1 pending
 document_gone_test.go 1 pending
 graph_cost_test.go 1 pending
 main_test.go 3 pending
-memory_harness_test.go 1 pending
-multiprocess_test.go 34 pending
+multiprocess_test.go 22 pending
 nats_unreachable_test.go 3 pending
 one_answer_test.go 5 pending
 person_drop_test.go 1 pending
@@ -20,5 +19,5 @@ stream_owner_multiprocess_test.go 1 pending
 twobuild_nodes_test.go 1 pending
 twobuild_owner_lock_test.go 1 pending
 twobuild_previous_cli_test.go 3 pending
-twobuild_transition_test.go 4 pending
+twobuild_transition_test.go 2 pending
 write_cost_test.go 1 pending

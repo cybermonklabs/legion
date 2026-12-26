@@ -59,7 +59,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 		write.lost, write.lostVerdict = nil, true
 		return
 	}
-	ctx, cancel := s.clock.WithTimeout(context.Background(), publishedLossTimeout)
+	ctx, cancel := s.clock.WithTimeout(context.Background(), max(publishedLossTimeout, s.roomQueries.answerWait()))
 	defer cancel()
 	rooms, err := s.store.Pool.Rooms()
 	if err != nil {

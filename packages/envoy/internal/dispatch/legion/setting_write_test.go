@@ -267,15 +267,31 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 	repoint := func(t *testing.T, named *fakeDaemon) (*intakeRig, *fakeDaemon) {
 		t.Helper()
 		rig := newIntakeRig(t)
+		rig.windowed(testwait.UntilGiveUp(t))
 		daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 		seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 		rig.start()
-		rig.awaitStartingRead("INFRA")
+		reads := testwait.Until(t, "INFRA's starting read to be recorded", func() (wholeReadsReading, bool) {
+			reads, err := wholeReadsOn(rig.reading, rig.database, "INFRA")
+			return wholeReadsReading{Reads: reads, Err: err}, err == nil && len(reads) >= 1
+		}).Reads
+		requireWholeRead(t, reads[0], ReadReasonStart, true)
+		lines := testwait.Until(t, "the log line of INFRA's starting read", func() ([]map[string]any, bool) {
+			lines := rig.logRecords(wholeReadLine)
+			return lines, len(lines) >= 1
+		})
+		if line := lines[0]; line["level"] != "INFO" || line["project"] != "INFRA" || line["reason"] != ReadReasonStart || line["ok"] != true {
+			t.Fatalf("the starting read's line = %v, want INFO for project INFRA, reason %s and ok", line, ReadReasonStart)
+		}
+		rig.clock.advance(ReadRetryAfter + time.Second)
 		if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
 			t.Fatalf("point INFRA at a second URL: %v", err)
 		}
 		rig.wakeUp()
-		rig.awaitWholeReads(2)
+		testwait.Until(t, "the write's wake to read the daemon behind the second URL", func() (wholeReadsReading, bool) {
+			reads, err := wholeReadsOn(rig.reading, rig.database, "INFRA")
+			return wholeReadsReading{Reads: reads, Err: err}, err == nil && len(reads) >= 2
+		})
 		return rig, daemon
 	}
 
@@ -297,8 +313,9 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 		rig.clock.advance(ReadRetryAfter + time.Second)
 		rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "merging")))
 		rig.settled()
-		rig.waitFor(20*time.Second, func() bool { return alias.served() >= 2 }, func() string {
-			return fmt.Sprintf("the daemon behind the second URL served %d reads after the message of its store, want the failed starting read and the read the message called for", alias.served())
+		testwait.Until(t, "the daemon behind the second URL to serve the read the message of its store called for after its failed starting read", func() (int, bool) {
+			served := alias.served()
+			return served, served >= 2
 		})
 		release()
 		rig.awaitWholeReads(3)
@@ -346,6 +363,7 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 			t.Fatalf("INFRA's cursor is %s, want the store %s, the store %s dropped, and a read that a call no message makes would make now",
 				cursorOf(t, rig.database, "INFRA"), namedStore, rigStateID)
 		}
+		deferredBefore, madeBefore := rig.clock.deferrals()
 
 		rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "merging")))
 		rig.settled()
@@ -353,6 +371,10 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 		reads = wholeReadsOf(t, rig.database, "INFRA")
 		requireWholeRead(t, reads[len(reads)-1], ReadReasonRetry, true)
 		rig.drained("INFRA")
+		if deferred, made := rig.clock.deferrals(); deferred != deferredBefore || made != madeBefore {
+			t.Errorf("the intake deferred %d calls and made %d of them by then, want %d and %d, as before the message: a deferred call makes a read of its own",
+				deferred, made, deferredBefore, madeBefore)
+		}
 		if served := named.served(); served != 2 {
 			t.Errorf("the daemon the setting names served %d reads, want its starting read and the owed read the message made: the message called for more than the owed read", served)
 		}
@@ -385,6 +407,7 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 		named.lagsNext(lasts)
 		release := named.holds(t)
 		rig.clock.advance(ReadRetryAfter + time.Second)
+		deferredBefore, madeBefore := rig.clock.deferrals()
 		lock, err := rig.database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatalf("open the transaction that holds INFRA's cursor: %v", err)
@@ -396,29 +419,37 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 		for i := range burst {
 			rig.publish("INFRA", change(11+i, "INFRA-1", moved("phase", "merging")))
 		}
-		rig.waitFor(20*time.Second, func() bool {
-			info := rig.consumerInfo()
-			return info.NumPending == 0 && info.NumAckPending == burst
-		}, func() string {
-			return fmt.Sprintf("the burst did not reach the intake while INFRA's cursor was held: %+v", rig.consumerInfo())
-		})
 		keyedThrough(t, rig, "BURSTFENCE")
+		last := rig.lastStreamSeq()
 		if err := lock.Rollback(t.Context()); err != nil {
 			t.Fatalf("let INFRA's cursor go: %v", err)
 		}
-		rig.settled()
-		rig.waitFor(20*time.Second, func() bool { return named.served() >= 2 }, func() string {
-			return fmt.Sprintf("the daemon the setting names served %d reads after the burst, want the failed starting read and the read the burst called for", named.served())
+		testwait.Until(t, fmt.Sprintf("the intake to acknowledge every message through stream sequence %d while the read the burst called for waits for the daemon", last), func() (string, bool) {
+			info, err := rig.durableInfoOn(rig.reading)
+			if err != nil {
+				return err.Error(), false
+			}
+			return fmt.Sprintf("%+v", info), info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0
+		})
+		testwait.Until(t, "the daemon the setting names to serve the read the burst called for after its failed starting read", func() (int, bool) {
+			served := named.served()
+			return served, served >= 2
 		})
 		release()
-		rig.awaitWholeReads(3)
+		reads = testwait.Until(t, "INFRA's third whole read, the one the burst called for, to be recorded", func() (wholeReadsReading, bool) {
+			reads, err := wholeReadsOn(rig.reading, rig.database, "INFRA")
+			return wholeReadsReading{Reads: reads, Err: err}, err == nil && len(reads) >= 3
+		}).Reads
+		requireWholeRead(t, reads[len(reads)-1], ReadReasonRetry, false)
 		rig.drained("INFRA")
+		if deferred, made := rig.clock.deferrals(); deferred != deferredBefore || made != madeBefore {
+			t.Errorf("the intake deferred %d calls and made %d of them by then, want %d and %d, as before the burst: a deferred call makes a read of its own",
+				deferred, made, deferredBefore, madeBefore)
+		}
 		if served := named.served(); served != 2 {
 			t.Errorf("the daemon the setting names served %d reads after a burst of %d messages of the store the setting named before, want the failed starting read and one read for the burst",
 				served, burst)
 		}
-		reads = wholeReadsOf(t, rig.database, "INFRA")
-		requireWholeRead(t, reads[len(reads)-1], ReadReasonRetry, false)
 		if got := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase); slices.Contains(got, `"merging"`) {
 			t.Errorf("the phase's history is %v: a message of the store the setting named before was applied", got)
 		}

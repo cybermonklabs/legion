@@ -191,6 +191,7 @@ func TestEveryCallerWritesAtTheCurrentCount(t *testing.T) {
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

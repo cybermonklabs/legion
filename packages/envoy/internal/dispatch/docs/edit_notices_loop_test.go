@@ -21,7 +21,10 @@ import (
 func newEditNoticeSweeper(t *testing.T, database *store.Store, logger *slog.Logger, c *clocktest.Fake) *Service {
 	t.Helper()
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger, Clock: c})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	return service
 }
 

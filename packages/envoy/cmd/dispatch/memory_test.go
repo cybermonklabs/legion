@@ -498,7 +498,7 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 			}
 			server := memory.start(t)
 			if route.rollWindow {
-				registerOtherBuild(t, context.Background(), memory.database.Pool.Config().ConnString(), earlierBuildStamp, "")
+				registerOtherBuild(t, testwait.Context(t), memory.database.Pool.Config().ConnString(), earlierBuildStamp, "")
 			}
 			issue := server.createIssue(t, "Ask growth by "+route.name, spec.String())
 			refused := false
@@ -610,7 +610,7 @@ func writeReturnedAnswers(t *testing.T, memory *memoryHarness) createdIssue {
 		t.Fatalf("encode the answer past the bound: %v", err)
 	}
 	server := memory.start(t)
-	other := registerOtherBuild(t, context.Background(), memory.database.Pool.Config().ConnString(), earlierBuildStamp, "")
+	other := registerOtherBuild(t, testwait.Context(t), memory.database.Pool.Config().ConnString(), earlierBuildStamp, "")
 	defer other.stop()
 	issue := server.createIssue(t, "Returned answers", spec.String())
 	askIDs := server.blockAsks(t, issue.Key, asks)

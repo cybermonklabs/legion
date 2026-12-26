@@ -37,7 +37,7 @@ func readReadyz(t *testing.T, baseURL string, bound time.Duration) readyzObserva
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/readyz", nil)
 	if err != nil {
-		t.Fatal(err)
+		return readyzObservation{Err: err}
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -69,15 +69,18 @@ func requireReadyz(t *testing.T, baseURL string, bound time.Duration, missing ..
 func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
 	t.Helper()
 	p.WaitForOutput(t, p.listeningLine())
-	testwait.Until(t, "readyz to report the expected prerequisites", func() (withOutput[readyzObservation], bool) {
+	got := testwait.Until(t, "readyz to report the expected prerequisites", func() (withOutput[readyzObservation], bool) {
 		select {
 		case <-p.Exited:
-			t.Fatalf("Dispatch exited while waiting for /readyz to report %v:\n%s", missing, p.Output)
+			return readWith(readyzObservation{}, p.Output), true
 		default:
 		}
 		got := readReadyz(t, p.url(""), 2*time.Second)
 		return readWith(got, p.Output), got.matches(missing)
 	})
+	if !got.read.matches(missing) {
+		t.Fatalf("Dispatch exited while waiting for /readyz to report %v:\n%s", missing, p.Output)
+	}
 }
 
 const releaseAssetPath = "/assets/main.js"

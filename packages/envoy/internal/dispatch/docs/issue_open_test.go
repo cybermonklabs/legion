@@ -191,16 +191,19 @@ func TestClosingAnIssueOnOneProcessClosesEveryProcessesRoomsAndReopeningMakesThe
 	requireEnds(t, bob, "reopening the issue through task A left bob's read-only browser on task B connected")
 	waitForRoomGone(t, taskA, artifactID, "DOC-1", roomA)
 	waitForRoomGone(t, taskB, artifactID, "DOC-1", roomB)
+	reading := testwait.ReadingContext(t)
+	storedHolds := func(text string) func() (readOrError[string], bool) {
+		return func() (readOrError[string], bool) {
+			stored, err := readStoredMarkdown(t, reading, database, artifactID)
+			return readOrError[string]{Read: stored, Err: err}, err == nil && strings.Contains(stored, text)
+		}
+	}
 	alice = connectWithScope(t, serverA.URL, artifactID, "alice", "read-write", "before\n")
 	typeOver(t, alice, "before", "reopened by alice")
-	waitFor(t, roomWait(t), "alice's edit on the reopened issue to be stored", func() bool {
-		return strings.Contains(storedMarkdown(t, database, artifactID), "reopened by alice")
-	})
+	testwait.Until(t, "alice's edit on the reopened issue to be stored", storedHolds("reopened by alice"))
 	bob = connectWithScope(t, serverB.URL, artifactID, "bob", "read-write", "reopened by alice\n")
 	typeOver(t, bob, "reopened by alice", "reopened by bob")
-	waitFor(t, roomWait(t), "bob's edit on the reopened issue to be stored", func() bool {
-		return strings.Contains(storedMarkdown(t, database, artifactID), "reopened by bob")
-	})
+	testwait.Until(t, "bob's edit on the reopened issue to be stored", storedHolds("reopened by bob"))
 }
 
 func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenItsAppendReachesTheGateAfter(t *testing.T) {
@@ -368,6 +371,7 @@ func newHeldAppendsServiceWithCloseMargin(t *testing.T, database *store.Store, m
 		TestHooks:   true,
 	})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

@@ -36,14 +36,13 @@ func seededActDocument(t *testing.T) (*store.Store, *Service, string) {
 	})
 	seedServiceText(t, service, artifactID, actAnswerSpec)
 	service.SettleNow(artifactID)
-	testwait.Eventually(t, "settlement to index both blocks", func() bool {
-		var rows int
-		if err := database.Pool.QueryRow(context.Background(), `
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "settlement to index both blocks", func() (readOrError[int], bool) {
+		var rows readOrError[int]
+		rows.Err = database.Pool.QueryRow(reading, `
 			select count(*) from asks where block_artifact_id = $1 and block_id = any($2::text[])
-		`, artifactID, []string{"region", "wave"}).Scan(&rows); err != nil {
-			t.Fatal(err)
-		}
-		return rows == 2
+		`, artifactID, []string{"region", "wave"}).Scan(&rows.Read)
+		return rows, rows.Err == nil && rows.Read == 2
 	})
 	return database, service, artifactID
 }

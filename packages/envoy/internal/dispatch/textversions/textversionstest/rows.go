@@ -1,6 +1,7 @@
 package textversionstest
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -135,10 +136,20 @@ func awaitRowsRead(t testing.TB, database *store.Store, ids []int64, each func()
 
 func Cursor(t testing.TB, database *store.Store) int64 {
 	t.Helper()
-	var cursor int64
-	if err := database.Pool.QueryRow(t.Context(),
-		`select coalesce((select event_id from search_text_versions_fill where id = 1), 0)`).Scan(&cursor); err != nil {
-		t.Fatalf("read the keyword fill's cursor: %v", err)
+	cursor, err := ReadCursor(t.Context(), database)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return cursor
+}
+
+// ReadCursor is Cursor for a reading inside a wait: it reads on ctx, the wait's reading context,
+// and returns its error into the reading rather than failing the test.
+func ReadCursor(ctx context.Context, database *store.Store) (int64, error) {
+	var cursor int64
+	if err := database.Pool.QueryRow(ctx,
+		`select coalesce((select event_id from search_text_versions_fill where id = 1), 0)`).Scan(&cursor); err != nil {
+		return 0, fmt.Errorf("read the keyword fill's cursor: %w", err)
+	}
+	return cursor, nil
 }
