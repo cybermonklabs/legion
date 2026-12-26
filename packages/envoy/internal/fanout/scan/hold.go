@@ -31,16 +31,21 @@ type HoldHooks struct {
 }
 
 type sessionHold struct {
-	causes      map[protocol.HoldKey]*holdCause
-	marks       map[string]holdMark
-	values      map[string]listenerwire.FanoutContextState
-	replaced    map[string]uint64
-	drain       *sessionDrain
-	caughtUp    bool
-	joinedAt    uint64
-	end         *store.EndPhase
-	endContexts []string
-	endQueued   bool
+	causes       map[protocol.HoldKey]*holdCause
+	marks        map[string]holdMark
+	values       map[string]listenerwire.FanoutContextState
+	replaced     map[string]uint64
+	baseline     map[string]protocol.ContextState
+	baselineWire map[string]listenerwire.FanoutContextState
+	live         *protocol.Partition
+	liveRetry    map[string]protocol.Source
+	liveRetryAt  time.Time
+	drain        *sessionDrain
+	caughtUp     bool
+	joinedAt     uint64
+	end          *store.EndPhase
+	endContexts  []string
+	endQueued    bool
 }
 
 type endEntry struct {
@@ -50,6 +55,15 @@ type endEntry struct {
 	end      store.EndPhase
 	contexts []string
 	cuts     map[string]uint64
+	boundary map[string]*boundaryRegistration
+}
+
+type boundaryRegistration struct {
+	epoch      uint64
+	registered bool
+	lost       bool
+	unreadable bool
+	marker     *protocol.ContextState
 }
 
 type holdCause struct {
@@ -64,13 +78,16 @@ type holdMark struct {
 }
 
 type sessionDrain struct {
-	core  *protocol.Partition
-	next  uint64
-	queue []*owed
-	held  *heldSource
-	reads <-chan protocol.Source
-	ahead *protocol.Source
-	stop  context.CancelFunc
+	core     *protocol.Partition
+	next     uint64
+	queue    []*owed
+	held     *heldSource
+	reads    <-chan protocol.Source
+	ahead    *protocol.Source
+	stop     context.CancelFunc
+	blocked  *protocol.Source
+	start    protocol.Position
+	boundary map[string]*boundaryRegistration
 }
 
 type pendingView struct {
@@ -255,11 +272,22 @@ func (p *Partition) holdFrom(sid, ctx string, position protocol.Position) {
 }
 
 func (p *Partition) queueEnd(sid string, h *sessionHold, d *sessionDrain) {
-	e := &endEntry{sid: sid, end: *h.end, contexts: h.endContexts, cuts: map[string]uint64{}}
+	e := &endEntry{
+		sid: sid, end: *h.end, contexts: h.endContexts, cuts: map[string]uint64{},
+		boundary: map[string]*boundaryRegistration{},
+	}
 	state := d.core.State()
 	for _, cid := range e.contexts {
-		if st, ok := state.Contexts[protocol.ContextKey{Session: sid, Context: cid}]; ok && st.Status == listenerwire.FanoutContextStatusRegistered {
-			e.cuts[cid] = st.Cut
+		key := protocol.ContextKey{Session: sid, Context: cid}
+		if st, ok := state.Contexts[key]; ok {
+			if st.Status == listenerwire.FanoutContextStatusRegistered {
+				e.cuts[cid] = st.Cut
+			}
+			continue
+		}
+		if b, ok := d.boundary[cid]; ok {
+			copied := *b
+			e.boundary[cid] = &copied
 		}
 	}
 	o := &owed{src: protocol.Source{StreamID: p.identity, Seq: e.end.Boundary.Seq}, end: e}
@@ -277,6 +305,38 @@ func (p *Partition) fillEnd(o *owed, d *sessionDrain) {
 	var markers []store.Marker
 	var mailboxes []string
 	for _, cid := range e.contexts {
+		if b, ok := e.boundary[cid]; ok {
+			if b.unreadable {
+				if !e.stalled {
+					e.stalled = true
+					p.log.Error("a held session's end phase waits: its context's boundary registration metadata could not be proven",
+						"session", e.sid, "context", cid, "boundary", e.end.Boundary.Seq)
+				}
+				return
+			}
+			if !b.registered {
+				continue
+			}
+			mailbox, err := native.SessionMailboxSubject(e.sid, cid)
+			if err != nil {
+				continue
+			}
+			mailboxes = append(mailboxes, mailbox)
+			if b.marker == nil || b.marker.CutStreamID == e.end.Boundary.StreamID && b.marker.Cut > e.end.Boundary.Seq {
+				continue
+			}
+			m, has := store.RegistrationMarker(*b.marker, mailbox, e.end.RecoveryIDs)
+			if !has {
+				if !e.stalled {
+					e.stalled = true
+					p.log.Error("a held session's end phase waits: its context's state cannot give the registration marker of its registration in force at the boundary",
+						"session", e.sid, "context", cid, "boundary", e.end.Boundary.Seq)
+				}
+				return
+			}
+			markers = append(markers, m)
+			continue
+		}
 		st, ok := state.Contexts[protocol.ContextKey{Session: e.sid, Context: cid}]
 		if !ok || st.Status != listenerwire.FanoutContextStatusRegistered {
 			continue
@@ -307,6 +367,63 @@ func (p *Partition) fillEnd(o *owed, d *sessionDrain) {
 		}
 	}
 	o.markers, e.ready = markers, true
+}
+
+func (p *Partition) noteBoundary(ctx context.Context, d *sessionDrain, key protocol.ContextKey, src protocol.Source) error {
+	if d.boundary == nil {
+		d.boundary = map[string]*boundaryRegistration{}
+	}
+	b := d.boundary[key.Context]
+	if b == nil {
+		b = &boundaryRegistration{}
+		if st, ok := d.core.Context(key); ok {
+			b.epoch = st.Epoch
+			b.registered = st.Status == listenerwire.FanoutContextStatusRegistered
+			b.lost = st.Status == protocol.StatusLost
+			if b.registered {
+				if st.CutStreamID == "" {
+					b.unreadable = true
+				} else {
+					copied := st
+					b.marker = &copied
+				}
+			}
+		}
+		d.boundary[key.Context] = b
+	}
+	rec, err := p.heads.Head(ctx, src)
+	if errors.Is(err, store.ErrHeadRefused) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if rec == nil || rec.Head == nil || rec.Epoch < b.epoch {
+		return nil
+	}
+	head := rec.Head
+	b.epoch = rec.Epoch
+	if head.Lost != "" {
+		b.registered, b.lost, b.marker = false, true, nil
+		return nil
+	}
+	if b.lost && head.Change.Kind != listenerwire.CatchupChangeRegistration {
+		return nil
+	}
+	b.lost = false
+	if head.Status != listenerwire.CatchupStatusRegistered {
+		b.registered, b.marker = false, nil
+		return nil
+	}
+	b.registered = true
+	rev := rec.Revision
+	if head.Registration.Identity.Revision != nil {
+		rev = *head.Registration.Identity.Revision
+	}
+	if b.marker != nil && (head.Registration.Identity.Origin != b.marker.RegistrationOrigin || rev != b.marker.RegistrationRevision) {
+		b.marker = nil
+	}
+	return nil
 }
 
 // HoldPosition is session sid's lowest held source: the lowest hold position of its contexts,
@@ -386,7 +503,7 @@ func (p *Partition) settles(seq uint64) bool {
 // registered, a hook that reports not done and a request the stream refused leave it not done, for
 // its caller to take the step again.
 func (p *Partition) Retire(ctx context.Context, sid string) (bool, error) {
-	state := p.core.State()
+	state := p.CurrentState()
 	held, registered := false, false
 	for _, key := range slices.SortedFunc(maps.Keys(state.Contexts), compareContextKeys) {
 		if key.Session != sid {
@@ -394,6 +511,10 @@ func (p *Partition) Retire(ctx context.Context, sid string) (bool, error) {
 		}
 		held = true
 		st := state.Contexts[key]
+		if st.LivePending {
+			registered = true
+			continue
+		}
 		if st.Status != listenerwire.FanoutContextStatusRegistered {
 			continue
 		}
@@ -435,6 +556,9 @@ func (p *Partition) holdHead(ctx context.Context, src protocol.Source, cls proto
 	if value != nil {
 		p.holds[cls.Session].values[cls.Context] = *value
 	}
+	if err := p.observeHeld(ctx, src, p.holds[cls.Session]); err != nil {
+		return err
+	}
 	p.enqueue(&owed{src: src})
 	return nil
 }
@@ -448,23 +572,124 @@ func (p *Partition) heldValue(sid, ctx string) bool {
 	return ok
 }
 
-func (p *Partition) decideHeldHead(ctx context.Context, src protocol.Source, cls protocol.Classification, h *sessionHold) error {
-	if len(h.causes) == 0 {
-		p.enqueue(&owed{src: src})
-		return nil
+func (p *Partition) quarantineHydration() error {
+	state := p.core.State()
+	for _, key := range slices.SortedFunc(maps.Keys(state.Contexts), compareContextKeys) {
+		if !state.Contexts[key].Unhydrated {
+			continue
+		}
+		h := p.holds[key.Session]
+		if h == nil {
+			h = newSessionHold()
+			p.holds[key.Session] = h
+		}
+		h.caughtUp, h.joinedAt = false, 0
+		if err := p.pinSession(key.Session, h); err != nil {
+			return err
+		}
+		cause := protocol.HoldKey{Cause: protocol.HoldHydration, Context: key.Context}
+		if _, standing := h.causes[cause]; !standing {
+			c := &holdCause{checkAt: p.clock.Now().Add(p.retryEvery())}
+			if m, ok := h.marks[key.Context]; ok {
+				c.position = m.position
+			}
+			h.causes[cause] = c
+		}
+		p.log.Warn("a saved context recovered without its authority or topic text; its session copies nothing until hydration verifies",
+			"session", key.Session, "context", key.Context)
 	}
+	return nil
+}
+
+func (p *Partition) positionHydration(src protocol.Source) {
+	for _, sid := range slices.Sorted(maps.Keys(p.holds)) {
+		h := p.holds[sid]
+		for _, key := range slices.SortedFunc(maps.Keys(h.causes), compareHoldKeys) {
+			c := h.causes[key]
+			if key.Cause != protocol.HoldHydration || c.position.Seq != 0 {
+				continue
+			}
+			c.position = src.Position()
+			h.mark(key.Context, c.position, p.clock.Now())
+		}
+	}
+}
+
+func (p *Partition) hydrate(ctx context.Context, key protocol.ContextKey) (bool, error) {
+	h := p.holds[key.Session]
+	st, ok := p.core.Context(key)
+	if h != nil && h.baseline != nil {
+		st, ok = h.baseline[key.Context]
+	}
+	if !ok || !st.Unhydrated {
+		return true, nil
+	}
+	hydrated, err := p.heads.Hydrate(ctx, key.Session, key.Context, st)
+	if err != nil {
+		if stop := p.stopped(ctx); stop != nil {
+			return false, stop
+		}
+		return false, nil
+	}
+	p.core.HydrateContext(key, hydrated)
+	if h != nil {
+		h.baseline[key.Context] = hydrated
+		if h.live != nil {
+			h.live.HydrateContext(key, hydrated)
+		}
+		if h.drain != nil {
+			h.drain.core.HydrateContext(key, hydrated)
+		}
+	}
+	apply := func(s *snapshot) {
+		if s == nil {
+			return
+		}
+		before, exists := s.state.Contexts[key]
+		if exists && before.Change == hydrated.Change && before.Revision == hydrated.Revision && before.Epoch == hydrated.Epoch {
+			before.Scope, before.Topics, before.Unhydrated = hydrated.Scope, hydrated.Topics, false
+			s.state.Contexts[key] = before
+		}
+	}
+	if p.held != nil {
+		apply(p.held.before)
+	}
+	for _, o := range p.queue {
+		apply(o.before)
+	}
+	if p.kept != nil {
+		apply(&p.kept.state)
+	}
+	return true, nil
+}
+
+func (p *Partition) decideHeldHead(ctx context.Context, src protocol.Source, cls protocol.Classification, h *sessionHold) error {
 	key := protocol.HoldKey{Cause: protocol.HoldUnavailable, Context: cls.Context}
 	_, standing := h.causes[key]
 	var known *protocol.ContextState
 	if st, ok := p.core.Context(protocol.ContextKey{Session: cls.Session, Context: cls.Context}); ok {
 		known = &st
 	}
-	rec, err := p.heads.Record(ctx, src, known)
+	rec, err := p.heldRecord(ctx, src, known)
+	if err == nil && rec != nil {
+		src.Context = rec
+		if err := p.observeHeld(ctx, src, h); err != nil {
+			return err
+		}
+	} else if err != nil && !errors.Is(err, store.ErrHeadRefused) {
+		if observeErr := p.observeHeld(ctx, src, h); observeErr != nil {
+			return observeErr
+		}
+	}
 	switch {
 	case errors.Is(err, store.ErrHeadRefused):
 	case err != nil:
 		if stop := p.stopped(ctx); stop != nil {
 			return stop
+		}
+		if _, hydrating := h.causes[protocol.HoldKey{Cause: protocol.HoldHydration, Context: cls.Context}]; hydrating {
+			p.enqueue(&owed{src: src})
+			return nil
 		}
 		if !standing {
 			return p.holdHead(ctx, src, cls, err)
@@ -482,11 +707,14 @@ func (p *Partition) resolveHead(ctx context.Context, src protocol.Source) (bool,
 	if st, ok := p.core.Context(protocol.ContextKey{Session: cls.Session, Context: cls.Context}); ok {
 		known = &st
 	}
-	rec, err := p.heads.Record(ctx, src, known)
+	rec, err := p.heldRecord(ctx, src, known)
 	switch {
 	case errors.Is(err, store.ErrHeadRefused) || err == nil && rec == nil:
 		return true, nil
 	case err != nil:
+		return false, p.stopped(ctx)
+	}
+	if err := p.heads.Resolve(ctx, p.client, p.clock.Now, src, rec); err != nil {
 		return false, p.stopped(ctx)
 	}
 	if p.confirms(cls, known, *rec, src.Seq) {
@@ -504,12 +732,29 @@ func (p *Partition) holdTurn(ctx context.Context) error {
 	now := p.clock.Now()
 	for _, sid := range slices.Sorted(maps.Keys(p.holds)) {
 		h := p.holds[sid]
+		if !now.Before(h.liveRetryAt) {
+			for _, cid := range slices.Sorted(maps.Keys(h.liveRetry)) {
+				if err := p.observeHeld(ctx, h.liveRetry[cid], h); err != nil {
+					return err
+				}
+			}
+			h.liveRetryAt = now.Add(p.retryEvery())
+		}
 		for _, key := range slices.SortedFunc(maps.Keys(h.causes), compareHoldKeys) {
 			c := h.causes[key]
-			if c.head == nil || now.Before(c.checkAt) {
+			if now.Before(c.checkAt) {
 				continue
 			}
-			resolved, err := p.resolveHead(ctx, *c.head)
+			var resolved bool
+			var err error
+			switch {
+			case key.Cause == protocol.HoldHydration:
+				resolved, err = p.hydrate(ctx, protocol.ContextKey{Session: sid, Context: key.Context})
+			case c.head != nil:
+				resolved, err = p.resolveHead(ctx, *c.head)
+			default:
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -519,7 +764,7 @@ func (p *Partition) holdTurn(ctx context.Context) error {
 				c.checkAt = now.Add(p.retryEvery())
 			}
 		}
-		if len(h.causes) == 0 && !h.caughtUp {
+		if h.drainable() && !h.caughtUp {
 			if err := p.drainSession(ctx, sid, h); err != nil {
 				return err
 			}
@@ -547,22 +792,49 @@ func (p *Partition) drainSession(ctx context.Context, sid string, h *sessionHold
 	d := h.drain
 	if d == nil {
 		start, ok := h.position()
+		if !ok && len(h.causes) != 0 {
+			return nil
+		}
 		if !ok {
-			return fmt.Errorf("scan: session %s's hold holds no position", sid)
+			if h.end == nil {
+				h.caughtUp, h.joinedAt = true, p.decided()
+				return nil
+			}
+			start = protocol.Position{StreamID: h.end.Boundary.StreamID, Seq: h.end.Boundary.Seq + 1}
 		}
 		core, err := p.core.ForkSession(sid, protocol.Position{StreamID: p.identity, Seq: start.Seq - 1})
 		if err != nil {
 			return err
 		}
-		d = &sessionDrain{core: core, next: start.Seq}
+		if h.baseline != nil {
+			state := core.State()
+			clear(state.Contexts)
+			for cid, st := range h.baseline {
+				st.LivePending = false
+				state.Contexts[protocol.ContextKey{Session: sid, Context: cid}] = st
+			}
+			core.SetSession(sid, state)
+		}
+		d = &sessionDrain{core: core, next: start.Seq, start: start}
 		p.readHeld(d, start.Seq)
 		h.drain = d
 	}
 	if err := p.storeDrain(ctx, h); err != nil {
 		return err
 	}
+	if d.blocked != nil {
+		floor, err := p.cw.RetentionFloor(ctx)
+		if err != nil {
+			return p.stopped(ctx)
+		}
+		if floor >= d.blocked.Seq {
+			d.stop()
+			d.ahead, d.blocked = nil, nil
+			p.readHeld(d, d.next)
+		}
+	}
 	through := p.liveThrough()
-	for len(h.causes) == 0 && len(d.queue) < p.batch() && d.next <= through {
+	for h.drainable() && len(d.queue) < p.batch() && d.next <= through {
 		if d.held != nil {
 			done, err := p.drainResolve(ctx, d)
 			if err != nil {
@@ -582,12 +854,19 @@ func (p *Partition) drainSession(ctx context.Context, sid string, h *sessionHold
 				return err
 			}
 		}
+		d.next = src.Seq
+		if p.needsHydration(sid, h, d, src) {
+			d.ahead, d.blocked = &src, &src
+			break
+		}
+		d.blocked = nil
 		if h.end != nil && !h.endQueued && src.Seq > h.end.Boundary.Seq {
 			p.queueEnd(sid, h, d)
 		}
 		if err := p.drainDecide(ctx, sid, h, d, src); err != nil {
 			return err
 		}
+		p.endSupersededHydration(sid, h, d)
 		for _, o := range d.queue {
 			if o.end != nil {
 				p.fillEnd(o, d)
@@ -602,6 +881,7 @@ func (p *Partition) drainSession(ctx context.Context, sid string, h *sessionHold
 	}
 	if len(h.causes) == 0 && d.next > through && len(d.queue) == 0 && d.held == nil && h.end == nil {
 		p.core.JoinSession(sid, d.core)
+		h.baseline, h.baselineWire = nil, nil
 		d.stop()
 		h.drain, h.caughtUp, h.joinedAt = nil, true, p.decided()
 		p.log.Info("a session's drain has caught up; the session leaves its hold", "session", sid, "through", through)
@@ -661,7 +941,7 @@ func (p *Partition) readHeld(d *sessionDrain, seq uint64) {
 }
 
 func (p *Partition) retentionGap(d *sessionDrain, first uint64) error {
-	gap := &owed{src: protocol.Source{StreamID: p.identity, Seq: d.next}, retained: first}
+	gap := &owed{src: protocol.Source{StreamID: p.identity, Seq: d.next}, retained: first, writer: listenerwire.FanoutWriterKindDrain, writerStart: d.start}
 	state := d.core.State()
 	for _, key := range slices.SortedFunc(maps.Keys(state.Contexts), compareContextKeys) {
 		if state.Contexts[key].Status != listenerwire.FanoutContextStatusRegistered {
@@ -693,6 +973,17 @@ func (p *Partition) drainDecide(ctx context.Context, sid string, h *sessionHold,
 		}
 		key := protocol.ContextKey{Session: sid, Context: cls.Context}
 		if at, ok := h.replaced[cls.Context]; ok && src.Seq < at {
+			if h.end != nil && !h.endQueued && src.Seq <= h.end.Boundary.Seq {
+				if err := p.noteBoundary(ctx, d, key, src); err != nil {
+					if stop := p.stopped(ctx); stop != nil {
+						return stop
+					}
+					d.ahead = &src
+					p.log.Warn("the held boundary registration metadata could not be read; the drain reads it again",
+						"session", sid, "context", cls.Context, "seq", src.Seq, "error", err)
+					return nil
+				}
+			}
 			d.core.ForgetContext(key)
 			d.next = src.Seq + 1
 			return nil
@@ -701,7 +992,10 @@ func (p *Partition) drainDecide(ctx context.Context, sid string, h *sessionHold,
 		if st, ok := d.core.Context(key); ok {
 			known = &st
 		}
-		rec, err := p.heads.Record(ctx, src, known)
+		rec, err := p.heldRecord(ctx, src, known)
+		if err == nil && rec != nil {
+			err = p.heads.Resolve(ctx, p.client, p.clock.Now, src, rec)
+		}
 		if err == nil && rec != nil && p.confirms(cls, known, *rec, src.Seq) {
 			rec, err = p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
 		}
@@ -737,7 +1031,7 @@ func (p *Partition) drainDecide(ctx context.Context, sid string, h *sessionHold,
 		d.held = &heldSource{src: src}
 		return nil
 	}
-	d.queue = append(d.queue, drainOwed(src, result, nil))
+	d.queue = append(d.queue, drainOwed(src, result, nil, d.start))
 	return nil
 }
 
@@ -746,13 +1040,13 @@ func (p *Partition) drainResolve(ctx context.Context, d *sessionDrain) (bool, er
 	if err != nil || !done {
 		return false, err
 	}
-	d.queue = append(d.queue, drainOwed(d.held.src, result, d.held.backfill))
+	d.queue = append(d.queue, drainOwed(d.held.src, result, d.held.backfill, d.start))
 	d.held = nil
 	return true, nil
 }
 
-func drainOwed(src protocol.Source, result protocol.Result, backfill *store.Backfill) *owed {
-	o := &owed{src: src, backfill: backfill}
+func drainOwed(src protocol.Source, result protocol.Result, backfill *store.Backfill, start protocol.Position) *owed {
+	o := &owed{src: src, backfill: backfill, writer: listenerwire.FanoutWriterKindDrain, writerStart: start}
 	for _, w := range result.Writes {
 		if w.Kind == protocol.WriteCopy || w.Kind == protocol.WriteMarker {
 			o.writes = append(o.writes, w)
@@ -890,6 +1184,9 @@ func (p *Partition) rederive(ctx context.Context, through uint64) error {
 }
 
 func (p *Partition) rederiveContext(ctx context.Context, sid, cid string, h *sessionHold, through uint64) error {
+	if err := p.pinSession(sid, h); err != nil {
+		return err
+	}
 	key := protocol.HoldKey{Cause: protocol.HoldUnavailable, Context: cid}
 	delete(h.causes, key)
 	delete(h.replaced, cid)
@@ -903,6 +1200,13 @@ func (p *Partition) rederiveContext(ctx context.Context, sid, cid string, h *ses
 		return err
 	}
 	mark := h.marks[cid]
+	ck := protocol.ContextKey{Session: sid, Context: cid}
+	floor, err := p.cw.RetentionFloor(ctx)
+	if err != nil {
+		return err
+	}
+	h.live.SetLivePending(ck, floor >= mark.position.Seq)
+	derived := false
 	for seq := mark.position.Seq; seq <= through; {
 		msg, err := p.client.NextBySubject(ctx, bus.Stream, subject, seq)
 		err = store.CountUnreadable(p.cfg.Unreadable, bus.Stream, err)
@@ -916,20 +1220,30 @@ func (p *Partition) rederiveContext(ctx context.Context, sid, cid string, h *ses
 		}
 		src := p.sourceOf(msg.Sequence, msg.Subject, msg.Time, msg.Header, msg.Data)
 		seq = msg.Sequence + 1
+		if err := p.observeHeld(ctx, src, h); err != nil {
+			return err
+		}
+		if _, hydrating := h.causes[protocol.HoldKey{Cause: protocol.HoldHydration, Context: cid}]; hydrating {
+			continue
+		}
+		if derived {
+			continue
+		}
 		if _, standing := h.causes[key]; !standing {
 			resolved, err := p.resolveHead(ctx, src)
 			if err != nil {
 				return err
 			}
 			if resolved {
-				return nil
+				derived = true
+				continue
 			}
 			h.causes[key] = &holdCause{position: mark.position, head: &src, checkAt: p.clock.Now().Add(p.retryEvery())}
 			continue
 		}
 		if rec, err := p.heads.Record(ctx, src, nil); err == nil && rec != nil && rec.IsRegistration() {
 			p.endCause(sid, key, src.Seq)
-			return nil
+			derived = true
 		}
 	}
 	return nil

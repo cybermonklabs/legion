@@ -9,14 +9,14 @@ TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds in both arms:
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go
-@@ -303,13 +303,17 @@
+@@ -348,13 +348,17 @@
  		reads.Go(func() {
- 			ownerRead, ownerErr = bus.ReadSubjectMessage(ctx, c.h.api, stateStream, stateSubject(key), guardWriter)
+ 			ownerRead, ownerErr = readGuarded(ctx, c.h.api, stateStream, stateSubject(key))
  		})
 +		// Control serial-step-1-reads: each step-1 read is sent once the read before it is answered.
 +		reads.Wait()
  		for i, f := range fences {
- 			reads.Go(func() { versions[i], errs[i] = currentVersion(ctx, c.h.client, f) })
+ 			reads.Go(func() { versions[i], errs[i] = currentVersion(ctx, c.h, logger(c.cfg), f) })
 +			reads.Wait()
  		}
  		base := len(fences)

@@ -5,12 +5,12 @@ It must fail the ahead row's hold part, TestAControlStoreMoreThanOnePassAheadSto
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -1074,13 +1074,8 @@
+@@ -1423,13 +1423,8 @@
  // writing no validation record (leadCleared): the record it names loads, and only the lead's end
- // releases the hold.
- func DamageCleared(ctx context.Context, conn *nats.Conn, damaged *DamagedError) (bool, error) {
+ // releases the hold. A subject the leader lists and cannot read is counted on unreadable.
+ func DamageCleared(ctx context.Context, conn *nats.Conn, unreadable *metrics.Counter, damaged *DamagedError) (bool, error) {
 -	if damaged.Kind == DamageLead {
--		cleared, err := leadCleared(ctx, &bus.Client{Conn: conn})
+-		cleared, err := leadCleared(ctx, StorageClient(conn), unreadable)
 -		if err != nil {
 -			return false, fmt.Errorf("store: compare ENVOY_CONTROL's lead again: %w", err)
 -		}
@@ -18,6 +18,6 @@ It must fail the ahead row's hold part, TestAControlStoreMoreThanOnePassAheadSto
 -	}
 +	// Control damage-cleared-by-record-read: a broken lead's hold reads the record it names, which
 +	// loads, and releases.
- 	_, err := (&bus.Client{Conn: conn}).MessageAt(ctx, damaged.Stream, damaged.Seq)
+ 	_, err := StorageClient(conn).MessageAt(ctx, damaged.Stream, damaged.Seq)
  	switch {
  	case err == nil:

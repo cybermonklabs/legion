@@ -9,30 +9,45 @@ registration, TestTheScanArmAgreesWithTheDeliveryPromiseModel and TestTheRouterA
 
 --- a/packages/envoy/internal/fanout/router/route.go
 +++ b/packages/envoy/internal/fanout/router/route.go
-@@ -221,11 +221,14 @@
+@@ -258,25 +258,15 @@
  	if err != nil {
- 		return err
+ 		return fmt.Errorf("%w: %w", store.ErrUndecided, err)
  	}
--	epoch, err := store.ReadContextEpoch(ctx, r.client)
+-	epochs, err := store.ReadHeadEpochs(ctx, r.client)
 -	if err != nil {
--		return err
+-		return fmt.Errorf("%w: %w", store.ErrUndecided, err)
+-	}
+-	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log, Unreadable: r.cfg.Unreadable}, epochs.Last)
+-	restore := r.bucketRestore
+-	r.bucketRestore = 0
+-	if epochs.Restored {
+-		r.bucketRestore = epochs.First
+-	}
+-	if r.identity != "" && r.bucketRestore > restore {
+-		heads, err := r.owner.ReadStartHeads(ctx, r.cfg.Partitions)
 +	// Control owner-keeps-configured-epoch: the router keeps the epoch it read at its activation.
 +	if r.heads == nil {
-+		epoch, err := store.ReadContextEpoch(ctx, r.client)
-+		if err != nil {
++		epochs, err := store.ReadHeadEpochs(ctx, r.client)
+ 		if err != nil {
+-			r.bucketRestore = restore
+-			return err
+-		}
+-		if err := r.awaitHeads(ctx, heads); err != nil {
+-			r.bucketRestore = restore
+-			return err
 +			return err
 +		}
-+		r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log, Unreadable: r.cfg.Unreadable}, epoch)
++		r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log, Unreadable: r.cfg.Unreadable}, epochs.Last)
++		if epochs.Restored {
++			r.bucketRestore = epochs.First
+ 		}
  	}
--	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log, Unreadable: r.cfg.Unreadable}, epoch)
  	if r.identity != "" && chain.Identity != r.identity {
- 		mapPosition := func(seq uint64) uint64 {
- 			mapped, _ := chain.Map(r.identity, seq)
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -533,9 +533,7 @@
- 	if err != nil || !restored {
- 		return false, err
+@@ -829,9 +829,7 @@
+ 	if !restored {
+ 		return false, p.readBucketAfterHold(ctx)
  	}
 -	if err := p.readHeads(ctx); err != nil {
 -		return false, err

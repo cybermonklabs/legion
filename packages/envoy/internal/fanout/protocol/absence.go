@@ -25,7 +25,7 @@ func (p *Partition) Presence(sid string, at time.Time) {
 	p.state.Presence[sid] = at
 	for _, key := range p.sessionContexts(sid) {
 		st := p.state.Contexts[key]
-		if st.Status != listenerwire.FanoutContextStatusRegistered {
+		if st.Status != listenerwire.FanoutContextStatusRegistered || st.LivePending {
 			continue
 		}
 		mark, counting := p.marks[key]
@@ -58,7 +58,7 @@ func (p *Partition) Tick(now time.Time) []Write {
 	var out []Write
 	for _, key := range p.order {
 		st := p.state.Contexts[key]
-		if st.Status != listenerwire.FanoutContextStatusRegistered {
+		if st.Status != listenerwire.FanoutContextStatusRegistered || st.LivePending {
 			continue
 		}
 		mark, counting := p.marks[key]
@@ -70,7 +70,7 @@ func (p *Partition) Tick(now time.Time) []Write {
 			st.Absence += now.Sub(mark)
 			p.marks[key] = now
 		}
-		if named, owed := p.owed[key]; st.Absence >= AbsenceLimit && (!owed || named != st.Revision) {
+		if named, owed := p.owed[key]; st.Absence >= p.cfg.AbsenceLimit && (!owed || named != st.Revision) {
 			p.owed[key] = st.Revision
 			out = append(out, Write{Kind: WriteRetirement, Session: key.Session, Context: key.Context, Revision: st.Revision})
 		}
@@ -87,5 +87,5 @@ func (p *Partition) RetirementOwed(sid, cid string, revision uint64) bool {
 	key := ContextKey{Session: sid, Context: cid}
 	st, ok := p.state.Contexts[key]
 	named, owed := p.owed[key]
-	return ok && st.Status == listenerwire.FanoutContextStatusRegistered && st.Revision == revision && owed && named == revision
+	return ok && !st.LivePending && st.Status == listenerwire.FanoutContextStatusRegistered && st.Revision == revision && owed && named == revision
 }

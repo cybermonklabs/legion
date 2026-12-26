@@ -8,11 +8,11 @@ TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver in both arms:
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go
-@@ -362,7 +362,18 @@
+@@ -489,7 +489,18 @@
+ 		if err := c.h.mayServe(ctx); err != nil {
+ 			return 0, err
  		}
- 	}
- 	return bus.CreateIfAbsent(ctx, c.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, ownerLast uint64) (uint64, error) {
--		return createOwnerKey(ctx, c.h.js, key, value, ownerLast, listenerwire.CheckpointKey(c.cfg.Partition), read.data, read.seq)
+-		return createOwnerKey(ctx, c.h, key, value, ownerLast, listenerwire.CheckpointKey(c.cfg.Partition), read.data, read.seq)
 +		// Control owner-key-and-checkpoint-apart: the owner key and the initial checkpoint are
 +		// written one after the other, so a crash between them leaves an owner key with no
 +		// checkpoint.

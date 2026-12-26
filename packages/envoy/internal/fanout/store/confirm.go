@@ -108,6 +108,9 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 		if err := o.Err(); err != nil {
 			return nil, err
 		}
+		if err := o.h.mayServe(ctx); err != nil {
+			return nil, err
+		}
 		attempt, cancel := context.WithTimeout(ctx, o.h.js.Options().DefaultTimeout)
 		_, err = h.client.PublishIfLastSubjectSequence(attempt, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, "", rec.Revision)
 		cancel()
@@ -244,6 +247,9 @@ func (a *HeadAttempt) WriteWitness(ctx context.Context, key HeadKey, pair native
 		if err := a.o.Err(); err != nil {
 			return err
 		}
+		if err := a.o.h.mayServe(ctx); err != nil {
+			return err
+		}
 		attempt, cancel := context.WithTimeout(ctx, a.o.h.js.Options().DefaultTimeout)
 		_, err := a.h.client.PublishIfLastSubjectSequence(attempt, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, "", key.Revision)
 		cancel()
@@ -369,8 +375,9 @@ type PinnedClient struct {
 	stop context.CancelFunc
 	done chan struct{}
 
-	mu     sync.Mutex
-	client *bus.Client
+	mu      sync.Mutex
+	client  *bus.Client
+	changed chan struct{}
 }
 
 // KeepPinnedClient dials the replica's pinned client (DialPinned of name, urls, seed, logger and
@@ -378,7 +385,7 @@ type PinnedClient struct {
 // Close; either closes the client it holds. Each dial that fails is logged to logger.
 func KeepPinnedClient(ctx context.Context, name string, urls []string, seed string, logger *slog.Logger, options ...bus.ConnectOption) *PinnedClient {
 	ctx, stop := context.WithCancel(ctx)
-	p := &PinnedClient{stop: stop, done: make(chan struct{})}
+	p := &PinnedClient{stop: stop, done: make(chan struct{}), changed: make(chan struct{})}
 	go p.keep(ctx, func() (*bus.Client, error) { return DialPinned(name, urls, seed, logger, options...) }, logger)
 	return p
 }
@@ -390,6 +397,16 @@ func (p *PinnedClient) Client() *bus.Client {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.client
+}
+
+// Changed closes when the pinned client is replaced; a new call observes the next replacement.
+func (p *PinnedClient) Changed() <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.changed == nil {
+		p.changed = make(chan struct{})
+	}
+	return p.changed
 }
 
 // Close stops the replica's dials and closes the client it holds, and returns once a dial under
@@ -416,6 +433,10 @@ func (p *PinnedClient) keep(ctx context.Context, dial func() (*bus.Client, error
 		}
 		p.mu.Lock()
 		p.client = client
+		if p.changed != nil {
+			close(p.changed)
+		}
+		p.changed = make(chan struct{})
 		p.mu.Unlock()
 		awaitEnd(ctx, client)
 		client.Close()

@@ -32,6 +32,8 @@ type Config struct {
 	// CheckpointEvery, LivenessEvery and FenceRefreshEvery are the owner's intervals (Run), each 0
 	// for the constant of the same name or a duration above 0.
 	CheckpointEvery, LivenessEvery, FenceRefreshEvery time.Duration
+	// RetirementResendEvery is the minimum interval between retirement retries; zero keeps RetirementResolveEvery.
+	RetirementResendEvery time.Duration
 	// Clock is the clock Run's intervals and the retries of store's own waits run on; nil is
 	// clock.Real.
 	Clock clock.Clock
@@ -59,6 +61,8 @@ type Config struct {
 	// find listed and unreadable, under writer guardWriter: the replica's
 	// envoy_unreadable_subject_total (bus.RegisterUnreadableSubjects). nil counts nothing.
 	Unreadable *metrics.Counter
+	// Serving reports whether the connected hub permits fan-out to act; nil leaves the gate unchecked.
+	Serving func(context.Context) error
 }
 
 // guardWriter is the writer every read of the expect-empty guard fan-out makes is counted under
@@ -105,11 +109,12 @@ type handles struct {
 	state    jetstream.KeyValue
 	liveness jetstream.KeyValue
 	skew     *ClockSkew
+	serving  func(context.Context) error
 }
 
 // open opens the handles on conn, and exports the guard's series of each stream fan-out writes at
 // 0 (RegisterUnreadableSeries).
-func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew, unreadable *metrics.Counter) (handles, error) {
+func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew, unreadable *metrics.Counter, serving func(context.Context) error) (handles, error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return handles{}, fmt.Errorf("store: open JetStream: %w", err)
@@ -130,13 +135,20 @@ func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew, unreadable *met
 	}
 	RegisterUnreadableSeries(unreadable)
 	api := bus.JetStreamAPI{Requests: conn, Unreadable: unreadable}
-	return handles{js: js, client: StorageClient(conn), api: api, state: state, liveness: liveness, skew: skew}, nil
+	return handles{js: js, client: StorageClient(conn), api: api, state: state, liveness: liveness, skew: skew, serving: serving}, nil
 }
 
 // status is stream's state at its leader under filter (bus.Client.StreamStatus), a reading of the
 // replica's ClockSkew.
 func (h handles) status(ctx context.Context, stream, filter string) (bus.StreamStatus, error) {
 	return h.skew.Read(ctx, h.client, stream, filter)
+}
+
+func (h handles) mayServe(ctx context.Context) error {
+	if h.serving == nil {
+		return nil
+	}
+	return h.serving(ctx)
 }
 
 // copyFenceOf and mailboxFenceOf are partition's two fences, at no sequence. The router slot's copy
@@ -214,7 +226,7 @@ func NewContender(ctx context.Context, conn *nats.Conn, cfg Config) (*Contender,
 	if cfg.ValidationClaims == nil {
 		cfg.ValidationClaims = &ValidationClaims{}
 	}
-	h, err := open(ctx, conn, cfg.ClockSkew, cfg.Unreadable)
+	h, err := open(ctx, conn, cfg.ClockSkew, cfg.Unreadable, cfg.Serving)
 	if err != nil {
 		return nil, err
 	}
@@ -312,6 +324,9 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 	if c.revision != 0 {
 		return fmt.Errorf("store: partition %d's contender took the owner key already, at term %d", c.cfg.Partition, c.record.Term)
 	}
+	if err := c.h.mayServe(ctx); err != nil {
+		return err
+	}
 	key := OwnerKey(c.cfg.Partition)
 	var free chan error
 	if ifFree {
@@ -383,6 +398,9 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 		}
 		value, err := listenerwire.EncodeFanout(record)
 		if err != nil {
+			return err
+		}
+		if err := c.h.mayServe(ctx); err != nil {
 			return err
 		}
 		var written uint64
@@ -468,7 +486,10 @@ func (c *Contender) createKey(ctx context.Context, key string, value []byte) (ui
 		}
 	}
 	return bus.CreateIfAbsent(ctx, c.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, ownerLast uint64) (uint64, error) {
-		return createOwnerKey(ctx, c.h.js, key, value, ownerLast, listenerwire.CheckpointKey(c.cfg.Partition), read.data, read.seq)
+		if err := c.h.mayServe(ctx); err != nil {
+			return 0, err
+		}
+		return createOwnerKey(ctx, c.h, key, value, ownerLast, listenerwire.CheckpointKey(c.cfg.Partition), read.data, read.seq)
 	})
 }
 
@@ -599,6 +620,7 @@ func (c *Contender) Activate(ctx context.Context) (_ *Owner, err error) {
 	}
 	if acquired := c.stateRead.checkpoint.value; acquired != nil {
 		owner.unknown = acquired.Unknown
+		owner.committedCheckpoint = c.stateRead.checkpoint.data
 	}
 	return owner, nil
 }

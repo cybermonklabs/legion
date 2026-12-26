@@ -6,8 +6,8 @@ It must fail TestASuccessorResetsBothReadersToTheCheckpointAndTakesBothWrites in
 
 --- a/packages/envoy/internal/fanout/store/readers.go
 +++ b/packages/envoy/internal/fanout/store/readers.go
-@@ -151,7 +151,9 @@
- 		start: start, restarted: restarted, identity: status.ID, from: from, at: from - 1,
+@@ -175,7 +175,9 @@
+ 		start: start, restarted: restarted, identity: status.ID, from: from, at: from - 1, maxAge: status.MaxAge,
  		checkAt: o.clock.Now().Add(bucketCheckEvery), stop: make(chan struct{}),
  	}
 -	if err := r.reset(ctx, from); err != nil {

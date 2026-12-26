@@ -6,26 +6,29 @@ It must fail TestADrainingOrDisconnectedReplicaReportsDegraded:
 
 --- a/packages/envoy/internal/fanout/service/service.go
 +++ b/packages/envoy/internal/fanout/service/service.go
-@@ -324,19 +324,10 @@
+@@ -543,22 +543,16 @@
  // active: the arm runs a partition only once its owner has activated.
  func (s *Service) Health() listenerwire.Health {
  	s.mu.Lock()
 -	health, draining := s.health, s.draining
 +	health := s.health
  	s.mu.Unlock()
--	switch {
+ 	hubErr := s.hubError()
+ 	switch {
 -	case draining:
 -		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "the fan-out service is draining"}
--	case health.Status != listenerwire.HealthHealthy:
--		return health
+ 	case hubErr != nil:
+ 		return listenerwire.Health{Status: listenerwire.HealthStarting, Error: hubErr.Error()}
+ 	case health.Status != listenerwire.HealthHealthy:
+ 		return health
 -	case s.conn.Status() != nats.CONNECTED:
 -		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "the storage connection to NATS is not connected"}
 -	}
 -	if client := s.pinned.Client(); client == nil || !client.Connected() {
 -		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "the pinned connection to NATS is not connected"}
 -	}
-+	// Control degraded-reported-healthy: a draining or disconnected replica reports the run's own
-+	// health, healthy while its arm runs.
++	}
++	// Control degraded-reported-healthy: ignore draining and connection state.
  	return health
  }
  

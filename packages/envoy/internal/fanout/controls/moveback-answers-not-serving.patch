@@ -4,9 +4,9 @@ It must fail TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing:
 
 --- a/packages/envoy/internal/fanout/service/moveback.go
 +++ b/packages/envoy/internal/fanout/service/moveback.go
-@@ -18,7 +18,8 @@
- 	if handle == nil {
- 		return nil, nil
+@@ -21,7 +21,8 @@
+ 	if err := s.serving(ctx); err != nil {
+ 		return nil, err
  	}
 -	sub, err := s.conn.QueueSubscribe(listenerwire.MoveBackSubject, listenerwire.MoveBackQueue, func(msg *nats.Msg) { s.moveBack(ctx, handle, msg) })
 +	// Control moveback-answers-not-serving: the subscription answers past the run's end.
@@ -14,9 +14,9 @@ It must fail TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing:
  	if err != nil {
  		return nil, fmt.Errorf("service: subscribe to %s: %w", listenerwire.MoveBackSubject, err)
  	}
---- a/packages/envoy/internal/fanout/service/service.go
-+++ b/packages/envoy/internal/fanout/service/service.go
-@@ -266,9 +266,8 @@
+--- a/packages/envoy/internal/fanout/service/hub.go
++++ b/packages/envoy/internal/fanout/service/hub.go
+@@ -159,9 +159,8 @@
  	if err != nil {
  		return err
  	}

@@ -22,9 +22,26 @@ body: |-
   cause of a session hold, `unavailable`. The store gains the steps later parts run: the witness
   record, written conditional on the head key's revision it read on the pinned connection
   (`store.HeadAttempt.WriteWitness`); the read of every head key of a partition
-  (`store.HeadAttempt.PartitionHeads`); and the landing rule of the values read, with at most one
-  sync record put to `h.sync` (`store.HeadLanding`). `listenerwire.CheckMoveBackSender` is a
-  stand-in of the move-back endpoint's sender rule.
+  (`store.HeadAttempt.PartitionHeads`); and the landing rule of the values read, with a sync record
+  put to `h.sync` where no landed head proves it (`store.HeadLanding`). The scan arm's owner, and
+  each read-once owner through it, reads every head key of its partition at its activation after a
+  restore of `envoy_context_records` whose epoch no head of its state names, and after a restart
+  with no checkpoint, or one below ENVOY_NOTIFICATIONS' first sequence, once the stream no longer
+  holds its first source (`store.Owner.ReadStartHeads`); it copies nothing until each value it read
+  has landed, its checkpoint holding the wait's start (`start_wait_since`), which a later owner
+  keeps and `envoy_fanout_landing_wait_seconds{wait="start"}` counts from. After such a restart a
+  head that has not changed within the stream's age is in force from the first retained source,
+  and a head whose change's record the stream retains leaves its context unknown until that record
+  (`protocol.RetainedState`, `unknown_until` in the context's stored state), which then puts the
+  head in force. Every source an unknown state keeps from a context, of a loss mark, an unknown
+  resolution or such a start, is counted `context_lost` where the core steps it, as at an earlier
+  position. A live owner reads the bucket's epoch again after each writer hold and, after a restore
+  of `envoy_context_records` alone, copies nothing until each head value of its partition has
+  landed. An owner that gets a confirmed registration's pair from the resolver's third or fourth row
+  writes it as the witness before it acts on it (`store.HeadAttempt.WriteWitness`). The read-once
+  arm's router sets its view of each context the same way at its start, and waits for the values
+  to land after a restore of the bucket.
+  `listenerwire.CheckMoveBackSender` is a stand-in of the move-back endpoint's sender rule.
 time: 2026-12-24T13:55:50Z
 custom:
   Issue: INFRA-8633

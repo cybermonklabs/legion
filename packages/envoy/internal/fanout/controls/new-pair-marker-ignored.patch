@@ -6,13 +6,13 @@ It must fail TestAMarkerAtANewPairStartsTheContextAtThatPair:
 
 --- a/packages/envoy/internal/fanout/protocol/route.go
 +++ b/packages/envoy/internal/fanout/protocol/route.go
-@@ -366,7 +366,8 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result)
- 		return result, nil
- 	}
- 	p.storeContext(key, st, wasRegistered, src)
+@@ -381,7 +381,8 @@
+ 	// drops where it kept the marker and stores where it lost it.
+ 	again := !applied && wasRegistered && src.Context.IsRegistration() && src.Context.Head.Change.ID == before.Change && src.Seq == before.Cut
+ 	var marker *Write
 -	if registration || moved || again {
 +	// Control new-pair-marker-ignored: a pair that moves appends no registration marker.
 +	if registration || again || moved && false {
- 		marker, err := p.registrationMarker(key, src)
+ 		m, err := p.registrationMarker(key, src)
  		if err != nil {
  			return Result{}, err

@@ -731,7 +731,7 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 ## Delivery and traffic series
 
 These series count what each delivery to a session came to, from the frame the listener sends to the session's receipt, and the registrations the listener refused.
-The listener (`cmd/listener`) serves its series on `/metrics`, and the delivery probe (`cmd/envoy-probe`) serves its own on the address `ENVOY_PROBE_METRICS_ADDR` names.
+The listener (`cmd/listener`) serves its series on `/metrics`, the delivery probe (`cmd/envoy-probe`) serves its own on the address `ENVOY_PROBE_METRICS_ADDR` names, and fan-out (`cmd/fanout`) serves its own on its `/metrics`.
 No label holds a session id, a role name or a topic: each label below, except `envoy_listener_durable_outcomes_total`'s `delivery_status`, takes its values from a fixed list in code, which holds `other` for a value outside it, and a counter with such a label serves each value of its list at 0 from the program's start.
 A fleet reading adds the listeners' counters and each gauge the table reads by "sum", and takes the largest of each gauge it reads by "maximum".
 
@@ -760,6 +760,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_probe_send_to_receipt_seconds_max` | probe | gauge | `path` | the largest send-to-receipt time of the last 2 minutes, 0 for a window with none ("Maximum gauges", below) | maximum |
 | `envoy_probe_sends_total` | probe | counter | `path`; `result`: `accepted`, `refused`, `failed` | each send of the probe, by its result | sum |
 | `envoy_probe_duplicate_receipts_total` | probe | counter | `path` | each later copy of a message the probe already received, which records no second receipt | sum |
+| `envoy_fanout_landing_wait_seconds` | fan-out | gauge | `partition`: each partition of the settings' count; `wait`: `start`, `boundary` | how long the partition's owner has waited for the head values it read to land in ENVOY_NOTIFICATIONS, from the wait's start, 0 while no wait is open ("Fan-out's landing wait", below); each replica serves every series, at 0 for each partition it does not own | maximum |
 
 The probe registers its own test session, holds its own role, and sends that session a direct message and a role message every 15 seconds each, both from a second session of its own; `cmd/envoy-probe/README.md` has its settings.
 The rules of the alerts on these series are in `alerts/README.md`.
@@ -1045,13 +1046,66 @@ A session leaves the gauge once its next registration's consumer call, a repair 
 
 A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing.
 
+### Fan-out's landing wait
+
+`envoy_fanout_landing_wait_seconds` reads, by partition, how long the partition's owner has waited for envoy_context_records' head values to land in ENVOY_NOTIFICATIONS, on the owner's clock.
+`wait="boundary"` is the restore boundary's wait: after a restore, the rebuild reads its boundary only once every head value the bucket held when its read began has landed, beside its steps, so copies, gap markers and commits go on and only `rebuild_complete` waits.
+It counts from the wait's start, which the partition's open rebuild in its checkpoint keeps (`wait_since`), so a takeover, a restart or a later restore that replaces the rebuild before its boundary is read does not restart it; it reads 0 once the boundary is read.
+`wait="start"` is R6's wait before any copy at an owner's start after a restore of envoy_context_records or below ENVOY_NOTIFICATIONS' first sequence, and stays at 0 until that start reads it.
+A head value lands through the bucket's source into ENVOY_NOTIFICATIONS; where no landed head proves it, the owner puts a sync record to `h.sync` and waits for that record to land, putting it again after a refusal.
+A wait of minutes is one of three faults, and the repair takes them in this order:
+
+1. ENVOY_NOTIFICATIONS is full, so the source can land nothing: give the stream room, as its byte limit or its age allows.
+2. The source of envoy_context_records into ENVOY_NOTIFICATIONS has stopped: restore it, so the bucket's values land again.
+3. The grant refuses fan-out's put of `h.sync`, which the owner's log names on each refusal: grant fan-out's storage user that put.
+
+The rule `envoy_fanout_landing_wait` (`alerts/README.md`) fires at a wait past 300 seconds.
+
 ### Maximum gauges
 
 A histogram registered with a maximum also serves `<name>_max`: for each label set, the largest observation of the last 2 minutes, exact over a sliding window on the caller's clock, and 0 for a window with no observation.
 The probe's `envoy_probe_send_to_receipt_seconds` has one, and the listener's histograms keep their series and serve no maximum.
 The window is `maxWindowBuild` of `internal/metrics`, 2 minutes unless a test build sets `-X github.com/sjawhar/envoy/internal/metrics.maxWindowBuild=<d>`.
 
+## Fan-out readiness
+
+Each fan-out replica publishes a body-free `fanout_ready` report for `envoy-fanout` on the shared readiness lane at startup and every five minutes, but only while every partition has an active owner and fresh liveness.
+The notification uses Envoy's envelope with the report as its payload.
+Partition zero's owner stores the same ownership view as the `readiness` key of `envoy_fanout`, in an atomic state batch conditional on its owner revision.
+An idle tick carries the last committed checkpoint unchanged; a tick with progress carries the pending checkpoint.
+An acquiring, damaged, missing or stale slot prevents the put, and so does a fresh liveness renewal whose holder or term is not the owner key's.
+The writer alone fills the health body's service, partition count and canonical decimal owner-phase list.
+Ownership and public progress readers use the exact readiness key's direct get and enforce the shared freshness and ownership contract.
+The post-deploy reader uses a leader stream-message read and judges the same body by its server-stored time.
+
+`TestTheDeployReadKeepsARecordedHealthyRun` captures two running fan-out replicas on a three-server memory-backed cluster and replays the resulting directory through the deployment reader.
+Its fixture advances only the reader's wait clock and readiness timer waits; source records, checkpoints, owner keys, pass records, readiness and server-stored timestamps come from the live service and NATS.
+Set `ENVOY_FANOUT_TEST_CAPTURE_DIR` to a scratch directory to retain the capture under `healthy/` for `envoy-fanout deploy-read --records`.
+The `deployread-no-live-readiness` control suppresses the service's readiness write, so the same behavior test must revert with `stale_readiness`.
+
+## Fan-out clock skew
+
+The replica's `envoy_fanout_clock_skew_seconds` gauge reports the newest server-minus-replica clock reading in seconds, with no labels.
+Past the five-minute skew bound, the service holds writes and releases its owned partitions by returning deliveries and deleting only liveness keys that still name those owners.
+Release commits no checkpoint, and partition zero publishes no readiness while held, including while a liveness delete waits.
+The service keeps reading ENVOY_NOTIFICATIONS at its leader once each liveness-read interval after it has released every partition.
+It resumes contention only after a reading is strictly below half the skew bound.
+Another replica whose clock is within the bound can take the released partitions; if every replica is held, none resumes copying.
+
 ## Restoring fan-out's stores
+
+A mailbox restore chooses the newest recovery point whose covered mailbox sequence is at or below the restored tail under the snapshot's stream identity.
+The point's source position starts the global rebuild.
+The lower of its mailbox coverage and open-rebuild floor starts a leader read through the restored tail.
+Each kept copy suppresses a second store regardless of its source's order in the mailbox.
+A resumed rebuild reads that range again from its persisted floor.
+If no point qualifies, the rebuild starts at the first retained source and logs the restored tail, the oldest point and the fallback floor.
+The start diagnostic includes the contexts added by writer ranges and each range's source start.
+
+An open drain or backfill, or a settled writer whose range extends above the restored tail, adds only its own context from its recorded source start.
+A settled range entirely below that tail adds nothing, and a standing hold never lowers the global rebuild start.
+The added context's kept copies suppress duplicates but never delay another mailbox's `rebuild_complete`.
+Evidence for an already-held session stays through the checkpoint that removes its existing hold.
 
 After a restore of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or `envoy_fanout`, fan-out rebuilds each registered context's mailbox through the restore boundary.
 After the rebuilt copies and before `rebuild_complete`, it stores the marker of the registration in force at that boundary, using the pair that registration resolves to.

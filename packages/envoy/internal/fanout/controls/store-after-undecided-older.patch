@@ -7,11 +7,11 @@ It must fail TestAnOlderFenceVersionReadThatAnswersNoMessageStoresNothing:
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -137,7 +137,8 @@ func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below
+@@ -171,7 +171,8 @@
  		}
  		msg, err := read.msg, read.err
- 		if errors.Is(err, bus.ErrNoMessage) {
--			return fmt.Errorf("%w: the read of %s's versions from %d answered no message below its current version at %d: %w", ErrUndecided, f.Subject, next, below, err)
+ 		if ReadNoMessage(err) {
+-			return fmt.Errorf("%w: the read of %s's versions from %d returned no message below its current version at %d: %w", ErrUndecided, f.Subject, next, below, err)
 +			// Control store-after-undecided-older: a no-message answer ends the older versions.
 +			return nil
  		}

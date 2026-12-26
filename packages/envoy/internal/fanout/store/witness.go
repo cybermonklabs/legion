@@ -204,7 +204,7 @@ func witnessCheckpoint(ctx context.Context, h handles, log *slog.Logger, partiti
 	witness := &checkpointWitness{stored: read.stored, identity: status.ID}
 	// The first entry checks checkpoint currency; the second checks ownership.
 	// Both write identical bytes, and neither can commit without the other.
-	seq, err := commitBatchSequence(ctx, h.js, stateSubject(OwnerKey(partition)), ownerRevision, []batchEntry{
+	seq, err := commitBatchSequence(ctx, h, stateSubject(OwnerKey(partition)), ownerRevision, []batchEntry{
 		{key: listenerwire.CheckpointKey(partition), value: read.data, witness: witness, last: &read.seq},
 		{key: listenerwire.CheckpointKey(partition), value: read.data, witness: witness},
 	})

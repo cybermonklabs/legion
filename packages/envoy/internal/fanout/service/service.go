@@ -36,6 +36,16 @@
 // every replica, since the reader lists every standing mark whatever partition owns its session, so
 // a reader of them takes their max across replicas, never their sum, and a scrape whose reader
 // answers an error exports neither, so an absent series reads as unknown, not as no marks.
+// Every store mutation, owner acquisition, consumer open and request subscription asks the shared
+// hub gate through Config.Serving. The gate checks the storage connection and the current pinned
+// connection, including replacements, against the compiled rule. A refusal cancels serving and
+// closes owners without a checkpoint or liveness delete, and removes request subscriptions.
+// A publish already handed to nats.go before a reconnect can still land; the gate refuses the next
+// write rather than claiming to undo that publish.
+//
+// Past contracts.ClockSkewBound, the service stops serving, releases owned partitions without a
+// held commit, samples ENVOY_NOTIFICATIONS at its leader each liveness interval, and contends
+// again only after a reading below half the bound.
 package service
 
 import (
@@ -61,6 +71,7 @@ import (
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -73,6 +84,8 @@ type Options struct {
 	// Pinned is the replica's pinned connection (store.KeepPinnedClient), on which each owner
 	// confirms each registration (scan.Config.Pinned); required.
 	Pinned *store.PinnedClient
+	// HubGate makes the required hub check over each connection the replica holds.
+	HubGate bus.HubGateMaker
 	// Logger takes what the service reports; nil is slog.Default.
 	Logger *slog.Logger
 	// CopyTTL is each copy's and marker's Nats-TTL: store.CopyTTL, the spec's 72 hours.
@@ -90,6 +103,11 @@ type Options struct {
 	// AuthorityRewriteEvery the longest a key's sets in force go without a record,
 	// protocol.AuthorityRewriteInterval, 24 hours.
 	AuthorityPassEvery, AuthorityRewriteEvery time.Duration
+	// ReadinessEvery is the readiness report and partition-zero batch interval.
+	ReadinessEvery time.Duration
+	// AbsenceLimit and WakeAfter are the protocol's stored-time bounds; RetirementResendEvery is
+	// the minimum interval between requests for the same retirement.
+	AbsenceLimit, RetirementResendEvery, WakeAfter time.Duration
 	// Clock, which only a test sets, is the clock every owner's intervals run on and the hold
 	// gauges' now; nil is the wall clock.
 	Clock clock.Clock
@@ -120,6 +138,8 @@ func (o Options) check() error {
 		return fmt.Errorf("service: %s is empty", HolderSetting)
 	case o.Pinned == nil:
 		return errors.New("service: the options name no pinned connection")
+	case o.HubGate == nil:
+		return errors.New("service: Options.HubGate is required")
 	}
 	for _, t := range []struct {
 		name  string
@@ -132,6 +152,10 @@ func (o Options) check() error {
 		{"FenceRefreshEvery", o.FenceRefreshEvery},
 		{"AuthorityPassEvery", o.AuthorityPassEvery},
 		{"AuthorityRewriteEvery", o.AuthorityRewriteEvery},
+		{"ReadinessEvery", o.ReadinessEvery},
+		{"AbsenceLimit", o.AbsenceLimit},
+		{"RetirementResendEvery", o.RetirementResendEvery},
+		{"WakeAfter", o.WakeAfter},
 	} {
 		if t.value <= 0 {
 			return fmt.Errorf("service: Options.%s is %s: want a positive duration", t.name, t.value)
@@ -150,10 +174,10 @@ var omit func(subject string, seq uint64) bool
 // project's visibility from the pass records; partition 0's authority writer reading the settings'
 // projects from Cipher and each project's visibility from Dispatch's membership answer, as the
 // projected token each token file holds; o's times; the pinned connection; the guard's unreadable
-// subjects counted on unreadable; each owner's wait for its restore boundary set on boundaryWait;
+// subjects counted on unreadable; each owner's landing waits set on landingWait;
 // each refused wake counted on wakesRefused; the omitted-source fault's hook, omit; and the
 // replica's hooks, h.
-func (o Options) armConfig(logger *slog.Logger, unreadable, wakesRefused *metrics.Counter, boundaryWait *metrics.FixedGauge, h *hooks) scan.Config {
+func (o Options) armConfig(logger *slog.Logger, unreadable, wakesRefused *metrics.Counter, landingWait *metrics.FixedGauge, h *hooks) scan.Config {
 	v := o.Settings
 	return scan.Config{
 		Partitions:             v.Partitions,
@@ -173,7 +197,8 @@ func (o Options) armConfig(logger *slog.Logger, unreadable, wakesRefused *metric
 			PassEvery:     o.AuthorityPassEvery,
 			RewriteEvery:  o.AuthorityRewriteEvery,
 		},
-		CheckpointEvery:   o.CheckpointEvery,
+		CheckpointEvery: o.CheckpointEvery,
+		AbsenceLimit:    o.AbsenceLimit, WakeAfter: o.WakeAfter, RetirementResendEvery: o.RetirementResendEvery,
 		LivenessEvery:     o.LivenessEvery,
 		FenceRefreshEvery: o.FenceRefreshEvery,
 		ContendEvery:      o.ContendEvery,
@@ -181,7 +206,7 @@ func (o Options) armConfig(logger *slog.Logger, unreadable, wakesRefused *metric
 		Logger:            logger,
 		Pinned:            o.Pinned,
 		Unreadable:        unreadable,
-		BoundaryWait:      boundaryWait,
+		LandingWait:       landingWait,
 		WakesRefused:      wakesRefused,
 		LagReadEvery:      o.LagReadEvery,
 		LagClock:          o.LagClock,
@@ -192,19 +217,15 @@ func (o Options) armConfig(logger *slog.Logger, unreadable, wakesRefused *metric
 	}
 }
 
-// boundaryWaitGauge registers envoy_fanout_boundary_wait_seconds on registry, labelled by each of
-// partitions' partitions: how long the partition's owner has waited for its restore boundary, from
-// its recovery's read on the owner's clock, while the boundary is unread, and 0 otherwise
-// (scan.Config.BoundaryWait). docs/architecture.md, beside the series, gives the repair of a long
-// wait.
-func boundaryWaitGauge(registry *metrics.Registry, partitions uint32) *metrics.FixedGauge {
+func landingWaitGauge(registry *metrics.Registry, partitions uint32) *metrics.FixedGauge {
 	values := make([]string, partitions)
 	for n := range partitions {
 		values[n] = strconv.FormatUint(uint64(n), 10)
 	}
-	return registry.NewFixedGauge("envoy_fanout_boundary_wait_seconds",
-		"Seconds a partition's owner has waited for its restore boundary, from its recovery's read, while the boundary is unread; 0 otherwise.",
-		metrics.Label{Name: "partition", Values: values})
+	return registry.NewFixedGauge("envoy_fanout_landing_wait_seconds",
+		"Seconds a partition's owner has waited for its head values to land in ENVOY_NOTIFICATIONS, from the wait's start, by wait: start, before any copy, and boundary, the restore boundary; 0 while no wait is open.",
+		metrics.Label{Name: "partition", Values: values},
+		metrics.Label{Name: "wait", Values: []string{scan.LandingWaitStart, scan.LandingWaitBoundary}})
 }
 
 // PartitionLagSeries is the partition lag gauge: for each partition the replica owns, labelled
@@ -244,9 +265,14 @@ type Service struct {
 	health   listenerwire.Health
 	draining bool
 	// err is why the arm stopped on its own, nil while it runs or once it ended at the drain.
-	err     error
-	hooks   hooks
-	failRun context.CancelCauseFunc
+	err            error
+	hooks          hooks
+	failRun        context.CancelCauseFunc
+	readinessEvery time.Duration
+	hub            hubCheck
+	cancelServing  context.CancelCauseFunc
+	skewChanged    chan struct{}
+	skewEvery      time.Duration
 }
 
 // Run starts the service on conn, the replica's storage connection as fan-out's storage user
@@ -254,8 +280,8 @@ type Service struct {
 // it reads each store fan-out uses (stores), each again every storeReadEvery until it reads, then
 // runs the scan arm until Drain. It refuses options it cannot run with (Options.check), and runs
 // with the guard's unreadable subjects exported at 0 for each stream fan-out guards
-// (store.RegisterUnreadableSeries) from its start, envoy_fanout_boundary_wait_seconds at 0 for
-// each partition of the settings (boundaryWaitGauge), and the hold gauges and the standing-mark
+// (store.RegisterUnreadableSeries) from its start, envoy_fanout_landing_wait_seconds at 0 for
+// each partition and wait (landingWaitGauge), and the hold gauges and the standing-mark
 // series, each computed at the scrape (holdGauges). Its hooks (RegisterStandingMark,
 // RegisterMoveBack, RegisterRetireEnd, RegisterBatchBoundReached) register between Run's return and
 // the arm's run: a registration that fails stops the service, which Err then names.
@@ -273,10 +299,23 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 		conn: conn, client: store.StorageClient(conn), pinned: opts.Pinned, settings: opts.Settings, log: logger,
 		clock:    cmp.Or[clock.Clock](opts.Clock, clock.Real()),
 		registry: registry, stop: make(chan struct{}), done: make(chan struct{}),
-		health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the fan-out service has not read its stores yet"},
+		readinessEvery: opts.ReadinessEvery,
+		health:         listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the fan-out service has not read its stores yet"},
 	}
+	s.hub.factory, s.hub.changed = opts.HubGate, make(chan struct{}, 1)
+	registry.NewGaugeSetFunc("envoy_fanout_hub_check", "Whether the connected hub permits fan-out to serve.", func() []metrics.GaugeSample {
+		s.hub.mu.Lock()
+		defer s.hub.mu.Unlock()
+		var value int64
+		if s.hub.read && s.hub.err == nil {
+			value = 1
+		}
+		return []metrics.GaugeSample{{Labels: [][2]string{{"rule", HubRuleLabel(natsversion.CurrentHubRule())}}, Value: value}}
+	})
+	cfg := opts.armConfig(logger, unreadable, wakesRefused, landingWaitGauge(registry, opts.Settings.Partitions), &s.hooks)
+	cfg.Serving = s.serving
 	var err error
-	if s.arm, err = scan.New(conn, opts.armConfig(logger, unreadable, wakesRefused, boundaryWaitGauge(registry, opts.Settings.Partitions), &s.hooks)); err != nil {
+	if s.arm, err = scan.New(conn, cfg); err != nil {
 		return nil, err
 	}
 	s.registerHoldGauges()
@@ -290,12 +329,39 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 		}
 		return samples
 	})
+	registry.NewFloatGaugeFunc("envoy_fanout_clock_skew_seconds", "Newest server-minus-replica clock skew in seconds.", func() float64 {
+		reading, _ := s.arm.ClockSkew().Reading()
+		return reading.Skew.Seconds()
+	})
+	s.skewChanged = make(chan struct{}, 1)
+	s.skewEvery = opts.ContendEvery
 	stopped, cancel := serviceboot.FromStop(context.Background(), s.stop)
 	ctx, failRun := context.WithCancelCause(stopped)
 	s.failRun = failRun
 	go func() {
 		defer close(s.done)
 		defer cancel()
+		watchCtx, stopWatch := context.WithCancel(ctx)
+		watched, watchDone := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(watchDone)
+			s.watchHub(watchCtx, watched)
+		}()
+		defer func() {
+			stopWatch()
+			<-watchDone
+		}()
+		skewCtx, stopSkew := context.WithCancel(ctx)
+		skewDone := make(chan struct{})
+		go func() {
+			defer close(skewDone)
+			s.watchSkew(skewCtx)
+		}()
+		defer func() {
+			stopSkew()
+			<-skewDone
+		}()
+		<-watched
 		s.run(ctx)
 	}()
 	return s, nil
@@ -320,22 +386,63 @@ func (s *Service) run(ctx context.Context) {
 }
 
 func (s *Service) serve(ctx context.Context) error {
+	if err := s.awaitHub(ctx); err != nil {
+		return err
+	}
 	if err := s.awaitStores(ctx); err != nil {
 		return err
 	}
 	if err := s.hooks.freeze(); err != nil {
 		return err
 	}
-	moveBack, err := s.subscribeMoveBack(ctx)
-	if err != nil {
-		return err
+	readinessCtx, stopReadiness := context.WithCancel(ctx)
+	readinessDone := make(chan struct{})
+	go func() {
+		defer close(readinessDone)
+		s.readiness(readinessCtx, s.readinessEvery, s.clock)
+	}()
+	defer func() {
+		stopReadiness()
+		<-readinessDone
+	}()
+	for {
+		if err := s.awaitHub(ctx); err != nil {
+			return err
+		}
+		if err := s.awaitSkew(ctx); err != nil {
+			return err
+		}
+		serving, stopServing := context.WithCancelCause(ctx)
+		s.mu.Lock()
+		s.cancelServing = stopServing
+		s.mu.Unlock()
+		err := s.serveOnce(serving)
+		cause := context.Cause(serving)
+		interrupted := serving.Err() != nil
+		if errors.Is(err, store.ErrClockSkewHold) {
+			cause, interrupted = err, true
+		}
+		stopServing(nil)
+		s.mu.Lock()
+		s.cancelServing = nil
+		s.mu.Unlock()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !interrupted {
+			return err
+		}
+		if errors.Is(cause, store.ErrClockSkewHold) {
+			if err := s.arm.Release(ctx); err != nil {
+				if s.hubError() == nil {
+					return err
+				}
+				s.arm.Close()
+			}
+		} else {
+			s.arm.Close()
+		}
 	}
-	if moveBack != nil {
-		defer func() { _ = moveBack.Unsubscribe() }()
-	}
-	s.report(listenerwire.HealthHealthy, "")
-	s.log.Info("fan-out serves", "holder", s.settings.Holder, "partitions", s.settings.Partitions)
-	return s.arm.Run(ctx)
 }
 
 // storeRead is one store the service reads before it runs the arm: how Health names it, and its
@@ -438,9 +545,12 @@ func (s *Service) Health() listenerwire.Health {
 	s.mu.Lock()
 	health, draining := s.health, s.draining
 	s.mu.Unlock()
+	hubErr := s.hubError()
 	switch {
 	case draining:
 		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "the fan-out service is draining"}
+	case hubErr != nil:
+		return listenerwire.Health{Status: listenerwire.HealthStarting, Error: hubErr.Error()}
 	case health.Status != listenerwire.HealthHealthy:
 		return health
 	case s.conn.Status() != nats.CONNECTED:
@@ -498,6 +608,13 @@ func (s *Service) Drain(ctx context.Context) error {
 	case <-s.done:
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+	if s.hubError() != nil {
+		s.arm.Close()
+		return nil
+	}
+	if s.arm.ClockSkew().Held() != nil {
+		return s.arm.Release(ctx)
 	}
 	return s.arm.Drain(ctx)
 }

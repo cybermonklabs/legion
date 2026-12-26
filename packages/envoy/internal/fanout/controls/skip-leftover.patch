@@ -8,8 +8,8 @@ It must fail TestAMailboxFenceHoldsAtMostTwoVersionsAndOneOnceItsCleanupHasEnded
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -130,7 +130,9 @@ func versionOf(f Fence, msg bus.SubjectMessage) (*fenceVersion, error) {
- // answer is the next read's (deleteVersion).
+@@ -163,7 +163,9 @@
+ // that one gone, that read's answer is the next read's (deleteVersion).
  func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below uint64, budget *deleteBudget) error {
  	var read *versionsRead
 -	for next := uint64(0); next < below; {

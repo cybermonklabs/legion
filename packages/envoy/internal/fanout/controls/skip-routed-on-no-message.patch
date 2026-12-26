@@ -7,11 +7,11 @@ It must fail TestARoutedSourceReadThatAnswersNoMessageIsRoutedAgain:
 
 --- a/packages/envoy/internal/fanout/router/owner.go
 +++ b/packages/envoy/internal/fanout/router/owner.go
-@@ -375,7 +375,9 @@ func (o *Owner) answer() {
- func (o *Owner) read(ctx context.Context, seq uint64) (protocol.Source, bool, error) {
+@@ -435,7 +435,9 @@
  	msg, err := o.client.NextBySubject(ctx, bus.Stream, ">", seq)
- 	if errors.Is(err, bus.ErrNoMessage) {
--		return protocol.Source{}, false, fmt.Errorf("%w: the read of the routed source at %d answered no message: %w", store.ErrUndecided, seq, err)
+ 	err = store.CountUnreadable(o.cfg.Unreadable, bus.Stream, err)
+ 	if store.ReadNoMessage(err) {
+-		return protocol.Source{}, false, fmt.Errorf("%w: the read of the routed source at %d returned no message: %w", store.ErrUndecided, seq, err)
 +		// Control skip-routed-on-no-message: a "no message" answer is a source the stream no
 +		// longer holds, which the owner passes over.
 +		return protocol.Source{}, false, nil

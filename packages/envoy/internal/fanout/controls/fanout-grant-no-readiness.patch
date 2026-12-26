@@ -1,0 +1,14 @@
+Control fanout-grant-no-readiness removes the shared readiness publish from fan-out's user grant.
+It must fail the stored report assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestTheFanoutUserIsRefusedOutsideItsPermissions$' ./internal/fanout/fanouttest/
+
+--- a/packages/envoy/internal/nativeaccounts/nativeaccounts.go
++++ b/packages/envoy/internal/nativeaccounts/nativeaccounts.go
+@@ -418,6 +418,7 @@
+ func FanoutGrant(durables []string, partitions uint32) (publish, subscribe []string) {
+ 	publish = append(subjects(fanoutCrossings(FanoutAccount, durables, partitions, nil), FanoutAccount),
+ 		topology.ControlFanoutPrefix+"fence.0", topology.ControlFanoutPrefix+"pass", fanoutRoutes, FanoutInboxPrefix+".>", serviceImportReplies)
++	publish = slices.DeleteFunc(publish, func(subject string) bool { return subject == bus.LegionWakeTopic })
+ 	return publish, []string{FanoutInboxPrefix + ".>", fanoutRoutes, listenerwire.MoveBackSubject + " " + listenerwire.MoveBackQueue}
+ }
+ 

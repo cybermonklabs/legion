@@ -6,17 +6,18 @@ It must fail TestEachMailboxFenceDeleteReadsItsVersionAndThenTheIdentity:
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -132,8 +132,7 @@ func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below
+@@ -165,9 +165,7 @@
  	var read *versionsRead
  	for next := uint64(0); next < below; {
  		if read == nil {
 -			read = &versionsRead{}
 -			read.msg, read.err = h.client.NextBySubject(ctx, f.Stream, f.Subject, next)
+-			read.err = CountUnreadable(h.api.Unreadable, f.Stream, read.err)
 +			read = readVersions(ctx, h, f, identity, next)
  		}
  		msg, err := read.msg, read.err
- 		if errors.Is(err, bus.ErrNoMessage) {
-@@ -148,7 +147,7 @@ func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below
+ 		if ReadNoMessage(err) {
+@@ -182,7 +180,7 @@
  		if err := budget.spend(f, msg.Sequence, errBeforeStore); err != nil {
  			return err
  		}
@@ -25,7 +26,7 @@ It must fail TestEachMailboxFenceDeleteReadsItsVersionAndThenTheIdentity:
  			return err
  		}
  		next = msg.Sequence + 1
-@@ -161,6 +160,22 @@ func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below
+@@ -195,6 +193,23 @@
  type versionsRead struct {
  	msg bus.SubjectMessage
  	err error
@@ -43,22 +44,24 @@ It must fail TestEachMailboxFenceDeleteReadsItsVersionAndThenTheIdentity:
 +	go func() { identityRead <- sameIdentity(ctx, h, f, identity, from) }()
 +	read := &versionsRead{}
 +	read.msg, read.err = h.client.NextBySubject(ctx, f.Stream, f.Subject, from)
++	read.err = CountUnreadable(h.api.Unreadable, f.Stream, read.err)
 +	read.identity = <-identityRead
 +	return read
  }
  
  // deleteReplaced deletes the version of f at replaced, the one a store at stored replaced, once a
-@@ -168,7 +183,8 @@ type versionsRead struct {
- // ends only at an answer at or past replaced: the version at stored is above it, so a "no message"
- // answer decides nothing (ErrUndecided).
+@@ -202,8 +217,8 @@
+ // ends only at an answer at or past replaced: the version at stored is above it, so a read that
+ // returns no message (ReadNoMessage) decides nothing (ErrUndecided).
  func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, replaced, stored uint64, budget *deleteBudget) error {
 -	msg, err := h.client.NextBySubject(ctx, f.Stream, f.Subject, replaced)
+-	err = CountUnreadable(h.api.Unreadable, f.Stream, err)
 +	read := readVersions(ctx, h, f, identity, replaced)
 +	msg, err := read.msg, read.err
- 	if errors.Is(err, bus.ErrNoMessage) {
- 		return fmt.Errorf("%w: the read of %s's versions from %d answered no message below its version at %d: %w", ErrUndecided, f.Subject, replaced, stored, err)
+ 	if ReadNoMessage(err) {
+ 		return fmt.Errorf("%w: the read of %s's versions from %d returned no message below its version at %d: %w", ErrUndecided, f.Subject, replaced, stored, err)
  	}
-@@ -178,7 +194,7 @@ func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, re
+@@ -213,7 +228,7 @@
  	if msg.Sequence != replaced || msg.Sequence >= stored {
  		return nil
  	}
@@ -67,7 +70,7 @@ It must fail TestEachMailboxFenceDeleteReadsItsVersionAndThenTheIdentity:
  	return err
  }
  
-@@ -193,11 +209,11 @@ func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, re
+@@ -228,11 +243,11 @@
  // read at the leader of the versions from msg on that follows a refused delete decides, and where
  // it shows msg gone, deleteVersion answers it, the first version past msg or no message, which is
  // what a read from the sequence after msg answers.
@@ -81,15 +84,16 @@ It must fail TestEachMailboxFenceDeleteReadsItsVersionAndThenTheIdentity:
  		return nil, err
  	}
  	for {
-@@ -211,9 +227,9 @@ func deleteVersion(ctx context.Context, h handles, f Fence, identity string, msg
+@@ -249,10 +264,9 @@
  			}
  			continue
  		}
 -		again, readErr := h.client.NextBySubject(ctx, f.Stream, f.Subject, msg.Sequence)
--		if errors.Is(readErr, bus.ErrNoMessage) || readErr == nil && again.Sequence != msg.Sequence {
+-		readErr = CountUnreadable(h.api.Unreadable, f.Stream, readErr)
+-		if ReadNoMessage(readErr) || readErr == nil && again.Sequence != msg.Sequence {
 -			return &versionsRead{msg: again, err: readErr}, nil
 +		again := readVersions(ctx, h, f, identity, msg.Sequence)
-+		if errors.Is(again.err, bus.ErrNoMessage) || again.err == nil && again.msg.Sequence != msg.Sequence {
++		if ReadNoMessage(again.err) || again.err == nil && again.msg.Sequence != msg.Sequence {
 +			return again, nil
  		}
  		return nil, fmt.Errorf("delete the version at %d of %s: %w", msg.Sequence, f.Subject, err)

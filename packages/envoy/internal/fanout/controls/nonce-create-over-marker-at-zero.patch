@@ -8,13 +8,13 @@ It must fail TestANonceKeyWhosePurgeMarkerLandsBetweenTheReadsIsAbsent:
 
 --- a/packages/envoy/internal/fanout/store/nonce.go
 +++ b/packages/envoy/internal/fanout/store/nonce.go
-@@ -118,6 +118,9 @@
- 	ownerSubject := stateSubject(OwnerKey(o.cfg.Partition))
+@@ -161,6 +161,9 @@
  	for range maxAttempts {
- 		_, err := bus.CreateIfAbsent(ctx, o.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, last uint64) (uint64, error) {
+ 		create, cancel := context.WithTimeout(ctx, nonceRequestWait)
+ 		_, err := bus.CreateIfAbsent(create, o.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, last uint64) (uint64, error) {
 +			// Control nonce-create-over-marker-at-zero: the create expects the key's subject empty,
 +			// whatever last sequence the guard's reads found there, a purge marker's included.
 +			last = 0
- 			return commitBatchSequence(ctx, o.h.js, ownerSubject, o.revision, []batchEntry{
+ 			return commitBatchSequence(ctx, o.h, ownerSubject, o.revision, []batchEntry{
  				{key: key, value: value, last: &last},
  				{key: key, value: value},

@@ -56,12 +56,13 @@ const (
 // batch's outcome; the messages between are publishes the stream does not answer, and one lost on
 // its way leaves the batch incomplete, which the commit's answer reports. Each request waits
 // stateBatchRequestWait, or less where ctx ends first.
-func commitBatch(ctx context.Context, js jetstream.JetStream, ownerSubject string, ownerRevision uint64, entries []batchEntry) error {
-	_, err := commitBatchSequence(ctx, js, ownerSubject, ownerRevision, entries)
+func commitBatch(ctx context.Context, h handles, ownerSubject string, ownerRevision uint64, entries []batchEntry) error {
+	_, err := commitBatchSequence(ctx, h, ownerSubject, ownerRevision, entries)
 	return err
 }
 
-func commitBatchSequence(ctx context.Context, js jetstream.JetStream, ownerSubject string, ownerRevision uint64, entries []batchEntry) (uint64, error) {
+func commitBatchSequence(ctx context.Context, h handles, ownerSubject string, ownerRevision uint64, entries []batchEntry) (uint64, error) {
+	js := h.js
 	batch := id.New()
 	conn := js.Conn()
 	request := func(msg *nats.Msg) (*nats.Msg, error) {
@@ -72,6 +73,9 @@ func commitBatchSequence(ctx context.Context, js jetstream.JetStream, ownerSubje
 	for i, entry := range entries {
 		commit := i == len(entries)-1
 		msg := &nats.Msg{Subject: stateSubject(entry.key), Header: stateBatchHeader(batch, i+1, ownerSubject, ownerRevision, entry, commit), Data: entry.value}
+		if err := h.mayServe(ctx); err != nil {
+			return 0, err
+		}
 		if !commit && i > 0 {
 			if err := conn.PublishMsg(msg); err != nil {
 				return 0, fmt.Errorf("send message %d of state batch %s: %w", i+1, batch, bus.Reconnecting(err))
@@ -139,7 +143,8 @@ func stateBatchHeader(batch string, sequence int, ownerSubject string, ownerRevi
 // found with no checkpoint beside it, which a later term would read as a checkpoint read that
 // decides nothing for ever. It answers the owner key's revision, the sequence the stream stored it
 // at, which the batch's commit acknowledgement names.
-func createOwnerKey(ctx context.Context, js jetstream.JetStream, key string, owner []byte, ownerLast uint64, checkpointKey string, checkpoint []byte, checkpointLast uint64) (uint64, error) {
+func createOwnerKey(ctx context.Context, h handles, key string, owner []byte, ownerLast uint64, checkpointKey string, checkpoint []byte, checkpointLast uint64) (uint64, error) {
+	js := h.js
 	ctx, cancel := bounded(ctx, js)
 	defer cancel()
 	batch := id.New()
@@ -152,6 +157,9 @@ func createOwnerKey(ctx context.Context, js jetstream.JetStream, key string, own
 	for i, entry := range entries {
 		commit := i == len(entries)-1
 		header := stateBatchHeader(batch, i+1, "", 0, batchEntry{last: &entry.last}, commit)
+		if err := h.mayServe(ctx); err != nil {
+			return 0, err
+		}
 		reply, err := conn.RequestMsgWithContext(ctx, &nats.Msg{Subject: stateSubject(entry.key), Header: header, Data: entry.value})
 		if err != nil {
 			return 0, fmt.Errorf("send message %d of the batch %s that creates %s: %w", i+1, batch, key, bus.Reconnecting(err))

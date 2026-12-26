@@ -834,3 +834,11 @@ restore tooling. `scripts/autodeploy.sh` still takes its own pre-deploy dump of
 This ships only `deploy/`; the remote runs a pinned image and does not build
 the listener or Dispatch image locally. `compose/single-node.compose.yml` is not
 for such a host: its `buckets` image builds from the whole checkout.
+
+## A hub image change
+
+The hub runbook owns the order of a hub image change.
+Once fan-out's hub check carries a minimum release, upgrading the hub to a later NATS release needs no fan-out release.
+A wrong order fails closed at the next reconnect: fan-out reports not ready, closes its owners and subscriptions, and loses no write.
+A rollout of a fan-out release whose hub check refuses the connected hub stalls; with `maxUnavailable: 0` on fan-out's Deployment, running pods keep serving while the surge pod reports not ready, costing no capacity.
+Only a Deployment whose `maxUnavailable` is above 0 runs with less capacity until the hub carries the required build or the release is reverted.

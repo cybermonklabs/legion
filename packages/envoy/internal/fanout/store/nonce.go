@@ -161,7 +161,7 @@ func (o *Owner) createNonce(ctx context.Context, id string, record recordedNonce
 	for range maxAttempts {
 		create, cancel := context.WithTimeout(ctx, nonceRequestWait)
 		_, err := bus.CreateIfAbsent(create, o.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, last uint64) (uint64, error) {
-			return commitBatchSequence(ctx, o.h.js, ownerSubject, o.revision, []batchEntry{
+			return commitBatchSequence(ctx, o.h, ownerSubject, o.revision, []batchEntry{
 				{key: key, value: value, last: &last},
 				{key: key, value: value},
 			})

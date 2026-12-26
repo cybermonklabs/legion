@@ -18,6 +18,9 @@ func (s *Service) subscribeMoveBack(ctx context.Context) (*nats.Subscription, er
 	if handle == nil {
 		return nil, nil
 	}
+	if err := s.serving(ctx); err != nil {
+		return nil, err
+	}
 	sub, err := s.conn.QueueSubscribe(listenerwire.MoveBackSubject, listenerwire.MoveBackQueue, func(msg *nats.Msg) { s.moveBack(ctx, handle, msg) })
 	if err != nil {
 		return nil, fmt.Errorf("service: subscribe to %s: %w", listenerwire.MoveBackSubject, err)
@@ -32,6 +35,9 @@ func (s *Service) subscribeMoveBack(ctx context.Context) (*nats.Subscription, er
 }
 
 func (s *Service) moveBack(ctx context.Context, handle func(context.Context, []byte, MoveOps) ([]byte, error), msg *nats.Msg) {
+	if err := s.serving(ctx); err != nil {
+		return
+	}
 	var answer []byte
 	if err := listenerwire.CheckMoveBackSender(msg.Header, msg.Size()-len(msg.Subject)-len(msg.Reply)-len(msg.Data)); err != nil {
 		s.log.Info("fan-out refused a move-back request, and answers it with nothing done", "error", err)
@@ -45,6 +51,9 @@ func (s *Service) moveBack(ctx context.Context, handle func(context.Context, []b
 		}
 	}
 	if ctx.Err() != nil {
+		return
+	}
+	if err := s.serving(ctx); err != nil {
 		return
 	}
 	if err := msg.Respond(answer); err != nil && !errors.Is(err, nats.ErrMsgNoReply) {

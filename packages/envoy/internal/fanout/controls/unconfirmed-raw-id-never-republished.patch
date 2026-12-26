@@ -5,10 +5,12 @@ It must fail TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedN
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -401,5 +401,5 @@
- 	nonce, recorded := w.owner.nonceFor(mw.id)
- 	seq, err := w.storeUnder(ctx, mw, nonce)
+@@ -477,7 +477,7 @@
+ 	if err == nil && recorded {
+ 		w.owner.confirmNonce(mw.id)
+ 	}
 -	if err == nil || !errors.Is(err, errDuplicateUnconfirmed) || recorded {
 +	if err == nil || !errors.Is(err, errDuplicateUnconfirmed) || recorded || !recorded {
  		return seq, err
  	}
+ 	owning := max(mw.owning, w.rebuildOwning)

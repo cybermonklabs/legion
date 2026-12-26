@@ -158,11 +158,11 @@ type replica struct {
 	once   sync.Once
 }
 
-// startArm runs cfg's arm on a connection of its own through member, until the test ends, it
-// crashes or it drains.
-func (w *world) startArm(t *testing.T, member int, cfg scan.Config) *replica {
+// startArm runs cfg's arm on a connection of its own through member, made with opts, until the
+// test ends, it crashes or it drains.
+func (w *world) startArm(t *testing.T, member int, cfg scan.Config, opts ...natsgo.Option) *replica {
 	t.Helper()
-	conn, proxy := w.rig.ConnectFanout(t, member)
+	conn, proxy := w.rig.ConnectFanout(t, member, opts...)
 	arm, err := scan.New(conn, w.pinnedThrough(t, proxy, cfg))
 	if err != nil {
 		t.Fatalf("the arm of %s: %v", cfg.Holder, err)

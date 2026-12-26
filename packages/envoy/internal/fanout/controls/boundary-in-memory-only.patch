@@ -7,23 +7,17 @@ It must fail TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -517,8 +517,8 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
+@@ -501,6 +501,10 @@
+ }
  
  func (p *Partition) storeOpenRebuild(ctx context.Context, rec *store.Recovery) error {
- 	open := rec.OpenRebuild()
--	if open == nil || rec.Checkpoint != nil && rec.Checkpoint.OpenRebuild == open {
--		p.storedOpen = open
 +	// Control boundary-in-memory-only: the decision the recovery took is kept in memory alone.
-+	if open != nil || open == nil {
- 		return nil
- 	}
- 	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: rec.After.StreamID, SourceSeq: rec.After.Seq}
-@@ -1052,7 +1052,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
- 	}
- 	positions := p.positions.Position()
- 	checkpoint.PositionsStreamID, checkpoint.PositionsSeq = positions.StreamID, &positions.Seq
++	if rec != nil {
++		return nil
++	}
+ 	open := rec.OpenRebuild()
+ 	if open == nil || rec.Checkpoint != nil && rec.Checkpoint.OpenRebuild == open {
+ 		p.storedOpen = open
+@@ -1309,1 +1313,1 @@
 -	checkpoint.OpenRebuild = open
 +	_ = open
- 	if err := p.commit(ctx, checkpoint, changed); err != nil {
- 		return err
- 	}

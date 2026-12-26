@@ -4,21 +4,16 @@ It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRet
 
 --- a/packages/envoy/internal/fanout/scan/hold.go
 +++ b/packages/envoy/internal/fanout/scan/hold.go
-@@ -754,3 +754,6 @@ func (p *Partition) rederiveContext(ctx context.Context, sid, cid string, h *ses
- 	}
- 	return nil
+@@ -93,4 +93,7 @@
+ type pendingView struct {
+ 	pos    protocol.Position
+ 	passed bool
  }
 +
 +// Control pending-stored: the pending view outlives the owner, as a stored one would.
 +var keptPending = map[string]*pendingView{}
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -277,7 +277,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
- 	p := &Partition{
- 		cfg: cfg, partition: partition, log: cfg.logger().With("partition", partition, "holder", cfg.Holder),
- 		clock: cfg.clock(), js: js, client: &bus.Client{Conn: conn}, routed: routed,
+@@ -308,1 +308,1 @@
 -		running: running, halt: halt, halted: make(chan struct{}), holds: map[string]*sessionHold{}, pending: map[string]*pendingView{},
 +		running: running, halt: halt, halted: make(chan struct{}), holds: map[string]*sessionHold{}, pending: keptPending,
- 		retires: make(chan retireCall),
- 	}
- 	go func() {

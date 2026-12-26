@@ -22,17 +22,11 @@ It must fail TestAContextFirstRegisteredAfterARestoreGetsRebuildComplete:
  	var owed []string
  	if rec.replaced != nil {
  		if owed, err = w.headMailboxes(ctx, arm, registered); err != nil {
-@@ -748,8 +750,11 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
- 			completes = append(completes, m)
+@@ -890,5 +892,6 @@
+ 		for _, id := range end.RecoveryIDs {
+-			if err := r.w.storeIn(ctx, mailboxes, Marker{Kind: native.MarkerRebuildComplete, RecoveryID: id}); err != nil {
++			// Control context-left-out: only the mailboxes registered at the rebuild's start get rebuild_complete.
++			if err := r.w.storeIn(ctx, slices.DeleteFunc(slices.Clone(mailboxes), func(mailbox string) bool { return !slices.Contains(r.registered, mailbox) }), Marker{Kind: native.MarkerRebuildComplete, RecoveryID: id}); err != nil {
+ 				return false, err
+ 			}
  		}
- 	}
--	if err := r.w.storeInRegistered(ctx, r.arm, completes); err != nil {
--		return false, err
-+	// Control context-left-out: rebuild_complete goes only into the mailboxes registered when the rebuild started.
-+	for _, m := range completes {
-+		if err := r.w.storeIn(ctx, r.registered, m); err != nil {
-+			return false, err
-+		}
- 	}
- 	r.w.setHeld(nil, 0)
- 	r.end()

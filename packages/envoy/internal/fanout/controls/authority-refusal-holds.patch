@@ -7,7 +7,7 @@ It must fail TestAFormerOwnersAuthorityPassTheCopyFenceRefusesStopsIt:
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -1004,6 +1004,11 @@ func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subje
+@@ -1122,6 +1122,11 @@
  		case readErr != nil:
  			return fence, true, 0, fmt.Errorf("store: %w: the stream answered %w, and the fence's read failed: %w", ErrWriteUnavailable, err, readErr)
  		case !o.holdsCopyFenceLocked(read, fence):
@@ -16,6 +16,6 @@ It must fail TestAFormerOwnersAuthorityPassTheCopyFenceRefusesStopsIt:
 +			if ofPass && fence.Stream == bus.Stream {
 +				return fence, true, 0, err
 +			}
- 			return fence, true, 0, o.stopLocked(ErrFenceRefused, err)
+ 			return fence, true, 0, o.stop(ErrFenceRefused, err)
  		case ofPass:
- 			return fence, true, 0, o.stopLocked(ErrUnanswered, fmt.Errorf("the write of a pass on %s was answered %v while %s held the owner's version at %d, so it may be stored", subject, err, fence.Subject, fence.Seq))
+ 			return fence, true, 0, o.stop(ErrUnanswered, fmt.Errorf("the write of a pass on %s was answered %v while %s held the owner's version at %d, so it may be stored", subject, err, fence.Subject, fence.Seq))

@@ -82,6 +82,9 @@ func forwardRetire(ctx context.Context, conn *nats.Conn, partition uint32, sid s
 }
 
 func (p *Partition) subscribeRetires(ctx context.Context) error {
+	if err := p.cfg.mayServe(ctx); err != nil {
+		return err
+	}
 	var err error
 	if p.retireSub, err = p.client.Conn.Subscribe(RetireSubject(p.partition), p.serveRetire); err != nil {
 		return fmt.Errorf("scan: subscribe to partition %d's retire route: %w", p.partition, err)
@@ -95,6 +98,9 @@ func (p *Partition) subscribeRetires(ctx context.Context) error {
 }
 
 func (p *Partition) serveRetire(msg *nats.Msg) {
+	if err := p.cfg.mayServe(p.running); err != nil {
+		return
+	}
 	var answer retireAnswer
 	var request retireRequest
 	if err := json.Unmarshal(msg.Data, &request); err != nil {

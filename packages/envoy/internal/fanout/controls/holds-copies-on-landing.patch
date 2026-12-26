@@ -1,7 +1,9 @@
 Control holds-copies-on-landing of the restore boundary: while its boundary waits for the bucket's
-values to land, the rebuild hands no source, so the partition copies nothing during the wait.
-It must fail TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile$' ./internal/fanout/store/
+values to land, a put of h.sync the grant refuses included, the rebuild hands no source, so the
+partition copies nothing during the wait.
+It must fail TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile and TestARefusedSyncPutHoldsOnlyTheBoundaryWhoseWaitSurvivesATakeover,
+the second at its own wait for the copy of s2:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^(TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile|TestARefusedSyncPutHoldsOnlyTheBoundaryWhoseWaitSurvivesATakeover)$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go

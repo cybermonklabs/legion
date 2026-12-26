@@ -10,10 +10,10 @@ TestADamagedRouterIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -1164,6 +1164,8 @@
+@@ -1506,6 +1506,8 @@
  		if now := o.clock.Now(); !ended && !now.Before(next) {
  			next = now.Add(DamageRelease)
- 			cleared, err := DamageCleared(ctx, o.h.client.Conn, damaged)
+ 			cleared, err := DamageCleared(ctx, o.h.client.Conn, o.h.api.Unreadable, damaged)
 +			// Control damage-never-released: a read that finds the damage ended releases nothing.
 +			cleared = false
  			switch {

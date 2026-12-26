@@ -1,0 +1,17 @@
+Control skew-hold-stops-reading stops ENVOY_NOTIFICATIONS leader sampling once every partition has been released.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAReplicaPastTheSkewBoundHandsItsPartitionsToAReplicaWhoseClockHolds/release-and-hysteresis$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/skew.go
++++ b/packages/envoy/internal/fanout/service/skew.go
+@@ -16,6 +16,10 @@
+ 			return
+ 		case <-ticks.C():
+ 			ticks.Took()
++			if s.arm.ClockSkew().Held() != nil && len(s.arm.Owned()) == 0 {
++				ticks.Next()
++				continue
++			}
+ 			reading, cancel := context.WithTimeout(ctx, storeReadTimeout)
+ 			_, err := s.arm.ClockSkew().Read(reading, s.client, bus.Stream, "")
+ 			cancel()

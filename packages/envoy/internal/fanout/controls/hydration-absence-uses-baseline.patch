@@ -1,0 +1,13 @@
+Control hydration-absence-uses-baseline ignores live T in both absence scheduling and request validation.
+It must fail TestHydrationDebtSurvivesLiveRetirementAndRestart at its no-retirement-of-R1 assertion.
+--- a/packages/envoy/internal/fanout/scan/hydration.go
++++ b/packages/envoy/internal/fanout/scan/hydration.go
+@@ -169 +169 @@
+-		return h != nil && h.live != nil && !h.caughtUp
++		return h != nil && h.live != nil && h.caughtUp
+@@ -172 +172 @@
+-		if h.live == nil || h.caughtUp {
++		if h.live == nil || !h.caughtUp {
+@@ -183 +183 @@
+-	if h := p.holds[w.Session]; h != nil && h.live != nil && !h.caughtUp {
++	if h := p.holds[w.Session]; h != nil && h.live != nil && h.caughtUp {

@@ -69,12 +69,13 @@ type Owner struct {
 	damaged atomic.Pointer[DamagedError]
 	// accepted is the source sequence of the last checkpoint a batch of this owner committed, 0
 	// before the first, and acceptedStream the identity of ENVOY_NOTIFICATIONS it is a sequence of.
-	accepted       uint64
-	acceptedStream string
-	pending        []*progress
-	unconfirmed    map[string]bool
-	held           []heldSource
-	floors         map[string]floor
+	accepted            uint64
+	acceptedStream      string
+	committedCheckpoint []byte
+	pending             []*progress
+	unconfirmed         map[string]bool
+	held                []heldSource
+	floors              map[string]floor
 	// unknown is each field of the checkpoint the owner's next checkpoint replaces that this release
 	// does not know, which every checkpoint the owner writes carries on unchanged, as
 	// listenerwire.FanoutCheckpoint asks of a writer: the checkpoint its acquisition read, or the one
@@ -133,6 +134,7 @@ type progress struct {
 	state        map[string][]byte
 	head         *pointHead
 	sealed       bool
+	advanced     bool
 }
 
 // Delivery is one delivery of a partition's durable as its owner holds it: Ack acknowledges it,
@@ -351,6 +353,7 @@ func (o *Owner) Advance(_ context.Context, checkpoint listenerwire.FanoutCheckpo
 		o.pending = append(o.pending, last)
 	}
 	last.checkpoint, last.sourceSeq, last.sourceStream = encoded, checkpoint.SourceSeq, checkpoint.SourceStreamID
+	last.advanced = true
 	last.head = nil
 	if head, ok := headOf(checkpoint); ok && o.cfg.Partition != listenerwire.RouterSlot {
 		last.head = &head
@@ -452,6 +455,10 @@ func (o *Owner) ObserveNotifications(chain listenerwire.RecoveryChain) {
 func (o *Owner) Checkpoint(ctx context.Context) error {
 	o.writes.Lock()
 	defer o.writes.Unlock()
+	return o.checkpointLocked(ctx)
+}
+
+func (o *Owner) checkpointLocked(ctx context.Context) error {
 	for {
 		batch, entries, pointAt, err := o.nextBatch()
 		if err != nil {
@@ -471,6 +478,69 @@ func (o *Owner) Checkpoint(ctx context.Context) error {
 			return err
 		}
 	}
+}
+
+// PutReadiness commits partition zero's readiness body with its pending checkpoint, or its last
+// committed checkpoint when idle, under the owner's revision.
+func (o *Owner) PutReadiness(ctx context.Context, body []byte) error {
+	if o.cfg.Partition != 0 {
+		return errors.New("store: only partition zero puts readiness")
+	}
+	o.writes.Lock()
+	defer o.writes.Unlock()
+	batch, created, err := o.queueReadiness(body)
+	if err != nil {
+		return err
+	}
+	if err := o.checkpointLocked(ctx); err != nil {
+		o.mu.Lock()
+		delete(batch.state, "readiness")
+		if created && !batch.advanced && len(batch.state) == 0 {
+			if i := slices.Index(o.pending, batch); i >= 0 {
+				o.pending = slices.Delete(o.pending, i, i+1)
+			}
+		}
+		o.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+func (o *Owner) queueReadiness(body []byte) (*progress, bool, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if stop := o.stopped.Load(); stop != nil {
+		return nil, false, stop
+	}
+	if err := o.cfg.ClockSkew.Held(); err != nil {
+		return nil, false, err
+	}
+	var batch *progress
+	if n := len(o.pending); n > 0 {
+		last := o.pending[n-1]
+		if !last.sealed && len(last.state)+2 <= maxBatchMessages {
+			batch = last
+		} else {
+			batch = &progress{
+				checkpoint: last.checkpoint, sourceSeq: last.sourceSeq, sourceStream: last.sourceStream,
+				state: make(map[string][]byte), head: last.head,
+			}
+		}
+	} else {
+		if len(o.committedCheckpoint) == 0 {
+			return nil, false, errors.New("store: readiness has no committed checkpoint to carry")
+		}
+		batch = &progress{
+			checkpoint: o.committedCheckpoint, sourceSeq: o.accepted, sourceStream: o.acceptedStream,
+			state: make(map[string][]byte), head: o.head,
+		}
+	}
+	created := len(o.pending) == 0 || o.pending[len(o.pending)-1] != batch
+	if created {
+		o.pending = append(o.pending, batch)
+	}
+	batch.state["readiness"] = body
+	return batch, created, nil
 }
 
 func (o *Owner) nextBatch() (*progress, []batchEntry, time.Time, error) {
@@ -531,6 +601,7 @@ func (o *Owner) land(batch *progress, pointAt time.Time) uint64 {
 	if batch.head != nil {
 		o.head = batch.head
 	}
+	o.committedCheckpoint = batch.checkpoint
 	o.commits.add(o.clock.Now(), time.Second, 1)
 	covered := 0
 	for covered < len(o.held) && o.coversLocked(o.held[covered].seq) {
@@ -556,7 +627,10 @@ func (o *Owner) land(batch *progress, pointAt time.Time) uint64 {
 func (o *Owner) commitOwnedLocked(ctx context.Context, what string, entries []batchEntry) error {
 	subject := stateSubject(OwnerKey(o.cfg.Partition))
 	for attempt := 1; ; attempt++ {
-		err := commitBatch(ctx, o.h.js, subject, o.revision, entries)
+		if err := o.h.mayServe(ctx); err != nil {
+			return err
+		}
+		err := commitBatch(ctx, o.h, subject, o.revision, entries)
 		if err == nil {
 			return nil
 		}
@@ -1027,6 +1101,9 @@ func writeOwnerRecord(ctx context.Context, h handles, log *slog.Logger, clk cloc
 	attemptAt := clk.Now()
 	var last error
 	for attempt := 0; attempt < maxAttempts; {
+		if err := h.mayServe(ctx); err != nil {
+			return 0, err
+		}
 		write, cancel := context.WithTimeout(ctx, takeoverRequestWait)
 		stored, err := h.state.Update(write, key, value, revision)
 		cancel()
@@ -1078,6 +1155,9 @@ func writeOwnerRecord(ctx context.Context, h handles, log *slog.Logger, clk cloc
 // renewal both land within the liveness bucket's age of the last one stored.
 func (o *Owner) renewLiveness(ctx context.Context, revision uint64) (uint64, error) {
 	if err := o.Err(); err != nil {
+		return revision, err
+	}
+	if err := o.h.mayServe(ctx); err != nil {
 		return revision, err
 	}
 	value, err := listenerwire.EncodeFanout(listenerwire.FanoutLiveness{Holder: o.cfg.Holder, Term: o.term})
@@ -1139,6 +1219,9 @@ func (o *Owner) takeLiveness(ctx context.Context, value []byte) (uint64, error) 
 }
 
 func (o *Owner) updateLiveness(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if err := o.h.mayServe(ctx); err != nil {
+		return 0, err
+	}
 	ctx, cancel := livenessWait(ctx, o.clock, o.cfg.LivenessEvery)
 	defer cancel()
 	return o.h.liveness.Update(ctx, key, value, last)

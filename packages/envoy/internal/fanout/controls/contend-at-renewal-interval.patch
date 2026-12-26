@@ -7,9 +7,9 @@ It must fail the "reads each second, one answer lost" row in both arms:
 
 --- a/packages/envoy/internal/fanout/scan/scan.go
 +++ b/packages/envoy/internal/fanout/scan/scan.go
-@@ -467,8 +467,10 @@ func (a *Arm) Run(ctx context.Context) error {
+@@ -592,7 +592,9 @@
  	if err != nil {
- 		return fmt.Errorf("scan: open %s: %w", topology.FanoutLivenessBucket, err)
+ 		return fmt.Errorf("scan: open JetStream: %w", err)
  	}
 -	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
 +	// Control contend-at-renewal-interval: the arm reads the liveness keys at the owners'
@@ -18,12 +18,11 @@ It must fail the "reads each second, one answer lost" row in both arms:
  	clk := a.cfg.clock()
  	next := clk.NewTimer(every)
  	defer next.Stop()
- 	for {
 --- a/packages/envoy/internal/fanout/router/arm.go
 +++ b/packages/envoy/internal/fanout/router/arm.go
-@@ -129,8 +129,10 @@ func (a *Arm) Run(ctx context.Context) error {
+@@ -129,7 +129,9 @@
  	if err != nil {
- 		return fmt.Errorf("router: open %s: %w", topology.FanoutLivenessBucket, err)
+ 		return fmt.Errorf("router: open JetStream: %w", err)
  	}
 -	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
 +	// Control contend-at-renewal-interval: the arm reads the liveness keys at the owners'
@@ -32,4 +31,3 @@ It must fail the "reads each second, one answer lost" row in both arms:
  	clk := a.cfg.clock()
  	next := clk.NewTimer(every)
  	defer next.Stop()
- 	for {

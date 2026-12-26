@@ -72,7 +72,12 @@ func startHub(t *testing.T, partitions uint32) *hub {
 	for p := range partitions {
 		durables = append(durables, scan.Durable(p))
 	}
-	h := &hub{Hub: fanouttest.Cluster(t, fanouttest.RigConfig{Durables: durables, Partitions: partitions}), partitions: partitions}
+	return prepareHub(t, partitions, fanouttest.Cluster(t, fanouttest.RigConfig{Durables: durables, Partitions: partitions}))
+}
+
+func prepareHub(t *testing.T, partitions uint32, cluster *fanouttest.Hub) *hub {
+	t.Helper()
+	h := &hub{Hub: cluster, partitions: partitions}
 	h.ops = h.ConnectOperators(t)
 	fanouttest.Stores(t, h.ops, fanouttest.Options{Partitions: partitions})
 	for p := range partitions {

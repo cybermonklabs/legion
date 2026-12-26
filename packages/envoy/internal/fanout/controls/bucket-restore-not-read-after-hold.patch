@@ -1,0 +1,20 @@
+Control bucket-restore-not-read-after-hold of f-resolver part (9): a live owner reads no epoch of
+the bucket's source after a writer hold, so after a restore of the bucket alone it copies before a
+value written after the restore has landed.
+It must fail TestABucketRestoreUnderAWriterHoldStopsALiveOwnersCopiesUntilItsHeadsLand:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestABucketRestoreUnderAWriterHoldStopsALiveOwnersCopiesUntilItsHeadsLand$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -756,6 +756,11 @@
+ }
+ 
+ func (p *Partition) readBucketAfterHold(ctx context.Context) error {
++	// Control bucket-restore-not-read-after-hold: a live owner reads no epoch of the bucket's source
++	// after a writer hold, so it copies on after a restore of the bucket alone.
++	if ctx != nil {
++		return nil
++	}
+ 	if reconnects, violation := store.HoldMarks(p.client.Conn); !p.bucketHeld && reconnects == p.bucketReconnects && violation == p.bucketViolation {
+ 		return nil
+ 	}

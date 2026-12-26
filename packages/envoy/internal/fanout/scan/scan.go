@@ -86,8 +86,13 @@
 // (protocol.HoldCauses) and the context it names (Partition.HoldSession, Partition.EndHoldCause):
 // unavailable stands on a context whose head the owner cannot resolve, from that head on, until
 // the head resolves, a registration that replaces the context commits after it, or it resolves
-// unknown. While a cause stands, the owner decides every source as ever and stores none of the
-// session's copies and markers, and puts none of the session's heads in force, so the session's
+// unknown; hydration stands on a saved registered context whose authority or topic text could not
+// yet be verified from the bucket: it begins unpositioned at activation, positions at the first
+// real source above the checkpoint, keeps the durable replay baseline intact while CurrentState and
+// CurrentContext reconstruct live heads through the checkpoint, and clears once hydration verifies
+// or ordered replay supersedes the context. While a cause stands, the owner decides every source
+// as ever and stores none of the session's copies and markers, and puts none of the session's
+// heads into the replay baseline, so the session's
 // state stays as it was at the hold position; the session's queued writes not stored yet leave the
 // queue and enter the hold. Each context a cause began on records the hold position, the earliest
 // source the hold holds back, and its start in its value in envoy_fanout (hold_stream_id,
@@ -224,6 +229,8 @@ type Config struct {
 	Partitions uint32
 	// Holder is the replica, by its pod name, which every record of its terms names.
 	Holder string
+	// Serving checks the connected hub before any owner is acquired or write is submitted.
+	Serving func(context.Context) error
 	// ContextCap is the deployment's context cap, which each copy's Envoy-Session-Contexts keeps
 	// (store.WriterConfig.ContextCap).
 	ContextCap int
@@ -246,6 +253,10 @@ type Config struct {
 	// FreshnessWindow is the core's freshness window (protocol.Config.FreshnessWindow), zero for the
 	// spec's 60 s.
 	FreshnessWindow time.Duration
+	// AbsenceLimit and WakeAfter override the protocol's stored-time bounds; zero keeps its constants.
+	AbsenceLimit, WakeAfter time.Duration
+	// RetirementResendEvery overrides the owner's retirement retry interval; zero keeps its constant.
+	RetirementResendEvery time.Duration
 	// Authority is partition 0's authority writer's configuration: its projects, Cipher and
 	// account, and its reader of each project's visibility, required, and its intervals. The arm
 	// fills its Stored from the state partition 0's owner recovers, and runs a pass at once on taking
@@ -284,10 +295,11 @@ type Config struct {
 	// Unreadable is each owner's store.Config.Unreadable, the replica's
 	// envoy_unreadable_subject_total, which the guard's reads count on; nil counts nothing.
 	Unreadable *metrics.Counter
-	// BoundaryWait is the replica's envoy_fanout_boundary_wait_seconds, by partition: how long each
-	// owner's rebuild has waited for its restore boundary, on the owner's clock, 0 once it is read
-	// (Partition.BoundaryWait). nil exports nothing.
-	BoundaryWait *metrics.FixedGauge
+	// LandingWait is the replica's envoy_fanout_landing_wait_seconds, by partition and wait: each
+	// owner's rebuild sets its partition's wait="boundary" series to how long it has waited for its
+	// restore boundary, on the owner's clock, and to 0 once it is read (Partition.BoundaryWait).
+	// nil exports nothing.
+	LandingWait *metrics.FixedGauge
 	// WakesRefused is the replica's envoy_fanout_wakes_refused_total, which counts each wake
 	// ENVOY_NOTIFICATIONS refuses: for room, for no stream capturing its lane, or for any other
 	// cause; nil counts nothing.
@@ -406,6 +418,13 @@ func (cfg Config) withShared() Config {
 	return cfg
 }
 
+func (cfg Config) mayServe(ctx context.Context) error {
+	if cfg.Serving == nil {
+		return nil
+	}
+	return cfg.Serving(ctx)
+}
+
 // Counts are what a replica's owners counted since it started.
 type Counts struct {
 	// Stored is each source partition 0's owners took, each once: the stored series.
@@ -512,6 +531,17 @@ func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 // ClockSkew is the replica's reading of its clock against the NATS servers', which every owner the
 // arm runs shares (Config.ClockSkew).
 func (a *Arm) ClockSkew() *store.ClockSkew { return a.cfg.ClockSkew }
+
+// PutReadiness puts body through the current owner of partition zero, if this replica owns it.
+func (a *Arm) PutReadiness(ctx context.Context, body []byte) error {
+	a.mu.Lock()
+	p := a.owned[0]
+	a.mu.Unlock()
+	if p == nil {
+		return nil
+	}
+	return p.owner.PutReadiness(ctx, body)
+}
 
 // Owned is each partition the arm runs now, in ascending order.
 func (a *Arm) Owned() []uint32 {
@@ -623,6 +653,9 @@ func (a *Arm) openLiveness(ctx context.Context, js jetstream.JetStream) jetstrea
 }
 
 func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
+	if err := a.cfg.mayServe(ctx); err != nil {
+		return
+	}
 	a.release(ctx)
 	if len(a.Owned()) == int(a.cfg.Partitions) {
 		return
@@ -843,4 +876,46 @@ func (a *Arm) Drain(ctx context.Context) error {
 		a.mu.Unlock()
 	}
 	return errors.Join(errs...)
+}
+
+// Release relinquishes every partition after Run returns, without committing held progress.
+func (a *Arm) Release(ctx context.Context) error {
+	if a.running.Load() {
+		return errors.New("scan: the arm releases only once Run has returned")
+	}
+	a.mu.Lock()
+	owned := maps.Clone(a.owned)
+	a.mu.Unlock()
+	for _, p := range owned {
+		p.Close()
+	}
+	var errs []error
+	for _, partition := range slices.Sorted(maps.Keys(owned)) {
+		p := owned[partition]
+		errs = append(errs, p.Release(ctx))
+		a.mu.Lock()
+		delete(a.owned, partition)
+		a.ended.add(p.Counts())
+		a.mu.Unlock()
+	}
+	return errors.Join(errs...)
+}
+
+// Close ends ownership without committing checkpoints or deleting liveness keys, after Run returns.
+func (a *Arm) Close() {
+	a.mu.Lock()
+	owned := a.owned
+	a.owned = map[uint32]*Partition{}
+	a.mu.Unlock()
+	for _, p := range owned {
+		p.Close()
+	}
+	for _, p := range owned {
+		<-p.halted
+		p.release()
+		p.owner.Release()
+		a.mu.Lock()
+		a.ended.add(p.Counts())
+		a.mu.Unlock()
+	}
 }

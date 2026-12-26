@@ -6,9 +6,9 @@ It must fail TestARegisteredContextsValueWithoutItsMarkerFieldsResumesAsWritten:
 
 --- a/packages/envoy/internal/fanout/store/heads.go
 +++ b/packages/envoy/internal/fanout/store/heads.go
-@@ -695,6 +695,9 @@
- 		Follows:            slices.Clone(value.Follows),
+@@ -738,6 +738,9 @@
  		Absence:            time.Duration(value.AbsenceMs) * time.Millisecond,
+ 		Unhydrated:         value.Status == listenerwire.FanoutContextStatusRegistered,
  	}
 +	if value.Status == listenerwire.FanoutContextStatusRegistered && value.Cut != nil && value.CutStreamID == "" {
 +		return protocol.ContextState{}, fmt.Errorf("store: the registered context %s/%s names no registration marker", sid, cid)

@@ -5,10 +5,10 @@ It must fail TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone:
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -83,7 +83,12 @@
- 			return 0, 0, err
- 		}
- 		store := func(ctx context.Context, last uint64) (uint64, error) {
+@@ -91,7 +91,12 @@
+ 			if err := h.mayServe(ctx); err != nil {
+ 				return 0, err
+ 			}
 -			return h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", last)
 +			msg := bus.SubjectWrite{Subject: f.Subject, Data: body}
 +			// Control ttl-on-fence: a mailbox-fence version carries the copies' Nats-TTL.
@@ -18,4 +18,4 @@ It must fail TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone:
 +			return h.client.PublishIfLastSubjectSequence(ctx, f.Stream, msg, "", last)
  		}
  		var seq uint64
- 		if current == nil {
+ 		write, cancel := context.WithTimeout(ctx, takeoverRequestWait)

@@ -6,14 +6,14 @@ It must fail TestAStateBatchCarriesTheFloorTheWriterLastStored:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -418,13 +418,8 @@
- 	entries := make([]batchEntry, 0, len(o.pending.state)+1)
- 	for _, key := range slices.Sorted(maps.Keys(o.pending.state)) {
- 		value := o.pending.state[key]
+@@ -568,13 +568,8 @@
+ 			entries = append(entries, batchEntry{key: key, purgeTTL: ttl})
+ 			continue
+ 		}
 -		if f, ok := o.floors[key]; ok {
 -			carried, err := f.carriedBy(value)
 -			if err != nil {
--				return fmt.Errorf("store: partition %d's state batch: %s: %w", o.cfg.Partition, key, err)
+-				return nil, nil, time.Time{}, fmt.Errorf("store: partition %d's state batch: %s: %w", o.cfg.Partition, key, err)
 -			}
 -			value = carried
 -		}
@@ -21,4 +21,4 @@ It must fail TestAStateBatchCarriesTheFloorTheWriterLastStored:
 +		// is, with no floor the writer stored.
  		entries = append(entries, batchEntry{key: key, value: value})
  	}
- 	entries = append(entries, batchEntry{key: listenerwire.CheckpointKey(o.cfg.Partition), value: o.pending.checkpoint})
+ 	var pointAt time.Time

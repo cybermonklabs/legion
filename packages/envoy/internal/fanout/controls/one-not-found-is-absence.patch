@@ -15,7 +15,7 @@ fence empty and stops the owner):
 
 --- a/packages/envoy/internal/fanout/store/witness.go
 +++ b/packages/envoy/internal/fanout/store/witness.go
-@@ -45,6 +45,11 @@ func keyUnavailable(log *slog.Logger, stream, key string, why error) error {
+@@ -47,6 +47,11 @@
  // names it as name. A caller acts on the subject holding no message only on its false.
  func readLast(ctx context.Context, h handles, log *slog.Logger, stream, subject, name string) (bus.SubjectMessage, bool, error) {
  	msg, err := h.client.LastBySubject(ctx, stream, subject)
@@ -27,17 +27,17 @@ fence empty and stops the owner):
  	if !errors.Is(err, bus.ErrNoMessage) {
  		return msg, err == nil, err
  	}
-@@ -88,6 +93,9 @@ func (c *Contender) livenessFree(ctx context.Context) error {
- 	case !errors.Is(err, jetstream.ErrKeyNotFound):
- 		return fmt.Errorf("store: read %s's liveness again: %w", slotName(c.cfg.Partition), err)
+@@ -97,6 +102,9 @@
  	}
+ 	guard, cancel := livenessWait(ctx, clk, c.cfg.LivenessEvery)
+ 	defer cancel()
 +	// Control one-not-found-is-absence: a key the bucket answered not found twice is absent, with
 +	// no read of the stream's index.
 +	return nil
- 	read, err := bus.ReadSubjectMessage(ctx, c.h.api, livenessStream, livenessSubject(key), guardWriter)
+ 	read, err := bus.ReadSubjectMessage(guard, c.h.api, livenessStream, livenessSubject(key), guardWriter)
  	switch {
  	case errors.Is(err, bus.ErrUnreadableSubject):
-@@ -307,6 +315,11 @@ func readStateAt(ctx context.Context, client *bus.Client, log *slog.Logger, chec
+@@ -323,6 +331,11 @@
  	for i, chunk := range chunks {
  		wg.Go(func() {
  			values, err := client.DirectMultiLast(ctx, stateStream, chunk, checkpoint.Sequence, 64<<20)

@@ -5,19 +5,19 @@ It must fail TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone:
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -419,6 +419,7 @@
+@@ -522,6 +522,7 @@
  	if err := namePredecessor(h, tip); err != nil {
  		return 0, err
  	}
 +	h.Del(native.HeaderNatsTTL)
  	pub := &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data}
- 	published := w.owner.clock.Now()
- 	ack, err := w.js.PublishMsg(ctx, pub)
-@@ -605,6 +606,7 @@
+ 	if err := w.owner.h.mayServe(ctx); err != nil {
+ 		return 0, err
+@@ -722,6 +723,7 @@
  	if err := namePredecessor(h, expected); err != nil {
  		return mailboxTip{}, err
  	}
 +	h.Del(native.HeaderNatsTTL)
  	pub := &nats.Msg{Subject: mw.mailbox, Header: h}
- 	published := w.owner.clock.Now()
- 	ack, err := w.js.PublishMsg(ctx, pub)
+ 	if err := w.owner.h.mayServe(ctx); err != nil {
+ 		return mailboxTip{}, err

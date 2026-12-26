@@ -1,0 +1,7 @@
+Control hydration-historical-counts-loss replaces the historical hydration refusal with ordinary undecided loss handling.
+It must fail TestHistoricalNoticeWaitsForHydrationWithoutLosingDebt at its no-copy/no-loss assertion.
+--- a/packages/envoy/internal/fanout/protocol/heads.go
++++ b/packages/envoy/internal/fanout/protocol/heads.go
+@@ -398 +398 @@
+-		if f.HydrationPending {
++		if f.HydrationPending && f.Known {

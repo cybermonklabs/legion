@@ -7,9 +7,10 @@ It must fail TestAWriterHoldLongerThanTheLivenessAgeEndsWithEveryPartitionOwnedA
 
 --- a/packages/envoy/internal/fanout/scan/scan.go
 +++ b/packages/envoy/internal/fanout/scan/scan.go
-@@ -476,5 +476,10 @@
- 	for {
- 		a.contend(ctx, liveness)
+@@ -604,6 +604,11 @@
+ 		if liveness != nil {
+ 			a.contend(ctx, liveness)
+ 		}
 +		// Control stop-at-authorization-error: the arm stops at the server's refusal of its
 +		// credential.
 +		if err := a.conn.LastError(); errors.Is(err, nats.ErrAuthorization) {
@@ -20,14 +21,15 @@ It must fail TestAWriterHoldLongerThanTheLivenessAgeEndsWithEveryPartitionOwnedA
  			a.runs.Wait()
 --- a/packages/envoy/internal/fanout/router/arm.go
 +++ b/packages/envoy/internal/fanout/router/arm.go
-@@ -138,5 +138,10 @@
- 	for {
- 		a.contend(ctx, liveness)
+@@ -140,6 +140,11 @@
+ 		}
+ 		if liveness != nil {
+ 			a.contend(ctx, liveness)
++		}
 +		// Control stop-at-authorization-error: the arm stops at the server's refusal of its
 +		// credential.
 +		if err := a.conn.LastError(); errors.Is(err, nats.ErrAuthorization) {
 +			return err
-+		}
+ 		}
  		select {
  		case <-ctx.Done():
- 			a.runs.Wait()

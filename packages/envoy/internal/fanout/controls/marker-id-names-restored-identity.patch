@@ -10,8 +10,8 @@ TestAGapMarkerOfAKeptPositionKeepsItsIdAcrossARestoreOfTheSourceStream:
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -312,19 +312,12 @@ func (w *CopyWriter) storeMarker(ctx context.Context, m Marker, owning uint64) (
- 		GapLoss:              m.GapLoss,
+@@ -360,19 +360,12 @@
+ 		RebuildRecoveryIDs:   m.RebuildRecoveryIDs,
  		FencePartition:       uint64(w.owner.cfg.Partition),
  	}
 -	switch m.Kind {

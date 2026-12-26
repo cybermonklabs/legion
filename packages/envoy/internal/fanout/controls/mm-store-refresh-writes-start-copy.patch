@@ -7,15 +7,15 @@ It must fail TestADamageStopDuringARefreshStands:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -588,6 +588,7 @@
- 			return o.stopLocked(ErrRestored, fmt.Errorf("%s no longer holds the owner's version at %d before its refresh", f.Subject, f.Seq))
+@@ -773,6 +773,7 @@
+ 			return o.stop(ErrRestored, fmt.Errorf("%s no longer holds the owner's version at %d before its refresh", f.Subject, f.Seq))
  		}
  	}
 +	began := o.record
  	var deletes deleteBudget
  	var owed *owedDelete
  	for _, fence := range []struct {
-@@ -601,7 +602,7 @@
+@@ -786,7 +787,7 @@
  		if fence.f.Subject == "" {
  			continue
  		}
@@ -24,10 +24,10 @@ It must fail TestADamageStopDuringARefreshStands:
  		seq, replaced, err := o.installLocked(ctx, fence.f, version, &deletes)
  		switch {
  		case o.stopped.Load() != nil:
-@@ -615,9 +616,8 @@
+@@ -800,9 +801,8 @@
  		// the new sequence at once. Only the fence's own field is set, on the record as it stands
  		// now, so a field another write of the owner key set while the install waited for room
- 		// (installLocked lets o.mu go) stands.
+ 		// (installLocked lets writes and fences go) stands.
 -		record := o.record
 -		fence.set(&record, seq)
 -		o.record = record

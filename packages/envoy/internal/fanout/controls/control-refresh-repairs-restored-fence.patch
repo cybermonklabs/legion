@@ -6,21 +6,24 @@ It must fail the ENVOY_CONTROL restore row's refresh schedule, TestARestoreOfThe
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -579,15 +579,8 @@
+@@ -761,18 +761,8 @@
  	if err := o.writeRecordLocked(ctx, o.record); err != nil {
- 		return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("confirm the owner revision before a fence write: %w", err))
+ 		return o.stop(ErrFenceWriteFailed, fmt.Errorf("confirm the owner revision before a fence write: %w", err))
  	}
 -	if f := o.controlFenceLocked(); f.Subject != "" {
--		current, err := currentVersion(ctx, o.h.client, f)
+-		current, err := o.readFenceLocked(ctx, f)
 -		if err != nil {
--			return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("read %s before its refresh: %w", f.Subject, err))
+-			if stop := o.stopped.Load(); stop != nil {
+-				return stop
+-			}
+-			return o.stop(ErrFenceWriteFailed, fmt.Errorf("read %s before its refresh: %w", f.Subject, err))
 -		}
 -		if current == nil || current.seq != f.Seq || current.fence.Term != o.term || current.fence.Holder != o.cfg.Holder {
--			return o.stopLocked(ErrRestored, fmt.Errorf("%s no longer holds the owner's version at %d before its refresh", f.Subject, f.Seq))
+-			return o.stop(ErrRestored, fmt.Errorf("%s no longer holds the owner's version at %d before its refresh", f.Subject, f.Seq))
 -		}
 -	}
-+	// Control control-refresh-repairs-restored-fence: the refresh installs its version over a control
-+	// fence a restore took from the owner, as it repairs a copy or mailbox fence.
++	// Control control-refresh-repairs-restored-fence: the refresh replaces the control fence
++	// even when its stored version no longer belongs to the owner.
  	var deletes deleteBudget
  	var owed *owedDelete
  	for _, fence := range []struct {

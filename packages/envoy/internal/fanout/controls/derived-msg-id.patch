@@ -9,18 +9,17 @@ It must fail TestEveryFanoutWriteKindHasItsIdFormAndCondition, its copy-fence an
  	"errors"
  	"fmt"
  	"log/slog"
+-
 +	"strconv"
- 
++
 +	"github.com/nats-io/nats.go"
  	"github.com/nats-io/nats.go/jetstream"
  
- 	"github.com/sjawhar/envoy/internal/bus"
-@@ -82,8 +84,17 @@
- 		if err != nil {
- 			return 0, 0, err
- 		}
-+		// Control derived-msg-id: a fence version carries a Nats-Msg-Id derived from what it names.
- 		store := func(ctx context.Context, last uint64) (uint64, error) {
+ 	"github.com/sjawhar/envoy/clock"
+@@ -91,7 +93,15 @@
+ 			if err := h.mayServe(ctx); err != nil {
+ 				return 0, err
+ 			}
 -			return h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", last)
 +			header := nats.Header{}
 +			header.Set(jetstream.MsgIDHeader, fmt.Sprintf("envoy-fanout-fence:%s:%d:%d", f.Subject, version.Term, version.FenceSeq))
@@ -33,4 +32,4 @@ It must fail TestEveryFanoutWriteKindHasItsIdFormAndCondition, its copy-fence an
 +			return ack.Sequence, nil
  		}
  		var seq uint64
- 		if current == nil {
+ 		write, cancel := context.WithTimeout(ctx, takeoverRequestWait)

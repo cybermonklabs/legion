@@ -1,0 +1,17 @@
+Control landing-wait-no-gauge of the landing wait: the owner exports no
+envoy_fanout_landing_wait_seconds, so a boundary wait past 300 s reads 0.
+It must fail TestARefusedSyncPutHoldsOnlyTheBoundaryWhoseWaitSurvivesATakeover at its wait for A's series to pass 300:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARefusedSyncPutHoldsOnlyTheBoundaryWhoseWaitSurvivesATakeover$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -853,7 +853,8 @@
+ // seconds (store.RebuildArm). It reads only what the owner never changes, so the rebuild's read of
+ // its boundary calls it beside the owner's steps.
+ func (p *Partition) BoundaryWait(wait time.Duration) {
+-	p.cfg.LandingWait.Set(wait.Seconds(), strconv.FormatUint(uint64(p.partition), 10), LandingWaitBoundary)
++	// Control landing-wait-no-gauge: the owner exports no landing wait.
++	_ = wait
+ }
+ 
+ // The values of envoy_fanout_landing_wait_seconds' wait label: the head reads' landing wait before

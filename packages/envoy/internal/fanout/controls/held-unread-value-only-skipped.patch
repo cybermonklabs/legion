@@ -5,8 +5,7 @@ the hold and drains it again. It must fail the creation-record row of TestAHeldU
 
 --- a/packages/envoy/internal/fanout/scan/state.go
 +++ b/packages/envoy/internal/fanout/scan/state.go
-@@ -135,10 +135,7 @@
- 	write := func(key protocol.ContextKey, value listenerwire.FanoutContextState) error {
+@@ -167,9 +167,6 @@
  		p.markValue(&value, key, through)
  		if value.Status == "" && value.HoldSeq == nil {
 -			if before, ok := next.contexts[key]; ok && heldUnread(before) {
@@ -16,4 +15,4 @@ the hold and drains it again. It must fail the creation-record row of TestAHeldU
 +			// Control held-unread-value-only-skipped: the held, unread value is only left unwritten, its key kept.
  			return nil
  		}
- 		if before, ok := next.contexts[key]; ok {
+ 		p.writerValue(&value, key, through)

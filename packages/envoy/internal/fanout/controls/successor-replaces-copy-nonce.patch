@@ -5,10 +5,13 @@ It must fail TestALostNoncedAcknowledgementKeepsItsNonceAcrossATakeover:
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -401,3 +401,6 @@
+@@ -473,6 +473,9 @@
+ 		return seq, nil
+ 	}
  	nonce, recorded := w.owner.nonceFor(mw.id)
 +	if recorded {
 +		nonce = id.New()
 +	}
  	seq, err := w.storeUnder(ctx, mw, nonce)
- 	if err == nil || !errors.Is(err, errDuplicateUnconfirmed) || recorded {
+ 	if err == nil && recorded {
+ 		w.owner.confirmNonce(mw.id)

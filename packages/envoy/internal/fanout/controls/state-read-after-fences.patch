@@ -6,7 +6,7 @@ It must fail TestTheRawStateBranchEndsInsideTheFenceBranchAtA45msRoundTrip:
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go
-@@ -135,6 +135,8 @@
+@@ -216,6 +216,8 @@
  	stateIdentity                          string
  	openingCheckpoint                      storedCheckpoint
  	openingNotifications, openingMailboxes bus.StreamStatus
@@ -15,17 +15,17 @@ It must fail TestTheRawStateBranchEndsInsideTheFenceBranchAtA45msRoundTrip:
  }
  
  // NewContender is cfg's contender on conn, a connection as fan-out's storage user.
-@@ -292,7 +294,8 @@
- 		if revision != 0 {
- 			opening = &c.openingCheckpoint
- 		}
--		c.startStateRead(ctx, opening)
-+		// Control state-read-after-fences: the compare-and-set starts no raw-state branch.
-+		c.fencedOpening = opening
- 		return nil
- 	}
- 	return fmt.Errorf("store: partition %d's owner key moved before each of %d writes: %w: %w", c.cfg.Partition, maxAttempts, ErrSuperseded, moved)
-@@ -354,6 +357,8 @@
+@@ -425,7 +427,8 @@
+ 			if revision != 0 {
+ 				opening = &c.openingCheckpoint
+ 			}
+-			c.startStateRead(ctx, opening)
++			// Control state-read-after-fences: do not start the state read at the owner-key CAS.
++			c.fencedOpening = opening
+ 			return nil
+ 		case ctx.Err() != nil:
+ 			return ctx.Err()
+@@ -522,6 +525,8 @@
  		return err
  	}
  	c.mailboxSeq, c.replaced = seq, replaced

@@ -166,6 +166,9 @@ func (a *Arm) openLiveness(ctx context.Context, js jetstream.JetStream) jetstrea
 }
 
 func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
+	if err := a.cfg.mayServe(ctx); err != nil {
+		return
+	}
 	live, routed, ok := a.readLiveness(ctx, liveness)
 	if !ok {
 		return

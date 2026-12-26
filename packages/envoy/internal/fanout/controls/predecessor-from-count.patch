@@ -5,8 +5,10 @@ It must fail TestEachMailboxWriteNamesItsPredecessorAcrossATakeover:
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -461,3 +461,4 @@
+@@ -534,5 +534,6 @@
+ 	if !ack.Duplicate {
  		w.tips[mw.mailbox] = w.acknowledgedTip(ack.Sequence, published)
 +		w.tips[mw.mailbox] = w.acknowledgedTip(tip.seq+1, published)
+ 		w.noteWriteLocked(ack.Sequence)
  		return ack.Sequence, nil
  	}

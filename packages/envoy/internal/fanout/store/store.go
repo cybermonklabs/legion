@@ -104,6 +104,28 @@
 // none. A point keeps its Nats-TTL of 24 hours, and the first in each hour of the owner's clock one
 // of 96 hours, the oldest snapshot the default chooser restores, so a partition keeps 1,440 + 72.
 //
+// A mailbox restore chooses the newest point whose covered copy sequence is at or below its
+// restored_through under the snapshot's mailbox identity. Its mapped source head is the global
+// start, and the lower of its coverage and open-rebuild floor starts a stream-order mailbox walk.
+// The walk makes one leader STREAM.MSG.GET with next_by_subj on the session-mailbox wildcard per
+// message in that range, plus the end read. Each kept copy is taken as stored by its copy id,
+// regardless of the order of the sources its mailbox records. An open rebuild persists that
+// floor and a resumed rebuild walks from it through the current mailbox tail.
+//
+// A drain or backfill whose record is open, or whose last mailbox sequence is above the restore's
+// tail, adds only its own context: its kept copies are read on that mailbox's subject from the
+// record's first sequence, and that context alone re-decides from the writer's source start up to
+// the global start before the global rebuild goes on. A settled record entirely at or below the
+// tail adds nothing. A held context's kept-copy map lasts through the checkpoint that removes
+// that existing hold; it is duplicate-suppression evidence, never a prerequisite for another
+// mailbox's rebuild_complete or for the held session's ordered end phase.
+//
+// A snapshot older than every point starts before the first retained source and logs the
+// partition, restored_through, oldest point and fallback floor. Expired copies do not widen that
+// source window: ENVOY_NOTIFICATIONS' streamCfg.MaxAge and FanoutCopyTTL are both 72 hours;
+// recoverFrom's retention floor excludes sources already gone under the stored-time gone rule.
+// INFRA-7053 permits "A retry after the guaranteed window can be delivered again".
+//
 // # Context heads
 //
 // A context's state reaches the protocol core only through the head-record adapter (HeadRecords),
@@ -131,8 +153,8 @@
 // Past half of contracts.ClockSkewBound in magnitude the replica logs an alert. Past the bound every
 // owner of the replica holds its writes: no copy, marker, state batch with its checkpoint, fence
 // refresh, control record or registration confirmation is sent, each answers ErrClockSkewHold, no
-// owner stops, and each source that owes one stays unsettled, until a later reading is back within
-// the bound. The owners' liveness renewals go on, so the replica keeps its partitions through it.
+// owner stops, and each source that owes one stays unsettled, until a later reading is below half
+// the bound. The production service releases owned partitions on a hold instead of keeping them.
 //
 // # Liveness
 //

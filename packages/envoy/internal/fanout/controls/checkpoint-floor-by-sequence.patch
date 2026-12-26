@@ -7,9 +7,9 @@ It must fail TestALiveNotificationsRestoreMapsTheCheckpointAndDoesNotAcknowledge
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -203,13 +203,8 @@
- 	if o.pending != nil {
- 		floor, from = o.pending.sourceSeq, o.pending.sourceStream
+@@ -309,13 +309,8 @@
+ 	if n := len(o.pending); n > 0 {
+ 		floor, from = o.pending[n-1].sourceSeq, o.pending[n-1].sourceStream
  	}
 -	if from != "" && checkpoint.SourceStreamID != from {
 -		mapped, linked := o.notifications.Map(from, floor)

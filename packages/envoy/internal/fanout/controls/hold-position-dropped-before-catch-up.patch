@@ -4,13 +4,13 @@ It must fail TestADrainCatchesUpBeforeItsSessionLeavesTheHold:
 
 --- a/packages/envoy/internal/fanout/scan/hold.go
 +++ b/packages/envoy/internal/fanout/scan/hold.go
-@@ -651,7 +651,8 @@
+@@ -1098,7 +1098,8 @@
  func (p *Partition) markValue(value *listenerwire.FanoutContextState, key protocol.ContextKey, through uint64) {
  	value.HoldStreamID, value.HoldSeq, value.HoldAt = "", nil, time.Time{}
+ 	value.RebuildEndStreamID, value.RebuildEndSeq, value.RebuildEndRecoveryIDs = "", nil, nil
  	h := p.holds[key.Session]
 -	if h == nil || h.caughtUp && through >= h.joinedAt {
 +	// Control hold-position-dropped-before-catch-up: the batch after the last cause ends drops it.
 +	if h == nil || len(h.causes) == 0 || h.caughtUp && through >= h.joinedAt {
  		return
  	}
- 	m, ok := h.marks[key.Context]

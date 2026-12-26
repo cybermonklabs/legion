@@ -1,0 +1,15 @@
+Control readiness-wrong-service writes another service identity.
+It must fail the named readiness-put observation:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestPartitionZeroPutsTheReadinessKeyEveryFiveMinutesWhileEveryPartitionIsOwned/owned$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/readiness.go
++++ b/packages/envoy/internal/fanout/service/readiness.go
+@@ -82,7 +82,7 @@
+ 	defer cancel()
+ 	state := "KV_" + topology.FanoutStateBucket
+ 	live := "KV_" + topology.FanoutLivenessBucket
+-	body := listenerwire.Health{Status: listenerwire.HealthHealthy, Service: listenerwire.FanoutReadinessService, Partitions: int(s.settings.Partitions), OwnerPhases: make([]listenerwire.FanoutOwnerPhase, 0, s.settings.Partitions)}
++	body := listenerwire.Health{Status: listenerwire.HealthHealthy, Service: "another-service", Partitions: int(s.settings.Partitions), OwnerPhases: make([]listenerwire.FanoutOwnerPhase, 0, s.settings.Partitions)}
+ 	var oldest time.Time
+ 	for p := range s.settings.Partitions {
+ 		owner, err := s.client.LastBySubject(ctx, state, "$KV."+topology.FanoutStateBucket+"."+store.OwnerKey(p))

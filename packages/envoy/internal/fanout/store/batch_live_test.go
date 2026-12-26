@@ -281,3 +281,147 @@ func TestACheckpointRefusedAsAWrongLastSequenceReadsTheOwnerKeyFirst(t *testing.
 		})
 	}
 }
+
+func TestAnIdleReadinessBatchCarriesTheLastCheckpointAndCannotOutliveItsOwner(t *testing.T) {
+	w := startWorld(t)
+	a, _, proxy := w.acquire(t, 0, config(0, holderA))
+	checkpoint, exists := w.checkpoint(t, 0)
+	if !exists {
+		t.Fatal("the active owner's checkpoint is missing")
+	}
+	checkpoint.SourceSeq = w.source(t, 0)
+	checkpoint.Unknown = listenerwire.FanoutUnknown{"future_checkpoint": `{"kept":true}`}
+	encoded, err := listenerwire.EncodeFanout(checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket, err := w.ops.JetStream(stateStream).KeyValue(testnats.Context(t), "envoy_fanout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bucket.Put(testnats.Context(t), listenerwire.CheckpointKey(0), encoded); err != nil {
+		t.Fatal(err)
+	}
+	a, _, proxy = w.acquire(t, 1, config(0, holderB))
+	cw, err := a.CopyWriter(testnats.Context(t), store.WriterConfig{ContextCap: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint.OpenRebuild = &listenerwire.FanoutOpenRebuild{StreamID: checkpoint.SourceStreamID, RecoveryIDs: []string{"readiness-recovery"}}
+	if err := cw.StoreOpenRebuild(testnats.Context(t), checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	committed, _, _ := w.stateAt(t, listenerwire.CheckpointKey(0))
+	body := []byte(`{"google":null,"oidc":null,"owner_phases":[{"slot":"0","phase":"active"}],"partitions":1,"service":"envoy-fanout","status":"healthy"}`)
+	var acknowledged atomic.Int32
+	if err := a.Hold(checkpoint.SourceSeq, store.Delivery{Ack: func() error { acknowledged.Add(1); return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	var previous uint64
+	for range 2 {
+		if err := a.PutReadiness(testnats.Context(t), body); err != nil {
+			t.Fatalf("put idle readiness: %v", err)
+		}
+		stored, sequence, ok := w.stateAt(t, "readiness")
+		if !ok || !bytes.Equal(stored, body) || sequence <= previous {
+			t.Fatalf("idle readiness is %q at %d after %d; want the next stored batch", stored, sequence, previous)
+		}
+		previous = sequence
+		current, _ := w.checkpoint(t, 0)
+		if current.SourceSeq != checkpoint.SourceSeq || current.SourceStreamID != checkpoint.SourceStreamID {
+			t.Fatalf("idle batch moved the checkpoint from %+v to %+v", checkpoint, current)
+		}
+		if raw, _, _ := w.stateAt(t, listenerwire.CheckpointKey(0)); !bytes.Equal(raw, committed) {
+			t.Fatalf("idle readiness changed the committed checkpoint: %s; want %s", raw, committed)
+		}
+	}
+	refusedIdle := refuseWrites(proxy, stateSubject(listenerwire.CheckpointKey(0)), "")
+	err = a.PutReadiness(testnats.Context(t), []byte(`{"stale":true}`))
+	refusedIdle.release()
+	if !errors.Is(err, store.ErrWriteUnavailable) {
+		t.Fatalf("refused idle readiness: %v; want write unavailable", err)
+	}
+	through := checkpoint.SourceSeq
+	checkpoint.OpenRebuild.Through = &through
+	if err := cw.StoreOpenRebuild(testnats.Context(t), checkpoint); err != nil {
+		t.Fatalf("a failed idle readiness batch prevents the rebuild's boundary: %v", err)
+	}
+	committed, _, _ = w.stateAt(t, listenerwire.CheckpointKey(0))
+	if err := a.PutReadiness(testnats.Context(t), body); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _, _ := w.stateAt(t, listenerwire.CheckpointKey(0)); !bytes.Equal(raw, committed) {
+		t.Fatalf("idle readiness changed the rebuild's committed boundary: %s; want %s", raw, committed)
+	}
+	if n := acknowledged.Load(); n != 0 {
+		t.Fatalf("idle readiness acknowledged %d sources before the first Advance; want none", n)
+	}
+	for _, pending := range []bool{false, true} {
+		if pending {
+			source := w.source(t, 0)
+			if err := a.Advance(testnats.Context(t), w.checkpointAt(t, source), nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before, _, _ := w.stateAt(t, listenerwire.CheckpointKey(0))
+		held := proxy.Withhold(stateSubject(listenerwire.CheckpointKey(0)), "Nats-Batch-Commit")
+		done := make(chan error, 1)
+		go func() { done <- a.PutReadiness(testnats.Context(t), body) }()
+		testwait.Receive(t, "readiness's checkpoint commit", held.Held())
+		next := w.source(t, 0)
+		advanced := make(chan error, 1)
+		key := contextKey(t, 0)
+		value := stateValue(t, next)
+		nextCheckpoint := w.checkpointAt(t, next)
+		go func() {
+			advanced <- a.Advance(testnats.Context(t), nextCheckpoint, map[string][]byte{key: value})
+		}()
+		if err := testwait.Receive(t, "progress while readiness's batch is on the network", advanced); err != nil {
+			held.Release()
+			t.Fatal(err)
+		}
+		if current, _, _ := w.stateAt(t, listenerwire.CheckpointKey(0)); !bytes.Equal(current, before) {
+			held.Release()
+			t.Fatalf("readiness's uncommitted batch changed the checkpoint: %s; want %s", current, before)
+		}
+		held.Release()
+		if err := testwait.Receive(t, "readiness and the queued progress to commit", done); err != nil {
+			t.Fatal(err)
+		}
+		if current, _ := w.checkpoint(t, 0); current.SourceSeq != next || current.Unknown["future_checkpoint"] != `{"kept":true}` {
+			t.Fatalf("readiness lost queued checkpoint %d or its unknown field: %+v", next, current)
+		}
+		raw, stateSeq, _ := w.stateAt(t, key)
+		committed, checkpointSeq, _ := w.stateAt(t, listenerwire.CheckpointKey(0))
+		if !bytes.Equal(raw, value) || checkpointSeq <= stateSeq {
+			t.Fatalf("queued state at %d = %s, checkpoint at %d = %s; want state stored before its checkpoint", stateSeq, raw, checkpointSeq, committed)
+		}
+		if err := a.PutReadiness(testnats.Context(t), body); err != nil {
+			t.Fatal(err)
+		}
+		if current, _, _ := w.stateAt(t, listenerwire.CheckpointKey(0)); !bytes.Equal(current, committed) {
+			t.Fatalf("idle readiness changed the committed checkpoint: %s; want %s", current, committed)
+		}
+	}
+	if n := acknowledged.Load(); n != 1 {
+		t.Fatalf("normal progress acknowledged %d sources after readiness; want one", n)
+	}
+	refused := refuseWrites(proxy, stateSubject(listenerwire.CheckpointKey(0)), "")
+	err = a.PutReadiness(testnats.Context(t), []byte(`{"stale":true}`))
+	refused.release()
+	if !errors.Is(err, store.ErrWriteUnavailable) {
+		t.Fatalf("refused readiness: %v; want write unavailable", err)
+	}
+	uncertain, uncertainSeq, _ := w.stateAt(t, "readiness")
+	if err := a.Checkpoint(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if raw, seq, _ := w.stateAt(t, "readiness"); !bytes.Equal(raw, uncertain) || seq != uncertainSeq {
+		t.Fatalf("a later checkpoint replayed uncertain readiness: %s at %d; before %s at %d", raw, seq, uncertain, uncertainSeq)
+	}
+	b, _, _ := w.contender(t, 2, config(0, holderC))
+	takeKey(t, b)
+	if err := a.PutReadiness(testnats.Context(t), body); !errors.Is(err, store.ErrStateWriteRefused) {
+		t.Fatalf("superseded readiness put: %v; want owner-revision refusal", err)
+	}
+}

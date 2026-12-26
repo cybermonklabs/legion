@@ -78,6 +78,7 @@ package router
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"log/slog"
 	"strconv"
@@ -176,6 +177,13 @@ func (cfg Config) withShared() Config {
 		cfg.ValidationClaims = &store.ValidationClaims{}
 	}
 	return cfg
+}
+
+func (cfg Config) mayServe(ctx context.Context) error {
+	if cfg.Serving == nil {
+		return nil
+	}
+	return cfg.Serving(ctx)
 }
 
 func (cfg Config) routeWait() time.Duration { return cmp.Or(cfg.RouteWait, DefaultRouteWait) }

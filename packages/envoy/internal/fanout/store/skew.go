@@ -16,11 +16,9 @@ import (
 // against a NATS server's passes half of contracts.ClockSkewBound in magnitude (ClockSkew).
 var ErrClockSkewed = errors.New("store: fan-out's clock is more than half the skew bound from a NATS server's")
 
-// ErrClockSkewHold is wrapped by the error of each write an owner holds while its replica's latest
-// reading of its clock against a NATS server's is past contracts.ClockSkewBound in magnitude
-// (ClockSkew.Held): the write is not made, nothing is published, and the source that owes it
-// stays unsettled until a later reading is back within the bound.
-var ErrClockSkewHold = errors.New("store: fan-out's clock is past the skew bound from a NATS server's; the owner stores nothing until a reading is back within it")
+// ErrClockSkewHold is wrapped by a held write once the replica's skew passes
+// contracts.ClockSkewBound. The hold ends only below half that bound.
+var ErrClockSkewHold = errors.New("store: fan-out's clock-skew hold lasts until a reading is below half the skew bound")
 
 // ClockSkew is one replica's reading of its clock against the NATS servers'. Fan-out takes a source
 // as gone from ENVOY_NOTIFICATIONS by its stored time, which the stream's leader stamps, against
@@ -29,17 +27,12 @@ var ErrClockSkewHold = errors.New("store: fan-out's clock is past the skew bound
 // readings and router make at a stream's leader through Read is a reading: the time the leader
 // built its answer (bus.StreamStatus.ServerTime) less the replica's clock at the midpoint of the
 // request, server minus fan-out, exact within half the request's round trip. Past half the bound in
-// magnitude the replica logs an alert naming the reading and its stream, once each time a reading
-// passes it; past the bound it logs the hold, and every owner of the replica holds its writes
-// (Held) until a later reading is back within the bound. Every contender and owner of one replica
-// shares one ClockSkew.
+// magnitude the replica logs an alert; past the bound every owner holds its writes until a later
+// reading is below half the bound. Every contender and owner of one replica shares one ClockSkew.
 type ClockSkew struct {
 	log *slog.Logger
 
-	mu sync.Mutex
-	// latest is the newest reading and read whether there is one; alerted is whether the newest
-	// reading is past half the bound; held is the hold's error while the newest reading is past the
-	// bound, nil otherwise.
+	mu      sync.Mutex
 	latest  SkewReading
 	read    bool
 	alerted bool
@@ -73,7 +66,7 @@ func (s *ClockSkew) Read(ctx context.Context, client *bus.Client, stream, filter
 }
 
 // take takes r as the newest reading, and logs the alert, the hold and its end as r passes half
-// the bound, passes the bound, or comes back within it.
+// the bound, passes the bound, or falls below half the bound.
 func (s *ClockSkew) take(r SkewReading) {
 	magnitude := r.Skew.Abs()
 	s.mu.Lock()
@@ -86,14 +79,14 @@ func (s *ClockSkew) take(r SkewReading) {
 			"error", fmt.Errorf("%w: %s's leader answered %s from fan-out's clock", ErrClockSkewed, r.Stream, r.Skew))
 	}
 	s.alerted = alert
-	switch held := magnitude > contracts.ClockSkewBound; {
-	case held && s.held == nil:
+	switch {
+	case magnitude > contracts.ClockSkewBound && s.held == nil:
 		s.held = fmt.Errorf("%w: %s's leader answered %s from fan-out's clock", ErrClockSkewHold, r.Stream, r.Skew)
-		s.log.Error("fan-out's clock is past the skew bound from a NATS server's; every partition the replica owns holds its writes until a reading is back within it",
+		s.log.Error("fan-out's clock is past the skew bound from a NATS server's; writes stay held until a reading is below half the bound",
 			"stream", r.Stream, "skew", r.Skew, "bound", contracts.ClockSkewBound, "error", s.held)
-	case !held && s.held != nil:
+	case magnitude < contracts.ClockSkewBound/2 && s.held != nil:
 		s.held = nil
-		s.log.Info("fan-out's clock is back within the skew bound; the replica's partitions write again",
+		s.log.Info("fan-out's clock is below half the skew bound; the replica may contend again",
 			"stream", r.Stream, "skew", r.Skew, "bound", contracts.ClockSkewBound)
 	}
 }
@@ -106,8 +99,8 @@ func (s *ClockSkew) Reading() (SkewReading, bool) {
 	return s.latest, s.read
 }
 
-// Held is nil while the newest reading is within contracts.ClockSkewBound, and the hold's error,
-// wrapping ErrClockSkewHold, while it is past it.
+// Held is the hold's error, wrapping ErrClockSkewHold, from a reading past
+// contracts.ClockSkewBound until a later reading below half that bound.
 func (s *ClockSkew) Held() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

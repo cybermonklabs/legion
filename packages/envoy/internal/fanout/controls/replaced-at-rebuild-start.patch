@@ -8,9 +8,10 @@ It must fail TestAContextAppliedOnlyInTheRebuildGetsStreamReplacedAfterItsRegist
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -634,8 +634,16 @@ func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm Rebuil
- 			return nil, err
- 		}
+@@ -757,5 +757,13 @@
+ 	w.setHeld(rec.held, rec.owning())
+ 	if rec.above > 0 {
+ 		w.setRebuilt(rec.recoveryIDs())
  	}
 +	// Control replaced-at-rebuild-start: the stream_replaced marker of a replaced identity goes
 +	// into every context whose head key holds a head at the rebuild's start, before any copy.
@@ -20,9 +21,5 @@ It must fail TestAContextAppliedOnlyInTheRebuildGetsStreamReplacedAfterItsRegist
 +			return nil, err
 +		}
 +	}
- 	w.setHeld(rec.held, rec.owning())
 -	w.oweReplaced(owed, rec.replaced)
 +	w.oweReplaced(nil, nil)
- 	r.ctx, r.end = context.WithCancel(w.owner.Context())
- 	return r, nil
- }

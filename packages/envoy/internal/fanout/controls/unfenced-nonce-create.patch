@@ -6,12 +6,12 @@ It must fail TestAFormerOwnersNonceCreateCommitsNothingAfterOwnerCAS:
 
 --- a/packages/envoy/internal/fanout/store/nonce.go
 +++ b/packages/envoy/internal/fanout/store/nonce.go
-@@ -120,7 +120,7 @@
- 		_, err := bus.CreateIfAbsent(ctx, o.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, last uint64) (uint64, error) {
- 			return commitBatchSequence(ctx, o.h.js, ownerSubject, o.revision, []batchEntry{
+@@ -163,7 +163,7 @@
+ 		_, err := bus.CreateIfAbsent(create, o.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, last uint64) (uint64, error) {
+ 			return commitBatchSequence(ctx, o.h, ownerSubject, o.revision, []batchEntry{
  				{key: key, value: value, last: &last},
 -				{key: key, value: value},
 +				// Control unfenced-nonce-create: no message of the create names the owner revision.
  			})
  		})
- 		switch {
+ 		cancel()

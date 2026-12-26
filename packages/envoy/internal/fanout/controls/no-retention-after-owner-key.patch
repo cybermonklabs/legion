@@ -41,5 +41,5 @@ no use of the recovery's floor, so no router-arm test holds this rule:
 +	// write, so a source that left by age since gets no retention marker.
 +	floor := max(w.owner.openingFirst, 1) - 1
  	source := streams.notifications
- 	rec := &Recovery{Chain: source, Checkpoint: checkpoint, After: protocol.Position{StreamID: source.Identity, Seq: floor}, readAt: w.owner.clock.Now()}
+ 	rec := &Recovery{Chain: source, Checkpoint: checkpoint, After: protocol.Position{StreamID: source.Identity, Seq: floor}, waitSince: w.owner.clock.Now()}
  	restored := false

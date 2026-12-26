@@ -51,7 +51,14 @@ func Cluster(t testing.TB, config RigConfig) *Hub {
 	case "image":
 		return &Hub{Members: imageHub{testnats.StartImageCluster(t, testnats.HubImage, 3, authorization)}, Users: users}
 	case "":
-		return &Hub{Members: processHub{testnats.StartClusterConfig(t, 3, authorization)}, Users: users}
+		var cluster *testnats.Cluster
+		if config.StoreRoom > 0 {
+			cluster = testnats.StartClusterConfigOnMemoryFilesystem(t, 3, authorization, config.StoreRoom)
+			RequireStoresInMemory(t, &Rig{Cluster: cluster})
+		} else {
+			cluster = testnats.StartClusterConfig(t, 3, authorization)
+		}
+		return &Hub{Members: processHub{cluster}, Users: users}
 	default:
 		t.Fatalf("%s is %q: want image, or unset for servers in this process", ClusterSetting, setting)
 		return nil

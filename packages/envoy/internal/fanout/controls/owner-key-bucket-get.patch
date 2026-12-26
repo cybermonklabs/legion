@@ -9,8 +9,8 @@ TestATakeoverActsOnWhatTheLeaderHoldsOnTheOwnerKey whose key its leader lists an
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go
-@@ -266,16 +266,16 @@
- 	for range maxAttempts {
+@@ -338,16 +338,16 @@
+ 	for attempt := 0; attempt < maxAttempts; {
  		var current listenerwire.FanoutOwner
  		var revision uint64
 -		var ownerRead bus.SubjectMessageRead
@@ -22,15 +22,15 @@ TestATakeoverActsOnWhatTheLeaderHoldsOnTheOwnerKey whose key its leader lists an
  		var stateStatus bus.StreamStatus
  		var reads sync.WaitGroup
 -		reads.Go(func() {
--			ownerRead, ownerErr = bus.ReadSubjectMessage(ctx, c.h.api, stateStream, stateSubject(key), guardWriter)
+-			ownerRead, ownerErr = readGuarded(ctx, c.h.api, stateStream, stateSubject(key))
 -		})
 +		// Control owner-key-bucket-get: the owner key is read through the bucket's direct get, which
 +		// any copy answers, so a follower behind the key's last write can answer it.
 +		reads.Go(func() { entry, ownerErr = c.h.state.Get(ctx, key) })
  		for i, f := range fences {
- 			reads.Go(func() { versions[i], errs[i] = currentVersion(ctx, c.h.client, f) })
+ 			reads.Go(func() { versions[i], errs[i] = currentVersion(ctx, c.h, logger(c.cfg), f) })
  		}
-@@ -293,15 +293,14 @@
+@@ -365,15 +365,14 @@
  		c.stateIdentity = stateStatus.ID
  		err := ownerErr
  		switch {
@@ -42,11 +42,12 @@ TestATakeoverActsOnWhatTheLeaderHoldsOnTheOwnerKey whose key its leader lists an
 -		case ownerRead.Read.Listed && !ownerRead.Read.Marker:
 -			if current, err = listenerwire.DecodeFanout[listenerwire.FanoutOwner](ownerRead.Message.Data); err != nil {
 -				return fmt.Errorf("store: partition %d's owner key at %d: %w", c.cfg.Partition, ownerRead.Read.Seq, err)
+-			}
+-			revision = ownerRead.Read.Seq
 +		default:
 +			if current, err = listenerwire.DecodeFanout[listenerwire.FanoutOwner](entry.Value()); err != nil {
 +				return fmt.Errorf("store: partition %d's owner key at %d: %w", c.cfg.Partition, entry.Revision(), err)
- 			}
--			revision = ownerRead.Read.Seq
++			}
 +			revision = entry.Revision()
  		}
  		term := current.Term

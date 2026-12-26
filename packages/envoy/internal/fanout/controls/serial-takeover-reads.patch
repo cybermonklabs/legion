@@ -7,9 +7,9 @@ It must fail TestATakeoverSendsItsIndependentReadsTogether:
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go
-@@ -75,6 +75,9 @@ func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew) (handles, error
- 	var stateErr, livenessErr error
- 	var opens sync.WaitGroup
+@@ -120,6 +120,9 @@
+ 	ctx, cancel := context.WithTimeout(ctx, OpenRequestWait)
+ 	defer cancel()
  	opens.Go(func() { state, stateErr = js.KeyValue(ctx, topology.FanoutStateBucket) })
 +	// Control serial-takeover-reads: the liveness bucket is opened once envoy_fanout's open is
 +	// answered.
@@ -19,7 +19,7 @@ It must fail TestATakeoverSendsItsIndependentReadsTogether:
  	if stateErr != nil {
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -701,7 +701,11 @@ func (w *CopyWriter) readStreams(ctx context.Context) (streamsRead, error) {
+@@ -827,7 +827,11 @@
  		var streamsErr, identityErr, tailErr error
  		var reads sync.WaitGroup
  		reads.Go(func() { read.streams, streamsErr = readRecoveryStreams(ctx, w.records) })
@@ -33,7 +33,7 @@ It must fail TestATakeoverSendsItsIndependentReadsTogether:
  		if err := errors.Join(streamsErr, identityErr, tailErr); err != nil {
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -65,6 +65,9 @@ func readRecoveryStreams(ctx context.Context, records RecoveryRecords) (recovery
+@@ -66,6 +66,9 @@
  		chain  *listenerwire.RecoveryChain
  	}{{bus.Stream, &out.notifications}, {native.MailboxStream, &out.mailboxes}, {stateStream, &out.state}} {
  		reads.Go(func() { *read.chain, errs[i] = records.Read(ctx, read.stream) })

@@ -166,7 +166,11 @@ func TestAHoldThatEndsOnAQuietStreamRewritesTheCheckpointsHeldPair(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			w := startHoldWorld(t, 1, fanouttest.Options{})
 			held := w.sessionIn(t, "ses_quiet", 0)
-			r := w.run(t, 0, w.options("replica-a"), nil)
+			caller := newTurnCaller()
+			opts := w.options("replica-a")
+			opts.AuthorityPassEvery, opts.AuthorityRewriteEvery = 1000*time.Hour, 1000*time.Hour
+			opts.HoldHooks.Turn = caller.turn
+			r := w.run(t, 0, opts, nil)
 			w.awaitOwned(t, r.Service, "the replica to run partition 0")
 			missing := w.unavailable(t, r, held, ctxN(1), alpha)
 			c := w.headsOf(t, held, ctxN(1))
@@ -179,9 +183,31 @@ func TestAHoldThatEndsOnAQuietStreamRewritesTheCheckpointsHeldPair(t *testing.T)
 			}
 
 			endings := w.watchHoldEnd(t, held, ctxN(1))
-			row.end(t, w, c, missing)
-			if checkpoint := endings.checkpoint(t); checkpoint.LowestHeldStreamID != "" || checkpoint.LowestHeldSeq != nil {
-				t.Fatalf("the batch that ended the hold carries the held pair %q, %d in its checkpoint at %d", checkpoint.LowestHeldStreamID, *checkpoint.LowestHeldSeq, checkpoint.SourceSeq)
+			var quietAt uint64
+			caller.call(t, func(ctx context.Context, _ *scan.Partition) {
+				row.end(t, w, c, missing)
+				body := []byte(`{"pause_until":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano) + `"}`)
+				msg, err := w.ops.Leader(store.ContextRecordsStream).Conn.RequestWithContext(ctx,
+					"$JS.API.CONSUMER.PAUSE."+store.ContextRecordsStream+"."+store.ContextHeadsConsumer(1), body)
+				if err != nil {
+					t.Errorf("pause the head source before the hold's release: %v", err)
+					return
+				}
+				if strings.Contains(string(msg.Data), `"error"`) {
+					t.Errorf("pause the head source before the hold's release: %s", msg.Data)
+					return
+				}
+				quietAt = w.lastSeq(t)
+			})
+			if quietAt == 0 {
+				t.Fatal("the head source was not paused")
+			}
+			checkpoint = endings.checkpoint(t)
+			if got := w.lastSeq(t); got != quietAt {
+				t.Fatalf("a later source could repair the held pair: tail moved from %d to %d", quietAt, got)
+			}
+			if checkpoint.LowestHeldStreamID != "" || checkpoint.LowestHeldSeq != nil {
+				t.Fatalf("the batch that ended the hold carries the held pair %q, %v in its checkpoint at %d", checkpoint.LowestHeldStreamID, checkpoint.LowestHeldSeq, checkpoint.SourceSeq)
 			}
 		})
 	}

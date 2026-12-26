@@ -5,7 +5,7 @@ It must fail TestRetentionIsDecidedByTheFirstSequenceAndNeverByANoMessageRead:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -271,6 +271,11 @@
+@@ -338,6 +338,11 @@
  		restored = true
  		rec.Restores = append(rec.Restores, link)
  	}
@@ -14,6 +14,6 @@ It must fail TestRetentionIsDecidedByTheFirstSequenceAndNeverByANoMessageRead:
 +	if _, err := w.client.NextBySubject(ctx, bus.Stream, ">", rec.After.Seq+1); errors.Is(err, bus.ErrNoMessage) {
 +		floor = max(floor, tail.LastSequence)
 +	}
+ 	rec.below = floor > 0 && (checkpoint == nil || rec.After.Seq < floor)
  	if rec.After.Seq < floor {
  		rec.Gaps = append(rec.Gaps, retentionGap(source.Identity, rec.After.Seq+1))
- 		rec.After.Seq = floor

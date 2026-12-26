@@ -4,10 +4,7 @@ It must fail TestRetentionPastAHeldSourceMovesTheHoldToTheFirstRetainedSource:
 
 --- a/packages/envoy/internal/fanout/scan/hold.go
 +++ b/packages/envoy/internal/fanout/scan/hold.go
-@@ -625,7 +625,8 @@
- 		if !o.settled() {
- 			break
- 		}
+@@ -1075,4 +1075,5 @@
 -		if o.retained != 0 {
 +		// Control hold-stays-at-expired-source: the hold position stays at the source retention passed.
 +		if o.retained != 0 && o.src.Seq == 0 {

@@ -6,7 +6,7 @@ It must fail TestAHeadKeyThatAnswersNoMessageIsAbsentOnlyByItsStreamsInformation
 
 --- a/packages/envoy/internal/fanout/store/heads.go
 +++ b/packages/envoy/internal/fanout/store/heads.go
-@@ -103,6 +103,10 @@
+@@ -112,6 +112,10 @@
  func (b LeaderBucket) Value(ctx context.Context, key string, revision uint64) ([]byte, bool, error) {
  	subject := "$KV." + native.ContextRecordsBucket + "." + key
  	msg, err := b.Client.LastBySubject(ctx, ContextRecordsStream, subject)
@@ -16,4 +16,4 @@ It must fail TestAHeadKeyThatAnswersNoMessageIsAbsentOnlyByItsStreamsInformation
 +	}
  	if errors.Is(err, bus.ErrNoMessage) {
  		api := bus.JetStreamAPI{Requests: b.Client.Connection(), Unreadable: b.Unreadable}
- 		read, readErr := bus.ReadSubjectMessage(ctx, api, ContextRecordsStream, subject, guardWriter)
+ 		read, readErr := readGuarded(ctx, api, ContextRecordsStream, subject)

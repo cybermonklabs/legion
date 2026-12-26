@@ -1,0 +1,15 @@
+Control seam-dropped hands service tests bus.NewHubGate in place of NewHubGateForTest.
+It must fail the named assertion:
+  ENVOY_TEST_HUB_RULE='{"Hold":["catch-up","fan-out"],"Patched":[{"Version":"2.15.4","GitCommit":"abc1234"}]}' go -C packages/envoy test -tags natslive,hubruletest -count=1 -timeout 180s -run '^TestTheCompiledHoldSeamPassesWithNoRule$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/rig_live_test.go
++++ b/packages/envoy/internal/fanout/service/rig_live_test.go
+@@ -106,7 +106,7 @@
+ func (w *world) options(holder string) service.Options {
+ 	return service.Options{
+ 		HubGate: func(kind natsversion.Service, connections ...func() *natsgo.Conn) *bus.HubGate {
+-			return bus.NewHubGateForTest(w.t, kind, natsversion.HubRule{}, connections...)
++			return bus.NewHubGate(kind, connections...)
+ 		},
+ 		Settings: service.Values{
+ 			Holder:            holder,

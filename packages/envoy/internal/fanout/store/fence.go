@@ -88,6 +88,9 @@ func install(ctx context.Context, h handles, log *slog.Logger, clk clock.Clock, 
 			return 0, 0, err
 		}
 		store := func(ctx context.Context, last uint64) (uint64, error) {
+			if err := h.mayServe(ctx); err != nil {
+				return 0, err
+			}
 			return h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", last)
 		}
 		var seq uint64
@@ -233,6 +236,9 @@ func deleteVersion(ctx context.Context, h handles, f Fence, identity string, msg
 		return nil, err
 	}
 	for {
+		if err := h.mayServe(ctx); err != nil {
+			return nil, err
+		}
 		err := deleteBySequence(ctx, h.js, f.Stream, msg.Sequence)
 		if err == nil {
 			return nil, nil

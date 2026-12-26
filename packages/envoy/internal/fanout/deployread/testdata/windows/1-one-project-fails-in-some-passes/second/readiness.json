@@ -1,0 +1,1 @@
+{"google":null,"oidc":null,"owner_phases":[{"slot":"0","phase":"active"},{"slot":"1","phase":"active"}],"partitions":2,"service":"envoy-fanout","status":"healthy"}

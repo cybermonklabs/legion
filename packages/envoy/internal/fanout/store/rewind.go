@@ -31,6 +31,11 @@ func (o *Owner) Rewind(checkpoint listenerwire.FanoutCheckpoint) error {
 		return fmt.Errorf("store: partition %d's checkpoint at %d of %s is no restored one below its committed %d of %s",
 			o.cfg.Partition, checkpoint.SourceSeq, checkpoint.SourceStreamID, o.accepted, o.acceptedStream)
 	}
+	encoded, err := listenerwire.EncodeFanout(checkpoint)
+	if err != nil {
+		return err
+	}
+	o.committedCheckpoint = encoded
 	o.accepted, o.pending, o.unknown = checkpoint.SourceSeq, nil, checkpoint.Unknown
 	return nil
 }

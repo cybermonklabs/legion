@@ -4,13 +4,11 @@ It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRet
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1573,7 +1573,8 @@
- 		if w.Kind != protocol.WriteCopy && w.Kind != protocol.WriteMarker {
- 			continue
- 		}
--		if p.heldFor(w.Session) {
-+		// Control pending-stops-wakes: a pending session's writes are held back as a held session's.
-+		if _, pending := p.pending[w.Session]; pending || p.heldFor(w.Session) {
- 			o.backfill = nil
- 			continue
- 		}
+@@ -2120,5 +2120,6 @@
+ 		case protocol.WriteCopy, protocol.WriteMarker:
+-			if p.heldFor(w.Session) {
++			// Control pending-stops-wakes: a pending session's writes are held back as a held session's.
++			if _, pending := p.pending[w.Session]; pending || p.heldFor(w.Session) {
+ 				o.backfill = nil
+ 				continue
+ 			}

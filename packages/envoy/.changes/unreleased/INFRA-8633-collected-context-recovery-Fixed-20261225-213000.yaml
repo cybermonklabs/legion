@@ -1,0 +1,5 @@
+kind: Fixed
+body: Recover collected contexts from saved metadata before reading mutable authority and topic keys. Keep incomplete hydration nonforwarding per session, preserve historical copy debt across live retirement and restart, and route uncertain topic candidates without blocking the shared router.
+time: 2026-12-25T21:30:00Z
+custom:
+    Issue: INFRA-8633

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -69,7 +72,7 @@ func TestAnActivationCommitsEachSecondWhileItsBoundaryWaits(t *testing.T) {
 			}
 			o.owner.Close()
 			before := r.lastSeq(t, store.ContextRecordsStream)
-			o.heads.DetachEpoch()
+			pauseHeadsSource(t, r, true)
 			followed := make(chan uint64, 1)
 			go func() { followed <- o.c.Follow("notifications.team.beta") }()
 			testwait.Until(t, "c1's follow to wait in the bucket", func() (uint64, bool) {
@@ -109,7 +112,7 @@ func TestAnActivationCommitsEachSecondWhileItsBoundaryWaits(t *testing.T) {
 					return checkpoint.SourceSeq, ok && checkpoint.SourceStreamID == notifications && checkpoint.SourceSeq >= src
 				})
 			}
-			o.heads.AttachNextEpoch()
+			pauseHeadsSource(t, r, false)
 			<-followed
 			done := testwait.Until(t, "the activation to end once the follow has landed", func() (activation, bool) {
 				fake.Advance(time.Second)
@@ -311,7 +314,7 @@ func TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile(t *t
 	}
 	o.owner.Close()
 	before := r.lastSeq(t, store.ContextRecordsStream)
-	o.heads.DetachEpoch()
+	pauseHeadsSource(t, r, true)
 	registered := make(chan uint64, 1)
 	go func() { registered <- c2.Register(restoreTopic) }()
 	testwait.Until(t, "c2's new registration to wait in the bucket", func() (uint64, bool) {
@@ -338,7 +341,7 @@ func TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile(t *t
 	r.requireLog(t, c1Mailbox,
 		native.MarkerRegistration, copyAt(notifications, s1),
 		"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2))
-	o.heads.AttachNextEpoch()
+	pauseHeadsSource(t, r, false)
 	<-registered
 	testwait.Until(t, "A's rebuild to pass its boundary", func() (bool, bool) {
 		done, err := p.RebuildStep(ctx)
@@ -357,11 +360,139 @@ func TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile(t *t
 		native.MarkerRegistration, native.MarkerRegistration, native.MarkerRebuildComplete)
 }
 
+func pauseHeadsSource(t *testing.T, r *restoreRig, paused bool) {
+	t.Helper()
+	body := []byte(`{}`)
+	if paused {
+		body = []byte(`{"pause_until":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano) + `"}`)
+	}
+	msg, err := r.ops.Leader(store.ContextRecordsStream).Conn.RequestWithContext(testnats.Context(t),
+		"$JS.API.CONSUMER.PAUSE."+store.ContextRecordsStream+"."+store.ContextHeadsConsumer(1), body)
+	if err != nil || strings.Contains(string(msg.Data), `"error"`) {
+		t.Fatalf("pause the bucket's source (%t): %v, %+v", paused, err, msg)
+	}
+}
+
+// A refused put of the sync record holds the restore boundary and rebuild_complete alone, and the
+// boundary's wait counts from its start across a takeover. Partition 1's owner registers context
+// c1, copies s1, checkpoints it and stops; c1's head key is written again while the bucket's
+// source is detached, and the next epoch's source lands only values written after it, so no landed
+// head proves that value and only an owner's sync record can; ENVOY_MAILBOXES is restored under a
+// new identity. Owner A activates on a fake clock with its puts of h.sync withheld, as a grant
+// that refuses them leaves them: it stores the stream_replaced marker, copies s2 and commits it,
+// with no boundary in its open rebuild, and once the clock has moved 301 s past the wait's start
+// its wait="boundary" series reads at least 300. B takes the partition over with its puts withheld
+// too, and its series reads at least 300 at once, since the open rebuild keeps the wait's start.
+// Once B's puts go through, B reads its boundary, c1's mailbox holds rebuild_complete after s2's
+// copy, and the series reads 0.
+func TestARefusedSyncPutHoldsOnlyTheBoundaryWhoseWaitSurvivesATakeover(t *testing.T) {
+	r := startRestoreRig(t)
+	o := confirmingOwnerIn(t, r.world)
+	ctx := testnats.Context(t)
+	o.decideThrough(t, o.c.Register(restoreTopic))
+	mailbox := mailboxOf(t, o.c.SID, o.c.Ctx)
+	s1 := r.publish(t, restoreTopic, bus.Stream)
+	o.decide(t, s1)
+	if err := o.owner.CommitStep(ctx); err != nil {
+		t.Fatalf("commit through s1: %v", err)
+	}
+	o.owner.Close()
+	o.heads.DetachEpoch()
+	key, err := native.ContextHeadKey(o.c.SID, o.c.Ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := listenerwire.EncodeCatchup(o.c.Head())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ops.Leader(store.ContextRecordsStream).PutKey(ctx, native.ContextRecordsBucket, key, value); err != nil {
+		t.Fatalf("write c1's head key again: %v", err)
+	}
+	o.heads.AttachNextEpochAfterBucket()
+	r.restore(t, native.MailboxStream, r.snapshot(t, native.MailboxStream), "mailboxes-restored", "restore-mailboxes-1")
+	notifications := r.streamID(t, bus.Stream)
+
+	fake := clocktest.New(time.Now())
+	a, aWait, _, stopA := activateRefusingSync(t, r, fake, holderA, 0)
+	s2 := r.publish(t, restoreTopic, bus.Stream)
+	testwait.Until(t, "A to copy s2 while its puts of h.sync are refused", func() ([]string, bool) {
+		if done, err := stepWithin(t, a); done || err != nil && !errors.Is(err, store.ErrUndecided) {
+			t.Fatalf("a step of A's rebuild while its puts of h.sync are refused: done %t, %v", done, err)
+		}
+		log := r.mailboxLog(t, mailbox)
+		return log, slices.Contains(log, copyAt(notifications, s2))
+	})
+	if err := a.CommitStep(ctx); err != nil {
+		t.Fatalf("A's commit while its boundary waits: %v", err)
+	}
+	if checkpoint, ok := r.checkpoint(t, 1); !ok || checkpoint.SourceSeq < s2 || checkpoint.OpenRebuild == nil || checkpoint.OpenRebuild.Through != nil || checkpoint.OpenRebuild.WaitSince.IsZero() {
+		t.Fatalf("A's commit while its boundary waits is %+v (present %t); want one at or past s2, %d, whose open rebuild names the wait's start and no boundary", checkpoint, ok, s2)
+	}
+	r.requireLog(t, mailbox,
+		native.MarkerRegistration, copyAt(notifications, s1),
+		"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2))
+	fake.Advance(301 * time.Second)
+	testwait.Until(t, "A's boundary wait to pass 300 s", func() (float64, bool) {
+		fake.Advance(100 * time.Millisecond)
+		wait := landingWait(t, aWait, scan.LandingWaitBoundary)
+		return wait, wait >= 300
+	})
+	stopA()
+
+	b, bWait, bHeld, _ := activateRefusingSync(t, r, fake, holderB, 1)
+	wait := testwait.Until(t, "B's boundary wait to begin", func() (float64, bool) {
+		if done, err := stepWithin(t, b); done || err != nil && !errors.Is(err, store.ErrUndecided) {
+			t.Fatalf("a step of B's rebuild while its puts of h.sync are refused: done %t, %v", done, err)
+		}
+		fake.Advance(100 * time.Millisecond)
+		wait := landingWait(t, bWait, scan.LandingWaitBoundary)
+		return wait, wait > 0
+	})
+	if wait < 300 {
+		t.Fatalf("B's boundary wait reads %g s after the takeover; want at least 300, counted from the start A's open rebuild stored", wait)
+	}
+	bHeld.Drop()
+	testwait.Until(t, "B to read its boundary once its puts of h.sync go through, and pass it", func() (bool, bool) {
+		fake.Advance(100 * time.Millisecond)
+		done, err := stepWithin(t, b)
+		if err != nil && !errors.Is(err, store.ErrUndecided) {
+			t.Fatalf("a step of B's rebuild: %v", err)
+		}
+		return done, done
+	})
+	r.requireLog(t, mailbox,
+		native.MarkerRegistration, copyAt(notifications, s1),
+		"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2), native.MarkerRebuildComplete)
+	if wait := landingWait(t, bWait, scan.LandingWaitBoundary); wait != 0 {
+		t.Fatalf("B's boundary wait reads %g s once B has read its boundary; want 0", wait)
+	}
+}
+
 func activateStepwise(t *testing.T, r *restoreRig, holder string, member int) (*scan.Partition, func()) {
 	t.Helper()
-	ctx := testnats.Context(t)
 	conn, proxy := r.rig.ConnectFanout(t, member)
-	a, err := scan.ContendRouted(ctx, conn, routedConfig(holder, r.rig.KeepPinned(t, proxy.URL())), 1)
+	return activateWith(t, conn, routedConfig(holder, r.rig.KeepPinned(t, proxy.URL())), holder)
+}
+
+func activateRefusingSync(t *testing.T, r *restoreRig, fake *clocktest.Fake, holder string, member int) (*scan.Partition, *metrics.Registry, *testnats.Withheld, func()) {
+	t.Helper()
+	conn, proxy := r.rig.ConnectFanout(t, member)
+	held := proxy.Withhold(native.ContextSyncKeySubject, "")
+	registry := metrics.New()
+	cfg := routedConfig(holder, r.rig.KeepPinned(t, proxy.URL()))
+	cfg.Clock = fake
+	cfg.LandingWait = registry.NewFixedGauge("envoy_fanout_landing_wait_seconds", "The rig's landing waits.",
+		metrics.Label{Name: "partition", Values: []string{"0", "1"}},
+		metrics.Label{Name: "wait", Values: []string{scan.LandingWaitStart, scan.LandingWaitBoundary}})
+	p, stop := activateWith(t, conn, cfg, holder)
+	return p, registry, held, stop
+}
+
+func activateWith(t *testing.T, conn *nats.Conn, cfg scan.Config, holder string) (*scan.Partition, func()) {
+	t.Helper()
+	ctx := testnats.Context(t)
+	a, err := scan.ContendRouted(ctx, conn, cfg, 1)
 	if err != nil {
 		t.Fatalf("contend for partition 1 as %s: %v", holder, err)
 	}
@@ -380,6 +511,44 @@ func activateStepwise(t *testing.T, r *restoreRig, holder string, member int) (*
 		t.Fatalf("start partition 1's owner as %s: %v", holder, err)
 	}
 	return p, stop
+}
+
+func stepWithin(t *testing.T, p *scan.Partition) (bool, error) {
+	t.Helper()
+	type step struct {
+		done bool
+		err  error
+	}
+	stepped := make(chan step, 1)
+	go func() {
+		done, err := p.RebuildStep(testnats.Context(t))
+		stepped <- step{done, err}
+	}()
+	select {
+	case s := <-stepped:
+		return s.done, s.err
+	case <-time.After(30 * time.Second):
+		t.Fatal("a rebuild step has not returned in 30 s: it holds the rebuild's copies")
+		return false, nil
+	}
+}
+
+func landingWait(t *testing.T, registry *metrics.Registry, wait string) float64 {
+	t.Helper()
+	const name = "envoy_fanout_landing_wait_seconds"
+	text := string(registry.Text(name))
+	prefix := name + `{partition="1",wait="` + wait + `"} `
+	for line := range strings.Lines(text) {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), prefix); ok {
+			seconds, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatalf("the series %s%s: %v", prefix, value, err)
+			}
+			return seconds
+		}
+	}
+	t.Fatalf("the registry serves no series %s; it serves:\n%s", prefix, text)
+	return 0
 }
 
 func offerFrom(t *testing.T, r *restoreRig, p *scan.Partition, from uint64) {
@@ -517,8 +686,19 @@ func TestARegistrationAboveTheReachedSourceGetsItsMarkerBeforeRebuildCompleteInP
 	}
 }
 
-// TestARebuildAfterAMailboxRestoreStoresARegistrationsOwnMarkerAgainAsANewMessage restores a
-// snapshot containing one context's marker but not another's, including the kept duplicate id.
+// In a rebuild after a restore of ENVOY_MAILBOXES, a registration marker the rebuild stores at the
+// registration's own place lands as a new message above restored_through, under an id that takes in
+// the rebuild's recovery id, though the restore kept the marker stored there before: a duplicate
+// answer naming the kept marker would leave no marker of the pair above restored_through for a
+// library to activate on. Context c1 follows a topic; owner A copies s1 and registers context c2,
+// storing c2's marker; ENVOY_MAILBOXES is snapshotted with that marker; A registers context c3,
+// storing c3's marker, and checkpoints c3's registration; the stream is restored from the snapshot,
+// which lacks c3's marker. Owner B recovers: its rebuild starts at or before s1, the source of the
+// restored stream's newest copy, and decides both registrations again. c2's mailbox holds the kept
+// marker, the stream_replaced marker, then c2's marker at its own place stored anew above
+// restored_through under another id, the first registration marker above restored_through, then
+// the end-phase marker and rebuild_complete; c3's holds the stream_replaced marker, its marker
+// stored once, the end-phase marker and rebuild_complete.
 func TestARebuildAfterAMailboxRestoreStoresARegistrationsOwnMarkerAgainAsANewMessage(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -570,8 +750,16 @@ func requireOwnMarkersStoredAnew(t *testing.T, r *restoreRig, arm *partitionArm,
 	}
 }
 
-// TestARebuildAfterARestoreOfBothStreamsStoresAKeptOwnMarkerAgainAsANewMessage restores both
-// streams from snapshots containing the registrations but only one of their mailbox markers.
+// After a restore of both streams, each under a new identity, a registration marker the rebuild
+// stores at the registration's own place lands as a new message above ENVOY_MAILBOXES'
+// restored_through, under an id that takes in the rebuild's recovery ids, though the restore kept
+// the marker stored there before. Context c1 follows a topic; owner A copies s1 and registers
+// context c2, storing c2's marker; ENVOY_MAILBOXES is snapshotted with that marker; A registers
+// context c3, storing c3's marker, and checkpoints c3's registration; ENVOY_NOTIFICATIONS is
+// snapshotted with both registrations; both streams are restored from their snapshots under new
+// identities. Owner B recovers and decides both registrations again: c2's marker is stored anew
+// above restored_through with another id than the kept one, and c3's once, each before the
+// end-phase marker.
 func TestARebuildAfterARestoreOfBothStreamsStoresAKeptOwnMarkerAgainAsANewMessage(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)

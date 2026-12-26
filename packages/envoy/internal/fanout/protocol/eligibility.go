@@ -102,6 +102,9 @@ type ContextState struct {
 	// Change is the change in force: a later head whose newest change is this one takes no effect,
 	// unless its resolution moves the registration's pair.
 	Change string
+	// UnknownUntil is the change whose record ends a start's unknown state (RetainedState), with
+	// Status StatusLost; "" outside one.
+	UnknownUntil string
 	// Cut is the registration in force's cut, the sequence of the pair the resolver gave it
 	// (ContextRecord.Resolution), or of its record where it gave none; RetiredSeq the sequence the
 	// retirement in force took effect at, 0 while none is.
@@ -123,6 +126,11 @@ type ContextState struct {
 	// Parts is the number of the context's authority parts, and Scope what they hold.
 	Parts uint64
 	Scope Scope
+	// Unhydrated keeps valid saved metadata nonforwarding until its scope and every followed
+	// topic text have been verified. It is derived from bucket reads, never serialized or a loss.
+	Unhydrated bool
+	// LivePending means the saved replay baseline has not yet reconstructed the current head.
+	LivePending bool
 	// Accepted is the digest of each topic of the registration in force's accepted set, and Follows
 	// of each topic the head in force follows, each in ascending order; Topics is the text of each
 	// of Follows, in the same order.

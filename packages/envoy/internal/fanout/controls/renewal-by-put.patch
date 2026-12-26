@@ -6,7 +6,7 @@ It must fail TestAnOwnerSilencedPastItsKeysAgeLandsNoRenewalAfterTheTakeover in 
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -820,11 +820,9 @@ func (o *Owner) renewLiveness(ctx context.Context, revision uint64) (uint64, err
+@@ -1164,11 +1164,9 @@
  	if err != nil {
  		return revision, err
  	}
@@ -14,7 +14,7 @@ It must fail TestAnOwnerSilencedPastItsKeysAgeLandsNoRenewalAfterTheTakeover in 
 -		return o.takeLiveness(ctx, value)
 -	}
  	key := LivenessKey(o.cfg.Partition)
--	stored, err := o.h.liveness.Update(ctx, key, value, revision)
+-	stored, err := o.updateLiveness(ctx, key, value, revision)
 +	// Control renewal-by-put: each renewal writes the key whatever it holds, a late one too.
 +	stored, err := o.h.liveness.Put(ctx, key, value)
  	switch {

@@ -63,9 +63,10 @@ type Router struct {
 	// heads is the head-record adapter, reading envoy_context_records through client, of the epoch
 	// readAfterHold read last, and contexts each context's state as the router's index holds it, by
 	// the rule in force.
-	heads       *store.HeadRecords
-	contexts    map[protocol.ContextKey]protocol.ContextState
-	viewChanges []routingChange
+	heads         *store.HeadRecords
+	bucketRestore uint64
+	contexts      map[protocol.ContextKey]protocol.ContextState
+	viewChanges   []routingChange
 
 	// incoming are the sources taken from deliveries, or read from the stream where a delivery
 	// skipped them, in stream order, that the router has not routed yet; seen is the last sequence
@@ -168,6 +169,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
 		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims, Unreadable: cfg.Unreadable,
 		AfterOwnerKey: cfg.AfterOwnerKey,
+		Serving:       cfg.Serving,
 	})
 	if err != nil {
 		return nil, err
@@ -196,6 +198,9 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 			return nil, err
 		}
 	}
+	if err := cfg.mayServe(ctx); err != nil {
+		return nil, err
+	}
 	open, cancel := context.WithTimeout(ctx, store.OpenRequestWait)
 	r.durable, err = js.Consumer(open, bus.Stream, Durable())
 	cancel()
@@ -214,9 +219,11 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 // nothing more, where a restore of envoy_fanout took the router's owner key back
 // (store.Owner.HoldsOwnerKey); it refreshes the source identity and recovery chain, since positions
 // above a restored tail name lost sources, not the new sources that reuse their sequences; it reads
-// the epoch of the bucket's source again (store.ReadContextEpoch), since a restore may have attached
-// the next epoch's consumer; and it takes the router back to a checkpoint a restore of envoy_fanout
-// put back (rewind). A read of those streams that fails, with no answer within its wait or answered
+// the epoch of the bucket's source again (store.ReadHeadEpochs), since a restore may have attached
+// the next epoch's consumer, and where writers resumed after a restore of the bucket newer than the
+// one it last read, it reads every head key and routes nothing until each value it read has landed
+// (awaitHeads); and it takes the router back to a checkpoint a restore of envoy_fanout put back
+// (rewind). A read of those streams that fails, with no answer within its wait or answered
 // by a copy that names no leader, decides nothing (store.ErrUndecided): it takes nothing, and the
 // next call reads them all again.
 func (r *Router) readAfterHold(ctx context.Context) error {
@@ -251,11 +258,27 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", store.ErrUndecided, err)
 	}
-	epoch, err := store.ReadContextEpoch(ctx, r.client)
+	epochs, err := store.ReadHeadEpochs(ctx, r.client)
 	if err != nil {
 		return fmt.Errorf("%w: %w", store.ErrUndecided, err)
 	}
-	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log, Unreadable: r.cfg.Unreadable}, epoch)
+	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log, Unreadable: r.cfg.Unreadable}, epochs.Last)
+	restore := r.bucketRestore
+	r.bucketRestore = 0
+	if epochs.Restored {
+		r.bucketRestore = epochs.First
+	}
+	if r.identity != "" && r.bucketRestore > restore {
+		heads, err := r.owner.ReadStartHeads(ctx, r.cfg.Partitions)
+		if err != nil {
+			r.bucketRestore = restore
+			return err
+		}
+		if err := r.awaitHeads(ctx, heads); err != nil {
+			r.bucketRestore = restore
+			return err
+		}
+	}
 	if r.identity != "" && chain.Identity != r.identity {
 		mapPosition := func(seq uint64) uint64 {
 			mapped, _ := chain.Map(r.identity, seq)
@@ -348,7 +371,11 @@ func (r *Router) rewind(ctx context.Context) error {
 // between them left the stream before any router routed it, and the router routes on from that
 // sequence: each route of its term names it as the last source routed to a partition until a
 // source is (Route.After), and the window holds it as a source of every partition, so the router's
-// checkpoint passes it only once each owner's has (CommitStep).
+// checkpoint passes it only once each owner's has (CommitStep). Then, as each owner does at its
+// activation (scan.Acquisition.Activate), it reads every head key after such a restart and after a
+// restore of envoy_context_records whose epoch no context of its view names, waits until each
+// value has landed (awaitHeads), and after such a restart sets its view of each context at the
+// first retained source (store.HeadRecords.StartState), stored with its next commit past it.
 func (r *Router) recoverRouter(ctx context.Context) error {
 	checkpoint, _, err := r.owner.TakeoverCheckpoint()
 	if err != nil {
@@ -367,7 +394,9 @@ func (r *Router) recoverRouter(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("router: read %s's first sequence: %w", bus.Stream, err)
 	}
-	if floor := max(status.FirstSequence, 1) - 1; r.committed < floor {
+	floor := max(status.FirstSequence, 1) - 1
+	below := r.committed < floor
+	if below {
 		r.log.Warn("the router's checkpoint lies below its stream's first source; it routes on from the sequence before that source",
 			"checkpoint", r.committed, "first", status.FirstSequence)
 		r.seen, r.copied = floor, floor
@@ -383,7 +412,63 @@ func (r *Router) recoverRouter(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return r.restoreView(ctx, states)
+	if err := r.restoreView(ctx, states); err != nil {
+		return err
+	}
+	return r.startHeads(ctx, below, floor)
+}
+
+func (r *Router) startHeads(ctx context.Context, below bool, at uint64) error {
+	var newest uint64
+	for _, st := range r.contexts {
+		newest = max(newest, st.Epoch)
+	}
+	if !below && r.bucketRestore <= newest {
+		return nil
+	}
+	heads, err := r.owner.ReadStartHeads(ctx, r.cfg.Partitions)
+	if err != nil {
+		return err
+	}
+	if err := r.awaitHeads(ctx, heads); err != nil || !below {
+		return err
+	}
+	for _, key := range heads.Keys {
+		ck := protocol.ContextKey{Session: key.Session, Context: key.Context}
+		st, ok, err := r.heads.StartState(ctx, r.client, r.identity, key, at)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		r.contexts[ck] = st
+		value, ok := store.ContextStateValue(st, time.Time{})
+		if !ok {
+			continue
+		}
+		encoded, err := listenerwire.EncodeFanout(value)
+		if err != nil {
+			return err
+		}
+		r.viewChanges = append(r.viewChanges, routingChange{seq: at, key: store.RoutingPrefix + key.Session + "." + key.Context, value: encoded})
+	}
+	return nil
+}
+
+func (r *Router) awaitHeads(ctx context.Context, heads *store.StartHeads) error {
+	for {
+		err := heads.Landed(ctx)
+		if !errors.Is(err, store.ErrUndecided) {
+			return err
+		}
+		if stop := r.stopped(ctx); stop != nil {
+			return stop
+		}
+		if err := r.clock.Sleep(ctx, r.cfg.retryEvery()); err != nil {
+			return err
+		}
+	}
 }
 
 func (r *Router) restoreView(ctx context.Context, states map[string][]byte) error {
@@ -401,6 +486,9 @@ func (r *Router) restoreView(ctx context.Context, states map[string][]byte) erro
 		st, err := r.heads.Resume(ctx, sid, ctxID, value)
 		if err != nil {
 			return fmt.Errorf("router: the context %s/%s: %w", sid, ctxID, err)
+		}
+		if hydrated, err := r.heads.HydrateTopics(ctx, sid, ctxID, st); err == nil {
+			st = hydrated
 		}
 		r.contexts[protocol.ContextKey{Session: sid, Context: ctxID}] = st
 	}
@@ -696,6 +784,9 @@ func (r *Router) Drain(ctx context.Context) error {
 	if err != nil || value.Holder != r.cfg.Holder || value.Term != r.owner.Term() {
 		return nil
 	}
+	if err := r.cfg.mayServe(ctx); err != nil {
+		return err
+	}
 	del, cancel := request()
 	defer cancel()
 	if err := liveness.Delete(del, key, jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
@@ -946,7 +1037,7 @@ func (r *Router) concerns(ctx context.Context, src protocol.Source) ([]uint32, e
 			if st.Status != listenerwire.FanoutContextStatusRegistered {
 				continue
 			}
-			if slices.ContainsFunc(st.Topics, func(topic string) bool { return protocol.TopicHolds(topic, src.Subject) }) {
+			if len(st.Topics) != len(st.Follows) || slices.ContainsFunc(st.Topics, func(topic string) bool { return protocol.TopicHolds(topic, src.Subject) }) {
 				out = append(out, native.FanoutPartition(key.Session, r.cfg.Partitions))
 			}
 		}
@@ -959,17 +1050,13 @@ func (r *Router) concerns(ctx context.Context, src protocol.Source) ([]uint32, e
 // follow applies src, a message on a context's head subject, to the index of contexts by the
 // rule in force (protocol.ApplyHead), read through the head-record adapter. A message that is no
 // record, and a head the adapter refuses, change nothing, as the owner's core applies nothing of
-// them; a head whose reads the bucket does not answer yet holds the source, read again each retry
-// interval until it answers or the router stops.
+// them. An unavailable topic text leaves its partition a conservative candidate, without copy
+// authority; only source authentication waits for a read that can decide it.
 func (r *Router) follow(ctx context.Context, src protocol.Source, cls protocol.Classification) error {
 	key := protocol.ContextKey{Session: cls.Session, Context: cls.Context}
 	before, known := r.contexts[key]
-	var current *protocol.ContextState
-	if known {
-		current = &before
-	}
 	for {
-		rec, err := r.heads.Record(ctx, src, current)
+		rec, err := r.heads.Head(ctx, src)
 		switch {
 		case errors.Is(err, store.ErrHeadRefused):
 			r.log.Warn("the head-record adapter refused a sourced head; the index applies nothing of it", "seq", src.Seq, "subject", src.Subject, "error", err)
@@ -978,7 +1065,7 @@ func (r *Router) follow(ctx context.Context, src protocol.Source, cls protocol.C
 			if stop := r.stopped(ctx); stop != nil {
 				return stop
 			}
-			r.log.Warn("the head-record adapter could not read what a head needs; the router reads it again", "seq", src.Seq, "subject", src.Subject, "error", err)
+			r.log.Warn("the head source metadata could not be authenticated; the router reads it again", "seq", src.Seq, "subject", src.Subject, "error", err)
 			if err := r.clock.Sleep(ctx, r.cfg.retryEvery()); err != nil {
 				return err
 			}
@@ -987,6 +1074,9 @@ func (r *Router) follow(ctx context.Context, src protocol.Source, cls protocol.C
 			return nil
 		}
 		if st, applied := protocol.ApplyHead(before, known, *rec, src.Seq); known || applied {
+			if hydrated, err := r.heads.HydrateTopics(ctx, cls.Session, cls.Context, st); err == nil {
+				st = hydrated
+			}
 			r.contexts[key] = st
 			if value, ok := store.ContextStateValue(st, time.Time{}); ok {
 				encoded, err := listenerwire.EncodeFanout(value)

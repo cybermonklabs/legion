@@ -8,9 +8,9 @@ It must fail both rows of TestARefreshOverAnUnreadableFenceWaitsAndStoresOnceItR
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -597,7 +597,9 @@
- 	for {
- 		seq, replaced, err := install(ctx, o.h, o.log, f, o.mailboxes, version, budget)
+@@ -856,7 +856,9 @@
+ 			return 0, 0, fmt.Errorf("%s holds %s's version of term %d at %d, not the owner's at %d: %w", f.Subject, current.fence.Holder, current.fence.Term, current.seq, f.Seq, ErrSuperseded)
+ 		}
  		room := refusedForRoom(err)
 -		if !room && !errors.Is(err, ErrKeyUnavailable) {
 +		// Control refresh-stops-at-unreadable-fence: only a store refused for room waits; a fence

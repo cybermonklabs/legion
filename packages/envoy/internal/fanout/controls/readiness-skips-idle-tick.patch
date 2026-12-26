@@ -1,0 +1,16 @@
+Control readiness-skips-idle-tick commits no idle readiness batch.
+It must fail the idle batch assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAnIdleReadinessBatchCarriesTheLastCheckpointAndCannotOutliveItsOwner$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -515,6 +515,9 @@
+ 	if err := o.cfg.ClockSkew.Held(); err != nil {
+ 		return nil, false, err
+ 	}
++	if len(o.pending) == 0 {
++		return nil, false, nil
++	}
+ 	var batch *progress
+ 	if n := len(o.pending); n > 0 {
+ 		last := o.pending[n-1]

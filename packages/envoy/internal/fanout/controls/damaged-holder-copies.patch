@@ -9,9 +9,9 @@ and TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWho
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -136,7 +136,9 @@
- 		revision: revision,
- 		nonces:   nonces,
+@@ -166,7 +166,9 @@
+ 		nonces:      nonces,
+ 		unconfirmed: map[string]bool{},
  	}
 -	if d := record.Damaged; d != nil {
 +	// Control damaged-holder-copies: an owner whose takeover took its owner key in the phase damaged

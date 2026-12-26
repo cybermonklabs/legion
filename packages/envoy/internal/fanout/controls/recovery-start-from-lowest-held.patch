@@ -1,0 +1,17 @@
+Control recovery-start-from-lowest-held: a mailbox restore lowers the global rebuild start to
+checkpoint.LowestHeldSeq - 1, so a standing hold moves the global start back to it.
+It must fail TestAStandingHoldDoesNotMoveTheGlobalRecoveryStart:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAStandingHoldDoesNotMoveTheGlobalRecoveryStart$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -545,6 +545,9 @@
+ 			}
+ 			rec.mailbox = &mailboxRecovery{floor: walkFloor, through: links[0].RestoredThrough, identity: mailboxes.Identity, links: links}
+ 			after = min(after, start)
++			if checkpoint.LowestHeldSeq != nil && *checkpoint.LowestHeldSeq > 0 {
++				after = min(after, *checkpoint.LowestHeldSeq-1)
++			}
+ 		}
+ 		rec.Restores = append(rec.Restores, links[:min(len(links), 1)]...)
+ 		rec.Gaps = append(rec.Gaps, gap)

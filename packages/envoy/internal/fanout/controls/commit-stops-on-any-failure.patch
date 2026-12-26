@@ -9,15 +9,15 @@ fails" at a stop that names no higher term:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -440,6 +440,11 @@ func (o *Owner) commitOwnedLocked(ctx context.Context, what string, entries []batchEntry) error {
+@@ -634,6 +634,11 @@
  		if err == nil {
  			return nil
  		}
 +		if !wrongStateRevision(err) {
 +			// Control commit-stops-on-any-failure: a batch that fails other than as a wrong last
 +			// sequence stops the owner at once, with no read of the owner key.
-+			return o.stopLocked(ErrStateWriteRefused, fmt.Errorf("%s: %w", what, err))
++			return o.stop(ErrStateWriteRefused, fmt.Errorf("%s: %w", what, err))
 +		}
- 		read, readErr := bus.ReadSubjectMessage(ctx, o.h.api, stateStream, subject, guardWriter)
+ 		read, readErr := readGuarded(ctx, o.h.api, stateStream, subject)
  		switch {
  		case errors.Is(readErr, bus.ErrUnreadableSubject):

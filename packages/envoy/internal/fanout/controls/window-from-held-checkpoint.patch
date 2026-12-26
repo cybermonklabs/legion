@@ -4,8 +4,8 @@ It must fail TestALongHoldDelaysNoOtherSessionsCopiesAfterATakeover:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1000,6 +1000,11 @@ func (p *Partition) CommitStep(ctx context.Context) error {
- // reached in place, and the first commit after the rebuild carries none.
+@@ -1247,6 +1247,11 @@
+ // rebuild began, or the recovered checkpoint's floor of the rebuild it resumes where that is lower.
  func (p *Partition) commitProgress(ctx context.Context) error {
  	through, state := p.checkpointState()
 +	if len(p.holds) > 0 && p.committed {

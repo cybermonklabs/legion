@@ -7,14 +7,14 @@ It must fail TestAHeadKeyItsStreamListsIsReadAgainAndIsUnavailableWhenItStillAns
 
 --- a/packages/envoy/internal/fanout/store/heads.go
 +++ b/packages/envoy/internal/fanout/store/heads.go
-@@ -108,6 +108,10 @@
- 		read, readErr := bus.ReadSubjectMessage(ctx, api, ContextRecordsStream, subject, guardWriter)
+@@ -116,6 +116,10 @@
+ 		api := bus.JetStreamAPI{Requests: b.Client.Connection(), Unreadable: b.Unreadable}
+ 		read, readErr := readGuarded(ctx, api, ContextRecordsStream, subject)
  		switch {
- 		case errors.Is(readErr, bus.ErrUnreadableSubject):
++		case errors.Is(readErr, bus.ErrUnreadableSubject):
 +			// Control head-key-one-not-found-absent: a key the index lists whose reads answered no
 +			// message is absent, with no alert.
 +			return nil, false, nil
-+		case errors.Is(readErr, bus.ErrUnreadableSubject):
+ 		case errors.Is(readErr, bus.ErrUnreadableSubject):
  			err = fmt.Errorf("%w: %s's index lists %s, for the head at revision %d, and its reads answered no message: %w", ErrKeyUnavailable, ContextRecordsStream, key, revision, readErr)
  			cmp.Or(b.Log, slog.Default()).Error("a key of envoy_context_records that its stream lists answered no message twice; the head that needs it waits for a read that answers it",
- 				"stream", ContextRecordsStream, "key", key, "revision", revision, "error", err)

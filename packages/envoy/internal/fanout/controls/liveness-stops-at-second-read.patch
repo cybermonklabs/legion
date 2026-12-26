@@ -9,10 +9,10 @@ It must fail TestALivenessKeyThatAgesOutBetweenTheReadsIsAbsent:
 
 --- a/packages/envoy/internal/fanout/store/witness.go
 +++ b/packages/envoy/internal/fanout/store/witness.go
-@@ -88,6 +88,26 @@ func (c *Contender) livenessFree(ctx context.Context) error {
- 	case !errors.Is(err, jetstream.ErrKeyNotFound):
- 		return fmt.Errorf("store: read %s's liveness again: %w", slotName(c.cfg.Partition), err)
+@@ -97,6 +97,26 @@
  	}
+ 	guard, cancel := livenessWait(ctx, clk, c.cfg.LivenessEvery)
+ 	defer cancel()
 +	// Control liveness-stops-at-second-read: the stream's index and one get of the key decide, with
 +	// no read of the index again after that get finds no message, so a key that ages out between
 +	// the reads is a key its leader does not hand over.
@@ -33,6 +33,6 @@ It must fail TestALivenessKeyThatAgesOutBetweenTheReadsIsAbsent:
 +		return nil
 +	}
 +	return c.liveOwner(msg.Data)
- 	read, err := bus.ReadSubjectMessage(ctx, c.h.api, livenessStream, livenessSubject(key), guardWriter)
+ 	read, err := bus.ReadSubjectMessage(guard, c.h.api, livenessStream, livenessSubject(key), guardWriter)
  	switch {
  	case errors.Is(err, bus.ErrUnreadableSubject):

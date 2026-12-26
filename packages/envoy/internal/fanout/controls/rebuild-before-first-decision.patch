@@ -4,7 +4,7 @@ It must fail TestALongHoldDelaysNoOtherSessionsCopiesAfterATakeover:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -505,6 +505,18 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
+@@ -555,6 +555,18 @@
  			return nil, err
  		}
  	}
@@ -21,5 +21,5 @@ It must fail TestALongHoldDelaysNoOtherSessionsCopiesAfterATakeover:
 +		}
 +	}
  	p.rec, p.rebuilding = rec, true
- 	if err := p.storeOpenRebuild(ctx, rec); err != nil {
+ 	if err := p.seedCoverage(ctx, rec.Checkpoint); err != nil {
  		return nil, err

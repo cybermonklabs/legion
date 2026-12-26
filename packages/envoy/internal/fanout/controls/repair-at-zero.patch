@@ -5,7 +5,7 @@ It must fail the cut row's fifth schedule, TestATakeoverBetweenTheControlWriteAn
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -310,8 +310,7 @@
+@@ -415,8 +415,7 @@
  		return leadBehind
  	case s.n != nil && sameDecided(s.c.rec, s.n.rec):
  		return leadZero
@@ -15,7 +15,7 @@ It must fail the cut row's fifth schedule, TestATakeoverBetweenTheControlWriteAn
  	case s.first, s.prev != nil && s.prev.rec.ControlStreamID != s.control, s.prev != nil && s.n != nil && sameDecided(s.prev.rec, s.n.rec):
  		return leadOne
  	}
-@@ -572,7 +571,11 @@
+@@ -697,7 +696,11 @@
  // is its error.
  func (a *AuthorityWriter) repair(ctx context.Context, s leadState) (bool, error) {
  	rec := s.c.rec
@@ -28,8 +28,8 @@ It must fail the cut row's fifth schedule, TestATakeoverBetweenTheControlWriteAn
  	body, err := listenerwire.EncodeCatchup(rec)
  	if err != nil {
  		return false, err
-@@ -581,7 +584,7 @@
- 		if err := a.owner.Err(); err != nil {
+@@ -709,7 +712,7 @@
+ 		if err := a.owner.h.mayServe(ctx); err != nil {
  			return false, err
  		}
 -		seq, err := a.owner.h.client.PublishIfLastSubjectSequence(ctx, bus.Stream, bus.SubjectWrite{Subject: native.AuthorityPassSubject, Data: body}, "", s.r.Sequence)

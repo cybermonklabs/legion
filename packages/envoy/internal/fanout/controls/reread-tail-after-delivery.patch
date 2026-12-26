@@ -6,7 +6,8 @@ It must fail TestAnAbsenceCheckEndsUnderSteadyPresenceWrites:
 
 --- a/packages/envoy/internal/fanout/store/readers.go
 +++ b/packages/envoy/internal/fanout/store/readers.go
-@@ -414,10 +414,22 @@
+@@ -519,14 +519,26 @@
+ 			presence = &Presence{Session: sid, At: m.storedAt}
  		}
  	}
  	p.mu.Lock()
@@ -21,6 +22,9 @@ It must fail TestAnAbsenceCheckEndsUnderSteadyPresenceWrites:
 +	p.mu.Lock()
  	if presence != nil {
  		p.read = append(p.read, *presence)
+ 	}
+ 	if mine {
+ 		p.keep(sid, m.key, presence != nil, m.storedAt)
  	}
  	p.at = m.seq
 +	if w := p.wait; w != nil && until > 0 { // Control reread-tail-after-delivery.

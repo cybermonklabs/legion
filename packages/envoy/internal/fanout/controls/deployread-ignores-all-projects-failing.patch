@@ -9,14 +9,12 @@ It must fail cases 2, 3 and 9 of TestTheDeployReadDecidesEachRecordedWindow:
 
 --- a/packages/envoy/internal/fanout/deployread/deployread.go
 +++ b/packages/envoy/internal/fanout/deployread/deployread.go
-@@ -100,8 +100,8 @@
+@@ -110,8 +110,6 @@
  		unownedPartitions(w),
  		stoppedCheckpoints(w),
  		staleNewestPass(w),
 -		passesWithoutVisibility(w),
 -		passesWithEveryReadFailed(w),
-+		// Control deployread-ignores-all-projects-failing: neither per-pass rule is asked, so a pass
-+		// record every project of which reads no visibility or fails its repository read reverts nothing.
  		projectsFailingEveryPass(w),
+ 		staleReadiness(w),
  	)
- 	if len(reasons) == 0 {

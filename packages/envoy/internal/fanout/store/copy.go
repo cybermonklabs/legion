@@ -143,8 +143,9 @@ type CopyWriter struct {
 	rebuilt  []string
 	// tips are the newest messages stored or confirmed on each mailbox subject since its latest
 	// term marker, including a marker after an in-place restore (tipOf).
-	tips       map[string]mailboxTip
-	unanswered map[string][]string
+	tips        map[string]mailboxTip
+	unanswered  map[string][]string
+	contextHeld map[string]map[string]uint64
 
 	newestIdentity string
 	newest         uint64
@@ -468,6 +469,9 @@ func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error)
 	if seq, ok := w.held[mw.id]; ok {
 		return seq, nil
 	}
+	if seq, ok := w.contextHeld[mw.mailbox][mw.id]; ok {
+		return seq, nil
+	}
 	nonce, recorded := w.owner.nonceFor(mw.id)
 	seq, err := w.storeUnder(ctx, mw, nonce)
 	if err == nil && recorded {
@@ -519,6 +523,9 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
 		return 0, err
 	}
 	pub := &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data}
+	if err := w.owner.h.mayServe(ctx); err != nil {
+		return 0, err
+	}
 	published := w.owner.clock.Now()
 	ack, err := w.publish(ctx, pub)
 	if err != nil {
@@ -716,6 +723,9 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
 		return mailboxTip{}, err
 	}
 	pub := &nats.Msg{Subject: mw.mailbox, Header: h}
+	if err := w.owner.h.mayServe(ctx); err != nil {
+		return mailboxTip{}, err
+	}
 	published := w.owner.clock.Now()
 	ack, err := w.publish(ctx, pub)
 	var answered *jetstream.APIError

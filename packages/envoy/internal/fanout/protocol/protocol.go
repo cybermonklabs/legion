@@ -130,6 +130,8 @@ type Config struct {
 	// for the spec's FreshnessWindow. A model replay sets a shorter one, so the gaps between its
 	// server's stored times stand for the model's epochs of the clock.
 	FreshnessWindow time.Duration
+	// AbsenceLimit and WakeAfter override the stored-time bounds; zero keeps the spec constants.
+	AbsenceLimit, WakeAfter time.Duration
 }
 
 // WriteKind is what a write is.
@@ -458,6 +460,15 @@ func New(cfg Config, state State) (*Partition, error) {
 	}
 	if cfg.FreshnessWindow < 0 {
 		return nil, fmt.Errorf("protocol: a freshness window of %s is negative", cfg.FreshnessWindow)
+	}
+	if cfg.AbsenceLimit < 0 || cfg.WakeAfter < 0 {
+		return nil, errors.New("protocol: absence and wake bounds must not be negative")
+	}
+	if cfg.AbsenceLimit == 0 {
+		cfg.AbsenceLimit = AbsenceLimit
+	}
+	if cfg.WakeAfter == 0 {
+		cfg.WakeAfter = WakeAfter
 	}
 	p := &Partition{
 		cfg:   cfg,

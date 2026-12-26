@@ -7,11 +7,11 @@ It must fail TestUnansweredRetirementRequestsShareOneCopyFenceRenewalAnHour:
 
 --- a/packages/envoy/internal/fanout/store/retirement.go
 +++ b/packages/envoy/internal/fanout/store/retirement.go
-@@ -103,7 +103,8 @@
- 	if now.Before(o.resolveRetirementsAt) {
+@@ -104,7 +104,8 @@
  		return nil, nil
  	}
--	due := func(kept keptRetirement) bool { return !now.Before(kept.sent.Add(RetirementResolveEvery)) }
+ 	every := cmp.Or(o.cfg.RetirementResendEvery, RetirementResolveEvery)
+-	due := func(kept keptRetirement) bool { return !now.Before(kept.sent.Add(every)) }
 +	// Control retirement-resend-at-once: every kept request is due at the owner's next check.
 +	due := func(kept keptRetirement) bool { return true }
  	var resolve, renew bool

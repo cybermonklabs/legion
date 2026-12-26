@@ -166,6 +166,9 @@ func (o *Owner) Start(ctx context.Context) error {
 }
 
 func (o *Owner) subscribe(ctx context.Context) error {
+	if err := o.cfg.mayServe(ctx); err != nil {
+		return err
+	}
 	var err error
 	if o.sub, err = o.conn.Subscribe(RouteSubject(o.partition), o.handle); err != nil {
 		return fmt.Errorf("router: subscribe to partition %d's routes: %w", o.partition, err)

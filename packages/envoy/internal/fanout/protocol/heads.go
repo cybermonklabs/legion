@@ -35,10 +35,22 @@ import (
 //   - every other head takes effect: its status, its registration's cut, which is the pair the
 //     resolver gives it (ContextRecord.Resolution) and never the head's own registration_seq, its
 //     accepted set, its follows and its retirement, at seq; a registered one whose registration the
-//     resolver gives unknown makes the context lost instead.
+//     resolver gives unknown makes the context lost instead;
+//   - a context a start found unknown until the record of its head's change (RetainedState)
+//     takes no record but that one, which puts its head in force as for a context no head has
+//     spoken for.
 func ApplyHead(before ContextState, known bool, rec ContextRecord, seq uint64) (ContextState, bool) {
 	if known && rec.Epoch < before.Epoch {
 		return before, false
+	}
+	if known && before.UnknownUntil != "" {
+		if rec.Head == nil || rec.Head.Change.ID != before.UnknownUntil {
+			st := before
+			st.Epoch, st.Revision = rec.Epoch, rec.Revision
+			return st, false
+		}
+		before.UnknownUntil = ""
+		return ApplyHead(before, false, rec, seq)
 	}
 	st := before
 	st.Epoch, st.Revision = rec.Epoch, rec.Revision
@@ -146,6 +158,8 @@ type FollowState struct {
 	// UntouchedUnknown is whether a topic no record between P and a stale loss mark touches has no
 	// known state at P.
 	UntouchedUnknown bool
+	// HydrationPending distinguishes missing mutable reads from a proved unknown historical state.
+	HydrationPending bool
 }
 
 // Takes reports, for a source on subject at P, whether the follow state copies it to the context
@@ -154,6 +168,9 @@ type FollowState struct {
 // bucket holds, while a topic followed at P has no text there, or a topic of unknown state may hold
 // it.
 func (f FollowState) Takes(subject string) (copied, unknown bool) {
+	if f.HydrationPending {
+		return false, false
+	}
 	if !f.Known {
 		return false, true
 	}
@@ -277,15 +294,55 @@ func FollowStateAt(at uint64, inForce ContextState, known bool, later []Source) 
 	}
 	f.Followed = slices.Sorted(maps.Keys(followed))
 	if f.Registered && scope == nil {
-		return FollowState{Texts: texts}
+		return FollowState{Texts: texts, HydrationPending: inForce.Unhydrated}
+	}
+	if f.Registered && inForce.Unhydrated {
+		for _, digest := range f.Followed {
+			if _, ok := texts[digest]; !ok {
+				f.HydrationPending = true
+				break
+			}
+		}
 	}
 	return f
+}
+
+// RetainedState is the state the core holds of a context from the first retained source after at,
+// at a start below ENVOY_NOTIFICATIONS' first sequence (R6), with inForce, the state the head key's
+// value puts in force, and later, the context's head records the stream holds after at. A head that
+// has not changed within the stream's age, whose change no record of later names, is in force from
+// the first retained source, its registration's cut and any retirement at at, so a record that
+// repeats its change takes no effect. A head whose change a record of later names is unknown from
+// the first retained source until that record (ContextState.UnknownUntil): the context is lost, is
+// copied nothing and counted context_lost, takes no other record, and that record puts the head in
+// force (ApplyHead). The newest head read is at the oldest epoch of later's records, so each of them
+// is read in order.
+func RetainedState(at uint64, inForce ContextState, later []Source) ContextState {
+	st := inForce
+	st.Cut = at
+	if st.Status == listenerwire.FanoutContextStatusRetired {
+		st.RetiredSeq = at
+	}
+	for _, src := range later {
+		rec := src.Context
+		if rec == nil || src.Seq <= at {
+			continue
+		}
+		st.Epoch = min(st.Epoch, rec.Epoch)
+		if rec.Head != nil && rec.Head.Change.ID == inForce.Change {
+			st.Status, st.UnknownUntil = StatusLost, inForce.Change
+		}
+	}
+	return st
 }
 
 // ErrDecidedByAuthority refuses DecideAt a repository's event: the authority at the event's own
 // position decides it, which the backfill's authority read rebuilds from the records the stream
 // keeps, not the follow state alone.
 var ErrDecidedByAuthority = errors.New("protocol: a repository's event at an earlier position is decided by the authority at its own position")
+
+// ErrHydrationPending leaves historical eligibility undecided until its mutable reads verify.
+var ErrHydrationPending = errors.New("protocol: historical copy eligibility waits for verified context hydration")
 
 // DecideAt decides src, a retained source the partition has passed, by the follow state at its
 // position, as a rebuild decides it, and leaves the partition's state as it is: later are the head
@@ -336,7 +393,12 @@ func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
 		return FollowStateAt(src.Seq, inForce, known, byContext[key])
 	}
 	var recipients []recipient
+	hydrationPending := false
 	take := func(key ContextKey, f FollowState, copied, unknown bool, project string, notice bool) {
+		if f.HydrationPending {
+			hydrationPending = true
+			return
+		}
 		switch {
 		case unknown:
 			result.ContextLost = append(result.ContextLost, key)
@@ -379,6 +441,9 @@ func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
 			copied, unknown := f.Takes(src.Subject)
 			take(key, f, copied, unknown, cls.Project, false)
 		}
+	}
+	if hydrationPending {
+		return Result{}, ErrHydrationPending
 	}
 	if len(recipients) > 0 {
 		if reason := p.sourceWithheld(src); reason != "" {

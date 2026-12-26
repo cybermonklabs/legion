@@ -1,0 +1,19 @@
+Control hub-check-at-start-only keeps a passing start verdict across reconnects.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAHubTheCheckRefusesStopsFanoutAndAReconnectChecksAgain/reconnect$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/hub.go
++++ b/packages/envoy/internal/fanout/service/hub.go
+@@ -76,6 +76,12 @@
+ 	}
+ 	s.hub.check.Lock()
+ 	defer s.hub.check.Unlock()
++	s.hub.mu.Lock()
++	passed := s.hub.read && s.hub.err == nil
++	s.hub.mu.Unlock()
++	if passed {
++		return nil
++	}
+ 	gate, fresh := s.hubGate()
+ 	err := gate.Serving(ctx)
+ 	if ctx.Err() != nil {

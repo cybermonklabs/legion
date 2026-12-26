@@ -173,7 +173,7 @@ const (
 	FanoutLivenessMaxBytes       = 290
 	FanoutCheckpointMaxBytes     = 4400
 	FanoutNonceMaxBytes          = 299
-	FanoutContextStateMaxBytes   = 37038
+	FanoutContextStateMaxBytes   = 37086
 	FanoutAuthorityStateMaxBytes = 1047552
 	FanoutWakeMaxBytes           = 3990
 )
@@ -558,6 +558,11 @@ type FanoutContextState struct {
 	// collection record, or the same head a restore stores again) takes no effect. Absent only from a
 	// held, unread value.
 	Change string `json:"change,omitempty"`
+	// The change whose record ends a start's unknown state: a start below ENVOY_NOTIFICATIONS' first
+	// sequence found the head changed within the stream's age, so the context's state is unknown from
+	// the first retained source until the record of this change, which puts the head key's value in
+	// force. Absent outside such a state, and held only where status is unknown.
+	UnknownUntil string `json:"unknown_until,omitempty"`
 	// The registration in force's cut, its registration_seq: the sequence in ENVOY_NOTIFICATIONS at
 	// which its commit's sourced head landed. Absent from a held value whose head the owner has not
 	// put in force: the head at the hold position, which it could not resolve, whose status, change,
@@ -860,9 +865,10 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "phase", goName: "Phase", kind: fanoutEnum, list: "cursor_phase", optional: true},
 		{json: "mailbox_hash", goName: "MailboxHash", kind: fanoutDigest, optional: true},
 	}},
-	"FanoutContextState": {together: [][]string{{"cut_stream_id", "registration_origin", "registration_revision"}, {"hold_stream_id", "hold_seq"}, {"rebuild_end_stream_id", "rebuild_end_seq", "rebuild_end_recovery_ids"}, {"writer_kind", "writer_stream_id", "writer_start_seq", "writer_mailbox_stream_id", "writer_first_seq", "writer_last_seq"}}, requiredUnless: []fanoutRequiredUnless{{held: "hold_seq", lacks: "cut", fields: []string{"status", "change", "revision", "epoch", "parts"}}}, fields: []fanoutField{
+	"FanoutContextState": {together: [][]string{{"cut_stream_id", "registration_origin", "registration_revision"}, {"hold_stream_id", "hold_seq"}, {"rebuild_end_stream_id", "rebuild_end_seq", "rebuild_end_recovery_ids"}, {"writer_kind", "writer_stream_id", "writer_start_seq", "writer_mailbox_stream_id", "writer_first_seq", "writer_last_seq"}}, onlyWhen: []fanoutOnlyWhen{{field: "status", word: "unknown", fields: []string{"unknown_until"}}}, requiredUnless: []fanoutRequiredUnless{{held: "hold_seq", lacks: "cut", fields: []string{"status", "change", "revision", "epoch", "parts"}}}, fields: []fanoutField{
 		{json: "status", goName: "Status", kind: fanoutEnum, list: "context_status", optional: true},
 		{json: "change", goName: "Change", kind: fanoutRandomID, optional: true},
+		{json: "unknown_until", goName: "UnknownUntil", kind: fanoutRandomID, optional: true},
 		{json: "cut", goName: "Cut", kind: fanoutSeq, min: 1, optional: true},
 		{json: "cut_stream_id", goName: "CutStreamID", kind: fanoutStreamID, optional: true},
 		{json: "registration_origin", goName: "RegistrationOrigin", kind: fanoutStreamID, optional: true},

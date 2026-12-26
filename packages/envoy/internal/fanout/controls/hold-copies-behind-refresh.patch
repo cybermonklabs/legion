@@ -7,15 +7,16 @@ copied while the refresh waits:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -623,9 +623,9 @@ func (o *Owner) installLocked(ctx context.Context, f Fence, version listenerwire
- 		if since.IsZero() {
- 			since = now
- 		}
--		o.mu.Unlock()
-+		// Control hold-copies-behind-refresh: the refresh keeps the owner's lock while it waits for
-+		// room, so each copy, which reads the mailbox fence under that lock, waits for the refresh.
- 		slept := o.clock.Sleep(ctx, retryEvery)
--		o.mu.Lock()
- 		if stop := o.stopped.Load(); stop != nil {
- 			return 0, 0, stop
- 		}
+@@ -909,11 +909,8 @@
+ }
+ 
+ func (o *Owner) waitUnlocked(ctx context.Context) error {
+-	o.fences.Unlock()
+-	o.writes.Unlock()
++	// Control hold-copies-behind-refresh: the refresh retains its write and fence locks.
+ 	slept := o.clock.Sleep(ctx, retryEvery)
+-	o.writes.Lock()
+-	o.fences.Lock()
+ 	if stop := o.stopped.Load(); stop != nil {
+ 		return stop
+ 	}

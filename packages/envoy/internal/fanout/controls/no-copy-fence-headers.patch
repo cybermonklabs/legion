@@ -5,10 +5,10 @@ It must fail TestAPausedOldHolderIsRefusedEveryWrite for both arms, including it
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -990,7 +990,17 @@ func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subje
- 	}
- 	fence := fenceLocked()
- 	for attempt := 1; ; attempt++ {
+@@ -1111,7 +1111,17 @@
+ 		if err := o.h.mayServe(ctx); err != nil {
+ 			return Fence{}, false, 0, err
+ 		}
 -		seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
 +		var seq uint64
 +		var err error

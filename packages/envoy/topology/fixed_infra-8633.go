@@ -35,13 +35,14 @@ const (
 // FanoutNonceMaxBytes, FanoutContextStateMaxBytes, FanoutAuthorityStateMaxBytes and
 // FanoutWakeMaxBytes, each measured by listenerwire/fanout_live_test.go, which is the authority
 // state's.
-const fanoutStateMaxValueBytes = max(
+var fanoutStateMaxValueBytes = max(
 	listenerwire.FanoutOwnerMaxBytes,
 	listenerwire.FanoutCheckpointMaxBytes,
 	listenerwire.FanoutNonceMaxBytes,
 	listenerwire.FanoutContextStateMaxBytes,
 	listenerwire.FanoutAuthorityStateMaxBytes,
 	listenerwire.FanoutWakeMaxBytes,
+	listenerwire.ReadinessHealthMaxBytes(listenerwire.FanoutMaxPartitions, true),
 )
 
 // fanoutLivenessAge is FanoutLivenessBucket's age: three and a half times the two seconds at which
@@ -294,6 +295,10 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 		{
 			Store: FanoutStateBucket, Form: "checkpoint.<partition>", Count: FanoutPerPartition, MaxBytes: listenerwire.FanoutCheckpointMaxBytes,
 			Source: "listenerwire.FanoutCheckpoint at FanoutCheckpointMaxBytes, measured by TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes; one checkpoint for each partition",
+		},
+		{
+			Store: FanoutStateBucket, Form: "readiness", Count: FanoutOne, MaxBytes: listenerwire.ReadinessHealthMaxBytes(listenerwire.FanoutMaxPartitions, true),
+			Source: "H(P), the encoded readiness health body for P partitions, bounded by H(256) with the optional router slot; ReadinessHealthMaxBytes is measured by TestTheLargestReadinessHealthBodyEncodesWithinItsStatedBytes; one partition-zero owner-fenced key",
 		},
 		{
 			Store: FanoutStateBucket, Form: "point.<partition>.<mailboxes>.<source>.<covered>.<minute>", Count: FanoutPerRecoveryPoint, MaxBytes: fanoutPointMaxBytes,

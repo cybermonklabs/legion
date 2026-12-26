@@ -4,9 +4,9 @@ It must fail TestTheFanoutUserIsRefusedOutsideItsPermissions:
 
 --- a/packages/envoy/internal/nativeaccounts/nativeaccounts.go
 +++ b/packages/envoy/internal/nativeaccounts/nativeaccounts.go
-@@ -415,9 +415,10 @@
+@@ -416,9 +416,10 @@
  // move-back endpoint, listenerwire.MoveBackSubject, in its queue group, listenerwire.MoveBackQueue,
- // alone.
+ // alone. Its publish on bus.LegionWakeTopic carries only the body-free fanout_ready report.
  func FanoutGrant(durables []string, partitions uint32) (publish, subscribe []string) {
 +	// Control fanout-grant-no-moveback: no move-back subscription and no answer under _R_.
  	publish = append(subjects(fanoutCrossings(FanoutAccount, durables, partitions, nil), FanoutAccount),

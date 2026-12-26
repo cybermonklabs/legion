@@ -6,7 +6,7 @@ TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -618,9 +618,8 @@ func (o *Owner) refreshStores(ctx context.Context) error {
+@@ -803,9 +803,8 @@
  		record := o.record
  		fence.set(&record, seq)
  		o.record = record
@@ -16,5 +16,5 @@ TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
 +		// Control keep-old-fences: the version a refresh's store replaced is kept after the store.
 +		_ = replaced
  	}
+ 	o.mu.Lock()
  	o.owed = owed
- 	if err := o.writeRecordLocked(ctx, o.record); err != nil {

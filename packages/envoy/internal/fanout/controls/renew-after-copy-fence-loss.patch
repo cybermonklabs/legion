@@ -5,16 +5,16 @@ It must fail TestAnOwnerWhoseCopyFenceAgesOutWhileItsStreamIsFullStops:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -899,7 +899,7 @@
+@@ -1154,7 +1154,7 @@
+ // leader change costs that wait, not nats.go's five seconds, so the read at the leader and the next
+ // renewal both land within the liveness bucket's age of the last one stored.
  func (o *Owner) renewLiveness(ctx context.Context, revision uint64) (uint64, error) {
 -	if err := o.Err(); err != nil {
 +	if err := o.Err(); err != nil && !errors.Is(err, ErrFenceRefused) {
  		return revision, err
  	}
- 	value, err := listenerwire.EncodeFanout(listenerwire.FanoutLiveness{Holder: o.cfg.Holder, Term: o.term})
- 	if err != nil {
- 		return revision, err
-@@ -1362,13 +1362,8 @@
+ 	if err := o.h.mayServe(ctx); err != nil {
+@@ -1659,13 +1659,8 @@
  	refreshCtx, cancelRefresh := context.WithCancel(ctx)
  	defer cancelRefresh()
  	defer context.AfterFunc(o.ctx, cancelRefresh)()
@@ -29,7 +29,7 @@ It must fail TestAnOwnerWhoseCopyFenceAgesOutWhileItsStreamIsFullStops:
  	// refreshed answers the refresh under way, nil while none runs; ticked is whether a refresh tick
  	// began it, whose ticker is armed again once it ends; owed is whether the clock skew held the
  	// last one.
-@@ -1450,7 +1445,7 @@
+@@ -1747,7 +1742,7 @@
  					renewed, err = o.renewLiveness(ctx, renewed)
  				}
  			}

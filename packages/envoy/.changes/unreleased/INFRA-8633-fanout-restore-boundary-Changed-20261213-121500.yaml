@@ -1,18 +1,24 @@
 kind: Changed
 body: |-
-  A fan-out rebuild after a restore runs through ENVOY_NOTIFICATIONS' tail. Once every value
-  `envoy_context_records` held when the rebuild started has landed in the stream
-  (`store.HeadLanding`: the bucket's last sequence read at its leader, and at most one sync record
-  put to `h.sync`), the rebuild reads the stream's last sequence as its boundary, and stores
-  rebuild_complete in each mailbox registered there only after every source up to it, rebuilt or
-  new. The wait holds the boundary and rebuild_complete alone: meanwhile the rebuild stores its gap
-  markers and copies, and the owner commits, on both arms' activation
-  (`scan.Partition.FinishRebuild`) as in place. The recovery's decision (its start, its boundary once
-  read, the restores whose rebuild_complete it owes and its gap markers) is stored in the
-  partition's checkpoint as `open_rebuild` before the rebuild's first marker
+  A fan-out rebuild after a restore runs through ENVOY_NOTIFICATIONS' tail. Once every head value
+  `envoy_context_records` held when the boundary's read began has landed in the stream
+  (`store.HeadLanding`: the revision of the bucket's newest head key, read at its leader, and a
+  sync record put to `h.sync`, put again after a refusal, where no landed head proves it), the
+  rebuild reads the stream's last sequence as its boundary, stores it in the partition's checkpoint
+  (`store.RebuildArm.StoreBoundary`), and only then stores rebuild_complete in each mailbox
+  registered there, after every source up to it, rebuilt or new. The boundary is read beside the
+  rebuild's steps, so a failed read, a refused put and an unlanded value hold the boundary and
+  rebuild_complete alone: meanwhile the rebuild stores its gap markers and copies, and the owner
+  commits each checkpoint interval, on both arms' activation (`scan.Partition.FinishRebuild`) as in
+  place. `envoy_fanout_landing_wait_seconds{partition, wait}` reads the wait, `wait="boundary"`
+  from the wait's start, and the alert `envoy_fanout_landing_wait` fires past 300 seconds. The
+  recovery's decision (its start, its boundary once read, its progress, the wait's start, the
+  restores whose rebuild_complete it owes and its gap markers) is stored in the partition's
+  checkpoint as `open_rebuild` before the rebuild's first marker
   (`store.CopyWriter.StoreOpenRebuild`, `store.Recovery.OpenRebuild`); the partition's next owner,
-  on any replica, keeps it, and a later restore replaces it. Only the newest restore of each
-  stream's chain writes rebuild_complete. `FanoutCheckpointMaxBytes` is 4,344. A copy writer that
+  on any replica, keeps it and resumes after the rebuild's own progress, never after a commit's
+  position, and a later restore replaces it, keeping the wait's start while the boundary is unread.
+  Only the newest restore of each stream's chain writes rebuild_complete. A copy writer that
   reads a restore no longer stops its owner: each store answers `store.ErrRecoverInPlace` until the
   in-place recovery (`CopyWriter.Restored`, `CopyWriter.RecoverInPlace`), which reads both fences
   first and stops the owner (`ErrRestored`) unless each still holds the owner's own version. The

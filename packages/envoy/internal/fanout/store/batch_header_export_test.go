@@ -27,7 +27,7 @@ func WriteLargestStateBatchForTest(t testing.TB, js jetstream.JetStream, ownerRe
 		last.witness = &checkpointWitness{stored: ownerRevision, identity: identity}
 	}
 	entries[len(entries)-1] = last
-	sequence, err := commitBatchSequence(t.Context(), js, ownerSubject, ownerRevision, entries)
+	sequence, err := commitBatchSequence(t.Context(), handles{js: js}, ownerSubject, ownerRevision, entries)
 	if err != nil {
 		t.Fatalf("send the largest state batch through commitBatchSequence: %v", err)
 	}

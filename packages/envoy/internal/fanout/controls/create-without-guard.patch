@@ -8,46 +8,50 @@ It must fail TestEachFirstCreateReadsItsSubjectAtTheLeaderFirst, each of its row
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go
-@@ -361,9 +361,8 @@
+@@ -485,12 +485,9 @@
  			return 0, err
  		}
  	}
 -	return bus.CreateIfAbsent(ctx, c.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, ownerLast uint64) (uint64, error) {
--		return createOwnerKey(ctx, c.h.js, key, value, ownerLast, listenerwire.CheckpointKey(c.cfg.Partition), read.data, read.seq)
+-		if err := c.h.mayServe(ctx); err != nil {
+-			return 0, err
+-		}
+-		return createOwnerKey(ctx, c.h, key, value, ownerLast, listenerwire.CheckpointKey(c.cfg.Partition), read.data, read.seq)
 -	})
-+	// Control create-without-guard: the create expects the owner key empty with no read of it.
-+	return createOwnerKey(ctx, c.h.js, key, value, 0, listenerwire.CheckpointKey(c.cfg.Partition), read.data, read.seq)
++	// Control create-without-guard: expect the owner key empty without the guard's read.
++	return createOwnerKey(ctx, c.h, key, value, 0, listenerwire.CheckpointKey(c.cfg.Partition), read.data, read.seq)
++
  }
  
  // InstallCopyFence is the first half of step 2: it installs this term's copy fence,
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -87,7 +87,8 @@
- 		}
+@@ -96,7 +96,8 @@
  		var seq uint64
+ 		write, cancel := context.WithTimeout(ctx, takeoverRequestWait)
  		if current == nil {
--			seq, err = bus.CreateIfAbsent(ctx, h.api, f.Stream, f.Subject, guardWriter, store)
-+			// Control create-without-guard: the first install expects the fence empty with no read of it.
-+			seq, err = store(ctx, 0)
+-			seq, err = bus.CreateIfAbsent(write, h.api, f.Stream, f.Subject, guardWriter, store)
++			// Control create-without-guard: the first install bypasses the expect-empty guard.
++			seq, err = store(write, 0)
  		} else {
- 			seq, err = store(ctx, version.FenceSeq)
+ 			seq, err = store(write, version.FenceSeq)
  		}
 --- a/packages/envoy/internal/fanout/store/nonce.go
 +++ b/packages/envoy/internal/fanout/store/nonce.go
-@@ -117,11 +117,11 @@
- 	}
+@@ -160,11 +160,11 @@
  	ownerSubject := stateSubject(OwnerKey(o.cfg.Partition))
  	for range maxAttempts {
--		_, err := bus.CreateIfAbsent(ctx, o.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, last uint64) (uint64, error) {
--			return commitBatchSequence(ctx, o.h.js, ownerSubject, o.revision, []batchEntry{
+ 		create, cancel := context.WithTimeout(ctx, nonceRequestWait)
+-		_, err := bus.CreateIfAbsent(create, o.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, last uint64) (uint64, error) {
+-			return commitBatchSequence(ctx, o.h, ownerSubject, o.revision, []batchEntry{
 -				{key: key, value: value, last: &last},
 -				{key: key, value: value},
 -			})
-+		// Control create-without-guard: the create expects the nonce key empty with no read of it.
++		// Control create-without-guard: the nonce create bypasses the expect-empty guard.
 +		var last uint64
-+		_, err := commitBatchSequence(ctx, o.h.js, ownerSubject, o.revision, []batchEntry{
++		_, err := commitBatchSequence(create, o.h, ownerSubject, o.revision, []batchEntry{
 +			{key: key, value: value, last: &last},
 +			{key: key, value: value},
  		})
+ 		cancel()
  		switch {
- 		case err == nil:

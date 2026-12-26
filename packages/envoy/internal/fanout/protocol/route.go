@@ -49,6 +49,7 @@ func (p *Partition) step(src Source) (Result, error) {
 			break
 		}
 		recipients = p.sessionRecipients(src, cls, false)
+		result.ContextLost = p.unknownContexts(cls)
 	case ClassDirect, ClassProjectlessDirect:
 		if !p.sessionPartition(cls.Session) {
 			break
@@ -58,6 +59,7 @@ func (p *Partition) step(src Source) (Result, error) {
 			break
 		}
 		recipients = p.sessionRecipients(src, cls, false)
+		result.ContextLost = p.unknownContexts(cls)
 	case ClassSenderNotice:
 		if !p.sessionPartition(cls.Session) {
 			break
@@ -67,8 +69,10 @@ func (p *Partition) step(src Source) (Result, error) {
 			break
 		}
 		recipients = p.sessionRecipients(src, cls, true)
+		result.ContextLost = p.unknownContexts(cls)
 	case ClassTopic:
 		recipients = p.topicRecipients(src, cls)
+		result.ContextLost = p.unknownContexts(cls)
 	}
 	if len(recipients) > 0 {
 		if reason := p.sourceWithheld(src); reason != "" {
@@ -101,7 +105,7 @@ func (p *Partition) resume(read Read) (Result, error) {
 // registered reports whether st takes copies of a source at seq: its record in force registers it,
 // and seq is above its cut.
 func registered(st ContextState, seq uint64) bool {
-	return st.Status == listenerwire.FanoutContextStatusRegistered && seq > st.Cut
+	return st.Status == listenerwire.FanoutContextStatusRegistered && !st.Unhydrated && !st.LivePending && seq > st.Cut
 }
 
 // follows reports whether one of topics holds subject (TopicHolds).
@@ -271,6 +275,23 @@ func (p *Partition) topicRecipients(src Source, cls Classification) []recipient 
 	return out
 }
 
+func (p *Partition) unknownContexts(cls Classification) []ContextKey {
+	keys := p.order
+	if cls.Class != ClassTopic {
+		if !p.sessionPartition(cls.Session) {
+			return nil
+		}
+		keys = p.sessionContexts(cls.Session)
+	}
+	var out []ContextKey
+	for _, key := range keys {
+		if p.state.Contexts[key].Status == StatusLost {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
 // wakeProjects are the lanes a copy of project wakes an absent session on: the project's own, or,
 // for a copy of no project, each project of the context's scope.
 func wakeProjects(project string, st ContextState) []string {
@@ -323,7 +344,7 @@ func (p *Partition) copies(src Source, recipients []recipient, markers []Write) 
 // absent reports whether session sid has had no presence for WakeAfter at src's stored time.
 func (p *Partition) absent(sid string, src Source) bool {
 	at, ok := p.state.Presence[sid]
-	return !ok || src.StoredAt.Sub(at) >= WakeAfter
+	return !ok || src.StoredAt.Sub(at) >= p.cfg.WakeAfter
 }
 
 // reorder rebuilds the ascending order of the partition's context keys.

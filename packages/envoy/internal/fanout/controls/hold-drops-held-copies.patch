@@ -4,11 +4,9 @@ It must fail TestAHeldSessionResumesInOrderWhenItsContextResolves:
 
 --- a/packages/envoy/internal/fanout/scan/hold.go
 +++ b/packages/envoy/internal/fanout/scan/hold.go
-@@ -412,6 +412,8 @@
- 		if !ok {
- 			return fmt.Errorf("scan: session %s's hold holds no position", sid)
+@@ -804,5 +804,6 @@
+ 			start = protocol.Position{StreamID: h.end.Boundary.StreamID, Seq: h.end.Boundary.Seq + 1}
  		}
-+		// Control hold-drops-held-copies: the drain starts at the live position, skipping the held sources.
 +		start.Seq = p.liveThrough() + 1
  		core, err := p.core.ForkSession(sid, protocol.Position{StreamID: p.identity, Seq: start.Seq - 1})
  		if err != nil {

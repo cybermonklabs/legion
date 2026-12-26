@@ -7,41 +7,47 @@ The next request starts at 1.4 s instead of 1 s after the 0.4 s read, and at 4.5
 
 --- a/packages/envoy/internal/fanout/scan/scan.go
 +++ b/packages/envoy/internal/fanout/scan/scan.go
-@@ -470,16 +470,13 @@ func (a *Arm) Run(ctx context.Context) error {
+@@ -594,8 +594,6 @@
  	}
  	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
  	clk := a.cfg.clock()
 -	next := clk.NewTimer(every)
 -	defer next.Stop()
+ 	var liveness jetstream.KeyValue
  	for {
- 		a.contend(ctx, liveness)
- 		select {
+ 		if liveness == nil {
+@@ -608,9 +606,8 @@
  		case <-ctx.Done():
  			a.runs.Wait()
  			return nil
 -		case <-next.C():
-+		case <-clk.After(every):
- 		}
+-		}
 -		next.Reset(every)
++		case <-clk.After(every):
++		}
  	}
  }
+ 
 --- a/packages/envoy/internal/fanout/router/arm.go
 +++ b/packages/envoy/internal/fanout/router/arm.go
-@@ -132,16 +132,13 @@ func (a *Arm) Run(ctx context.Context) error {
+@@ -131,8 +131,6 @@
  	}
  	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
  	clk := a.cfg.clock()
 -	next := clk.NewTimer(every)
 -	defer next.Stop()
+ 	var liveness jetstream.KeyValue
  	for {
- 		a.contend(ctx, liveness)
- 		select {
+ 		if liveness == nil {
+@@ -145,9 +143,8 @@
  		case <-ctx.Done():
  			a.runs.Wait()
  			return nil
 -		case <-next.C():
-+		case <-clk.After(every):
- 		}
+-		}
 -		next.Reset(every)
++		case <-clk.After(every):
++		}
  	}
  }
+ 

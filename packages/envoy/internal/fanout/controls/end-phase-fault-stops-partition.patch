@@ -1,0 +1,17 @@
+Control end-phase-fault-stops-partition: one registered context whose state cannot supply its
+marker stops the partition instead of holding only its session.
+It must fail TestAMissingStoredRegistrationMarkerHoldsOnlyItsSessionAcrossRestartAndTakeover:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAMissingStoredRegistrationMarkerHoldsOnlyItsSessionAcrossRestartAndTakeover$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -208,6 +208,9 @@
+ // source after the boundary, with an error naming the context, and takes the end phase the same
+ // way once its state can give the marker (store.RebuildArm).
+ func (p *Partition) OweEndPhase(_ context.Context, end store.EndPhase, unmarked []protocol.ContextKey) error {
++	if len(unmarked) > 0 {
++		return fmt.Errorf("the partition stops at a context without its registration marker")
++	}
+ 	for _, key := range unmarked {
+ 		p.log.Error("a registered context's stored state cannot give its registration marker; its session is held, and its mailbox gets no rebuild_complete without the marker",
+ 			"session", key.Session, "context", key.Context, "boundary", end.Boundary.Seq)

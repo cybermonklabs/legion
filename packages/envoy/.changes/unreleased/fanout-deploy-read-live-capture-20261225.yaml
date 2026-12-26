@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Fan-out's deployment-read test records two running service replicas on a three-server
+  memory-backed cluster, then replays their actual owner, checkpoint, readiness and pass records.
+  A live-writer suppression control reverts the same run. Readiness preserves queued checkpoint
+  progress and carries committed open-rebuild and unknown fields unchanged while idle.
+time: 2026-12-25T23:00:00Z
+custom:
+  Issue: fanout-deploy-read-live-capture

@@ -8,22 +8,20 @@ TestARoutedOwnerWithTheSourceCheckOnWithholdsAForgedSource:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -457,7 +457,8 @@
+@@ -507,6 +507,7 @@
  	if p.core, err = protocol.New(protocol.Config{
  		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
  		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits,
 -		FreshnessWindow: p.cfg.FreshnessWindow, SourceCheck: p.cfg.SourceCheck, PublisherSourceAllowed: p.cfg.PublisherSourceAllowed,
 +		// Control source-check-unwired: the owner hands its core no source check.
 +		FreshnessWindow: p.cfg.FreshnessWindow,
+ 		AbsenceLimit: p.cfg.AbsenceLimit, WakeAfter: p.cfg.WakeAfter,
  	}, state); err != nil {
- 		return nil, err
- 	}
-@@ -667,7 +668,7 @@
+@@ -898,6 +899,6 @@
  	if p.core, err = protocol.New(protocol.Config{
  		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
  		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits,
 -		FreshnessWindow: p.cfg.FreshnessWindow, SourceCheck: p.cfg.SourceCheck, PublisherSourceAllowed: p.cfg.PublisherSourceAllowed,
 +		FreshnessWindow: p.cfg.FreshnessWindow,
+ 		AbsenceLimit: p.cfg.AbsenceLimit, WakeAfter: p.cfg.WakeAfter,
  	}, next); err != nil {
- 		return err
- 	}
