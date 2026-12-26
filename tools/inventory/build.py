@@ -551,8 +551,9 @@ def build(plan_doc, *, root, census, cases, bun_rows, lists_dir, shard_lists_dir
 
     `unreadable` names what the gatherer of this evidence could not read, so a list the inventory
     was to be built from and was not makes the file UNKNOWN rather than silently leaving its rows
-    out. It is None where nobody asked the gatherer, which the file records and names: a
-    gathering that reported UNKNOWN and a gatherer nobody read are otherwise one document.
+    out. It is None where nothing gives the gatherer's account, whether nobody asked for it or
+    the file that holds it could not be read, and the file records and names that: a gathering
+    that reported UNKNOWN and a gatherer nobody read are otherwise one document.
     `unread` names what the caller itself could not read while assembling this build.
 
     `bep` is the build event file of the run that wrote the reports. The subtests and the skips
