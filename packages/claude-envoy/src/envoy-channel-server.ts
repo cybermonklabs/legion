@@ -223,6 +223,7 @@ import { shorterInterval } from "./shorter-interval"
 import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
+  type ClaudeUserTurnRouterOptions,
   COMMAND_WAITING_MS,
   COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
@@ -2770,7 +2771,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
   ): UserTurnRouter => {
-    const options: UserTurnRouterOptions = {
+    const options: ClaudeUserTurnRouterOptions = {
       commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
