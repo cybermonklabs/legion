@@ -150,37 +150,15 @@ func (c *HTTPClient) listIssues(ctx context.Context, query url.Values, statuses 
 	return issues, nil
 }
 
-func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error) {
-	if returned == nil {
-		returned = []string{}
+func (c *HTTPClient) RankOrder(ctx context.Context, project string) (RankOrder, error) {
+	var response RankOrder
+	if err := c.request(ctx, http.MethodGet, "/api/v2/projects/"+url.PathEscape(project)+"/rank-order", nil, &response); err != nil {
+		return RankOrder{}, err
 	}
-	if starting == nil {
-		starting = []string{}
+	if response.Project != project || response.Keys == nil {
+		return RankOrder{}, fmt.Errorf("Dispatch answered the committed order of %s for %q with keys %v", project, response.Project, response.Keys)
 	}
-	if holding == nil {
-		holding = []string{}
-	}
-	if waiting == nil {
-		waiting = []string{}
-	}
-	body := struct {
-		Returned []string `json:"returned"`
-		Starting []string `json:"starting"`
-		Holding  []string `json:"holding"`
-		Waiting  []string `json:"waiting"`
-	}{returned, starting, holding, waiting}
-	var response deliveryRankResponse
-	path := "/api/v1/projects/" + url.PathEscape(project) + "/delivery-rank"
-	if err := c.request(ctx, http.MethodPost, path, body, &response); err != nil {
-		if NoRoute(err) {
-			err = fmt.Errorf("%w: %w", ErrNoDeliveryRankRoute, err)
-		}
-		return DeliveryRankAnswer{}, err
-	}
-	if response.Unread != nil {
-		return DeliveryRankAnswer{Unread: response.Unread}, nil
-	}
-	return DeliveryRankAnswer{Decision: &response.RankDecision}, nil
+	return response, nil
 }
 
 func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error) {
@@ -445,13 +423,14 @@ func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []Des
 	}, nil)
 }
 
-func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error {
+func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []RoleHolder, failures []RoleFailure) error {
 	if holders == nil {
 		holders = []RoleHolder{}
 	}
 	return c.request(ctx, http.MethodPut, "/api/v2/issues/"+url.PathEscape(key)+"/role-holder-session-set", roleHoldersWrite{
-		Holders: holders,
-		Actor:   c.actor(key),
+		Holders:  holders,
+		Failures: failures,
+		Actor:    c.actor(key),
 	}, nil)
 }
 

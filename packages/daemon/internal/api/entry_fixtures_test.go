@@ -748,6 +748,33 @@ func shapeRecordsOfBuild(t *testing.T) []contractShape {
 	return records
 }
 
+// recordedRemovals reads, for each answer, each key path a numbered entry records under
+// removeKeyPaths, with the number of the first entry that records it.
+func recordedRemovals(t *testing.T) map[AnswerID]map[string]int {
+	t.Helper()
+	removals := map[AnswerID]map[string]int{}
+	for _, entry := range NumberedEntries() {
+		path := entryFixturePath(packageEntryFixtures, entry)
+		fixture, _, present := readEntryFixture(t, path)
+		if !present {
+			t.Fatalf("entry %d_%s has no fixture %s: run `go test ./internal/api -update`, which writes it", entry.ID, entry.Slug, path)
+		}
+		for _, change := range fixture.Answers {
+			for _, keyPath := range change.RemoveKeyPaths {
+				paths, held := removals[change.Answer]
+				if !held {
+					paths = map[string]int{}
+					removals[change.Answer] = paths
+				}
+				if at, recorded := paths[keyPath]; !recorded || entry.Number < at {
+					paths[keyPath] = entry.Number
+				}
+			}
+		}
+	}
+	return removals
+}
+
 func requestRecordsOfBuild(t *testing.T) []requestShape {
 	t.Helper()
 	frozen, written := readRequestShapes(t)

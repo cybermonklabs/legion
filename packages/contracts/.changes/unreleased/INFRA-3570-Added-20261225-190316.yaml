@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `fixtures/daemon-api/schema-required-key-paths.json` records, for each answer of the daemon API,
+  the key paths a body must carry for a client that installs this package's schemas to parse it,
+  and the sha256 of each file it is written from. `bun run gen:daemon-key-paths` writes it from
+  `src/legion-api-key-paths.ts`, which holds the schema of each answer and the walk that reads
+  which keys `z.optional()` wraps; `src/legion-api.test.ts` refuses a file that differs from what
+  this build's schemas require. The daemon's frozen-contract gate reads the record: it lets a key
+  of a frozen contract's record go unserved only where a later entry records that key's removal
+  and this record says the key is not required.
+time: 2026-12-25T19:03:16Z
+custom:
+  Issue: INFRA-3570

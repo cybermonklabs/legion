@@ -38,16 +38,6 @@ func publishingStore() *record.Postgres {
 	return records
 }
 
-func seedBootUnread(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutRankState(context.Background(), tx, testProject,
-			record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonBoot, Since: fixedNow}}); err != nil {
-			t.Fatalf("seed the boot's unread rank state: %v", err)
-		}
-	})
-}
-
 func admissionEvents(t *testing.T, pool *pgxpool.Pool) []record.StateAdmission {
 	t.Helper()
 	return outboxEvents(t, pool, "admission event", func(event record.StateAdmission) (string, string) { return event.Project, event.Run })
@@ -168,15 +158,15 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		pool := migratedPool(t)
 		admission := publishingAdmission(t, 1)
 		seedWaiting(t, pool, first, "A")
-		seedMirror(t, pool, first, "todo")
-		seedBootUnread(t, pool)
+		seedMirror(t, pool, first, "todo", blocker)
 		applySweep(t, pool, admission, "sweep")
+		assertSlots(t, pool, nil)
 
-		changed(t, pool, admission, 2, func() { tick(t, pool, admission, "tick") })
+		changed(t, pool, admission, 1, func() { eligibility(t, pool, admission, "eligible", first, 2, true) })
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
 
-	t.Run("a Dispatch rank moved", func(t *testing.T) {
+	t.Run("Dispatch's committed order moved", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := publishingAdmission(t, 1)
 		running(t, pool)
@@ -184,13 +174,12 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedWaiting(t, pool, second, "B")
 		seedMirror(t, pool, first, "todo")
 		seedMirror(t, pool, second, "todo")
-		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
 		assertWaiting(t, pool, []string{first, second})
 
 		changed(t, pool, admission, 1, func() {
-			applyMirrored(t, pool, admission, "rank", intake.DispatchIssue{Key: second, ResolvedRepo: "acme/widgets",
-				Seq: 2, Type: "issue.updated", Status: "todo", Title: second, Rank: "0", HandedOver: handed}, engineStub{})
+			applyAsTheDaemon(t, pool, admission, "dispatch", "order", intake.RankOrder{Project: testProject, Seq: 2, Revision: 1,
+				Keys: []string{second, first}}, engineStub{})
 		})
 		assertWaiting(t, pool, []string{second, first})
 	})
@@ -204,17 +193,17 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedMirror(t, pool, blocker, "in_progress")
 		applySweep(t, pool, admission, "sweep")
 
-		changed(t, pool, admission, 2, func() {
+		changed(t, pool, admission, 1, func() {
 			applyMirrored(t, pool, admission, "link", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: first, Rank: "A", HandedOver: handed,
-				Blockers: []string{blocker}}, engineStub{})
+				Eligible: new(false)}, engineStub{})
 		})
 		events := admissionEvents(t, pool)
 		var block record.AdmissionBlock
 		if err := json.Unmarshal(events[len(events)-1].Admission, &block); err != nil {
 			t.Fatalf("decode the block: %v", err)
 		}
-		if want := []record.BlockedIssue{{Issue: first, BlockedBy: []string{blocker}}}; !reflect.DeepEqual(block.Blocked, want) {
+		if want := []record.BlockedIssue{{Issue: first}}; !reflect.DeepEqual(block.Blocked, want) {
 			t.Fatalf("the block's blocked = %#v, want %#v", block.Blocked, want)
 		}
 	})
@@ -227,11 +216,11 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedMirror(t, pool, first, "todo")
 		reconcile(t, pool, admission, nil)
 		events := admissionEvents(t, pool)
-		if len(events) != 2 {
-			t.Fatalf("boot and its read wrote %d admission events, want two", len(events))
+		if len(events) != 1 {
+			t.Fatalf("the boot wrote %d admission events, want one: no rank read follows it", len(events))
 		}
-		if got, want := decodedBlock(t, events[1].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
-			t.Fatalf("the last event carries the block %s, want the block the state serves, %v", events[1].Admission, want)
+		if got, want := decodedBlock(t, events[0].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
+			t.Fatalf("the boot's event carries the block %s, want the block the state serves, %v", events[0].Admission, want)
 		}
 
 		tick(t, pool, admission, "tick")
@@ -289,8 +278,8 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 
 	tick(t, pool, admission, "tick")
 	after := admissionEvents(t, pool)
-	if len(after) != len(events)+3 {
-		t.Fatalf("the tick and its rank answers queued %d admission events, want three: one unread, one granting the slot and one with the rank read for the slot's new holder",
+	if len(after) != len(events)+1 {
+		t.Fatalf("the tick queued %d admission events, want one, the block that grants the slot: no rank read follows a pass",
 			len(after)-len(events))
 	}
 	assertEachBlockChanged(t, after)
@@ -331,23 +320,23 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		admission := publishingAdmission(t, 1)
 		seedWaiting(t, pool, first, "A")
 		seedMirror(t, pool, first, "todo")
-		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
-		published(t, pool, admission, []string{first}, 2)
+		published(t, pool, admission, []string{first}, 1)
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
 
 	t.Run("a pass that releases a slot", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := publishingAdmission(t, 1)
-		seedSlottedInPhase(t, pool, testProject, run, "0", phase.Implementing, nil)
-		seedMirror(t, pool, run, "in_progress", blocker)
-		seedMirror(t, pool, blocker, "in_progress")
+		seedSlottedInPhase(t, pool, testProject, run, "0", phase.Accepting, func(issue *record.Issue) {
+			issue.Status, issue.DispatchStatus = "needs_review", "needs_review"
+		})
+		seedMirror(t, pool, run, "needs_review")
 		applySweep(t, pool, admission, "sweep")
 		if events := admissionEvents(t, pool); len(events) != 1 {
 			t.Fatalf("the sweep wrote %d admission events, want the first block", len(events))
 		}
-		published(t, pool, admission, []string{}, 2)
+		published(t, pool, admission, []string{}, 1)
 		assertSlots(t, pool, nil)
 	})
 }

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The issue update tool's text says that a Legion child's own architect, on a proven session, may
+  move the child in flight between `in_progress`, `testing` and `needs_review`.
+time: 2026-12-25T06:23:26Z
+custom:
+  Issue: INFRA-3570

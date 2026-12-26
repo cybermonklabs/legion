@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 python3 <<'PY'
+import hashlib
 import json
 import os
 import re
@@ -18,6 +19,11 @@ DAEMON_API = "packages/contracts/fixtures/daemon-api/"
 RELEASED = DAEMON_API + "released-contracts.json"
 VERSION_JSON = DAEMON_API + "version.json"
 STATE = DAEMON_API + "state.json"
+# The generated record of the key paths an installed reader requires of each answer, which the
+# daemon's frozen-contract gate reads, and the command of packages/contracts that writes it.
+KEY_PATHS = DAEMON_API + "schema-required-key-paths.json"
+WRITES_KEY_PATHS = "`bun run gen:daemon-key-paths`, run in packages/contracts, writes it from this build's own schemas."
+DIGEST = re.compile(r"[0-9a-f]{16}")
 # Every state golden of the fixtures' directory: state.json and each state-<name>.json.
 STATE_GOLDEN = re.compile(r"^packages/contracts/fixtures/daemon-api/state(-[^/]+)?\.json$")
 # The frozen records, each a file of DAEMON_API, which no -update writes again.
@@ -127,7 +133,7 @@ if comparison == "none":
     base_is = "no base (CI_COMPARISON_KIND=none)"
     print(
         f"the daemon API contract check has {base_is}: rules 1, 2, 5 and 6 "
-        "compare a change with its base, so they compare nothing; rules 3 and 4 read HEAD"
+        "compare a change with its base, so they compare nothing; rules 3, 4 and 7 read HEAD"
     )
 elif override:
     base_is = f"LEGION_BASE_SHA ({one_line(override)})"
@@ -544,6 +550,50 @@ for name in FROZEN:
                 f"of a frozen record corrects a record that was wrong, and says so in that "
                 f"paragraph, for the reviewer.",
             )
+
+
+# 7. The generated record of what an installed reader requires is written from this head's own
+# schema modules. The daemon's frozen-contract gate reads it: a key a frozen contract's record
+# names is still served to a reader at that contract, unless a later entry records that key's
+# removal and this record says no reader's schema requires the key. A record written from other
+# bytes than the head's would loosen that gate silently.
+if KEY_PATHS in held:
+    record = json_at(head, KEY_PATHS, f"{KEY_PATHS} at HEAD")
+    sources = record.get("sources") if isinstance(record, dict) else None
+    answers = record.get("answers") if isinstance(record, dict) else None
+    if (
+        not isinstance(sources, dict)
+        or not sources
+        or not isinstance(answers, dict)
+        or not answers
+        or any(not isinstance(d, str) or not DIGEST.fullmatch(d) for d in sources.values())
+    ):
+        refuse(
+            KEY_PATHS,
+            f"{KEY_PATHS} is not the form its generator writes: an object of `sources`, each file "
+            f"it is written from with the first 16 digits of that file's sha256, and `answers`, "
+            f"each answer with the key paths an installed reader requires of it. {WRITES_KEY_PATHS}",
+        )
+    else:
+        for source, digest in sorted(sources.items()):
+            if source not in held:
+                refuse(
+                    KEY_PATHS,
+                    f"{KEY_PATHS} is written from {source}, which HEAD does not hold: the file "
+                    f"moved or went, and the record is of bytes no build reads. {WRITES_KEY_PATHS}",
+                )
+                continue
+            now = hashlib.sha256(
+                git(["cat-file", "blob", f"{head}:{source}"], f"{source} at HEAD", source)
+            ).hexdigest()[: len(digest)]
+            if now != digest:
+                refuse(
+                    KEY_PATHS,
+                    f"{KEY_PATHS} is written from {source} as it was at {digest}, and {source} at "
+                    f"HEAD is {now}: the record is stale, and the daemon's frozen-contract gate "
+                    f"reads it to decide which retired key a contract may go without. "
+                    f"{WRITES_KEY_PATHS}",
+                )
 
 if refusals:
     for path, message in refusals:

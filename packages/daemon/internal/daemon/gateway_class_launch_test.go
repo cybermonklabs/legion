@@ -130,16 +130,16 @@ func (r *launchMarkRig) spawnFailing(key string) claim.Token {
 	if status != http.StatusInternalServerError || !strings.Contains(string(body), errMarkRefused.Error()) {
 		r.t.Fatalf("spawn = %d %s, want the launch's failure on the refused mark", status, body)
 	}
-	r.awaitFailed(token)
+	r.awaitBudgetSpent(token, "launching")
 	return token
 }
 
-func (r *launchMarkRig) awaitFailed(token claim.Token) {
+func (r *launchMarkRig) awaitBudgetSpent(token claim.Token, state string) {
 	r.t.Helper()
-	testwait.Eventually(r.t, string(token)+" failed at its launch budget", func() bool {
+	testwait.Eventually(r.t, string(token)+" spent its launch budget and stands "+state, func() bool {
 		for _, c := range r.d.claims() {
 			if c.Token == token {
-				return c.State == "failed"
+				return c.Budgets.LaunchFailures == r.cfg.LaunchFailureLimit && c.State == state
 			}
 		}
 		return false
@@ -256,7 +256,7 @@ func TestAMarkTheLaunchCouldNotWriteStaysDue(t *testing.T) {
 			r.rt.answerWrite(target, runtime.GatewayClassWrite{Outcome: runtime.GatewayClassRefused, SandboxUID: "uid-launched"})
 			r.boot()
 			if tc.controller {
-				r.awaitFailed(claim.ControllerToken(r.project))
+				r.awaitBudgetSpent(claim.ControllerToken(r.project), "failed")
 			} else {
 				r.spawnFailing(key)
 			}

@@ -314,7 +314,8 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 			jsonb_build_object('task', 'default', 'kind', 'step', 'step', s.place, 'agent', s.agent, 'generation', 1)
 		from (values (1, $2), (2, $3)) s (place, agent)`, waitingKey, treeRoleToken(t, waitingKey, claim.RolePlanner),
 		treeRoleToken(t, waitingKey, claim.RoleImplementer))
-	mirrorChild(t, pool, waitingChild, waitingKey, "todo", 1)
+	execSQL(t, pool, `insert into dispatch_issues (key, project, status, status_seq, parent, parent_seq, blockers, blockers_seq, dispatch_seq)
+		values ($1, 'LEGION', 'todo', 1, $2, 1, '{}', 1, 1)`, waitingChild, waitingKey)
 	if applied, err := st.Migrate(ctx); err != nil || applied != pending {
 		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the %d from the step runs on", applied, err, pending)
 	}

@@ -1300,7 +1300,7 @@ func (r *replayRow) linkTo(seq int64, linked bool) string {
 		"actor": map[string]any{"kind": "user", "id": "operator"}, "notify": true, "created_at": now,
 		"payload": map[string]any{"key": r.key, "rank": fmt.Sprintf("M%04d", r.index()), "labels": liveDispatchLabels(true), "parent": nil,
 			"status": r.status(), "changed": []string{"external_links"}, "project": r.b.cfg.Project, "last_seq": seq, "title": r.key,
-			"resolved_repo": r.repo, "external_links": links, "created_at": now, "updated_at": now},
+			"resolved_repo": r.repo, "external_links": links, "unmet_blockers": []string{}, "eligible": true, "created_at": now, "updated_at": now},
 	})
 	r.b.publish("notifications.dispatch.issue."+r.key+".issue.updated", "dispatch", eventID, string(stored))
 	return eventID

@@ -321,6 +321,21 @@ export const ProjectCreatedEventPayloadSchema = z
 
 export type ProjectCreatedEventPayload = z.output<typeof ProjectCreatedEventPayloadSchema>;
 
+export const ProjectRankOrderSchema = z
+  .strictObject({ revision: z.number().int().nonnegative(), keys: z.array(z.string()) })
+  .readonly();
+
+export type ProjectRankOrder = z.output<typeof ProjectRankOrderSchema>;
+
+export const ProjectRankOrderChangeSchema = z
+  .strictObject({
+    changed: z.array(z.literal("rank_order")).optional(),
+    rank_order: ProjectRankOrderSchema.optional(),
+  })
+  .readonly();
+
+export type ProjectRankOrderChange = z.output<typeof ProjectRankOrderChangeSchema>;
+
 export const RepoProjectSchema = z
   .strictObject({
     repo: z.string(),

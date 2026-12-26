@@ -365,6 +365,61 @@ func TestAReleasedOwnersBackstopWaitsOutTheSilenceBound(t *testing.T) {
 	}
 }
 
+func TestAWaitingOwnersBackstopHoldsPastADayAndAfterTheWaitWaitsOutOnlyTheSilenceBound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		wait func(r *acceptanceRig, at time.Time)
+		end  func(r *acceptanceRig)
+	}{
+		{name: "a slot holder that waits on another issue",
+			wait: func(r *acceptanceRig, at time.Time) {
+				r.exec(`insert into slots (issue, index, admitted_at) values ($1, 0, $2)`, r.issue.Key, at)
+				r.exec(`insert into slot_waits (issue, since) values ($1, $2)`, r.issue.Key, at)
+			},
+			end: func(r *acceptanceRig) { r.exec(`delete from slot_waits where issue = $1`, r.issue.Key) }},
+		{name: "an issue an earlier release took the slot of for a wait",
+			wait: func(r *acceptanceRig, at time.Time) {
+				r.exec(`update issues set released_for_wait_at = $2 where key = $1`, r.issue.Key, at)
+			},
+			end: func(r *acceptanceRig) {
+				r.exec(`update issues set released_for_wait_at = null where key = $1`, r.issue.Key)
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := time.Now().UTC().Truncate(time.Second)
+			since := base.Add(-time.Hour)
+			r := newOwnerRig(t, ownerAt{state: supervise.StateSuspended, by: supervise.SuspendedByReleased, stepped: since, started: since})
+			r.releaseWith(10 * time.Minute)
+			tc.wait(r, base.Add(-25*time.Hour))
+			r.exec(`update pod_wake_backstops set armed_at = $2 where issue = $1 and not fired`, r.issue.Key, base.Add(-25*time.Hour))
+			held := r.backstops()
+			if len(held) != 1 {
+				t.Fatalf("the release armed the owner's backstops %v, want one", held)
+			}
+
+			r.fire(base)
+			if told, wakes := r.told(); told != 0 || wakes != 0 {
+				t.Fatalf("the fire while the issue waits queued %d owner-steps and %d wakes, want none: the wait holds the backstop however long ago it was armed", told, wakes)
+			}
+			open := r.backstops()
+			for id, due := range held {
+				if len(open) != 1 || !open[id].Equal(due) {
+					t.Fatalf("after the fire the owner has the open backstops %v, want backstop %d still open at %s: a held backstop is neither fired nor armed again", open, id, due)
+				}
+			}
+
+			tc.end(r)
+			r.fire(base)
+			if told, wakes := r.told(); told != 1 || wakes != 1 {
+				t.Fatalf("the fire after the wait ended, the owner silent for %s, queued %d owner-steps and %d wakes, want one of each: the silence bound is %s, not a day",
+					base.Sub(since), told, wakes, ownerBound)
+			}
+		})
+	}
+}
+
 type upgradeRig struct {
 	ownerBase
 	st    *store.Store

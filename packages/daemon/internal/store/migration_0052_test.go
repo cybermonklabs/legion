@@ -20,9 +20,7 @@ func TestTheDispatchMirrorArrivesWith0052(t *testing.T) {
 		t.Fatalf("dispatch_issues exists at 51, want it to arrive with 0052")
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, 52)
 
 	var indexdef string
 	if err := store.Pool().QueryRow(ctx, `select indexdef from pg_indexes

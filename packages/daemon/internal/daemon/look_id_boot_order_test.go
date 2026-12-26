@@ -37,6 +37,9 @@ func listingBoard(t *testing.T, listing []map[string]any) string {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			body = listing
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") && strings.HasSuffix(r.URL.Path, "/rank-order"):
+			project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/projects/"), "/rank-order")
+			body = map[string]any{"project": project, "revision": 1, "keys": []string{}}
 		case r.Method == http.MethodGet && events &&
 			slices.ContainsFunc(listing, func(row map[string]any) bool { return row["key"] == key }):
 			body = []json.RawMessage{}
@@ -58,7 +61,7 @@ func listedIssue(key, status, parent string, seq int64, labelled bool) map[strin
 		labels = []string{dispatch.LegionLabel}
 	}
 	summary := map[string]any{"key": key, "title": key, "status": status, "rank": "a0", "labels": labels, "last_seq": seq,
-		"resolved_repo": "acme/widgets", "blocked_by": []string{}}
+		"resolved_repo": "acme/widgets", "blocked_by": []string{}, "unmet_blockers": []string{}, "eligible": true}
 	if parent != "" {
 		summary["parent"] = parent
 	}

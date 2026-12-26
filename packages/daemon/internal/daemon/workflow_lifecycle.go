@@ -55,8 +55,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 				return w.records.MarkProjectPullRequestMergeStatesUnread(ctx, tx, cfg.Project)
 			})
 		},
-		RankWatch: w.admission.RankWatch,
-		Names:     cfg.ConsumerNames,
+		Names: cfg.ConsumerNames,
 		Connect: func(_ context.Context, name string) (*nats.Conn, error) {
 
 			generation, err := w.dial(cfg, nc, natsauth.ConnectionName(name, cfg.Revision))
@@ -215,10 +214,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.wakeForOwedPasses(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
-		w.readDeliveryRank(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {

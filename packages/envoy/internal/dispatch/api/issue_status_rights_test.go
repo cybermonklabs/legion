@@ -686,3 +686,38 @@ func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 	requireTaken(t, "the person's own token parks the child", rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "person-token",
 		map[string]any{"status": "backlog"})), http.StatusOK)
 }
+
+// A child's own architect, the proven session that holds the architect role of that child, moves
+// the child while it is in flight between in_progress, testing and needs_review, its display stages,
+// on each route that writes a status; the architect of a sibling cannot, and the child's own
+// architect parks it on no status outside those stages.
+func TestAChildsOwnArchitectMovesItBetweenItsDisplayStages(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	const own, sibling = "ses-the-childs-own-architect", "ses-a-siblings-architect"
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, root, architectOf(childStatusArchitect))
+	ownArchitect, siblingArchitect := rig.provenSession(t, own), rig.provenSession(t, sibling)
+	for _, route := range childStatusRoutes {
+		if route.cascade {
+			continue
+		}
+		t.Run(route.name, func(t *testing.T) {
+			child := rig.issue(t, nil, root, "in_progress")
+			other := rig.issue(t, nil, root, "in_progress")
+			rig.publishRoles(t, child, architectOf(own))
+			rig.publishRoles(t, other, architectOf(sibling))
+			before := childStatusSnapshotOf(t, rig, root, child)
+			requireChildStatusRefusal(t, route.write(t, rig, siblingArchitect, child, "needs_review", false), "STATUS_WRITE_NOT_PERMITTED", "own architect")
+			requireChildStatusUnchanged(t, rig, before, root, child)
+			for _, status := range []string{"needs_review", "testing", "in_progress", "needs_review"} {
+				requireTaken(t, "the child's own architect moves it to "+status, route.write(t, rig, ownArchitect, child, status, false), http.StatusOK)
+				(ruleRig{database: rig.database}).requireIssue(t, child, status, root)
+			}
+			before = childStatusSnapshotOf(t, rig, root, child)
+			requireChildStatusRefusal(t, route.write(t, rig, ownArchitect, child, "backlog", false), "STATUS_WRITE_NOT_PERMITTED", "backlog")
+			requireChildStatusRefusal(t, route.write(t, rig, ownArchitect, child, "done", false), "STATUS_WRITE_NOT_PERMITTED", "done")
+			requireChildStatusUnchanged(t, rig, before, root, child)
+		})
+	}
+}

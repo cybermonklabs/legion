@@ -567,7 +567,8 @@ func (d *wireDispatch) serve(w http.ResponseWriter, r *http.Request) {
 func wireIssue(issue dispatch.Issue) map[string]any {
 	project, _, _ := strings.Cut(issue.Key, "-")
 	return map[string]any{"key": issue.Key, "project": project, "title": issue.Title, "status": issue.Status, "parent": issue.Parent,
-		"rank": issue.Rank, "labels": issue.Labels, "last_seq": issue.LastSeq, "resolved_repo": issue.ResolvedRepo, "blocked_by": issue.BlockedBy}
+		"rank": issue.Rank, "labels": issue.Labels, "last_seq": issue.LastSeq, "resolved_repo": issue.ResolvedRepo, "blocked_by": issue.BlockedBy,
+		"eligible": issue.Eligible}
 }
 
 func wireAnswer(w http.ResponseWriter, status int, body any) {

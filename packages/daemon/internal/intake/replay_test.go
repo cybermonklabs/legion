@@ -49,7 +49,7 @@ func storedGiveUp(t *testing.T, pool *pgxpool.Pool, consumer, subject string, da
 func storedGiveUpOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessage, deliveries int) record.IntakeFailure {
 	t.Helper()
 	consumer, seq := message.Consumer, message.StreamSeq
-	decoded, err := decodeMessage(message.Subject, "CAPTURE", capturedRepositories, nil, message.Payload, nil)
+	decoded, err := decodeMessage(message.Subject, "CAPTURE", capturedRepositories, nil, message.Payload)
 	if err != nil {
 		t.Fatalf("decode the message to give up: %v", err)
 	}

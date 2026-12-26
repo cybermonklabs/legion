@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -376,7 +375,6 @@ func (h *harness) request(method, target string, body any, header http.Header) *
 	h.t.Helper()
 	recorder := h.requestUnsettled(method, target, body, header)
 	settleOwedPasses(h.t, h.store.Pool(), h.rankHandlers...)
-	testrank.Drain(h.t, h.store.Pool(), h.rankHandlers...)
 	return recorder
 }
 

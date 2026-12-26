@@ -83,6 +83,17 @@ func TestWorkflowSnapshotReadsIssueStatusLabelsRankAndActiveBlockers(t *testing.
 		t.Fatalf("the committed rank %q and open blocker %s did not reach the snapshot: %+v", rank, blocker, blocked.Admission)
 	}
 
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set closed_at = now() where key = $1`, blocker); err != nil {
+		t.Fatal(err)
+	}
+	cancelled := readRule7(t, rig, key)
+	if cancelled.Admission == nil || cancelled.Admission.Eligible || !slices.Equal(cancelled.Admission.BlockedBy, []string{blocker}) {
+		t.Fatalf("with its only blocker %s closed short of done, the snapshot's admission is %+v, want ineligible and blocked by %s", blocker, cancelled.Admission, blocker)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set closed_at = null where key = $1`, blocker); err != nil {
+		t.Fatal(err)
+	}
+
 	writeRule7Issue(t, rig, blocker, map[string]any{"status": "done"})
 	unblocked := readRule7(t, rig, key)
 	if unblocked.Admission == nil || !unblocked.Admission.Eligible || unblocked.Admission.BlockedBy == nil || len(unblocked.Admission.BlockedBy) != 0 {

@@ -75,8 +75,10 @@ func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client,
 	}
 	h.openTree(t, testDispatchProject, statusRoot)
 	statuses.issues = map[string]dispatch.Issue{
-		statusRoot:  {Key: statusRoot, ResolvedRepo: "acme/widgets", Title: statusRoot, Status: "in_progress", Rank: "A", Labels: []string{"legion"}, HandedOver: true, LastSeq: 3},
-		statusChild: {Key: statusChild, ResolvedRepo: "acme/widgets", Title: "the child", Status: "in_progress", Parent: &root, Rank: "B", LastSeq: 4},
+		statusRoot: {Key: statusRoot, ResolvedRepo: "acme/widgets", Title: statusRoot, Status: "in_progress", Rank: "A",
+			Labels: []string{"legion"}, HandedOver: true, LastSeq: 3, Eligible: new(true)},
+		statusChild: {Key: statusChild, ResolvedRepo: "acme/widgets", Title: "the child", Status: "in_progress", Parent: &root,
+			Rank: "B", LastSeq: 4, Eligible: new(true)},
 	}
 	return h, handlers, statuses
 }
@@ -89,7 +91,7 @@ func statusHandlers(records record.Store) ([]intake.Handler, *workflow.Engine) {
 
 func statusEcho(seq int64, status string) intake.DispatchIssue {
 	return intake.DispatchIssue{Key: statusChild, Seq: seq, Type: "issue.updated", Status: status, Title: "the child", Parent: statusRoot, Rank: "B",
-		ResolvedRepo: "acme/widgets", DaemonActor: true, ClaimKnown: true}
+		ResolvedRepo: "acme/widgets", DaemonActor: true, ClaimKnown: true, Eligible: new(true)}
 }
 
 func superviseRows(t *testing.T, h *harness, op string, role claim.Role) int {

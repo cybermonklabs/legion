@@ -32,7 +32,7 @@ func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 					t.Errorf("ChildOpen(%+v, %+v) = true, want false before the record applies Dispatch's close", row, recorded)
 				}
 				pass := &passChain{issues: []Issue{{Key: parent, Tree: parent, Phase: phase.Implementing, Status: "in_progress"}}}
-				waits := childWaits(pass, map[string][]DispatchIssueRow{parent: {row}}, map[string]Issue{child: recorded}, nil)
+				waits := childWaits(pass, map[string][]DispatchIssueRow{parent: {row}}, map[string]Issue{child: recorded})
 				if _, held := waits[parent]; held {
 					t.Errorf("childWaits = %+v, want %s held on no child", waits, parent)
 				}
@@ -65,7 +65,7 @@ func TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt(t *testing
 				t.Errorf("ChildOpen(%+v, %+v) = %t, want %t", row, recorded, got, tc.open)
 			}
 			pass := &passChain{issues: []Issue{{Key: parent, Tree: parent, Phase: phase.Implementing, Status: "in_progress"}}}
-			waits := childWaits(pass, map[string][]DispatchIssueRow{parent: {row}}, map[string]Issue{child: recorded}, nil)
+			waits := childWaits(pass, map[string][]DispatchIssueRow{parent: {row}}, map[string]Issue{child: recorded})
 			if _, held := waits[parent]; held != tc.open {
 				t.Errorf("childWaits = %+v, want %s held %t", waits, parent, tc.open)
 			}

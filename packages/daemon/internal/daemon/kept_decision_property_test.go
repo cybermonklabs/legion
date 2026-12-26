@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -557,6 +556,9 @@ type keptRun struct {
 	spentHold                        *keptTree
 	seekPlan                         keptSeekPlan
 	spentLines                       keptSpentLines
+	mirroredWaits                    map[string][]string
+	mirroredStatus                   map[string]string
+	mirrorSeq                        int64
 }
 
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
@@ -714,11 +716,45 @@ func (l *keptLog) mark() int {
 }
 
 func (r *keptRun) mirror(key, status string, seq int64, waits ...string) {
+	if r.mirroredWaits == nil {
+		r.mirroredWaits, r.mirroredStatus = map[string][]string{}, map[string]string{}
+	}
+	r.mirroredWaits[key], r.mirroredStatus[key] = slices.Clone(waits), status
+	r.mirrorSeq = max(r.mirrorSeq, seq)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutDispatchIssue(r.ctx, tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: seq,
-			Status: record.Carry(status), Parent: record.Carry(""), Blockers: record.Carry(waits)})
+			Status: record.Carry(status), Parent: record.Carry(""), Eligible: record.Carry(len(waits) == 0)})
 	}); err != nil {
 		r.fatalf("mirror what Dispatch says of %s: %v", key, err)
+	}
+}
+
+// Dispatch's C2 rule, proven by Job facts2-j1 over close and reopen-above with a failing control
+// (/work/t4-notes/briefs/lane-dispatch.md, C2): when an issue's done-ness changes, Dispatch appends
+// one issue.eligibility_changed to each not-done dependent, carrying the eligibility it computes
+// after the change. Under R68 the daemon keeps no blocker list of its own, so a dependent whose
+// blocker finished stands ineligible until this notice arrives.
+func (r *keptRun) tellDependentsOf(blocker string) {
+	for _, key := range slices.Sorted(maps.Keys(r.mirroredWaits)) {
+		if key == blocker || !slices.Contains(r.mirroredWaits[key], blocker) || r.mirroredStatus[key] == "done" {
+			continue
+		}
+		var unmet []string
+		for _, wait := range r.mirroredWaits[key] {
+			if r.mirroredStatus[wait] != "done" {
+				unmet = append(unmet, wait)
+			}
+		}
+		r.mirrorSeq++
+		seq := r.mirrorSeq
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.PutDispatchIssue(r.ctx, tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: seq,
+				Eligible: record.Carry(len(unmet) == 0)})
+		}); err != nil {
+			r.fatalf("tell the dependent %s of %s what Dispatch says of its eligibility: %v", key, blocker, err)
+		}
+		r.tracef("eligibility-changed issue=%s eligible=%t unmet=%s after=%s", key, len(unmet) == 0,
+			keptElsewhere(unmet), blocker)
 	}
 }
 
@@ -1270,10 +1306,10 @@ func (r *keptRun) applyHandOverEvent(member *keptTree, parent string) {
 
 func (r *keptRun) applyHandOverEventErr(member *keptTree, parent string) error {
 	seq := member.issue.LastDispatchSeq + 1
-	blocked := r.mirroredBlockers(member.key)
+	eligible := r.mirroredEligibility(member.key)
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("hand-over:%s:%d", member.key, seq),
 		intake.DispatchIssue{Key: member.key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
-			Title: member.issue.Title, Parent: parent, Rank: member.issue.Rank, Blockers: blocked, HandedOver: true,
+			Title: member.issue.Title, Parent: parent, Rank: member.issue.Rank, Eligible: eligible, HandedOver: true,
 			DaemonActor: true},
 		r.engine, r.admission); err != nil {
 		return fmt.Errorf("apply the hand-over of %s: %w", member.key, err)
@@ -1381,7 +1417,7 @@ func (r *keptRun) adoptQueued() {
 	seq := r.queued.issue.LastDispatchSeq + 1
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("adopt:%s:%d", keptQueued, seq),
 		intake.DispatchIssue{Key: keptQueued, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
-			Title: r.queued.issue.Title, Parent: target.key, Rank: r.queued.issue.Rank, Blockers: []string{keptBlocker},
+			Title: r.queued.issue.Title, Parent: target.key, Rank: r.queued.issue.Rank, Eligible: new(true),
 			HandedOver: true},
 		r.engine, r.admission); err != nil {
 		r.fatalf("apply the person's re-parenting of %s under %s: %v", keptQueued, target.key, err)
@@ -1500,15 +1536,15 @@ func (r *keptRun) handedOverByTheClose(key string) bool {
 	return queued
 }
 
-func (r *keptRun) mirroredBlockers(key string) []string {
-	var blocked []string
-	if err := r.pool.QueryRow(r.ctx, "select blockers from dispatch_issues where key = $1", key).Scan(&blocked); err != nil {
+func (r *keptRun) mirroredEligibility(key string) *bool {
+	var eligible *bool
+	if err := r.pool.QueryRow(r.ctx, "select eligible from dispatch_issues where key = $1", key).Scan(&eligible); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
-		r.fatalf("read what the mirror says %s waits on: %v", key, err)
+		r.fatalf("read what the mirror says of the eligibility of %s: %v", key, err)
 	}
-	return blocked
+	return eligible
 }
 
 func (r *keptRun) runRow() {
@@ -2528,6 +2564,7 @@ func (r *keptRun) passHeldHours() bool {
 
 func (r *keptRun) unblockAndPromote() {
 	r.mirror(keptBlocker, "done", 2)
+	r.tellDependentsOf(keptBlocker)
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("quiesce-tick:%s", keptRoot),
 		intake.ControllerTick{}, r.engine, r.admission); err != nil {
 		r.fatalf("promote the roots the line held out: %v", err)
@@ -2544,10 +2581,7 @@ func (r *keptRun) unblockAndPromote() {
 }
 
 func (r *keptRun) readRank() error {
-	if err := payOwedPasses(r.ctx, r.pool, r.engine, r.admission); err != nil {
-		return err
-	}
-	return testrank.DrainAdmission(r.ctx, r.pool, r.admission, r.engine, r.admission)
+	return payOwedPasses(r.ctx, r.pool, r.engine, r.admission)
 }
 
 func (r *keptRun) relaunchAfterRefusal() bool {

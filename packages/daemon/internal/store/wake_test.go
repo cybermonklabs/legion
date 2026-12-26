@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -11,7 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -661,5 +664,52 @@ func TestADueBackstopWhoseTokenCannotBeBuiltHoldsBackNoOther(t *testing.T) {
 	}
 	if n := logged(log, "is not fired", "level=WARN", fmt.Sprintf("backstop=%d ", refused), "issue="+rootIssue, "role=controller", "error="); n != 1 {
 		t.Fatalf("the due read logged %d warnings of the controller's backstop %d, want one", n, refused)
+	}
+}
+
+func TestIssuesThatWaitNameAnIssueReleasedForAWaitAndASlotHolderMarkedWaiting(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	at := time.Date(2026, 12, 25, 6, 0, 0, 0, time.UTC)
+	const released, marked, holding, idle = "LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304"
+	for _, key := range []string{released, marked, holding, idle} {
+		putRunIssue(t, st, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: phase.Implementing,
+			Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
+	}
+	if _, err := st.Pool().Exec(ctx, `update issues set released_for_wait_at = $2 where key = $1`, released, at); err != nil {
+		t.Fatalf("mark %s released for a wait: %v", released, err)
+	}
+	markWait := func(waits bool) {
+		t.Helper()
+		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().MarkSlotWait(ctx, tx, marked, waits, at)
+		}); err != nil {
+			t.Fatalf("mark the wait of %s's slot %t: %v", marked, waits, err)
+		}
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for index, key := range []string{marked, holding} {
+			if err := record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: at}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seat %s and %s in slots: %v", marked, holding, err)
+	}
+	markWait(true)
+	keys := []string{released, marked, holding, idle, "LEGION-999"}
+	got, err := st.IssuesThatWait(ctx, keys)
+	if want := map[string]bool{released: true, marked: true}; err != nil || !maps.Equal(got, want) {
+		t.Fatalf("IssuesThatWait(%v) = %v, %v; want %v: the issue released for a wait and the slot holder marked waiting, "+
+			"and neither the holder with no mark nor the issue with neither", keys, got, err, want)
+	}
+
+	markWait(false)
+	got, err = st.IssuesThatWait(ctx, keys)
+	if want := map[string]bool{released: true}; err != nil || !maps.Equal(got, want) {
+		t.Fatalf("IssuesThatWait(%v) once %s's wait ended = %v, %v; want %v: a holder whose slot mark is gone waits on nothing",
+			keys, marked, got, err, want)
 	}
 }

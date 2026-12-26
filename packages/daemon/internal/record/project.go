@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"sort"
 	"time"
@@ -279,17 +278,9 @@ func OwnsUnder(members []Issue, tree, architectIssue string, target Issue) bool 
 	return target.Key != architectIssue && descends(target, architectIssue, byKey(members))
 }
 
-func chainOf(byKey, above map[string]Issue) map[string]Issue {
-	chain := make(map[string]Issue, len(byKey)+len(above))
-	maps.Copy(chain, byKey)
-	maps.Copy(chain, above)
-	return chain
-}
-
 type passChain struct {
-	issues         []Issue
-	above          map[string]Issue
-	keyed, chained map[string]Issue
+	issues []Issue
+	keyed  map[string]Issue
 }
 
 func (p *passChain) own() map[string]Issue {
@@ -299,28 +290,21 @@ func (p *passChain) own() map[string]Issue {
 	return p.keyed
 }
 
-func (p *passChain) chain() map[string]Issue {
-	if p.chained == nil {
-		p.chained = chainOf(p.own(), p.above)
-	}
-	return p.chained
-}
-
-func (p *passChain) over(issues []Issue, above map[string]Issue) bool {
+func (p *passChain) over(issues []Issue) bool {
 	switch {
-	case p == nil || len(issues) != len(p.issues) || len(above) != len(p.above):
+	case p == nil || len(issues) != len(p.issues):
 		return false
 	case len(issues) > 0 && &issues[0] != &p.issues[0]:
 		return false
 	}
-	return len(above) == 0 || reflect.ValueOf(above).UnsafePointer() == reflect.ValueOf(p.above).UnsafePointer()
+	return true
 }
 
 func passOver(issues []Issue, facts LineFacts) *passChain {
-	if facts.pass.over(issues, facts.Parents) {
+	if facts.pass.over(issues) {
 		return facts.pass
 	}
-	return &passChain{issues: issues, above: facts.Parents}
+	return &passChain{issues: issues}
 }
 
 type LineKind int
@@ -369,13 +353,12 @@ func (p LinePart) String() string {
 type LineEntry struct {
 	Issue     Issue
 	Kind      LineKind
-	Band      string
-	Priority  Priority
 	Part      LinePart
 	PartPlace int
 	Since     time.Time
 	Holds     bool
 	Waits     []string
+	Blocked   bool
 	WaitingOn string
 }
 
@@ -387,12 +370,6 @@ type LineFacts struct {
 	Parents             map[string]Issue
 	Roots               map[string]Issue
 	Now                 time.Time
-	RankState           RankState
-	RankCurrent         bool
-	RankRanked          int
-	RankRefresh         bool
-	RankReason          string
-	RankFallback        bool
 	Held                map[string][]string
 	ChildWaits          map[string]ChildWait
 	Waits               map[string]StartedWait
@@ -400,6 +377,7 @@ type LineFacts struct {
 	DeclaredWaitReturns map[string]struct{}
 	Rule                SlotRule
 	StartedParentWaits  map[string]ChildWait
+	OrderRevision       int64
 	childrenFirst       map[string]ChildWait
 	pass                *passChain
 }
@@ -425,7 +403,6 @@ type OpenChild struct {
 	Key      string
 	Status   string
 	Released bool
-	Cycle    string
 }
 
 func treeRoots(issues []Issue) []string {
@@ -567,7 +544,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	if facts.DeclaredWaits, facts.DeclaredWaitReturns, err = readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
 		return LineFacts{}, err
 	}
-	pass := &passChain{issues: issues, above: facts.Parents}
+	pass := &passChain{issues: issues}
 	facts.pass = pass
 	if facts.childrenFirst, facts.StartedParentWaits, err = readChildWaits(ctx, tx, store, project, facts, pass); err != nil {
 		return LineFacts{}, err
@@ -795,7 +772,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			}
 			releasedForWait[issue.Key] = struct{}{}
 			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineWaitingOnIssue,
-				Waits: wait.Issues, WaitingOn: wait.WaitingOn}, at: at, id: id})
+				Waits: wait.Issues, Blocked: wait.Blocked, WaitingOn: wait.WaitingOn}, at: at, id: id})
 			continue
 		}
 		if !owes {
@@ -885,7 +862,7 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if _, live := line.Live[issue.Tree]; !recorded || root.Lingers() || !live {
 		return false
 	}
-	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
+	if _, awaits := unopened[issue.Tree]; awaits || (claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Readmitted() != nil && !issue.HandedOver) {
 		return false
 	}
 	if root.AwaitingPerson() || !line.Facts.Gates[issue.Tree].Open() {
@@ -917,24 +894,19 @@ func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 }
 
 func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, lifecycle, gate) {
+	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, gate) {
 		return false
 	}
 	return !issue.AwaitingPerson() && issue.Status == "todo"
 }
 
-func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && (!lifecycle.OpenUnderWorkflow() || OnNextChange(issue)))
+func ran(issue Issue, gate TreeGate) bool {
+	gateSaysRan := gate.EverOpened() && issue.Readmitted() == nil && !OnNextChange(issue)
 	return issue.HandedOverFrom == "" && (issue.CarriesRun() || gateSaysRan)
 }
 
 func AwaitsPromotion(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate, holds bool) bool {
 	return QueuedRoot(root, lifecycle, gate) && !(holds && root.HandedOverFrom == "")
-}
-
-func MembersReturnOwed(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	return root.MembersOwed && root.HandedOver && claim.IsTreeRoot(root.Key, root.Tree) && gate.EverOpened() &&
-		TreeRuns(root, lifecycle, gate)
 }
 
 func treeLive(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {

@@ -23,9 +23,7 @@ func TestTheBlockerMergeMigrationRunsAgainOverAnEarlierBuildsTables(t *testing.T
 		t.Fatalf("no embedded migration is version %d", blockerMergeReadsVersion)
 	}
 	store := emptyStore(t)
-	if _, err := store.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, blockerMergeReadsVersion)
 	execAll(t, store,
 		`create trigger blocker_merge_reads_tree_fence after insert or update or delete on blocker_merge_reads
 			for each row execute function legion_tree_fence('issue', 'issue')`,

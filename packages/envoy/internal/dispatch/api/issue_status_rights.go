@@ -17,10 +17,14 @@ import (
 const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
 	"needs a person (a person's own credential, not a person's pod token), the child's proven project controller, " +
 	"or (while it is still unstarted and unpaused) a proven architect above it in its Legion tree setting it to todo. " +
+	"The child's own proven architect, the session that holds the architect role of that child, may move it while it " +
+	"is in flight between in_progress, testing and needs_review, its display stages, and to no other status. " +
 	"The daemon keeps lifecycle writes for children already in Todo or in flight, not moves to backlog, icebox or " +
 	"triage. A move of a Legion root to backlog also needs a person or its proven controller. A refusal is " +
 	"403 STATUS_WRITE_NOT_PERMITTED. " +
 	"An event for an actual transition by a proven project status controller carries status_role: controller. "
+
+var childDisplayStages = []string{"in_progress", "testing", "needs_review"}
 
 const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person (a person's own " +
 	"credential, not a person's pod token) or the issue's proven project controller, or the entire patch is " +
@@ -72,7 +76,7 @@ var childStatusScopeSQL = `with recursive ` + issueChainSQL(`
 `) + `, root as (
 	select max(c.depth) as depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 )
-select root.depth is not null, coalesce(holder.eligible, false), holder.unproven_issue
+select root.depth is not null, coalesce(holder.eligible, false), holder.unproven_issue, coalesce(own.eligible, false)
 from root
 cross join lateral (
 	select bool_or(` + roleHolderEligibleSQL + `) as eligible,
@@ -80,17 +84,23 @@ cross join lateral (
 	from chain c join issue_role_session_holders h on h.issue_key = c.key
 	join projects p on p.key = c.project_key
 	where c.depth between 1 and root.depth and h.session = $4 and h.role = $5
-) holder`
+) holder
+cross join lateral (
+	select bool_or(` + roleHolderEligibleSQL + `) as eligible
+	from chain c join issue_role_session_holders h on h.issue_key = c.key
+	join projects p on p.key = c.project_key
+	where c.depth = 0 and h.session = $4 and h.role = $5
+) own`
 
 type childStatusScope struct {
-	managed, architect     bool
-	unprovenArchitectIssue *string
+	managed, architect, ownArchitect bool
+	unprovenArchitectIssue           *string
 }
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
 	var scope childStatusScope
 	if err := q.QueryRow(ctx, childStatusScopeSQL, key, parent, labels, session, specWriterArchitectRole).
-		Scan(&scope.managed, &scope.architect, &scope.unprovenArchitectIssue); err != nil {
+		Scan(&scope.managed, &scope.architect, &scope.unprovenArchitectIssue, &scope.ownArchitect); err != nil {
 		return childStatusScope{}, fmt.Errorf("read the Legion status authority on %s: %w", key, err)
 	}
 	return scope, nil
@@ -155,6 +165,13 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 	if authorization.controller {
 		authorization.controllerGranted = true
 		return authorization, nil
+	}
+	ownStage := slices.Contains(childDisplayStages, step.statusBefore) && slices.Contains(childDisplayStages, status)
+	if child && ownStage && before.ownArchitect && after.ownArchitect {
+		return authorization, nil
+	}
+	if ownStage {
+		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: only a person, the project's controller or the issue's own architect can move it to %s.", step.key, step.statusBefore, status))
 	}
 	if status != "todo" {
 		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: only a person or the project's controller can move it to %s.", step.key, step.statusBefore, status))

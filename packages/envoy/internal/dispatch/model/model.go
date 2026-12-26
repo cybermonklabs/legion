@@ -510,6 +510,33 @@ func (p ProjectCreatedPayload) WithRankRevision(revision *int64) any {
 	return p
 }
 
+// ProjectRankOrderField is the name of the committed order in a project.updated payload, and the
+// one member its changed names when the event publishes a change of that order.
+const ProjectRankOrderField = "rank_order"
+
+// ProjectRankOrder is a project's committed delivery-rank order as it publishes and serves it:
+// Revision the project's delivery-rank revision once the order was published, and Keys its issues
+// that wait for a slot, in rank order (deliveryrank.ProjectOrder).
+type ProjectRankOrder struct {
+	Revision int64    `json:"revision"`
+	Keys     []string `json:"keys" nullable:"false"`
+}
+
+// ProjectRankOrderEventPayload is the project.updated a write appends on each project whose
+// committed delivery-rank order it changes (api's queueRankOrderChanges): the project row, Changed
+// naming rank_order alone, and the order after the write.
+type ProjectRankOrderEventPayload struct {
+	Project
+	Changed   []string         `json:"changed"`
+	RankOrder ProjectRankOrder `json:"rank_order"`
+}
+
+// WithRankRevision records the project's delivery-rank revision at event insertion.
+func (p ProjectRankOrderEventPayload) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
+}
+
 // The two visibilities a project has (projects.visibility). Every full member sees a public
 // project; a private one is seen only by its owner and the people and groups its access list
 // names.
@@ -867,21 +894,42 @@ type IssueAdvance struct {
 	Inherited bool   `json:"inherited"`
 }
 
+// IssueEligibility is whether an issue's blockers let it start: UnmetBlockers the sorted keys of
+// its blocked_by targets whose status is not done, [] when none is, and Eligible whether that list
+// is empty. A read and an issue event compute both from the rows of their own statement through
+// the SQL function issue_unmet_blockers, after the write the event reports; an issue that carries
+// no such read carries neither field.
+type IssueEligibility struct {
+	Eligible      *bool    `json:"eligible,omitempty"`
+	UnmetBlockers []string `json:"unmet_blockers,omitzero"`
+}
+
+// NewIssueEligibility is the eligibility of an issue whose blockers not yet done are unmet, nil
+// being none.
+func NewIssueEligibility(unmet []string) IssueEligibility {
+	if unmet == nil {
+		unmet = []string{}
+	}
+	eligible := len(unmet) == 0
+	return IssueEligibility{Eligible: &eligible, UnmetBlockers: unmet}
+}
+
 // Issue is the complete native issue record.
 type Issue struct {
-	Key                    string          `json:"key"`
-	Project                string          `json:"project"`
-	Number                 int             `json:"number"`
-	Title                  string          `json:"title"`
-	Status                 string          `json:"status"`
-	Priority               *int            `json:"priority"`
-	ResolvedPriority       *int            `json:"resolved_priority"`
-	PriorityFrom           *string         `json:"priority_from"`
-	Rank                   string          `json:"rank"`
-	Labels                 []string        `json:"labels"`
-	Parent                 *string         `json:"parent"`
-	BlockedBy              []string        `json:"blocked_by"`
-	Needs                  []string        `json:"needs"`
+	Key              string   `json:"key"`
+	Project          string   `json:"project"`
+	Number           int      `json:"number"`
+	Title            string   `json:"title"`
+	Status           string   `json:"status"`
+	Priority         *int     `json:"priority"`
+	ResolvedPriority *int     `json:"resolved_priority"`
+	PriorityFrom     *string  `json:"priority_from"`
+	Rank             string   `json:"rank"`
+	Labels           []string `json:"labels"`
+	Parent           *string  `json:"parent"`
+	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs"`
+	IssueEligibility
 	Advances               []IssueAdvance  `json:"advances"`
 	AdvancesRevision       int64           `json:"advances_revision"`
 	Assignee               *string         `json:"assignee"`
@@ -2591,6 +2639,50 @@ func (p IssueEventPayload) WithRankRevision(revision *int64) any {
 func (p IssueEventPayload) WithOwnerClosedAt(closedAt *time.Time) any {
 	p.ClosedAt = closedAt
 	return p
+}
+
+// WithEligibility is the payload carrying the issue's eligibility as the append computes it, from
+// the rows its own insert reads (events.Broker.QueueAppend), so the payload names the blockers
+// that stand after the write the event reports, whatever row the writer read before.
+func (p IssueEventPayload) WithEligibility(unmet []string) any {
+	p.IssueEligibility = NewIssueEligibility(unmet)
+	return p
+}
+
+// IssueEligibilityChangedEventType is the event a change of an issue's done-ness appends on each
+// issue that is not done and holds a blocked_by link to it, in the transaction of that change
+// (api's queueEligibilityChangedEvents): the dependent's eligibility can change with no write of
+// its own.
+const IssueEligibilityChangedEventType = "issue.eligibility_changed"
+
+// IssueEligibilityChangedEventPayload is `issue.eligibility_changed`: the dependent and its
+// eligibility after the change, which the append computes as it does an issue event's.
+type IssueEligibilityChangedEventPayload struct {
+	Key string `json:"key"`
+	IssueEligibility
+}
+
+// WithEligibility is the payload carrying the dependent's eligibility as the append computes it.
+func (p IssueEligibilityChangedEventPayload) WithEligibility(unmet []string) any {
+	p.IssueEligibility = NewIssueEligibility(unmet)
+	return p
+}
+
+// IssueRoleFailedEventType is the event a Legion daemon's publication of an issue's role holders
+// appends for each failure it names whose id the issue's events do not hold yet (api's
+// putIssueRoleHoldersFrom), in the transaction of that publication.
+const IssueRoleFailedEventType = "issue.role_failed"
+
+// IssueRoleFailedEventPayload is `issue.role_failed`: one failed or unproductive exit of a role's
+// agent as the daemon recorded it. ID names the failure once for its issue, Session is the
+// session it ran as ("" when it had none), Cause the daemon's words for it and At when it happened.
+type IssueRoleFailedEventPayload struct {
+	Key     string    `json:"key"`
+	ID      string    `json:"id"`
+	Role    string    `json:"role"`
+	Session string    `json:"session"`
+	Cause   string    `json:"cause"`
+	At      time.Time `json:"at"`
 }
 
 // AskEditEventPayload is the full edited ask plus its prior mutable content, the actor who made

@@ -447,14 +447,12 @@ does an issue the record does not hold in the workflow (`done`, `backlog`, `iceb
 the rest of the line's own members; from an older daemon, or an older pod, read the list that
 follows.
 
-If `why` names a blocker, check its status in Dispatch.
-By default the issue waits for the blocker to reach `done`.
-If `blocker_merge_ends_wait` is on, check the pull requests against the [merge conditions](/legion/legion/concepts/#admission-and-the-legion-label).
-For a planned task, check the pull request on its merge step, not another pull request from the same branch.
-If GitHub shows the merge but the merge run is still open, that merge cannot end the wait.
-Dispatch receives the pull request when the run ends.
-A merge from before a reopen does not end the wait for an issue that has not started.
-The issue can start after a controller read confirms the merge conditions, if no other hold remains.
+If `why` says the issue waits on blockers Dispatch reports unfinished, read them in Dispatch
+(`dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'`): `unmet_blockers` names each
+unfinished blocker, and `eligible` is true once none is left, after which the daemon starts the
+issue at its next pass. The daemon does not copy the blocker names, so `admission.blocked` names
+none for such a wait.
+A merge of the blocker's work does not end the wait; the blocker's `done` does.
 
 Check, in order:
 
@@ -502,17 +500,13 @@ Check, in order:
    `and <N> more`. It prints `waiting line: none` while nothing waits, and `waiting line: the
    daemon sent no reasons at this caller's contract` where the daemon served this caller no
    sentence.
-   Dispatch's delivery rank decides the order: one board order across projects, where no
-   priority and no project orders an issue.
-   Within each band, returned work stands before new starts, oldest first.
-   Dispatch decides one band, `board_rank_alone`, and `waitingLine.priority` is then absent; only
-   a Dispatch release before the one board order decides priority bands.
-   Check `admission.rank.unread` or the `rank:` line if the daemon starts nothing from the line.
-   While Dispatch's decision is not current, the daemon asks Dispatch for a new decision.
-   It still starts the issues that the last decision ranks, in that decision's order.
-   It starts no issue that the last decision does not rank.
-   Where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`, the daemon still starts the line, in the order it used before the reader release, priority first.
-   It logs `delivery rank fallback` at each such read.
+   Dispatch's committed delivery-rank order decides the line: one order per project, which
+   `admission.rank.order` carries and `admission.rank.revision` names the revision of.
+   Returned work stands before new starts, oldest first.
+   An issue's priority has no part in that order, so no issue's `waitingLine` carries a priority.
+   Check the `rank:` line of `legion state` if the daemon starts nothing from the line: it reads
+   `rank: Dispatch's committed order, revision N`, or `none yet` before the daemon has taken one,
+   and the daemon starts no issue from the line until it has.
 
 5. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
    When a person or another session already holds that claim, the root's architect starts nothing
@@ -554,19 +548,12 @@ approval on a deployment that gates no step, or when the last gated step was tak
 issue in `awaiting_person` keeps its admission slot
 ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label));
 once it is answered it stands in `admission.waiting` too,
-within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first, until the pass that resumes it. That resume
+in Dispatch's committed delivery-rank order, among the issues whose work came back, oldest first, until the pass that resumes it. That resume
 takes no further slot, so it happens however full the cap is, whether or not the design gate has
 opened. While the root stands in the line, `waitingLine` on the
 issue gives its place in the line and the line's length, its `part` `returned`,
 its `kind` `answered`, its `holdsSlot` true and a `reason` saying a person answered it and that it holds
 its slot already, and its `why.state` is `waiting`.
-`waitingLine.priority` gives the decision's band only in a decision of a Dispatch release before the one board order.
-If the last decision does not rank the root, such as when it was answered after that decision's read, the root waits behind the issues the decision ranks until the daemon reads the next decision,
-and the root's `reason` says that Dispatch's last delivery rank decision does not rank it, so it waits behind the issues that decision ranks.
-If no decision ranks the line, the daemon lists the waiting issues but starts none of them from the line, this resume included,
-and the root's `reason` says that the daemon starts no issue from the line until it reads Dispatch's delivery rank decision.
-Where Dispatch serves no delivery-rank route, the daemon resumes the root in the order it used before the reader release,
-and the `reason` says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
 Nothing is sent to its architect about
 the wait, and the daemon resumes the root by itself on that pass, so neither the
 place nor the wait is anything to act on.
@@ -675,11 +662,9 @@ approval question in their Dispatch Inbox.
 store.** Before the daemon acts on a Dispatch event from the `ENVOY_NOTIFICATIONS` stream, it
 reads that event back by the number in the envelope's `event_id` (`dispatch-<id>`).
 It reads an issue event on the issue feed named by the message's subject.
-This includes a watched foreign issue's event that can invalidate the delivery rank decision.
 It reads a project update on Dispatch's global event log, which includes events of every owner.
 The daemon applies the stored event, not the delivered payload.
-A rank cue's `processed_events` id is `rank:<project>:dispatch-<n>`, where `<project>` is the daemon's own project.
-The envelope's id is still `dispatch-<n>`.
+A rank order's `processed_events` id is `dispatch-<n>`, the envelope's id.
 
 An empty issue-feed answer (`[]`) confirms that Dispatch stores no event of that id on that issue.
 On the global log, a first event whose id is higher than the requested id confirms a gap below the safe horizon.
@@ -708,7 +693,7 @@ dispatch api --path '/api/v1/events/log?after=<id - 1>&limit=1'
 An empty global-log page proves neither a hit nor a gap, because the log stops at its safe horizon.
 The daemon treats it as a failed read and retries until the event becomes readable or the intake gives up at its bound.
 Retries and the give-up write no `processed_events` row.
-The real cue of that id can still invalidate the rank decision when Dispatch stores and delivers it.
+The project update applies when Dispatch stores and delivers it, and a boot or a relist reads the current order again.
 
 Dispatch publishes an event only after it stores it, so an event that Dispatch published never reads as not stored.
 For a confirmed miss, find which NATS users can publish on `notifications.dispatch.issue.>` or `notifications.dispatch.project.>`.
@@ -1008,7 +993,8 @@ failures is an hour old (the line `supervise: this claim's launches failed launc
 times within the hour`), and that hold tells no one more. The daemon logs JSON lines, and the one
 to look for is the error whose `msg` is `supervise: claim failed`, whose `why` says which budget ran
 out (`launch failures ran out`, `deaths with work outstanding ran out`, `prompt retirements ran
-out`):
+out`). An architect's claim never fails this way: past each budget it is launched again, and only
+the hour of failed launches spaces its tries:
 
 ```text
 {"level":"ERROR","msg":"supervise: claim failed","why":"launch failures ran out","launchFailures":3,"deaths":0,…}
@@ -1633,9 +1619,8 @@ A plugin that runs reports each reminder it arms, which explains the quiet until
 The same rule and bound decide which workers the stalled-tree measure behind `stalled_tree_notice_hours` counts as no work under way, and the backstop of a released pod's architect reads the bound too ([An acceptance waits and its architect says nothing](#an-acceptance-waits-and-its-architect-says-nothing)).
 Neither the list nor the measure sends the worker anything.
 
-An issue the daemon records as waiting on another issue — one that gave its admission slot back for an unfinished Dispatch blocker or an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`, so the tick names its worker only past the 24 hours.
-At the first tick after the issue takes a slot again the normal bound applies.
-The idle backstop of that issue's released pod waits the same 24 hours from the release that armed it, in place of `backstop_minutes`.
+An issue that waits on another issue — an unfinished Dispatch blocker, an open child, or a declared wait — is not judged by `worker_silence_minutes` while the wait stands: the tick never names its worker silent, and the stalled-tree measure does not count that worker as quiet.
+The idle backstop of that issue's released pod does not fire while the wait stands; it fires at the first wake pass after the wait ends.
 
 For a worker the tick names, resume the agent where the operator or the controller suspended it, or have the architect message the role and the controller start its session again with `fresh_session`.
 Under your own suspension, the daemon refuses the controller's `fresh_session` with `409 SUSPENDED_BY_OPERATOR`, so lift that hold first with your own `legion claims resume`.

@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"maps"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -48,7 +49,8 @@ func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 		if _, carried := facts.Parents[doneMember]; !carried {
 			t.Fatalf("the pass's facts hold no record of %s, the done parent of %s in the other tree: this test proves nothing", doneMember, root)
 		}
-		chain := chainOf(byKey(issues), facts.Parents)
+		chain := byKey(issues)
+		maps.Copy(chain, facts.Parents)
 		if above := Ancestors(recordOf(issues, root), chain); len(above) != 0 {
 			t.Fatalf("the chain above %s = %v, want nothing: its Dispatch parent %s belongs to the tree of %s", root, keysOf(above), doneMember, otherRoot)
 		}

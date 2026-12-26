@@ -65,7 +65,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	envelopes := []inventoryEnvelope{
 		{dispatch, issue + "issue.updated", dispatchEventEnvelope(t, feed, 1, "issue.updated", map[string]any{
 			"key": "CAPTURE-3", "status": "todo", "title": "widgets", "rank": "A", "labels": []string{}, "resolved_repo": "sjawhar/legion",
-			"blocked_by": []string{}, "claim": nil}), "intake.DispatchIssue"},
+			"blocked_by": []string{}, "unmet_blockers": []string{}, "eligible": true, "claim": nil}), "intake.DispatchIssue"},
 		{dispatch, issue + "artifact.approved", dispatchEventEnvelope(t, feed, 2, "artifact.approved", map[string]any{"artifact_id": "plan-md", "version": 2}),
 			"intake.DispatchArtifact"},
 		{dispatch, issue + "ask.opened", dispatchEventEnvelope(t, feed, 3, "ask.opened", map[string]any{"id": "ask-1", "kind": "question", "restored": true}),
@@ -85,6 +85,8 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			"state": "no", "reason": "fail", "roles": []string{}, "ci_case": ""}), "intake.DispatchCheckState"},
 		{dispatch, issue + "result.recorded", dispatchEventEnvelope(t, feed, 9, "result.recorded", map[string]any{"result_id": "result-1",
 			"issue": "CAPTURE-3", "check_issue": "CAPTURE-3", "check_block_id": "c-close", "verdict": "fail"}), "intake.DispatchResultChanged"},
+		{dispatch, issue + eligibilityChanged, dispatchEventEnvelope(t, feed, 11, eligibilityChanged, map[string]any{"key": "CAPTURE-3",
+			"eligible": false, "unmet_blockers": []string{"CAPTURE-9"}}), "intake.DispatchEligibility"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "opened", pr("opened", nil)), "intake.PullRequestOpened"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "synchronize", pr("synchronize", map[string]any{"before": "head-1"})), "intake.PullRequestSynchronized"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "merged", pr("closed", map[string]any{"merged": "true", "merge_commit_sha": "merge-1"})), "intake.PullRequestMerged"},
@@ -136,7 +138,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			name = "a message that does not decode"
 		}
 		t.Run(name, func(t *testing.T) {
-			decoded, decodeErr := decodeMessage(envelope.subject, spec.Project, spec.Repositories, nil, envelope.data, nil)
+			decoded, decodeErr := decodeMessage(envelope.subject, spec.Project, spec.Repositories, nil, envelope.data)
 			switch {
 			case envelope.fact == "" && decodeErr == nil:
 				t.Fatalf("decoded %#v, want a message that does not decode", decoded.Fact)
@@ -163,7 +165,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 		})
 	}
-	if len(types) != 25 {
-		t.Fatalf("the inventory holds %d fact types, want 25", len(types))
+	if len(types) != 26 {
+		t.Fatalf("the inventory holds %d fact types, want 26", len(types))
 	}
 }

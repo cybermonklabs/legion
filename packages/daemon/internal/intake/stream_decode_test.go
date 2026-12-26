@@ -111,7 +111,7 @@ func TestTheDaemonReceivesEachNamedGitHubStreamFact(t *testing.T) {
 		t.Run(row.kind, func(t *testing.T) {
 			subject := prefix + row.kind
 			data := streamEnvelope(t, row.id, row.source, row.fields)
-			decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, data, nil)
+			decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, data)
 			if err != nil || !reflect.DeepEqual(decoded.Fact, row.want) || len(decoded.Unread) != 0 {
 				t.Fatalf("decode %s = %#v (unread %v), %v; want %#v", subject, decoded.Fact, decoded.Unread, err, row.want)
 			}
@@ -143,14 +143,14 @@ func TestTheStreamSubjectNamesTheRepository(t *testing.T) {
 		{"notifications.github.SJawhar.Legion.stream.8.unwatched", PullRequestUnwatched{Repo: "sjawhar/legion", Number: 8,
 			Reason: "until_reached", At: time.Date(2026, 12, 20, 3, 2, 0, 0, time.UTC)}},
 	} {
-		decoded, err := decodeMessage(tc.subject, "CAPTURE", heard, nil, envoy, nil)
+		decoded, err := decodeMessage(tc.subject, "CAPTURE", heard, nil, envoy)
 		if err != nil || !reflect.DeepEqual(decoded.Fact, tc.want) {
 			t.Errorf("decode %s = %#v, %v; want %#v", tc.subject, decoded.Fact, err, tc.want)
 		}
 	}
 	conflict := streamEnvelope(t, "stream-names-conflict", "github", streamCloudEvent("merge_conflict"))
 	want := PullRequestConflictSeen{Repo: "sjawhar/legion", Number: 9, EventID: "stream-names-conflict-source", At: time.Date(2026, 12, 20, 3, 1, 0, 0, time.UTC)}
-	if decoded, err := decodeMessage("notifications.github.sjawhar.legion.stream.9.merge_conflict", "CAPTURE", heard, nil, conflict, nil); err != nil ||
+	if decoded, err := decodeMessage("notifications.github.sjawhar.legion.stream.9.merge_conflict", "CAPTURE", heard, nil, conflict); err != nil ||
 		!reflect.DeepEqual(decoded.Fact, want) {
 		t.Errorf("decode the conflict = %#v, %v; want %#v", decoded.Fact, err, want)
 	}
@@ -160,14 +160,14 @@ func TestTheStreamSubjectNamesTheRepository(t *testing.T) {
 	}
 	for name, payload := range map[string]string{"an unreadable time": string(untimed), "a payload that is no object": `"conflict"`} {
 		decoded, err := decodeMessage("notifications.github.sjawhar.legion.stream.9.merge_conflict", "CAPTURE", heard, nil,
-			envelopeJSON(t, "stream-names-conflict", "github", payload), nil)
+			envelopeJSON(t, "stream-names-conflict", "github", payload))
 		if err != nil || !reflect.DeepEqual(decoded.Fact, PullRequestConflictSeen{Repo: "sjawhar/legion", Number: 9, EventID: "stream-names-conflict-source"}) ||
 			!slices.Equal(decoded.Unread, []string{"time"}) {
 			t.Errorf("decode the conflict with %s = %#v (unread %v), %v; want the conflict with no time and time unread", name, decoded.Fact, decoded.Unread, err)
 		}
 	}
 	for _, subject := range []string{"notifications.github.acme.other.stream.7.read", "notifications.github.sjawhar.legion_x.stream.7.read"} {
-		if decoded, err := decodeMessage(subject, "CAPTURE", heard, nil, envoy, nil); err != nil || decoded.Fact != nil {
+		if decoded, err := decodeMessage(subject, "CAPTURE", heard, nil, envoy); err != nil || decoded.Fact != nil {
 			t.Errorf("decode %s = %#v, %v; want no fact: it names no heard repository", subject, decoded.Fact, err)
 		}
 	}
@@ -175,14 +175,14 @@ func TestTheStreamSubjectNamesTheRepository(t *testing.T) {
 		"notifications.github.sjawhar.legion.stream.7.read.more", "notifications.github.sjawhar.legion.stream.x.read",
 		"notifications.github.sjawhar.legion.stream.0.read", "notifications.github.sjawhar.legion.stream.07.read",
 		"notifications.github.sjawhar.legion.stream.1234567890.read", "notifications.github.sjawhar.legion.stream.7."} {
-		if decoded, err := decodeMessage(subject, "CAPTURE", heard, nil, envoy, nil); err == nil {
+		if decoded, err := decodeMessage(subject, "CAPTURE", heard, nil, envoy); err == nil {
 			t.Errorf("decode %s = %#v, want it refused", subject, decoded.Fact)
 		}
 	}
 
 	colliding := []ghrepo.Repository{ghrepo.MustParse("acme/a.b"), ghrepo.MustParse("acme/a_b")}
 	const ambiguous = "notifications.github.acme.a_b.stream.7.read"
-	if decoded, err := decodeMessage(ambiguous, "CAPTURE", colliding, nil, envoy, nil); err == nil ||
+	if decoded, err := decodeMessage(ambiguous, "CAPTURE", colliding, nil, envoy); err == nil ||
 		!strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), "acme/a.b") || !strings.Contains(err.Error(), "acme/a_b") {
 		t.Fatalf("decode under two repositories of one prefix = %#v, %v; want it refused as ambiguous, naming both", decoded.Fact, err)
 	}
@@ -218,7 +218,7 @@ func TestStreamSourcesAreCheckedByType(t *testing.T) {
 	for streamType, owner := range cipherStreamSources {
 		for _, source := range []string{"github", "envoy", "dispatch"} {
 			subject := "notifications.github.sjawhar.legion.stream.7." + streamType
-			decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-"+streamType+"-"+source, source, streamAnyFields()), nil)
+			decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-"+streamType+"-"+source, source, streamAnyFields()))
 			switch {
 			case source != owner && err == nil:
 				t.Errorf("%s from %s decoded to %#v, want it refused: cipher publishes it from %s", streamType, source, decoded.Fact, owner)
@@ -235,7 +235,7 @@ func TestStreamSourcesAreCheckedByType(t *testing.T) {
 	}
 	for _, source := range []string{"github", "envoy"} {
 		subject := "notifications.github.sjawhar.legion.stream.7.pushed"
-		if decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-unknown-"+source, source, streamAnyFields()), nil); err == nil {
+		if decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-unknown-"+source, source, streamAnyFields())); err == nil {
 			t.Errorf("a stream type cipher does not publish, from %s, decoded to %#v; want it refused", source, decoded.Fact)
 		}
 	}
@@ -268,12 +268,12 @@ func TestAStreamPayloadThatBreaksCiphersContractIsRefused(t *testing.T) {
 		"an unwatched notice with no reason":  {unwatched, with(streamUnwatchedFields(), "reason", nil)},
 		"an unwatched notice whose at is bad": {unwatched, with(streamUnwatchedFields(), "at", "later")},
 	} {
-		if decoded, err := decodeMessage(tc.subject, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-broken", "envoy", tc.fields), nil); err == nil {
+		if decoded, err := decodeMessage(tc.subject, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-broken", "envoy", tc.fields)); err == nil {
 			t.Errorf("%s decoded to %#v, want it refused", name, decoded.Fact)
 		}
 	}
 	for _, subject := range []string{read, unwatched} {
-		if decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, envelopeJSON(t, "stream-not-object", "envoy", `[1]`), nil); err == nil {
+		if decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, envelopeJSON(t, "stream-not-object", "envoy", `[1]`)); err == nil {
 			t.Errorf("a payload that is no object on %s decoded to %#v, want it refused", subject, decoded.Fact)
 		}
 	}
@@ -282,13 +282,13 @@ func TestAStreamPayloadThatBreaksCiphersContractIsRefused(t *testing.T) {
 	want.Mergeable, want.ReviewsRequested = nil, nil
 	for name, fields := range map[string]map[string]any{"absent": nulls, "null": with(with(streamReadFields(), "mergeable", json.RawMessage("null")),
 		"reviews_requested", json.RawMessage("null"))} {
-		if decoded, err := decodeMessage(read, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-nulls", "envoy", fields), nil); err != nil ||
+		if decoded, err := decodeMessage(read, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-nulls", "envoy", fields)); err != nil ||
 			!reflect.DeepEqual(decoded.Fact, want) {
 			t.Errorf("a read whose mergeable and count are %s decoded to %#v, %v; want %#v", name, decoded.Fact, err, want)
 		}
 	}
 	unwatchedNoTime := with(streamUnwatchedFields(), "at", nil)
-	if decoded, err := decodeMessage(unwatched, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-no-at", "envoy", unwatchedNoTime), nil); err != nil ||
+	if decoded, err := decodeMessage(unwatched, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-no-at", "envoy", unwatchedNoTime)); err != nil ||
 		!reflect.DeepEqual(decoded.Fact, PullRequestUnwatched{Repo: "sjawhar/legion", Number: 7, Reason: "until_reached"}) {
 		t.Errorf("an unwatched notice with no at decoded to %#v, %v; want its reason with no time", decoded.Fact, err)
 	}
@@ -307,12 +307,12 @@ func TestAStreamMessageIsNotAWebhookEvent(t *testing.T) {
 		{"unwatched", "envoy", streamUnwatchedFields(), "intake.PullRequestUnwatched"},
 	} {
 		data := streamEnvelope(t, "stream-or-webhook-"+tc.streamType, tc.source, tc.fields)
-		decoded, err := decodeMessage("notifications.github.sjawhar.legion.stream.7."+tc.streamType, "CAPTURE", capturedRepositories, nil, data, nil)
+		decoded, err := decodeMessage("notifications.github.sjawhar.legion.stream.7."+tc.streamType, "CAPTURE", capturedRepositories, nil, data)
 		if err != nil || fmt.Sprintf("%T", decoded.Fact) != tc.fact {
 			t.Errorf("%s on its stream subject decoded to %#v, %v; want an %s", tc.streamType, decoded.Fact, err, tc.fact)
 		}
 		for _, subject := range []string{"notifications.github.sjawhar.legion.pr.7", "notifications.github.sjawhar.legion.pr.7.review"} {
-			decoded, _ := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, data, nil)
+			decoded, _ := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, data)
 			if slices.Contains(streamFacts, fmt.Sprintf("%T", decoded.Fact)) {
 				t.Errorf("%s's payload on %s decoded to %#v, want no stream fact on a webhook subject", tc.streamType, subject, decoded.Fact)
 			}
@@ -320,7 +320,7 @@ func TestAStreamMessageIsNotAWebhookEvent(t *testing.T) {
 	}
 	opened := githubEventEnvelope(t, "stream-subject-opened", map[string]any{"kind": "pr", "action": "opened", "number": "7",
 		"head_ref": "legion/LEGION-208", "head_repo": "sjawhar/legion", "head_sha": "head-7", "base_ref": "main"})
-	if decoded, err := decodeMessage("notifications.github.sjawhar.legion.stream.7.state_changed", "CAPTURE", capturedRepositories, nil, opened, nil); err != nil ||
+	if decoded, err := decodeMessage("notifications.github.sjawhar.legion.stream.7.state_changed", "CAPTURE", capturedRepositories, nil, opened); err != nil ||
 		decoded.Fact != nil {
 		t.Errorf("an opened event's payload on a stream subject decoded to %#v, %v; want no fact", decoded.Fact, err)
 	}

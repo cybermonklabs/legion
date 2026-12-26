@@ -45,12 +45,6 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	if a.stalledTreeNotice <= 0 {
 		return nil
 	}
-	if !facts.RankCurrent && !facts.RankFallback && facts.RankRanked == 0 && len(line) > 0 {
-		unread := facts.RankState.Unread
-		if unread == nil || unread.Since.IsZero() || facts.Now.Sub(unread.Since) <= a.stalledTreeNotice {
-			return nil
-		}
-	}
 	now := a.now()
 	recorded := record.QuietTrees(issues, nil, now)
 	running := record.RunningRoots(issues, facts)
@@ -233,7 +227,8 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 	silent := make(map[claim.Token]struct{}, len(workers))
 	for _, worker := range workers {
 		gate := facts.Gates[worker.issue.Tree]
-		if workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
+		if !facts.Waits[worker.issue.Key].Waits() &&
+			workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
 			silent[worker.token] = struct{}{}
 		}
 	}
@@ -272,6 +267,7 @@ type lineHolds struct {
 	lifecycles   map[string]treelifecycle.Lifecycle
 	childWaits   map[string]record.ChildWait
 	startedWaits map[string]record.ChildWait
+	waits        map[string]record.StartedWait
 	inWorkflow   map[string]struct{}
 }
 
@@ -281,7 +277,7 @@ func lineHoldsOf(issues []record.Issue, facts record.LineFacts, slots []record.S
 	holds := lineHolds{line: make(map[string]record.LineEntry, len(line)),
 		holders: make(map[string]struct{}, len(slots)),
 		words:   make(map[string]record.HeldReason, len(dropped)), gates: facts.Gates, lifecycles: facts.Lifecycles,
-		childWaits: facts.ChildWaits, startedWaits: facts.StartedParentWaits, inWorkflow: make(map[string]struct{}, len(issues))}
+		childWaits: facts.ChildWaits, startedWaits: facts.StartedParentWaits, waits: facts.Waits, inWorkflow: make(map[string]struct{}, len(issues))}
 	for _, issue := range issues {
 		if record.InWorkflow(issue) {
 			holds.inWorkflow[issue.Key] = struct{}{}
@@ -307,6 +303,9 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 	}
 	if entry, waits := h.line[issue.Key]; waits {
 		return !entry.Holds
+	}
+	if h.holdsThroughIssueWait(issue) {
+		return true
 	}
 	firstPhase := issue.Phase == phase.Admitted && !record.QueuedRoot(issue, h.lifecycles[issue.Key], h.gates[issue.Key])
 	if !firstPhase && issue.Phase != phase.AwaitingChildren || !record.InWorkflow(issue) {
@@ -341,9 +340,13 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 		if len(open) == 0 {
 			return false
 		}
+	} else if entry, stands := h.line[issue.Key]; stands {
+		if entry.Kind != record.LineWaitingOnIssue || len(entry.Waits) == 0 && !entry.Blocked && entry.WaitingOn == "" {
+			return false
+		}
+		open = h.childWaits[issue.Key].Open
 	} else {
-		entry, stands := h.line[issue.Key]
-		if !stands || entry.Kind != record.LineWaitingOnIssue || len(entry.Waits) == 0 && entry.WaitingOn == "" {
+		if !h.holdsThroughIssueWait(issue) {
 			return false
 		}
 		open = h.childWaits[issue.Key].Open
@@ -355,6 +358,14 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 		}
 	}
 	return true
+}
+
+func (h lineHolds) holdsThroughIssueWait(issue record.Issue) bool {
+	if _, holds := h.holders[issue.Key]; !holds {
+		return false
+	}
+	wait, waits := h.waits[issue.Key]
+	return waits && (wait.Blocked || len(wait.Issues) > 0)
 }
 
 func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, holds lineHolds,
@@ -375,10 +386,7 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 		return true
 	}
 	for _, entry := range holds.line {
-		if !facts.RankCurrent && !facts.RankFallback && entry.Band == "" {
-			continue
-		}
-		if len(blockers.LineWaitsOn(rows, entry)) == 0 && entry.WaitingOn == "" && a.capLets(entry, held, facts, gate) {
+		if _, blocked := blockers.LineWaitsOn(rows, entry); !blocked && entry.WaitingOn == "" && a.capLets(entry, held, facts, gate) {
 			return true
 		}
 	}

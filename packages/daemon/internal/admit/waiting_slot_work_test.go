@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) int {
@@ -37,7 +36,7 @@ func seedWorkerWithLostTask(t *testing.T, pool *pgxpool.Pool, key string, stands
 	return token
 }
 
-func TestReturningASlotStopsNothing(t *testing.T) {
+func TestAWaitOnAnotherIssueStopsNothing(t *testing.T) {
 	t.Parallel()
 	t.Run("the work of a waiting issue is untouched", func(t *testing.T) {
 		const (
@@ -48,72 +47,56 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		admission := quiet(t, 2)
 		seedStarted(t, pool, waiter, phase.Implementing, nil)
 		seedMirror(t, pool, waiter, "in_progress", blocker)
-		seedMirror(t, pool, blocker, "in_progress")
 		token := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateWorking, "")
 		putWorkerTask(t, pool, token, 1, phase.Implementing, true)
 		before := claimStates(t, pool)
 
 		tick(t, pool, admission, "the-wait-begins")
 
-		if holdsSlot(t, pool, waiter) {
-			t.Fatalf("%s holds a row while it waits on %s, want none", waiter, blocker)
+		if !holdsSlot(t, pool, waiter) {
+			t.Fatalf("%s holds no row while it waits on %s, want the one it held: a wait keeps the row", waiter, blocker)
 		}
 		if got := claimStates(t, pool); got[string(token)] != before[string(token)] {
-			t.Errorf("the implementer's claim = %s, want the %s it was in: the row says how many issues Legion is working on and nothing about the worker",
+			t.Errorf("the implementer's claim = %s, want the %s it was in: the wait says nothing about the worker",
 				got[string(token)], before[string(token)])
 		}
 		if suspends := superviseOps(t, pool, waiter, "suspend"); suspends != 0 {
 			t.Errorf("the supervise rows of %s ask for %d suspensions, want none: no claim is suspended for a wait", waiter, suspends)
 		}
 		if got := issue(t, pool, waiter).Phase; got != phase.Implementing {
-			t.Errorf("%s stands in %s, want implementing: the row went and the work stayed", waiter, got)
+			t.Errorf("%s stands in %s, want implementing: the wait moves nothing of the work", waiter, got)
 		}
 		if got := statusWrites(t, pool, waiter); got != 0 {
 			t.Errorf("the Dispatch status writes of %s = %d, want none: nothing of the issue moved, so Dispatch is told nothing", waiter, got)
 		}
 	})
 
-	t.Run("a worker with no task is not started again while its issue waits", func(t *testing.T) {
-		for _, stands := range []phase.Phase{phase.Implementing} {
-			t.Run(string(stands), func(t *testing.T) {
-				const (
-					waiter  = "LEGION-20"
-					blocker = "LEGION-91"
-				)
-				pool := migratedPool(t)
-				admission := quiet(t, 2)
-				seedWorkerWithLostTask(t, pool, waiter, stands)
-				seedMirror(t, pool, waiter, "in_progress", blocker)
-				seedMirror(t, pool, blocker, "in_progress")
+	t.Run("a worker with no task is started again on the row its waiting issue keeps", func(t *testing.T) {
+		const (
+			waiter  = "LEGION-20"
+			blocker = "LEGION-91"
+		)
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		seedWorkerWithLostTask(t, pool, waiter, phase.Implementing)
+		seedMirror(t, pool, waiter, "in_progress", blocker)
 
-				tick(t, pool, admission, "the-wait-begins")
+		tick(t, pool, admission, "the-wait-stands")
 
-				if holdsSlot(t, pool, waiter) {
-					t.Fatalf("%s holds a row while it waits, want none", waiter)
-				}
-				if got := startsOf(t, pool, waiter); len(got) != 0 {
-					t.Fatalf("the starts of %s while it waits = %+v, want none: the repair of a slot whose worker has no task walks the rows, and this issue holds none",
-						waiter, got)
-				}
-
-				dispatchEvent(t, pool, admission, "the-wait-ends", blocker, "done")
-
-				if !holdsSlot(t, pool, waiter) {
-					t.Fatalf("%s holds no row once its wait ended, want the one it gave back", waiter)
-				}
-				got := startsOf(t, pool, waiter)
-				role := recordtest.LineRole(stands)
-				if len(got) != 1 || got[0].role != role || !got[0].needsSlot {
-					t.Fatalf("the starts of %s once it holds a row again = %+v, want the %s's one row, held for the issue's own slot: the row is back, so the repair reads the issue again",
-						waiter, got, role)
-				}
-				if want := seededEntryTask(waiter); got[0].task != want {
-					t.Fatalf("the start of %s carries %q, want the work of the entry its run stands on, %q", waiter, got[0].task, want)
-				}
-				if entries := taskedStartEntries(t, pool, waiter); len(entries) != 1 || entries[0] != seededEntry {
-					t.Fatalf("the start of %s is of the entries %v, want the one its run stands on, %d: the repair raises none", waiter, entries, seededEntry)
-				}
-			})
+		if !holdsSlot(t, pool, waiter) {
+			t.Fatalf("%s holds no row while it waits on %s, want the one it held: a wait keeps the row", waiter, blocker)
+		}
+		got := startsOf(t, pool, waiter)
+		role := recordtest.LineRole(phase.Implementing)
+		if len(got) != 1 || got[0].role != role || !got[0].needsSlot {
+			t.Fatalf("the starts of %s while it waits = %+v, want the %s's one row, held for the issue's own slot: the repair of a slot whose worker has no task walks the rows, and the waiting issue keeps its row",
+				waiter, got, role)
+		}
+		if want := seededEntryTask(waiter); got[0].task != want {
+			t.Fatalf("the start of %s carries %q, want the work of the entry its run stands on, %q", waiter, got[0].task, want)
+		}
+		if entries := taskedStartEntries(t, pool, waiter); len(entries) != 1 || entries[0] != seededEntry {
+			t.Fatalf("the start of %s is of the entries %v, want the one its run stands on, %d: the repair raises none", waiter, entries, seededEntry)
 		}
 	})
 
@@ -126,15 +109,11 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		admission := quiet(t, 2)
 		seedWorkerWithLostTask(t, pool, waiter, phase.Merging)
 		seedMirror(t, pool, waiter, "in_progress", blocker)
-		seedMirror(t, pool, blocker, "in_progress")
 
 		tick(t, pool, admission, "the-wait-begins")
 
 		if holdsSlot(t, pool, waiter) {
 			t.Fatalf("%s holds a row in merging, want none: merging keeps no row", waiter)
-		}
-		if marked := issue(t, pool, waiter).ReleasedForWaitAt; marked != nil {
-			t.Fatalf("%s carries a release for a wait at %v, want none: the unbound issue has no slot for the wait to take", waiter, marked)
 		}
 		got := startsOf(t, pool, waiter)
 		if len(got) != 1 || got[0].role != claim.RoleMerger || got[0].needsSlot || !got[0].claimable {
@@ -146,7 +125,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		}
 	})
 
-	t.Run("the phase that ends while the wait stands owes a start held for the row", func(t *testing.T) {
+	t.Run("the phase that ends while the wait stands starts the next on the row the issue keeps", func(t *testing.T) {
 		const (
 			waiter  = "LEGION-30"
 			blocker = "LEGION-92"
@@ -156,7 +135,6 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		engine := admission.engine
 		seedStarted(t, pool, waiter, phase.Implementing, nil)
 		seedMirror(t, pool, waiter, "in_progress", blocker)
-		seedMirror(t, pool, blocker, "in_progress")
 		inTx(t, pool, func(tx pgx.Tx) {
 			ctx, records := context.Background(), record.NewStore()
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: waiter,
@@ -168,8 +146,8 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		seedStandingEntry(t, pool, record.PhaseRow{Issue: waiter, Role: claim.RoleImplementer, Claim: "implementer"}, seededEntry, seededEntryTask(waiter), fixedNow)
 
 		tick(t, pool, admission, "the-wait-begins")
-		if holdsSlot(t, pool, waiter) {
-			t.Fatalf("%s holds a row while it waits, want none", waiter)
+		if !holdsSlot(t, pool, waiter) {
+			t.Fatalf("%s holds no row while it waits on %s, want the one it held: a wait keeps the row", waiter, blocker)
 		}
 
 		if _, err := applyRankedFact(t, context.Background(), pool, "api", "implemented", intake.HandoffComplete{
@@ -182,21 +160,12 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 			t.Fatalf("%s stands in %s once its implementer handed off, want testing: the wait stops no transition", waiter, got)
 		}
 		owed := startsOf(t, pool, waiter)
-		if len(owed) != 1 || owed[0].role != claim.RoleTester || !owed[0].needsSlot || owed[0].claimable {
-			t.Fatalf("the starts of %s = %+v, want the tester's one row, held for the issue's own slot and claimable by no lane: every phase start of a slot-holding phase waits for the row",
+		if len(owed) != 1 || owed[0].role != claim.RoleTester || !owed[0].needsSlot || !owed[0].claimable {
+			t.Fatalf("the starts of %s = %+v, want the tester's one row, held for the issue's own slot and claimable at once: the issue keeps its row through the wait, so the wait holds back no start",
 				waiter, owed)
 		}
-		if holdsSlot(t, pool, waiter) {
-			t.Fatalf("%s holds a row while it still waits, want none: the phase moved and the wait stands", waiter)
-		}
-
-		dispatchEvent(t, pool, admission, "the-wait-ends", blocker, "done")
-
 		if !holdsSlot(t, pool, waiter) {
-			t.Fatalf("%s holds no row once its wait ended, want the one it gave back", waiter)
-		}
-		if got := startsOf(t, pool, waiter); len(got) != 1 || !got[0].claimable {
-			t.Fatalf("the starts of %s once its wait ended = %+v, want the tester's one row claimable: the row's return is what delivers the task", waiter, got)
+			t.Fatalf("%s holds no row once its phase moved while it waits, want the one it kept", waiter)
 		}
 	})
 
@@ -209,7 +178,6 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		admission := quiet(t, 2)
 		seedStarted(t, pool, root, phase.Admitted, nil)
 		seedMirror(t, pool, root, "in_progress", blocker)
-		seedMirror(t, pool, blocker, "in_progress")
 
 		tick(t, pool, admission, "the-pass")
 
@@ -243,52 +211,39 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		}
 	})
 
-	t.Run("a person's park of a waiting issue takes the mark of its release with it", func(t *testing.T) {
+	t.Run("a person's park of an issue an earlier release gave back for a wait takes the mark of that release with it", func(t *testing.T) {
 		const (
 			waiter  = "LEGION-50"
-			atWork  = "LEGION-51"
 			blocker = "LEGION-94"
 		)
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
 		seedStarted(t, pool, waiter, phase.Implementing, nil)
 		seedMirror(t, pool, waiter, "in_progress", blocker)
-		seedStarted(t, pool, atWork, phase.Implementing, nil)
-		seedMirror(t, pool, atWork, "in_progress")
-		seedMirror(t, pool, blocker, "in_progress")
+		released := fixedNow.Add(-time.Hour)
+		releaseForWait(t, pool, waiter, released)
 
-		tick(t, pool, admission, "the-wait-begins")
+		tick(t, pool, admission, "the-wait-stands")
 
-		if got := issue(t, pool, waiter); got.ReleasedForWaitAt == nil {
-			t.Fatalf("%s carries no mark of its release while it waits, want the moment its row was taken away", waiter)
+		if got := issue(t, pool, waiter); got.ReleasedForWaitAt == nil || !got.ReleasedForWaitAt.Equal(released) || holdsSlot(t, pool, waiter) {
+			t.Fatalf("%s = %+v holding a row %t, want it holding none and marked released at %s while it waits on %s: the premise of this case",
+				waiter, got, holdsSlot(t, pool, waiter), released, blocker)
 		}
 
 		dispatchEvent(t, pool, admission, "the-waiting-issue-is-parked", waiter, "backlog", blocker)
-		dispatchEvent(t, pool, admission, "the-working-issue-is-parked", atWork, "backlog")
 
 		if got := issue(t, pool, waiter); got.ReleasedForWaitAt != nil {
 			t.Fatalf("%s is parked and still marked released for a wait at %v, want no mark: it needs no row at all, so no record of it may say it stands in the line for one",
 				waiter, got.ReleasedForWaitAt)
 		}
-		if got := issue(t, pool, atWork); got.ReleasedForWaitAt != nil {
-			t.Errorf("%s was released because it needs no row and is marked released for a wait at %v, want no mark", atWork, got.ReleasedForWaitAt)
-		}
 		assertRowHolders(t, pool)
 		if got := issue(t, pool, waiter).Phase; got != phase.Implementing {
-			t.Errorf("%s stands in %s, want implementing: a park takes the row and the mark, and moves nothing of the work", waiter, got)
+			t.Errorf("%s stands in %s, want implementing: a park takes the mark, and moves nothing of the work", waiter, got)
 		}
 	})
 }
 
-func finishControllerNotices(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	if _, err := pool.Exec(context.Background(), `delete from outbox where kind = $1`,
-		string(record.OutboxKindControllerNotice)); err != nil {
-		t.Fatalf("finish the controller notices: %v", err)
-	}
-}
-
-func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t *testing.T) {
+func TestAWorkerOfASlotHolderThatWaitsOnAnotherIssueIsNeverNamedSilent(t *testing.T) {
 	t.Parallel()
 	const (
 		waiter  = "LEGION-60"
@@ -298,44 +253,29 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	admission.UseWorkerSilence(silenceBound, backgroundBound)
+	registerController(t, pool)
 	seedStarted(t, pool, waiter, phase.Implementing, nil)
 	seedMirror(t, pool, waiter, "in_progress", blocker)
 	seedStarted(t, pool, control, phase.Implementing, nil)
 	seedMirror(t, pool, control, "in_progress")
-	seedMirror(t, pool, blocker, "in_progress")
 	waiting := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateReady, "")
 	working := putWorkerClaim(t, pool, control, control, claim.RoleImplementer, 1, supervise.StateReady, "")
-	quietUnderADay := fixedNow.Add(-2 * time.Hour)
-	steppedAt(t, pool, waiting, quietUnderADay)
-	steppedAt(t, pool, working, quietUnderADay)
+	quietPastADay := fixedNow.Add(-25 * time.Hour)
+	quietPastTheBound := fixedNow.Add(-2 * time.Hour)
+	steppedAt(t, pool, waiting, quietPastADay)
+	steppedAt(t, pool, working, quietPastTheBound)
 
-	tick(t, pool, admission, "the-wait-begins")
-	if holdsSlot(t, pool, waiter) || issue(t, pool, waiter).ReleasedForWaitAt == nil {
-		t.Fatalf("%s = %+v holding a slot %t, want it released for its wait on %s: the premise of this case", waiter,
-			issue(t, pool, waiter), holdsSlot(t, pool, waiter), blocker)
+	tick(t, pool, admission, "the-tick")
+
+	if !holdsSlot(t, pool, waiter) {
+		t.Fatalf("%s holds no row while it waits on %s, want the one it held: the premise of this case", waiter, blocker)
 	}
-	registerController(t, pool)
-
-	tick(t, pool, admission, "tick-under-a-day")
-
 	silent := tickNotice(t, pool).Silent
 	if len(silent) != 1 || silent[0].Issue != control || silent[0].Role != claim.RoleImplementer {
-		t.Fatalf("the tick names %#v as silent, want %s's implementer alone: %s's implementer has been quiet %s, past the %s bound and under the %s its waiting issue is judged by",
-			silent, control, waiter, fixedNow.Sub(quietUnderADay), silenceBound, workflow.WaitSilenceBound)
+		t.Fatalf("the tick names %#v as silent, want %s's implementer alone: %s's implementer has been quiet %s, past the %s bound and past a day, and its issue waits on %s",
+			silent, control, waiter, fixedNow.Sub(quietPastADay), silenceBound, blocker)
 	}
-
-	quietPastADay := fixedNow.Add(-workflow.WaitSilenceBound - time.Hour)
-	steppedAt(t, pool, waiting, quietPastADay)
-	finishControllerNotices(t, pool)
-
-	tick(t, pool, admission, "tick-past-a-day")
-
-	silent = tickNotice(t, pool).Silent
-	if len(silent) != 2 || silent[0].Issue != waiter || silent[1].Issue != control {
-		t.Fatalf("the tick names %#v as silent, want %s's implementer and %s's: %s's implementer has been quiet %s, past the %s its waiting issue is judged by",
-			silent, waiter, control, waiter, fixedNow.Sub(quietPastADay), workflow.WaitSilenceBound)
-	}
-	if !silent[0].LastStep.Equal(quietPastADay) {
-		t.Errorf("the tick says %s's implementer last stepped at %s, want the %s its claim records", waiter, silent[0].LastStep, quietPastADay)
+	if !silent[0].LastStep.Equal(quietPastTheBound) {
+		t.Errorf("the tick says %s's implementer last stepped at %s, want the %s its claim records", control, silent[0].LastStep, quietPastTheBound)
 	}
 }

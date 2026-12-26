@@ -1247,7 +1247,7 @@ func (p *idleRigPassCount) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q p
 		p.idle.Add(1)
 	case strings.Contains(q.SQL, "from pod_wake_backstops where project = $1 and not fired and due_at <= $2"):
 		p.wake.Add(1)
-	case strings.Contains(q.SQL, "select key from issues where key = any($1) and released_for_wait_at is not null"):
+	case strings.Contains(q.SQL, "released_for_wait_at is not null or exists (select 1 from slot_waits"):
 		p.waitReads.Add(1)
 	}
 	return ctx

@@ -25,7 +25,20 @@ func steppingClock(admission *Admission) func(time.Time) {
 func dispatchEvent(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID, key, status string, waits ...string) {
 	t.Helper()
 	applyMirrored(t, pool, admission, eventID, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2,
-		Type: "issue.updated", Status: status, Title: key, Rank: key, HandedOver: handed, Blockers: waits}, engineStub{})
+		Type: "issue.updated", Status: status, Title: key, Rank: key, HandedOver: handed, Eligible: new(len(waits) == 0)}, engineStub{})
+}
+
+func releaseForWait(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx := context.Background()
+		if err := record.NewStore().ReleaseSlot(ctx, tx, key); err != nil {
+			t.Fatalf("take away the slot of %s: %v", key, err)
+		}
+		if _, err := tx.Exec(ctx, `update issues set released_for_wait_at = $2 where key = $1`, key, at); err != nil {
+			t.Fatalf("mark %s released for a wait at %s, as a daemon that gave slots back for waits did: %v", key, at, err)
+		}
+	})
 }
 
 func observedTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, observed ...intake.IssueStatus) {
@@ -62,9 +75,9 @@ func assertWaitsOnce(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
-func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
+func TestASlotAnEarlierReleaseGaveBackForAWaitComesBackWhenTheLastWaitEnds(t *testing.T) {
 	t.Parallel()
-	t.Run("the wait begins, the slot goes to the candidate behind it, and the last done brings it back", func(t *testing.T) {
+	t.Run("the slot went to the candidate behind it, and the last blocker met brings it back", func(t *testing.T) {
 		const (
 			waiter    = "LEGION-10"
 			atWork    = "LEGION-11"
@@ -79,36 +92,33 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 
 		seedStarted(t, pool, waiter, phase.Implementing, nil)
 		seedMirror(t, pool, waiter, "in_progress", first, second)
+		releaseForWait(t, pool, waiter, fixedNow)
 		seedStarted(t, pool, atWork, phase.Implementing, nil)
 		seedMirror(t, pool, atWork, "in_progress")
 		seedStarted(t, pool, finishes, phase.Implementing, nil)
 		seedMirror(t, pool, finishes, "in_progress")
-		seedMirror(t, pool, first, "in_progress")
-		seedMirror(t, pool, second, "in_progress")
 		seedWaiting(t, pool, behind, "B")
 		seedMirror(t, pool, behind, "todo")
 		seedWaiting(t, pool, unstarted, "C")
 		seedMirror(t, pool, unstarted, "todo", second)
 
-		tick(t, pool, admission, "the-wait-begins")
+		tick(t, pool, admission, "the-wait-stands")
 
 		assertRowHolders(t, pool, atWork, behind, finishes)
-		if released := issue(t, pool, waiter); released.ReleasedForWaitAt == nil || !released.ReleasedForWaitAt.Equal(fixedNow) {
-			t.Fatalf("%s was released at %v, want the moment of the pass, %v", waiter, released.ReleasedForWaitAt, fixedNow)
-		}
 		assertWaitsOnce(t, pool, waiter)
 
 		dispatchEvent(t, pool, admission, "finished", finishes, "done")
 		assertRowHolders(t, pool, atWork, behind)
 
-		dispatchEvent(t, pool, admission, "first-done", first, "done")
+		eligibility(t, pool, admission, "first-met", waiter, 3, false)
 
 		if holdsSlot(t, pool, waiter) {
-			t.Fatalf("%s holds a row with one of its two blockers still unfinished, want none: the row comes back when the last issue it waits on is done, not the first", waiter)
+			t.Fatalf("%s holds a row with one of its two blockers still unmet, want none: the row comes back when the last issue it waits on is met, not the first", waiter)
 		}
 		assertWaitsOnce(t, pool, waiter)
 
-		dispatchEvent(t, pool, admission, "second-done", second, "done")
+		seedEligible(t, pool, unstarted, 3)
+		eligibility(t, pool, admission, "second-met", waiter, 4, true)
 
 		assertRowHolders(t, pool, atWork, behind, waiter)
 		back := issue(t, pool, waiter)
@@ -134,64 +144,24 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		)
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
-		step := steppingClock(admission)
+		later := fixedNow.Add(time.Hour)
 		seedStarted(t, pool, older, phase.Implementing, nil)
 		seedMirror(t, pool, older, "in_progress", blocker)
+		releaseForWait(t, pool, older, fixedNow)
 		seedStarted(t, pool, newer, phase.Implementing, nil)
-		seedMirror(t, pool, newer, "in_progress")
-		seedMirror(t, pool, blocker, "in_progress")
+		seedMirror(t, pool, newer, "in_progress", blocker)
+		releaseForWait(t, pool, newer, later)
 
-		tick(t, pool, admission, "the-first-wait-begins")
-		if holdsSlot(t, pool, older) {
-			t.Fatalf("%s holds a row while it waits, want none", older)
-		}
+		tick(t, pool, admission, "the-waits-stand")
+		assertRowHolders(t, pool)
 
-		later := fixedNow.Add(time.Hour)
-		step(later)
-		dispatchEvent(t, pool, admission, "the-second-wait-begins", newer, "in_progress", blocker)
-		for _, key := range []string{older, newer} {
-			if holdsSlot(t, pool, key) {
-				t.Fatalf("%s holds a row while it waits, want none", key)
-			}
-		}
-		if got := issue(t, pool, newer); got.ReleasedForWaitAt == nil || !got.ReleasedForWaitAt.Equal(later) {
-			t.Fatalf("%s was released at %v, want %v, the moment of the pass that found it waiting", newer, got.ReleasedForWaitAt, later)
-		}
-
-		step(later.Add(time.Hour))
-		dispatchEvent(t, pool, admission, "both-waits-end", blocker, "done")
+		seedEligible(t, pool, older, 2)
+		eligibility(t, pool, admission, "both-waits-end", newer, 2, true)
 
 		assertRowHolders(t, pool, older)
 		if line := waitingLine(t, pool, testProject, nil); !slices.Equal(line, []string{newer}) {
 			t.Fatalf("the waiting line = %v, want %v: the issue behind it keeps its place for the next slot", line, []string{newer})
 		}
-	})
-
-	t.Run("the controller is told of the slot a waiting issue freed", func(t *testing.T) {
-		const (
-			waiter  = "LEGION-40"
-			atWork  = "LEGION-41"
-			blocker = "LEGION-93"
-		)
-		pool := migratedPool(t)
-		admission := quiet(t, 2)
-		registerController(t, pool)
-		seedStarted(t, pool, waiter, phase.Implementing, nil)
-		seedMirror(t, pool, waiter, "in_progress")
-		seedStarted(t, pool, atWork, phase.Implementing, nil)
-		seedMirror(t, pool, atWork, "in_progress")
-		seedMirror(t, pool, blocker, "in_progress")
-
-		dispatchEvent(t, pool, admission, "the-wait-begins", waiter, "in_progress", blocker)
-
-		if holdsSlot(t, pool, waiter) {
-			t.Fatalf("%s holds a row while it waits, want none", waiter)
-		}
-		if !slotFreeNow(t, pool, admission) {
-			t.Fatalf("a slot stands free = false, want true: the waiting issue is no taker for the row it gave back, so the capacity it freed is the project's")
-		}
-		assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: waiter,
-			payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}})
 	})
 
 	t.Run("an issue that waits and owes its next worker a start", func(t *testing.T) {
@@ -223,7 +193,7 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		}
 		assertWaitsOnce(t, pool, waiter)
 
-		dispatchEvent(t, pool, admission, "the-wait-ends", blocker, "done")
+		eligibility(t, pool, admission, "the-wait-ends", waiter, 2, true)
 
 		if !holdsSlot(t, pool, waiter) {
 			t.Fatalf("%s holds no row once its wait ended, want the one its promotion grants it", waiter)
@@ -234,7 +204,7 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		}
 	})
 
-	t.Run("a children-first wait ends when the last open child closes", func(t *testing.T) {
+	t.Run("a parent keeps its row while its open child goes first", func(t *testing.T) {
 		const (
 			parent = "LEGION-60"
 			child  = "LEGION-95"
@@ -249,22 +219,24 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 
 		tick(t, pool, admission, "the-wait-begins")
 
-		if holdsSlot(t, pool, parent) {
-			t.Fatalf("%s holds a row while its open child goes first, want none", parent)
+		if !holdsSlot(t, pool, parent) {
+			t.Fatalf("%s holds no row while its open child goes first, want the one it holds: a wait keeps the slot", parent)
 		}
-		assertWaitsOnce(t, pool, parent)
+		if got := issue(t, pool, parent); got.ReleasedForWaitAt != nil || got.Phase == phase.Planning {
+			t.Fatalf("%s = %#v while its open child goes first, want no release mark and its first phase not started", parent, got)
+		}
 
 		dispatchEvent(t, pool, admission, "the-child-closes", child, "done")
 
 		if !holdsSlot(t, pool, parent) {
-			t.Fatalf("%s holds no row once its last open child closed, want the one it gave back", parent)
+			t.Fatalf("%s holds no row once its last open child closed, want the one it kept", parent)
 		}
 		if got := issue(t, pool, parent).Phase; got != phase.Planning {
-			t.Fatalf("%s stands in %s once its wait ended, want planning: the row comes back and the line offers its first phase in the same pass", parent, got)
+			t.Fatalf("%s stands in %s once its wait ended, want planning: the line offers its first phase in the pass that ends the wait", parent, got)
 		}
 	})
 
-	t.Run("a blocker whose done reaches the daemon through the periodic turn's re-read", func(t *testing.T) {
+	t.Run("a wait that ends through the periodic turn's re-read of the issue's own blockers", func(t *testing.T) {
 		const (
 			waiter  = "LEGION-70"
 			blocker = "LEGION-96"
@@ -274,17 +246,26 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		seedStarted(t, pool, waiter, phase.Implementing, nil)
 		seedMirror(t, pool, waiter, "in_progress", blocker)
 		seedMirror(t, pool, blocker, "in_progress")
-
-		observedTick(t, pool, admission, "the-wait-begins")
-		if holdsSlot(t, pool, waiter) {
-			t.Fatalf("%s holds a row while it waits, want none", waiter)
+		waitsSince := func() (*time.Time, bool) {
+			t.Helper()
+			for _, slot := range slots(t, pool) {
+				if slot.Issue == waiter {
+					return slot.WaitsSince, true
+				}
+			}
+			return nil, false
 		}
 
-		observedTick(t, pool, admission, "the-turn-reads-it-done",
-			intake.IssueStatus{Key: blocker, Project: testProject, Status: "done", Seq: 2})
+		observedTick(t, pool, admission, "the-wait-begins")
+		if since, holds := waitsSince(); !holds || since == nil || !since.Equal(fixedNow) {
+			t.Fatalf("%s holds a row %t marked waiting since %v, want its row kept and marked waiting since %s", waiter, holds, since, fixedNow)
+		}
 
-		if !holdsSlot(t, pool, waiter) {
-			t.Fatalf("%s holds no row once the turn read its blocker done, want the one it gave back", waiter)
+		observedTick(t, pool, admission, "the-turn-reads-it-eligible",
+			intake.IssueStatus{Key: waiter, Project: testProject, Status: "in_progress", Eligible: new(true), Seq: 2})
+
+		if since, holds := waitsSince(); !holds || since != nil {
+			t.Fatalf("%s holds a row %t marked waiting since %v once the turn read its blockers met, want its row with no wait", waiter, holds, since)
 		}
 		if got := issue(t, pool, waiter); got.ReleasedForWaitAt != nil || got.Phase != phase.Implementing {
 			t.Fatalf("%s = %#v, want it standing in implementing with no mark of a release", waiter, got)

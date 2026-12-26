@@ -1,22 +1,17 @@
 package api
 
 import (
-	"slices"
-
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // 20261220050804 blocked-cycle-and-merge-read: the state names two waits it served under the words
 // of other waits. Two surfaces of `GET
 // /legion/v1/state` move, and no request shape moves.
-// `admission.blocked` gains `cycle` on a row whose issue a Dispatch blocked_by link of its own holds
-// under an issue above it on its own parent chain that waits for it, a parent's children-first wait
-// or a started parent's wait on its open children (record.BlockedIssue.Cycle, from
-// record.OpenChild.Cycle through record.ChildWaitRows): the key names that ancestor, and so names
-// the row as a cycle, which neither wait ends by itself: only a person's act does. The
-// row's `blockedBy` names the ancestor as before. Every other row carries no `cycle`. A caller
-// below this entry is served `admission.blocked` without the key (withoutBlockedCycles, this
-// entry's band), the shape its contract's record describes.
+// `admission.blocked` gained `cycle` on a row whose issue a Dispatch blocked_by link of its own held
+// under an issue above it on its own parent chain that waited for it. The daemon no longer reads
+// blocker keys (20261225061029 dispatch-eligibility-and-order), so it cannot see such a cycle, and
+// no contract is served `cycle` any more: this entry's band, which took the key off for a caller
+// below it, went with the key, and the entry records no key path of its own.
 // `admission.held` serves `reason: root_merge_read` (record.HeldRootMergeRead), which
 // `LEGION_HELD_REASONS` names from this entry on, for an issue of a tree whose root's request for
 // new work waits for the daemon's read of its earlier merge (record.Issue.MergeReadWaits), held by
@@ -40,26 +35,10 @@ const blockedCycleAndMergeReadContract = 20261220050804
 func init() {
 	registerEntry(contractEntry{
 		id: blockedCycleAndMergeReadContract, slug: "blocked-cycle-and-merge-read",
-		bands: []stateNarrowing{
-			{contract: blockedCycleAndMergeReadContract, state: withoutBlockedCycles, dropped: "admission.blocked's cycle"},
-		},
 		enumeratedValues: []enumeratedValues{
 			{answer: AnswerState, keyPath: "admission.held.*.reason", values: []EnumeratedValue{
 				{Value: string(record.HeldRootMergeRead), Since: blockedCycleAndMergeReadContract},
 			}},
 		},
 	})
-}
-
-func withoutBlockedCycles(state State) (State, bool) {
-	if !slices.ContainsFunc(state.Admission.Blocked, func(row BlockedIssue) bool { return row.Cycle != "" }) {
-		return state, false
-	}
-	blocked := make([]BlockedIssue, len(state.Admission.Blocked))
-	for i, row := range state.Admission.Blocked {
-		row.Cycle = ""
-		blocked[i] = row
-	}
-	state.Admission.Blocked = blocked
-	return state, true
 }

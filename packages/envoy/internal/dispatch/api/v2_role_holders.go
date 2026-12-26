@@ -38,7 +38,9 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 	if err != nil || !found {
 		return false, zero, err
 	}
-	if !putChangesNothing(sent.sorted(), storedSession.asInput(sent.Actor), noSetterRecorded, "") {
+	stored := storedSession.asInput(sent.Actor)
+	stored.Failures = sent.Failures
+	if !putChangesNothing(sent.sorted(), stored, noSetterRecorded, "") {
 		return false, zero, nil
 	}
 	if slices.ContainsFunc(storedSession.Holders, func(holder issueRoleHolderSetRecord) bool {
@@ -53,6 +55,10 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 	fold := foldRoleHolders(storedSession.Holders)
 	if !sameRoleHolders(copied, fold) {
 		return false, zero, nil
+	}
+	unrecorded, err := unrecordedRoleFailures(ctx, tx, key, sent.Failures)
+	if err != nil || len(unrecorded) > 0 {
+		return false, zero, err
 	}
 	return true, shape.answer(storedSession.Issue, fold, storedSession.Holders), nil
 }

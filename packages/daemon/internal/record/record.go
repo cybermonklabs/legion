@@ -50,7 +50,6 @@ type Issue struct {
 	ViewOf                string
 	ChildrenWait          *ChildrenWait
 	ChildrenWaitedAt      *time.Time
-	MembersOwed           bool
 	TreeGeneration        uint64
 	ReadmittedGeneration  uint64
 	ReadmittedSeq         int64

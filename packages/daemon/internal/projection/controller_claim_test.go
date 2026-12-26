@@ -89,8 +89,8 @@ func TestTheControllersClaimIsOnNoIssue(t *testing.T) {
 		t.Errorf("the state carries the controller's call: %s", encoded)
 	}
 	want := []api.BlockedIssue{
-		{Issue: "LEGION-209", BlockedBy: []string{"LEGION-300"}},
-		{Issue: "LEGION-210", BlockedBy: []string{"LEGION-301"}},
+		{Issue: "LEGION-209"},
+		{Issue: "LEGION-210"},
 	}
 	if !reflect.DeepEqual(state.Admission.Blocked, want) {
 		t.Errorf("the state's blocked = %#v, want %#v: LEGION-211 carries a run and is never judged", state.Admission.Blocked, want)
@@ -121,12 +121,10 @@ func controllerClaimStore(architect claim.Token, admitted time.Time) projectionS
 		slots:      []record.Slot{{Issue: issue, Index: 0, AdmittedAt: admitted}},
 		lifecycles: []string{issue},
 		mirror: []record.DispatchIssueRow{
-			{Key: issue, Project: "LEGION", Status: "in_progress", Blockers: []string{}, Seq: 4},
-			{Key: "LEGION-209", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-300"}, Seq: 5},
-			{Key: "LEGION-210", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-301"}, Seq: 6},
-			{Key: "LEGION-211", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-302"}, Seq: 7},
-			{Key: "LEGION-300", Project: "LEGION", Status: "in_progress", Blockers: []string{}, Seq: 8},
-			{Key: "LEGION-302", Project: "LEGION", Status: "todo", Blockers: []string{}, Seq: 9},
+			{Key: issue, Project: "LEGION", Status: "in_progress", Eligible: new(true), Seq: 4},
+			{Key: "LEGION-209", Project: "LEGION", Status: "todo", Eligible: new(false), Seq: 5},
+			{Key: "LEGION-210", Project: "LEGION", Status: "todo", Eligible: new(false), Seq: 6},
+			{Key: "LEGION-211", Project: "LEGION", Status: "todo", Eligible: new(false), Seq: 7},
 		},
 	}
 }

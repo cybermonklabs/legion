@@ -43,7 +43,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 			Steps: []planmodel.Step{{Role: "implementer"}, {Role: "reviewer"}}}}},
 	}, engine)
 	if err := store.TransactScoped(engine.OpenFact(ctx), pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
+		if err := engine.StartFirstPhase(ctx, tx, issue, false); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)

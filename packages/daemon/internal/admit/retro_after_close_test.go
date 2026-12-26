@@ -38,7 +38,7 @@ func startFirstPhase(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, 
 	stored := issue(t, pool, key)
 	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
-		if err := engine.StartFirstPhase(ctx, tx, stored, nil); err != nil {
+		if err := engine.StartFirstPhase(ctx, tx, stored, false); err != nil {
 			return err
 		}
 		return admission.SettleFact(ctx, tx)

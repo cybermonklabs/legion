@@ -241,7 +241,7 @@ func lockPatchOwners(ctx context.Context, tx pgx.Tx, key string, named ...string
 	return err
 }
 
-func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, authorityChain bool, named ...string) ([]string, error) {
+func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, authorityChain, chainDependents bool, named ...string) ([]string, error) {
 	checkChain := chainOnReopen || authorityChain
 	rows := make([]string, 0, len(named)+2)
 	for range parentLockAttempts {
@@ -270,6 +270,13 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		chainLocked := authorityChain || closed
 		if chainLocked {
 			rows = append(rows, chain...)
+		}
+		if chainDependents && closed {
+			blocked, err := readDependents(ctx, tx, chain, false)
+			if err != nil {
+				return nil, err
+			}
+			rows = append(rows, blocked...)
 		}
 		attempt, err := tx.Begin(ctx)
 		if err != nil {

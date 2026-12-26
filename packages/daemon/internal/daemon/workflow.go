@@ -55,7 +55,6 @@ type workflowRuntime struct {
 	alerts                                                             *alertline.Route
 	putProjectController                                               func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	controllerP0                                                       bool
-	blockerEvidence                                                    func(context.Context, string) (dispatch.BlockerEvidence, error)
 	recordStore                                                        *record.Postgres
 	stateRun                                                           string
 	bootSchemaVersion                                                  int64
@@ -77,7 +76,6 @@ type workflowRuntime struct {
 	dialed                                                             func(name string)
 	consumers                                                          *intake.Consumers
 	setRepositories                                                    func(ctx context.Context, repositories []ghrepo.Repository) error
-	setRankProjects                                                    func(context.Context, []string) error
 	githubBacklog                                                      githubBacklog
 	catchUpBound, catchUpEvery                                         time.Duration
 	outbox                                                             *outbox
@@ -117,8 +115,6 @@ type workflowRuntime struct {
 	entrySweep                                                         time.Duration
 	entrySweepTicks                                                    <-chan time.Time
 	lingerWake                                                         *lingerWake
-	rankWake                                                           chan struct{}
-	rankClock                                                          legionclock.Clock
 	owedPasses                                                         *owedPassTimer
 	owedRest                                                           time.Duration
 	outboxSweep                                                        time.Duration
@@ -299,12 +295,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		return nil, err
 	}
 	w.catchUps = &catchUpPacing{ctx: ctx, pool: st.Pool(), pacer: pacer, now: clock, wake: w.wakeOutbox, log: log}
-	if cfg.BlockerMergeEndsWait {
-		w.blockerEvidence = client.BlockerEvidence
-		w.recordStore = record.NewStoreWithBlockerMerges(cfg.Project, 2*cfg.ControllerWakeInterval, clock)
-	} else {
-		w.recordStore = record.NewStore()
-	}
+	w.recordStore = record.NewStore()
 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
 		gateSteps: cfg.Gates.Steps(), publishGates: true}
 	w.pool = st.Pool()
@@ -354,7 +345,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
-	w.useRankWake()
 	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
@@ -450,11 +440,24 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 		return err
 	}
 	w.oweListedWrites(leftOut)
+	if err := w.readRankOrder(ctx); err != nil {
+		return err
+	}
 	if len(refused) != 0 {
 		w.log.Info("workflow: the boot's listing was older than an issue fact the daemon had applied for these issues, so it recorded nothing of them; each waits for its next event or the next boot",
 			"issues", refused)
 	}
 	return nil
+}
+
+func (w *workflowRuntime) readRankOrder(ctx context.Context) error {
+	order, err := w.dispatch.RankOrder(ctx, w.dispatchProject)
+	if err != nil {
+		return fmt.Errorf("read Dispatch's committed order of %s: %w", w.dispatchProject, err)
+	}
+	id := fmt.Sprintf("rank-order:%s:%d", order.Project, order.Revision)
+	_, err = intake.ApplyFact(ctx, w.pool, "dispatch", id, intake.RankOrder{Project: order.Project, Revision: order.Revision, Keys: order.Keys}, w.handlers...)
+	return err
 }
 
 func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool, watch *listingWatch) ([]string, map[string]listedWriteOwed, error) {

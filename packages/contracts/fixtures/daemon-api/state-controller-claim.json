@@ -41,16 +41,10 @@
     ],
     "blocked": [
       {
-        "issue": "LEGION-209",
-        "blockedBy": [
-          "LEGION-300"
-        ]
+        "issue": "LEGION-209"
       },
       {
-        "issue": "LEGION-210",
-        "blockedBy": [
-          "LEGION-301"
-        ]
+        "issue": "LEGION-210"
       }
     ],
     "held": [
@@ -63,13 +57,12 @@
       }
     ],
     "rank": {
-      "setting": "priority_first",
+      "setting": "board_rank_alone",
       "order": [
         "LEGION-210",
         "LEGION-211"
       ],
-      "readAt": "2126-10-06T18:03:01Z",
-      "unread": null
+      "revision": 1
     },
     "slots": {
       "inUse": 1,
@@ -276,12 +269,11 @@
         "holdsSlot": false,
         "ownRank": "00010",
         "rootKey": "LEGION-210",
-        "priority": null,
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 2 issues with no priority that have not started, in Dispatch's delivery rank."
+        "reason": "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank."
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 2 issues with no priority that have not started, in Dispatch's delivery rank. It waits on LEGION-301, which is not done."
+        "reason": "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank. It waits on blockers Dispatch reports unfinished."
       },
       "phaseEntryRole": "architect",
       "treeMovedAt": "2126-10-06T17:22:11Z",
@@ -317,12 +309,11 @@
         "holdsSlot": false,
         "ownRank": "00011",
         "rootKey": "LEGION-211",
-        "priority": null,
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank."
+        "reason": "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank."
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank."
+        "reason": "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank."
       },
       "treeMovedAt": "2126-10-06T17:12:11Z",
       "quietHours": 0.85,

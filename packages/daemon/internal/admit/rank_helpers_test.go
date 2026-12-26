@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -109,14 +108,7 @@ func routeFact(ctx context.Context, pool store.TxPool, fact intake.HandoffComple
 
 func settleAdmission(t testing.TB, pool store.TxPool, a *Admission) {
 	t.Helper()
-	pool = testpg.ForProject(pool)
-	for {
-		settleOwedPasses(t, pool, a)
-		drainRank(t, pool, a)
-		if owed, paid, _ := a.OwedPasses(); owed <= paid {
-			return
-		}
-	}
+	settleOwedPasses(t, pool, a)
 }
 
 var owedPassDelivery atomic.Uint64
@@ -144,89 +136,15 @@ func applyOwedPass(t testing.TB, pool store.TxPool, a *Admission, since time.Tim
 	}
 }
 
-func drainRank(t testing.TB, pool store.TxPool, a *Admission) {
+func seedOrder(t testing.TB, pool store.TxPool, project string, revision int64, keys ...string) {
 	t.Helper()
-	for {
-		ask, ok := a.TakeRankAsk()
-		if !ok {
-			return
-		}
-		answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-		if taken, _ := a.RankDecision(); taken != ask.ID {
-			t.Fatalf("fixture's decision for %+v was discarded: %+v", ask, readTestRank(t, pool, a).Unread)
-		}
-	}
-}
-
-func readTestRank(t testing.TB, pool store.TxPool, a *Admission) record.RankState {
-	t.Helper()
-	state, err := store.ReadOnly(context.Background(), pool, "read rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
-		return a.store.RankState(ctx, tx, a.project)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return state
-}
-
-var rankFixtureDelivery atomic.Uint64
-
-func applyTestRank(t testing.TB, pool store.TxPool, a *Admission, fact intake.RankDecisionRead) {
-	t.Helper()
-	pool = testpg.ForProject(pool)
-	id := fmt.Sprintf("%s:%d", a.project, rankFixtureDelivery.Add(1))
-	if _, err := intake.ApplyFact(context.Background(), pool, "test-rank", id, fact, a); err != nil {
-		t.Fatalf("apply the rank decision: %v", err)
-	}
-}
-
-func seedFixtureRank(t testing.TB, pool store.TxPool, a *Admission) {
-	t.Helper()
-	ctx := context.Background()
-	var ask intake.RankAsk
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		judged, err := (&operation{Admission: a}).finalJudgement(ctx, tx)
-		if err != nil {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into dispatch_issues (key, project, dispatch_seq, status, eligible)
+			select key, $1, 0, '', true from unnest($2::text[]) as key on conflict (key) do nothing`, project, keys); err != nil {
 			return err
 		}
-		ask = rankAskOf(a.project, judged)
-		return nil
+		return record.NewStore().PutRankOrder(ctx, tx, project, revision, keys)
 	}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("seed Dispatch's committed order %v of %s at revision %d: %v", keys, project, revision, err)
 	}
-	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return a.store.PutRankState(ctx, tx, a.project, record.RankState{Decision: &answer})
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func buildTestRank(t testing.TB, pool store.TxPool, a *Admission, ask intake.RankAsk, setting record.RankSetting) record.RankDecision {
-	t.Helper()
-	answer, err := store.ReadOnly(context.Background(), pool, "build fixture's rank decision", func(ctx context.Context, tx pgx.Tx) (record.RankDecision, error) {
-		readAt := a.now()
-		byKey := make(map[string]testrank.Issue, len(ask.Returned)+len(ask.Starting)+len(ask.Holding))
-		for _, keys := range [][]string{ask.Returned, ask.Starting, ask.Holding} {
-			for _, key := range keys {
-				if _, known := byKey[key]; known {
-					continue
-				}
-				i, err := a.store.Issue(ctx, tx, key)
-				if err != nil {
-					return record.RankDecision{}, err
-				}
-				if i == nil {
-					return record.RankDecision{}, fmt.Errorf("no issue %s for the ask", key)
-				}
-				byKey[key] = testrank.Issue{Rank: i.Rank, Priority: i.AdmissionPriority(), Seq: i.LastDispatchSeq}
-			}
-		}
-		return *testrank.Decision(ask, setting, readAt, func(key string) testrank.Issue { return byKey[key] }), nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return answer
 }

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody"
 
 	"github.com/sjawhar/legion/daemon/internal/backoff"
-	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -27,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
 type EmptyResponse struct{}
@@ -1106,16 +1104,8 @@ func (s *server) releaseOutcome(ctx context.Context, children []releasedChild) (
 	if s.pool == nil {
 		return nil, nil, errors.New("record dependencies are unavailable")
 	}
-	var waitedOn []string
-	for _, child := range children {
-		waitedOn = append(waitedOn, child.view.BlockedBy...)
-	}
 	started, held := []string{}, []HeldChild{}
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := blockers.Load(ctx, tx, s.records, s.dispatchProject, waitedOn)
-		if err != nil {
-			return err
-		}
 		for _, child := range children {
 			after, err := s.records.Issue(ctx, tx, child.view.Key)
 			if err != nil {
@@ -1126,8 +1116,8 @@ func (s *server) releaseOutcome(ctx context.Context, children []releasedChild) (
 				started = append(started, child.view.Key)
 			case runsPhase(after):
 			default:
-				if unfinished := blockers.UnfinishedOf(rows, storetext.Strings(child.view.BlockedBy)); len(unfinished) > 0 {
-					held = append(held, HeldChild{Issue: child.view.Key, BlockedBy: unfinished})
+				if eligible := child.view.Eligible; eligible != nil && !*eligible {
+					held = append(held, HeldChild{Issue: child.view.Key})
 				}
 			}
 		}
@@ -1148,7 +1138,7 @@ func runsPhase(issue *record.Issue) bool {
 }
 
 func (s *server) adoptReleasedChildren(w http.ResponseWriter, r *http.Request, tree string, children []releasedChild) bool {
-	outside := recordedOutside(tree, children)
+	outside := releaseReadings(children)
 	if len(outside) == 0 {
 		return true
 	}
@@ -1165,15 +1155,19 @@ func (s *server) adoptReleasedChildren(w http.ResponseWriter, r *http.Request, t
 	return true
 }
 
-func recordedOutside(tree string, children []releasedChild) []intake.AdoptedChild {
-	var outside []intake.AdoptedChild
+// releaseReadings is what the release read of each child it releases, for the copy of Dispatch the
+// admission judges from: the status, the parent and Dispatch's own eligibility. A child whose
+// record stands in another tree is adopted into this one from the same reading; adoptChildren
+// passes over every other child, which it reads as already in the tree or not recorded at all.
+func releaseReadings(children []releasedChild) []intake.AdoptedChild {
+	readings := make([]intake.AdoptedChild, 0, len(children))
 	for _, child := range children {
-		if child.before != nil && child.before.Tree != tree {
-			outside = append(outside, intake.AdoptedChild{Issue: child.view.Key, Parent: intake.ObservedIssue(child.view).Parent,
-				Status: child.view.Status, BlockedBy: child.view.BlockedBy, Seq: child.view.LastSeq})
-		}
+		reading := intake.AdoptedChild{Issue: child.view.Key, Parent: intake.ObservedIssue(child.view).Parent,
+			Status: child.view.Status, Seq: child.view.LastSeq}
+		reading.Eligible = child.view.Eligible
+		readings = append(readings, reading)
 	}
-	return outside
+	return readings
 }
 
 func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {

@@ -90,12 +90,13 @@ func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
 	goruntime.ReadMemStats(&after)
 	const measuredMachine = 14049
 	const bound = 50 * measuredMachine * 11 / 10
-	growth := int64(after.HeapInuse) - int64(before.HeapInuse)
-	t.Logf("heap in use before %d, after %d, growth %d bytes; bound %d", before.HeapInuse, after.HeapInuse, growth, bound)
-	t.Logf("heap allocated before %d, after %d; objects before %d, after %d",
-		before.HeapAlloc, after.HeapAlloc, before.HeapObjects, after.HeapObjects)
+	growth := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	t.Logf("heap allocated before %d, after %d, growth %d bytes; bound %d", before.HeapAlloc, after.HeapAlloc, growth, bound)
+	t.Logf("heap in use before %d, after %d; objects before %d, after %d",
+		before.HeapInuse, after.HeapInuse, before.HeapObjects, after.HeapObjects)
 	if growth > bound {
-		t.Errorf("heap grew %d bytes after retirement, want at most %d", growth, bound)
+		t.Errorf("the live heap grew %d bytes over 1,000 retirements, want at most %d: this counts the bytes the retired machines still reach, "+
+			"not the process's spans, because HeapInuse is span-granular and its baseline moves with every other test in the binary", growth, bound)
 	}
 	for _, token := range live {
 		stop(token)

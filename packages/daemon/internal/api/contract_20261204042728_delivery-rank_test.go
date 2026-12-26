@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -12,54 +11,41 @@ func init() {
 	registerEntryTestRows(entryTestRows{
 		entry: deliveryRankContract,
 		states: func(*testing.T) []State {
-			at := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
-			boardOnly := AdmissionOf(record.AdmissionBlock{Rank: record.AdmissionRank{
-				Setting: record.BoardRankAlone, ReadAt: &at,
+			priorityFirst := AdmissionOf(record.AdmissionBlock{Rank: record.AdmissionRank{
+				Setting: record.PriorityFirst, Order: []string{"LEGION-1"},
 			}})
-			return []State{{Admission: unreadRankAdmission()}, {Admission: boardOnly}}
+			return []State{{Admission: rankAdmission()}, {Admission: priorityFirst}}
 		},
 	})
 }
 
-func unreadRankAdmission() Admission {
-	at := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
-	return AdmissionOf(record.AdmissionBlock{Rank: record.AdmissionRank{
-		Unread: &record.RankUnread{Reason: "Dispatch has not answered", Since: at},
-	}})
+func rankAdmission() Admission {
+	return AdmissionOf(record.AdmissionBlock{Rank: record.AdmissionRank{Setting: record.BoardRankAlone}})
 }
 
-func TestDeliveryRankContractServesNoBelowFirstWaitingWithoutACurrentDecision(t *testing.T) {
+func TestTheSlotsReadingCountsNoHolderBelowAFirstWaitingIssueWhenNoneWaits(t *testing.T) {
 	t.Parallel()
 	reading := record.SlotsReadingOf(2, nil, nil, nil, nil)
-	if reading.BelowFirstWaiting != nil {
-		t.Fatalf("the reading with no current decision carries belowFirstWaiting %+v, want none", reading.BelowFirstWaiting)
+	if want := (record.BelowFirstWaiting{}); reading.BelowFirstWaiting == nil || *reading.BelowFirstWaiting != want {
+		t.Fatalf("the reading with no issue waiting carries belowFirstWaiting %+v, want %+v: Dispatch's committed order is always there to count against", reading.BelowFirstWaiting, want)
 	}
-	admission := unreadRankAdmission()
+	admission := rankAdmission()
 	admission.Slots = &reading
 	handler := stateServer(t, State{Admission: admission}, nil)
-	for _, tc := range []struct {
-		contract int
-		want     string
-	}{
-		{contract: entryNumber(slotsReadingContract), want: `{"count":0}`},
-		{contract: entryNumber(deliveryRankContract)},
-	} {
+	for _, contract := range []int{entryNumber(slotsReadingContract), entryNumber(deliveryRankContract)} {
 		var served struct {
 			Admission struct {
 				Slots map[string]json.RawMessage `json:"slots"`
 			} `json:"admission"`
 		}
-		if err := json.Unmarshal(stateStating(t, handler, "192.0.2.1:41000", tc.contract), &served); err != nil {
+		if err := json.Unmarshal(stateStating(t, handler, "192.0.2.1:41000", contract), &served); err != nil {
 			t.Fatal(err)
 		}
 		if served.Admission.Slots == nil {
-			t.Fatalf("contract %d was served no admission.slots", tc.contract)
+			t.Fatalf("contract %d was served no admission.slots", contract)
 		}
-		if got := string(served.Admission.Slots["belowFirstWaiting"]); got != tc.want {
-			t.Errorf("contract %d was served admission.slots.belowFirstWaiting %q, want %q", tc.contract, got, tc.want)
+		if got, want := string(served.Admission.Slots["belowFirstWaiting"]), `{"count":0}`; got != want {
+			t.Errorf("contract %d was served admission.slots.belowFirstWaiting %q, want %q", contract, got, want)
 		}
-	}
-	if reading.BelowFirstWaiting != nil {
-		t.Errorf("serving the slots-reading contract wrote belowFirstWaiting %+v into the source's reading", reading.BelowFirstWaiting)
 	}
 }

@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const minimalDeployment = `project: LEGION
@@ -805,7 +804,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	})
 
 	const deadAwaiting, deadParent, deadChild = "LEGION-800", "LEGION-810", "LEGION-811"
-	deadlockedProject := func(t *testing.T, architect supervise.ClaimState, opened bool) (*pgxpool.Pool, *Admission) {
+	deadlockedProject := func(t *testing.T, architect supervise.ClaimState) (*pgxpool.Pool, *Admission) {
 		t.Helper()
 		deadPool := migratedPool(t)
 		registerController(t, deadPool)
@@ -813,12 +812,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		deadAdmission.UseStalledTreeNotice(bound)
 		seedQuietRoot(t, deadPool, deadAwaiting, "A", phase.AwaitingPerson)
 		seedQuietRoot(t, deadPool, deadParent, "B", phase.Admitted)
-		gate := record.DesignGate{Issue: deadParent, ArtifactID: "artifact-810", LatestVersion: 1}
-		if opened {
-			deadApproved := 1
-			gate.ApprovedVersion, gate.EverOpened = &deadApproved, true
-		}
-		seedGate(t, deadPool, gate)
+		seedGate(t, deadPool, record.DesignGate{Issue: deadParent, ArtifactID: "artifact-810", LatestVersion: 1})
 		seedQuietChild(t, deadPool, deadParent, deadChild, "B1", phase.Admitted, "todo")
 		seedMirror(t, deadPool, deadParent, "in_progress")
 		seedMirrorChild(t, deadPool, deadChild, "todo", deadParent)
@@ -839,15 +833,6 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		if len(deadSlots) != 2 {
 			t.Fatalf("the project holds %#v, want one slot for each of its two roots: the cap is full", deadSlots)
 		}
-		if opened {
-			if _, waits := deadFacts.ChildWaits[deadParent]; !waits {
-				t.Fatalf("%s waits for no child of its own: the pass's own facts hold %v", deadParent, deadFacts.ChildWaits)
-			}
-			if got, want := waitingLine(t, deadPool, testProject, nil), []string{deadChild}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("the waiting line of the project is %v, want %v: the child waits for a slot", got, want)
-			}
-			return deadPool, deadAdmission
-		}
 		words := passWords(t, deadPool, deadFacts, deadSlots)
 		for _, key := range []string{deadParent, deadChild} {
 			if words[key] != record.HeldDesignGate {
@@ -861,7 +846,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	}
 
 	t.Run("deadlocked", func(t *testing.T) {
-		deadPool, deadAdmission := deadlockedProject(t, supervise.StateIdle, false)
+		deadPool, deadAdmission := deadlockedProject(t, supervise.StateIdle)
 		deadSettled := settleMovements(t, deadPool, deadAwaiting, deadParent, deadChild)
 		deadAdmission.now = func() time.Time { return deadSettled.Add(7 * time.Hour) }
 
@@ -884,7 +869,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	})
 
 	t.Run("line-moving", func(t *testing.T) {
-		livePool, liveAdmission := deadlockedProject(t, supervise.StateWorking, false)
+		livePool, liveAdmission := deadlockedProject(t, supervise.StateWorking)
 		liveSettled := settleMovements(t, livePool, deadAwaiting, deadParent, deadChild)
 		liveAdmission.now = func() time.Time { return liveSettled.Add(7 * time.Hour) }
 
@@ -895,32 +880,10 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		}
 	})
 
-	t.Run("released-slot-moves-the-line", func(t *testing.T) {
-		freePool, freeAdmission := deadlockedProject(t, supervise.StateIdle, true)
-		freeSettled := settleMovements(t, freePool, deadAwaiting, deadParent, deadChild)
-		freeAdmission.now = func() time.Time { return freeSettled.Add(7 * time.Hour) }
-		freeAdmission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGate("").Steps(), Clock: freeAdmission.now}, nil, workflowtest.Core)
-
-		seedFixtureRank(t, freePool, freeAdmission)
-		tick(t, freePool, freeAdmission, "released-slot-moves-the-line")
-
-		if got := issue(t, freePool, deadParent); got.ReleasedForWaitAt == nil || holdsSlot(t, freePool, deadParent) {
-			t.Fatalf("%s = %+v holding a slot %t, want it released for the wait on its child: the premise of this case", deadParent,
-				got, holdsSlot(t, freePool, deadParent))
-		}
-		if !holdsSlot(t, freePool, deadChild) {
-			t.Fatalf("%s holds no slot after the pass, want the one its parent gave back: the premise is that the line moved on this pass", deadChild)
-		}
-		if got := stalledRoots(t, freePool); got != nil {
-			t.Fatalf("the project was told of %v, want nothing: a slot a wait gave back and an issue of the line to take it is the line moving", got)
-		}
-	})
-
 	const deadMerging = "LEGION-820"
 	silentWorkerProject := func(t *testing.T, silence, background time.Duration) (*pgxpool.Pool, *Admission) {
 		t.Helper()
-		silentPool, silentAdmission := deadlockedProject(t, supervise.StateIdle, false)
+		silentPool, silentAdmission := deadlockedProject(t, supervise.StateIdle)
 		if silence > 0 {
 			silentAdmission.UseWorkerSilence(silence, background)
 		}
@@ -1040,7 +1003,7 @@ func TestAWorkingTreeIsNeverReportedStalled(t *testing.T) {
 	})
 }
 
-func TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign(t *testing.T) {
+func TestAStartedIssueThatKeepsItsSlotThroughAWaitIsAWaitByDesign(t *testing.T) {
 	t.Parallel()
 	const (
 		released = "LEGION-701"
@@ -1069,9 +1032,9 @@ func TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign(t *testing.T) {
 	admission.now = func() time.Time { return settled }
 	tick(t, pool, admission, "release")
 
-	if at := issue(t, pool, released).ReleasedForWaitAt; at == nil || !at.Equal(settled) || holdsSlot(t, pool, released) {
-		t.Fatalf("%s = %+v holding a slot %t, want it released for its wait at %v and holding none", released,
-			issue(t, pool, released), holdsSlot(t, pool, released), settled)
+	if since := slotWaitSince(t, pool, released); !holdsSlot(t, pool, released) || since == nil || !since.Equal(settled) {
+		t.Fatalf("%s holds a slot %t marked waiting since %v, want it to keep its slot, marked waiting since %v", released,
+			holdsSlot(t, pool, released), since, settled)
 	}
 	if marked := issue(t, pool, pastRev).ReleasedForWaitAt; marked != nil || holdsSlot(t, pool, pastRev) {
 		t.Fatalf("%s carries a release for a wait at %v and holds a slot %t, want neither: the unbound issue needs no slot",
@@ -1089,12 +1052,10 @@ func TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign(t *testing.T) {
 			kinds[entry.Issue.Key] = entry.Kind
 		}
 	})
-	if kinds[released] != record.LineWaitingOnIssue {
-		t.Fatalf("%s stands in the line as %v, want %v: the started issue that gave its row back waits there for one", released,
-			kinds[released], record.LineWaitingOnIssue)
-	}
-	if kind, stands := kinds[pastRev]; stands {
-		t.Fatalf("%s stands in the line as %v, want it in no line: an issue in merging needs no slot", pastRev, kind)
+	for _, key := range []string{released, pastRev} {
+		if kind, stands := kinds[key]; stands {
+			t.Fatalf("%s stands in the line as %v, want it in no line: %s keeps its slot and an issue in merging needs none", key, kind, released)
+		}
 	}
 
 	settled = settleMovements(t, pool, released, pastRev, stopped)
@@ -1104,7 +1065,7 @@ func TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign(t *testing.T) {
 	got := stalledRoots(t, pool)
 	slices.Sort(got)
 	if want := []string{pastRev, stopped}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the controller was told of %v, want %v: an issue that gave its slot back for a wait waits by design, and the same link on an issue in merging does not",
+		t.Fatalf("the controller was told of %v, want %v: an issue that keeps its slot through a wait waits by design, and the same link on an issue in merging does not",
 			got, want)
 	}
 }
@@ -1135,7 +1096,7 @@ func TestATreeThatWaitsOnABlockedByLinkIsNeverToldAsStopped(t *testing.T) {
 		seedMirrorIn(t, pool, "OTHER", otherIssue, "in_progress")
 		for pass, roots := range waitPasses(t, pool, admission, []string{waiter}, waiter) {
 			if roots != nil {
-				t.Fatalf("pass %d told the controller of %v, want nothing: a started issue that gave its slot back to wait on %s waits by design, whatever project %s is in",
+				t.Fatalf("pass %d told the controller of %v, want nothing: a started issue whose kept slot waits on %s waits by design, whatever project %s is in",
 					pass+1, roots, otherIssue, otherIssue)
 			}
 		}
@@ -1178,7 +1139,7 @@ func TestATreeThatWaitsOnABlockedByLinkIsNeverToldAsStopped(t *testing.T) {
 		seedMirrorIn(t, pool, "OTHER", otherIssue, "in_progress")
 		for pass, roots := range waitPasses(t, pool, admission, []string{waiter}, waiter) {
 			if roots != nil {
-				t.Fatalf("pass %d told the controller of %v, want nothing: a held issue that gave its slot back to wait on %s waits on work outside its tree",
+				t.Fatalf("pass %d told the controller of %v, want nothing: a held issue whose slot waits on %s waits on work outside its tree",
 					pass+1, roots, otherIssue)
 			}
 		}
@@ -1191,9 +1152,9 @@ func waitPasses(t *testing.T, pool *pgxpool.Pool, admission *Admission, waiters 
 	admission.now = func() time.Time { return settled }
 	tick(t, pool, admission, "release")
 	for _, waiter := range waiters {
-		if at := issue(t, pool, waiter).ReleasedForWaitAt; at == nil || holdsSlot(t, pool, waiter) {
-			t.Fatalf("%s = %+v holding a slot %t, want it released for its wait: the premise of this case", waiter,
-				issue(t, pool, waiter), holdsSlot(t, pool, waiter))
+		if since := slotWaitSince(t, pool, waiter); !holdsSlot(t, pool, waiter) || since == nil {
+			t.Fatalf("%s = %+v holding a slot %t marked waiting since %v, want it to keep its slot, marked waiting: the premise of this case", waiter,
+				issue(t, pool, waiter), holdsSlot(t, pool, waiter), since)
 		}
 	}
 	var told [][]string

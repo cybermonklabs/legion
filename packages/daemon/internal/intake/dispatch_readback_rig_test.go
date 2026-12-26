@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -315,7 +317,7 @@ func (r *readBack) openFailure(seq uint64) (record.IntakeFailure, bool) {
 
 func (r *readBack) givenUp(subject string, data []byte, seq uint64) record.IntakeFailure {
 	r.t.Helper()
-	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, nil, data, nil)
+	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, nil, data)
 	if err != nil {
 		r.t.Fatalf("decode the message to give up: %v", err)
 	}
@@ -512,6 +514,15 @@ func requireAsked(t *testing.T, d *fakeDelivery, acks, terms, naks int) {
 
 const readBackDir = "testdata/dispatch-readback"
 
+func readBackCapture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(readBackDir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
 type capturedPair struct {
 	subject  string
 	envelope []byte
@@ -566,6 +577,22 @@ func checkStatePair(t *testing.T) capturedPair {
 		fields["topic"] = subject
 	})
 	pair := pairOf(t, event, envelope)
+	pair.subject = subject
+	return pair
+}
+
+func eligibilityPair(t *testing.T) capturedPair {
+	t.Helper()
+	const subject = "notifications.dispatch.issue.ACME-1.issue.eligibility_changed"
+	pair := checkStatePair(t)
+	event := editedJSON(t, pair.event, func(event map[string]any) {
+		event["type"] = eligibilityChanged
+		event["payload"] = map[string]any{"key": "ACME-1", "eligible": false, "unmet_blockers": []string{"ACME-2"}}
+	})
+	envelope := editedJSON(t, envelopeJSON(t, pair.eventID(), "dispatch", string(event)), func(fields map[string]any) {
+		fields["topic"] = subject
+	})
+	pair = pairOf(t, event, envelope)
 	pair.subject = subject
 	return pair
 }
@@ -625,7 +652,7 @@ func sessionActor(id string) map[string]any {
 
 func decodedEnvelope(t *testing.T, subject string, envelope []byte) Fact {
 	t.Helper()
-	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, nil, envelope, nil)
+	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, nil, envelope)
 	if err != nil {
 		t.Fatalf("decode the envelope on %s: %v", subject, err)
 	}

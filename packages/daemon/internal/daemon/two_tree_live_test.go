@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -525,6 +526,17 @@ func (h *twoTreeHarness) stop() {
 	stopLegion(h.t, h.process, h.exited)
 	h.captureServerObservations()
 	h.process = nil
+}
+
+func stopLegion(t *testing.T, cmd *exec.Cmd, exited <-chan struct{}) {
+	t.Helper()
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-exited:
+	case <-time.After(25 * time.Second):
+		_ = cmd.Process.Kill()
+		testwait.Receive(t, "the legion to exit after its kill", exited)
+	}
 }
 
 func (h *twoTreeHarness) close() {

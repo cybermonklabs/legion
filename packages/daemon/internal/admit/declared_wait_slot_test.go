@@ -18,7 +18,7 @@ import (
 
 const ciWait = "CI on head-42"
 
-func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T) {
+func TestADeclaredWaitKeepsTheSlotUntilItsNewsEndsIt(t *testing.T) {
 	t.Parallel()
 	const (
 		filler = "LEGION-50"
@@ -52,17 +52,16 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 	pwApplied(t, pool, admission, "api", "wait-declared:ci", intake.WaitDeclared{Run: run.Ref, Claim: implementer, Session: session,
 		ID: "ci-wait", WaitingOn: ciWait, At: fixedNow, WakeAt: fixedNow.Add(time.Hour), TakenEntry: run.Entry.Entry})
 
-	assertRowHolders(t, pool, filler, root)
-	if released := issue(t, pool, waiter); released.ReleasedForWaitAt == nil {
-		t.Fatalf("%s holds no row and carries no release mark, want the mark of the row its declared wait gave back", waiter)
+	assertRowHolders(t, pool, filler, waiter)
+	if kept := issue(t, pool, waiter); kept.ReleasedForWaitAt != nil {
+		t.Fatalf("%s carries the release mark %v, want none: its declared wait keeps its slot", waiter, kept.ReleasedForWaitAt)
 	}
 	state := pnState(t, pool, admission)
 	if by, listed := pnBlocked(state, waiter); listed {
 		t.Fatalf("admission.blocked names %s blocked by %v, want no row: a declared wait is no issue", waiter, by)
 	}
-	entry := spEntry(spLine(t, pool), waiter)
-	if entry == nil || entry.Kind != record.LineWaitingOnIssue || entry.WaitingOn != ciWait || len(entry.Waits) != 0 {
-		t.Fatalf("the line holds %s as %+v, want a member that gave its slot back for its worker's declared wait %q and no issue", waiter, entry, ciWait)
+	if entry := spEntry(spLine(t, pool), waiter); entry != nil {
+		t.Fatalf("the line holds %s as %+v, want it in no line: it keeps its slot through its worker's declared wait %q", waiter, entry, ciWait)
 	}
 	pwApplied(t, pool, admission, "github", "settled", intake.PullRequestChecks{Repo: "acme/widgets", Number: 42, HeadSHA: "head-42",
 		Generation: 1, Snapshot: "settled-head-42", CheckRuns: []record.AttemptRun{{Name: "unit", ID: 70}}, Failing: []string{"unit"},
@@ -74,12 +73,15 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 	if !told {
 		t.Fatalf("the role messages of %s = %+v, want the settlement told to %s", waiter, pwPayloads[record.RoleMessage](t, pool, waiter), implementer)
 	}
-	assertRowHolders(t, pool, filler, root)
+	assertRowHolders(t, pool, filler, waiter)
 
 	pwApplied(t, pool, admission, "api", "wait-news:ci", intake.WaitNews{Issue: waiter, Claim: implementer, Session: session, ID: "ci-wait"})
 
-	assertRowHolders(t, pool, filler, root, waiter)
+	assertRowHolders(t, pool, filler, waiter)
 	if back := issue(t, pool, waiter); back.ReleasedForWaitAt != nil || back.Phase != phase.Implementing {
-		t.Fatalf("%s after its wait ended = phase %s, release mark %v; want implementing with the mark gone", waiter, back.Phase, back.ReleasedForWaitAt)
+		t.Fatalf("%s after its wait ended = phase %s, release mark %v; want implementing with no mark", waiter, back.Phase, back.ReleasedForWaitAt)
+	}
+	if holdsSlot(t, pool, root) {
+		t.Fatalf("slots = %#v, want %s waiting: the cap stays full while %s keeps its slot", slots(t, pool), root, waiter)
 	}
 }

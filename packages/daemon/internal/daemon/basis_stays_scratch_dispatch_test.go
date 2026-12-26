@@ -817,8 +817,8 @@ func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, standing
 	}
 	issue := state.Issues[run.root.Key]
 	slotted := issue.Slot != nil && slices.Contains(state.Admission.Active, run.root.Key)
-	if issue.Phase != standing || slotted != (standing != phase.AwaitingChildren) {
-		t.Fatalf("%s stands at %s with slot %+v after the pending registration, want it at %s, in its slot unless it waits on its children\nstate %s",
+	if issue.Phase != standing || !slotted {
+		t.Fatalf("%s stands at %s with slot %+v after the pending registration, want it at %s keeping its slot: an issue keeps its slot through a wait on its children (record.MainRule.KeepsSlotIn, TestASlotHolderKeepsItsSlotThroughEveryWait)\nstate %s",
 			run.root.Key, issue.Phase, issue.Slot, standing, body)
 	}
 	if ended := writtenNotices(t, r.pool, run.root.Key, "basis-ended"); len(ended) != 0 {

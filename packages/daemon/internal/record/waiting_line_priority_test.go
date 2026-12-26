@@ -15,7 +15,14 @@ func openGate(root string, opened time.Time) TreeGate {
 		ApprovedVersion: &approved, ApprovedMark: EventMark{Seq: 7, At: opened}, EverOpened: true}}}
 }
 
-func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
+func placesOf(places map[string]int) OrderPlace {
+	return func(key string) (int, bool) {
+		place, placed := places[key]
+		return place, placed
+	}
+}
+
+func TestLineByOrderOrdersTheStartingPartOfTheLineByDispatchsOrder(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
 	opened, owedAt := base.Add(-3*time.Hour), base.Add(-time.Hour)
@@ -41,84 +48,74 @@ func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
 	if got, want := keysOf(WaitingIssues(line)), []string{"LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("Waiting = %v, want age order then key order %v", got, want)
 	}
-	line, ranked, ok := RankLine(line, RankDecision{Setting: PriorityFirst, Bands: []RankBand{
-		{Band: "P0", Starting: []string{"LEGION-30"}},
-		{Band: "P1", Returned: []string{"LEGION-20"}},
-		{Band: "P2", Starting: []string{"LEGION-11"}},
-	}})
-	if !ok || ranked != 3 {
-		t.Fatalf("RankLine ranked %d of a decision that covered the line, ok %t; want all 3", ranked, ok)
-	}
-	if got, want := keysOf(WaitingIssues(line)), []string{"LEGION-30", "LEGION-20", "LEGION-11"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("ordered line = %v, want Dispatch's band order %v", got, want)
+	line = LineByOrder(line, placesOf(map[string]int{"LEGION-30": 0, "LEGION-11": 1, "LEGION-20": 2}))
+	if got, want := keysOf(WaitingIssues(line)), []string{"LEGION-20", "LEGION-30", "LEGION-11"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ordered line = %v, want the returned issue first and the starting part in Dispatch's order %v", got, want)
 	}
 	want := []struct {
-		priority Priority
-		part     LinePart
-		kind     LineKind
-		place    int
+		part  LinePart
+		kind  LineKind
+		place int
 	}{
-		{P0, PartStarting, LineQueuedRoot, 1},
-		{P1, PartReturned, LineReturning, 1},
-		{P2, PartStarting, LineFirstPhase, 1},
+		{PartReturned, LineReturning, 1},
+		{PartStarting, LineQueuedRoot, 1},
+		{PartStarting, LineFirstPhase, 2},
 	}
 	for i, entry := range line {
-		if w := want[i]; entry.Priority != w.priority || entry.Part != w.part || entry.Kind != w.kind || entry.PartPlace != w.place {
-			t.Errorf("%s stands at %v in part %v as %v, place %d; want %v in part %v as %v, place %d",
-				entry.Issue.Key, entry.Priority, entry.Part, entry.Kind, entry.PartPlace, w.priority, w.part, w.kind, w.place)
+		if w := want[i]; entry.Part != w.part || entry.Kind != w.kind || entry.PartPlace != w.place {
+			t.Errorf("%s stands in part %v as %v, place %d; want part %v as %v, place %d",
+				entry.Issue.Key, entry.Part, entry.Kind, entry.PartPlace, w.part, w.kind, w.place)
 		}
 	}
 }
 
-func TestRankLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
+func TestLineByOrderPlacesTheOrderedFirstAndTheRestByKey(t *testing.T) {
 	t.Parallel()
-	opened := time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
-	treeRoot := withPriority(linePartIssue("LEGION-40", "LEGION-40", "in_progress", phase.Admitted, "M"), P0)
-	child := linePartIssue("LEGION-41", "LEGION-40", "todo", phase.Admitted, "N")
-	parent := treeRoot.Key
-	child.Parent = &parent
-	issues := []Issue{
-		treeRoot, child,
-		withPriority(linePartIssue("LEGION-50", "LEGION-50", "todo", phase.Admitted, "Z"), P1),
-		withPriority(linePartIssue("LEGION-80", "LEGION-80", "todo", phase.Admitted, "Y"), P1),
-		withPriority(linePartIssue("LEGION-70", "LEGION-70", "todo", phase.Admitted, "B"), P3),
-		linePartIssue("LEGION-60", "LEGION-60", "todo", phase.Admitted, "A"),
+	entry := func(key string, part LinePart) LineEntry { return LineEntry{Issue: Issue{Key: key}, Part: part} }
+	line := []LineEntry{
+		entry("LEGION-21", PartReturned),
+		entry("LEGION-20", PartReturned),
+		entry("LEGION-33", PartStarting),
+		entry("LEGION-11", PartStarting),
+		entry("LEGION-31", PartStarting),
+		entry("LEGION-30", PartStarting),
 	}
-	facts := LineFacts{
-		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-40": {Tree: "LEGION-40", Authority: treelifecycle.AuthorityWorkflow}},
-		Gates:      map[string]TreeGate{"LEGION-40": openGate("LEGION-40", opened)},
-		ChildWaits: map[string]ChildWait{"LEGION-40": {Parent: "LEGION-40", Open: []OpenChild{{Key: "LEGION-41", Status: "todo", Released: true}}}},
+	place := placesOf(map[string]int{"LEGION-20": 0, "LEGION-30": 1, "LEGION-11": 2, "LEGION-21": 3})
+	type stands struct {
+		Key   string
+		Part  LinePart
+		Place int
 	}
-	slots := []Slot{{Issue: "LEGION-40", Index: 0, AdmittedAt: opened}}
-
-	line, _ := Waiting(issues, slots, facts)
-	line, ranked, ok := RankLine(line, RankDecision{Setting: PriorityFirst, Bands: []RankBand{
-		{Band: "P0", Starting: []string{"LEGION-41"}},
-		{Band: "P1", Starting: []string{"LEGION-50", "LEGION-80"}},
-		{Band: "P3", Starting: []string{"LEGION-70"}},
-		{Band: "none", Starting: []string{"LEGION-60"}},
-	}})
-	if !ok || ranked != 5 {
-		t.Fatalf("RankLine ranked %d of a decision that covered the line, ok %t; want all 5", ranked, ok)
+	var got []stands
+	for _, ordered := range LineByOrder(line, place) {
+		got = append(got, stands{ordered.Issue.Key, ordered.Part, ordered.PartPlace})
 	}
-	want := []string{"LEGION-41", "LEGION-50", "LEGION-80", "LEGION-70", "LEGION-60"}
-	if got := keysOf(WaitingIssues(line)); !reflect.DeepEqual(got, want) {
-		t.Fatalf("ordered line = %v, want Dispatch's order %v", got, want)
+	want := []stands{
+		{"LEGION-21", PartReturned, 1},
+		{"LEGION-20", PartReturned, 2},
+		{"LEGION-30", PartStarting, 1},
+		{"LEGION-11", PartStarting, 2},
+		{"LEGION-31", PartStarting, 3},
+		{"LEGION-33", PartStarting, 4},
 	}
-	for _, entry := range line {
-		switch entry.Issue.Key {
-		case "LEGION-41":
-			if entry.Band != "P0" || entry.Priority != P0 || entry.Issue.Priority != NoPriority || entry.Issue.StartsNow() {
-				t.Errorf("LEGION-41: got %+v, want placed in P0 without granting the P0 exception", entry)
-			}
-		case "LEGION-80", "LEGION-50":
-			if wantPlace := map[string]int{"LEGION-50": 1, "LEGION-80": 2}[entry.Issue.Key]; entry.PartPlace != wantPlace {
-				t.Errorf("%s is place %d of its band and part, want %d", entry.Issue.Key, entry.PartPlace, wantPlace)
-			}
-		case "LEGION-60":
-			if entry.Priority != NoPriority || entry.PartPlace != 1 {
-				t.Errorf("LEGION-60 stands at %v, place %d, want no priority, place 1 of its band", entry.Priority, entry.PartPlace)
-			}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("LineByOrder = %+v, want %+v: the returned part as it came, then the starting issues Dispatch's order places, by place, then the rest by key", got, want)
+	}
+	for _, tc := range []struct {
+		a, b   string
+		before bool
+	}{
+		{"LEGION-30", "LEGION-11", true},
+		{"LEGION-11", "LEGION-30", false},
+		{"LEGION-21", "LEGION-11", false},
+		{"LEGION-33", "LEGION-11", false},
+		{"LEGION-11", "LEGION-33", true},
+		{"LEGION-31", "LEGION-33", true},
+		{"LEGION-33", "LEGION-31", false},
+		{"LEGION-31", "LEGION-31", false},
+	} {
+		if got := OrderedBefore(tc.a, tc.b, place); got != tc.before {
+			t.Errorf("OrderedBefore(%s, %s) = %t, want %t", tc.a, tc.b, got, tc.before)
 		}
 	}
 }

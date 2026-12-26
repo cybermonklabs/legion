@@ -1242,9 +1242,10 @@ func TestRunSupervisesWithTheConfiguredLimitsAndTimeouts(t *testing.T) {
 		t.Fatalf("spawn = %d %s, want 500 naming the runtime's refusal", status, body)
 	}
 	project, _ := claim.ProjectToken(cfg.Project)
-	failed, _ := claim.NewToken(project, "LEGION-1", claim.RoleArchitect)
-	if c := d.claim(failed); c.State != string(supervise.StateFailed) || c.Budgets.LaunchFailures != 2 {
-		t.Fatalf("the claim is %s after %d launch failures, want failed after the configured 2", c.State, c.Budgets.LaunchFailures)
+	held, _ := claim.NewToken(project, "LEGION-1", claim.RoleArchitect)
+	if c := d.claim(held); c.State != string(supervise.StateLaunching) || c.Budgets.LaunchFailures != 2 {
+		t.Fatalf("the claim is %s after %d launch failures, want it launching with the configured 2 spent: an architect outlasts its launch-failure budget and waits out the hour",
+			c.State, c.Budgets.LaunchFailures)
 	}
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 2 {
 		t.Fatalf("spawns = %d, want the configured 2", len(spawns))

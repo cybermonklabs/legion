@@ -192,8 +192,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			h, released := projectReleaseHarness(t)
 			h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 			h.ready(architectToken, "ses_architect", 1)
-			refused := fake.SpawnResult{Err: errors.New("the runtime refused the relaunch")}
-			h.runtime.ScriptResume(refused, refused)
+			h.runtime.ScriptResume(fake.SpawnResult{Err: architectPromptRefusal()})
 			machine, _ := h.supervisor.Machine(architectToken)
 			gone := runtime.Observation{Locator: *machine.Claim().Locator, Kind: runtime.Gone}
 			if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: gone}); err == nil {

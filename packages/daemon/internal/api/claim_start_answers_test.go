@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -73,11 +74,11 @@ func blockedBy(t *testing.T, h *harness, issue, blocker string) {
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blocker, Project: testDispatchProject, Seq: 1,
-			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)}); err != nil {
+			Status: record.Carry("in_progress"), Parent: record.Carry(""), Eligible: record.Carry(true)}); err != nil {
 			return err
 		}
 		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue, Project: testDispatchProject, Seq: 1,
-			Status: record.Carry("in_progress"), Parent: record.Carry("LEGION-208"), Blockers: record.Carry([]string{blocker})})
+			Status: record.Carry("in_progress"), Parent: record.Carry("LEGION-208"), Eligible: record.Carry(false)})
 	}); err != nil {
 		t.Fatalf("mirror %s blocked by %s: %v", issue, blocker, err)
 	}
@@ -309,7 +310,7 @@ func TestRetryKeepsTheTreeAnOperatorStillHolds(t *testing.T) {
 	}
 }
 
-func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
+func TestAFreshSessionWhoseStartWaitsSaysItWaitsOnDispatchsBlockers(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
@@ -321,44 +322,37 @@ func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 
 			door.wantStartAnswered(t, recorder)
 			want := string(token) + " stays failed with its recorded session ses_implementer left behind, and the start of its phase implementing " +
-				"waits for an admission slot of LEGION-209, which holds none and waits on LEGION-300; `read_state` (`legion claims list`) shows its state"
+				"waits for an admission slot of LEGION-209, which holds none and waits on its blockers, which Dispatch reports unfinished; `read_state` (`legion claims list`) shows its state"
 			if got := freshSessionNote(t, recorder); got != want {
 				t.Errorf("the answer says %q, want %q", got, want)
 			}
 		})
 	}
-	t.Run("accepted links do not hold the restarted issue", func(t *testing.T) {
+	t.Run("Dispatch's report that the issue is eligible ends the wait", func(t *testing.T) {
 		h, _ := freshSessionWorkflow(t)
 		failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
 		const issue, blocker = "LEGION-209", "LEGION-300"
 		blockedBy(t, h, issue, blocker)
-		records := record.NewStoreWithBlockerMerges(testDispatchProject, time.Minute, time.Now)
+		records := record.NewStore()
 		s := &server{pool: h.store.Pool(), records: records, dispatchProject: testDispatchProject}
-		readWait := func(want string) {
+		readWait := func(want bool) {
 			t.Helper()
 			_, wait, err := s.restartedIssue(h.ctx, issue, phase.Implementing)
 			if err != nil || wait == nil {
 				t.Fatalf("restartedIssue = %+v, %v; want a slot wait", wait, err)
 			}
-			if got := strings.Join(wait.waitsOn, ","); got != want {
-				t.Fatalf("restartedIssue waits on %q, want %q", got, want)
+			if wait.blocked != want {
+				t.Fatalf("restartedIssue waits on Dispatch's blockers %t, want %t", wait.blocked, want)
 			}
 		}
-		readWait(blocker)
+		readWait(true)
 		if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			dependent, err := records.Issue(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			if dependent == nil {
-				return errors.New("the restarted issue has no record")
-			}
-			_, err = records.AcceptBlockerMerges(ctx, tx, issue, dependent.Generation, "merge", []string{blocker})
-			return err
+			return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue, Project: testDispatchProject, Seq: 2,
+				Eligible: record.Carry(true)})
 		}); err != nil {
 			t.Fatal(err)
 		}
-		readWait("")
+		readWait(false)
 	})
 }
 
@@ -470,14 +464,21 @@ func TestARestartThatFailsAfterTheForgetStaysAFailure(t *testing.T) {
 	}
 }
 
+// architectPromptRefusal is a launch failure that still fails an architect's claim. R49 takes an
+// architect out of the launch-failure, death and prompt-retire budgets, so relaunches the runtime
+// refuses now hold its claim instead of failing it; a system prompt its launcher cannot carry fails
+// any claim, the shape internal/daemon/child_architect_revive_test.go uses.
+func architectPromptRefusal() *runtime.PromptTooLarge {
+	return &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 24, Frame: 1 << 24}
+}
+
 func failedRoot(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
 	}
 	h.ready(architectToken, "ses_architect", 1)
-	refused := fake.SpawnResult{Err: errors.New("the runtime refused the relaunch")}
-	h.runtime.ScriptResume(refused, refused)
+	h.runtime.ScriptResume(fake.SpawnResult{Err: architectPromptRefusal()})
 	m, _ := h.supervisor.Machine(architectToken)
 	if err := m.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Gone}}); err == nil {
 		t.Fatal("the relaunches the runtime refused answered no error")
@@ -785,7 +786,7 @@ func TestAStartThatFailsAfterTheAnswerReachesTheClaimsState(t *testing.T) {
 	h := newHarness(t)
 	token := failedRoot(t, h)
 	before := h.stored(token).Generation
-	hung := hangStarts(t, h, errors.New("the runtime refused the start"))
+	hung := hangStarts(t, h, fmt.Errorf("the runtime refused the start: %w", architectPromptRefusal()))
 
 	recorder := answerWithin(t, "the retry of the failed architect", func() *httptest.ResponseRecorder {
 		return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)

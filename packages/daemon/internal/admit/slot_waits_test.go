@@ -15,8 +15,7 @@ import (
 func TestAHolderThatKeepsItsSlotThroughAWaitIsMarkedWhenTheWaitBegan(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	rule := ruleWith("main with a link wait that keeps the slot", func(rule *record.SlotRule) { rule.LinkWaitGivesBack = false })
-	admission := ruledAdmission(t, 2, rule, silent())
+	admission := ruledAdmission(t, 2, record.MainRule, silent())
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-1", "a", phase.Implementing, nil)
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-2", "b", phase.Implementing, nil)
 	seedMirrorIn(t, pool, acmeProject, "ACME-1", "in_progress", "ACME-9")
@@ -44,13 +43,13 @@ func TestAHolderThatKeepsItsSlotThroughAWaitIsMarkedWhenTheWaitBegan(t *testing.
 	}
 
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: "ACME-9",
-			Project: acmeProject, Seq: 2, Status: record.Carry("done")}); err != nil {
-			t.Fatalf("finish ACME-9 on the mirror: %v", err)
+		if err := record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: "ACME-1",
+			Project: acmeProject, Seq: 2, Eligible: record.Carry(true)}); err != nil {
+			t.Fatalf("report ACME-1's blockers met on the mirror: %v", err)
 		}
 	})
 	tickThrough(t, pool, admission, "tick-3")
 	if marks := waitsSince(); len(marks) != 2 || marks["ACME-1"] != nil {
-		t.Fatalf("after its blocker finished the slots' waits read %v, want ACME-1 waiting on nothing", marks)
+		t.Fatalf("after Dispatch reported its blockers met the slots' waits read %v, want ACME-1 waiting on nothing", marks)
 	}
 }

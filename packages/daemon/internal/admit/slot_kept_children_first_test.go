@@ -2,8 +2,6 @@ package admit
 
 import (
 	"context"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -11,11 +9,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func keptWorkerStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) (int64, bool) {
@@ -97,125 +93,5 @@ func keptClaimsStartOf(t *testing.T, pool *pgxpool.Pool, id int64, role claim.Ro
 		return record.NewStore().FinishOutbox(ctx, tx, id, row.LeaseToken)
 	}); err != nil {
 		t.Fatalf("finish outbox row %d under its lease: %v", id, err)
-	}
-}
-
-func keptAdmittedNow(t *testing.T, pool *pgxpool.Pool, key string) {
-	t.Helper()
-	for _, slot := range slots(t, pool) {
-		if slot.Issue == key {
-			if !slot.AdmittedAt.Equal(fixedNow) {
-				t.Fatalf("the slot of %s = %#v, want one granted at %v", key, slot, fixedNow)
-			}
-			return
-		}
-	}
-	t.Fatalf("slots = %#v, want %s holding one", slots(t, pool), key)
-}
-
-func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *testing.T) {
-	t.Parallel()
-	const (
-		parent = "LEGION-600"
-		child  = "LEGION-601"
-		above  = "LEGION-680"
-		never  = "LEGION-690"
-	)
-	pool := migratedPool(t)
-	admission := pwAdmission(t, 1)
-	kept := reviewedRoot(t, pool, parent, 0)
-	seedWaiting(t, pool, never, "Z")
-
-	approve(t, pool, admission, parent)
-	assertSlots(t, pool, []record.Slot{kept})
-	if holdsSlot(t, pool, never) {
-		t.Fatalf("slots = %#v, want %s holding none: the cap's one slot is the approved parent's", slots(t, pool), never)
-	}
-
-	putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: testProject, Title: child, Tree: parent, Parent: record.ParentOf(parent), Phase: phase.Admitted, Generation: 1,
-		Status: "todo", DispatchStatus: "todo", Rank: "B1", LastDispatchSeq: 2})
-	seedMirrorChild(t, pool, child, "todo", parent)
-
-	by, generation, entry := rootArchitectsRead(t, pool, parent)
-	signOff, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "sign-off",
-		intake.SignOff{Issue: parent, By: by, Generation: generation, Entry: entry}, admission.engine)
-	if err != nil {
-		t.Fatalf("apply the sign-off of %s: %v", parent, err)
-	}
-	if signOff.Refusal == nil || signOff.Refusal.Code != "SIGNOFF_CHILD_IN_WORKFLOW" || !strings.Contains(signOff.Refusal.Message, child) {
-		t.Fatalf("the sign-off of %s with %s released beneath it = %+v, want SIGNOFF_CHILD_IN_WORKFLOW naming %s", parent, child, signOff.Refusal, child)
-	}
-	standsIn(t, pool, parent, phase.Accepting, "a refused sign-off moves nothing")
-	assertSlots(t, pool, []record.Slot{kept})
-	seedFixtureRank(t, pool, admission)
-
-	spPass(t, pool, admission)
-	stopped := issue(t, pool, parent)
-	if stopped.Phase != phase.AwaitingChildren || stopped.ChildrenWait == nil || stopped.ChildrenWait.Start != phase.Accepting ||
-		!slices.Contains(stopped.ChildrenWait.Children, child) {
-		t.Fatalf("%s after the pass = phase %s, wait %+v; want awaiting_children holding its acceptance for %s", parent, stopped.Phase, stopped.ChildrenWait, child)
-	}
-	if got := pnSlotted(t, pool); !slices.Equal(got, []string{child}) {
-		t.Fatalf("slots = %v, want %s's alone: the parent's wait gives its slot up, and the child takes it before %s", got, child, never)
-	}
-	keptAdmittedNow(t, pool, child)
-	if held := holdersNow(t, pool); held.Capped != 1 || held.P0 != 0 {
-		t.Fatalf("the holders the cap counts = %+v, want one below P0", held)
-	}
-	if claimableStart(t, pool, parent) {
-		t.Fatalf("the starts of %s = %+v, want none claimable while it waits on its child", parent, startsOf(t, pool, parent))
-	}
-	standsIn(t, pool, child, phase.Planning, "the pass starts the released child's first phase on the slot")
-	planner, marked := keptWorkerStart(t, pool, child, claim.RolePlanner)
-	if !marked {
-		t.Fatalf("the planner's start of %s is not marked for its slot, want it marked: planning keeps one", child)
-	}
-	if !keptDue(t, pool, child, planner) {
-		t.Fatalf("the lane does not list the planner's start %d of %s, want it listed on the slot %s holds", planner, child, child)
-	}
-	keptClaimsStartOf(t, pool, planner, claim.RolePlanner, phase.Planning)
-
-	seedWaiting(t, pool, above, "A")
-	spPass(t, pool, admission)
-	if got := pnSlotted(t, pool); !slices.Equal(got, []string{child}) {
-		t.Fatalf("slots = %v, want %s's alone: the cap is full, and neither %s nor %s takes one", got, child, above, never)
-	}
-
-	pwApplied(t, pool, admission, "dispatch", "child-done", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
-		Type: "issue.updated", Status: "done", Title: child, Parent: parent, Rank: "B1"})
-	spPass(t, pool, admission)
-	standsIn(t, pool, child, phase.Done, "a person's done takes the child out of the workflow")
-	back := issue(t, pool, parent)
-	if back.Phase != phase.Testing || back.ChildrenWait != nil {
-		t.Fatalf("%s after its child is done = phase %s, wait %+v; want testing, the return of a held acceptance, with no wait", parent, back.Phase, back.ChildrenWait)
-	}
-	if run := entryRun(t, pool, parent, claim.RoleTester); run.Entry.Entry != 1 || !run.Entry.MovedBack || run.Entry.From != phase.AwaitingChildren {
-		t.Fatalf("the tester's run of %s = %+v, want entry 1 raised as a move back out of awaiting_children", parent, run.Entry)
-	}
-	if got := pnSlotted(t, pool); !slices.Equal(got, []string{above}) {
-		t.Fatalf("slots = %v, want %s's alone: the decision read before the return ranks it and not %s", got, above, parent)
-	}
-	if waiting := lineKeys(spLine(t, pool)); !slices.Equal(waiting, []string{parent, never}) {
-		t.Fatalf("the waiting line = %v, want %s, which came back, ahead of %s", waiting, parent, never)
-	}
-
-	pwApplied(t, pool, admission, "dispatch", "above-done", intake.DispatchIssue{Key: above, ResolvedRepo: "acme/widgets", Seq: 2,
-		Type: "issue.updated", Status: "done", Title: above, Rank: "A"})
-	spPass(t, pool, admission)
-	if got := pnSlotted(t, pool); !slices.Equal(got, []string{parent}) {
-		t.Fatalf("slots = %v, want %s's alone: the returned parent stands ahead of %s", got, parent, never)
-	}
-	keptAdmittedNow(t, pool, parent)
-	if held := holdersNow(t, pool); held.Capped != 1 || held.P0 != 0 {
-		t.Fatalf("the holders the cap counts = %+v, want one below P0", held)
-	}
-	tester, marked := keptWorkerStart(t, pool, parent, claim.RoleTester)
-	if !marked || !keptDue(t, pool, parent, tester) {
-		t.Fatalf("the tester's start %d of %s is marked %t, want it marked and listed on the slot %s holds", tester, parent, marked, parent)
-	}
-	keptClaimsStartOf(t, pool, tester, claim.RoleTester, phase.Testing)
-	if waiting := lineKeys(spLine(t, pool)); !slices.Equal(waiting, []string{never}) {
-		t.Fatalf("the waiting line = %v, want %s, the root that never started", waiting, never)
 	}
 }

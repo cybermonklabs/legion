@@ -155,15 +155,23 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 	if !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %#v, want only the applied calls' %#v", statuses.writes, want)
 	}
-	var appliedTo []string
+	var appliedTo, mirrored []string
 	for _, fact := range facts.recorded() {
-		issue, ok := fact.(intake.DispatchIssue)
-		if !ok {
-			t.Fatalf("fact %#v is not an applied status write", fact)
+		switch fact := fact.(type) {
+		case intake.DispatchIssue:
+			appliedTo = append(appliedTo, fact.Key)
+		case intake.ChildAdoption:
+			for _, child := range fact.Children {
+				mirrored = append(mirrored, child.Issue)
+			}
+		default:
+			t.Fatalf("fact %#v is neither an applied status write nor a release's reading of what it released", fact)
 		}
-		appliedTo = append(appliedTo, issue.Key)
 	}
 	if wantKeys := []string{ownTriage, ownDone, siblingTriage, siblingDone}; !reflect.DeepEqual(appliedTo, wantKeys) {
 		t.Fatalf("facts applied to %q, want one per applied call: %q", appliedTo, wantKeys)
+	}
+	if wantRead := []string{ownTriage, siblingTriage}; !reflect.DeepEqual(mirrored, wantRead) {
+		t.Fatalf("the releases mirrored their Dispatch reading of %q, want the children the applied releases named: %q", mirrored, wantRead)
 	}
 }

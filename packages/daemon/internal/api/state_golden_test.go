@@ -235,9 +235,6 @@ func keepNullPriorities(t *testing.T, path string, written []byte, state State) 
 		Issues map[string]struct {
 			Priority         json.RawMessage `json:"priority"`
 			ResolvedPriority json.RawMessage `json:"resolvedPriority"`
-			WaitingLine      *struct {
-				Priority json.RawMessage `json:"priority"`
-			} `json:"waitingLine"`
 		} `json:"issues"`
 	}
 	if err := json.Unmarshal(written, &held); err != nil {
@@ -251,9 +248,6 @@ func keepNullPriorities(t *testing.T, path string, written []byte, state State) 
 		}
 		if bytes.Equal(keys.ResolvedPriority, null) {
 			issue.ResolvedPriority = new(PriorityView(record.NoPriority))
-		}
-		if keys.WaitingLine != nil && issue.WaitingLine != nil && bytes.Equal(keys.WaitingLine.Priority, null) {
-			issue.WaitingLine.Priority = new(PriorityView(record.NoPriority))
 		}
 		state.Issues[key] = issue
 	}

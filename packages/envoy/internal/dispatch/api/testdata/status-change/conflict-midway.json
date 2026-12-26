@@ -31,6 +31,8 @@
           "parent": "ACME-7",
           "blocked_by": [],
           "needs": [],
+          "eligible": true,
+          "unmet_blockers": [],
           "advances": [],
           "advances_revision": 0,
           "assignee": "alice",

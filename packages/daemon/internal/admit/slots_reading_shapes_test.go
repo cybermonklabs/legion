@@ -64,7 +64,8 @@ func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T
 		oldestTurn := turnStarts["ACME-2"]
 		working, person := record.StateCount{Count: 2, Oldest: &oldestTurn}, record.StateCount{Count: 2, Oldest: &askSince}
 		waitingParent := record.StateCount{Count: 1, Oldest: &fixedNow}
-		want := record.SlotsReading{InUse: 4, Cap: 5, Working: working, Person: person, StartedWithoutSlot: waitingParent}
+		want := record.SlotsReading{InUse: 5, Cap: 5, Working: working, Person: person, Issue: waitingParent,
+			BelowFirstWaiting: &record.BelowFirstWaiting{}}
 		want.Line = record.SlotsLine(want)
 		if got, wanted := slotsReadingSaid(t, *notice.Slots), slotsReadingSaid(t, want); got != wanted {
 			t.Fatalf("the tick notice's slots = %s, want %s", got, wanted)

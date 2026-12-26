@@ -201,7 +201,7 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 	if run.Claim != nil {
 		lastStep = run.Claim.Step.LastStep()
 	}
-	since, bound := OwnerSilentSince(lastStep, owed.run), SilenceBound(*issue, e.cfg.WorkerSilence)
+	since, bound := OwnerSilentSince(lastStep, owed.run), e.cfg.WorkerSilence
 	if !OwnerSilentPast(since, bound, now) {
 		return e.armOwnerBackstopAgain(ctx, tx, *issue, released.Token, since.Add(bound))
 	}

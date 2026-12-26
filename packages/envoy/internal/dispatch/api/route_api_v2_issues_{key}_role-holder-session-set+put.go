@@ -39,13 +39,25 @@ var _ = declareRow(func(s *server) routeRow {
 			"that keeps every fold pair appends nothing. The event is quiet and notifies nobody, and the write takes "+
 			"a closed issue. Answers 200 the stored set by session, %s, each {role, session, claim, works_step, "+
 			"recorded_at} ordered by role then session; a body naming the stored set already, in any order, whose "+
-			"stored fold and publisher proof also match, answers that set and writes nothing. Compared with a "+
+			"stored fold and publisher proof also match and whose failures the issue's events all hold, answers that "+
+			"set and writes nothing. Compared with a "+
 			"shared-token publication, a proved publication of the same set records the daemon's proof. "+
+			"The body may also name failures, each {id, role, session, cause, at}: a failed or unproductive exit of an "+
+			"agent of the issue as the daemon recorded it, id naming it once for the issue (at most %d bytes), role a "+
+			"name of the role grammar other than controller, session the session it ran as or \"\", cause at most %d "+
+			"bytes and at an RFC 3339 time. In the transaction of the write, whether or not the set changes, Dispatch "+
+			"appends one issue event, issue.role_failed {key, id, role, session, cause, at}, for each failure whose id "+
+			"no issue.role_failed of the issue names yet, so a failure sent again appends nothing; the event is quiet "+
+			"and notifies nobody. A body without failures appends none. "+
 			"A body without holders, a session that is not a session id or is "+
-			"over %d bytes, a session or a claim named twice, a claim that is not of the issue, an empty session "+
-			"and works_step with no claim are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps "+
+			"over %d bytes, a session or a claim named twice, a claim that is not of the issue, an empty session, "+
+			"works_step with no claim, and a failure with an empty id, an id over %d bytes or named twice, a role "+
+			"outside the grammar, a cause over %d bytes or no at are each 400 INVALID_ROLE_HOLDER, and nothing is "+
+			"stored. The session of an ended claim keeps "+
 			"its role until the daemon's next publication lands, and its process can still run in that window. 404 "+
-			"ISSUE_NOT_FOUND for an issue that does not exist.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
+			"ISSUE_NOT_FOUND for an issue that does not exist.", maxRoleHolderSessionBytes, issueRoleHoldersText,
+			maxRoleFailureIDBytes, maxRoleFailureCauseBytes, maxRoleHolderSessionBytes,
+			maxRoleFailureIDBytes, maxRoleFailureCauseBytes),
 		Handler:  s.putIssueRoleHolderSessionSet,
 		Resource: "role-holder-session-set", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: issueRoleHolderSetInput{}},

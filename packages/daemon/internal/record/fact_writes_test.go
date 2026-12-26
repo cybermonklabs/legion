@@ -190,11 +190,6 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "control: the release of a slot nobody holds", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.ReleaseSlot(ctx, tx, key))
 		}},
-		{name: "a slot released for a wait", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.PutSlot(ctx, tx, slot))
-		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.ReleaseSlotForWait(ctx, tx, key, at))
-		}, marks: true},
 		{name: "the release for a wait cleared", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.ClearReleasedForWait(ctx, tx, key))
 		}, marks: true},
@@ -208,12 +203,6 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			_, err := store.ReleaseTreeSlots(ctx, tx, key)
 			must(t, err)
 		}},
-		{name: "members owed", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.OweMembers(ctx, tx, key))
-		}, marks: true},
-		{name: "members owed cleared", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.ClearMembersOwed(ctx, tx, key))
-		}, marks: true},
 		{name: "the claim a release left", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.RecordClaimLeft(ctx, tx, key, &ClaimLeft{Holder: "user:alice", Reason: ClaimLeftPerson, At: at}))
 		}, marks: true},

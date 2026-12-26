@@ -23,6 +23,7 @@ type issueSummaryResponse struct {
 	CreatedAt         IssueCreationTime `json:"created_at"`
 	ResolvedRepo      *string           `json:"resolved_repo"`
 	BlockedBy         []string          `json:"blocked_by"`
+	Eligible          *bool             `json:"eligible"`
 	Claim             *claimResponse    `json:"claim"`
 	PrimaryArtifactID string            `json:"primary_artifact_id"`
 }
@@ -44,6 +45,7 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		RankRevision:      r.RankRevision,
 		ResolvedRepo:      deref(r.ResolvedRepo),
 		BlockedBy:         r.BlockedBy,
+		Eligible:          r.Eligible,
 		ClaimedBy:         r.Claim.holder(),
 		ClaimUnread:       r.Claim.unread(),
 	}
@@ -67,6 +69,7 @@ type issueResponse struct {
 	RankRevision           *int64            `json:"rank_revision"`
 	ResolvedRepo           *string           `json:"resolved_repo"`
 	BlockedBy              []string          `json:"blocked_by"`
+	Eligible               *bool             `json:"eligible"`
 	Claim                  *claimResponse    `json:"claim"`
 	ExternalLinks          []IssueLink       `json:"external_links"`
 }
@@ -90,6 +93,7 @@ func (r issueResponse) issue() Issue {
 		RankRevision:           r.RankRevision,
 		ResolvedRepo:           deref(r.ResolvedRepo),
 		BlockedBy:              r.BlockedBy,
+		Eligible:               r.Eligible,
 		Claim:                  r.Claim.claim(),
 		ClaimUnread:            r.Claim.unread(),
 		Links:                  r.ExternalLinks,
@@ -335,8 +339,9 @@ type designGatesWrite struct {
 }
 
 type roleHoldersWrite struct {
-	Holders []RoleHolder `json:"holders"`
-	Actor   actor        `json:"actor"`
+	Holders  []RoleHolder  `json:"holders"`
+	Failures []RoleFailure `json:"failures,omitempty"`
+	Actor    actor         `json:"actor"`
 }
 
 type stepWrite struct {

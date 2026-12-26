@@ -24,5 +24,5 @@ Steps 1 to 3 take the place of the approval in step 3 of the architect's workflo
 
 ## Working with Legion
 
-- **The architect above you moves your issue and each sibling.** It writes their status, releases them and restarts them, and Legion refuses such a move from you. So send each such request to it, with its reason and any refusal.
+- **Your issue's display stages are yours; its other moves belong to the architect above you.** You set your own issue to `testing` or `needs_review` and back to `in_progress`, as each stage shows where your work stands; Dispatch needs neither to close it. The architect above you parks your issue or a sibling, resumes one it parked, and asks Dispatch to close it, and Dispatch refuses those moves from you. So send each such request to it, with its reason and any refusal.
 - **In `skill://brainstorming`,** never run `dispatch request-approval`.

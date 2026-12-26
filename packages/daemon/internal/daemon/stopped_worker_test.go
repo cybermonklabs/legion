@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -360,7 +359,6 @@ func applyFact(t *testing.T, pool store.TxPool, source, eventID string, fact int
 		t.Fatalf("apply %s = %+v, %v; want it accepted", eventID, result.Refusal, err)
 	}
 	settleOwedPasses(t, pool, handlers...)
-	testrank.Drain(t, pool, handlers...)
 }
 
 func applyCompletion(t *testing.T, pool *store.Pool, eventID string, fact intake.HandoffComplete, handlers ...intake.Handler) {
@@ -370,7 +368,6 @@ func applyCompletion(t *testing.T, pool *store.Pool, eventID string, fact intake
 		t.Fatalf("complete %s = %+v, %v; want it accepted", eventID, result.Refusal, err)
 	}
 	settleOwedPasses(t, pool, handlers...)
-	testrank.Drain(t, pool, handlers...)
 }
 
 func complete(t testing.TB, ctx context.Context, pool *store.Pool, eventID string, fact intake.HandoffComplete, handlers ...intake.Handler) (intake.Result, error) {

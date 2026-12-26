@@ -79,14 +79,6 @@ func (s projectRecords) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string
 	return nil
 }
 
-func (s projectRecords) ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error {
-	if err := s.Store.ReleaseSlotForWait(ctx, tx, issue, at); err != nil {
-		return err
-	}
-	s.liveOnCommit(ctx)
-	return nil
-}
-
 func (s projectRecords) CorrectIssueRepository(ctx context.Context, tx pgx.Tx, key, repo, defaultBranch, githubRepo string, at time.Time) (bool, error) {
 	corrected, err := s.Store.CorrectIssueRepository(ctx, tx, key, repo, defaultBranch, githubRepo, at)
 	if err != nil || !corrected {

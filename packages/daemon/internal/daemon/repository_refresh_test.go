@@ -910,7 +910,7 @@ func prepareEvent(t *testing.T, w *workflowRuntime, client *repositoryDispatch, 
 	t.Helper()
 	client.show(issue)
 	fact := intake.DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, Type: "issue.updated", Status: issue.Status, Title: issue.Title, Rank: issue.Rank,
-		Parent: intake.ParentKey(issue.Parent), HandedOver: issue.HandedOver, ResolvedRepo: issue.ResolvedRepo}
+		Parent: intake.ParentKey(issue.Parent), HandedOver: issue.HandedOver, ResolvedRepo: issue.ResolvedRepo, Eligible: issue.Eligible}
 	prepared, err := prepareAsDelivered(t, w, fact)
 	if err != nil {
 		t.Fatal(err)
@@ -927,7 +927,7 @@ func applyEvent(t *testing.T, w *workflowRuntime, issue dispatch.Issue, prepared
 }
 
 func issue(key, repo, status string, handed bool, parent string, seq int64) dispatch.Issue {
-	shown := dispatch.Issue{Key: key, ResolvedRepo: repo, Title: key, Status: status, Rank: "A" + key, HandedOver: handed, LastSeq: seq}
+	shown := dispatch.Issue{Key: key, ResolvedRepo: repo, Title: key, Status: status, Rank: "A" + key, HandedOver: handed, Eligible: new(true), LastSeq: seq}
 	if parent != "" {
 		shown.Parent = new(parent)
 	}
@@ -1164,7 +1164,7 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	w, client, installs, _, js := repositoryRigJS(t, installs, quickInstallReads)
 	engine, admission := rigHandlers(w)
 	w.bootID, w.holdPollInterval = "behind-boot", 10*time.Millisecond
-	startFixtureRankReader(t, w)
+	startFixtureOwedPasses(t, w)
 	const first, second, unrelated = "LEGION-1400", "LEGION-1401", "LEGION-1499"
 	client.show(issue(unrelated, "acme/widgets", "backlog", false, "", 1))
 	repo := "acme/widgets"

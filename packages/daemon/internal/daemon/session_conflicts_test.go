@@ -177,8 +177,9 @@ func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
 
 	launches := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
 	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: "LEGION-904", Issue: "LEGION-904", Role: claim.RoleArchitect}, true)
-	if got := d.claim(queued); got.State != string(supervise.StateFailed) {
-		t.Errorf("%s, launched with its session held for no claim, is %s (the spawn answered %d %s); want it failed at its launch budget", queued, got.State, status, body)
+	if got := d.claim(queued); got.State != string(supervise.StateLaunching) {
+		t.Errorf("%s, launched with its session held for no claim, is %s (the spawn answered %d %s); want it launching with its launch budget spent: an architect outlasts that budget",
+			queued, got.State, status, body)
 	}
 	if got := d.claim(queued).LastStartFailure; !strings.Contains(got, "is recorded for another claim of this daemon") {
 		t.Errorf("%s's last start failure is %q, want the hold's refusal", queued, got)

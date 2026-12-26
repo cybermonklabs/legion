@@ -38,7 +38,9 @@ package api
 // /legion/v1/issues/{key}/record` gains the two issue keys too. `admission.cap` keeps its number and
 // now counts no P0 holder, and a member's `waitingLine.priority` and `reason` read the resolved
 // priority where Dispatch sent one, its reason naming the issue in `priorityFrom` rather than the
-// Legion tree root (with an older Dispatch release that sends no `resolved_priority`, line order
+// Legion tree root. `waitingLine.priority` is retired at 20261225061029 and served at no contract
+// from that entry on, so no contract records it: the line takes Dispatch's committed order, in
+// which an issue's priority has no part (with an older Dispatch release that sends no `resolved_priority`, line order
 // uses the issue's own priority else its tree root's, without making an issue P0). `settings` gains
 // `admission_p0_bound`, absent where the file gives none, which
 // no supported reader types. A caller whose contract (the one it states, else its pod's) is below

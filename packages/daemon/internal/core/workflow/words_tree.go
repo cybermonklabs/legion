@@ -46,17 +46,6 @@ func openChildNames(open []OpenChild) string {
 	return strings.Join(named, ", ")
 }
 
-func childCycleSentences(open []OpenChild) string {
-	var sentences strings.Builder
-	for _, child := range open {
-		if child.Cycle != "" {
-			fmt.Fprintf(&sentences, " %s is blocked_by %s, which stands above it on its own Dispatch parent chain, so neither can start until a person takes that link off.",
-				child.Key, child.Cycle)
-		}
-	}
-	return sentences.String()
-}
-
 func heldCause(from Phase, ended string, movedBack bool, replaced string) string {
 	switch {
 	case replaced != "":
@@ -83,14 +72,14 @@ func startNamed(t Task, place int64) string {
 
 func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild) string {
 	words := fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.",
-		parent, startNamed(t, t.At), cause, parent, openChildNames(open)) + childCycleSentences(open)
+		parent, startNamed(t, t.At), cause, parent, openChildNames(open))
 	back := ""
 	if place := childrenReturnPlace(t); place != t.At {
 		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile", startNamed(t, place))
 	}
 	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
-		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
+		" It keeps its admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
 		" %[3]s",
 		parent, waitingOnChildren, childrenLeave, back)
 }

@@ -520,7 +520,7 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 	       ` + advances + `,
 	       ` + moved + `,
 	       ` + values.priorityColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, coalesce(blockers.unmet, '{}'), i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
@@ -548,13 +548,34 @@ const issueProgressGroupedJoin = `left join (
 		group by c.parent_key
 	) progress on progress.parent_key = i.key`
 
+// pageBlockersOf is a derived table of the blockers of the listed issues whose links match
+// issueKeyIn (a predicate on issue_links l): per issue with blockers, issue_key, keys (its
+// blocked_by targets, sorted) and unmet (issue_unmet_blockers of them). The page's links are read
+// once and their targets' statuses once, by key: a join of the links to issues lets the planner
+// pass over every issue to read a few statuses.
+func pageBlockersOf(issueKeyIn string) string {
+	return `(
+		with page_links as materialized (
+			select l.issue_key, l.target_key
+			from issue_links l
+			where l.kind = 'blocked_by' and ` + issueKeyIn + `
+		), page_targets as materialized (
+			select t.key, t.status
+			from issues t
+			where t.key = any(array(select target_key from page_links))
+		)
+		select pl.issue_key, array_agg(pl.target_key order by pl.target_key) as keys,
+		       issue_unmet_blockers(jsonb_object_agg(pl.target_key, pt.status)) as unmet
+		from page_links pl
+		left join page_targets pt on pt.key = pl.target_key
+		group by pl.issue_key
+	)`
+}
+
+var issueSummaryBlockersJoin = `left join ` + pageBlockersOf(`l.issue_key in (select key from subjects)`) + ` blockers on blockers.issue_key = i.key`
+
 func issueSummaryJoins(readAdvances bool, values listingValues, progress, moved string) string {
-	joins := `left join (
-		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
-		from issue_links l
-		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
-		group by l.issue_key
-	) blockers on blockers.issue_key = i.key
+	joins := issueSummaryBlockersJoin + `
 	` + issueSummaryPrimaryArtifactJoin + `
 	left join (
 		select a.issue_key, count(*) as total
@@ -1308,6 +1329,14 @@ func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 	w.out = appendJSONStringSlice(w.out, issue.BlockedBy)
 	w.out = append(w.out, `,"needs":`...)
 	w.out = appendJSONStringSlice(w.out, issue.Needs)
+	if issue.Eligible != nil {
+		w.out = append(w.out, `,"eligible":`...)
+		w.out = strconv.AppendBool(w.out, *issue.Eligible)
+	}
+	if issue.UnmetBlockers != nil {
+		w.out = append(w.out, `,"unmet_blockers":`...)
+		w.out = appendJSONStringSlice(w.out, issue.UnmetBlockers)
+	}
 	w.out = append(w.out, `,"advances":`...)
 	if issue.Advances == nil {
 		w.out = append(w.out, "null"...)
@@ -1429,6 +1458,7 @@ type issueSummaryRow struct {
 	issue      displaymodel.IssueSummary
 	createdBy  []byte
 	movedBy    []byte
+	unmet      []string
 	advances   advancesScan
 	claim      claimScan
 	progress   progressScan
@@ -1440,7 +1470,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets := append(leading, &r.issue.Key, &r.issue.Title, &r.issue.Status, &r.issue.Priority, &r.issue.Rank, &r.issue.Labels, &r.issue.Parent, &r.issue.BlockedBy)
 	targets = append(targets, r.advances.targets()...)
 	targets = append(targets, &r.issue.MovedAt, &r.movedBy, &r.issue.ResolvedPriority, &r.issue.PriorityFrom)
-	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.issue.RankRevision, &r.createdBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
+	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.issue.RankRevision, &r.unmet, &r.createdBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
 	targets = append(targets, r.claim.targets()...)
 	targets = append(targets, &r.issue.OpenAsks)
 	targets = append(targets, r.progress.targets()...)
@@ -1452,6 +1482,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (displaymodel.IssueSummary, error) {
 	issue := r.issue
 	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
+	issue.IssueEligibility = model.NewIssueEligibility(r.unmet)
 	var err error
 	if issue.CreatedBy, err = actors.decode(r.createdBy); err != nil {
 		return displaymodel.IssueSummary{}, fmt.Errorf("decode issue %s created_by actor: %w", issue.Key, err)
@@ -2015,7 +2046,7 @@ var issueRowColumnsBeforeDecisions = issueRowColumnsBeforeParent + "i.parent_key
 	issueRowColumnsAfterParent + refs.IssuePriorityColumns + issueRowColumnsAfterPriority
 
 var issueRowColumnsAfterDecisions = `), ''), -- kept for one release: compat-objects
-		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,
+		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + store.IssueUnmetBlockersOf("i.key") + `, ` + issueClaimColumns + `,
 		       `
 
 var issueRowLiveColumns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumentOf("i.key", false) + issueRowColumnsAfterDecisions
@@ -2087,6 +2118,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	var progress progressScan
 	var repo repoScan
 	var advances advancesScan
+	var unmet []string
 	targets := []any{
 		&issue.Key, &issue.Project, &issue.Number, &issue.Title, &issue.Status, &issue.Priority, &issue.Rank, &issue.Labels,
 		&issue.Parent, &issue.BlockedBy,
@@ -2096,6 +2128,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets,
 		&issue.Assignee, &issue.Route, &createdBy, &issue.CreatedAt, &issue.UpdatedAt, &issue.ClosedAt,
 		&issue.PrimaryArtifactID, &issue.VerificationArtifactID, &issue.PlanArtifactID, &issue.DecisionsArtifactID, &issue.LastSeq, &issue.RankRevision,
+		&unmet,
 	)
 	targets = append(targets, claim.targets()...)
 	targets = append(targets, progress.targets()...)
@@ -2111,6 +2144,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	}
 	issue.Repo, issue.ResolvedRepo = own, resolvedRepo
 	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
+	issue.IssueEligibility = model.NewIssueEligibility(unmet)
 	issue.Advances = advances.resolve()
 	issue.AdvancesRevision = advances.revision
 	issue.Components = components.resolve(issue.Key)

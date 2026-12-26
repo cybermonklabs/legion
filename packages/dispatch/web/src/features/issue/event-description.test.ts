@@ -109,6 +109,42 @@ test("a recorded deploy names its program and build without claiming a check pas
   ]);
 });
 
+test("a role's failure and a change of eligibility read as what Dispatch recorded", () => {
+  const failed: DispatchEvent = {
+    ...commentEvent("comment.edited"),
+    type: "issue.role_failed",
+    payload: {
+      at: "2026-12-25T06:00:00Z",
+      cause: "the pod ran out of memory",
+      id: "legion-core-core-1-implementer:death:2026-12-25T06:00:00Z",
+      key: "CORE-1",
+      role: "implementer",
+      session: "ses-implementer",
+    },
+  };
+  expect(eventDescription(failed)).toEqual([
+    "The implementer session ses-implementer failed: the pod ran out of memory",
+  ]);
+  expect(activityDescription(failed)).toEqual([
+    "recorded that the implementer session ses-implementer failed: the pod ran out of memory",
+  ]);
+
+  const eligibility = (eligible: boolean, unmet: string[]): DispatchEvent => ({
+    ...commentEvent("comment.edited"),
+    type: "issue.eligibility_changed",
+    payload: { eligible, key: "CORE-1", unmet_blockers: unmet },
+  });
+  expect(eventDescription(eligibility(true, []))).toEqual(["Every blocker is done"]);
+  expect(activityDescription(eligibility(true, []))).toEqual(["finished the issue's last blocker"]);
+  expect(eventDescription(eligibility(false, ["CORE-2"]))).toEqual(["Waiting on CORE-2"]);
+  expect(activityDescription(eligibility(false, ["CORE-2"]))).toEqual([
+    "left the issue waiting on CORE-2",
+  ]);
+  expect(activityDescription(eligibility(false, []))).toEqual([
+    "left the issue waiting on a blocker",
+  ]);
+});
+
 const closedPullRequest: Extract<DispatchEvent, { type: "issue.pull_request_closed" }> = {
   actor: { id: "pull-request-close", kind: "system" },
   created_at: "2026-09-19T00:00:00Z",

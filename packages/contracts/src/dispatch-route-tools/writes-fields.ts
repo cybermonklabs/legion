@@ -204,7 +204,9 @@ export const issueFieldWrites = ({
         "project; the refusal names each issue that holds the rule. A status change that reopens " +
         "an issue moves each closed issue above it in such a project to in_progress in the same " +
         "write. In a listed Legion tree, a child that has not started or been paused can be moved to todo " +
-        "by its managing architect on a proven session. Other agent status changes on those children and " +
+        "by its managing architect on a proven session, and a child in flight can be moved between " +
+        "in_progress, testing and needs_review by its own architect on a proven session. Other agent " +
+        "status changes on those children and " +
         "agent reopens of closed children are refused with STATUS_WRITE_NOT_PERMITTED. Only a person or " +
         "the project's controller removes the legion label (LEGION_LABEL_NOT_PERMITTED). " +
         "include_children and unlink_children tell Dispatch what to do with the open issues under " +

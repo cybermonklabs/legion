@@ -159,6 +159,9 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom) string 
 
 const priorityPageMovedColumns = `null::timestamptz, null::jsonb`
 
+var priorityPageBlockersJoin = `left join ` + pageBlockersOf(`l.issue_key collate "C" in (select key collate "C" from priority_page)`) +
+	` blockers on blockers.issue_key collate "C" = p.key collate "C"`
+
 func priorityPageAllQuery(source issueListingSource) string {
 	membersBase := `select m.issue_key as key, m.own, m.inherited,
 		       row_number() over (order by ` + priorityPageOrder + `) as place
@@ -172,13 +175,6 @@ func priorityPageAllQuery(source issueListingSource) string {
 		   or i.parent_key collate "C" in (select key collate "C" from priority_page)
 	)`
 		narrowJoins = `left join (
-			select l.issue_key collate "C" as issue_key, array_agg(l.target_key order by l.target_key) as keys
-			from issue_links l
-			where l.kind = 'blocked_by'
-			  and l.issue_key collate "C" in (select key collate "C" from priority_page)
-			group by 1
-		) blockers on blockers.issue_key = p.key collate "C"
-		left join (
 			select a.issue_key collate "C" as issue_key, count(*) as total
 			from asks a
 			where a.state = 'open'
@@ -245,7 +241,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 	       n.adv_ids, n.adv_revision, n.adv_inherited,
 	       ` + priorityPageMovedColumns + `,
 	       n.res_priority, n.res_priority_source,
-	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, n.blockers_unmet, i.created_by, i.created_at,
 	       coalesce(n.spec_id::text, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then n.open_asks_total else 0 end,
@@ -256,7 +252,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 	       i.closed_at
 	from (
 		select p.key, p.place,
-		       coalesce(blockers.keys, '{}') as blockers_keys,
+		       coalesce(blockers.keys, '{}') as blockers_keys, coalesce(blockers.unmet, '{}') as blockers_unmet,
 		       ` + advSelect + `,
 		       p.priority as res_priority, p.priority_source as res_priority_source,
 		       p.repo as res_repo, p.repo_too_deep as res_repo_too_deep,
@@ -267,6 +263,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 		       comp.owner_key as comp_owner_key, comp.mode as comp_mode, comp.reason as comp_reason,
 		       comp.ids as comp_ids, comp.unknown as comp_unknown
 		from priority_page p
+		` + priorityPageBlockersJoin + `
 		` + narrowJoins + `
 		left join comp on comp.key = p.key collate "C"
 		offset 0
@@ -292,7 +289,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 	       n.adv_ids, n.adv_revision, n.adv_inherited,
 	       ` + priorityPageMovedColumns + `,
 	       ` + reads.values.priorityColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, n.blockers_unmet, i.created_by, i.created_at,
 	       coalesce(n.spec_id::text, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then n.open_asks_total else 0 end,
@@ -303,12 +300,13 @@ func priorityPageAllQuery(source issueListingSource) string {
 	       i.closed_at
 	from (
 		select p.key, p.place, p.spec_id,
-		       coalesce(blockers.keys, '{}') as blockers_keys,
+		       coalesce(blockers.keys, '{}') as blockers_keys, coalesce(blockers.unmet, '{}') as blockers_unmet,
 		       ` + advSelect + `,
 		       coalesce(open_asks.total, 0) as open_asks_total,
 		       coalesce(progress.children_done, 0) as children_done,
 		       coalesce(progress.children_total, 0) as children_total
 		from priority_page p
+		` + priorityPageBlockersJoin + `
 		` + narrowJoins + `
 		offset 0
 	) n

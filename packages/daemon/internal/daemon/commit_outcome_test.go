@@ -98,7 +98,7 @@ func newReconcileRig(t *testing.T) *reconcileRig {
 	t.Helper()
 	direct, faulted, fault := faultedPools(t)
 	logged, log := watchedLog()
-	listing := []dispatch.IssueSummary{{Key: listedRoot, ResolvedRepo: "acme/widgets", Title: listedRoot, Status: "todo", Rank: "A", HandedOver: true, LastSeq: 1}}
+	listing := []dispatch.IssueSummary{{Key: listedRoot, ResolvedRepo: "acme/widgets", Title: listedRoot, Status: "todo", Rank: "A", HandedOver: true, Eligible: new(true), LastSeq: 1}}
 	client := &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, shown: map[string]dispatch.Issue{}, listing: listing}
 	w := catchUpRigOn(t, faulted, client, 1, log)
 	w.consumers = bootClaimConsumers(t, direct)
@@ -106,7 +106,6 @@ func newReconcileRig(t *testing.T) *reconcileRig {
 	putOutboxIssue(t, direct, record.NewStore(), record.Issue{Key: listedRoot, Tree: listedRoot, Project: "CAPTURE", Title: listedRoot,
 		Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", LastDispatchSeq: 1})
-	seedFixtureRank(t, direct, "CAPTURE", nil, []string{listedRoot}, []string{listedRoot})
 	return &reconcileRig{direct: direct, fault: fault, logged: logged, w: w, listing: listing}
 }
 
@@ -316,7 +315,7 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 	direct, faulted, fault := faultedPools(t)
 	logged, log := watchedLog()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
+	admission := admit.New(record.NewStore(), engine, 2, "CAPTURE", log)
 	if err := store.Transact(context.Background(), direct, func(ctx context.Context, tx pgx.Tx) error {
 		for _, seed := range []struct{ key, rank string }{{"LEGION-HELD", "A"}, {"LEGION-NEXT", "B"}} {
 			if err := recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
@@ -337,8 +336,6 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 	if !admission.Held() {
 		t.Fatal("Held() = false after the reconcile read a record behind Dispatch, want it held")
 	}
-	seedFixtureRank(t, direct, "CAPTURE", nil, []string{"LEGION-HELD", "LEGION-NEXT"}, []string{"LEGION-HELD", "LEGION-NEXT"})
-
 	const id = "dispatch-position:CAPTURE:test-boot:1:1000:0:true"
 	idle := intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: true}
 	fired := fault.Cut(faultMatch, testdb.CutAfterCommitRefusing)
@@ -358,7 +355,9 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 
 	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
 		"the hold to clear once the store says the release committed", func() bool { return !admission.Held() })
-	if lines := releaseLogLines(logged, slotTakenMessage); len(lines) != 1 || !strings.Contains(lines[0], "issue=LEGION-HELD") {
-		t.Fatalf("slot taken lines = %q, want one naming LEGION-HELD: the release admits the root it held, once", lines)
+	if lines := releaseLogLines(logged, slotTakenMessage); len(lines) != 2 ||
+		!strings.Contains(lines[0], "issue=LEGION-NEXT") || !strings.Contains(lines[1], "issue=LEGION-HELD") {
+		t.Fatalf("slot taken lines = %q, want LEGION-NEXT's while the hold stands and then LEGION-HELD's, once: a held root keeps its place while the root behind it takes a free slot, and the release admits the root it held",
+			lines)
 	}
 }

@@ -8,11 +8,12 @@ import (
 
 type StartedWait struct {
 	Issues    []string
+	Blocked   bool
 	WaitingOn string
 }
 
 func (w StartedWait) Waits() bool {
-	return len(w.Issues) > 0 || w.WaitingOn != ""
+	return w.Blocked || len(w.Issues) > 0 || w.WaitingOn != ""
 }
 
 func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue,

@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -127,7 +126,7 @@ func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, r
 
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
+	applyFact(r.t, r.pool, "test", id, reportedByDispatch(fact), r.handlers...)
 }
 
 func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
@@ -137,6 +136,9 @@ func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 
 func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 	r.t.Helper()
+	if issue.Eligible == nil {
+		issue.Eligible = new(len(issue.BlockedBy) == 0)
+	}
 	r.dispatch.issue = issue
 	event := intake.OwnStatusWrite(issue, "", "")
 	fact := intake.ObservedIssue(issue)
@@ -144,12 +146,20 @@ func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 	r.apply(id, fact)
 }
 
+func reportedByDispatch(fact intake.Fact) intake.Fact {
+	issue, isIssue := fact.(intake.DispatchIssue)
+	if !isIssue || issue.Eligible != nil {
+		return fact
+	}
+	issue.Eligible = new(true)
+	return issue
+}
+
 func (r *childArchitectRig) drain() {
 	r.t.Helper()
 	began := time.Now().UTC()
 	for range 8 {
 		settleOwedPasses(r.t, r.pool, r.handlers...)
-		testrank.Drain(r.t, r.pool, r.handlers...)
 		due, err := r.runner.listDue(r.ctx, "", nil, time.Now().UTC())
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)
@@ -281,7 +291,7 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		rig.apply("blocker-works", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "in_progress",
 			Title: doorBlocker, Rank: "Z"})
 		rig.apply("held-child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-			Title: doorChild, Parent: doorRoot, Rank: "V", Blockers: []string{doorBlocker}})
+			Title: doorChild, Parent: doorRoot, Rank: "V", Eligible: new(false)})
 		if starts := rig.architectStarts(doorChild); starts != 0 {
 			t.Fatalf("the held child's entry queued %d architect starts, want none until its first phase starts", starts)
 		}
@@ -294,6 +304,7 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		}
 		rig.apply("blocker-done", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done",
 			Title: doorBlocker, Rank: "Z"})
+		rig.apply("child-eligible", intake.DispatchEligibility{Key: doorChild, Seq: 4, Eligible: true})
 		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
 			t.Fatalf("the child stands at %s once %s is done, want planning", got.Phase, doorBlocker)
 		}
@@ -340,7 +351,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
-			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
+			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, false)
 			var started, waiting []record.Notice
 			for _, notice := range rig.noticesTo(tc.above) {
 				if notice.Kind == want.Kind {

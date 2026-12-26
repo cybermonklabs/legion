@@ -27,7 +27,11 @@ func applyOwnersCall(t *testing.T, pool *pgxpool.Pool, admission *Admission, id 
 	t.Helper()
 	result, err := applyRankedFact(t, context.Background(), pool, "api", id, asRead(t, pool, fact), admission.engine, admission)
 	if err != nil || result.Refusal != nil || result.Unspent || result.Duplicate {
-		t.Fatalf("apply %s = %+v (%v), want it taken", id, result, err)
+		var refusal intake.Refusal
+		if result.Refusal != nil {
+			refusal = *result.Refusal
+		}
+		t.Fatalf("apply %s = %+v, refusal %+v (%v), want it taken", id, result, refusal, err)
 	}
 }
 
@@ -154,6 +158,7 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 		assertWaitsForItsFirstStep(t, pool, pathsChild, "while the issue it waits on is open")
 		applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 			Status: "done", Title: blocker, Rank: "Z"}, engineStub{})
+		eligibility(t, pool, admission, "child-eligible", pathsChild, 6, true)
 		assertStartsItsFirstStepOnce(t, pool, pathsChild)
 	})
 

@@ -50,7 +50,7 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 		Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	factCtx := engine.OpenFact(ctx)
 	if err := store.TransactScoped(factCtx, pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
+		if err := engine.StartFirstPhase(ctx, tx, issue, false); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)

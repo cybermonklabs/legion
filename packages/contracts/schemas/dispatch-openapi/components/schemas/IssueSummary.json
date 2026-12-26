@@ -84,6 +84,9 @@
         "string"
       ]
     },
+    "eligible": {
+      "type": "boolean"
+    },
     "key": {
       "type": "string"
     },
@@ -195,6 +198,12 @@
     },
     "title": {
       "type": "string"
+    },
+    "unmet_blockers": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "updated_at": {
       "format": "date-time",

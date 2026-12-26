@@ -89,7 +89,6 @@ go_test(
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
-        "//packages/daemon/internal/testrank",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",

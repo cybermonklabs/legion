@@ -75,7 +75,7 @@ type statesProof struct {
 	cases       []statesCase
 	issues      map[string][]*statesIssue
 	dispatchEnv []string
-	windows     map[string]*rankWindow
+	windows     map[string]*mergeWindowRig
 	land        *statesLandGitHub
 	pane        *statesTesterPane
 	current     string

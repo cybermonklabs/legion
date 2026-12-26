@@ -78,9 +78,9 @@ func (s *Store) IssueRevisions(ctx context.Context, repo string, issues []string
 
 // revisionQuietEvents is the event types, as LIKE patterns, that IssueRevisions does not count:
 // asks, comments, messages, threads, subscriptions, people's own state, handoffs, claims, role
-// holders and deliveries of a role. None changes an issue's results, documents, plans, links,
-// check states or design gate.
+// holders, a role's failed exits and deliveries of a role. None changes an issue's results,
+// documents, plans, links, check states or design gate.
 var revisionQuietEvents = []string{
 	"ask.%", "comment.%", "message.%", "thread.%", "subscription.%", "user\\_%", "handoff.%",
-	"decision.kept", "issue.claimed", "issue.released", "issue.role_holders_changed", "role.undelivered",
+	"decision.kept", "issue.claimed", "issue.released", "issue.role_holders_changed", "issue.role_failed", "role.undelivered",
 }

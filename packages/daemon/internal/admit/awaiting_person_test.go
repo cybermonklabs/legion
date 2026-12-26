@@ -80,7 +80,7 @@ func seedDispatchClaim(t *testing.T, pool *pgxpool.Pool, issue, holder string) {
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		if err := records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: issue, Project: testProject, Seq: 8,
-			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)}); err != nil {
+			Status: record.Carry("in_progress"), Parent: record.Carry(""), Eligible: record.Carry(true)}); err != nil {
 			t.Fatalf("record the Dispatch mirror of %s: %v", issue, err)
 		}
 		if err := records.PutDispatchClaim(context.Background(), tx, issue, holder, 9); err != nil {
@@ -160,7 +160,7 @@ func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 	}
 
 	answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
-	assertWaiting(t, pool, []string{"LEGION-300", "LEGION-208"})
+	assertWaiting(t, pool, []string{"LEGION-208", "LEGION-300"})
 
 	tick(t, pool, admission, "tick-2")
 	root := issue(t, pool, "LEGION-208")

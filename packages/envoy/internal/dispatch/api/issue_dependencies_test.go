@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,9 +23,12 @@ import (
 
 // blocked_by is an issue-to-issue dependency: create and PATCH replace its complete target
 // set, every issue payload exposes it, and list rows include it with the primary artifact id.
+// Each of them also says whether the issue is eligible: unmet_blockers, the targets that are not
+// done, sorted, and eligible exactly when that list is empty, so a link write moves eligibility in
+// the issue's own issue.updated with no status change.
 func TestIssueBlockedByRoundTrip(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database, _ := newTestServer(t, testServerOptions{})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -34,6 +38,14 @@ func TestIssueBlockedByRoundTrip(t *testing.T) {
 		Key               string   `json:"key"`
 		BlockedBy         []string `json:"blocked_by"`
 		PrimaryArtifactID string   `json:"primary_artifact_id"`
+		Eligible          *bool    `json:"eligible"`
+		UnmetBlockers     []string `json:"unmet_blockers"`
+	}
+	requireEligibility := func(what string, got issueRead, eligible bool, unmet []string) {
+		t.Helper()
+		if got.Eligible == nil || *got.Eligible != eligible || got.UnmetBlockers == nil || !slices.Equal(got.UnmetBlockers, unmet) {
+			t.Errorf("%s says eligible %v and unmet_blockers %#v, want %t and %#v", what, got.Eligible, got.UnmetBlockers, eligible, unmet)
+		}
 	}
 	create := func(title string, fields map[string]any) issueRead {
 		t.Helper()
@@ -54,14 +66,23 @@ func TestIssueBlockedByRoundTrip(t *testing.T) {
 	if !slices.Equal(dependent.BlockedBy, want) {
 		t.Fatalf("created blocked_by = %v, want %v", dependent.BlockedBy, want)
 	}
+	requireEligibility("the create's answer", dependent, false, want)
+	requireEligibility("the create's answer of a first blocker with none of its own", first, true, []string{})
 
 	detail := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+dependent.Key, nil, "alice")
 	if detail.Code != http.StatusOK {
 		t.Fatalf("read issue: status=%d body=%s", detail.Code, detail.Body.String())
 	}
-	if got := decodeBody[issueRead](t, detail).BlockedBy; !slices.Equal(got, want) {
-		t.Fatalf("read blocked_by = %v, want %v", got, want)
+	read := decodeBody[issueRead](t, detail)
+	if !slices.Equal(read.BlockedBy, want) {
+		t.Fatalf("read blocked_by = %v, want %v", read.BlockedBy, want)
 	}
+	requireEligibility("the /api/v1 read", read, false, want)
+	v2 := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+dependent.Key, nil, "alice")
+	if v2.Code != http.StatusOK {
+		t.Fatalf("read issue on /api/v2: status=%d body=%s", v2.Code, v2.Body.String())
+	}
+	requireEligibility("the /api/v2 read", decodeBody[issueRead](t, v2), false, want)
 
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE", nil, "alice")
 	if listed.Code != http.StatusOK {
@@ -77,6 +98,7 @@ func TestIssueBlockedByRoundTrip(t *testing.T) {
 	if listedDependent == nil || !slices.Equal(listedDependent.BlockedBy, want) || listedDependent.PrimaryArtifactID == "" {
 		t.Fatalf("list row = %#v, want blocked_by=%v and a primary_artifact_id", listedDependent, want)
 	}
+	requireEligibility("the list row", *listedDependent, false, want)
 
 	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+dependent.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK {
@@ -102,19 +124,262 @@ func TestIssueBlockedByRoundTrip(t *testing.T) {
 		if !slices.Equal(payload.BlockedBy, want) {
 			t.Fatalf("issue.created blocked_by = %v, want %v", payload.BlockedBy, want)
 		}
+		requireEligibility("the issue.created", payload, false, want)
 	}
 	if !foundCreated {
 		t.Fatalf("issue events = %s, want issue.created", events.Body.String())
 	}
 
+	lastUpdate := func(what string) issueRead {
+		t.Helper()
+		var payload issueRead
+		var changed []string
+		if err := database.Pool.QueryRow(context.Background(), `
+			select payload, coalesce(payload->'changed', '[]'::jsonb) from events
+			where issue_key = $1 and type = 'issue.updated' order by seq desc limit 1
+		`, dependent.Key).Scan(&payload, &changed); err != nil {
+			t.Fatalf("read the issue.updated of %s: %v", what, err)
+		}
+		if slices.Contains(changed, "status") {
+			t.Errorf("the issue.updated of %s changed %v, want no status move", what, changed)
+		}
+		return payload
+	}
 	cleared := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+dependent.Key, map[string]any{
 		"blocked_by": []string{},
 	}, "alice")
 	if cleared.Code != http.StatusOK {
 		t.Fatalf("clear blocked_by: status=%d body=%s", cleared.Code, cleared.Body.String())
 	}
-	if got := decodeBody[issueRead](t, cleared).BlockedBy; len(got) != 0 {
-		t.Fatalf("patched blocked_by = %v, want []", got)
+	answer := decodeBody[issueRead](t, cleared)
+	if len(answer.BlockedBy) != 0 {
+		t.Fatalf("patched blocked_by = %v, want []", answer.BlockedBy)
+	}
+	requireEligibility("the clear's answer", answer, true, []string{})
+	requireEligibility("the clear's issue.updated", lastUpdate("the clear"), true, []string{})
+
+	added := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+dependent.Key, map[string]any{
+		"needs_add": []string{second.Key},
+	}, "alice")
+	if added.Code != http.StatusOK {
+		t.Fatalf("add %s back: status=%d body=%s", second.Key, added.Code, added.Body.String())
+	}
+	requireEligibility("the add's issue.updated", lastUpdate("the add"), false, []string{second.Key})
+}
+
+// Only done meets a blocker: a blocker closed short of done, as a child cancelled without delivery
+// is, still blocks. The dependent's read, its row of the issue list and its row of a priority's
+// list keep it ineligible with that blocker unmet, and the same blocker's status at done frees it.
+// Dispatch refuses writes to a closed issue, so the test sets both states in the store.
+func TestABlockerClosedShortOfDoneStillBlocks(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	keys := createListedIssues(t, handler, "CORE", 2)
+	blocker, dependent := keys[0], keys[1]
+	priority := createTestPriority(t, handler, map[string]any{
+		"id": "ship-the-dependent", "title": "Ship the dependent", "owner": "alice",
+	}, "alice").ID
+	setBlockerLinks(t, handler, dependent, blocker)
+	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+dependent, map[string]any{
+		"advances": []string{priority},
+	}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("make %s advance %s: status=%d body=%s", dependent, priority, response.Code, response.Body.String())
+	}
+	seedExec(t, database, "close "+blocker+" short of done", `update issues set closed_at = now() where key = $1`, blocker)
+	requireEligibility := func(what string, eligible bool, unmet []string) {
+		t.Helper()
+		for read, got := range map[string]model.IssueEligibility{
+			"the read":                readTestIssue(t, handler, dependent).IssueEligibility,
+			"the issue list's row":    listedIssue(t, handler, "/api/v1/issues?project=CORE", dependent).IssueEligibility,
+			"the priority list's row": listedIssue(t, handler, "/api/v1/issues?advances="+priority, dependent).IssueEligibility,
+		} {
+			if got.Eligible == nil || *got.Eligible != eligible || got.UnmetBlockers == nil || !slices.Equal(got.UnmetBlockers, unmet) {
+				t.Errorf("%s, %s of %s says eligible %v and unmet_blockers %#v, want %t and %#v",
+					what, read, dependent, got.Eligible, got.UnmetBlockers, eligible, unmet)
+			}
+		}
+	}
+	requireEligibility("with "+blocker+" closed short of done", false, []string{blocker})
+
+	seedExec(t, database, "mark "+blocker+" done", `update issues set status = 'done' where key = $1`, blocker)
+	requireEligibility("with "+blocker+" done", true, []string{})
+}
+
+type eligibilityNotice struct {
+	Type    string
+	Payload struct {
+		Key           string   `json:"key"`
+		Eligible      *bool    `json:"eligible"`
+		UnmetBlockers []string `json:"unmet_blockers"`
+	}
+	Notify bool
+	Xmin   string
+}
+
+func eventsAfterSeq(t *testing.T, database *store.Store, key string, seq int) []eligibilityNotice {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select type, payload, notify, xmin::text from events where issue_key = $1 and seq > $2 order by seq
+	`, key, seq)
+	if err != nil {
+		t.Fatalf("read the events of %s after %d: %v", key, seq, err)
+	}
+	notices, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (eligibilityNotice, error) {
+		var notice eligibilityNotice
+		err := row.Scan(&notice.Type, &notice.Payload, &notice.Notify, &notice.Xmin)
+		return notice, err
+	})
+	if err != nil {
+		t.Fatalf("read the events of %s after %d: %v", key, seq, err)
+	}
+	return notices
+}
+
+// A change of an issue's done-ness tells each issue it blocks that is not done, in the transaction
+// of that change, with one quiet issue.eligibility_changed on that issue: its key, eligible and its
+// unmet blockers after the change, as a read of it answers them. A done dependent is told nothing,
+// and a status move that leaves the blocker as done as it was tells nobody.
+func TestADoneMoveOfABlockerTellsEachOpenDependentItsEligibility(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	keys := createListedIssues(t, handler, "CORE", 5)
+	blocker, other, alone, both, finished := keys[0], keys[1], keys[2], keys[3], keys[4]
+	setBlockerLinks(t, handler, alone, blocker)
+	setBlockerLinks(t, handler, both, blocker, other)
+	setBlockerLinks(t, handler, finished, blocker)
+	setIssueStatus(t, handler, finished, "done")
+
+	move := func(status string) (map[string]int, string) {
+		t.Helper()
+		seq := map[string]int{}
+		for _, key := range keys {
+			seq[key] = issueLastSeq(t, database, key)
+		}
+		setIssueStatus(t, handler, blocker, status)
+		written := eventsAfterSeq(t, database, blocker, seq[blocker])
+		if len(written) == 0 {
+			t.Fatalf("the move of %s to %s appended no event on it", blocker, status)
+		}
+		return seq, written[0].Xmin
+	}
+	requireNotice := func(what, key string, seq int, xmin string, eligible bool, unmet []string) {
+		t.Helper()
+		written := eventsAfterSeq(t, database, key, seq)
+		if len(written) != 1 || written[0].Type != "issue.eligibility_changed" {
+			t.Errorf("%s appended %+v on %s, want one issue.eligibility_changed", what, written, key)
+			return
+		}
+		notice := written[0]
+		if notice.Payload.Key != key || notice.Payload.Eligible == nil || *notice.Payload.Eligible != eligible ||
+			notice.Payload.UnmetBlockers == nil || !slices.Equal(notice.Payload.UnmetBlockers, unmet) {
+			t.Errorf("%s told %s %+v, want key %s, eligible %t and unmet_blockers %#v", what, key, notice.Payload, key, eligible, unmet)
+		}
+		if notice.Notify {
+			t.Errorf("%s told %s with a notice that notifies, want it quiet", what, key)
+		}
+		if notice.Xmin != xmin {
+			t.Errorf("%s told %s in transaction %s, and moved the blocker in %s: want one transaction", what, key, notice.Xmin, xmin)
+		}
+		read := readTestIssue(t, handler, key)
+		if read.Eligible == nil || *read.Eligible != eligible || !slices.Equal(read.UnmetBlockers, unmet) {
+			t.Errorf("after %s the read of %s says eligible %v and unmet_blockers %#v, want %t and %#v",
+				what, key, read.Eligible, read.UnmetBlockers, eligible, unmet)
+		}
+	}
+	requireSilent := func(what string, seq map[string]int, silent ...string) {
+		t.Helper()
+		for _, key := range silent {
+			if written := eventsAfterSeq(t, database, key, seq[key]); len(written) != 0 {
+				t.Errorf("%s appended %+v on %s, want nothing", what, written, key)
+			}
+		}
+	}
+
+	seq, xmin := move("done")
+	requireNotice("the close of "+blocker, alone, seq[alone], xmin, true, []string{})
+	requireNotice("the close of "+blocker, both, seq[both], xmin, false, []string{other})
+	requireSilent("the close of "+blocker, seq, finished, other)
+
+	seq, xmin = move("todo")
+	requireNotice("the reopen of "+blocker, alone, seq[alone], xmin, false, []string{blocker})
+	requireNotice("the reopen of "+blocker, both, seq[both], xmin, false, slices.Sorted(slices.Values([]string{blocker, other})))
+	requireSilent("the reopen of "+blocker, seq, finished, other)
+
+	seq, _ = move("in_progress")
+	requireSilent("a move of "+blocker+" from todo to in_progress", seq, alone, both, finished, other)
+}
+
+// A close of a blocker appends a notice on each open issue it blocks, so it locks those issues with
+// the blocker itself, in owner lock order, as a board move locks the issue it moves with its
+// neighbours. The close is held once it has read the blocker under its first owner locks
+// (server.afterIssueLoad), and a board move of the dependent next to the blocker is sent beside it:
+// the move waits on an owner lock the close holds, holding none the close needs, and both writes
+// land, the dependent told it is eligible. The dependent sorts first in owner lock order, so a
+// close that locked it only after the blocker would find it held by the move, which holds it while
+// it waits for the blocker.
+func TestABlockerCloseDoesNotDeadlockWithABoardMoveOfItsDependentBesideIt(t *testing.T) {
+	t.Parallel()
+	var holding atomic.Pointer[string]
+	held, release := make(chan struct{}), make(chan struct{})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, afterIssueLoad: func(_ context.Context, key string) {
+		if want := holding.Load(); want != nil && *want == key && holding.CompareAndSwap(want, nil) {
+			close(held)
+			<-release
+		}
+	}})
+	keys := createListedIssues(t, handler, "CORE", 2)
+	rows, err := database.Pool.Query(context.Background(), `select key from unnest($1::text[]) as key order by hashtext('issue:' || key)`, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordered, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	dependent, blocker := ordered[0], ordered[1]
+	requireOwnerLockOrder(t, database, dependent, blocker)
+	setBlockerLinks(t, handler, dependent, blocker)
+	seq := issueLastSeq(t, database, dependent)
+
+	holding.Store(&blocker)
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	go func() {
+		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+blocker, map[string]string{"status": "done"}, "alice")
+	}()
+	testwait.Receive(t, "the close of the blocker to hold its first owner locks", held)
+	go func() {
+		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+dependent, map[string]any{
+			"rank": map[string]string{"after": blocker},
+		}, "alice")
+	}()
+	testwait.Until(t, "the board move to wait on an owner lock the held close holds (the owner-lock waiters while it has not)", func() (int, bool) {
+		waiting, _ := storetest.OwnerLockWaiters(t, database)
+		return waiting, waiting >= 1
+	})
+	close(release)
+	for range 2 {
+		if response := awaitResponse(t, responses); response.Code != http.StatusOK {
+			t.Errorf("a close of a blocker beside a board move of its dependent next to it: %d %s", response.Code, response.Body.String())
+		}
+	}
+	if status := readTestIssue(t, handler, blocker).Status; status != "done" {
+		t.Errorf("%s is %s after its close, want done", blocker, status)
+	}
+	var told bool
+	for _, event := range eventsAfterSeq(t, database, dependent, seq) {
+		if event.Type == "issue.eligibility_changed" {
+			told = event.Payload.Eligible != nil && *event.Payload.Eligible && len(event.Payload.UnmetBlockers) == 0
+		}
+	}
+	if !told {
+		t.Errorf("%s holds no issue.eligibility_changed saying it is eligible after the close of %s: %+v", dependent, blocker, eventsAfterSeq(t, database, dependent, seq))
+	}
+	issues := map[string]model.Issue{}
+	for _, key := range keys {
+		issues[key] = readTestIssue(t, handler, key)
+	}
+	if !(issues[blocker].Rank < issues[dependent].Rank) {
+		t.Errorf("the board move did not put %s after %s: %q, %q", dependent, blocker, issues[blocker].Rank, issues[dependent].Rank)
 	}
 }
 

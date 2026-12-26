@@ -8,97 +8,65 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestUnfinishedHoldsOnEveryBlockerThatIsNotDone(t *testing.T) {
+func TestWaitsIsDispatchsEligibilityAndHoldsAnIssueItHasNotReported(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		rows map[string]Row
-		key  string
-		want []string
+		name  string
+		rows  map[string]Row
+		key   string
+		waits bool
 	}{
 		{
-			name: "done is the Dispatch status done, exactly",
+			name: "an issue Dispatch reports not eligible, whatever the mirror says of its blockers",
 			rows: map[string]Row{
-				"LEGION-900": {Status: "todo", Blockers: []string{"LEGION-901", "LEGION-902", "LEGION-903", "LEGION-904"}},
-				"LEGION-901": {Status: "done"},
-				"LEGION-902": {Status: "backlog"},
-				"LEGION-903": {Status: "icebox"},
-				"LEGION-904": {Status: "in_progress"},
+				"LEGION-900": {Status: "todo", Eligible: false, Known: true},
+				"LEGION-901": {Status: "done", Eligible: true, Known: true},
 			},
-			key:  "LEGION-900",
-			want: []string{"LEGION-902", "LEGION-903", "LEGION-904"},
+			key:   "LEGION-900",
+			waits: true,
 		},
-		{
-			name: "a blocker with no row of its own is not done",
-			rows: map[string]Row{
-				"LEGION-900": {Status: "todo", Blockers: []string{"LEGION-901", "LEGION-902"}},
-				"LEGION-902": {Status: "done"},
-			},
-			key:  "LEGION-900",
-			want: []string{"LEGION-901"},
-		},
-		{
-			name: "a key with no row of its own waits on nothing",
-			rows: map[string]Row{"LEGION-901": {Status: "todo"}},
-			key:  "LEGION-900",
-			want: []string{},
-		},
-		{
-			name: "nothing unfinished is an empty answer",
-			rows: map[string]Row{
-				"LEGION-900": {Status: "todo", Blockers: []string{"LEGION-901", "LEGION-902"}},
-				"LEGION-901": {Status: "done"},
-				"LEGION-902": {Status: "done"},
-			},
-			key:  "LEGION-900",
-			want: []string{},
-		},
+		{name: "an issue Dispatch reports eligible", rows: map[string]Row{"LEGION-900": {Status: "todo", Eligible: true, Known: true}}, key: "LEGION-900"},
+		{name: "a row whose eligibility Dispatch has not reported", rows: map[string]Row{"LEGION-900": {Status: "todo"}}, key: "LEGION-900", waits: true},
+		{name: "a key with no row of its own", rows: map[string]Row{"LEGION-901": {Status: "todo", Known: true}}, key: "LEGION-900"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := Unfinished(tc.rows, tc.key)
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("Unfinished(%s) = %#v, want %#v in the row's own order", tc.key, got, tc.want)
+			if waits := Waits(tc.rows, tc.key); waits != tc.waits {
+				t.Fatalf("Waits(%s) = %t, want %t", tc.key, waits, tc.waits)
 			}
 		})
 	}
 }
 
-func TestUnfinishedOfJudgesAListWhoseIssueHasNoRow(t *testing.T) {
-	rows := map[string]Row{"LEGION-901": {Status: "done"}, "LEGION-902": {Status: "in_progress"}}
-	if got, want := UnfinishedOf(rows, []string{"LEGION-901", "LEGION-902", "LEGION-903"}), []string{"LEGION-902", "LEGION-903"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("UnfinishedOf = %#v, want %#v in the list's own order", got, want)
-	}
-	if got := UnfinishedOf(rows, nil); got == nil || len(got) != 0 {
-		t.Fatalf("UnfinishedOf of no blockers = %#v, want an empty list", got)
-	}
-}
-
 func TestRowsIndexesTheProjectByKey(t *testing.T) {
 	rows := Rows([]record.DispatchIssueRow{
-		{Key: "LEGION-900", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-901"}, Seq: 2},
-		{Key: "LEGION-901", Project: "LEGION", Status: "done", Blockers: []string{}, Seq: 1},
+		{Key: "LEGION-900", Project: "LEGION", Status: "todo", Eligible: new(false), Seq: 2, Place: 3, Placed: true},
+		{Key: "LEGION-901", Project: "LEGION", Status: "done", Seq: 1},
 	})
 	want := map[string]Row{
-		"LEGION-900": {Status: "todo", Blockers: []string{"LEGION-901"}, Seq: 2},
-		"LEGION-901": {Status: "done", Blockers: []string{}, Seq: 1},
+		"LEGION-900": {Status: "todo", Eligible: false, Known: true, Seq: 2, Place: 3, Placed: true},
+		"LEGION-901": {Status: "done", Seq: 1},
 	}
 	if !reflect.DeepEqual(rows, want) {
 		t.Fatalf("Rows = %#v, want %#v", rows, want)
 	}
-	if got := Unfinished(rows, "LEGION-900"); len(got) != 0 {
-		t.Fatalf("Unfinished of an issue whose only blocker is done = %#v, want none", got)
+	if !Waits(rows, "LEGION-900") {
+		t.Fatal("an issue Dispatch reports not eligible does not wait, want it waiting on Dispatch's report alone")
+	}
+	if place, placed := Place(rows)("LEGION-900"); place != 3 || !placed {
+		t.Fatalf("the place of LEGION-900 = %d, %t; want 3 in Dispatch's order", place, placed)
+	}
+	if _, placed := Place(rows)("LEGION-901"); placed {
+		t.Fatal("LEGION-901, which Dispatch's order leaves out, is placed")
 	}
 }
 
 func TestBlockedListsTheWaitingRootsAndTheHeldChildrenByKey(t *testing.T) {
 	rows := map[string]Row{
-		"LEGION-211": {Status: "todo", Blockers: []string{"LEGION-300"}},
-		"LEGION-212": {Status: "todo", Blockers: []string{"LEGION-301"}},
-		"LEGION-213": {Status: "todo", Blockers: []string{"LEGION-302"}},
-		"LEGION-209": {Status: "todo", Blockers: []string{"LEGION-300", "LEGION-303"}},
-		"LEGION-214": {Status: "todo", Blockers: []string{"LEGION-303"}},
-		"LEGION-300": {Status: "in_progress"},
-		"LEGION-301": {Status: "in_progress"},
-		"LEGION-303": {Status: "done"},
+		"LEGION-211": {Status: "todo", Known: true},
+		"LEGION-212": {Status: "todo", Known: true},
+		"LEGION-213": {Status: "todo", Known: true},
+		"LEGION-209": {Status: "todo", Known: true},
+		"LEGION-214": {Status: "todo", Eligible: true, Known: true},
+		"LEGION-216": {Status: "todo"},
 	}
 	issues := []record.Issue{
 		{Key: "LEGION-208", Tree: "LEGION-208", Phase: phase.Implementing},
@@ -108,6 +76,7 @@ func TestBlockedListsTheWaitingRootsAndTheHeldChildrenByKey(t *testing.T) {
 		{Key: "LEGION-211", Tree: "LEGION-211", Phase: phase.Admitted},
 		{Key: "LEGION-212", Tree: "LEGION-212", Phase: phase.Testing},
 		{Key: "LEGION-213", Tree: "LEGION-213", Phase: phase.Admitted},
+		{Key: "LEGION-216", Tree: "LEGION-208", Phase: phase.Admitted},
 	}
 	line := []record.LineEntry{
 		{Issue: issues[4], Kind: record.LineQueuedRoot},
@@ -115,13 +84,9 @@ func TestBlockedListsTheWaitingRootsAndTheHeldChildrenByKey(t *testing.T) {
 		{Issue: issues[6], Kind: record.LineQueuedRoot},
 	}
 
-	want := []record.BlockedIssue{
-		{Issue: "LEGION-209", BlockedBy: []string{"LEGION-300"}},
-		{Issue: "LEGION-211", BlockedBy: []string{"LEGION-300"}},
-		{Issue: "LEGION-213", BlockedBy: []string{"LEGION-302"}},
-	}
+	want := []record.BlockedIssue{{Issue: "LEGION-209"}, {Issue: "LEGION-211"}, {Issue: "LEGION-213"}, {Issue: "LEGION-216"}}
 	if got := Blocked(rows, issues, line, record.LineFacts{}); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Blocked = %#v, want %#v by issue key", got, want)
+		t.Fatalf("Blocked = %#v, want %#v by issue key, each naming no blocker: the daemon keeps Dispatch's eligibility alone", got, want)
 	}
 }
 
@@ -133,14 +98,14 @@ func TestBlockedIsEmptyWhenNothingWaitsOnALink(t *testing.T) {
 }
 
 func TestAStartedIssuePastItsReviewWaitsOnNothing(t *testing.T) {
-	rows := Rows([]record.DispatchIssueRow{{Key: "LEGION-9", Status: "in_progress"}})
+	rows := map[string]Row{}
 	for _, tc := range []struct {
 		at   phase.Phase
 		from phase.Phase
-		want []string
+		want bool
 	}{
-		{at: phase.Implementing, want: []string{"LEGION-9"}},
-		{at: phase.Held, from: phase.Reviewing, want: []string{"LEGION-9"}},
+		{at: phase.Implementing, want: true},
+		{at: phase.Held, from: phase.Reviewing, want: true},
 		{at: phase.Accepting},
 		{at: phase.Held, from: phase.Accepting},
 		{at: phase.Retro},
@@ -150,20 +115,19 @@ func TestAStartedIssuePastItsReviewWaitsOnNothing(t *testing.T) {
 		if tc.from != "" {
 			issue.Hold = &record.Hold{From: tc.from, Reason: record.HoldEscalated}
 		}
-		rows["LEGION-1"] = Row{Status: "in_progress", Blockers: []string{"LEGION-9"}}
-		if got := waitsOf(rows, issue, record.LineFacts{}).Issues; !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("an issue in %s (held from %q) waits on %v, want %v", tc.at, tc.from, got, tc.want)
+		rows["LEGION-1"] = Row{Status: "in_progress", Known: true}
+		if got := waitsOf(rows, issue, record.LineFacts{}).Blocked; got != tc.want {
+			t.Errorf("an issue in %s (held from %q) waits on its blockers %t, want %t", tc.at, tc.from, got, tc.want)
 		}
 	}
 }
 
-func TestBlockedKeepsTheCycleOfAChildBothDecidersName(t *testing.T) {
+func TestBlockedNamesAParentsOpenChildrenAndNoBlockerOfAChildDispatchHolds(t *testing.T) {
 	parent := "LEGION-10"
 	rows := Rows([]record.DispatchIssueRow{
-		{Key: "LEGION-11", Status: "todo", Blockers: []string{"LEGION-10"}},
-		{Key: "LEGION-12", Status: "todo", Blockers: []string{"LEGION-900"}},
-		{Key: "LEGION-10", Status: "todo"},
-		{Key: "LEGION-900", Status: "todo"},
+		{Key: "LEGION-11", Status: "todo", Eligible: new(false)},
+		{Key: "LEGION-12", Status: "todo", Eligible: new(true)},
+		{Key: "LEGION-10", Status: "todo", Eligible: new(true)},
 	})
 	issues := []record.Issue{
 		{Key: "LEGION-10", Tree: "LEGION-10", Phase: phase.Admitted, Status: "todo"},
@@ -171,15 +135,14 @@ func TestBlockedKeepsTheCycleOfAChildBothDecidersName(t *testing.T) {
 		{Key: "LEGION-12", Tree: "LEGION-10", Parent: &parent, Phase: phase.Admitted, Status: "todo"},
 	}
 	facts := record.LineFacts{ChildWaits: map[string]record.ChildWait{parent: {Parent: parent, Open: []record.OpenChild{
-		{Key: "LEGION-11", Status: "todo", Released: true, Cycle: parent},
+		{Key: "LEGION-11", Status: "todo", Released: true},
 		{Key: "LEGION-12", Status: "todo", Released: true},
 	}}}}
 	want := []record.BlockedIssue{
 		{Issue: "LEGION-10", BlockedBy: []string{"LEGION-11", "LEGION-12"}},
-		{Issue: "LEGION-11", BlockedBy: []string{"LEGION-10"}, Cycle: parent},
-		{Issue: "LEGION-12", BlockedBy: []string{"LEGION-900"}},
+		{Issue: "LEGION-11"},
 	}
 	if got := Blocked(rows, issues, nil, facts); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Blocked = %#v, want %#v: the child's link row and its cycle row merged into one row that names the cycle", got, want)
+		t.Fatalf("Blocked = %#v, want %#v: the parent named with its open children, the child Dispatch reports not eligible with no blocker named", got, want)
 	}
 }

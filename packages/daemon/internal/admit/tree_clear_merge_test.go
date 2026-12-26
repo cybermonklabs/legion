@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -88,12 +89,13 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 			starts := treeClearMergerStarts(t, pool, top)
 			told := treeClearNotices(t, pool, top)
 			completed := !treeClearMergerCompletedAt(t, pool).IsZero()
-			t.Logf("after the reset: root generation %d in %s, slot %t, members owed %t; #%d held %t (%s); member %s in %s at generation %d, status %s; "+
+			waiting := slices.Contains(waitingLine(t, pool, testProject, nil), tcRoot)
+			t.Logf("after the reset: root generation %d in %s, slot %t, in the line %t; #%d held %t (%s); member %s in %s at generation %d, status %s; "+
 				"merger row completed %t; merger starts before the todo %d, queued by it %+v; notices queued by it %v",
-				root.Generation, root.Phase, holdsSlot(t, pool, tcRoot), root.MembersOwed, tcPull, held, state, member.Key, member.Phase,
+				root.Generation, root.Phase, holdsSlot(t, pool, tcRoot), waiting, tcPull, held, state, member.Key, member.Phase,
 				member.Generation, member.Status, completed, len(mergerStartsBefore), starts, told)
-			if member.Phase == phase.Merging && !held && len(starts) == 0 && len(told) == 0 && !root.MembersOwed {
-				t.Fatalf("%s stands at its merge with #%d gone, its merger's row completed %t and nothing owed: no merger start, no notice, no members' return",
+			if member.Phase == phase.Merging && !held && len(starts) == 0 && len(told) == 0 && !waiting {
+				t.Fatalf("%s stands at its merge with #%d gone, its merger's row completed %t and nothing to come: no merger start, no notice, no root waiting for the admission that starts its members",
 					tcMember, tcPull, completed)
 			}
 			mergerAt, mergerNoDecision := treeClearRowState(t, pool, claim.RoleMerger)
@@ -119,19 +121,18 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 			if !tc.waits {
 				return
 			}
-			if holdsSlot(t, pool, tcRoot) || !root.MembersOwed || len(starts) != 0 {
-				t.Fatalf("premise: the re-admitted %s holds a slot %t, owes its members %t, with merger starts %+v; want it waiting in the line, owing them, none started",
-					tcRoot, holdsSlot(t, pool, tcRoot), root.MembersOwed, starts)
+			if holdsSlot(t, pool, tcRoot) || !waiting || len(starts) != 0 {
+				t.Fatalf("premise: the re-admitted %s holds a slot %t, waits in the line %t, with merger starts %+v; want it waiting in the line, none started",
+					tcRoot, holdsSlot(t, pool, tcRoot), waiting, starts)
 			}
 			applyFact(t, pool, admission, "waiting-done", intake.DispatchIssue{Key: tcWaiting, ResolvedRepo: "acme/widgets", Seq: 2,
 				Type: "issue.updated", Status: "done", Title: tcWaiting, Rank: "A"})
-			root = issue(t, pool, tcRoot)
 			starts = treeClearMergerStarts(t, pool, top)
-			t.Logf("after %s's done: root slot %t, members owed %t; merger starts queued since the todo %+v",
-				tcWaiting, holdsSlot(t, pool, tcRoot), root.MembersOwed, starts)
-			if !holdsSlot(t, pool, tcRoot) || root.MembersOwed || len(starts) == 0 {
-				t.Fatalf("after %s's done the root holds a slot %t and owes its members %t, with merger starts %+v; want it promoted and %s's merger started",
-					tcWaiting, holdsSlot(t, pool, tcRoot), root.MembersOwed, starts, tcMember)
+			t.Logf("after %s's done: root slot %t; merger starts queued since the todo %+v",
+				tcWaiting, holdsSlot(t, pool, tcRoot), starts)
+			if !holdsSlot(t, pool, tcRoot) || len(starts) == 0 {
+				t.Fatalf("after %s's done the root holds a slot %t, with merger starts %+v; want it admitted and %s's merger started",
+					tcWaiting, holdsSlot(t, pool, tcRoot), starts, tcMember)
 			}
 		})
 	}

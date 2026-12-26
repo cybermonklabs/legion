@@ -1,10 +1,16 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -475,5 +481,123 @@ func clearLegacyRoleHolderFold(t *testing.T, database *store.Store, issue string
 	}
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatalf("commit clearing legacy fold: %v", err)
+	}
+}
+
+type roleFailedEvent struct {
+	Payload model.IssueRoleFailedEventPayload
+	Notify  bool
+	Actor   model.Actor
+}
+
+func roleFailedEvents(t *testing.T, database *store.Store, issue string) []roleFailedEvent {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select payload, notify, actor from events where issue_key = $1 and type = 'issue.role_failed' order by seq
+	`, issue)
+	if err != nil {
+		t.Fatalf("read the issue.role_failed events of %s: %v", issue, err)
+	}
+	failed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (roleFailedEvent, error) {
+		var event roleFailedEvent
+		err := row.Scan(&event.Payload, &event.Notify, &event.Actor)
+		return event, err
+	})
+	if err != nil {
+		t.Fatalf("read the issue.role_failed events of %s: %v", issue, err)
+	}
+	return failed
+}
+
+// A publication of the role-holder session set may name failures, each a failed or unproductive
+// exit of an agent of the issue. Dispatch appends one quiet issue.role_failed for each failure whose
+// id no issue.role_failed of the issue names yet, in the publication's transaction and as the
+// daemon, also when the set of holders is the one already stored: a publication that changes no
+// holder writes nothing only when it names no new failure. The answer is the stored set either way.
+// A failure sent again and a publication without failures append nothing. A failure with no id, an
+// id over 256 bytes or named twice, a role outside the grammar, a cause over 2000 bytes or no time is
+// refused 400 INVALID_ROLE_HOLDER, and nothing is appended.
+func TestARoleHolderPublicationAppendsEachNewFailureOnce(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := roleHolderIssue(t, handler)
+	holders := []issueRoleHolderSetEntry{{Role: "architect", Session: "ses-arch", Claim: claimTokenOf(issue, "architect"), WorksStep: true}}
+	stored := publishRoleHolderSessionSet(t, handler, issue, holders)
+	changes := len(roleHolderEvents(t, handler, issue))
+	at := time.Date(2026, 12, 25, 6, 0, 0, 123456789, time.UTC)
+	failure := func(kind, session string) map[string]any {
+		return map[string]any{
+			"id": claimTokenOf(issue, "architect") + ":" + kind + ":" + at.Format(time.RFC3339Nano), "role": "architect",
+			"session": session, "cause": "the " + kind + " of the architect", "at": at.Format(time.RFC3339Nano),
+		}
+	}
+	death, start := failure("death", "ses-arch"), failure("start", "")
+	publish := func(failures ...map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		body := map[string]any{"holders": holders, "actor": daemonSessionOf("ACME")}
+		if failures != nil {
+			body["failures"] = failures
+		}
+		return bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set", body)
+	}
+	requireFailures := func(what string, response *httptest.ResponseRecorder, want ...map[string]any) {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s, want 200", what, response.Code, response.Body.String())
+		}
+		answered := decodeBody[issueRoleHolderSet](t, response)
+		if len(answered.Holders) != 1 || answered.Holders[0].Session != "ses-arch" || !answered.Holders[0].RecordedAt.Equal(stored.Holders[0].RecordedAt) {
+			t.Errorf("%s answered %+v, want the stored set %+v", what, answered.Holders, stored.Holders)
+		}
+		failed := roleFailedEvents(t, database, issue)
+		if len(failed) != len(want) {
+			t.Fatalf("%s: %s holds %d issue.role_failed events %+v, want %d", what, issue, len(failed), failed, len(want))
+		}
+		for index, event := range failed {
+			expected := model.IssueRoleFailedEventPayload{
+				Key: issue, ID: want[index]["id"].(string), Role: "architect", Session: want[index]["session"].(string),
+				Cause: want[index]["cause"].(string), At: at,
+			}
+			if event.Payload.Key != expected.Key || event.Payload.ID != expected.ID || event.Payload.Role != expected.Role ||
+				event.Payload.Session != expected.Session || event.Payload.Cause != expected.Cause || !event.Payload.At.Equal(at) {
+				t.Errorf("%s: event %d is %+v, want %+v", what, index, event.Payload, expected)
+			}
+			if event.Notify || event.Actor.Kind != "session" || event.Actor.ID != "legion-daemon:ACME" {
+				t.Errorf("%s: event %d notifies %t as %s:%s, want a quiet event of session legion-daemon:ACME", what, index, event.Notify, event.Actor.Kind, event.Actor.ID)
+			}
+		}
+		if got := len(roleHolderEvents(t, handler, issue)); got != changes {
+			t.Errorf("%s: %s holds %d issue.role_holders_changed, want the %d from before: the set did not change", what, issue, got, changes)
+		}
+	}
+
+	requireFailures("the stored set with a new failure", publish(death), death)
+	requireFailures("the same failure again", publish(death), death)
+	requireFailures("the stored set with no failure", publish(), death)
+	requireFailures("the failure sent before and a new one", publish(death, start), death, start)
+
+	noAt := failure("death", "ses-arch")
+	noAt["id"] = "no-time"
+	delete(noAt, "at")
+	refused := map[string]map[string]any{
+		"an empty id":          {"id": "", "role": "architect", "session": "", "cause": "", "at": at.Format(time.RFC3339Nano)},
+		"an id over 256 bytes": {"id": strings.Repeat("x", 257), "role": "architect", "session": "", "cause": "", "at": at.Format(time.RFC3339Nano)},
+		"a role of no issue":   {"id": "controller-failed", "role": "controller", "session": "", "cause": "", "at": at.Format(time.RFC3339Nano)},
+		"a cause over 2000":    {"id": "long-cause", "role": "architect", "session": "", "cause": strings.Repeat("c", 2001), "at": at.Format(time.RFC3339Nano)},
+		"a failure with no at": noAt,
+	}
+	for name, bad := range refused {
+		response := publish(bad)
+		if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_ROLE_HOLDER" {
+			t.Errorf("%s: status=%d body=%s, want 400 INVALID_ROLE_HOLDER", name, response.Code, response.Body.String())
+		}
+	}
+	twice := failure("death", "ses-other")
+	twice["id"] = "twice"
+	if response := publish(twice, twice); response.Code != http.StatusBadRequest {
+		t.Errorf("an id named twice: status=%d body=%s, want 400 INVALID_ROLE_HOLDER", response.Code, response.Body.String())
+	}
+	if failed := roleFailedEvents(t, database, issue); len(failed) != 2 {
+		t.Errorf("%s holds %d issue.role_failed events after the refusals, want the 2 from before", issue, len(failed))
 	}
 }

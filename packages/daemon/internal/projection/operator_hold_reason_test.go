@@ -16,64 +16,43 @@ const operatorHoldClause = " The operator holds its tree: an operator spawn open
 func TestARootTheOperatorHoldsNamesTheOperatorsHoldInItsWaitingReason(t *testing.T) {
 	const operatorRoot, closingRoot, reservedRoot, confirmedRoot, plainRoot = "LEGION-500", "LEGION-505", "LEGION-510", "LEGION-515", "LEGION-520"
 	line := []string{operatorRoot, closingRoot, reservedRoot, confirmedRoot, plainRoot}
-	ranked := record.RankState{Decision: &record.RankDecision{
-		Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
-		Bands: []record.RankBand{{Band: "none", Starting: line}},
-		First: operatorRoot, Waiting: line,
-	}}
-	noRoute := record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: projectedAt}}
 	placed := func(place string) string {
-		return "It has not started. It has no priority, so it waits after every issue at P0 to P3. " +
-			"It is " + place + " of 5 issues with no priority that have not started, in Dispatch's delivery rank."
+		return "It has not started. It is " + place + " of 5 issues that have not started, in Dispatch's delivery rank."
 	}
-	const fallback = "Dispatch serves no delivery-rank route, so the line takes the order before the reader release: " +
-		"priority first, then the work that came back, then new starts by board rank."
-	for _, tc := range []struct {
-		name string
-		rank record.RankState
-		want map[string]string
-	}{
-		{"a line Dispatch's decision ranks", ranked, map[string]string{
-			operatorRoot: placed("1st") + operatorHoldClause, closingRoot: placed("2nd") + operatorHoldClause,
-			reservedRoot: placed("3rd"), confirmedRoot: placed("4th"), plainRoot: placed("5th")}},
-		{"a line whose Dispatch serves no delivery-rank route", noRoute, map[string]string{
-			operatorRoot: fallback + operatorHoldClause, closingRoot: fallback + operatorHoldClause,
-			reservedRoot: fallback, confirmedRoot: fallback, plainRoot: fallback}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			issues := make([]record.Issue, 0, len(line))
-			for _, key := range line {
-				issues = append(issues, treeRoot(key, "todo", phase.Admitted))
-			}
-			store := projectionStore{
-				issues: issues,
-				heldLifecycles: map[string]treelifecycle.Lifecycle{
-					operatorRoot:  {Epoch: 1, Authority: treelifecycle.AuthorityOperator},
-					closingRoot:   {Epoch: 1, Authority: treelifecycle.AuthorityOperator, CleanupStarted: true},
-					reservedRoot:  {Epoch: 1, Authority: treelifecycle.AuthorityWorkflow, CleanupStarted: true},
-					confirmedRoot: {Epoch: 1, Authority: treelifecycle.AuthorityOperator, CleanupStarted: true, CleanupConfirmedAt: projectedAt.Add(-time.Minute)},
-				},
-				rank: tc.rank,
-			}
-			got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
-			if err != nil {
-				t.Fatalf("Project: %v", err)
-			}
-			if !reflect.DeepEqual(got.Admission.Waiting, line) {
-				t.Fatalf("admission.waiting = %v, want %v: each root keeps its place in the line", got.Admission.Waiting, line)
-			}
-			for _, key := range line {
-				view := got.Issues[key].WaitingLine
-				if view == nil {
-					t.Fatalf("%s stands in %v and carries no waitingLine", key, got.Admission.Waiting)
-				}
-				if view.Kind != record.LineQueuedRoot.String() {
-					t.Errorf("%s stands in the line as %q, want a queued root", key, view.Kind)
-				}
-				if view.Reason != tc.want[key] {
-					t.Errorf("the reason of %s = %q, want %q", key, view.Reason, tc.want[key])
-				}
-			}
-		})
+	want := map[string]string{
+		operatorRoot: placed("1st") + operatorHoldClause, closingRoot: placed("2nd") + operatorHoldClause,
+		reservedRoot: placed("3rd"), confirmedRoot: placed("4th"), plainRoot: placed("5th"),
+	}
+	issues := make([]record.Issue, 0, len(line))
+	for _, key := range line {
+		issues = append(issues, treeRoot(key, "todo", phase.Admitted))
+	}
+	store := projectionStore{
+		issues: issues,
+		heldLifecycles: map[string]treelifecycle.Lifecycle{
+			operatorRoot:  {Epoch: 1, Authority: treelifecycle.AuthorityOperator},
+			closingRoot:   {Epoch: 1, Authority: treelifecycle.AuthorityOperator, CleanupStarted: true},
+			reservedRoot:  {Epoch: 1, Authority: treelifecycle.AuthorityWorkflow, CleanupStarted: true},
+			confirmedRoot: {Epoch: 1, Authority: treelifecycle.AuthorityOperator, CleanupStarted: true, CleanupConfirmedAt: projectedAt.Add(-time.Minute)},
+		},
+	}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	if !reflect.DeepEqual(got.Admission.Waiting, line) {
+		t.Fatalf("admission.waiting = %v, want %v: each root keeps its place in the line", got.Admission.Waiting, line)
+	}
+	for _, key := range line {
+		view := got.Issues[key].WaitingLine
+		if view == nil {
+			t.Fatalf("%s stands in %v and carries no waitingLine", key, got.Admission.Waiting)
+		}
+		if view.Kind != record.LineQueuedRoot.String() {
+			t.Errorf("%s stands in the line as %q, want a queued root", key, view.Kind)
+		}
+		if view.Reason != want[key] {
+			t.Errorf("the reason of %s = %q, want %q", key, view.Reason, want[key])
+		}
 	}
 }

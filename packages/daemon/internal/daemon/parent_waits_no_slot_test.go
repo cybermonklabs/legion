@@ -6,17 +6,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
+func TestParentWaitsKeepsItsSlotAndComesBack(t *testing.T) {
 	t.Parallel()
 	parent := startedParent
 	filed := dispatch.IssueSummary{Key: filedChild, Status: "triage", Parent: &parent, LastSeq: 1}
@@ -27,13 +29,11 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		client := &tickDispatch{summaries: []dispatch.IssueSummary{filed}}
 		w := tickRuntime(t, pool, client)
 		seedStartedParent(t, pool, startedParent)
-		seedBlockedRoots(t, pool, blockers.ReadFanout-1)
 
 		w.applyControllerTick(ctx, time.Now())
 
 		if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 1 {
-			t.Fatalf("the first turn read %v singly and listed the project %d times, want no single read and one listing for the %d blockers and the children",
-				asked, listings, blockers.ReadFanout-1)
+			t.Fatalf("the first turn read %v singly and listed the project %d times, want no single read and one listing for the children", asked, listings)
 		}
 		if row := tickMirrored(t, pool)[filedChild]; row.Status != "triage" || row.Parent != startedParent {
 			t.Fatalf("the mirror holds %s as %+v after one turn, want the listing's reading: triage under %s", filedChild, row, startedParent)
@@ -42,8 +42,14 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		if moved.Phase != phase.AwaitingChildren || moved.ChildrenWait == nil || moved.ChildrenWait.Start != phase.Implementing {
 			t.Fatalf("%s after the turn = phase %s, held start %+v; want awaiting_children holding implementing", startedParent, moved.Phase, moved.ChildrenWait)
 		}
-		if slotted := tickSlotted(t, pool); slices.Contains(slotted, startedParent) {
-			t.Fatalf("slots = %v, want none for the waiting parent", slotted)
+		slots, err := store.ReadOnly(ctx, pool, "read the admission slots", func(ctx context.Context, tx pgx.Tx) ([]record.Slot, error) {
+			return record.NewStore().Slots(ctx, tx)
+		})
+		if err != nil {
+			t.Fatalf("read the admission slots: %v", err)
+		}
+		if at := slices.IndexFunc(slots, func(slot record.Slot) bool { return slot.Issue == startedParent }); at < 0 || slots[at].WaitsSince == nil {
+			t.Fatalf("slots = %+v, want %s to keep its slot, marked as waiting on its child", slots, startedParent)
 		}
 
 		restartedStore, err := testpg.OpenStore(ctx, pool.Config().ConnString())
@@ -56,8 +62,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		restarted.applyControllerTick(ctx, time.Now().Add(time.Second))
 
 		if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 2 {
-			t.Fatalf("the turns read %v singly and listed the project %d times, want the second turn to take the %d keys of the bound from one listing as well",
-				asked, listings, blockers.ReadFanout)
+			t.Fatalf("the turns read %v singly and listed the project %d times, want the second turn to take its child from one listing as well", asked, listings)
 		}
 		again := recordOf(t, pool, record.NewStore(), startedParent)
 		if again.Phase != phase.AwaitingChildren || !sameChildrenWait(again.ChildrenWait, moved.ChildrenWait) {

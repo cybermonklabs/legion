@@ -23,16 +23,6 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	lingerUntil := projectedAt.Add(time.Hour)
 	parked.LingerUntil = &lingerUntil
 	store := projectionStore{
-		rank: record.RankState{Decision: &record.RankDecision{
-			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
-			Bands: []record.RankBand{{Band: "none", Starting: []string{"LEGION-200", "LEGION-201"}}},
-			First: "LEGION-200", Waiting: []string{"LEGION-200"},
-			Holders: []record.RankHolder{
-				{Issue: "LEGION-100"},
-				{Issue: "LEGION-500"},
-				{Issue: "LEGION-501"},
-			},
-		}},
 		issues: []record.Issue{
 			lineIssue("LEGION-100", "LEGION-100", "in_progress", phase.Accepting, "A"),
 			lineIssue("LEGION-101", "LEGION-100", "in_progress", phase.Implementing, "B"),
@@ -72,18 +62,16 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 				LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 9, At: opened}, EverOpened: true}},
 		},
 		mirror: []record.DispatchIssueRow{
-			{Key: "LEGION-110", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900", "LEGION-901"}},
-			{Key: "LEGION-201", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}},
-			{Key: "LEGION-300", Project: "LEGION", Status: "in_progress"},
-			{Key: "LEGION-301", Project: "LEGION", Status: "todo", Parent: "LEGION-300", Blockers: []string{"LEGION-300"}},
-			{Key: "LEGION-302", Project: "LEGION", Status: "todo", Parent: "LEGION-300"},
-			{Key: "LEGION-303", Project: "LEGION", Status: "todo", Parent: "LEGION-300"},
-			{Key: "LEGION-900", Project: "LEGION", Status: "in_progress"},
-			{Key: "LEGION-901", Project: "LEGION", Status: "todo"},
-			{Key: "LEGION-600", Project: "LEGION", Status: "in_progress"},
-			{Key: "LEGION-601", Project: "LEGION", Status: "todo", Parent: "LEGION-600", Blockers: []string{"LEGION-900"}},
-			{Key: "LEGION-602", Project: "LEGION", Status: "todo", Parent: "LEGION-601"},
-			{Key: "LEGION-603", Project: "LEGION", Status: "todo", Parent: "LEGION-601"},
+			unmetRow("LEGION-110", "LEGION-900", "LEGION-901"),
+			unmetRow("LEGION-201", "LEGION-900"),
+			{Key: "LEGION-300", Project: "LEGION", Status: "in_progress", Eligible: new(true)},
+			{Key: "LEGION-301", Project: "LEGION", Status: "todo", Parent: "LEGION-300", Eligible: new(false)},
+			{Key: "LEGION-302", Project: "LEGION", Status: "todo", Parent: "LEGION-300", Eligible: new(true)},
+			{Key: "LEGION-303", Project: "LEGION", Status: "todo", Parent: "LEGION-300", Eligible: new(true)},
+			{Key: "LEGION-600", Project: "LEGION", Status: "in_progress", Eligible: new(true)},
+			{Key: "LEGION-601", Project: "LEGION", Status: "todo", Parent: "LEGION-600", Eligible: new(false)},
+			{Key: "LEGION-602", Project: "LEGION", Status: "todo", Parent: "LEGION-601", Eligible: new(true)},
+			{Key: "LEGION-603", Project: "LEGION", Status: "todo", Parent: "LEGION-601", Eligible: new(true)},
 		},
 	}
 	token := func(issue string, role claim.Role) claim.Token {
@@ -124,12 +112,12 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		t.Fatalf("admission.waiting = %#v, want %#v", got.Admission.Waiting, want)
 	}
 	want := []api.BlockedIssue{
-		{Issue: "LEGION-110", BlockedBy: []string{"LEGION-900", "LEGION-901"}},
-		{Issue: "LEGION-201", BlockedBy: []string{"LEGION-900"}},
+		{Issue: "LEGION-110"},
+		{Issue: "LEGION-201"},
 		{Issue: "LEGION-300", BlockedBy: []string{"LEGION-301", "LEGION-302", "LEGION-303"}},
-		{Issue: "LEGION-301", BlockedBy: []string{"LEGION-300"}, Cycle: "LEGION-300"},
+		{Issue: "LEGION-301"},
 		{Issue: "LEGION-600", BlockedBy: []string{"LEGION-601"}},
-		{Issue: "LEGION-601", BlockedBy: []string{"LEGION-900", "LEGION-602", "LEGION-603"}},
+		{Issue: "LEGION-601", BlockedBy: []string{"LEGION-602", "LEGION-603"}},
 	}
 	if !reflect.DeepEqual(got.Admission.Blocked, want) {
 		t.Fatalf("admission.blocked = %#v, want %#v", got.Admission.Blocked, want)
@@ -145,23 +133,21 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		"LEGION-101": {State: api.WhyClaimStopped,
 			Reason: "Its phase is implementing and its implementer is stranded at failed, so nothing will wake it."},
 		"LEGION-200": {State: api.WhyWaiting,
-			Reason: "It has not started. It has no priority, so it waits after every issue at P0 to P3. " +
-				"It is 1st of 2 issues with no priority that have not started, in Dispatch's delivery rank."},
+			Reason: "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank."},
 		"LEGION-201": {State: api.WhyWaiting,
-			Reason: "It has not started. It has no priority, so it waits after every issue at P0 to P3. " +
-				"It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank. " +
-				"It waits on LEGION-900, which is not done."},
+			Reason: "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank. " +
+				"It waits on blockers Dispatch reports unfinished."},
 		"LEGION-110": {State: api.WhyBlocked,
-			Reason: "It waits on LEGION-900 and LEGION-901, which are not done."},
+			Reason: "It waits on blockers Dispatch reports unfinished."},
 		"LEGION-300": {State: api.WhyBlocked,
 			Reason: "Its own first phase waits for the open issues below it: LEGION-301, LEGION-302 and LEGION-303."},
 		"LEGION-301": {State: api.WhyBlocked,
-			Reason: "A blocked_by link holds it under LEGION-300, which stands above it in its own tree."},
+			Reason: "It waits on blockers Dispatch reports unfinished."},
 		"LEGION-600": {State: api.WhyBlocked,
 			Reason: "Its own first phase waits for the open issues below it: LEGION-601."},
 		"LEGION-601": {State: api.WhyBlocked,
 			Reason: "Its own first phase waits for the open issues below it: LEGION-602 and LEGION-603. " +
-				"It waits on LEGION-900, which is not done."},
+				"It waits on blockers Dispatch reports unfinished."},
 		"LEGION-401": {State: api.WhyUnlisted,
 			Reason: "The design gate of its tree stands shut: LEGION-401 waits for a person's approval of each gated " +
 				"step's document at its current version, and the daemon starts no issue of that tree until it opens."},
@@ -190,8 +176,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			t.Errorf("%s is absent from the projected state, so its why proves nothing", key)
 		}
 	}
-	if line.Reason != "It has not started. It has no priority, so it waits after every issue at P0 to P3. "+
-		"It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank." {
+	if line.Reason != "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank." {
 		t.Errorf("LEGION-201's waitingLine.reason = %q, want the place alone", line.Reason)
 	}
 }

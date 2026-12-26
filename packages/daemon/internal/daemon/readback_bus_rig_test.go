@@ -385,17 +385,6 @@ func (r *busRig) waitProcessedAs(source, id string) {
 	testwait.Eventually(r.t, "the processed_events row of "+id, func() bool { return r.processedAs(source, id) })
 }
 
-func (r *busRig) rankState() record.RankState {
-	r.t.Helper()
-	state, err := store.ReadOnly(r.t.Context(), r.st.Pool(), "read the rank decision", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
-		return r.records.RankState(ctx, tx, r.cfg.Project)
-	})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return state
-}
-
 func (r *busRig) applied(delivered busEvent) {
 	r.t.Helper()
 	seq := r.publish(delivered)
@@ -516,7 +505,7 @@ func (r *busRig) version(key, artifact string, version int, seq int64) busEvent 
 func (r *busRig) issueUpdated(key, status string, seq int64) busEvent {
 	return r.event(key, "issue.updated", seq, busPerson, map[string]any{
 		"key": key, "status": status, "title": key, "rank": "A1", "labels": []string{"legion"}, "parent": nil,
-		"resolved_repo": liveRepo, "changed": []string{"status"}, "last_seq": seq, "blocked_by": []string{}, "claim": nil,
+		"resolved_repo": liveRepo, "changed": []string{"status"}, "last_seq": seq, "blocked_by": []string{}, "unmet_blockers": []string{}, "eligible": true, "claim": nil,
 	})
 }
 

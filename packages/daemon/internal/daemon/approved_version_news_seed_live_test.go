@@ -220,7 +220,7 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 				if err := engine.StartArchitect(ctx, tx, admitted); err != nil {
 					return fmt.Errorf("start the architect of %s: %w", issue.Key, err)
 				}
-			} else if err := engine.StartFirstPhase(ctx, tx, admitted, nil); err != nil {
+			} else if err := engine.StartFirstPhase(ctx, tx, admitted, false); err != nil {
 				return fmt.Errorf("start the first phase of %s, which starts its own architect: %w", issue.Key, err)
 			}
 			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {

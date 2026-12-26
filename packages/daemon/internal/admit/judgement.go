@@ -93,7 +93,3 @@ func (a *operation) standingRead(ctx context.Context, tx pgx.Tx) (passRead, erro
 func (j *passJudgement) admission(cap int) blockers.AdmissionJudgement {
 	return blockers.AdmissionOf(j.issues, record.OwnSlots(j.issues, j.slots), j.rows, j.judgedFacts, j.line, j.dropped, cap)
 }
-
-func (j *passJudgement) slotWaiters() []string {
-	return blockers.SlotWaiters(j.line, blockers.Blocked(j.rows, j.issues, j.line, j.judgedFacts))
-}

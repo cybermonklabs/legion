@@ -46,18 +46,17 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	}
 	facts := workflowIssueFacts{Children: []workflowChildSnapshot{}, Admission: workflowAdmissionFacts{BlockedBy: []string{}}}
 	var parent *string
-	var blockedBy []string
+	var unmet []string
 	if err := tx.QueryRow(ctx, `
 		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key,
-		       array(select l.target_key from issue_links l join issues b on b.key = l.target_key
-		             where l.issue_key = i.key and l.kind = 'blocked_by' and b.closed_at is null order by l.target_key)
+		       `+store.IssueUnmetBlockersOf("i.key")+`
 		from issues i where i.key = $1`, workflow.Issue).
-		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy); err != nil {
+		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &unmet); err != nil {
 		return workflowIssueFacts{}, err
 	}
-	facts.Admission.Eligible = workflow.Open && facts.Labeled && len(blockedBy) == 0 &&
+	facts.Admission.Eligible = workflow.Open && facts.Labeled && len(unmet) == 0 &&
 		(facts.Status == "todo" || slices.Contains(model.IssueStatusesInFlight, facts.Status))
-	visible, err := seenIssueKeys(ctx, tx, blockedBy)
+	visible, err := seenIssueKeys(ctx, tx, unmet)
 	if err != nil {
 		return workflowIssueFacts{}, err
 	}

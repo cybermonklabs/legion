@@ -108,7 +108,7 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	want := record.ControllerNotice{
 		Kind:             record.TickNotice,
 		OpenCapabilities: []string{"secrets"},
-		Blocked:          []record.BlockedIssue{{Issue: blockedRoot, BlockedBy: []string{blocker}}},
+		Blocked:          []record.BlockedIssue{{Issue: blockedRoot}},
 		Held: []record.HeldIssue{
 			{Issue: gatedChild, Reason: record.HeldDesignGate, HeldBy: []string{gated}},
 			{Issue: parkedMember, Reason: record.HeldTreeParked, HeldBy: []string{parked}},

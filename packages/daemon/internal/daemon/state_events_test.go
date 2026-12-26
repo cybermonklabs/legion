@@ -689,7 +689,7 @@ func (r *admissionStateRig) mirror(t *testing.T, key, status string, waits ...st
 	t.Helper()
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: 1,
-			Status: record.Carry(status), Parent: record.Carry(""), Blockers: record.Carry(waits)})
+			Status: record.Carry(status), Parent: record.Carry(""), Eligible: record.Carry(len(waits) == 0)})
 	})
 }
 
@@ -785,8 +785,7 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 				r.mirror(t, second, "todo")
 			},
 			change: func(t *testing.T, r *admissionStateRig) {
-				r.apply(t, "dispatch", "rank", intake.DispatchIssue{Key: second, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-					Status: "todo", Title: second, Rank: "0", HandedOver: true})
+				r.apply(t, "dispatch", "rank", intake.RankOrder{Project: "LEGION", Seq: 2, Revision: 1, Keys: []string{second, first}})
 			},
 		},
 		{
@@ -800,7 +799,7 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 			},
 			change: func(t *testing.T, r *admissionStateRig) {
 				r.apply(t, "dispatch", "link", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-					Status: "todo", Title: first, Rank: "A", HandedOver: true, Blockers: []string{blocker}})
+					Status: "todo", Title: first, Rank: "A", HandedOver: true, Eligible: new(false)})
 			},
 		},
 	} {

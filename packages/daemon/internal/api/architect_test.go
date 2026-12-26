@@ -200,7 +200,7 @@ func (r *statusRecorder) ListIssues(context.Context, string, []string) ([]dispat
 	for _, key := range keys {
 		issue := r.issues[key]
 		summaries = append(summaries, dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
-			HandedOver: issue.HandedOver, LastSeq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, BlockedBy: issue.BlockedBy,
+			HandedOver: issue.HandedOver, LastSeq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, BlockedBy: issue.BlockedBy, Eligible: issue.Eligible,
 			ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread})
 	}
 	return summaries, nil
@@ -218,7 +218,7 @@ func (r *statusRecorder) ListChildren(_ context.Context, parent string) ([]dispa
 	for _, key := range keys {
 		issue := r.issues[key]
 		children = append(children, dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
-			HandedOver: issue.HandedOver, LastSeq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, BlockedBy: issue.BlockedBy,
+			HandedOver: issue.HandedOver, LastSeq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, BlockedBy: issue.BlockedBy, Eligible: issue.Eligible,
 			ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread})
 	}
 	return children, nil
@@ -563,8 +563,8 @@ func (r *statusRecorder) WriteHandoff(_ context.Context, write dispatch.HandoffW
 func (r *statusRecorder) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
-func (r *statusRecorder) DeliveryRank(context.Context, string, []string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error) {
-	return dispatch.DeliveryRankAnswer{}, dispatch.ErrNoDeliveryRankRoute
+func (r *statusRecorder) RankOrder(_ context.Context, project string) (dispatch.RankOrder, error) {
+	return dispatch.RankOrder{Project: project, Keys: []string{}}, nil
 }
 func (r *statusRecorder) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
@@ -640,7 +640,7 @@ func (r *statusRecorder) UploadArtifactOver(_ context.Context, key, name, _ stri
 	return name, nil
 }
 
-func (r *statusRecorder) PutRoleHolders(_ context.Context, key string, _ []dispatch.RoleHolder) error {
+func (r *statusRecorder) PutRoleHolders(_ context.Context, key string, _ []dispatch.RoleHolder, _ []dispatch.RoleFailure) error {
 	r.taken = append(r.taken, "PutRoleHolders "+key)
 	return nil
 }

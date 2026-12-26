@@ -24,9 +24,7 @@ func TestTheAppliedSequenceComesAtZeroAndItsWayBackLetsItComeAgain(t *testing.T)
 	const releaseBeforesInsert = `insert into dispatch_issues (key, project, dispatch_seq, status, status_seq, parent, parent_seq,
 		blockers, blockers_seq, labels, labels_seq, rank, rank_seq) values `
 	exec(releaseBeforesInsert + `('ACME-1', 'ACME', 5, 'todo', 5, null, 5, '{}', 5, '{legion}', 5, 'a0', 5)`)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the applied sequence: %v", err)
-	}
+	migrateThrough(t, store, appliedSeqVersion)
 	const applied = `select row(key, dispatch_seq, applied_seq)::text from dispatch_issues order by key`
 	if got, want := rowsAsText(t, store, applied), []string{"(ACME-1,5,0)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the copy after the migration (key, dispatch_seq, applied_seq) = %v, want %v: the row it found at 0", got, want)

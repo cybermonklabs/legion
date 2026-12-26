@@ -26,12 +26,6 @@ func TestAnIssueStartsOutsideTheCapByItsOwnP0UnderARuleThatSaysSo(t *testing.T) 
 	urgent := withPriority(linePartIssue("ACME-3", "ACME-3", "todo", phase.Admitted, "c"), P0)
 	high := withPriority(linePartIssue("ACME-4", "ACME-4", "todo", phase.Admitted, "d"), P1)
 	none := linePartIssue("ACME-5", "ACME-5", "todo", phase.Admitted, "e")
-	line, ranked, ok := RankLine([]LineEntry{{Issue: child, Part: PartStarting}}, RankDecision{
-		Setting: PriorityFirst, Bands: []RankBand{{Band: "P0", Starting: []string{child.Key}}},
-	})
-	if !ok || ranked != 1 || line[0].Priority != P0 {
-		t.Fatalf("the decision must place the child in the P0 band: %v, %d ranked", line, ranked)
-	}
 	for _, tc := range []struct {
 		rule SlotRule
 		want map[string]bool
@@ -40,7 +34,7 @@ func TestAnIssueStartsOutsideTheCapByItsOwnP0UnderARuleThatSaysSo(t *testing.T) 
 		{beforeP0(), map[string]bool{"ACME-1": false, "ACME-2": false, "ACME-3": false, "ACME-4": false, "ACME-5": false}},
 		{SlotRule{}, map[string]bool{"ACME-1": true, "ACME-2": false, "ACME-3": true, "ACME-4": false, "ACME-5": false}},
 	} {
-		for _, issue := range []Issue{root, line[0].Issue, urgent, high, none} {
+		for _, issue := range []Issue{root, child, urgent, high, none} {
 			if got := tc.rule.StartsOutsideCap(issue); got != tc.want[issue.Key] {
 				t.Errorf("under the rule %q, %s at its own priority %q starts outside the cap: %t, want %t",
 					tc.rule.Name, issue.Key, issue.Priority, got, tc.want[issue.Key])

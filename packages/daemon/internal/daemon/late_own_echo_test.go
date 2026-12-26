@@ -180,7 +180,7 @@ func (r *ownerMoveRig) startsFirstPhase() {
 		if err != nil {
 			return err
 		}
-		if err := r.engine.StartFirstPhase(ctx, tx, *child, nil); err != nil {
+		if err := r.engine.StartFirstPhase(ctx, tx, *child, false); err != nil {
 			return err
 		}
 		return r.engine.SettleFact(ctx, tx)

@@ -346,17 +346,18 @@ func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string
 	})
 }
 
-func (s *Store) IssuesReleasedForWait(ctx context.Context, keys []string) (map[string]bool, error) {
+func (s *Store) IssuesThatWait(ctx context.Context, keys []string) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
 	return ReadOnly(ctx, s.pool, fmt.Sprintf("read which of %d issues wait on another issue", len(keys)), func(ctx context.Context, tx pgx.Tx) (map[string]bool, error) {
-		return issuesReleasedForWait(ctx, tx, keys)
+		return issuesThatWait(ctx, tx, keys)
 	})
 }
 
-func issuesReleasedForWait(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error) {
-	rows, err := tx.Query(ctx, `select key from issues where key = any($1) and released_for_wait_at is not null`, keys)
+func issuesThatWait(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error) {
+	rows, err := tx.Query(ctx, `select key from issues where key = any($1)
+		and (released_for_wait_at is not null or exists (select 1 from slot_waits where slot_waits.issue = issues.key))`, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read which of %d issues wait on another issue: %w", len(keys), err)
 	}
@@ -656,18 +657,6 @@ func (p *PodRecords) FirePodBackstop(ctx context.Context, tx pgx.Tx, id int64) (
 		return false, fmt.Errorf("fire backstop %d: %w", id, err)
 	}
 	return tag.RowsAffected() > 0, nil
-}
-
-func (p *PodRecords) PodBackstopArmedAt(ctx context.Context, tx pgx.Tx, id int64) (time.Time, bool, error) {
-	var at time.Time
-	err := tx.QueryRow(ctx, `select armed_at from pod_wake_backstops where id = $1 and not fired`, id).Scan(&at)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, false, nil
-	}
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("read the arm time of backstop %d: %w", id, err)
-	}
-	return at.UTC(), true, nil
 }
 
 func (p *PodRecords) CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue string) error {

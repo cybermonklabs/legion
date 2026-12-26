@@ -40,7 +40,7 @@ func TestAVersionNobodyGaveChangesNothing(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
+		if err := engine.StartFirstPhase(ctx, tx, *issue, false); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)

@@ -84,10 +84,8 @@ func waitsOf(waits map[string]ChildWait, parents []string) map[string]ChildWait 
 }
 
 func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, children map[string][]DispatchIssueRow,
-	above map[string]Issue,
 ) (map[string]ChildWait, error) {
-	pass := &passChain{issues: issues, above: above}
-	return judgeChildren(ctx, tx, store, project, pass, children)
+	return judgeChildren(ctx, tx, store, project, &passChain{issues: issues}, children)
 }
 
 func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
@@ -125,12 +123,11 @@ func ClosedMemberTodo(recorded Issue, status string, seq int64) bool {
 		!claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Behind(seq)
 }
 
-func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue, blockers map[string]DispatchIssueRow) map[string]ChildWait {
+func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue) map[string]ChildWait {
 	own := pass.own()
 	waits := make(map[string]ChildWait, len(children))
 	for key, rows := range children {
-		parent, recorded := own[key]
-		if !recorded {
+		if _, recorded := own[key]; !recorded {
 			continue
 		}
 		var open []OpenChild
@@ -144,43 +141,13 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 			if closedByRecord(row, child) || !ChildOpen(row, child) {
 				continue
 			}
-			var cycle string
-			if len(row.Blockers) > 0 {
-				cycle = cycleAncestor(row, parent, pass.chain(), blockers)
-			}
-			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child), Cycle: cycle})
+			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child)})
 		}
 		if len(open) > 0 {
 			waits[key] = ChildWait{Parent: key, Open: open}
 		}
 	}
 	return waits
-}
-
-func cycleAncestor(child DispatchIssueRow, parent Issue, byKey map[string]Issue, blockers map[string]DispatchIssueRow) string {
-	if len(child.Blockers) == 0 {
-		return ""
-	}
-	above := map[string]bool{}
-	if parent.Status != DoneStatus {
-		above[parent.Key] = true
-	}
-	for _, ancestor := range Ancestors(parent, byKey) {
-		if ancestor.Key != child.Key && ancestor.Status != DoneStatus {
-			above[ancestor.Key] = true
-		}
-	}
-	for _, blocker := range child.Blockers {
-		if !above[blocker] || child.Accepted[blocker] != "" {
-			continue
-		}
-		row := blockers[blocker]
-		if row.Status == DoneStatus || row.Merge != nil && row.Merge.MergedAt(row.Merge.ReadAt) {
-			continue
-		}
-		return blocker
-	}
-	return ""
 }
 
 func ChildWaitsOf(facts LineFacts) map[string]ChildWait {
@@ -191,14 +158,9 @@ func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	children map[string][]DispatchIssueRow,
 ) (map[string]ChildWait, error) {
 	keys := make([]string, 0, len(children))
-	var linked []string
-	readMerges := store.BlockerMergesEnabled()
 	for _, rows := range children {
 		for _, row := range rows {
 			keys = append(keys, row.Key)
-			if readMerges && len(row.Blockers) != 0 {
-				linked = append(linked, row.Key)
-			}
 		}
 	}
 	if len(keys) == 0 {
@@ -209,19 +171,7 @@ func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	if err != nil {
 		return nil, err
 	}
-	var blockers map[string]DispatchIssueRow
-	if len(linked) != 0 {
-		slices.Sort(linked)
-		mirrored, err := store.DispatchIssuesOf(ctx, tx, slices.Compact(linked))
-		if err != nil {
-			return nil, err
-		}
-		blockers = make(map[string]DispatchIssueRow, len(mirrored))
-		for _, row := range mirrored {
-			blockers[row.Key] = row
-		}
-	}
-	return childWaits(pass, children, byKey(rows), blockers), nil
+	return childWaits(pass, children, byKey(rows)), nil
 }
 
 func ChildWaitRows(waits map[string]ChildWait) []BlockedIssue {
@@ -230,9 +180,6 @@ func ChildWaitRows(waits map[string]ChildWait) []BlockedIssue {
 		by := make([]string, 0, len(wait.Open))
 		for _, child := range wait.Open {
 			by = append(by, child.Key)
-			if child.Cycle != "" {
-				rows = append(rows, BlockedIssue{Issue: child.Key, BlockedBy: []string{child.Cycle}, Cycle: child.Cycle})
-			}
 		}
 		rows = append(rows, BlockedIssue{Issue: parent, BlockedBy: by})
 	}

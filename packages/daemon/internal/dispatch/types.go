@@ -17,7 +17,7 @@ import (
 type Client interface {
 	ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error)
 	ListChildren(ctx context.Context, parent string) ([]IssueSummary, error)
-	DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error)
+	RankOrder(ctx context.Context, project string) (RankOrder, error)
 	ForwardMerges(ctx context.Context, repo, base, from, to string) (ForwardMergeAnswer, error)
 	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
 	IssueRow(ctx context.Context, key string) (Issue, error)
@@ -50,7 +50,7 @@ type Client interface {
 	WriteHandoff(ctx context.Context, write HandoffWrite) (Handoff, error)
 	PutGatedSteps(ctx context.Context, project string, steps []string) error
 	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
-	PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error
+	PutRoleHolders(ctx context.Context, key string, holders []RoleHolder, failures []RoleFailure) error
 	PutStep(ctx context.Context, key, id string, write StepWrite) error
 	PutStepRating(ctx context.Context, key, id string, write StepWrite, rating PlanRating) error
 	PutStepExperiment(ctx context.Context, key, id string, write StepWrite, experiment StepExperiment) error
@@ -73,6 +73,14 @@ type RoleHolder struct {
 	Session   string `json:"session"`
 	Claim     string `json:"claim,omitempty"`
 	WorksStep bool   `json:"works_step,omitempty"`
+}
+
+type RoleFailure struct {
+	ID      string    `json:"id"`
+	Role    string    `json:"role"`
+	Session string    `json:"session"`
+	Cause   string    `json:"cause"`
+	At      time.Time `json:"at"`
 }
 
 type StepWrite struct {
@@ -199,6 +207,7 @@ type IssueSummary struct {
 	RankRevision      *int64
 	ResolvedRepo      string
 	BlockedBy         []string
+	Eligible          *bool
 	ClaimedBy         string
 	ClaimUnread       bool
 }
@@ -209,7 +218,8 @@ func (s IssueSummary) Issue() Issue {
 		claim = &Claim{Kind: kind, ID: id}
 	}
 	return Issue{Key: s.Key, CreatedAt: s.CreatedAt, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
-		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
+		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy,
+		Eligible: s.Eligible, Claim: claim, ClaimUnread: s.ClaimUnread}
 }
 
 type Issue struct {
@@ -230,6 +240,7 @@ type Issue struct {
 	Resolved               *ResolvedPriority
 	ResolvedRepo           string
 	BlockedBy              []string
+	Eligible               *bool
 	Claim                  *Claim
 	ClaimUnread            bool
 	Links                  []IssueLink
@@ -626,50 +637,11 @@ const (
 	ChangeMoved   = "moved"
 )
 
-type DeliveryRankAnswer struct {
-	Decision *RankDecision
-	Unread   *RankUnread
+type RankOrder struct {
+	Project  string   `json:"project"`
+	Revision int64    `json:"revision"`
+	Keys     []string `json:"keys"`
 }
-
-type RankDecision struct {
-	Project      string       `json:"project"`
-	Setting      string       `json:"rank_order"`
-	Bands        []RankBand   `json:"bands"`
-	First        string       `json:"first"`
-	Holders      []RankHolder `json:"holders"`
-	ReadSet      RankReadSet  `json:"read_set"`
-	Revisions    *RankReadSet `json:"rank_revisions,omitempty"`
-	HiddenInputs bool         `json:"hidden_inputs"`
-	ReadAt       time.Time    `json:"read_at"`
-}
-
-type RankBand struct {
-	Band     string   `json:"band"`
-	Returned []string `json:"returned"`
-	Starting []string `json:"starting"`
-}
-
-type RankHolder struct {
-	Issue      string `json:"issue"`
-	BelowFirst bool   `json:"below_first"`
-}
-
-type RankReadSet struct {
-	Issues   map[string]int64 `json:"issues"`
-	Projects map[string]int64 `json:"projects"`
-}
-
-type deliveryRankResponse struct {
-	RankDecision
-	Unread *RankUnread `json:"unread"`
-}
-
-type RankUnread struct {
-	Code   string `json:"code"`
-	Reason string `json:"reason"`
-}
-
-var ErrNoDeliveryRankRoute = errors.New("dispatch has no delivery-rank route")
 
 var ErrEventBeyondHorizon = errors.New("Dispatch's event log answered no event at or above the requested id within its safe horizon")
 

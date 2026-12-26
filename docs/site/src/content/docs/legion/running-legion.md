@@ -1498,7 +1498,7 @@ What each part is for:
   can still move — some issue of the project holds a slot and waits by no such rule, some claim of it is
   at work, or an issue of the line that waits on no other issue can start — nor, whether or not
   the line can move, one whose only quiet issues wait in `verifying` for the checks of their goal
-  or gave their slot back to wait on work outside their tree: a `blocked_by` link to an
+  or wait on work outside their tree, holding their slot: a `blocked_by` link to an
   unfinished issue of any project, or an open child the daemon has released. So a root that
   waits in `verifying` is never told, whatever else the project runs. Its tree is still told
   where an issue beneath it has stopped. A wait on a child an architect has not released is no such wait. Where
@@ -2368,12 +2368,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   It also counts each started parent in `awaiting_children` that holds no slot, from the moment its wait on its children began.
   `wait only for a slot` counts no such parent, since its next start waits on its open children.
 
-  The last sentence names the first issue of the waiting line that waits for a slot and for nothing else, as Dispatch's current delivery rank decision names it.
-  A holder counts when that decision says that this issue ranks above the holder.
-  A holder with no order against that issue does not count.
-  It reads `The count of holders below the first waiting issue waits for Dispatch's delivery rank decision.` while no current decision orders the line, and `--json` then carries no `belowFirstWaiting`.
-  Otherwise it reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
-  When an issue starts or stops waiting for a slot alone, the decision is no longer current, and the daemon reads it again.
+  The last sentence names the first issue of the waiting line that waits for a slot and for nothing else, in Dispatch's committed delivery-rank order.
+  A holder counts when that order places this issue above the holder; a holder the order does not place counts as below it.
+  It reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
   The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
 
@@ -2641,11 +2638,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   that place came from and what it means for the slot the issue waits for:
   `part`, `returned` for an issue whose work came back or `starting` for one that has not
   started; `kind`, `returning`, `answered`, `queued_root`, `first_phase` or `waiting_on_issue` (a started
-  issue that gave its slot back to wait on another issue,
+  issue that an earlier release took out of its slot to wait on another issue,
   [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
-  `priority` gives the band of a decision of a Dispatch release before the one board order: 0 for P0 through 3 for P3, or null for none.
-  A decision of one band, `board_rank_alone`, as Dispatch decides now, gives no `priority`.
-  `partPlace` and `partLength` count within the same band and part.
+  `partPlace` and `partLength` count within the same part.
   `holdsSlot` is true when the issue already holds an admission slot.
   Returned work carries `since`, when it came back.
   A new start carries `ownRank`, its own board rank, and `rootKey`, its tree root.

@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (w *workflowRuntime) useRankWake() {
-	w.rankWake = make(chan struct{}, 1)
-	w.admission.UseRankReads(func() {
-		select {
-		case w.rankWake <- struct{}{}:
-		default:
-		}
-	})
-}
-
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{

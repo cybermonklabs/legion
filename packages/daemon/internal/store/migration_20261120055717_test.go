@@ -33,9 +33,7 @@ func TestTheCopysRefillMarksComeFromTheMigrationAndTheWayBack(t *testing.T) {
 		('ACME-2', 'ACME', 'todo', '{}', 7, null),
 		('OTHER-1', 'OTHER', 'in_progress', '{}', 9, null),
 		('LOST-1', '', 'todo', '{}', 3, null)`)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the value sequences: %v", err)
-	}
+	migrateThrough(t, store, valueSequencesVersion)
 
 	const marks = `select row(project, refilled_at is null)::text from dispatch_issue_refills order by project`
 	if got, want := rowsAsText(t, store, marks), []string{"(ACME,t)", "(OTHER,t)"}; !reflect.DeepEqual(got, want) {

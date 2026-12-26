@@ -203,6 +203,7 @@ func TestNestedQueuedRootsJoinTheLiveTreeAtTheTop(t *testing.T) {
 	seedOpenTree(t, pool, tree)
 	putIssue(t, pool, queuedRoot(middle, tree, "B", 2))
 	putIssue(t, pool, queuedRoot(leaf, middle, "C", 2))
+	seedOrder(t, pool, testProject, 1, middle, leaf)
 
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 	for _, key := range []string{middle, leaf} {
@@ -246,10 +247,16 @@ func TestAQueuedRootThatWaitsOnAnUnfinishedIssueJoinsTheLiveTreeAndIsHeldThere(t
 
 	applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "done", Title: blocker, Rank: "Z"}, admission.engine)
+	eligibility(t, pool, admission, "root-eligible", root, 6, true)
 	if got := issue(t, pool, root); got.Tree != tree || got.Phase != phase.Planning {
 		t.Fatalf("%s = %#v once %s is done, want it planning in the tree of %s", root, got, blocker, tree)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}, {Issue: root, Index: 1, AdmittedAt: fixedNow}})
+	want := []string{root + " joined the tree of " + tree + " from the admission queue",
+		root + " starts planning under " + tree + ": its blockers are done" + childStartedOwnership}
+	if got := joinedNotices(t, pool, root); !reflect.DeepEqual(got, want) {
+		t.Fatalf("child-status notices of %s = %q, want %q: the notice of its start says its blockers are done", root, got, want)
+	}
 }
 
 func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T) {
@@ -266,7 +273,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 			putIssue(t, pool, unstarted)
 			applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
-				HandedOver: handed, DaemonActor: true, Blockers: []string{blocker}}, admission.engine)
+				HandedOver: handed, DaemonActor: true, Eligible: new(false)}, admission.engine)
 		}},
 		{name: "a closed child a person set back to todo", leave: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			parent := old
@@ -279,7 +286,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 			confirmNeverMerged(t, pool, child)
 			applyMirrored(t, pool, admission, "person-reopens", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
-				HandedOver: handed, Blockers: []string{blocker}}, admission.engine)
+				HandedOver: handed, Eligible: new(false)}, admission.engine)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -298,7 +305,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 
 			confirmNeverMerged(t, pool, old)
 			applyMirrored(t, pool, admission, "old-readmitted", intake.DispatchIssue{Key: old, ResolvedRepo: "acme/widgets", Seq: 3,
-				Type: "issue.updated", Status: "todo", Title: old, Rank: "A", HandedOver: handed}, admission.engine)
+				Type: "issue.updated", Status: "todo", Title: old, Rank: "A", HandedOver: handed, Eligible: new(true)}, admission.engine)
 			if got := issue(t, pool, child); !reflect.DeepEqual(got, left) {
 				t.Fatalf("%s after %s's re-admission = %#v, want it untouched as %#v", child, old, got, left)
 			}
@@ -316,13 +323,14 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 				if err != nil {
 					t.Fatalf("read what is blocked: %v", err)
 				}
-				if want := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}}; !reflect.DeepEqual(read.blocked, want) {
+				if want := []record.BlockedIssue{{Issue: child}}; !reflect.DeepEqual(read.blocked, want) {
 					t.Fatalf("blocked = %#v, want %#v", read.blocked, want)
 				}
 			})
 
 			applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets",
 				Seq: 5, Type: "issue.updated", Status: "done", Title: blocker, Rank: "Z"}, engineStub{})
+			applyAsTheDaemon(t, pool, admission, "dispatch", "child-eligible", intake.DispatchEligibility{Key: child, Seq: 6, Eligible: true}, engineStub{})
 			if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
 				t.Fatalf("%s = %#v once %s is done, want it promoted as its own root", child, got, blocker)
 			}
@@ -485,6 +493,7 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 		}
 	}
 
+	seedOrder(t, pool, testProject, 1, child, held)
 	applyFact(t, pool, admission, "release", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{{Issue: held, Parent: parent}}})
 	for _, key := range []string{held, child} {
 		if got := issue(t, pool, key); got.Tree != tree || got.Generation != 2 || got.Phase != phase.Planning {

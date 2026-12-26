@@ -66,7 +66,6 @@ func TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime(t *testing.T) {
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 
 	})
-	seedFixtureRank(t, pool, "CAPTURE", []string{"CAPTURE-1"}, []string{"CAPTURE-2"}, []string{"CAPTURE-1", "CAPTURE-2"})
 	if want := []string{"CAPTURE-1", "CAPTURE-2"}; !reflect.DeepEqual(waitingLine(t, pool), want) {
 		t.Fatalf("the line before the boot = %v, want %v: the answered root first, the root that never ran behind it",
 			waitingLine(t, pool), want)
