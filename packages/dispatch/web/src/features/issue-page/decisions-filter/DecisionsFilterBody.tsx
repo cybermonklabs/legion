@@ -226,10 +226,8 @@ export function DecisionsFilterBody({
     opening.current = acts;
     return () => acts.abort();
   }, [addressActs]);
-  // The view lands through the lifecycle every view's landing shares (`../address-landing.ts`),
-  // with a lookup of its own, since a node of this view is reached through the write-ups it
-  // draws, and a placing of its own, since it leaves the focus where the reads leave it rather
-  // than scrolling to it.
+  // A node of this view is reached through the write-ups it draws, and its focus is left where
+  // the reads leave it rather than scrolled to.
   const landingActs = addressActs ?? opening;
   const landingFollowing = useFollowing();
   const drawnRows = useMemo(() => drawn.map((each) => each.node.id).join(" "), [drawn]);
@@ -317,8 +315,7 @@ export function DecisionsFilterBody({
     },
     [placeFoot]
   );
-  // The foot is the view's one placing where it draws no row, so it belongs to each drawing of
-  // the page (`../drawing.tsx`).
+  // The foot is what this view opens on where it draws no row.
   const footDrawing = useDrawing();
   const footReached = useRef<number | undefined>(undefined);
   const footAgain = useRef<number | undefined>(undefined);

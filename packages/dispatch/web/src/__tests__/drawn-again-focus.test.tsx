@@ -28,17 +28,13 @@ import "../features/margin/Margin";
 /**
  * The shell hides a page under its one Suspense fallback while a route's code loads (`app.tsx`)
  * and draws the same tree again where the reader comes back to it, so the page is never mounted
- * again and the browser has dropped the focus of what it held (`features/issue-page/drawing.tsx`).
- * These rows read what the page does then: it gives the reader back the control they were on, it
- * opens on its own first row where that control has gone, and it keeps what the reader had left -
- * their words, and a group they had closed. The last row reads a second entry of the history
- * naming one row, which no restored focus can answer.
+ * again and the browser has dropped the focus of what it held
+ * (`features/issue-page/drawing.tsx`).
  *
  * Each row that needs the fallback holds a route of its own, since the loader keeps what it has
  * loaded for the whole process; a row whose route was already loaded fails on its own assertion
  * that the fallback was drawn.
- */
-const issue = issueDetails();
+ */ const issue = issueDetails();
 
 const steer: { navigate?: NavigateFunction } = {};
 function Steer(): null {
@@ -80,6 +76,7 @@ function shellAt(
     | "delivery"
     | "inbox"
     | "machines"
+    | "person"
     | "priorities"
     | "settings" = "inbox"
 ): QueryClient {
@@ -159,8 +156,7 @@ function shellAt(
   return client;
 }
 
-/** Leaves for the route whose code the row holds, which hides this page under the shell's
- *  fallback, then comes back to it as the reader's Back does. */
+/** The reader's trip away and Back, with the route they go to still loading its code. */
 async function awayAndBack(to = "/"): Promise<void> {
   await act(async () => steer.navigate?.(to));
   expect(
@@ -411,4 +407,51 @@ test("the view opens on its own row again when the control the reader left canno
       ).toBe("ask-open"),
     { timeout: 5_000 }
   );
+});
+
+test("only the last of two drawings in one frame places a focus", async () => {
+  shellAt(`${presetPath(issue.key, "threads")}?issue_page=new`, "threads", "person");
+
+  const reader = userEvent.setup();
+  await reader.click(await screen.findByRole("button", { name: THREADS_WORDS.new_thread }));
+  const box = (await screen.findByRole("textbox", {
+    name: THREADS_WORDS.message_box,
+  })) as HTMLElement;
+  const filter = await screen.findByRole("combobox", { name: THREADS_WORDS.chooser_filter });
+  await waitFor(() => expect(document.activeElement).toBe(box));
+
+  // The frames are held so both drawings are waiting when the first runs. The reader is on the
+  // filter for the first drawing and on the box for the second; the stale first drawing must not
+  // be the one that places the focus.
+  const frames: FrameRequestCallback[] = [];
+  const queue = window.requestAnimationFrame;
+  const drop = window.cancelAnimationFrame;
+  window.requestAnimationFrame = ((run: FrameRequestCallback) =>
+    frames.push(run)) as typeof window.requestAnimationFrame;
+  window.cancelAnimationFrame = ((at: number) => {
+    frames[at - 1] = () => {};
+  }) as typeof window.cancelAnimationFrame;
+  try {
+    await act(async () => filter.focus());
+    await act(async () => steer.navigate?.("/people/alice"));
+    await act(async () => steer.navigate?.(-1));
+    await act(async () => box.focus());
+    await act(async () => steer.navigate?.("/people/alice"));
+    await act(async () => steer.navigate?.(-1));
+    await act(async () => {
+      for (const run of [...frames]) run(0);
+    });
+  } finally {
+    window.requestAnimationFrame = queue;
+    window.cancelAnimationFrame = drop;
+  }
+  await act(nextFrame);
+  expect(
+    document.activeElement,
+    "a drawing before the last one placed the focus the reader had left"
+  ).not.toBe(filter);
+  expect(
+    document.activeElement,
+    "the last drawing did not restore the control the reader was on"
+  ).toBe(box);
 });

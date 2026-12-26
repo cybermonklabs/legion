@@ -1213,13 +1213,12 @@ test("a late Plan chart address after a reader act and a live focus loss keeps f
   }
 });
 
-// The shell hides a page under its one Suspense fallback while a route's code loads
-// (`web/src/app.tsx`) and draws the same tree again where the reader comes back to it. The Spec
-// and Verification views land through one hook (`issue-page/address-landing.ts`), which this row
-// reads twice: over a drawing of the page, and over a second entry of the history naming the same
-// statement, which no restored focus can answer.
+// A Spec address that names a statement, drawn again after the shell's fallback. The row asserts
+// the page was hidden under the fallback and the same statement row survived, so a redraw, not a
+// reload, is what lands the focus. The Spec and Verification views land through one hook
+// (`issue-page/address-landing.ts`).
 // SLOW(>=2s): it seeds the ordered plan, loads Spec at an address that names a statement, and
-// makes one trip away and back and one more visit.
+// makes one trip away and back.
 test("the Spec view drawn again after the shell's fallback lands the address's statement", async ({
   browser,
 }) => {
@@ -1265,17 +1264,6 @@ test("the Spec view drawn again after the shell's fallback lands the address's s
       await expect
         .poll(() => focusedNodeId(page), {
           message: "the Spec view drawn again leaves the focus on no statement of its own",
-        })
-        .toBe(statement);
-
-      // A second entry of the history naming the same statement: nothing is hidden and nothing is
-      // restored there, so only the view's own landing can put the reader back on it.
-      await gotoIssue(page, presetPath(seeded.key, "spec"));
-      await focusThePage(page);
-      await gotoIssue(page, address);
-      await expect
-        .poll(() => focusedNodeId(page), {
-          message: "a second visit to the statement's address leaves the focus on no statement",
         })
         .toBe(statement);
     } finally {

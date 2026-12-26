@@ -100,8 +100,7 @@ export function OpenedRecord({
   const [open, setOpen] = useState<OpenBox>();
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
-  // The message the address names is placed once for each drawing of the page
-  // (`../drawing.tsx`), and only where the reader has placed no focus since that drawing.
+  // Only where the reader has placed no focus since that drawing (`../drawing.tsx`).
   const drawing = useDrawing();
   const unplaced = useFocusUnplaced();
   const drawnFor = useRef(drawing);

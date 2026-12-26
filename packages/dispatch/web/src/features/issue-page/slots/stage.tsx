@@ -283,8 +283,7 @@ export function ViewStage({
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
   const watchFocus = useDelayedFocus();
-  // The stage watches and places for each drawing of the page (`../drawing.tsx`), since a page
-  // drawn again is never mounted again.
+  // A page drawn again is never mounted again (`../drawing.tsx`).
   const drawing = useDrawing();
   useEffect(() => {
     const stage = box.current;

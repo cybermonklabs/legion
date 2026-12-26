@@ -37,8 +37,7 @@ export function useReplyPrefill({
   replyTo,
   standing,
 }: ReplyPrefillInput): void {
-  // A drawing of its own prefills nothing: the words in the box are the reader's
-  // (`issue-page/drawing.tsx`).
+  // A drawing prefills nothing: the words in the box are the reader's (`issue-page/drawing.tsx`).
   const drawing = useDrawing();
   const unplaced = useFocusUnplaced();
   const drawnFor = useRef<number | undefined>(undefined);

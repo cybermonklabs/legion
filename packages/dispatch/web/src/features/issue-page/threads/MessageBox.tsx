@@ -116,8 +116,7 @@ export function MessageBox({
     },
     write: (press, bounds) => api.createMessage(issueKey, press.input, bounds),
   });
-  // The box takes the focus again for each drawing of the page (`../drawing.tsx`), and only
-  // where the reader has placed none since that drawing.
+  // Only where the reader has placed no focus since that drawing (`../drawing.tsx`).
   const drawing = useDrawing();
   const unplaced = useFocusUnplaced();
   const drawnFor = useRef(drawing);

@@ -5,11 +5,9 @@ import { landOnRow } from "./IssueTree";
 import { actsFollowing, useFollowing } from "./slots/following";
 
 /**
- * Lands the node an address names, once for each following and each drawing of the page: the
- * caller says how to find the node's row (`find`) and how to place the focus on it (`place`),
- * and this holds the lifecycle they share. A page the shell drew again (`drawing.tsx`) lands
- * again, since the browser dropped the focus of the row the hidden page held, and a new entry of
- * the history naming the same row lands again too, since it is a following of its own.
+ * A landing belongs to the following it was made for and to the drawing of the page it was made
+ * in: the browser drops the focus of a hidden page's row (`drawing.tsx`), and an entry of the
+ * history naming the same row is a reader arriving at it afresh.
  */
 export function useLandingLifecycle({
   acts,
@@ -19,8 +17,7 @@ export function useLandingLifecycle({
   place,
 }: {
   acts: RefObject<AbortController | undefined> | undefined;
-  /** What the caller draws now, as one word for each row: the landing looks again as its rows
-   *  arrive, and the caller's `find` answers nothing while the row it names is not among them. */
+  /** One word for each row drawn now, so that a row arriving later is landed on as it arrives. */
   drawn: string;
   find: (id: string) => HTMLElement | null;
   id: string | undefined;
@@ -41,8 +38,8 @@ export function useLandingLifecycle({
   }, [acts, drawing, drawn, find, following, id, place]);
 }
 
-/** The lifecycle above for a view whose rows are tree items and which lands with `landOnRow`:
- *  the Spec view's and the Verification view's. Answers the hold that landing keeps. */
+/** For a view whose rows are tree items: `landOnRow` scrolls the row and holds it on screen, and
+ *  the hold it keeps is answered for the caller to abort. */
 export function useAddressLanding({
   acts,
   drawn,

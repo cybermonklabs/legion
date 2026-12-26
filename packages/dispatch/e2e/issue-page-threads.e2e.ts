@@ -2542,9 +2542,9 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
   }
 });
 
-// The same drawing of a hidden page as the Spec view's row in `e2e/issue-page-k.e2e.ts`, for an
-// opened record in Threads, which places the focus of the message the address names in an effect
-// of its own (`threads/ThreadRecord.tsx`'s `OpenedRecord`).
+// A record whose address names a message, drawn again after the shell's fallback. The row asserts
+// the page was hidden under the fallback and the same message entry survived, so a redraw, not a
+// reload, is what restores the focus.
 // SLOW(>=2s): it seeds the threads of two issues, opens a message's record, and makes one trip
 // away and back.
 test("an opened record drawn again after the shell's fallback focuses the address's message", async ({
@@ -2578,13 +2578,20 @@ test("an opened record drawn again after the shell's fallback focuses the addres
       await expect
         .poll(() => asked, { message: "the press on Dispatch asked for no Inbox code" })
         .toBeGreaterThan(0);
+      await expect(
+        page.locator("main [aria-busy='true']"),
+        "the shell took the page away rather than hiding it under its fallback"
+      ).toHaveCount(1);
       await page.goBack();
-      // The page replaces a message's address with its record's own (`issue-page/address-target.ts`),
-      // so Back lands on the record, not on the address the row followed.
+      // The page replaces a message's address with its record's own (`issue-page/address-target.ts`).
       await expect(openedRecord(page), "Back opened no record again").toHaveAttribute(
         "data-thread-record",
         seed.messages.agents
       );
+      await expect(
+        recordEntry(page, message),
+        "the shell drew another entry rather than the message's own"
+      ).toHaveCount(1);
       await expect
         .poll(() => focusInside(recordEntry(page, message)), {
           message: "the record drawn again leaves the focus off the address's message",
