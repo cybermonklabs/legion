@@ -46,6 +46,7 @@ jobs:
           target: worker-contract
           platforms: linux/amd64
           provenance: false
+          cache-from: type=gha,scope=worker-cache-proof-52010397203
           outputs: type=local,dest=${{ runner.temp }}/worker-contract
           build-args: &args |
             LEGION_REVISION=${{ env.SOURCE }}
@@ -68,6 +69,7 @@ jobs:
           platforms: linux/amd64
           provenance: false
           cache-to: type=inline
+          cache-from: type=gha,scope=worker-cache-proof-52010397203
           outputs: type=oci,dest=${{ runner.temp }}/worker.oci.tar
           labels: |
             org.opencontainers.image.revision=${{ env.SOURCE }}
@@ -85,10 +87,12 @@ jobs:
           docker run --detach --name worker-cache-registry --publish 127.0.0.1:5081:5000 registry:3
           digest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" index.json | jq -er '.manifests | select(length == 1) | .[0].digest')
           /usr/bin/time -f 'archive publication seconds: %e' skopeo copy --all --preserve-digests --dest-tls-verify=false "oci-archive:$RUNNER_TEMP/worker.oci.tar" "docker://$IMAGE"
-          rm "$RUNNER_TEMP/worker.oci.tar"
           immutable="${IMAGE%:*}@$digest"
-          /usr/bin/time -f 'manifest configuration read seconds: %e' skopeo inspect --tls-verify=false --config "docker://$immutable" |
-            jq -e '{inline_cache_bytes: (."moby.buildkit.cache.v0" | length), labels: .config.Labels} | select(.inline_cache_bytes > 0)'
+          manifest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" "blobs/sha256/${digest#sha256:}")
+          config=$(jq -er .config.digest <<< "$manifest")
+          tar -xOf "$RUNNER_TEMP/worker.oci.tar" "blobs/sha256/${config#sha256:}" > "$RUNNER_TEMP/worker-config.json"
+          jq '{inline_cache_bytes: (."moby.buildkit.cache.v0" | length), keys: keys, labels: .config.Labels}' "$RUNNER_TEMP/worker-config.json"
+          rm "$RUNNER_TEMP/worker.oci.tar"
           printf 'immutable=%s\n' "$immutable" >> "$GITHUB_OUTPUT"
       - name: Create a fresh BuildKit builder
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
