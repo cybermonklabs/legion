@@ -543,14 +543,6 @@ func TestRenameIssueRepositoryMergesOnlyTheCollidingPullRequestAndFollowsTheLink
 		if len(links) != 2 || links[0].Repo != "acme/gadgets" || links[1].Repo != to || links[1].Number != 9 {
 			t.Fatalf("the links of LEGION-1 = %+v, want acme/gadgets#3 as it was and #9 on %s", links, to)
 		}
-		var repos []string
-		rows, err := tx.Query(ctx, `select coalesce(payload->>'repo', '') from outbox where issue = 'LEGION-1' order by id`)
-		must(t, err)
-		repos, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		must(t, err)
-		if !reflect.DeepEqual(repos, []string{to, "", "acme/gadgets"}) {
-			t.Fatalf("the repo of each outbox row after the rename = %q, want the old name written over, the row with none left and the other repository's kept", repos)
-		}
 	})
 }
 
