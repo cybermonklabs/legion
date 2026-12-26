@@ -1,0 +1,18 @@
+-- pgmigrate:non-transactional
+-- 20261224025203_issues_claimed.up.sql
+--
+-- The keys of the claimed issues, behind the Board's claim=unclaimed and claim=takeable on the
+-- /api/v2 issue list. Claimed issues are few, so a page walks issues_list_order and leaves out the
+-- claimed issues its filter refuses, read from this index, where it read every issue's claim from
+-- the heap. claimed_by itself stays out of every index: it holds the claiming session's origin as
+-- its request sent it, so an index row of it could exceed the 2,704 bytes a btree row holds.
+--
+-- Its predicate reads claimed_by, so a claim, a release and a takeover are no longer heap-only.
+-- The event append writes no column it reads, so the append's update of issues stays heap-only.
+--
+-- It is built `concurrently`, outside the runner's transaction, because issues is the table every
+-- issue write, claim, route and status change writes: a concurrent build takes SHARE UPDATE
+-- EXCLUSIVE, which no ordinary read or write waits on. A failed build leaves an INVALID index of
+-- this name, which the runner drops with DROP INDEX CONCURRENTLY and builds again on its next
+-- attempt or boot.
+create index concurrently if not exists issues_claimed on issues (key) where claimed_by is not null;

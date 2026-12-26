@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "issuelistseed",
+    srcs = [
+        "issuelistseed.go",
+        "layout.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["@com_github_jackc_pgx_v5//:pgx"],
+)
+
+go_test(
+    name = "issuelistseed_test",
+    size = "small",
+    srcs = [
+        "layout_test.go",
+        "seed_test.go",
+    ],
+    embed = [":issuelistseed"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

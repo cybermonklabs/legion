@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  An issue created with a parent, a reparent and a new `advances` relation no longer pay, at their
+  commit, for every `advances` relation the deployment holds. `priority_members_recompute`, which
+  the `priority_members` triggers call at those commits, read every `advances` fact of the database
+  on each call and kept those of the issues above the issue written; it now reads the facts of
+  those issues alone, each issue's by its key through `priority_tuples_current` (migration
+  `20261214010117`), and writes the same membership. At the commit of a seed of 35,004 issues a
+  call cost 2.83 ms and now costs 0.41 ms; at 70,008 issues it costs 0.38 ms. The walks down the
+  tree from an issue to the issues that take its priority (a write's events, the open P0 reads of
+  delivery) or its `advances` entries read each walked issue's children by its key, where on a
+  large table Postgres read every issue on each level of the walk.
+  Dispatch's architecture model assigns the router and dashboard to application assembly, keeps
+  reusable routing primitives in platform, and records the store's listener metrics dependency.
+  The module lint no longer needs the router's obsolete platform-order exceptions.
+  The issue-list comparison harness compares original response bytes from two evidence builds
+  given identical clock inputs, without changing the deployed server's clock or duration timers.
+  Its controlled-clock requirements stay separate from the shared-read comparison's ordinary
+  builds and writes, and startup failures with no test verdict remain harness failures.
+time: 2026-12-04T11:44:35Z
+custom:
+    Issue: pr6938

@@ -592,6 +592,7 @@ func markRows() []markRow {
 				r.exec(t, `update issues set parent_key = 'ACME-2' where key in ('ACME-3', 'ACME-4', 'ACME-5')`)
 				r.head(t, marksOwnRepo, 72, headCommit, "open", "ACME-4")
 				r.link(t, "ACME-3", "https://github.com/"+marksLinkedRepo+"/pull/73")
+				r.exec(t, `alter table issues disable trigger issues_key_has_project_prefix`)
 			},
 			write: func(t *testing.T, r *marksRig) {
 				r.exec(t, `update issues set project_key = $1 where key = 'ACME-2'`, marksOtherProject)

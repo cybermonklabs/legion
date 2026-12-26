@@ -24,6 +24,8 @@ go_library(
     name = "loadtest_lib",
     srcs = [
         "accept.go",
+        "accesslog.go",
+        "accesslog_issuelist.go",
         "api.go",
         "backlog.go",
         "cgroup.go",
@@ -41,6 +43,7 @@ go_library(
         "events.go",
         "guard.go",
         "hold_check.go",
+        "issuelist.go",
         "live.go",
         "lockprobe.go",
         "locksampler.go",
@@ -67,6 +70,7 @@ go_library(
         "pgstats.go",
         "pgwire.go",
         "plandocs.go",
+        "probe.go",
         "proxy.go",
         "reconnect.go",
         "recovery.go",
@@ -92,6 +96,7 @@ go_library(
         "restart.go",
         "restartreport.go",
         "rooms.go",
+        "rosterfront.go",
         "routecost.go",
         "routes.go",
         "run.go",
@@ -102,12 +107,16 @@ go_library(
         "seed_polls_check.go",
         "seed_polls_write.go",
         "seedfinish.go",
+        "seedissuelists.go",
+        "seedlists.go",
+        "seedtokens.go",
         "server_latency.go",
         "sessions.go",
         "sse.go",
         "stepcheck.go",
         "stubembed.go",
         "tables.go",
+        "tokens.go",
         "util.go",
         "vmsample.go",
         "xactsampler.go",
@@ -120,6 +129,7 @@ go_library(
         "routes-2026-10-26-1719Z.txt",
         "vm/sample.sh",
         "open-docs-2026-11-30.json",
+        "testdata/rosterfront/sessions.json",
     ],
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
@@ -129,10 +139,14 @@ go_library(
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
+        "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/nettimeout",
@@ -222,16 +236,32 @@ go_test(
     deps = ["//packages/envoy/internal/dispatch/model"],
 )
 
+V2_FORMS_JUDGE = [
+    "TestTheV2FormsJudgeJudgesEachGroupsFormsOverTheirGroupsSpan",
+    "TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone",
+]
+
+TENTH_CORPUS = [
+    "TestTheIssueListSeedReadsBackItsCorpus",
+    "TestTheV2TenfoldCountsCountWhatTheFormsKeepOnTenth",
+]
+
 go_test(
     name = "loadtest_test",
     size = "small",
     srcs = [
+        "accesslog_issuelist_test.go",
+        "accesslog_test.go",
         "cloudsqlcpu_test.go",
         "conditionalreads_test.go",
         "durable_probe_test.go",
         "events_test.go",
+        "fixture_json_test.go",
         "guard_test.go",
+        "heaponly_test.go",
         "hold_check_test.go",
+        "issuelist_test.go",
+        "lists_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
         "oidcmint_test.go",
@@ -241,8 +271,10 @@ go_test(
         "opendocs_monitoring_test.go",
         "opendocs_series_test.go",
         "pgpoll_test.go",
+        "probe_test.go",
         "replay_bundle_requests_test.go",
         "replay_request_sizes_test.go",
+        "rosterfront_test.go",
         "routecost_test.go",
         "run_test.go",
         "seedfinish_test.go",
@@ -250,49 +282,80 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
+        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "cluster/manifests/oidc-issuer.yaml",  # keep
+        "job/issue-list-job.yaml",  # keep
+        "job/issue-list-run.sh",  # keep
         "open-docs-2026-11-30.json",  # keep
+        "routes-2026-10-26-1719Z.txt",  # keep
+        "routes-INFRA-7293.txt",  # keep
+        "routes-INFRA-7548.txt",  # keep
+        "routes-INFRA-7548-v2-priority-gate.txt",  # keep
+        "routes-INFRA-7548-v2-tenfold.counts.sql",  # keep
+        "routes-INFRA-7548-v2-tenfold.txt",  # keep
         "routes-conditional.txt",  # keep
         "routes-polls.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
+        "routes-spec-loop-sensitivity-2026-11-07.txt",  # keep
+        "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
     ],
     embed = [":loadtest_lib"],
     env = {
-        "ENVOY_TEST_BINARIES": json.encode({
-            "command": "envoy-listener",
-            "binaries": [
-                {
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": "envoy-listener",
+                "binaries": [
+                    {
+                        "flags": [],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                    },
+                    {
+                        "flags": [
+                            "-ldflags",
+                            "-X main.identityGiveUpBuild=none",
+                        ],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+                    },
+                ],
+            },
+            {
+                "command": "envoy-dispatch",
+                "binaries": [{
                     "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-                },
-                {
-                    "flags": [
-                        "-ldflags",
-                        "-X main.identityGiveUpBuild=none",
-                    ],
-                    "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
-                },
-            ],
-        }),
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+                }],
+            },
+        ]),
     },  # keep
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
+        "//packages/envoy/internal/dispatch/store/storetest/listseed",
+        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
@@ -301,6 +364,7 @@ go_test(
 # keep
 go_test_part(
     name = "loadtest_postgres_test",
+    size = "small",
     of = "loadtest_test",
     args = [
         "-test.run",
@@ -308,6 +372,50 @@ go_test_part(
     ],
     env = {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_v2_forms_judge_groups_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([V2_FORMS_JUDGE[0]]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_v2_forms_judge_last_minutes_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([V2_FORMS_JUDGE[1]]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_tenth_seed_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([TENTH_CORPUS[0]]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_tenth_counts_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([TENTH_CORPUS[1]]),
+    ],
 )
 
 # keep
@@ -602,6 +710,7 @@ go_test(
         "cgroup_report_cases_test.go",
         "cgroup_test.go",
         "curves_test.go",
+        "fixture_json_test.go",
     ],
     embed = [":loadtest_lib"],
 )

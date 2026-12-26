@@ -2,12 +2,19 @@
 # run-step.sh: the one command for a named load step (README.md).
 #
 #   run-step.sh <name> --events <per s> --sessions <n> --requests <per s>
-#     [--duration 180s] [--warmup 30s] [--grace 20s] [--event-mix <preset or kind=w,...>]
+#     [--duration 180s] [--warmup 30s] [--group-warmup 0s] [--grace 20s] [--event-mix <preset or kind=w,...>]
 #     [--route-mix <file>] [--human 0.1] [--live <n>] [--rng-seed <n>] [--xact-interval 10ms]
 #     [--heap-samples] [--schedule <factor>x:<duration>,...] [--recovery-ref-p99 <ms>]
 #     [--out <dir>] [--live-resume 0|1] [--live-stale <n>] [--restart-at <duration>]
 #     [--mention-frac <0..1>] [--mentions <n>] [--envoy-rtt <duration>]
-#     [--editors 0] [--editor-rate 2] [--editor-docs 10] [--before-window <script>]
+#     [--editors 0] [--editor-rate 2] [--editor-docs 10] [--before-window <script>] [--probe]
+#
+# --probe runs `loadgen probe` after the step's reset and before its `loadgen run`, on the clone the
+# step measures: one write of each kind of the step's --event-mix, each with a marker, and one read
+# with each identity (a person's header, the shared token, a personal token from tokens.json, which
+# `stack.sh seed --corpus dispatch-seed` mints). A write or a read not answered 2xx, or a marked
+# write with no row in public.loadtest_event_commits, refuses the step before its window opens
+# (README.md, "The probe").
 #
 # --schedule varies the load over the window: each factor multiplies --events and --requests for its
 # duration, and the window is the schedule's total (a --duration given must equal it). Both flags go
@@ -96,6 +103,18 @@
 # count when the list is set (common.sh gomaxprocs); meta.json records the GOMAXPROCS the running
 # Dispatch was started with, read back from its environment, and a step where it is not the list's
 # count is refused before its window opens (loadgen run), which this script says first.
+#
+# LOADTEST_STATS_SNAPSHOT=1 snapshots the dispatch database's write counters around the load. It
+# is for dispatch://INFRA-7548's check c-heap-only, and job/issue-list-run.sh's heap-only mode sets
+# it (README.md, "The issue list's checks in a Job"); no other caller does. After the reset and the
+# probe, the step runs `vacuum (analyze)` on the database and writes stats-before.json; after
+# `loadgen run`, once Dispatch has stopped, so that every backend has reported its counters, it
+# writes stats-after.json; both in the step directory (stats_snapshot, below). Where the stack's
+# PostgreSQL has pg_walinspect, the step also creates that extension in the database before the
+# first snapshot and holds the WAL from it to the second with a replication slot, and writes
+# stats-wal.json: the two snapshots' LSNs and pg_get_wal_stats' counts between them by resource
+# manager and by record type, workload and background writes alike (stats_wal_hold and
+# stats_wal_read, below). Unset or any other value, the step takes none.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -123,7 +142,7 @@ done
 out=$ROOT/runs/$name
 for ((i = 1; i <= $#; i++)); do
   case ${!i} in
-    --replay | --heap-samples) ;;
+    --replay | --heap-samples | --probe) ;;
     --out)
       i=$((i + 1))
       if ((i <= $#)) && [ -n "${!i}" ]; then out=${!i}; fi
@@ -142,12 +161,14 @@ not_run_tee_out=$!
 exec 2> >(trap '' INT TERM HUP && exec tee -a -- "$not_run_attempt/output" >&2 9>&-)
 not_run_tee_err=$!
 not_run_step_ours=false not_run_dispatch_up=false
+not_run_wal_held=false
 
 finish() {
   local status=$? refusal="" opened=false exit_status=null reason lines i gate='{}'
   set +e
   [ ! -s "$LOADTEST_DIE_FILE" ] || refusal=$(<"$LOADTEST_DIE_FILE")
   if $not_run_dispatch_up; then "$not_run_stack" stop dispatch envoy_proxy; fi
+  if $not_run_wal_held; then stats_psql -c "select pg_drop_replication_slot('$stats_wal_slot')" >/dev/null 2>&1; fi
   if $not_run_step_ours && window_start "$not_run_dir" >/dev/null; then opened=true; fi
   exec >/dev/null 2>&1
   for ((i = 0; i < 100; i++)); do
@@ -182,7 +203,7 @@ trap finish EXIT
 
 args=()
 have_events=false have_sessions=false have_requests=false
-manifest="" gomaxprocs="" dispatch_rev=""
+manifest="" gomaxprocs="" dispatch_rev="" probe=false event_mix=""
 before_window=""
 while [ $# -gt 0 ]; do
   flag=$1
@@ -192,6 +213,12 @@ while [ $# -gt 0 ]; do
   fi
   if [ "$flag" = --heap-samples ]; then
     args+=(-heap-samples)
+    shift
+    continue
+  fi
+  if [ "$flag" = --probe ]; then
+    $replay && die "--probe is not a replay flag: a --replay step sends the bundle's logged writes"
+    probe=true
     shift
     continue
   fi
@@ -238,7 +265,8 @@ while [ $# -gt 0 ]; do
       --events) have_events=true ;;
       --sessions) have_sessions=true ;;
       --requests) have_requests=true ;;
-      --duration | --warmup | --grace | --event-mix | --human | --live | --rng-seed | --xact-interval | --schedule | --recovery-ref-p99 | --live-stale | --restart-at | --mention-frac | --mentions) ;;
+      --duration | --warmup | --group-warmup | --grace | --human | --live | --rng-seed | --xact-interval | --schedule | --recovery-ref-p99 | --live-stale | --restart-at | --mention-frac | --mentions) ;;
+      --event-mix) event_mix=$value ;;
       --editors | --editor-rate | --editor-docs) ;;
       --live-resume)
         case $value in
@@ -301,6 +329,65 @@ else
 fi
 read -r commit dirty <<<"$BUILD"
 
+stats_psql() {
+  local bindir port
+  bindir=$(jq -er .pg_bindir "$ROOT/stack.json") || die "step $name: $ROOT/stack.json names no pg_bindir, whose psql takes the stats snapshots"
+  port=$(jq -er .ports.postgres "$ROOT/stack.json") || die "step $name: $ROOT/stack.json names no Postgres port"
+  PGOPTIONS='-c statement_timeout=0' "$bindir/psql" -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$port" -U postgres -d dispatch "$@"
+}
+
+stats_snapshot() {
+  [ "${LOADTEST_STATS_SNAPSHOT:-}" = 1 ] || return 0
+  local table indexes
+  table="(select row_to_json(s) from (
+      select n_tup_ins, n_tup_upd, n_tup_hot_upd, n_tup_newpage_upd, n_tup_del, n_live_tup, n_dead_tup,
+        last_vacuum, last_autovacuum, vacuum_count, autovacuum_count, autoanalyze_count, total_autovacuum_time,
+        total_autoanalyze_time, pg_relation_size(relid) as heap_bytes, pg_indexes_size(relid) as indexes_bytes
+      from pg_stat_user_tables where relid = to_regclass('public.%s')) s)"
+  indexes="(select json_agg(json_build_object('name', indexrelname, 'bytes', pg_relation_size(indexrelid), 'idx_scan', idx_scan,
+      'definition', pg_get_indexdef(indexrelid)) order by indexrelname) from pg_stat_user_indexes where relid = to_regclass('public.%s'))"
+  # shellcheck disable=SC2059 # the formats are the two subqueries above, each filled with a table's name
+  stats_psql -c "select json_build_object(
+      'at', clock_timestamp(),
+      'wal_lsn', pg_current_wal_lsn()::text,
+      'wal', (select row_to_json(w) from pg_stat_wal w),
+      'issues', $(printf "$table" issues),
+      'indexes', $(printf "$indexes" issues),
+      'issue_last_event', $(printf "$table" issue_last_event),
+      'issue_last_event_indexes', $(printf "$indexes" issue_last_event))" >"$1" ||
+    die "step $name: the stats snapshot to $1 failed"
+}
+
+stats_wal_slot=loadtest_stats_window
+
+stats_wal_hold() {
+  local available
+  available=$(stats_psql -c "select count(*) from pg_available_extensions where name = 'pg_walinspect'") ||
+    die "step $name: could not read whether the stack's PostgreSQL has pg_walinspect"
+  [ "$available" = 1 ] || return 0
+  stats_psql -c 'create extension if not exists pg_walinspect' \
+    -c "select pg_drop_replication_slot(slot_name) from pg_replication_slots where slot_name = '$stats_wal_slot'" \
+    -c "select pg_create_physical_replication_slot('$stats_wal_slot', true)" >/dev/null ||
+    die "step $name: could not create pg_walinspect and the replication slot $stats_wal_slot that keeps the WAL between the stats snapshots"
+  not_run_wal_held=true
+}
+
+stats_wal_read() {
+  $not_run_wal_held || return 0
+  local from to
+  from=$(jq -er .wal_lsn "$1") && to=$(jq -er .wal_lsn "$2") || die "step $name: the stats snapshots name no wal_lsn ($1, $2)"
+  stats_psql -c "select json_build_object('from_lsn', '$from', 'to_lsn', '$to',
+      'by_resource_manager', (select coalesce(json_agg(json_build_object('resource_manager', \"resource_manager/record_type\",
+        'count', count, 'record_size', record_size, 'fpi_size', fpi_size, 'combined_size', combined_size)
+        order by \"resource_manager/record_type\"), '[]'::json) from pg_get_wal_stats('$from', '$to')),
+      'by_record_type', coalesce(json_agg(json_build_object('record_type', \"resource_manager/record_type\",
+        'count', count, 'record_size', record_size, 'fpi_size', fpi_size, 'combined_size', combined_size)
+        order by \"resource_manager/record_type\"), '[]'::json))
+    from pg_get_wal_stats('$from', '$to', true)" >"$3" || die "step $name: pg_get_wal_stats between the stats snapshots ($from to $to) failed"
+  stats_psql -c "select pg_drop_replication_slot('$stats_wal_slot')" >/dev/null || die "step $name: could not drop the replication slot $stats_wal_slot"
+  not_run_wal_held=false
+}
+
 wait_for_quiet_box
 gate_args=(-box-busy-gate "$(quiet_readings ,)" -box-busy-gate-max "$QUIET_BAR")
 
@@ -323,10 +410,23 @@ if [ -n "$before_window" ]; then
     die "step $name refused before its window: --before-window script $before_window exited $bw_rc"
   fi
 fi
+if $probe; then
+  probe_args=()
+  [ -z "$event_mix" ] || probe_args=(-event-mix "$event_mix")
+  "$stack" loadgen probe "${probe_args[@]}" ||
+    die "step $name: the probe failed before the window (loadgen probe, above): a write of the step's mix or a read with one of its identities was not answered 2xx, or a marked write left no commit row, so the step could not drive and time its workload"
+fi
+if [ "${LOADTEST_STATS_SNAPSHOT:-}" = 1 ]; then
+  stats_psql -c 'vacuum (analyze)' || die "step $name: the vacuum (analyze) before the first stats snapshot failed"
+  stats_wal_hold
+  stats_snapshot "$out/stats-before.json"
+fi
 rc=0
 "$stack" loadgen run -name "$name" -out "$out" -build-commit "$commit" -build-dirty="$dirty" -box-busy-before "$box_busy" "${gate_args[@]}" "${args[@]}" || rc=$?
 "$stack" stop dispatch envoy_proxy
 not_run_dispatch_up=false
+stats_snapshot "$out/stats-after.json"
+stats_wal_read "$out/stats-before.json" "$out/stats-after.json" "$out/stats-wal.json"
 cp -- "$ROOT/logs/listener.out" "$out/listener.log"
 cp -- "$ROOT/logs/nats.out" "$out/nats.log"
 [ -z "$LOADTEST_ENVOY_RTT" ] || cp -- "$ROOT/logs/envoy-proxy.out" "$out/envoy-proxy.log"

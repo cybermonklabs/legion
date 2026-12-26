@@ -47,22 +47,27 @@
 // NoteInboxPage), and how many rows of an Inbox read carry an approval gate or quote document text
 // (NoteInboxGated, NoteInboxQuoted).
 //
-// The line never carries a token, a cookie, a query string, a request body or a response body.
-// A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
-// the key is one the server makes when it starts and never writes out, so the hash tells repeats
-// of one search apart from other searches and gives a reader no way back to the text. A read of a
-// route that reads in more than one form carries the form it was read in (NoteReadShape), which
-// the route builds from what it parsed its query into, never from the query's text. A dashboard
-// page's line carries the build the page names (web_build): its request header, or the one query
-// parameter its live socket names it in, since a browser sets no header on a websocket. A replies
-// read's inbox_state and inbox_page are words the route chose from its parsed query, never the
-// query's text. The text in the line a caller wrote - the method, the path, the Host, the session
-// id a bearer names, the address a proxy forwarded, the user agent and the page's build - is each
-// clipped to fieldBytes without keeping a partial rune (Clip). A search's record names the caller
-// noted on the request (Caller), which is the line's caller but for a broker token whose proved
-// session the line names, where the record keeps the token's writer. It keeps the same cut of
-// shared text a database column can store. Where it cannot, the record replaces first and then
-// cuts (searchorigin).
+// The line never carries a token, a cookie, a query string's values, a request body or a response
+// body: of the query it names the keys alone (query_keys), each once and sorted. A search's line
+// carries the keyed hash of the search in place of its query string (NoteSearch): the key is one
+// the server makes when it starts and never writes out, so the hash tells repeats of one search
+// apart from other searches and gives a reader no way back to the text. A read of a route that
+// reads in more than one form carries the form it was read in (NoteReadShape), which the route
+// builds from what it parsed its query into, never from the query's text. An issue list's line
+// names the form of its advances filter and never the priority it names (NoteAdvancesForm). A
+// streamed answer's line names what the stream reported of itself (StartStream): when it took its
+// pooled connection and how long it held it, how many blocks it fetched, how long its first byte
+// took where it read a row after that byte, and the cause of an early end.
+// A dashboard page's line carries the build the page names (web_build): its request header, or the
+// one query parameter its live socket names it in, since a browser sets no header on a websocket.
+// A replies read's inbox_state and inbox_page are words the route chose from its parsed query,
+// never the query's text. The text in the line a caller wrote - the method, the path, the query's
+// keys, the Host, the session id a bearer names, the address a proxy forwarded, the user agent and
+// the page's build - is each clipped to fieldBytes without keeping a partial rune (Clip). A
+// search's record names the caller noted on the request (Caller), which is the line's caller but
+// for a broker token whose proved session the line names, where the record keeps the token's
+// writer. It keeps the same cut of shared text a database column can store. Where it cannot, the
+// record replaces first and then cuts (searchorigin).
 package accesslog
 
 import (
@@ -72,8 +77,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -134,6 +141,31 @@ const fieldBytes = 256
 // still reads.
 const StatusClientClosed = 499
 
+// The causes of a stream's early end that its line names as stream_end (Stream.End). A line of
+// one also reads aborted=true, since the stream ends its body by panicking with
+// http.ErrAbortHandler.
+const (
+	// StreamEndDatabase is a fetch that failed: the database's error, a fetch over its
+	// statement_timeout, or a row the listing could not resolve.
+	StreamEndDatabase = "database"
+	// StreamEndTimeout is the stream's bound. The line also names it, whatever cause the stream
+	// recorded, where the request's context ended at or after the deadline the stream recorded
+	// (Stream.Deadline).
+	StreamEndTimeout = "timeout"
+	// StreamEndWrite is a write of the answer that failed while the request's context was live.
+	StreamEndWrite = "write"
+)
+
+// The forms of an issue list's advances filter that its line names as advances_form
+// (NoteAdvancesForm).
+const (
+	// AdvancesFormOne is one priority id alone: the list of one priority, which the load harness's
+	// report reads a row of its own for.
+	AdvancesFormOne     = "one"
+	advancesFormKeyword = "keyword"
+	advancesFormSeveral = "several"
+)
+
 type callerKey struct{}
 
 type recorder struct {
@@ -146,6 +178,7 @@ type recorder struct {
 	envoyEnvelopeID       string
 	envoyStoredAt         time.Time
 	pluginReceiptAcceptMS float64
+	advancesForm          string
 	searchKey             string
 	searchShape           string
 	searchFallback        string
@@ -161,13 +194,17 @@ type recorder struct {
 	browserTimingID                                  string
 	request                                          context.Context
 	closedByClient                                   bool
+	hijacked                                         bool
+	flushed                                          bool
 	cut                                              CutSource
 	timing                                           Timing
-	readShape                                        string
-	observer                                         *Observer
 	clock                                            clock.Clock
 	start                                            time.Time
+	stream                                           streamFacts
+	readShape                                        string
+	observer                                         *Observer
 	method                                           string
+	head                                             bool
 	streaming                                        bool
 	lastWrite                                        time.Time
 	observed                                         bool
@@ -179,6 +216,19 @@ type recorder struct {
 	inboxPage                                        InboxPage
 	ciHeads                                          CIHeads
 	ciHeadsSet                                       bool
+}
+
+type streamFacts struct {
+	streamed           bool
+	holdStart, holdEnd time.Time
+	fetches            int64
+	firstByte          time.Time
+	rowsAfterFirstByte bool
+	end                string
+	deadline           time.Time
+	cancelled          chan time.Time
+	cancelledAt        time.Time
+	stopWatch          func() bool
 }
 
 type callerFacts struct {
@@ -346,6 +396,9 @@ func (rec *recorder) startResponse(status int) {
 	header.Set(contracts.DispatchTimingIDHeader, rec.browserTimingID)
 }
 
+// Write passes body on to the server's writer and counts what it took. A write puts its bytes in
+// the server's buffer, where they wait for a flush, so on a streamed answer it marks no first byte
+// (FlushError does).
 func (rec *recorder) Write(body []byte) (int, error) {
 	if rec.status == 0 {
 		rec.startResponse(http.StatusOK)
@@ -389,14 +442,46 @@ func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 
 type writerOnly struct{ io.Writer }
 
+// FlushError flushes the underlying response writer and returns its error, so
+// http.ResponseController.Flush sees failures through this layer. A flush before any write sends
+// the implicit 200's headers where the writer beneath can flush, so there it starts the response
+// as that write would; through one that cannot, it sends nothing, and the status the handler
+// writes after it is still the answer's. It notes that the answer has been flushed, which
+// serveLogged's last flush reads. On a streamed answer (StartStream) the first flush that
+// succeeds after a body byte was written is the answer's first byte, read on the request's clock:
+// the client has the byte from then on, and not from the write that buffered it. A HEAD answer,
+// whose body net/http drops, has no first byte.
+func (rec *recorder) FlushError() error {
+	if !flushes(rec.ResponseWriter) {
+		return http.ErrNotSupported
+	}
+	if rec.status == 0 {
+		rec.startResponse(http.StatusOK)
+	}
+	rec.flushed = true
+	rec.sending()
+	err := http.NewResponseController(rec.ResponseWriter).Flush()
+	if err == nil && rec.written > 0 && rec.stream.streamed && !rec.head && rec.stream.firstByte.IsZero() {
+		rec.stream.firstByte = rec.clock.Now()
+	}
+	rec.sent()
+	return err
+}
+
 func (rec *recorder) Flush() {
-	if flusher, ok := rec.ResponseWriter.(http.Flusher); ok {
-		if rec.status == 0 {
-			rec.startResponse(http.StatusOK)
+	_ = rec.FlushError()
+}
+
+func flushes(w http.ResponseWriter) bool {
+	for {
+		switch layer := w.(type) {
+		case interface{ FlushError() error }, http.Flusher:
+			return true
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = layer.Unwrap()
+		default:
+			return false
 		}
-		rec.sending()
-		flusher.Flush()
-		rec.sent()
 	}
 }
 
@@ -409,8 +494,11 @@ func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		return nil, nil, http.ErrNotSupported
 	}
 	conn, buffered, err := hijacker.Hijack()
-	if err == nil && rec.status == 0 {
-		rec.status = http.StatusSwitchingProtocols
+	if err == nil {
+		rec.hijacked = true
+		if rec.status == 0 {
+			rec.status = http.StatusSwitchingProtocols
+		}
 	}
 	if err == nil && rec.observer != nil {
 		rec.streaming = true
@@ -470,10 +558,12 @@ func RecordRequestStart(next http.Handler) http.Handler {
 // (`/api/v1/issues/{key}`), mounted once, so the line groups a route's requests together whatever
 // ids their paths carry. A handler that panics (an artifact download whose store fails mid-stream
 // aborts with http.ErrAbortHandler) still writes its line, marked aborted=true, as the panic
-// passes on to net/http. The time the line records is read on the real clock, and the line goes
-// to the default logger as it is when the line is written (HandlerOn). The line's address is the
-// caller's as Dispatch keys it (auth.ForwardedAddress). The line's db_ms is charged to the
-// request's caller on shares (Shares), nil charging nothing.
+// passes on to net/http, unless the request was marked closed by its client (MarkClosedByClient):
+// that line reads 499 and carries no aborted, whether the handler ended its body by panicking or
+// not. The time the line records is read on the real clock, and the line goes to the default logger
+// as it is when the line is written (HandlerOn). The line's address is the caller's as Dispatch
+// keys it (auth.ForwardedAddress). The line's db_ms is charged to the request's caller on shares
+// (Shares), nil charging nothing.
 func Handler(route string, next http.Handler, shares *Shares) http.Handler {
 	return HandlerOn(route, next, nil, nil, shares)
 }
@@ -514,6 +604,8 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, sh
 	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil, shares)
 }
 
+const bufferBeforeChunkingSize = 2048
+
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
 	start := clk.Now()
 	rec := &recorder{
@@ -521,11 +613,14 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		route:          route,
 		caller:         callerFacts{kind: KindAnonymous},
 		request:        r.Context(),
+		head:           r.Method == http.MethodHead,
 		browserTiming:  wantsBrowserTiming(r, route),
+		clock:          clk,
+		start:          start,
 		logger:         logger,
 	}
 	if observer := observerOf(r.Context()); observer != nil {
-		rec.observer, rec.clock, rec.start, rec.method = observer, clk, start, r.Method
+		rec.observer, rec.method = observer, r.Method
 	}
 	completed := false
 	defer func() {
@@ -536,7 +631,19 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	if rec.browserTiming && rec.status == 0 {
 		rec.startResponse(http.StatusOK)
 	}
-	completed = true
+	if rec.hijacked || (!rec.flushed && rec.written <= bufferBeforeChunkingSize) {
+		completed = true
+		return
+	}
+	err := rec.FlushError()
+	if err == nil || errors.Is(err, http.ErrNotSupported) || rec.closedByClient || MarkClosedByClient(rec) {
+		completed = true
+		return
+	}
+	if rec.stream.streamed {
+		rec.stream.end = StreamEndWrite
+	}
+	panic(http.ErrAbortHandler)
 }
 
 // Note records who the server took this request's sender for. The authentication layer calls it
@@ -818,6 +925,151 @@ func NoteCut(ctx context.Context, source CutSource) {
 	rec.mu.Unlock()
 }
 
+// NoteAdvancesForm records on ctx's request's line the form of an issue list's advances filter, as
+// advances_form, from what the listing read of it (api's parseAdvancesFilter): priorities, how many
+// distinct priority ids it names, and keyword, whether it names none or any. One id alone is one,
+// the list of one priority; none, any or both, with no id, are keyword; any other set, two ids or
+// an id beside a keyword, is several; a filter that names nothing names no form. It takes no id, so
+// the line never names the priority, and the form alone tells the list of one priority from the
+// keyword reads and the unions. A listing notes it once it has read the filter, so a request it
+// refuses before then names no form; a later call replaces the earlier.
+func NoteAdvancesForm(ctx context.Context, priorities int, keyword bool) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	form := ""
+	switch {
+	case priorities == 1 && !keyword:
+		form = AdvancesFormOne
+	case priorities == 0 && keyword:
+		form = advancesFormKeyword
+	case priorities > 0:
+		form = advancesFormSeveral
+	}
+	rec.mu.Lock()
+	rec.advancesForm = form
+	rec.mu.Unlock()
+}
+
+// Stream is a streamed answer's hand on its request's line, which StartStream gives the stream.
+// The line names what the stream reports after the four timings, so status, elapsed_ms and bytes
+// stay one run. Each moment is read on the clock the request is timed on (HandlerOn), as
+// elapsed_ms is, and measured from the request's start. stream_hold_start_ms is when the stream
+// took its pooled connection (Hold) and stream_hold_ms how long it held it (Release): a reader
+// builds each hold's interval from the line's time less elapsed_ms, never from the line's end,
+// which a gzip trailer written after the release moves. stream_fetches counts the blocks it
+// fetched (Fetched). first_byte_ms is the first flush that carried a body byte to the client, a
+// moment the recorder reads itself (FlushError), named only where the stream reported that a fetch
+// after that flush returned a row (RowsAfterFirstByte): an answer whose every row was read before
+// its first byte, or whose bytes no flush carried before it ended, is judged to its
+// last. stream_end is the cause of an early end (End). The zero
+// Stream, which a context that carries no line gets, records nothing. Call its methods on the
+// handler's goroutine, where the recorder's writes are made: the line reads what they recorded
+// when the handler returns.
+type Stream struct{ rec *recorder }
+
+// StartStream says that ctx's request answers with a stream, and gives the stream its hand on the
+// line: a streamed answer's line names stream_fetches and the fields Stream's methods record, and
+// the line of any other answer names none of them. The stream calls it before it writes, writes
+// its body through the writer's Write and flushes it through its Flush, whose first flush after a
+// body byte is the answer's first byte. A context that carries no line, or one Detached masks,
+// gets the zero Stream.
+func StartStream(ctx context.Context) Stream {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec != nil {
+		rec.stream.streamed = true
+	}
+	return Stream{rec: rec}
+}
+
+// Hold records that the stream took its pooled connection now, the start of its transaction. A
+// stream that never takes one names no hold.
+func (s Stream) Hold() {
+	if s.rec != nil {
+		s.rec.stream.holdStart = s.rec.clock.Now()
+	}
+}
+
+// Release records that the stream gave its connection back now, the end of its transaction. A hold
+// not released by the time the line is written is held to that time.
+func (s Stream) Release() {
+	if s.rec != nil {
+		s.rec.stream.holdEnd = s.rec.clock.Now()
+	}
+}
+
+// Fetched counts one block the stream fetched, whether or not it returned a row.
+func (s Stream) Fetched() {
+	if s.rec != nil {
+		s.rec.stream.fetches++
+	}
+}
+
+// RowsAfterFirstByte records that a fetch which returned a row ended after the answer's first
+// byte: the client had bytes before the stream read the list's last row, so its line names
+// first_byte_ms. The stream calls it after each fetch that returns a row; a call before the first
+// flush that carried a byte records nothing.
+func (s Stream) RowsAfterFirstByte() {
+	if s.rec != nil && !s.rec.stream.firstByte.IsZero() {
+		s.rec.stream.rowsAfterFirstByte = true
+	}
+}
+
+// End records why the stream ended before its last byte, StreamEndDatabase, StreamEndTimeout or
+// StreamEndWrite, before it panics with http.ErrAbortHandler; a later call replaces the earlier.
+// Where the request's context ended at or after the deadline the stream recorded (Deadline), the
+// line names StreamEndTimeout whatever the cause, as it does for a stream that panics with no end
+// recorded.
+func (s Stream) End(cause string) {
+	if s.rec != nil {
+		s.rec.stream.end = cause
+	}
+}
+
+// NoteStreamEnd records why an answer's body ended before its last byte (StreamEndDatabase,
+// StreamEndTimeout or StreamEndWrite) on ctx's request's line without marking the answer as a
+// streamed listing: compressAnswers calls it when a gzip trailer fails on any route, so the line
+// names stream_end beside aborted=true without adding stream_fetches to a non-stream route. On a
+// streamed answer, Stream.End and NoteStreamEnd write the same field, and a cancel at or after
+// the stream's deadline still names StreamEndTimeout.
+func NoteStreamEnd(ctx context.Context, cause string) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.stream.end = cause
+	}
+}
+
+// Deadline records at, the write deadline the stream set on its connection, on the real clock as
+// a connection's deadline is; a later call replaces it. net/http cancels the request's context
+// when a write fails at that deadline, as it does when the client closes, so from the first call
+// the recorder watches for the context's end and reads when it came: an end at or after the
+// deadline is the server's timeout and not the client's close, so MarkClosedByClient reports false
+// for it, and the line of a stream that ends early names stream_end=timeout beside aborted=true.
+// An end before it is the client's close, as on any route.
+func (s Stream) Deadline(at time.Time) {
+	if s.rec == nil {
+		return
+	}
+	stream := &s.rec.stream
+	stream.deadline = at
+	if stream.cancelled == nil {
+		cancelled := make(chan time.Time, 1)
+		stream.cancelled = cancelled
+		stream.stopWatch = context.AfterFunc(s.rec.request, func() { cancelled <- time.Now() })
+	}
+}
+
+func (rec *recorder) timedOut() bool {
+	stream := &rec.stream
+	if stream.cancelled == nil || rec.request.Err() == nil {
+		return false
+	}
+	if stream.cancelledAt.IsZero() {
+		stream.cancelledAt = <-stream.cancelled
+	}
+	return !stream.cancelledAt.Before(stream.deadline)
+}
+
 // NoteInboxDismissed records how many Inbox threads its request dismissed, as inbox_dismissed; 0
 // is written, and a later call replaces the earlier. The line names it only on a signed-in
 // person's successful request.
@@ -988,19 +1240,28 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // its answer, and when it did, gives the request's line StatusClientClosed in place of the status
 // the request is answered with, whether that status was written before the close or after it.
 // It changes nothing the client is sent. It reads the request's own context, which only the client
-// ends while the handler runs. net/http cancels it when the connection fails a read or a write:
-// the client closed the connection, half-closed its side (a read that meets the end of the
-// stream), or reset the stream, or a deadline set on the connection ran out. A client that gives
-// up waiting - a page at its own deadline, a proxy at its timeout - closes the same way, so a 499
-// says the client left, and its line's elapsed_ms says how long it waited. No Dispatch route
-// leaves a deadline set on its connection past the end of the body while its handler works (api's
-// readFor), and Dispatch shuts down without closing a connection under a request (cmd/dispatch's
-// shutdown). A cancel that Dispatch makes - a handler's own context, the server's lifetime -
-// leaves it live. w is the writer a handler was given: the walk follows each layer's Unwrap, as
-// http.ResponseController does. A Part answers for the request it is a part of and marks nothing:
-// the request's own handler marks it, on its goroutine, once its parts are done. A writer this
-// package did not wrap, or one that hides what it wraps (api.keyedAnswer, whose answer a key
-// keeps), reports false.
+// and a deadline set on its connection end while the handler runs. net/http cancels it when the
+// connection fails a read or a write: the client closed the connection, half-closed its side (a
+// read that meets the end of the stream), or reset the stream, or a deadline set on the connection
+// ran out. A client that gives up waiting - a page at its own deadline, a proxy at its timeout -
+// closes the same way, so a 499 says the client left, and its line's elapsed_ms says how long it
+// waited. One Dispatch route leaves a deadline set on its connection while its handler works: api's
+// streamed issue listing (GET /api/v1/issues), whose bound is its connection's write deadline and
+// which records that deadline on its line (Stream.Deadline). A cancel at or after it is the
+// server's timeout: MarkClosedByClient reports false, and the stream's line, of an early end,
+// reads stream_end=timeout and aborted=true, a fault and never a 499; only a cancel before it is
+// the client's close. No other route leaves a deadline set on its connection past the end of the
+// body while its handler works (api's readFor), and Dispatch shuts down without closing a
+// connection under a request (cmd/dispatch's shutdown). A cancel that Dispatch makes - a handler's
+// own context, the server's lifetime - leaves it live. w is the writer a handler was given: the
+// walk follows each layer's Unwrap, as http.ResponseController does. A Part answers for the
+// request it is a part of and marks nothing: the request's own handler marks it, on its goroutine,
+// once its parts are done. A writer this package did not wrap, or one that hides what it wraps
+// (api.keyedAnswer, whose answer a key keeps), reports false. A route that ends the body it has
+// begun when its client closes (api's streamed issue listing) panics with http.ErrAbortHandler
+// after it marks the request closed, so net/http drops the connection and a client that only
+// half-closed does not read the cut body as whole; the line of a marked request reads 499 and
+// never aborted.
 func MarkClosedByClient(w http.ResponseWriter) bool {
 	return markClosedByClient(w) != nil
 }
@@ -1009,7 +1270,7 @@ func markClosedByClient(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if !errors.Is(layer.request.Err(), context.Canceled) {
+			if !errors.Is(layer.request.Err(), context.Canceled) || layer.timedOut() {
 				return nil
 			}
 			layer.closedByClient = true
@@ -1037,8 +1298,9 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // read as success (net/http ends the request's context on that half-close too). Any other failure
 // that reaches a request its client also ended, as a dependency's answer can land together with
 // the close, is that failure and reports false; so does a cancel the client did not cause - a
-// handler's own context, the server's lifetime - which leaves the request's context live, and a
-// writer that hides the request's (api.keyedAnswer). The debug line carries no part of err: its
+// handler's own context, the server's lifetime - which leaves the request's context live, a cancel
+// at or after the deadline a stream recorded (Stream.Deadline), which is the server's timeout, and
+// a writer that hides the request's (api.keyedAnswer). The debug line carries no part of err: its
 // chain carries whatever the request wrapped it in, the caller's own identity among it, and the
 // request line already names the route and the caller (CodeQL go/clear-text-logging).
 func ClosedByClient(w http.ResponseWriter, err error) bool {
@@ -1159,6 +1421,19 @@ const (
 
 	fieldWebBuild = "web_build"
 
+	fieldQueryKeys = "query_keys"
+
+	fieldAdvancesForm = "advances_form"
+
+	fieldStreamHoldStartMS = "stream_hold_start_ms"
+	fieldStreamHoldMS      = "stream_hold_ms"
+
+	fieldStreamFetches = "stream_fetches"
+
+	fieldFirstByteMS = "first_byte_ms"
+
+	fieldStreamEnd = "stream_end"
+
 	fieldRequestID = "request_id"
 
 	fieldUploadSource = "upload_source"
@@ -1198,6 +1473,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	caller := rec.caller
 	logID := rec.logID
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
+	advancesForm := rec.advancesForm
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
@@ -1220,11 +1496,11 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 	}
 	if rec.observer != nil && !rec.observed {
-		end, observed := cmp.Or(rec.lastWrite, returned), status
-		if aborted {
+		observedEnd, observed := cmp.Or(rec.lastWrite, returned), status
+		if aborted && !rec.closedByClient {
 			observed = http.StatusInternalServerError
 		}
-		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
+		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
 	}
 	database := time.Duration(rec.timing.database.Load()).Milliseconds()
 	lineKind, lineID, lineCredential := caller.lineFields()
@@ -1281,6 +1557,17 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, fieldWebBuild, Clip(build))
 	}
+	if keys := queryKeys(r); keys != "" {
+		attrs = append(attrs, fieldQueryKeys, keys)
+	}
+	if advancesForm != "" {
+		attrs = append(attrs, fieldAdvancesForm, advancesForm)
+	}
+	if rec.stream.streamed {
+		attrs = rec.streamAttrs(attrs, returned, aborted)
+	} else if rec.stream.end != "" {
+		attrs = append(attrs, fieldStreamEnd, rec.stream.end)
+	}
 	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
 		attrs = append(attrs, fieldRequestID, rec.browserTimingID)
 	}
@@ -1315,7 +1602,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			attrs = append(attrs, fieldInboxQuoted, inboxQuoted)
 		}
 	}
-	if aborted {
+	if aborted && !rec.closedByClient {
 		attrs = append(attrs, fieldAborted, true)
 	}
 	kind, key := caller.chargeKey(address)
@@ -1323,7 +1610,42 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if wallStart, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
 		attrs = append(attrs, fieldRequestStartedAt, wallStart.UTC().Format(time.RFC3339Nano))
 	}
+	if rec.stream.stopWatch != nil {
+		rec.stream.stopWatch()
+	}
 	rec.log().Info(Message, attrs...)
+}
+
+func (rec *recorder) streamAttrs(attrs []any, end time.Time, aborted bool) []any {
+	stream := &rec.stream
+	if !stream.holdStart.IsZero() {
+		released := stream.holdEnd
+		if released.IsZero() {
+			released = end
+		}
+		attrs = append(attrs,
+			fieldStreamHoldStartMS, stream.holdStart.Sub(rec.start).Milliseconds(),
+			fieldStreamHoldMS, released.Sub(stream.holdStart).Milliseconds())
+	}
+	attrs = append(attrs, fieldStreamFetches, stream.fetches)
+	if stream.rowsAfterFirstByte {
+		attrs = append(attrs, fieldFirstByteMS, stream.firstByte.Sub(rec.start).Milliseconds())
+	}
+	cause := stream.end
+	if (aborted || cause != "") && rec.timedOut() {
+		cause = StreamEndTimeout
+	}
+	if cause != "" {
+		attrs = append(attrs, fieldStreamEnd, cause)
+	}
+	return attrs
+}
+
+func queryKeys(r *http.Request) string {
+	if r.URL.RawQuery == "" {
+		return ""
+	}
+	return Clip(strings.Join(slices.Sorted(maps.Keys(r.URL.Query())), ","))
 }
 
 func wantsBrowserTiming(r *http.Request, route string) bool {

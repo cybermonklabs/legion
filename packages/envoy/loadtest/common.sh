@@ -842,6 +842,45 @@ SEED_COUNTS_SQL="select json_build_object(
   'events', (select count(*) from public.events))"
 export SEED_COUNTS_SQL
 
+# shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
+SEED_CORPORA=(dispatch-seed issue-lists)
+
+dispatch_seed_tree() {
+  local tree
+  [ -f "$1" ] || die "no Dispatch build record at $1; run stack.sh setup first"
+  tree=$(jq -r '.dispatch_src // empty' "$1") || die "$1 cannot be read"
+  [ -n "$tree" ] || die "$1 names no dispatch_src, the tree its Dispatch was built from; run stack.sh setup again with this stack.sh"
+  [ -d "$tree/cmd/dispatch-seed" ] || die "the tree the Dispatch build was made from, $tree, holds no cmd/dispatch-seed"
+  printf '%s\n' "$tree"
+}
+
+run_dispatch_seed() {
+  local tree=$1 url=$2 log=$3
+  local -a env=()
+  case $tree in "$ROOT"/dispatch-src/*) env=(GOWORK=off GOTOOLCHAIN=local) ;; esac
+  (set -o pipefail; cd -- "$tree" && env "${env[@]}" go run ./cmd/dispatch-seed --database-url "$url" --scale 1 --no-migrate 2>&1 | tee "$log" >&2)
+}
+
+seed_writes() {
+  local corpus=$1 polls=$2 tree
+  seed_step start-dispatch
+  if [ "$corpus" = dispatch-seed ]; then
+    tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
+    seed_step stop-dispatch
+    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, cmd/dispatch/README.md); log $ROOT/logs/dispatch-seed-corpus.log"
+    run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
+      die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
+    seed_step start-dispatch
+  fi
+  [ "$corpus" != issue-lists ] || seed_step seed-issue-lists
+  seed_step seed
+  seed_step seed-refs
+  [ "$polls" != true ] || seed_step seed-polls
+  [ "$corpus" != dispatch-seed ] || seed_step seed-lists
+  [ "$corpus" != issue-lists ] || seed_step seed-tokens
+  seed_step seed-finish
+  seed_step stop-dispatch
+}
 
 replay_download() {
   [ -n "${DISPATCH_URL:-}" ] || die "DISPATCH_URL is not set: set it and DISPATCH_TOKEN_FILE to download the replay's parts, or pass --from-dir"

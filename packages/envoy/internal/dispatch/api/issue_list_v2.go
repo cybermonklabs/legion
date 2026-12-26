@@ -1,0 +1,1749 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+)
+
+type issueListItemV2 struct {
+	displaymodel.IssueSummary
+	LastEventID *int64 `json:"last_event_id"`
+}
+
+type issueListPageV2 struct {
+	logPage[issueListItemV2]
+	ChangedThrough  *int64 `json:"changed_through,omitempty" description:"Present only on a page read with changed_after, which it is the caller's next cursor for: the last_event_id of the page's last item where the page filled; otherwise the largest last_event_id the read examined, or the commit-safe horizon where it examined every issue up to the horizon. The largest last_event_id of a page that changed_after did not order is no cursor."`
+	ChangedComplete *bool  `json:"changed_complete,omitempty" description:"Present only on a page read with changed_after: true where the read examined every issue up to the commit-safe horizon (changed_through is then the horizon), so the caller waits for its next poll; false where more issues changed after changed_through, so the caller reads again from it at once."`
+}
+
+func newIssueListPageV2(items []issueListItemV2, total int, query pageQuery) issueListPageV2 {
+	if items == nil {
+		items = []issueListItemV2{}
+	}
+	return issueListPageV2{
+		logPage: logPage[issueListItemV2]{
+			Items:  items,
+			Total:  &total,
+			Limit:  query.Limit,
+			Offset: query.Offset,
+		},
+	}
+}
+
+func newChangedAfterPageV2(items []issueListItemV2, query pageQuery, through int64, complete bool) issueListPageV2 {
+	if items == nil {
+		items = []issueListItemV2{}
+	}
+	return issueListPageV2{
+		logPage:         logPage[issueListItemV2]{Items: items, Limit: query.Limit, Offset: query.Offset},
+		ChangedThrough:  &through,
+		ChangedComplete: &complete,
+	}
+}
+
+func (s *server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page issueListPageV2) {
+	if reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r)); reader != nil {
+		for index := range page.Items {
+			componentsReasonOf(reader, &page.Items[index].IssueSummary)
+		}
+		reader.resolve()
+	}
+	WriteJSON(w, http.StatusOK, page)
+}
+
+type issueListRowV2 struct {
+	issueSummaryRow
+	lastEventID *int64
+}
+
+func (r *issueListRowV2) targets(leading ...any) []any {
+	return append(r.issueSummaryRow.targets(leading...), &r.lastEventID)
+}
+
+func (r *issueListRowV2) resolve(actors actorDecodeCache) (issueListItemV2, error) {
+	summary, err := r.resolveWith(actors)
+	if err != nil {
+		return issueListItemV2{}, err
+	}
+	return issueListItemV2{IssueSummary: summary, LastEventID: r.lastEventID}, nil
+}
+
+type v2IssueFilterSet struct {
+	Ancestor     bool
+	Key          bool
+	ChangedAfter bool
+	ProjectScan  bool
+}
+
+func (f v2IssueFilterSet) hasFilter() bool {
+	return f.Ancestor || f.Key || f.ChangedAfter
+}
+
+func (f v2IssueFilterSet) prefix() string {
+	var parts []string
+	if !f.hasFilter() {
+		parts = append(parts, "plain")
+	}
+	for _, part := range []struct {
+		set  bool
+		name string
+	}{{f.Ancestor, "ancestor"}, {f.Key, "key"}, {f.ChangedAfter, "changed_after"}, {f.ProjectScan, "project"}} {
+		if part.set {
+			parts = append(parts, part.name)
+		}
+	}
+	return strings.Join(parts, "_")
+}
+
+type v2Order int
+
+const (
+	v2OrderStatus v2Order = iota
+	v2OrderStatusReversed
+	v2OrderRank
+	v2OrderRankReversed
+)
+
+var v2Orders = []v2Order{v2OrderStatus, v2OrderStatusReversed, v2OrderRank, v2OrderRankReversed}
+
+func v2OrderOf(sort querySort) v2Order {
+	switch {
+	case sort.Field == issuelist.SortRank && sort.Descending:
+		return v2OrderRankReversed
+	case sort.Field == issuelist.SortRank:
+		return v2OrderRank
+	case sort.Descending:
+		return v2OrderStatusReversed
+	}
+	return v2OrderStatus
+}
+
+func (o v2Order) rank() bool { return o == v2OrderRank || o == v2OrderRankReversed }
+
+func (o v2Order) terms() string {
+	switch o {
+	case v2OrderStatusReversed:
+		return issueStatusCase + ` desc, i.rank desc, i.created_at desc, i.key desc`
+	case v2OrderRank, v2OrderRankReversed:
+		return issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank, Descending: o == v2OrderRankReversed})
+	}
+	return issueListOrder
+}
+
+func (o v2Order) name() string {
+	return [...]string{"", "_status_desc", "_rank", "_rank_desc"}[o]
+}
+
+type v2IssueListTextKey struct {
+	filters      v2IssueFilterSet
+	order        v2Order
+	pinned       bool
+	routes       bool
+	examined     bool
+	count        bool
+	index        bool
+	board        bool
+	stored       bool
+	drops        bool
+	counted      bool
+	everyProject bool
+	routed       bool
+}
+
+func (k v2IssueListTextKey) name() string {
+	name := k.filters.prefix()
+	if k.examined {
+		return name + "_examined"
+	}
+	if k.everyProject {
+		name += "_every_project"
+	}
+	if k.pinned {
+		name += "_pinned"
+	}
+	if k.index {
+		name += "_index"
+	}
+	if k.board {
+		name += "_board"
+	}
+	if k.stored {
+		name += "_stored"
+	}
+	if k.drops {
+		name += "_drops"
+	}
+	if k.counted {
+		name += "_counted"
+	}
+	if k.routed {
+		name += "_routed"
+	}
+	switch {
+	case k.routes:
+		name += "_routes"
+	case k.count:
+		name += "_count"
+	case !k.filters.hasFilter():
+		name += "_keys"
+	default:
+		name += "_paged"
+	}
+	return name + k.order.name()
+}
+
+var issueListAccessFilterV2 = access.ProjectClause("i.project_key", "$19")
+
+func issueSeenV2(viewerParam string) func(alias string) string {
+	return func(alias string) string { return access.ProjectClause(alias+".project_key", viewerParam) }
+}
+
+func issueKeySeenV2(key, viewerParam string) string {
+	return access.ProjectClause(`split_part(`+key+`, '-', 1)`, viewerParam)
+}
+
+var issuePriorityFilterTermsV2 = refs.IssueInheritingLevelDescent("priority_descent", issuePriorityDescentSeedV2) + `, priority_inherited as (
+		select key, level as priority from priority_descent where depth > 0
+	), priority_none as (
+		select i.key from issues i
+		where $8::boolean and i.priority is null and ` + issueListProjectFilterV2 + ` and ` + issueListOpenFilter + `
+		  and not exists (select 1 from priority_inherited p where p.key = i.key)
+	)`
+
+const issuePriorityDescentSeedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) and c.priority is not null and (c.priority = any($7::smallint[]) or $8::boolean)`
+
+var (
+	v2ReaderSeesEveryProject = access.EveryProjectClause("$19")
+	v2ReaderCuts             = `not (` + v2ReaderSeesEveryProject + `)`
+)
+
+func v2ProjectsOfReader(seen bool) string {
+	test := access.ProjectClause("p.key", "$19")
+	if !seen {
+		test = `not ` + test
+	}
+	return `array(select p.key from projects p where ` + test + `)`
+}
+
+const (
+	issueAdvancesAskedV2    = `m.priority_id = any(case when $12::boolean or $13::boolean then ` + livePriorityIDArray + ` else $11::text[] end)`
+	issueAdvancesOwnAskedV2 = `$15::boolean and m.own and m.priority_id = any(case when $13::boolean then ` + livePriorityIDArray + ` else $11::text[] end)`
+)
+
+const livePriorityIDArray = `array(select p.id from priority_nodes p where p.kind = '` + prioritystore.KindPriority +
+	`' and p.state = '` + prioritystore.StateLive + `')`
+
+var v2CutRoots = `v2_cut_roots as (
+		select unnest(array(
+			select c.key
+			from issues c
+			where ` + v2ReaderCuts + ` and ` + issueCrossParentSQL("c") + `
+			  and ` + issueSeenV2("$19")("c") + ` and not ` + issueKeySeenV2("c.parent_key", "$19") + `
+		)) as key
+	)`
+
+func issueCrossParentSQL(alias string) string {
+	return `split_part(` + alias + `.parent_key, '-', 1) <> ` + alias + `.project_key`
+}
+
+func issueChainFilterTermsV2Stored(drops bool) string {
+	return issueChainWalksV2Stored + `, ` + priorityStoredSideV2(drops)
+}
+
+var issueChainWalksV2Stored = v2CutRoots + `, advances_tainted as (
+		select c.key, m.priority_id as priority, 0 as depth
+		from v2_cut_roots c
+		join priority_members m on m.issue_key = c.key
+		` + priorityMembersLive + `
+		where ` + issueAdvancesAskedV2 + ` and not m.own
+		union all
+		select c.key, t.priority, t.depth + 1
+		from advances_tainted t ` + refs.IssueChildrenLateral("c", "t.key") + `
+		where t.depth < ` + parentDepthCapSQL + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
+		  and not exists (
+			select 1 from priority_members s
+			where s.priority_id = t.priority and s.issue_key = c.key and s.own
+		  )
+	), advancing as (
+		select m.issue_key as key, m.priority_id = any($11::text[]) as named
+		from priority_members m
+		` + priorityMembersLive + `
+		where ` + v2ReaderSeesEveryProject + ` and not $15::boolean and ` + issueAdvancesAskedV2 + `
+		union all
+		select m.issue_key, m.priority_id = any($11::text[])
+		from priority_members m
+		` + priorityMembersLive + `
+		where ` + v2ReaderCuts + ` and not $15::boolean and ` + issueAdvancesAskedV2 + `
+		  and not exists (select 1 from advances_tainted t where t.key = m.issue_key and t.priority = m.priority_id)
+	), advances_originating as (
+		select m.issue_key as key, m.priority_id = any($11::text[]) as named
+		from priority_members m
+		` + priorityMembersLive + `
+		where ` + v2ReaderSeesEveryProject + ` and ` + issueAdvancesOwnAskedV2 + ` and not m.inherited
+		union all
+		select m.issue_key, m.priority_id = any($11::text[])
+		from priority_members m
+		` + priorityMembersLive + `
+		where ` + v2ReaderCuts + ` and ` + issueAdvancesOwnAskedV2 + `
+		  and (not m.inherited
+		       or exists (select 1 from v2_cut_roots c where c.key = m.issue_key)
+		       or exists (
+			select 1 from issues p join advances_tainted t on t.key = p.parent_key
+			where p.key = m.issue_key and t.priority = m.priority_id
+		  ))
+	)`
+
+var issueListAdvancesFilterV2Stored = `((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
+		       or (not $15::boolean and (((cardinality($11::text[]) > 0 or $13::boolean)
+		               and i.key in (select key from advancing where named or $13::boolean))
+		           or ($12::boolean
+		               and not exists (select 1 from priority_members m
+		                   where m.issue_key = i.key and ` + v2ReaderSeesEveryProject + ` and ` + issueAdvancesAskedV2 + `)
+		               and not exists (select 1 from priority_members m
+		                   where m.issue_key = i.key and ` + v2ReaderCuts + ` and ` + issueAdvancesAskedV2 + `
+		                     and (m.issue_key, m.priority_id) not in (select t.key, t.priority from advances_tainted t)))))
+		       or ($15::boolean and i.key in (select key from advances_originating where named or $13::boolean)))`
+
+func priorityStoredSideV2(drops bool) string {
+	name, asked := "priority_keys", priorityResolvedAskedV2
+	if drops {
+		name, asked = "priority_drop", "("+asked+") is not true"
+	}
+	return name + ` as (
+		select r.issue_key as key
+		from issue_resolved r
+		where ` + asked + `
+	)`
+}
+
+const priorityResolvedAskedV2 = `(r.priority = any($7::smallint[]) or ($8::boolean and r.priority is null))`
+
+var issueAdvancesFilterTermsV2 = issueAdvancesFilterTermsJoining(advancesLiveNow, issueSeenV2("$19"))
+
+var issueListParentFilterV2 = `($3 = '' or i.parent_key = (select named_parent.key from issues named_parent where named_parent.key = $3 and ` +
+	issueSeenV2("$19")("named_parent") + `))`
+
+const issueBoardFiltersV2Parameters = 6
+
+const issueListFiltersV2WithAccessParameters = issueListFiltersV2Parameters + 1 + issueBoardFiltersV2Parameters
+
+func issueQArmV2(q, viewer string, walk bool) string {
+	needle := `(select lower(` + q + ` collate "und-x-icu"))`
+	matched := `case when strpos(q_fold.key_folded, ` + needle + `) > 0 or strpos(q_fold.title_folded, ` + needle + `) > 0
+		      then (cardinality($1::text[]) = 0 or q_fold.project_key = any($1::text[])) and ` + access.ProjectClause("q_fold.project_key", viewer) + `
+		      else false end`
+	if walk {
+		return `(` + q + `::text = '' or i.key in (
+		    select q_fold.key from issue_folds q_fold
+		    where ` + matched + `
+		  ))`
+	}
+	return `(` + q + `::text = '' or exists (
+		    select 1 from issue_folds q_fold
+		    where q_fold.key = i.key and ` + matched + `
+		  ))`
+}
+
+var issueBoardFilterArmsV2 = `
+		  and ` + issueQArmV2("$20", "$19", false) + `
+		  and (not $21::boolean or (i.closed_at is null and exists (
+		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
+		  )))
+		  and ($22::text is null or i.last_seq > coalesce((
+		    select mark.last_read_seq from user_issue_state mark
+		    where mark.issue_key = i.key and mark.login = $22
+		  ), 0))
+		  and ` + issueBoardRootsArmV2("$23", "$19") + `
+		  and ($24::text[] is null or i.claimed_by is null
+		    or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($24::text[]))))
+		  and (not $25::boolean or i.claimed_by is null)`
+
+const issuePlainOneProjectFilterV2 = `i.project_key = ($1::text[])[1]`
+
+func issuePlainFiltersV2(oneProject bool) string {
+	return `where ` + issuePlainProjectFilterV2(oneProject) + `
+		  and ` + issuePlainFilterArmsV2
+}
+
+func issuePlainProjectFilterV2(oneProject bool) string {
+	if oneProject {
+		return issuePlainOneProjectFilterV2
+	}
+	return issueListProjectFilterV2
+}
+
+var issuePlainFilterArmsV2 = issueListStatusFilter + `
+		  and ` + issueListParentFilterV2 + issueListFilterTermsAfterParentV2 + `
+		  and ` + issueListUpdatedToFilter + `
+		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
+
+func issuePlainStoredFilterArmsV2(drops bool) string {
+	test := `i.key in (select key from priority_keys)`
+	if drops {
+		test = `i.key not in (select key from priority_drop)`
+	}
+	return issueListStatusFilter + `
+		  and ` + issueListParentFilterV2 + `
+		  and ` + issueListUpdatedFromFilter + `
+		  and ` + issueListLabelFilterV2 + `
+		  and ` + issueListOpenFilter + `
+		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean) or ` + test + `)
+		  and ` + issueListClosedFilter + `
+		  and ` + issueListAdvancesFilterV2Stored + `
+		  and ` + issueListUpdatedToFilter + `
+		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
+}
+
+const issueMovedTypeGuard = "\n\t\t  and ($14::boolean or true)"
+
+func issuePlainListingV2Query(k v2IssueListTextKey) string {
+	if k.order.rank() && !k.pinned && !k.count && !k.routes {
+		return issuePlainRankListingV2Query(k)
+	}
+	if k.index {
+		return issuePlainIndexListingV2Query(k)
+	}
+	param := nextParameters(issueListFiltersV2WithAccessParameters)
+	from := `issues i
+	` + issuePlainFiltersV2(k.filters.ProjectScan)
+	if k.pinned {
+		from = issuePlainPinnedFromV2(param(), k.filters.ProjectScan)
+	}
+	terms := issueAdvancesFilterTermsV2 + `, ` + issuePriorityFilterTermsV2
+	if k.stored {
+		terms = issueChainFilterTermsV2Stored(k.drops)
+		from = `issues i
+	where ` + issuePlainProjectFilterV2(k.filters.ProjectScan) + `
+		  and ` + issuePlainStoredFilterArmsV2(k.drops)
+	}
+	read := func(columns string) string {
+		return `with recursive ` + terms + `
+	select ` + columns + `
+	from ` + from
+	}
+	switch {
+	case k.count && k.routed:
+		return read(`count(*)`) + `
+		  and ` + routeStatusPredicate(issueListFiltersV2WithAccessParameters+1) + `
+`
+	case k.count:
+		return read(`count(*)`) + `
+`
+	case k.routes && k.routed:
+		return read(`i.key, i.route`) + `
+		  and ` + routeStatusPredicate(issueListFiltersV2WithAccessParameters+1) + `
+	order by ` + k.order.terms() + `
+`
+	case k.routes:
+		return read(`i.key, i.route`) + `
+	order by ` + k.order.terms() + `
+`
+	}
+	columns := `i.key`
+	if k.counted {
+		columns = `i.key, count(*) over ()`
+	}
+	limit, offset := param(), param()
+	return read(columns) + `
+	order by ` + k.order.terms() + `
+	limit ` + limit + ` offset ` + offset + `
+`
+}
+
+func issuePlainRankListingV2Query(k v2IssueListTextKey) string {
+	arm := `i.project_key = any($1::text[])`
+	switch {
+	case k.everyProject:
+		arm = `cardinality($1::text[]) = 0`
+	case k.filters.ProjectScan:
+		arm = issuePlainOneProjectFilterV2
+	}
+	last, with := issueListFiltersV2WithAccessParameters, `with recursive `+issueAdvancesFilterTermsV2+`, `+issuePriorityFilterTermsV2+`, `
+	arms := issuePlainFilterArmsV2
+	switch {
+	case k.index:
+		last, with = 3, `with `
+		arms = issueListStatusFilter + `
+		  and ` + access.ProjectClause("i.project_key", "$3")
+	case k.stored:
+		with = `with recursive ` + issueChainFilterTermsV2Stored(k.drops) + `, `
+		arms = issuePlainStoredFilterArmsV2(k.drops)
+	}
+	if k.routed {
+		arms += `
+		  and ` + routeStatusPredicate(last+3)
+	}
+	return fmt.Sprintf(`%spage as materialized (
+		select i.key, i.rank, i.created_at
+		from issues i
+		where (%s) and exists (select 1 where %s
+		offset 0)
+		order by %s
+		limit $%d offset $%d
+	)
+	select i.key from page i
+	order by %s
+`, with, arm, arms, k.order.terms(), last+1, last+2, k.order.terms())
+}
+
+func issuePlainPinnedFromV2(login string, oneProject bool) string {
+	return `user_issue_state s
+	cross join lateral (
+		select i.key, i.status, i.rank, i.created_at, i.route
+		from issues i
+		` + issuePlainFiltersV2(oneProject) + `
+		  and i.key = s.issue_key
+		limit 1
+	) i
+	where s.login = ` + login + ` and s.pinned`
+}
+
+func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
+	project := issueListProjectFilterV2
+	if k.filters.ProjectScan {
+		project = issuePlainOneProjectFilterV2
+	}
+	scope := project + `
+	  and ` + issueListStatusFilter + `
+	  and ` + access.ProjectClause("i.project_key", "$3")
+	board, limit := "", 4
+	if k.board {
+		board, limit = issueBoardIndexArmsV2, 9
+	}
+	read := func(columns string) string {
+		return `select ` + columns + `
+	from issues i
+	where ` + scope + board
+	}
+	if k.count {
+		return read(`count(*)`) + `
+`
+	}
+	columns := `i.key`
+	if k.counted {
+		columns = `i.key, count(*) over ()`
+	}
+	return read(columns) + `
+	order by ` + k.order.terms() + fmt.Sprintf(`
+	limit $%d offset $%d
+`, limit, limit+1)
+}
+
+func issueBoardRootsArmV2(roots, viewer string) string {
+	return `(not ` + roots + `::boolean or i.parent_key is null or not ` + issueKeySeenV2(`i.parent_key`, viewer) + `)`
+}
+
+var issueBoardIndexArmsV2 = `
+	  and ` + issueBoardRootsArmV2("$4", "$3") + `
+	  and ($5::text[] is null or i.key not in (
+	    select claimed.key from issues claimed
+	    where claimed.claimed_by is not null
+	      and (claimed.claimed_by->>'kind' = 'session' and not (claimed.claimed_by->>'id' = any($5::text[]))) is not true
+	  ))
+	  and (not $6::boolean or i.key not in (select claimed.key from issues claimed where claimed.claimed_by is not null))
+	  and ($7::text is null or i.key not in (
+	    select read_mark.issue_key from user_issue_state read_mark
+	    where read_mark.login = $7
+	      and read_mark.last_read_seq >= (select read_issue.last_seq from issues read_issue where read_issue.key = read_mark.issue_key)
+	  ) and i.key not in (select never.key from issues_never_appended never))
+	  and ` + issueQArmV2("$8", "$3", true)
+
+func buildV2IssueListTexts() map[v2IssueListTextKey]string {
+	texts := map[v2IssueListTextKey]string{}
+	add := func(key v2IssueListTextKey) { texts[key] = issuePlainListingV2Query(key) }
+	for _, plain := range []v2IssueFilterSet{{}, {ProjectScan: true}} {
+		for _, key := range []v2IssueListTextKey{
+			{}, {count: true}, {routes: true},
+			{pinned: true}, {pinned: true, count: true}, {pinned: true, routes: true},
+			{index: true}, {index: true, count: true}, {index: true, board: true}, {index: true, board: true, count: true}, {index: true, board: true, counted: true},
+			{stored: true}, {stored: true, count: true}, {stored: true, counted: true},
+			{stored: true, drops: true}, {stored: true, drops: true, count: true}, {stored: true, drops: true, counted: true},
+			{counted: true},
+		} {
+			key.filters = plain
+			for _, order := range v2Orders {
+				key.order = order
+				switch {
+				case (key.count || key.counted) && order != v2OrderStatus:
+				case key.board && order.rank():
+				case order.rank() && !key.pinned && !key.count && !key.routes:
+					add(key)
+					if !plain.ProjectScan {
+						key.everyProject = true
+						add(key)
+						key.everyProject = false
+					}
+				default:
+					add(key)
+				}
+			}
+		}
+		add(v2IssueListTextKey{filters: plain, count: true, routed: true})
+		for _, order := range []v2Order{v2OrderRank, v2OrderRankReversed} {
+			add(v2IssueListTextKey{filters: plain, order: order, routed: true})
+			if !plain.ProjectScan {
+				add(v2IssueListTextKey{filters: plain, order: order, routed: true, everyProject: true})
+			}
+		}
+		for _, order := range []v2Order{v2OrderStatus, v2OrderStatusReversed} {
+			add(v2IssueListTextKey{filters: plain, order: order, routes: true, routed: true})
+		}
+	}
+	sets := []v2IssueFilterSet{{ChangedAfter: true, ProjectScan: true}}
+	for _, changedAfter := range []bool{false, true} {
+		for _, ancestor := range []bool{false, true} {
+			for _, key := range []bool{false, true} {
+				if set := (v2IssueFilterSet{Ancestor: ancestor, Key: key, ChangedAfter: changedAfter}); set.hasFilter() {
+					sets = append(sets, set)
+				}
+			}
+		}
+	}
+	for _, set := range sets {
+		if set.ChangedAfter {
+			texts[v2IssueListTextKey{filters: set, examined: true}] = issueChangedAfterExaminedV2Query(set)
+		}
+		for _, pinned := range []bool{false, true} {
+			if !set.ChangedAfter {
+				texts[v2IssueListTextKey{filters: set, pinned: pinned, count: true}] = issueFilteredCountV2Query(set, pinned)
+			}
+			for _, routes := range []bool{false, true} {
+				key := v2IssueListTextKey{filters: set, pinned: pinned, routes: routes}
+				if set.ChangedAfter {
+					texts[key] = issueChangedAfterListingV2Query(set, pinned, routes)
+					continue
+				}
+				for _, order := range v2Orders {
+					key.order = order
+					texts[key] = issueFilteredListingV2Query(set, pinned, routes, order)
+				}
+			}
+		}
+	}
+	return texts
+}
+
+var v2IssueListBuiltByKey = buildV2IssueListTexts()
+
+func v2IssueListText(key v2IssueListTextKey) (string, error) {
+	text, ok := v2IssueListBuiltByKey[key]
+	if !ok {
+		return "", fmt.Errorf("the /api/v2 issue list has no text built for the key %+v", key)
+	}
+	return text, nil
+}
+
+// V2IssueListTexts returns every statement text the /api/v2 issue-list builder wrote, keyed by its
+// inventory name (v2IssueListTextKey.name), so tests can hold every generated text to the access
+// rule.
+func (s *server) V2IssueListTexts() map[string]string {
+	texts := make(map[string]string, len(v2IssueListBuiltByKey))
+	for key, text := range v2IssueListBuiltByKey {
+		texts[key.name()] = text
+	}
+	return texts
+}
+
+const issueFilteredCandidateColumns = `key, project_key, parent_key, status, priority, rank, labels, repo, route, updated_at, created_at, closed_at, title, claimed_by, last_seq`
+
+func issueFilteredCandidateColumnsOf(alias string) string {
+	return alias + "." + strings.ReplaceAll(issueFilteredCandidateColumns, ", ", ", "+alias+".")
+}
+
+func issueLastEventIDColumn(alias string) string {
+	return `(select l.last_event_id from issue_last_event l where l.key = ` + alias + `.key) as last_event_id`
+}
+
+func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam, viewerParam string) (terms string, chainTerm func(chain, from string) string) {
+	seen := issueSeenV2(viewerParam)
+	byKey := func(chain, from string) string {
+		return refs.IssueChainTermByKey(chain, from, seen)
+	}
+	lastEvent := func(alias string) string {
+		if !f.ChangedAfter {
+			return ""
+		}
+		return ",\n\t\t       " + issueLastEventIDColumn(alias)
+	}
+	switch {
+	case f.Ancestor:
+		candidateWhere := ""
+		if f.Key {
+			candidateWhere = fmt.Sprintf("\n\t\twhere w.key = any(%s::text[])", keyParam)
+		}
+		overAncestorNodes := func(chain, from string) string {
+			return refs.IssueChainTermOver(chain, from, "ancestor_nodes", seen)
+		}
+		return fmt.Sprintf(`ancestor_walk as (
+		select %[3]s,
+		       0 as depth
+		from issues i
+		where i.key = %[1]s and %[8]s
+		union
+		select %[4]s,
+		       w.depth + 1
+		from ancestor_walk w
+		join issues c on c.parent_key = w.key
+		where w.depth < %[2]s and c.key <> %[1]s and %[9]s
+	), ancestor_all as materialized (
+		select distinct on (w.key) %[5]s
+		from ancestor_walk w
+		where w.depth > 0
+		order by w.key, w.depth
+	), anchor_chain as materialized (
+		select p.key, p.parent_key, p.project_key, p.priority, p.repo, 1 as depth
+		from ancestor_walk root
+		join issues p on p.key = root.parent_key
+		where root.depth = 0 and root.parent_key is not null and exists (select 1 from ancestor_all)
+		union all
+		select p.key, p.parent_key, p.project_key, p.priority, p.repo, a.depth + 1
+		from anchor_chain a
+		join issues p on p.key = a.parent_key
+		where a.depth < %[2]s
+	), ancestor_nodes as materialized (
+		select distinct on (key) key, parent_key, project_key, priority, repo
+		from (
+			select key, parent_key, project_key, priority, repo from ancestor_walk
+			union all
+			select key, parent_key, project_key, priority, repo from anchor_chain
+		) u
+		order by key
+	), candidates as materialized (
+		select %[5]s%[7]s
+		from ancestor_all w%[6]s
+	)`, anchorParam, parentDepthCapSQL, issueFilteredCandidateColumnsOf("i"), issueFilteredCandidateColumnsOf("c"),
+			issueFilteredCandidateColumns, candidateWhere, lastEvent("w"), seen("i"), seen("c")), overAncestorNodes
+	case f.Key:
+		return fmt.Sprintf(`candidates as materialized (
+		select %s%s
+		from unnest(%s::text[]) as req(key)
+		join issues i on i.key = req.key
+	)`, issueFilteredCandidateColumnsOf("i"), lastEvent("i"), keyParam), byKey
+	}
+	return "", byKey
+}
+
+func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from string) string, routes bool, filteredColumns, cursorOrder string) string {
+	materialized, ordered := " materialized", ""
+	if cursorOrder != "" {
+		materialized, ordered = "", "\n\t\torder by "+cursorOrder
+	}
+	baseMatched := `base_matched as materialized (
+		select i.*
+		from ` + from + pinnedJoin + `
+		where ` + issueFilteredRowFilter(routes) + ordered + `
+	)`
+
+	filterChainSeed := `base_matched i where (` + issueFilterChainGate + `)`
+	filterChainTerms := chainTerm("filter_chain", filterChainSeed) + `, filter_priority_chain as (
+		select c.start, c.key, c.parent_key, c.priority, c.depth
+		from filter_chain c
+		where c.priority_open and (cardinality($7::smallint[]) > 0 or $8::boolean)
+	), filter_priority as (
+		select c.start as key, max(c.priority) as priority
+		from filter_priority_chain c
+		where c.priority is not null
+		group by c.start
+	), filter_advances_chain as not materialized (
+		select c.start collate "C" as start, c.key as issue_key, c.depth
+		from filter_chain c
+		where c.seen_open and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
+	), filter_advances_current as (
+		` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.from_id in (select issue_key from filter_advances_chain)`) + `
+	), filter_advances as (
+		select c.start as key,
+		       coalesce(array_agg(distinct cu.to_id)
+		                filter (where cu.asserted and live.id is not null and c.depth = 0), '{}') as own_ids,
+		       coalesce(array_agg(distinct cu.to_id)
+		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited_ids
+		from filter_advances_chain c
+		left join filter_advances_current cu on cu.from_id = c.issue_key
+		left join ` + prioritystore.AdvancesLiveJoin + `
+		group by c.start
+	)`
+
+	filtered := `filtered as` + materialized + ` (
+		select ` + filteredColumns + `
+		from base_matched i
+		where ((cardinality($7::smallint[]) = 0 and not $8::boolean)
+		       or i.priority = any($7::smallint[])
+		       or i.key in (select key from filter_priority where priority = any($7::smallint[]))
+		       or ($8::boolean and i.priority is null and i.key not in (select key from filter_priority)))
+		  and ((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
+		       or (not $15::boolean and (
+		           i.key in (select key from filter_advances where own_ids && $11::text[] or inherited_ids && $11::text[])
+		           or ($13::boolean and i.key in (select key from filter_advances where cardinality(own_ids) > 0 or cardinality(inherited_ids) > 0))
+		           or ($12::boolean and i.key not in (select key from filter_advances where cardinality(own_ids) > 0 or cardinality(inherited_ids) > 0))
+		       ))
+		       or ($15::boolean and i.key in (
+		           select fa.key from filter_advances fa
+		           where exists (
+		               select 1 from unnest(fa.own_ids) as p
+		               where not (p = any(fa.inherited_ids))
+		                 and ($13::boolean or p = any($11::text[]))
+		           )
+		       )))
+	)`
+	return baseMatched + `, ` + filterChainTerms + `, ` + filtered
+}
+
+func issueFilteredRowFilter(routes bool) string {
+	movedTypeGuard := ""
+	if routes {
+		movedTypeGuard = issueMovedTypeGuard
+	}
+	return issueListProjectFilterV2 + `
+		  and ` + issueListAccessFilterV2 + `
+		  and ` + issueListStatusFilter + `
+		  and ` + issueListParentFilterV2 + `
+		  and ` + issueListUpdatedFromFilter + `
+		  and ` + issueListUpdatedToFilter + `
+		  and ` + issueListLabelFilterV2 + `
+		  and ` + issueListOpenFilter + `
+		  and ` + issueListClosedFilter + issueBoardFilterArmsV2 + movedTypeGuard
+}
+
+func issueKeyedSummaryTerms(chain string) string {
+	return prioritystore.AdvancesChainSeenOf(chain) + `, advances as materialized (
+		select c.start as issue_key,
+		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
+		                filter (where cu.asserted and live.id is not null and c.depth = 0), '{}') as ids,
+		       coalesce(max(cu.seq) filter (where c.depth = 0), 0) as revision,
+		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
+		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited
+		from advances_chain c
+		left join lateral (
+			` + prioritystore.AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id = c.issue_key`) + `
+		) cu on true
+		left join ` + prioritystore.AdvancesLiveJoin + `
+		group by c.start
+	), ` + refs.IssueComponentChainOn(chain) + `, comp_owner as (
+		select distinct on (c.start collate "C") c.start as key, c.key as owner_key, ic.mode, ic.reason
+		from comp_chain c
+		cross join lateral (
+			select ic.mode, ic.reason from issue_components ic where ic.issue_key = c.key limit 1
+		) ic
+		order by c.start collate "C", c.depth
+	), comp as materialized (
+		select o.key, o.owner_key, o.mode, o.reason, cm.ids, cm.unknown
+		from comp_owner o
+		cross join lateral (
+			select ` + issueComponentsMemberArrays + `
+			from issue_component_members m
+			` + issueComponentsModelJoin + `
+			where m.issue_key = o.owner_key
+		) cm
+	), ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain) + `, parent_seen as (
+		select c.start as key, c.key as parent_key
+		from ` + chain + ` c
+		where c.depth = 1 and c.seen_open
+	)`
+}
+
+var listingValuesSeenV2 = listingValues{
+	parent:          `parent_seen.parent_key`,
+	priorityColumns: refs.IssuePriorityResolved + `, case when ` + issueKeySeenV2(refs.IssuePrioritySource, "$19") + ` then ` + refs.IssuePrioritySource + ` end`,
+	repoColumns:     refs.IssueRepoColumns,
+}
+
+var issueKeyedSummaryJoins = `left join lateral (
+		select array_agg(l.target_key order by l.target_key) as keys
+		from issue_links l
+		cross join lateral (
+			select blocker.project_key from issues blocker where blocker.key = l.target_key limit 1
+		) b
+		where l.issue_key = i.key and l.kind = 'blocked_by' and ` + issueSeenV2("$19")("b") + `
+	) blockers on true
+	left join lateral (
+		select a.id::text as id
+		from artifacts a
+		where a.issue_key = i.key and a.is_primary
+	) spec on true
+	left join lateral (
+		select count(*) as total
+		from asks a
+		where a.issue_key = i.key and a.state = 'open'
+	) open_asks on true` + issueProgressLateralV2 + `
+	` + issueListAdvancesJoin + `
+	` + issueComponentsJoin + `
+	` + refs.IssueRepoJoin + `
+	` + refs.IssuePriorityJoin + `
+	left join parent_seen on parent_seen.key = i.key
+	` + issueMovedJoin
+
+var issueProgressLateralV2 = `
+	left join lateral (
+		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+		from issues c where c.parent_key = i.key and ` + issueSeenV2("$19")("c") + `
+	) progress on true`
+
+func issueFilteredSubjectsSeed(f v2IssueFilterSet) string {
+	if f.Ancestor {
+		return "subjects s join ancestor_nodes i on i.key = s.key"
+	}
+	return "subjects s join issues i on i.key = s.key"
+}
+
+func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool, order v2Order) string {
+	terms, chainTerm, param := issueFilteredTermsV2(f, pinned, routes)
+	if routes {
+		return `with recursive ` + terms + `
+	select i.key, i.route
+	from filtered i
+	order by ` + order.terms() + `
+`
+	}
+
+	const chain = "subjects_chain"
+	limit, offset := param(), param()
+	pageTerms := fmt.Sprintf(`page as (
+		select i.key from filtered i
+		order by %s
+		limit %s offset %s
+	)`, order.terms(), limit, offset)
+	columns := "(select count(*) from filtered) as total,\n\t       " +
+		issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + ",\n\t       " + issueLastEventIDColumn("i")
+
+	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
+		select key from page
+	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
+	select ` + columns + `
+	from page join issues i on i.key = page.key
+	` + issueKeyedSummaryJoins + `
+	order by ` + order.terms() + `
+`
+}
+
+func issueFilteredCountV2Query(f v2IssueFilterSet, pinned bool) string {
+	terms, _, _ := issueFilteredTermsV2(f, pinned, true)
+	return `with recursive ` + terms + `
+	select count(*) from filtered
+`
+}
+
+func issueFilteredTermsV2(f v2IssueFilterSet, pinned, routes bool) (string, func(chain, from string) string, func() string) {
+	param := nextParameters(issueListFiltersV2WithAccessParameters)
+	anchorParam, keyParam := "", ""
+	if f.Ancestor {
+		anchorParam = param()
+	}
+	if f.Key {
+		keyParam = param()
+	}
+	pinnedJoin := ""
+	if pinned {
+		pinnedJoin = issuePinnedJoin(param())
+	}
+	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, "$19")
+	terms := startTerms + `, ` +
+		issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, routes, "i.key, i.status, i.rank, i.created_at, i.route", "")
+	return terms, chainTerm, param
+}
+
+const changedAfterExamined = 1000
+
+const changedAfterSinceWait = 200 * time.Millisecond
+
+func changedAfterOrderOf(alias string) string {
+	return alias + ".last_event_id, " + alias + ".key"
+}
+
+const issueFilterChainGate = `cardinality($7::smallint[]) > 0 or $8::boolean or cardinality($11::text[]) > 0 or $12::boolean or $13::boolean`
+
+func issueChangedCandidatesTerm(f v2IssueFilterSet, projectsParam, viewerParam, cursorParam, horizonParam, passes, goOn string, issueRows bool) string {
+	if f.Ancestor || f.Key {
+		return fmt.Sprintf(`changed_candidates as materialized (
+		select %s, i.last_event_id
+		from candidates i
+		where i.last_event_id > %s and i.last_event_id <= %s and %s
+		order by %s
+		limit %d
+	)`, issueFilteredCandidateColumnsOf("i"), cursorParam, horizonParam, access.ProjectClause("i.project_key", viewerParam),
+			changedAfterOrderOf("i"), changedAfterExamined)
+	}
+	scope, order := "", changedAfterOrderOf("l")
+	if f.ProjectScan {
+		scope = " and l.project_key = any(" + projectsParam + "::text[])"
+		order = "l.project_key, " + order
+	}
+	if passes == "" {
+		passes = "false"
+	}
+	stop := ""
+	if goOn != "" {
+		stop = "\n\t\t  and (" + goOn + ")"
+	}
+	step := func(after string) string {
+		entry := `select l.key, l.last_event_id
+			from issue_last_event l
+			where ` + after + ` and l.last_event_id <= ` + horizonParam + scope + `
+			  and ` + access.ProjectClause("l.project_key", viewerParam) + `
+			order by ` + order + `
+			limit 1`
+		if !issueRows {
+			return entry
+		}
+		return `select ` + issueFilteredCandidateColumnsOf("i") + `, l.last_event_id
+			from (` + entry + `) l
+			join issues i on i.key = l.key`
+	}
+	return `changed_candidates as (
+		select i.*, 1 as examined, (case when ` + passes + ` then 1 else 0 end) as passed
+		from (` + step("l.last_event_id > "+cursorParam) + `) i
+		union all
+		select i.*, w.examined + 1, w.passed + (case when ` + passes + ` then 1 else 0 end)
+		from changed_candidates w
+		cross join lateral (` + step("(l.last_event_id, l.key) > (w.last_event_id, w.key)") + `) i
+		where w.examined < ` + strconv.Itoa(changedAfterExamined) + stop + `
+	)`
+}
+
+func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) string {
+	param := nextParameters(issueListFiltersV2WithAccessParameters)
+	anchorParam, keyParam := "", ""
+	if f.Ancestor {
+		anchorParam = param()
+	}
+	if f.Key {
+		keyParam = param()
+	}
+	cursorParam, horizonParam := param(), param()
+	pinnedJoin, pinnedPasses := "", ""
+	if pinned {
+		login := param()
+		pinnedJoin = issuePinnedJoin(login)
+		pinnedPasses = "\n\t\t  and exists (select 1 from user_issue_state s where s.issue_key = i.key and s.login = " + login + " and s.pinned)"
+	}
+	limitParam, passes, goOn := "", "", ""
+	if !routes {
+		limitParam = param()
+		passes = "(" + issueFilteredRowFilter(false) + pinnedPasses + ")"
+		goOn = "w.passed < " + limitParam + " or " + issueFilterChainGate
+	}
+	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, "$19")
+	order := changedAfterOrderOf("i")
+	terms := issueChangedCandidatesTerm(f, "$1", "$19", cursorParam, horizonParam, passes, goOn, true) + `, ` +
+		issueFilteredMatchTerms("changed_candidates i", pinnedJoin, chainTerm, routes, "i.key, i.route, i.last_event_id", order)
+	if startTerms != "" {
+		terms = startTerms + `, ` + terms
+	}
+
+	if routes {
+		return `with recursive ` + terms + `
+	select i.key, i.route, i.last_event_id
+	from filtered i
+	order by ` + order + `
+`
+	}
+
+	const chain = "subjects_chain"
+	return `with recursive ` + terms + `, page as (
+		select i.key, i.last_event_id from filtered i
+		order by ` + order + `
+		limit ` + limitParam + `
+	), subjects as (
+		select key from page
+	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
+	select ` + issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + `,
+	       page.last_event_id
+	from page join issues i on i.key = page.key
+	` + issueKeyedSummaryJoins + `
+	order by ` + changedAfterOrderOf("page") + `
+`
+}
+
+func issueChangedAfterExaminedV2Query(f v2IssueFilterSet) string {
+	param := nextParameters(0)
+	anchorParam, keyParam, projectsParam := "", "", ""
+	if f.Ancestor {
+		anchorParam = param()
+	}
+	viewerParam := param()
+	if f.Key {
+		keyParam = param()
+	}
+	if f.ProjectScan {
+		projectsParam = param()
+	}
+	cursorParam, horizonParam := param(), param()
+	startTerms, _ := issueFilteredStartTerms(f, anchorParam, keyParam, viewerParam)
+	terms := issueChangedCandidatesTerm(f, projectsParam, viewerParam, cursorParam, horizonParam, "", "", false)
+	if startTerms != "" {
+		terms = startTerms + `, ` + terms
+	}
+	return `with recursive ` + terms + `
+	select count(*), coalesce(max(i.last_event_id), 0)
+	from changed_candidates i
+`
+}
+
+type v2IssueRouteCandidate struct {
+	key         string
+	route       *string
+	lastEventID int64
+}
+
+func dedupeTrimmedKeys(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, entry := range raw {
+		k := strings.TrimSpace(entry)
+		if k == "" {
+			continue
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, k)
+	}
+	return out
+}
+
+func intersectKeySlices(a, b []string) []string {
+	inB := make(map[string]struct{}, len(b))
+	for _, k := range b {
+		inB[k] = struct{}{}
+	}
+	out := make([]string, 0, min(len(a), len(b)))
+	for _, k := range a {
+		if _, ok := inB[k]; ok {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func scanIssueSummariesV2(ctx context.Context, q queryer, listQuery string, arguments []any) ([]issueListItemV2, error) {
+	rows, err := q.Query(ctx, listQuery, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	issues := []issueListItemV2{}
+	actors := make(actorDecodeCache)
+	var row issueListRowV2
+	targets := row.targets()
+	for rows.Next() {
+		row = issueListRowV2{}
+		if err := rows.Scan(targets...); err != nil {
+			return nil, err
+		}
+		issue, err := row.resolve(actors)
+		if err != nil {
+			return nil, err
+		}
+		issues = append(issues, issue)
+	}
+	return issues, rows.Err()
+}
+
+func scanIssuePageV2(ctx context.Context, q queryer, listQuery string, arguments []any) ([]issueListItemV2, int, error) {
+	rows, err := q.Query(ctx, listQuery, arguments...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	issues := []issueListItemV2{}
+	actors := make(actorDecodeCache)
+	total := 0
+	var row issueListRowV2
+	targets := row.targets(&total)
+	for rows.Next() {
+		row = issueListRowV2{}
+		if err := rows.Scan(targets...); err != nil {
+			return nil, 0, err
+		}
+		issue, err := row.resolve(actors)
+		if err != nil {
+			return nil, 0, err
+		}
+		issues = append(issues, issue)
+	}
+	return issues, total, rows.Err()
+}
+
+func scanIssueRouteCandidatesV2(ctx context.Context, q queryer, listQuery string, arguments []any, changedAfter bool) ([]v2IssueRouteCandidate, error) {
+	rows, err := q.Query(ctx, listQuery, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	candidates := []v2IssueRouteCandidate{}
+	for rows.Next() {
+		var cand v2IssueRouteCandidate
+		targets := []any{&cand.key, &cand.route}
+		if changedAfter {
+			targets = append(targets, &cand.lastEventID)
+		}
+		if err := rows.Scan(targets...); err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, cand)
+	}
+	return candidates, rows.Err()
+}
+
+func (s *server) resolveRosterForListing(w http.ResponseWriter, r *http.Request, routeStatus string) (routeRoster, bool) {
+	roster, err := s.readListingRoster(r.Context(), routeStatus)
+	if !s.admitListingRoster(w, r, roster, err, routeStatus) {
+		return routeRoster{}, false
+	}
+	return roster, true
+}
+
+func (s *server) readListingRoster(ctx context.Context, routeStatus string) (routeRoster, error) {
+	if routeStatus != "" && routeStatus != model.RouteUnknown {
+		return s.readRouteRoster(ctx)
+	}
+	return s.routeRosterOrUnknown(ctx), nil
+}
+
+func listingRosterJudges(roster routeRoster, err error, routeStatus string) bool {
+	return err == nil && (routeStatus == "" || routeStatus == model.RouteUnknown || roster.answered)
+}
+
+func (s *server) admitListingRoster(w http.ResponseWriter, r *http.Request, roster routeRoster, err error, routeStatus string) bool {
+	switch {
+	case listingRosterJudges(roster, err, routeStatus):
+		return true
+	case err != nil:
+		s.writeHandlerError(w, r, err)
+		return false
+	case roster.reason == model.RouteReasonRefilling:
+		writeEnvoyRefilling(w, r, roster.retryAfter)
+		return false
+	}
+	accesslog.ClosedByClient(w, roster.err)
+	writeError(w, r, apicode.EnvoyUnavailable,
+		"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues")
+	return false
+}
+
+func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2, known *routeRoster) ([]issueListItemV2, bool) {
+	if !slices.ContainsFunc(items, func(item issueListItemV2) bool {
+		return item.Route != nil || item.Claim != nil && item.Claim.Actor.Kind == "session"
+	}) {
+		return items, true
+	}
+	var roster routeRoster
+	if known != nil {
+		roster = *known
+	} else {
+		var ok bool
+		if roster, ok = s.resolveRosterForListing(w, r, ""); !ok {
+			return nil, false
+		}
+	}
+	now := s.clock().Now()
+	for i := range items {
+		roster.judge(&items[i].IssueSummary, now)
+	}
+	return items, true
+}
+
+type v2IssueListRead struct {
+	filters       v2IssueFilterSet
+	order         v2Order
+	common        []any
+	anchor        string
+	keys          []string
+	projects      []string
+	viewer        []byte
+	moved         bool
+	pinned        bool
+	login         string
+	routeStatus   string
+	page          pageQuery
+	noProjectSeen bool
+	known         *routeRoster
+}
+
+func (read v2IssueListRead) text(routes bool) (string, error) {
+	return v2IssueListText(v2IssueListTextKey{filters: read.filters, order: read.order, pinned: read.pinned, routes: routes})
+}
+
+func (read v2IssueListRead) countText() (string, error) {
+	return v2IssueListText(v2IssueListTextKey{filters: read.filters, pinned: read.pinned, count: true})
+}
+
+func (read v2IssueListRead) arguments(routes bool, cursor, horizon int64) []any {
+	arguments := slices.Grow(slices.Clone(read.common), 6)
+	if read.filters.Ancestor {
+		arguments = append(arguments, read.anchor)
+	}
+	if read.filters.Key {
+		arguments = append(arguments, read.keys)
+	}
+	if read.filters.ChangedAfter {
+		arguments = append(arguments, cursor, horizon)
+	}
+	if read.pinned {
+		arguments = append(arguments, read.login)
+	}
+	switch {
+	case routes:
+	case read.filters.ChangedAfter:
+		arguments = append(arguments, read.page.Limit)
+	default:
+		arguments = append(arguments, read.page.Limit, read.page.Offset)
+	}
+	return arguments
+}
+
+func (read v2IssueListRead) examinedArguments(cursor, horizon int64) []any {
+	arguments := make([]any, 0, 6)
+	if read.filters.Ancestor {
+		arguments = append(arguments, read.anchor)
+	}
+	arguments = append(arguments, read.viewer)
+	if read.filters.Key {
+		arguments = append(arguments, read.keys)
+	}
+	if read.filters.ProjectScan {
+		arguments = append(arguments, read.projects)
+	}
+	return append(arguments, cursor, horizon)
+}
+
+func readPageSummaries(ctx context.Context, q queryer, viewer []byte, moved bool, pageKeys []string, order v2Order) ([]issueListItemV2, error) {
+	text, err := v2IssueListText(v2IssueListTextKey{filters: v2IssueFilterSet{Key: true}, order: order})
+	if err != nil {
+		return nil, err
+	}
+	arguments := []any{
+		[]string{}, []string{}, "",
+		(*time.Time)(nil), []string{}, false,
+		[]int16{}, false,
+		(*time.Time)(nil), (*time.Time)(nil),
+		[]string{}, false, false,
+		moved, false, "", "",
+		(*time.Time)(nil),
+		viewer,
+		"", false, (*string)(nil), false, []string(nil), false,
+		pageKeys,
+		len(pageKeys), 0,
+	}
+	items, _, err := scanIssuePageV2(ctx, q, text, arguments)
+	return items, err
+}
+
+func (s *server) readRouteStatusSummaries(ctx context.Context, tx pgx.Tx, listed []v2IssueRouteCandidate, viewer []byte, moved bool, order v2Order) ([]issueListItemV2, error) {
+	keys := make([]string, len(listed))
+	for index, candidate := range listed {
+		keys[index] = candidate.key
+	}
+	if s.routeStatusBeforeSummaries != nil {
+		s.routeStatusBeforeSummaries()
+	}
+	return readPageSummaries(ctx, tx, viewer, moved, keys, order)
+}
+
+func routedCandidate(candidate v2IssueRouteCandidate) bool { return candidate.route != nil }
+
+func keptRouteCandidates(candidates []v2IssueRouteCandidate, roster routeRoster, routeStatus string, limit int) []v2IssueRouteCandidate {
+	kept := make([]v2IssueRouteCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if limit > 0 && len(kept) == limit {
+			break
+		}
+		reach := roster.reach(candidate.route)
+		if reach.RouteStatus != nil && *reach.RouteStatus == routeStatus {
+			kept = append(kept, candidate)
+		}
+	}
+	return kept
+}
+
+func (s *server) readRouteStatusPage(
+	w http.ResponseWriter, r *http.Request, routeStatus string, fetched *routeRoster, fetchErr error,
+	inSnapshot func(ctx context.Context, read func(tx pgx.Tx) error) error,
+	candidatesOf func(tx pgx.Tx) ([]v2IssueRouteCandidate, error),
+	page func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster routeRoster) ([]issueListItemV2, error),
+) ([]issueListItemV2, bool) {
+	ctx := r.Context()
+	var roster routeRoster
+	var rosterErr error
+	if fetched != nil {
+		roster, rosterErr = *fetched, fetchErr
+	} else {
+		roster, rosterErr = s.readListingRoster(ctx, routeStatus)
+	}
+	judges := listingRosterJudges(roster, rosterErr, routeStatus)
+	if !judges && ctx.Err() != nil {
+		s.admitListingRoster(w, r, roster, rosterErr, routeStatus)
+		return nil, false
+	}
+	var items []issueListItemV2
+	unjudged := false
+	err := inSnapshot(ctx, func(tx pgx.Tx) error {
+		candidates, err := candidatesOf(tx)
+		if err != nil {
+			return err
+		}
+		if !judges && slices.ContainsFunc(candidates, routedCandidate) {
+			unjudged = true
+			return nil
+		}
+		items, err = page(tx, candidates, roster)
+		return err
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	if unjudged {
+		s.admitListingRoster(w, r, roster, rosterErr, routeStatus)
+		return nil, false
+	}
+	now := s.clock().Now()
+	for i := range items {
+		roster.judge(&items[i].IssueSummary, now)
+	}
+	return items, true
+}
+
+func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead) {
+	ctx := r.Context()
+	if read.routeStatus == "" {
+		var items []issueListItemV2
+		var total int
+		err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+			text, err := read.text(false)
+			if err != nil {
+				return err
+			}
+			if items, total, err = scanIssuePageV2(ctx, tx, text, read.arguments(false, 0, 0)); err != nil || len(items) > 0 || read.page.Offset == 0 {
+				return err
+			}
+			countText, err := read.countText()
+			if err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, countText, read.arguments(true, 0, 0)...).Scan(&total)
+		})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		items, ok := s.enrichIssueListV2(w, r, items, read.known)
+		if !ok {
+			return
+		}
+		s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page))
+		return
+	}
+
+	var total int
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inReadSnapshot,
+		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+			routesText, err := read.text(true)
+			if err != nil {
+				return nil, err
+			}
+			return scanIssueRouteCandidatesV2(ctx, tx, routesText, read.arguments(true, 0, 0), false)
+		},
+		func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster routeRoster) ([]issueListItemV2, error) {
+			kept := keptRouteCandidates(candidates, roster, read.routeStatus, 0)
+			total = len(kept)
+			listed := pageOf(kept, read.page).Items
+			if len(listed) == 0 {
+				return nil, nil
+			}
+			return s.readRouteStatusSummaries(ctx, tx, listed, read.viewer, read.moved, read.order)
+		})
+	if !ok {
+		return
+	}
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page))
+}
+
+var readOneSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+
+func (s *server) inReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, read)
+}
+
+const plainReadWorkMem = "32MB"
+
+func (s *server) inPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '`+plainReadWorkMem+`', true)`); err != nil {
+			return err
+		}
+		return read(tx)
+	})
+}
+
+type v2PlainRead struct {
+	texts       v2IssueListTextKey
+	common      []any
+	projects    []string
+	statuses    []string
+	viewer      []byte
+	login       string
+	board       []any
+	moved       bool
+	routeStatus string
+	page        pageQuery
+	listed      *routeRoster
+	roster      []byte
+	fetched     *routeRoster
+	fetchErr    error
+}
+
+func (read v2PlainRead) text(count, routes bool) (string, error) {
+	key := read.texts
+	key.count, key.routes = count, routes
+	if count || routes {
+		key.everyProject = false
+	}
+	if count {
+		key.counted, key.order = false, v2OrderStatus
+	}
+	return v2IssueListText(key)
+}
+
+func (read v2PlainRead) arguments(page bool) []any {
+	var arguments []any
+	if read.texts.index {
+		arguments = append([]any{read.projects, read.statuses, read.viewer}, read.board...)
+	} else {
+		arguments = slices.Grow(slices.Clone(read.common), 4)
+		if read.texts.pinned {
+			arguments = append(arguments, read.login)
+		}
+	}
+	if page {
+		arguments = append(arguments, read.page.Limit, read.page.Offset)
+	}
+	if read.texts.routed {
+		arguments = append(arguments, read.roster)
+	}
+	return arguments
+}
+
+func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, read v2PlainRead) {
+	if read.routeStatus != "" {
+		s.answerPlainRouteStatusListV2(w, r, read)
+		return
+	}
+	ctx := r.Context()
+	var items []issueListItemV2
+	var total int
+	err := s.inPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
+		keysText, err := read.text(false, false)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, keysText, read.arguments(true)...)
+		if err != nil {
+			return err
+		}
+		var keys []string
+		if read.texts.counted {
+			keys, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+				var key string
+				err := row.Scan(&key, &total)
+				return key, err
+			})
+		} else {
+			keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case read.page.Offset == 0 && len(keys) < read.page.Limit:
+			total = len(keys)
+		case !read.texts.counted || len(keys) == 0:
+			countText, err := read.text(true, false)
+			if err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, countText, read.arguments(false)...).Scan(&total); err != nil {
+				return err
+			}
+		}
+		if len(keys) == 0 {
+			return nil
+		}
+		items, err = readPageSummaries(ctx, tx, read.viewer, read.moved, keys, read.texts.order)
+		return err
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if read.listed != nil {
+		now := s.clock().Now()
+		for i := range items {
+			read.listed.judge(&items[i].IssueSummary, now)
+		}
+	} else {
+		var ok bool
+		if items, ok = s.enrichIssueListV2(w, r, items, nil); !ok {
+			return
+		}
+	}
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page))
+}
+
+func (s *server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Request, read v2PlainRead) {
+	ctx := r.Context()
+	var total int
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.fetched, read.fetchErr, s.inPlainReadSnapshot,
+		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+			routesText, err := read.text(false, true)
+			if err != nil {
+				return nil, err
+			}
+			return scanIssueRouteCandidatesV2(ctx, tx, routesText, read.arguments(false), false)
+		},
+		func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster routeRoster) ([]issueListItemV2, error) {
+			kept := candidates
+			if !read.texts.routed {
+				kept = keptRouteCandidates(candidates, roster, read.routeStatus, 0)
+			}
+			total = len(kept)
+			listed := pageOf(kept, read.page).Items
+			if len(listed) == 0 {
+				return nil, nil
+			}
+			return s.readRouteStatusSummaries(ctx, tx, listed, read.viewer, read.moved, read.texts.order)
+		})
+	if !ok {
+		return
+	}
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page))
+}
+
+func changedAfterCursor(examined, largest, horizon int64) (through int64, complete bool) {
+	if examined < changedAfterExamined || largest >= horizon {
+		return horizon, true
+	}
+	return largest, false
+}
+
+func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64) {
+	ctx := r.Context()
+	horizon, err := s.sinceHorizon(ctx, changedAfterSinceWait)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if cursor >= horizon || (read.filters.Key && len(read.keys) == 0) || read.noProjectSeen {
+		s.writeIssueListPageV2(w, r, newChangedAfterPageV2(nil, read.page, horizon, true))
+		return
+	}
+	if !read.filters.Ancestor && !read.filters.Key && len(read.projects) == 1 {
+		read.filters.ProjectScan = true
+	}
+	examinedText, err := v2IssueListText(v2IssueListTextKey{filters: read.filters, examined: true})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	readExamined := func(tx pgx.Tx) (through int64, complete bool, err error) {
+		var examined, largest int64
+		if err := tx.QueryRow(ctx, examinedText, read.examinedArguments(cursor, horizon)...).Scan(&examined, &largest); err != nil {
+			return 0, false, err
+		}
+		through, complete = changedAfterCursor(examined, largest, horizon)
+		return through, complete, nil
+	}
+
+	if read.routeStatus == "" {
+		var items []issueListItemV2
+		var through int64
+		var complete bool
+		err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+			text, err := read.text(false)
+			if err != nil {
+				return err
+			}
+			if items, err = scanIssueSummariesV2(ctx, tx, text, read.arguments(false, cursor, horizon)); err != nil {
+				return err
+			}
+			if len(items) == read.page.Limit {
+				through = *items[len(items)-1].LastEventID
+				complete = through >= horizon
+				return nil
+			}
+			through, complete, err = readExamined(tx)
+			return err
+		})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		items, ok := s.enrichIssueListV2(w, r, items, read.known)
+		if !ok {
+			return
+		}
+		s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete))
+		return
+	}
+
+	var through int64
+	var complete bool
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inReadSnapshot,
+		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+			routesText, err := read.text(true)
+			if err != nil {
+				return nil, err
+			}
+			return scanIssueRouteCandidatesV2(ctx, tx, routesText, read.arguments(true, cursor, horizon), true)
+		},
+		func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster routeRoster) ([]issueListItemV2, error) {
+			kept := keptRouteCandidates(candidates, roster, read.routeStatus, read.page.Limit)
+			var err error
+			if len(kept) == read.page.Limit {
+				through = kept[len(kept)-1].lastEventID
+				complete = through >= horizon
+			} else if through, complete, err = readExamined(tx); err != nil {
+				return nil, err
+			}
+			if len(kept) == 0 {
+				return nil, nil
+			}
+			items, err := s.readRouteStatusSummaries(ctx, tx, kept, read.viewer, read.moved, v2OrderStatus)
+			if err != nil {
+				return nil, err
+			}
+			position := make(map[string]int, len(kept))
+			for index, candidate := range kept {
+				position[candidate.key] = index
+			}
+			slices.SortFunc(items, func(a, b issueListItemV2) int { return position[a.Key] - position[b.Key] })
+			return items, nil
+		})
+	if !ok {
+		return
+	}
+	s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete))
+}
+
+func checkV2KeyBound(raw []string) error {
+	if len(raw) > contracts.MaxIssuePageLimit {
+		return errorf(apicode.InvalidQuery, "key names %d issues; it names at most %d", len(raw), contracts.MaxIssuePageLimit)
+	}
+	return nil
+}

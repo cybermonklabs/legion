@@ -97,6 +97,12 @@
         "null"
       ]
     },
+    "last_event_id": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "last_seq": {
       "type": "integer"
     },
@@ -233,7 +239,8 @@
     "last_seq",
     "primary_artifact_id",
     "open_asks",
-    "progress"
+    "progress",
+    "last_event_id"
   ],
   "type": "object"
 }

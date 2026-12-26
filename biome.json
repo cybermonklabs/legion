@@ -47,6 +47,7 @@
       "!!packages/envoy/internal/dispatch/textversions/testdata",
       "!!packages/envoy/internal/dispatch/mergebot/runner/testdata/native/**/bep.json",
       "!!packages/envoy/internal/testnats/testdata",
+      "!!packages/envoy/loadtest/testdata",
       "!!packages/envoy/internal/bus/testdata/acks",
       "!!packages/envoy/internal/bus/testdata/room-replies",
       "!!packages/envoy/internal/bus/testdata/consumer-list",

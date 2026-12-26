@@ -1,0 +1,100 @@
+kind: Added
+body: |-
+  The `/api/v2` issue list (`GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`) takes
+  three filters: `ancestor=<key>`, every issue below that issue on its parent chain, across
+  projects, that the reader reaches through issues it may see; `key=`, repeated up to 250 times,
+  the issues it names; and `changed_after=<event id>`,
+  the issues changed after that event, in the order of their newest event, each read examining at
+  most 1,000 issues of the projects its reader may see (a project the reader may not see that
+  `project=` names is left out, and one that names only such projects answers no item, complete at
+  the horizon) and answering `changed_through`, the next cursor, and `changed_complete`, with
+  `total` null; it takes no `sort` but the default, and answers `400 INVALID_QUERY` to any other.
+  A `changed_after=` read waits at most 200 ms for the event writes open at its start to commit,
+  then answers through the commit-safe horizon proven so far, so a write that commits after that
+  comes on the next read from `changed_through`.
+  `ancestor=` and `key=` take every `sort`. Each item carries `last_event_id`, the id of the
+  issue's newest event, from the new table `issue_last_event`, one row for each issue with an
+  event, and not from a column of
+  `issues`, so an event's update of its issue changes no indexed column and can stay a heap-only
+  update: statement triggers on `events` keep the table for every writer, a process of the release
+  before included, and the release pass `issue-last-event-fill` fills it for the events stored
+  before them; step-on readiness (`/readyz`, `migrate wait`) names `pass issue-last-event-fill`
+  until this build has recorded its end. The
+  `/api/v2` issue list now lists and counts only the issues of projects its reader may see, and
+  `GET /api/v2/issues` serves a restricted member the rows of the projects that member sees. No row
+  of the `/api/v2` issue list names or counts
+  an issue its reader may not see: a row whose parent the reader may not see answers no `parent`,
+  `parent=` and `ancestor=` of such an issue answer what a
+  key of no issue answers, `blocked_by`, `needs` and `progress` list and count only the issues the
+  reader may see, and an `advances` entry inherited from such an issue, or through one, reads as
+  none in `advances` and the `advances=` and `own=` filters alike, while what the row inherits from
+  the issues it may see below the first one it may not stays. A row's inherited priority comes from
+  its whole parent chain for every reader, as the issue read answers it: `resolved_priority` and
+  `priority=` read it whatever project the issue it comes from, or any issue between, is in, and
+  `priority_from` is null where the reader may not see that issue's project. The Board's filters
+  (`q`, `roots`, `open_asks`, `unread`
+  and `claim`) keep the same rule beside every other filter and sort: `roots=true` keeps the rows
+  that read as roots to their reader, a row under an issue it may not see among them.
+  `roots=true` reads its matches from `issues_list_order`, which holds each issue's parent, and
+  takes each parent's project from the parent's key (a project's key, a hyphen and a number), so
+  it reads no parent's row; `claim=` leaves out the claimed issues its filter refuses, read through the new
+  index `issues_claimed`, and `unread=true` the issues its reader's read marks say are read and
+  the issues at `last_seq` 0, which the new table `issues_never_appended` holds, kept by triggers
+  on `issues`, so none of them reads every issue's row. `q=` reads each issue's key and title, folded as before,
+  from the new table `issue_folds`, which triggers on `issues` keep for every write that changes a
+  key, a title or a project, and walks the list-order indexes probing the keys it matched; a
+  `q=` or `roots=true` page counts its matches on that one walk. After an upgrade of the database
+  server's ICU library the rows of `issue_folds` are folded again, as the store's README says. A
+  page of it with none of the three filters reads, from
+  one snapshot, its keys in the
+  list's order through the indexes `issues_list_order` and `issues_project_list_order`, stopping at
+  its offset and limit, their count, and the summaries of its own issues alone, and under
+  `route_status` the keys and routes of its matches and no summary; every page of it reads each
+  item's summary, components and `advances` relations by the item's key, and no other issue's,
+  with the answers it gave before. Once the boot's fills of `priority_members` and
+  `issue_resolved` record themselves done, a page of it that names `priority=` or `advances=`
+  reads each issue's priority from `issue_resolved` for every reader, and its `advances` entries
+  from `priority_members` for a reader who sees every project and from it less what an issue it
+  may not read cuts for any other reader, found by a walk down from the issues it may read whose
+  parent it may not read, which it finds through the new partial index `issues_cross_parents` of
+  the issues whose parent is in another project, in place of a walk of every issue's chain. Its
+  plain reads plan every
+  statement for its own values whatever
+  the connection's `plan_cache_mode`, since a generic plan cannot leave out the filters a request
+  does not name, and run at a `work_mem` of 32 MB set for the read's own transaction, so each set
+  of issues a `priority=` or `advances=` read tests every issue against is hashed once rather than
+  read again for each issue. A stored `priority=` read hashes the smaller side of the stored rows:
+  the issues it keeps, or, where it keeps more than half of them by the planner's statistics of
+  `issue_resolved`, the issues it drops. `issues` carries its own
+  autovacuum settings (`autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 100`),
+  since with the defaults autovacuum never ran on it under the append's heap-only updates, and once 25% to 30% of
+  its pages were not all-visible the planner left those indexes for a sequential scan and a sort.
+  The unpaged `GET /api/v1/issues` of the present (no `as_of`)
+  and with no judged `route_status` (`live`, `holder_unresponsive` or `no_holder`) streams its
+  body from one snapshot, with the bytes it answered before, reading 500 rows in its first fetch
+  and twice as many in each next one up to 1,000, with `work_mem` set to 16 MB for its own
+  transaction so that the largest project's sort stays in memory, under `DISPATCH_ISSUE_STREAM_BOUND`
+  (default `130s`), but for the list of one priority (`advances=<id>`) once the server reads its
+  stored order, which answers whole. Component-reason trees, including the final block's, are
+  shaped while the cursor's bounded transaction is held, so a cold reason borrows no connection
+  after the recorded hold. A failure after its first write, a stored row it cannot
+  resolve among them, ends the body early. On
+  every route, a gzip trailer that fails, or a failed last write of an answer already flushed or of
+  more than 2,048 bytes, is now an early end, whose request line reads `aborted=true`, beside
+  `stream_end=write` on a streamed answer and on a failed gzip trailer, where the line read as a
+  whole answer before. The request line names `query_keys`, an issue list's `advances_form`, and a
+  streamed answer's `stream_hold_start_ms`, `stream_hold_ms`, `stream_fetches`, `first_byte_ms`
+  (the first flush that carried a body byte to the client, named only where a fetch returned a row
+  after it) and `stream_end`. The tenfold load harness cycles priority and advances value sets within each
+  form's existing request rate, with independent pagers and latency results for each set, each set
+  judged on the read limits over the whole window. A form's original value set completes an
+  ordered pass; added sets cover their first and last pages by offset strides. A request marked
+  closed by its client remains a 4xx in the request duration histogram even if its handler then
+  panics. The database refuses, with `check_violation`, an update of an issue's `key` or
+  `project_key` that leaves its key outside its project's key (the trigger
+  `issues_key_has_project_prefix`), and its migration refuses to finish while a stored issue breaks
+  that rule. The rollback scripts for `issue_folds`, `issues_never_appended` and the key-prefix
+  guard remove their migration records, so a later deploy creates and fills their objects again.
+time: 2026-12-03T22:44:33Z
+custom:
+    Issue: pr6938

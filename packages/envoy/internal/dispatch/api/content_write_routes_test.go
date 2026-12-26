@@ -697,7 +697,9 @@ func (s *statusSeen) Write(body []byte) (int, error) {
 
 func (s *statusSeen) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
-func (s *statusSeen) Flush() { _ = http.NewResponseController(s.ResponseWriter).Flush() }
+func (s *statusSeen) Flush() { _ = s.FlushError() }
+
+func (s *statusSeen) FlushError() error { return http.NewResponseController(s.ResponseWriter).Flush() }
 
 func (s *statusSeen) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return http.NewResponseController(s.ResponseWriter).Hijack()
