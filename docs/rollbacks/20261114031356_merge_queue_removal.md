@@ -20,4 +20,4 @@ Step 5 of `merger.md` in each release from `legion-v20.5.0` up to this one watch
 So after the rollback a merger learns of a removal only when it reads the pull request on GitHub with a command of its own.
 
 The kind check keeps both names after the rollback, and the rollback needs no statement for it: an earlier release never writes either kind, so the check refuses nothing that release writes.
-This release's one-time start of the mergers that the `awaiting_merge` cutover left stopped ([Idle release](../kubernetes/idle-release.md#idle-release)) adds no outbox kind and no payload field, and its one `processed_events` row is harmless to a rollback.
+This release's one-time start of the mergers that the `awaiting_merge` cutover left stopped ([Releasing a pod nothing uses](../kubernetes/releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)) adds no outbox kind and no payload field, and its one `processed_events` row is harmless to a rollback.

@@ -22,7 +22,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
   For a push to `main`, the `main-cache` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
-  Both jobs restore the Bazel repository cache; only a successful `main-cache` job saves it.
+  The `ci` job starts without a restored Bazel repository cache and uses the remote action cache when configured.
   The build service runs the full suite.
   Releases do not wait for these GitHub checks.
   Run a test yourself with `bazel test --config=ci <label>`.

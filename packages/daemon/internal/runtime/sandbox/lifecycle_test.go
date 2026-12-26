@@ -1,15 +1,10 @@
 package sandbox
 
 import (
-	"bytes"
 	"context"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -23,115 +18,39 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-type roleWriter struct {
-	cmd   *exec.Cmd
-	file  string
-	ended chan struct{}
-}
-
-func startRoleWriter(t *testing.T) *roleWriter {
-	t.Helper()
-	w := &roleWriter{file: filepath.Join(t.TempDir(), "writes"), ended: make(chan struct{})}
-	w.cmd = exec.Command("/bin/sh", "-c", `trap '' HUP TERM; while :; do date +%s%N >>"$1"; sleep 0.05; done`, "sh", w.file)
-	w.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := w.cmd.Start(); err != nil {
+func TestSuspendStopsOnlyTheRecordedRoleProcess(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	root := g.spawn(rootSpec(t))
+	loc := g.spawn(workerSpec(t))
+	g.clearActions()
+	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		_ = w.cmd.Wait()
-		close(w.ended)
-	}()
-	t.Cleanup(func() {
-		_ = w.cmd.Process.Kill()
-		<-w.ended
-	})
-	return w
-}
-
-func (w *roleWriter) lines() int {
-	raw, _ := os.ReadFile(w.file)
-	return bytes.Count(raw, []byte("\n"))
-}
-
-func (w *roleWriter) endAtGrace(grace time.Duration) {
-	_ = w.cmd.Process.Signal(syscall.SIGTERM)
-	time.AfterFunc(grace, func() { _ = w.cmd.Process.Kill() })
-}
-
-func TestOnlyAnIssueRolesReleaseEndsItsDetachedWriterWithinTheReleaseGrace(t *testing.T) {
-	t.Parallel()
-	const releaseGrace = 3 * time.Second
-	release := func(g *rig, loc runtime.Locator) error {
-		return g.r.Release(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc})
+	name := SandboxName(workerToken)
+	stops := 0
+	for _, frame := range g.sent(workerToken) {
+		if stop, ok := frame.(shimwire.LauncherStop); ok {
+			stops++
+			if stop.Generation != loc.Sandbox.Generation {
+				t.Fatalf("stop of generation %d, want the recorded %d", stop.Generation, loc.Sandbox.Generation)
+			}
+		}
 	}
-	for _, tc := range []struct {
-		name    string
-		token   claim.Token
-		spec    func(*testing.T) runtime.SpawnSpec
-		stop    func(*rig, runtime.Locator) error
-		graceMs int
-		ends    bool
-		keeps   claim.Role
-	}{
-		{"the tester's release", workerToken, workerSpec, release, 3_000, true, claim.RoleTester},
-		{"the tester's suspension", workerToken, workerSpec, func(g *rig, loc runtime.Locator) error { return g.r.Suspend(g.ctx, loc) }, 30_000, false, claim.RoleTester},
-		{"the controller's release", controllerToken, controllerSpec, release, 30_000, false, claim.RoleArchitect},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			writer := startRoleWriter(t)
-			g := newRig(t, nil, func(_ *rig, o *Options) { o.TerminationGrace = 30 * time.Second },
-				withLauncherStops(func(token claim.Token, stop shimwire.LauncherStop) {
-					if token == tc.token {
-						writer.endAtGrace(time.Duration(stop.GraceMs) * time.Millisecond)
-					}
-				}))
-			root := g.spawn(rootSpec(t))
-			loc := g.spawn(tc.spec(t))
-			g.clearActions()
-			testwait.Eventually(t, "the stopped role's detached writer to write", func() bool { return writer.lines() >= 2 })
-			began := time.Now()
-			if err := tc.stop(g, loc); err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case <-writer.ended:
-				if !tc.ends {
-					t.Fatalf("the writer ended %v after %s began, want it running past the %v release grace",
-						time.Since(began).Round(time.Millisecond), tc.name, releaseGrace)
-				}
-			case <-time.After(releaseGrace + 2*time.Second - time.Since(began)):
-				if tc.ends {
-					t.Fatalf("the writer was still running %v after %s began, want it ended within the %v release grace",
-						time.Since(began).Round(time.Millisecond), tc.name, releaseGrace)
-				}
-				written := writer.lines()
-				testwait.Eventually(t, "the writer to go on writing", func() bool { return writer.lines() > written })
-			}
-			var stops []shimwire.LauncherStop
-			for _, frame := range g.sent(tc.token) {
-				if stop, ok := frame.(shimwire.LauncherStop); ok {
-					stops = append(stops, stop)
-				}
-			}
-			if len(stops) != 1 || stops[0].Generation != loc.Sandbox.Generation || stops[0].GraceMs != tc.graceMs {
-				t.Fatalf("%s sent its launcher %+v, want one stop of the recorded generation %d with %d ms",
-					tc.name, stops, loc.Sandbox.Generation, tc.graceMs)
-			}
-			for _, frame := range g.sent(rootToken) {
-				if _, ok := frame.(shimwire.LauncherStop); ok {
-					t.Fatalf("the architect's launcher was sent a stop for %s", tc.name)
-				}
-			}
-			issue := SandboxName(rootToken)
-			expectSteps(t, steps(t, g.writes(), issue))
-			if g.sandbox(issue).mode() != modeRunning || g.secret(roleSecretName(issue, tc.keeps)) == nil {
-				t.Fatalf("%s changed the issue pod or removed what a resume needs", tc.name)
-			}
-			if obs, err := g.r.Probe(g.ctx, root); err != nil || obs.Kind != runtime.Alive {
-				t.Fatalf("the architect after %s: %s, %v", tc.name, obs.Kind, err)
-			}
-		})
+	if stops != 1 {
+		t.Fatalf("%d stops sent to the tester's launcher, want 1", stops)
+	}
+	for _, frame := range g.sent(rootToken) {
+		if _, ok := frame.(shimwire.LauncherStop); ok {
+			t.Fatal("the architect's launcher was sent a stop for the tester's suspension")
+		}
+	}
+	expectSteps(t, steps(t, g.writes(), name))
+	if g.sandbox(name).mode() != modeRunning || g.secret(roleSecretName(name, claim.RoleTester)) == nil {
+		t.Fatal("suspend changed the issue pod or removed what a resume needs")
+	}
+	if obs, err := g.r.Probe(g.ctx, root); err != nil || obs.Kind != runtime.Alive {
+		t.Fatalf("the architect after the tester's suspension: %s, %v", obs.Kind, err)
 	}
 }
 
@@ -150,7 +69,7 @@ func TestSuspendWithAStaleLocator(t *testing.T) {
 	t.Run("a newer generation of the role is left alone", func(t *testing.T) {
 		g := newRig(t, nil)
 		old := g.spawn(workerSpec(t))
-		if err := g.r.Suspend(g.ctx, old); err != nil {
+		if err := g.r.Stop(g.ctx, old); err != nil {
 			t.Fatal(err)
 		}
 		spec := workerSpec(t)
@@ -158,17 +77,17 @@ func TestSuspendWithAStaleLocator(t *testing.T) {
 		newer := g.spawn(spec)
 		g.clearActions()
 		stops := stopsOf(g)
-		if err := g.r.Suspend(g.ctx, old); err != nil {
+		if err := g.r.Stop(g.ctx, old); err != nil {
 			t.Fatalf("a stale locator is stopped, not an error: %v", err)
 		}
 		if writes := g.writes(); len(writes) > 0 || stopsOf(g) != stops {
-			t.Fatalf("a stale Suspend wrote %v and sent %d stops", writes, stopsOf(g)-stops)
+			t.Fatalf("a stale Stop wrote %v and sent %d stops", writes, stopsOf(g)-stops)
 		}
 		if newer.Sandbox.PodUID != old.Sandbox.PodUID {
 			t.Fatalf("the newer generation ran in pod %s, want the same issue pod %s", newer.Sandbox.PodUID, old.Sandbox.PodUID)
 		}
 		if obs, err := g.r.Probe(g.ctx, newer); err != nil || obs.Kind != runtime.Alive {
-			t.Fatalf("the newer generation after the stale Suspend: %s, %v", obs.Kind, err)
+			t.Fatalf("the newer generation after the stale Stop: %s, %v", obs.Kind, err)
 		}
 	})
 	t.Run("a pod the controller recreated is not the recorded process", func(t *testing.T) {
@@ -176,11 +95,11 @@ func TestSuspendWithAStaleLocator(t *testing.T) {
 		loc := g.spawn(workerSpec(t))
 		g.recreatePod(name, loc.Sandbox.PodUID)
 		g.clearActions()
-		if err := g.r.Suspend(g.ctx, loc); err != nil {
+		if err := g.r.Stop(g.ctx, loc); err != nil {
 			t.Fatal(err)
 		}
 		if writes := g.writes(); len(writes) > 0 || stopsOf(g) != 0 {
-			t.Fatalf("Suspend of the replaced pod's process wrote %v and sent %d stops", writes, stopsOf(g))
+			t.Fatalf("Stop of the replaced pod's process wrote %v and sent %d stops", writes, stopsOf(g))
 		}
 	})
 	t.Run("no pod", func(t *testing.T) {
@@ -192,11 +111,11 @@ func TestSuspendWithAStaleLocator(t *testing.T) {
 		}
 		g.eventually("the store to lose the pod", func() bool { return g.r.storedPod(name) == nil })
 		g.clearActions()
-		if err := g.r.Suspend(g.ctx, loc); err != nil {
+		if err := g.r.Stop(g.ctx, loc); err != nil {
 			t.Fatal(err)
 		}
 		if writes := g.writes(); len(writes) > 0 || stopsOf(g) != 0 {
-			t.Fatalf("Suspend with no pod wrote %v and sent %d stops", writes, stopsOf(g))
+			t.Fatalf("Stop with no pod wrote %v and sent %d stops", writes, stopsOf(g))
 		}
 	})
 }
@@ -217,7 +136,7 @@ func TestReleaseNeverDeletesTheIssueSandbox(t *testing.T) {
 			g.issueLaunchers(workerToken)
 			loc := g.spawn(workerSpec(t))
 			if label != "current" {
-				if err := g.r.Suspend(g.ctx, loc); err != nil {
+				if err := g.r.Stop(g.ctx, loc); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -63,7 +63,7 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 	}
 	stopped := make(chan error, 1)
 	go func() {
-		stopped <- m.Handle(context.Background(), supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator, Asked: true})
+		stopped <- m.Handle(context.Background(), supervise.RequestStop{Claim: token, By: supervise.AskedByOperator, Asked: true})
 	}()
 	select {
 	case err := <-stopped:
@@ -77,8 +77,8 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 		t.Fatalf("the outbox's run of the start row = %v", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
-	if got := m.Claim().State; got != supervise.StateRetired {
-		t.Fatalf("after the stop the claim is %s, want retired", got)
+	if got := m.Claim().State; got != supervise.StateQueued {
+		t.Fatalf("after the stop the claim is %s, want queued", got)
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
 		t.Errorf("the start row whose backoff the stop cut is left for a retry: %d rows, want 0", rows)
@@ -89,7 +89,7 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 		t.Fatalf("the outbox's next run = %v", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
-	if got, n := m.Claim().State, len(rt.CallsOf("Spawn")); got != supervise.StateRetired || n != 1 {
-		t.Fatalf("after the outbox's next run the claim is %s after %d spawns, want retired after 1: the start row the stop cut relaunched the claim it retired", got, n)
+	if got, n := m.Claim().State, len(rt.CallsOf("Spawn")); got != supervise.StateQueued || n != 1 {
+		t.Fatalf("after the outbox's next run the claim is %s after %d spawns, want queued after 1", got, n)
 	}
 }

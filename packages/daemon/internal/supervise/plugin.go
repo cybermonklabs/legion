@@ -56,10 +56,8 @@ func (m *Machine) holdStaleRelaunch(trigger string) {
 }
 
 func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger string) error {
-	if m.held == nil {
-		if err := m.checkLaunch(ctx); err != nil {
-			return err
-		}
+	if err := m.checkLaunch(ctx); err != nil {
+		return err
 	}
 	m.log.Warn("supervise: the process speaks another plugin contract; relaunching it onto the current plugin",
 		"incarnation", m.claim.Locator.Incarnation, "pluginContract", m.claim.PluginContract,
@@ -119,7 +117,7 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 		return m.endCurrentPluginRound(ctx)
 	}
 	if !InstallsPlugin(m.claim, m.deps.NoPluginInstall) {
-		m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and the pod its issue gets after its idle release brings the new image",
+		m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and a new image reaches the issue when its pod is next made",
 			"pluginContract", got, "daemonApiVersion", m.deps.PluginContract)
 		return nil
 	}

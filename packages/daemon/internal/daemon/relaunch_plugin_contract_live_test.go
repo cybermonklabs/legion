@@ -54,14 +54,13 @@ const contractProofRetired = "supervise: retired after prompt failures"
 const contractProofResumeRefused = "supervise: the pod cannot show that its Oh My Pi takes --resume-in-cwd, so the claim does not resume the recorded session there, forgets it and starts a fresh agent in the pod's launch directory, charged nothing"
 
 const (
-	contractProofOlder           = "older-contract"
-	contractProofNoRecordOther   = "no-record-other-image"
-	contractProofDaemons         = "daemons-contract-other-image"
-	contractProofNoRecordHere    = "no-record-configured-image"
-	contractProofStale           = "stale-claim"
-	contractProofReplaced        = "replaced-pod"
-	contractProofSpawn           = "spawn"
-	contractProofOperatorResumed = "operator-resume"
+	contractProofOlder         = "older-contract"
+	contractProofNoRecordOther = "no-record-other-image"
+	contractProofDaemons       = "daemons-contract-other-image"
+	contractProofNoRecordHere  = "no-record-configured-image"
+	contractProofStale         = "stale-claim"
+	contractProofReplaced      = "replaced-pod"
+	contractProofSpawn         = "spawn"
 )
 
 type contractProofImage struct {
@@ -101,7 +100,6 @@ func TestARelaunchSpeaksTheDaemonsContractAndAPodThatSpeaksItInstallsNothingLive
 	l.row("stale-claim/explicit-pair", contractProofStale, (*contractProofRow).staleClaim)
 	l.row("replaced-pod", contractProofReplaced, (*contractProofRow).replacedPod)
 	l.row("Spawn", contractProofSpawn, (*contractProofRow).spawn)
-	l.row("operator-resume", contractProofOperatorResumed, (*contractProofRow).operatorResume)
 }
 
 func newContractProofLive(t *testing.T) *contractProofLive {
@@ -184,7 +182,7 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 		BeforeBoot: l.beforeBoot,
 	}, nil,
 		contractProofOlder, contractProofNoRecordOther, contractProofDaemons, contractProofNoRecordHere,
-		contractProofStale, contractProofReplaced, contractProofSpawn, contractProofOperatorResumed)
+		contractProofStale, contractProofReplaced, contractProofSpawn)
 	contractProofNote("nats-server %s, the server testnats.URL handed the rig", l.rig.natsVersion())
 	return l
 }
@@ -253,7 +251,7 @@ func (l *contractProofLive) podReady(pod, uid string, roles map[string]string) {
 		}
 	}
 	at := launchAdapterPod{issue: issue.key, image: l.imageLink(issue.key), workspace: workspace, workspaceDir: r.pods.workspace}
-	r.pods.podReady(r.kube.prefix, pod, uid, wanted, nil, func(role, dir string, _ *idleRigPodProcesses) {
+	r.pods.podReady(r.kube.prefix, pod, uid, issue.key, wanted, nil, func(role, dir string, _ *idleRigPodProcesses) {
 		r.agents.setPrivate(issue.key, role, dir)
 		if err := l.adapter.record(at, role, dir); err != nil {
 			l.t.Errorf("record the pod root of %s/%s for the launch adapter: %v", pod, role, err)
@@ -1001,7 +999,7 @@ func (r *contractProofRow) observe(before contractProofBefore, ask contractProof
 	live := func() bool {
 		var found bool
 		after, found = r.claim(want.token)
-		return found && idleRigWorking(after.State) && after.Generation == ask.generation && after.PluginContract == r.contract
+		return found && idleRigWorking(after) && after.Generation == ask.generation && after.PluginContract == r.contract
 	}
 	if registered && !testwait.Holds(contractProofWithin, idleRigPoll, live) || !registered && !live() {
 		miss("registration", "%s reads %s at generation %d on contract %d, want it live at generation %d on this daemon's %d",
@@ -1445,27 +1443,4 @@ func (r *contractProofRow) spawn() {
 	ask := r.awaitAsk("spec", "the launch of "+string(architect), before.asks, func(ask contractProofAsk) bool { return ask.claim == architect })
 	r.observe(before, ask, contractProofWant{op: "Spawn", token: architect, role: claim.RoleArchitect, image: r.configured})
 	r.settle(architect)
-}
-
-func (r *contractProofRow) operatorResume() {
-	before := r.ready()
-	r.buildOn(r.olderImage, r.older, true, before.claim)
-	planted := r.plant(r.issue.role, before.claim.Generation)
-	if status, body := r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/suspend", nil, true); status != http.StatusOK && status != http.StatusAccepted {
-		r.fails("suspend", "the operator's suspend of %s = %d %s", r.token, status, body)
-	}
-	r.within("suspend", string(r.token)+" suspended by the operator with no process", func() bool {
-		held, found := r.claim(r.token)
-		return found && held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByOperator) && held.Locator == nil
-	})
-	if seen, ok := r.rig.kube.controllerSandboxPodOf(r.issue.pod); !ok || seen.uid != before.uid {
-		r.fails("suspend", "the suspension of %s left the pod uid %s (%t), want the kept pod %s", r.token, seen.uid, ok, before.uid)
-	}
-	contractProofNote("the operator suspended %s: its process ended and its pod %s stays", r.token, before.uid)
-	if status, body := r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/resume", nil, true); status != http.StatusOK && status != http.StatusAccepted {
-		r.fails("resume", "the operator's resume of %s = %d %s", r.token, status, body)
-	}
-	ask := r.awaitAsk("spec", "the operator's Resume of "+string(r.token), before.asks, func(ask contractProofAsk) bool { return ask.claim == r.token })
-	r.observe(before, ask, contractProofWant{op: "Resume", token: r.token, role: r.issue.role, installs: &r.pinned, image: r.olderImage, planted: planted})
-	r.settle(r.token)
 }

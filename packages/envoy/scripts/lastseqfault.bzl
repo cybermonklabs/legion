@@ -2,7 +2,7 @@
 (internal/lastseqfault's Run) through forced-order.sh -binaries, each target a slice of one case's
 trials, and the census target that checks the slices hold each trial of each case once."""
 
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 def _words(text):
     out = ""
@@ -14,25 +14,21 @@ def _words(text):
     return out
 
 def _fault_test(name, binaries, package, data, tests, env):
-    harness_test(
+    with_tools_test(
         name = name,
         size = "small",
-        src = "forced-order.sh",
         args = [
-            "-C",
-            "packages/envoy",
             "-binaries",
             "$(rootpath %s)" % binaries,
             "-tests",
             tests,
-            "-timeout",
-            "$${TEST_TIMEOUT}s",
             package,
         ],
-        checkout = True,
-        data = [":all_files", binaries] + data,
+        data = [binaries] + data,
         env = env,
-        tags = ["no-sandbox"],
+        tags = ["block-network"],
+        test = ":forced-order.sh",
+        tools = ["jq"],
     )
 
 def lastseqfault_tests(name, binaries, package, data, cases):

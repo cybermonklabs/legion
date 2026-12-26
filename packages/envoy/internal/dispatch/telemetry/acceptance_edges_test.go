@@ -95,7 +95,7 @@ func acceptanceEdgesStore(t *testing.T) *telemetrytest.Store {
 var acceptanceRefill = []string{
 	"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)\n" +
 		"SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at\n" +
-		"FROM events.dispatch_events WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deploy.recorded', 'issue.deployed')",
+		"FROM events.dispatch_events FINAL WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deploy.recorded', 'issue.deployed')",
 	"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank)\n" +
 		"SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, 0\n" +
 		"FROM events.dispatch_events_history\n" +

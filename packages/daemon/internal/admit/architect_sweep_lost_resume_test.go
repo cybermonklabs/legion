@@ -42,7 +42,7 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 				seedGate(t, pool, *tc.gate)
 			}
 			putArchitectRow(t, pool, root, seededEntry, handedBackAt)
-			token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
+			token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
 			markGivenEntry(t, pool, token, seededEntry)
 
 			applyFact(t, pool, admission, "answer", tc.answer)
@@ -86,7 +86,7 @@ func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted
 	admission := quiet(t, 1)
 	awaitingRoot(t, pool, record.Awaiting{GateVersion: 4, Since: seqMark(10)})
 	putArchitectRow(t, pool, root, seededEntry, handedBackAt)
-	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
+	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
 	markGivenEntry(t, pool, token, seededEntry)
 
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",

@@ -48,12 +48,12 @@ func pushHeads(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{84, "closed", "main", "topic-84"},
 		{85, "open", "main", "other"},
 	} {
-		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(PullRequestHead{
 			Repo: "acme/widgets", Number: row.number, HeadSHA: fmt.Sprintf("%040d", row.number), HeadRef: row.head,
 			BaseRef: row.base, State: row.state, AttributionSource: string(sourceNone), AttributionComplete: true,
 			Title: "the work", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", row.number),
 			EventAt: &eventAt, CheckedAt: &read,
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("store the %s row #%d: %v", row.state, row.number, err)
 		}
 	}

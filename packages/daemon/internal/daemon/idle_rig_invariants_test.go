@@ -2,25 +2,21 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type idleRigCheckWatch struct {
 	runtime.Runtime
-	reader   runtime.WorkspaceWorkReader
-	releaser runtime.IssueReleaser
-	pods     issuePods
-	observe  func()
+	reader    runtime.WorkspaceWorkReader
+	suspender runtime.IssueSuspender
+	pods      issuePods
+	observe   func()
 }
 
 func (w *idleRigCheckWatch) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
@@ -28,14 +24,12 @@ func (w *idleRigCheckWatch) WorkspaceWork(ctx context.Context, issue string, tok
 	return w.reader.WorkspaceWork(ctx, issue, token, mergedHeads)
 }
 
-func (w *idleRigCheckWatch) ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
-	return w.releaser.ReleaseIssue(ctx, issue, tree, authorize, writing)
+func (w *idleRigCheckWatch) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
+	settle ...func(context.Context, runtime.ActRead) error) error {
+	return w.suspender.SuspendIssue(ctx, issue, tree, authorize, settle...)
 }
 
-func (w *idleRigCheckWatch) IssuePodImage(issue string) runtime.PodImage {
-	return w.pods.IssuePodImage(issue)
-}
+var _ runtime.IssueSuspender = (*idleRigCheckWatch)(nil)
 
 func (w *idleRigCheckWatch) IssueSandbox(issue string) (string, bool) {
 	return w.pods.IssueSandbox(issue)
@@ -51,17 +45,20 @@ func (w *idleRigCheckWatch) IssueKeepsVolume(issue string, since time.Time) bool
 
 func TestTheReleaseChecksTheWorkspaceWhileTheRolesProcessIsStillRunning(t *testing.T) {
 	t.Parallel()
-	rig := newIdleRig(t)
-	ctx := context.Background()
+	rig := newLeftPodRig(t, false)
+	parkChild(t, rig)
+	rig.drain(t)
+	leftPodGone(rig)
+	resumeAsOperator(t, rig)
 
 	inner := rig.sup.deps.Runtime
 	reader, ok := inner.(runtime.WorkspaceWorkReader)
 	if !ok {
 		t.Fatal("the rig's runtime reads no workspace")
 	}
-	releaser, ok := inner.(runtime.IssueReleaser)
+	suspender, ok := inner.(runtime.IssueSuspender)
 	if !ok {
-		t.Fatal("the rig's runtime releases no issue")
+		t.Fatal("the rig's runtime suspends no issue")
 	}
 	podRuntime, ok := inner.(issuePods)
 	if !ok {
@@ -69,69 +66,28 @@ func TestTheReleaseChecksTheWorkspaceWhileTheRolesProcessIsStillRunning(t *testi
 	}
 	var checks int
 	var atCheck supervise.Claim
-	rig.sup.deps.Runtime = &idleRigCheckWatch{Runtime: inner, reader: reader, releaser: releaser, pods: podRuntime,
-		observe: func() {
+	rig.sup.deps.Runtime = &idleRigCheckWatch{Runtime: inner, reader: reader, suspender: suspender,
+		pods: podRuntime, observe: func() {
 			checks++
 			atCheck = rig.machine.Claim()
 		}}
 
-	if got := rig.queuedBy(t, func() { rig.w.releaseIdlePods(ctx) }); len(got) != 3 || got[0] != "issue_bundle" {
-		t.Fatalf("queued rows = %v, want the workspace check first", got)
+	if got := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(got, []string{"issue_bundle"}) {
+		t.Fatalf("queued rows = %v, want the close's workspace check alone", got)
 	}
 	rig.drain(t)
 
 	if checks != 1 {
-		t.Fatalf("the release read the workspace %d times, want exactly once", checks)
+		t.Fatalf("the close read the workspace %d times, want exactly once", checks)
 	}
-	if atCheck.State == supervise.StateSuspended || atCheck.Locator == nil {
-		t.Fatalf("at the check the claim was %s by %q with locator %v; want its role process still running",
-			atCheck.State, atCheck.SuspendedBy, atCheck.Locator)
+	if atCheck.State == supervise.StateQueued || atCheck.Locator == nil {
+		t.Fatalf("at the check the claim was %s with locator %v; want its role process still running",
+			atCheck.State, atCheck.Locator)
 	}
-	if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByReleased {
-		t.Fatalf("after the release the claim = %s by %s, want suspended by released", got.State, got.SuspendedBy)
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued {
+		t.Fatalf("after the close the claim = %s, want it queued", got.State)
 	}
 	if rig.declined(t) {
-		t.Fatal("the release of a clean workspace recorded a decline")
+		t.Fatal("the close of a clean workspace recorded a decline")
 	}
-}
-
-func TestTheEngineAndTheDaemonReadThePodTablesUnderOneProject(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	st := outboxTreeStore(t, pool, "LEGION-208")
-	token, err := claim.ProjectToken("LEGION")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if token == "LEGION" {
-		t.Fatal("the project token and the project key are the same string, so this test proves nothing")
-	}
-	cfg := engineConfig(idleRigProjectConfig(), "legion-reviewer[bot]", nil)
-	if cfg.Pods, err = st.PodRecordsOf(cfg.Project); err != nil {
-		t.Fatal(err)
-	}
-	engine := workflow.New(record.NewStore(), cfg, quietLogger(), workflowtest.Core)
-
-	at := time.Now().UTC().Truncate(time.Millisecond)
-	if _, err := intake.ApplyFact(ctx, pool, "wake", "listener-ready-1",
-		intake.ListenerWake{Kind: intake.ListenerWakeReady, At: at, Report: "listener-ready-1"}, engine); err != nil {
-		t.Fatalf("apply the listener's ready report: %v", err)
-	}
-
-	live, read, found, err := st.ListenerLive(ctx, token, at.Add(time.Minute), listenerReadyWindow)
-	if err != nil {
-		t.Fatalf("read the listener's report: %v", err)
-	}
-	if !found || !live || !read.Equal(at) {
-		t.Fatalf("the daemon read the listener's report as live=%t found=%t at=%s, want the report the engine wrote at %s",
-			live, found, read, at)
-	}
-	if _, _, underTheKey, err := st.ListenerLive(ctx, cfg.Project, at.Add(time.Minute), listenerReadyWindow); err != nil || underTheKey {
-		t.Fatalf("the report is filed under the project key %q too (%v); the pod tables are keyed on the claim token alone", cfg.Project, err)
-	}
-}
-
-func idleRigProjectConfig() config.Config {
-	return config.Config{Project: "LEGION"}
 }
