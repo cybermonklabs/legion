@@ -137,7 +137,12 @@ def constraint_lines(path: Path) -> list:
     a byte-order mark aside, each line trimmed, line comments and block comments passed over, and
     the first text that is no comment ending the header."""
     lines, in_block = [], False
-    for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+    # A line ends at a line feed, as the Go scanner ends one, with a carriage return before it
+    # part of the ending; str.splitlines() would also break at U+2028, U+2029, U+0085, a form feed
+    # and a vertical tab, which Go reads inside a line, so a comment holding one would read as two
+    # lines here and one in Go.
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    for raw in [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]:
         line = raw.strip()
         if not in_block:
             found = CONSTRAINT_LINE.match(line)

@@ -283,6 +283,15 @@ def suffix_platform(path: Path, goos: str, goarch: str) -> bool:
     return True
 
 
+def lines(text: str) -> list:
+    """`text` as the Go scanner reads its lines: a line ends at a line feed, and a carriage
+    return before that feed belongs to the line ending, not to the line. Python's splitlines()
+    ends a line at more characters than that, U+2028, U+2029, U+0085, a form feed and a vertical
+    tab among them, so a comment holding one of those would read here as two lines and in Go as
+    one, and the part that looked like a header would end the header early."""
+    return [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
+
+
 def header_lines(text: str) -> list:
     """The lines of a Go file's header, as go/build's parseFileHeader reads it: blank lines, line
     comments and block comments, up to the first text that is no comment, which is the package
@@ -290,7 +299,7 @@ def header_lines(text: str) -> list:
     is still a build constraint, which a reader that stopped at the block's second line would
     miss."""
     out, in_block = [], False
-    for raw in text.splitlines():
+    for raw in lines(text):
         line = raw.strip()
         if not in_block:
             if line.startswith("//"):

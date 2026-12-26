@@ -20,6 +20,7 @@
 # | token-space | `// go:build`, with a space after the slashes, is read as a directive |
 # | token-block | a directive-looking line inside a `/* ... */` block is read as a directive |
 # | token-decoy | a line that only looks like the directive hides the real one below it |
+# | separators | the source is split on more than a line feed (`str.splitlines`) |
 set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
 scanner=${LEGION_VET_TAG_MATRIX:-$script_dir/vet_tag_matrix.py}
@@ -155,6 +156,13 @@ token token-block "/*\n//go:build $payload\n*/\n\npackage x\n" "smoke"
 token token-decoy "//go:buildable goexperiment.regabiargs\n//go:build $payload\n\npackage x\n" \
   "REFUSED: names an undecidable built-in"
 
+# separators: a comment holding the characters Python ends a line at and Go does not — U+2028,
+# U+2029, U+0085, a form feed and a vertical tab — is one comment line to the go command, so the
+# directive below it is still in the header.
+token separators \
+  "// a comment \u2028 with \u2029 the \u0085 separators \f and \v inside it\n//go:build $payload\n\npackage x\n" \
+  "REFUSED: names an undecidable built-in"
+
 [ -z "${LEGION_VET_TAG_MATRIX:-}" ] || { echo "cases that failed:$failed"; exit "$status"; }
 [ "$status" -eq 0 ] || exit "$status"
 
@@ -193,6 +201,7 @@ mutate token-nospace 'text.replace("    if rest and rest[0] not in (\" \", \"\\t
 mutate token-decoy 'text.replace("    if rest and rest[0] not in (\" \", \"\\t\"):\n        return None\n", "")'
 mutate token-space 'text.replace("    if not line.startswith(_DIRECTIVE):\n        return None\n    rest = line[len(_DIRECTIVE):]", "    line = \"//\" + line[2:].strip() if line.startswith(\"//\") else line\n    if not line.startswith(_DIRECTIVE):\n        return None\n    rest = line[len(_DIRECTIVE):]")'
 mutate token-block 'text.replace("        if not in_block:\n            if line.startswith(\"//\"):\n                out.append(line)", "        if True:\n            if line.startswith(\"//\"):\n                out.append(line)")'
+mutate separators 'text.replace("    return [line[:-1] if line.endswith(\"\\r\") else line for line in text.split(\"\\n\")]", "    return text.splitlines()")'
 mutate plain 'text.replace("    if \".\" not in name:\n        return True", "    if \".\" not in name:\n        return name in tags")'
 
 exit "$status"
