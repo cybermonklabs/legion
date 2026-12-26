@@ -195,6 +195,11 @@ func (s *Sink) literalPinSent(target *ast.FuncLit) []Text {
 		signature, _ := s.info.TypeOf(literal).(*types.Signature)
 		nested := NewSink(s.info, literal.Body, signature)
 		nested.ReadBodies(s.bodies)
+		nested.ReadCollectionEffects(s.collectionEffects)
+		nested.collectionLiteralRef = s.collectionLiteralRef
+		if s.collectionLiteralRef != nil {
+			nested.collectionOwner = s.collectionLiteralRef(literal)
+		}
 		var texts []Text
 		if target == nil || literal == target {
 			built := nested.Built()
@@ -240,14 +245,21 @@ func (s *Sink) bindLiteralText(literal *ast.FuncLit, text Text) Text {
 	var bind func(Text) Text
 	bind = func(text Text) Text {
 		if text.Kind == TextParam {
-			return Text{Kind: TextOther, Name: "parameter " + strconv.Itoa(text.Value) + " of a function literal, whose calls the statement text does not give"}
+			text.Kind = TextOther
+			text.Name = "parameter " + strconv.Itoa(text.Value) + " of a function literal, whose calls the statement text does not give"
+			text.Value = 0
 		}
 		if text.Kind == TextOther && !text.Unpinned {
 			if ident := captures[text.Name]; ident != nil {
+				var bound Text
 				if stringCollection(s.info.TypeOf(ident)) {
-					return s.collectionSource(ident, newTextWalk())
+					bound = s.collectionSource(ident, newTextWalk())
+				} else {
+					bound = s.Text(ident)
 				}
-				return s.Text(ident)
+				bound.Obligations = append(bound.Obligations, text.Obligations...)
+				bound.ProofOnly = bound.ProofOnly || text.ProofOnly
+				return bound
 			}
 		}
 		text.When = nil

@@ -253,3 +253,285 @@ func Write() string { values := []string{"title"}; helper.Mutate(values); return
 		}
 	}
 }
+
+func TestCollectionEffectsKeepCommaOKStorage(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/commastorage"
+	pkg := collectionSummary(t, path, `package commastorage
+func Assert(box any) { values, ok := box.([]string); if ok { values[0] = "changed" } }
+func Lookup(groups map[string][]string) { values, ok := groups["a"]; if ok { values[0] = "changed" } }
+func Receive(input <-chan []string) { values, ok := <-input; if ok { values[0] = "changed" } }
+`)
+	for _, name := range []string{"Assert", "Lookup"} {
+		effect := collectionEffectNamed(t, pkg, name)
+		if !effect.Complete || !slices.ContainsFunc(effect.Actions, func(action program.StorageAction) bool {
+			return action.Kind == program.StorageRetain && action.From.Root.Kind == program.RootParameter && action.From.Root.Slot == 0 && action.To.Root.Name == "values"
+		}) {
+			t.Errorf("%s loses the incoming collection alias: %#v", name, effect)
+		}
+	}
+	receive := collectionEffectNamed(t, pkg, "Receive")
+	if receive.Complete || !slices.ContainsFunc(receive.Unknown, func(unknown program.EffectUnknown) bool {
+		return unknown.Path.Root.Name == "values"
+	}) {
+		t.Fatalf("unsupported channel storage has no hard incomplete evidence: %#v", receive)
+	}
+}
+
+func TestCollectionEffectsKeepAppendNilRetention(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/appendstorage"
+	pkg := collectionSummary(t, path, `package appendstorage
+func Box(ids []string) []any { return append([]any(nil), ids) }
+func Spread(groups [][]string) [][]string { return append([][]string(nil), groups...) }
+`)
+	for _, name := range []string{"Box", "Spread"} {
+		effect := collectionEffectNamed(t, pkg, name)
+		var returned program.StorageRoot
+		for _, action := range effect.Actions {
+			if action.Kind == program.StorageReturn && action.To.Root.Kind == program.RootResult {
+				returned = action.From.Root
+			}
+		}
+		if !effect.Complete || returned.Kind != program.RootFresh || !slices.ContainsFunc(effect.Actions, func(action program.StorageAction) bool {
+			return action.Kind == program.StorageRetain && action.From.Root.Kind == program.RootParameter && action.From.Root.Slot == 0 && action.To.Root == returned && len(action.To.Steps) == 1 && action.To.Steps[0].Kind == "element"
+		}) {
+			t.Errorf("%s loses nested storage retained by its fresh append result: %#v", name, effect)
+		}
+	}
+}
+
+func TestCollectionEffectsKeepShallowNestedCopies(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/shallowstorage"
+	pkg := collectionSummary(t, path, `package shallowstorage
+import "slices"
+func Clone(groups [][]string) [][]string { return slices.Clone(groups) }
+func Copy(groups [][]string) [][]string { out := make([][]string, len(groups)); copy(out, groups); return out }
+func Independent(values []string) []string { return slices.Clone(values) }
+`)
+	for _, name := range []string{"Clone", "Copy"} {
+		effect := collectionEffectNamed(t, pkg, name)
+		if effect.Complete || !slices.ContainsFunc(effect.Unknown, func(unknown program.EffectUnknown) bool {
+			return unknown.Path.Root.Kind == program.RootParameter && unknown.Path.Root.Slot == 0
+		}) {
+			t.Errorf("%s treats unsupported shallow nested storage as independent: %#v", name, effect)
+		}
+	}
+	independent := collectionEffectNamed(t, pkg, "Independent")
+	if !independent.Complete || slices.ContainsFunc(independent.Actions, func(action program.StorageAction) bool {
+		return action.Kind == program.StorageRetain && action.From.Root.Kind == program.RootParameter
+	}) {
+		t.Fatalf("a flat clone lost backing independence: %#v", independent)
+	}
+}
+
+func TestCollectionEffectsKeepElidedPointerFieldIdentity(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/pointerstorage"
+	pkg := collectionSummary(t, path, `package pointerstorage
+type holder struct { Values []string }
+func Keyed(values []string) []*holder { return []*holder{{Values: values}} }
+func Positional(values []string) []*holder { return []*holder{{values}} }
+`)
+	for _, name := range []string{"Keyed", "Positional"} {
+		effect := collectionEffectNamed(t, pkg, name)
+		if !effect.Complete || !slices.ContainsFunc(effect.Actions, func(action program.StorageAction) bool {
+			return action.Kind == program.StorageRetain && action.From.Root.Kind == program.RootParameter && slices.ContainsFunc(action.To.Steps, func(step program.StorageStep) bool {
+				return step.Kind == "field" && step.Name == "Values" && step.Field == path+".holder.Values"
+			})
+		}) {
+			t.Errorf("%s loses its elided pointer field's storage identity: %#v", name, effect)
+		}
+	}
+}
+
+func TestCollectionEffectsKeepIncomingBoxedParameters(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/incomingboxed"
+	pkg := collectionSummary(t, path, `package incomingboxed
+func Consume(value any, ids []string) {}
+func Forward(value any, ids []string) { if value == nil { value = "" }; Consume(value, ids) }
+func Local(ids []string) { var value any = ""; Consume(value, ids) }
+`)
+	for _, test := range []struct {
+		name     string
+		complete bool
+	}{{"Forward", false}, {"Local", true}} {
+		effect := collectionEffectNamed(t, pkg, test.name)
+		found := false
+		for _, call := range effect.Calls {
+			if call.Callee.Name != "Consume" {
+				continue
+			}
+			for _, argument := range call.Arguments {
+				if argument.Slot == 0 {
+					found = true
+					if argument.Complete != test.complete || !slices.Equal(argument.Types, []string{"string"}) {
+						t.Errorf("%s argument alternatives = %#v", test.name, argument)
+					}
+					if !test.complete && !slices.ContainsFunc(argument.Paths, func(storage program.StoragePath) bool {
+						return storage.Root.Kind == program.RootParameter && storage.Root.Slot == 0
+					}) {
+						t.Errorf("%s loses its unresolved incoming parameter identity", test.name)
+					}
+				}
+			}
+		}
+		if !found || !effect.Complete {
+			t.Errorf("%s loses its call or confuses formal opacity with unsupported storage: %#v", test.name, effect)
+		}
+	}
+}
+
+func TestCollectionEffectsKeepRangeAssignedAlternatives(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/rangealternatives"
+	pkg := collectionSummary(t, path, `package rangealternatives
+type Named string
+func Consume(value any) {}
+func Key(value any, input map[Named]bool) { if value == nil { value = "" }; for value = range input {}; Consume(value) }
+func Value(value any, input []Named) { if value == nil { value = "" }; for _, value = range input {}; Consume(value) }
+func BuiltinKey(value any, input []Named) { if value == nil { value = "" }; for value = range input {}; Consume(value) }
+`)
+	for _, test := range []struct {
+		name, concrete string
+		complete       bool
+		sourced        bool
+	}{
+		{"Key", path + ".Named", false, false},
+		{"Value", path + ".Named", false, true},
+		{"BuiltinKey", "int", true, false},
+	} {
+		effect := collectionEffectNamed(t, pkg, test.name)
+		if !effect.Complete || !slices.ContainsFunc(effect.Values, func(value program.StorageValue) bool {
+			return value.Path.Root.Kind == program.RootParameter && value.Path.Root.Slot == 0 &&
+				value.Type == test.concrete && slices.Equal(value.Types, []string{test.concrete}) &&
+				value.Complete == test.complete && (len(value.Sources) > 0) == test.sourced
+		}) {
+			t.Errorf("%s loses the assigned iteration alternative: %#v", test.name, effect)
+		}
+	}
+}
+
+func TestCollectionEffectsKeepEncoderHookBackingWrites(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/hookstorage"
+	pkg := collectionSummary(t, path, `package hookstorage
+type plans struct { TryWrapEncodePlanFuncs []func() }
+func Indexed(left, right *plans) { left.TryWrapEncodePlanFuncs[0] = right.TryWrapEncodePlanFuncs[0] }
+func Aliased(left, right *plans) { hooks := left.TryWrapEncodePlanFuncs; hooks[0] = right.TryWrapEncodePlanFuncs[0] }
+func Copied(left, right *plans) { copy(left.TryWrapEncodePlanFuncs, right.TryWrapEncodePlanFuncs) }
+func Appended(left, right *plans) { hooks := left.TryWrapEncodePlanFuncs; hooks = append(hooks, right.TryWrapEncodePlanFuncs[0]); _ = hooks }
+func Cleared(left *plans) { clear(left.TryWrapEncodePlanFuncs) }
+func Addressed(left *plans) *[]func() { return &left.TryWrapEncodePlanFuncs }
+func Captured(left *plans) func() { hooks := left.TryWrapEncodePlanFuncs; return func() { hooks[0] = nil } }
+func Escape(left *plans) []func() { return left.TryWrapEncodePlanFuncs }
+func Observe(left *plans) int { return len(left.TryWrapEncodePlanFuncs) }
+`)
+	for _, name := range []string{"Indexed", "Aliased", "Copied", "Appended", "Cleared", "Addressed", "Captured", "Escape"} {
+		if !slices.ContainsFunc(pkg.CollectionHooks, func(hook program.CollectionHook) bool {
+			return hook.Kind == "TryWrapEncodePlanFuncs" && hook.Function.Name == name && hook.Code != ""
+		}) {
+			t.Errorf("%s loses its controlled hook write or escape", name)
+		}
+	}
+	if slices.ContainsFunc(pkg.CollectionHooks, func(hook program.CollectionHook) bool {
+		return hook.Function.Name == "Observe"
+	}) {
+		t.Error("observing a hook length is recorded as changing hook configuration")
+	}
+}
+
+func TestCollectionEffectsKeepContextFallbackAlternative(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/contextstorage"
+	pkg := collectionSummary(t, path, `package contextstorage
+import "context"
+type key struct{}
+func mutate(values []string) { values[0] = "changed" }
+func Pure(ctx context.Context, values []string) { callback, _ := ctx.Value(key{}).(func([]string)); if callback != nil { callback(values) } }
+func Fallback(ctx context.Context, values []string) { callback, _ := ctx.Value(key{}).(func([]string)); if callback == nil { callback = mutate }; callback(values) }
+`)
+	pure, fallback := collectionEffectNamed(t, pkg, "Pure"), collectionEffectNamed(t, pkg, "Fallback")
+	if !slices.ContainsFunc(pure.Calls, func(call program.StorageCall) bool { return call.Dynamic && len(call.Conditions) > 0 }) {
+		t.Fatal("a pure context callback loses its verified exclusion condition")
+	}
+	if !slices.ContainsFunc(fallback.Calls, func(call program.StorageCall) bool {
+		return call.Dynamic && len(call.Conditions) == 0 && len(call.FuncStorage) > 0
+	}) || len(fallback.Conditions) != 0 {
+		t.Fatalf("excluding a context callback also excludes its fallback: %#v", fallback)
+	}
+	if !slices.ContainsFunc(fallback.CallbackValues, func(value program.CollectionCallbackValue) bool {
+		return value.Function.Name == "mutate" && value.Complete
+	}) {
+		t.Fatal("a mixed context callback loses its mutating fallback supplier")
+	}
+}
+
+func TestCollectionEffectsDistinguishExplicitInitializers(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/initeffects"
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		path + "/first.go": `package initeffects
+var Values []string
+func fill(values []string) { values[0] = "changed" }
+func init() { Values = []string{"title"}; fill(Values); func() { fill(Values) }() }
+func init() { func() {}() }
+`,
+		path + "/second.go": `package initeffects
+func init() { func() {}() }
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	var pkg *program.Package
+	analyzer := &analysis.Analyzer{Name: "initeffects", Doc: "reads initializer collection effects", Requires: []*analysis.Analyzer{program.Analyzer}, Run: func(pass *analysis.Pass) (any, error) {
+		for _, each := range pass.ResultOf[program.Analyzer].(*program.Result).Summary.Packages {
+			if each.Path == path {
+				pkg = each
+			}
+		}
+		return nil, nil
+	}}
+	analysistest.Run(t, dir, analyzer, path)
+	if pkg == nil {
+		t.Fatal("no initializer package summary")
+	}
+	seen := map[program.Ref]bool{}
+	initializers, literals, uses := 0, 0, 0
+	for _, effect := range pkg.CollectionEffects {
+		if seen[effect.Function] {
+			t.Errorf("distinct effect declarations share %v", effect.Function)
+		}
+		seen[effect.Function] = true
+		if strings.Contains(effect.Function.Name, "$literal") {
+			literals++
+		} else if effect.Function.Name != "fill" {
+			initializers++
+			if slices.ContainsFunc(effect.Calls, func(call program.StorageCall) bool {
+				return call.Callee.Name == "fill" && slices.ContainsFunc(call.Bindings, func(binding program.StorageBinding) bool {
+					return binding.From.Root.Kind == program.RootPackageVar && strings.HasSuffix(binding.From.Root.Name, ".Values")
+				})
+			}) {
+				uses++
+			}
+		}
+	}
+	if initializers != 3 || literals != 3 || uses != 1 {
+		t.Fatalf("initializer effects = %d, literals = %d, package uses = %d; want 3, 3, 1", initializers, literals, uses)
+	}
+}
+
+func collectionEffectNamed(t *testing.T, pkg *program.Package, name string) program.CollectionEffect {
+	t.Helper()
+	for _, effect := range pkg.CollectionEffects {
+		if effect.Function.Name == name {
+			return effect
+		}
+	}
+	t.Fatalf("no collection effect for %s", name)
+	return program.CollectionEffect{}
+}

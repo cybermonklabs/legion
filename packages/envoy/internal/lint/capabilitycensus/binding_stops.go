@@ -88,7 +88,7 @@ func (r *run) bindingWalks(route string, handler *node, bindings []binding, stop
 		tried := triedBy(each.walk)
 		for _, plan := range planned[each.walk] {
 			if code == nil {
-				code = newBuiltCode(r.c.prog)
+				code = newBuiltCodeWithBoundaries(r.c.prog, r.c.collectionBoundaries)
 			}
 			faults = append(faults, r.bindingStopFaults(code, handler, each, plan, tried)...)
 		}

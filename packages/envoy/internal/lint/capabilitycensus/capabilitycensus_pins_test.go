@@ -20,6 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
+func newBuiltCode(prog *program.Program) *builtCode {
+	return newBuiltCodeWithBoundaries(prog, Stops.CollectionBoundaries)
+}
+
 func editedTree(t *testing.T, tree, file, from, to string) string {
 	t.Helper()
 	dir := copiedTree(t, filepath.Join(analysistest.TestData(), tree))

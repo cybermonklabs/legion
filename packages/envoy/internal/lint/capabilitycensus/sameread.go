@@ -11,7 +11,7 @@ func (c *checker) staleSameRead(sameRead map[string]map[string]SameReadStop) []f
 	var code *builtCode
 	statementsOf := func(name string) (constant, built, unpinnable []string) {
 		if code == nil {
-			code = newBuiltCode(c.prog)
+			code = newBuiltCodeWithBoundaries(c.prog, c.collectionBoundaries)
 		}
 		constant = pinHashes(c.rowPins(name))
 		for _, n := range c.named[name] {

@@ -643,7 +643,7 @@ func (r *run) carryFaults() []finding {
 		faults = append(faults, r.c.staleAt(key.Function, checkCarry, message))
 	}
 	faults = append(faults, r.laterEntryFaults()...)
-	code := newBuiltCode(r.c.prog)
+	code := newBuiltCodeWithBoundaries(r.c.prog, r.c.collectionBoundaries)
 	faults = append(faults, r.pinFaults(code)...)
 	faults = append(faults, r.holdFaults(code)...)
 	if path := os.Getenv(carryOutVar); path != "" {

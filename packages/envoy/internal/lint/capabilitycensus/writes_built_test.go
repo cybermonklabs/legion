@@ -215,3 +215,30 @@ func TestOpaqueActualHardFailuresCannotSupplyRawPins(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitFunctionPinsKeepSuccessfulStatementProofIdentities(t *testing.T) {
+	t.Parallel()
+	check := func(helper string, hard bool) (string, string, []string) {
+		text := program.Text{Kind: program.TextOther, Name: "runtime SQL", Of: []program.Text{{Kind: program.TextCall, Name: "m.helper"}}}
+		if hard {
+			text.Of = append(text.Of, program.Text{Kind: program.TextOther, Name: "failed dependency", Unpinned: true})
+		}
+		code := newBuiltCode(&program.Program{Packages: []*program.Package{{Texts: []program.TextFunc{
+			{Name: "m.read", Code: "unchanged", PinSent: []program.Text{text}},
+			{Name: "m.helper", Code: helper, Returns: []program.Text{{Kind: program.TextConst, Name: "select 1"}}},
+		}}}})
+		explicit, missing := code.codeOf([]string{"m.read"})
+		return code.ownCode("m.read"), explicit, missing
+	}
+	own, explicit, missing := check("first", false)
+	nextOwn, nextExplicit, nextMissing := check("second", false)
+	if own == "" || explicit == "" || len(missing) != 0 || nextOwn == "" || nextExplicit == "" || len(nextMissing) != 0 {
+		t.Fatalf("successful statement proof loses a pin: first %q/%q/%q, second %q/%q/%q", own, explicit, missing, nextOwn, nextExplicit, nextMissing)
+	}
+	if own == nextOwn || explicit == nextExplicit {
+		t.Errorf("a helper-only proof edit preserves own/explicit pins %q/%q", own, explicit)
+	}
+	if own, explicit, missing := check("first", true); own != "" || explicit != "" || !slices.Equal(missing, []string{"m.read"}) {
+		t.Errorf("hard-invalid statement proof supplies own/explicit pins %q/%q, missing %q", own, explicit, missing)
+	}
+}

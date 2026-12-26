@@ -73,7 +73,7 @@ func (r *run) writerReadFaults(entries map[string]WriterRead) []finding {
 		}
 	}
 	if c.code == nil {
-		c.code = newBuiltCode(c.prog)
+		c.code = newBuiltCodeWithBoundaries(c.prog, c.collectionBoundaries)
 	}
 	for _, name := range slices.Sorted(maps.Keys(entries)) {
 		named := c.named[name]

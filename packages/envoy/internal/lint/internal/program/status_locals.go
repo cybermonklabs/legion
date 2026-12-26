@@ -209,9 +209,17 @@ func (s *Sink) readLocals() {
 				return false
 			case *ast.AssignStmt:
 				for index, target := range x.Lhs {
-					if element, ok := ast.Unparen(target).(*ast.IndexExpr); ok && s.info.TypeOf(element.X) != nil && funcElement(s.info.TypeOf(element.X)) != nil {
-						if each := held(element.X); each != nil {
-							each.unread = true
+					if element, ok := ast.Unparen(target).(*ast.IndexExpr); ok {
+						if s.info.TypeOf(element.X) != nil && funcElement(s.info.TypeOf(element.X)) != nil {
+							if each := held(element.X); each != nil {
+								each.unread = true
+							}
+						}
+						if variable := collectionAlias(s.info, element.X); variable != nil && !packageLevel(variable) && nestedTextCollection(variable.Type()) {
+							if s.locals[variable] == nil {
+								s.locals[variable] = &assignments{}
+							}
+							s.locals[variable].unread = true
 						}
 					}
 					each := held(target)

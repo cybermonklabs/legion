@@ -8,3 +8,4 @@ paths: [packages/envoy/internal/lint, packages/envoy/cmd/code-rules]
 Dependency pins compose collection effects and storage transfers from each module package's own summary; an external collection call needs an explicit versioned contract, checked configuration and callback effects.
 Initialization proofs keep the declared and pre-store values beside every supported initialization store, with one phase-independent union for all pin consumers.
 Conditional callback evidence belongs to its consumer's immutable proof view; missing storage, result or callback provenance refuses a pin.
+Receiver-store facts share exact source metadata and path prefixes in their private encoding; decoding preserves ordered evidence and its JSON proof identity.

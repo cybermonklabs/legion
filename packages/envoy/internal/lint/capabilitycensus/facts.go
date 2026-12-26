@@ -54,7 +54,7 @@ func (c *checker) staleFacts(table Census) []finding {
 			pins := table.Routes[route][function].Facts.Code
 			for _, name := range slices.Sorted(maps.Keys(pins)) {
 				if code == nil {
-					code = newBuiltCode(c.prog)
+					code = newBuiltCodeWithBoundaries(c.prog, table.CollectionBoundaries)
 				}
 				fault := func(message string) {
 					if named := c.named[function]; len(named) > 0 {

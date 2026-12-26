@@ -55,11 +55,17 @@ type collectionReceiverNode struct {
 }
 
 type collectionReceiverGraph struct {
-	code   *builtCode
-	lines  map[string]bool
-	nodes  []collectionReceiverNode
-	index  map[string]int
-	faults []string
+	code    *builtCode
+	lines   map[string]bool
+	nodes   []collectionReceiverNode
+	index   map[string]int
+	faults  []string
+	results []collectionReceiverResult
+}
+
+type collectionReceiverResult struct {
+	children []int
+	receiver program.Ref
 }
 
 func (code *builtCode) collectionConfiguredReceiver(owner *program.CollectionEffect, call program.StorageCall, lines map[string]bool, frames ...collectionCallbackFrame) []string {
@@ -107,6 +113,18 @@ func (code *builtCode) collectionReceiverTargets(owner *program.CollectionEffect
 							changed = true
 						}
 					}
+				}
+			}
+		}
+	}
+	for _, result := range graph.results {
+		for _, child := range result.children {
+			for _, concrete := range graph.nodes[child].types {
+				if concrete.Path == dispatchPath+"/store" && concrete.Name == "trackedTx" {
+					concrete = program.Ref{Path: pgxModule, Name: "Tx"}
+				}
+				if concrete != result.receiver {
+					graph.faults = append(graph.faults, "collection result transfer has a different exact receiver: "+collectionRef(concrete))
 				}
 			}
 		}
@@ -460,6 +478,20 @@ func (graph *collectionReceiverGraph) external(at int, owner *program.Collection
 		concrete = program.Ref{Path: pgxModule + "/pgxpool", Name: "Conn"}
 	case program.Ref{Path: pgxModule, Name: "Tx.Conn"}, program.Ref{Path: pgxModule + "/pgxpool", Name: "Conn.Conn"}, program.Ref{Path: pgxModule + "/pgxpool", Name: "Tx.Conn"}:
 		concrete = program.Ref{Path: pgxModule, Name: "Conn"}
+	case program.Ref{Path: pgxModule, Name: "Conn.SendBatch"}, program.Ref{Path: pgxModule, Name: "Tx.SendBatch"},
+		program.Ref{Path: pgxModule + "/pgxpool", Name: "Pool.SendBatch"}, program.Ref{Path: pgxModule + "/pgxpool", Name: "Conn.SendBatch"},
+		program.Ref{Path: pgxModule + "/pgxpool", Name: "Tx.SendBatch"}:
+		boundary, declared := graph.code.collections.boundaries[name]
+		if !declared || !boundary.RequiresConfiguredReceiver || boundary.Module != pgxModule || boundary.Version != pgxVersion || boundary.Reason == "" ||
+			!slices.ContainsFunc(boundary.Transfers, func(transfer program.StorageBinding) bool {
+				return receiverSamePath(transfer.From, collectionStoragePath(program.RootParameter, 1)) &&
+					receiverSamePath(transfer.To, collectionStoragePath(program.RootResult, 0, "batch"))
+			}) {
+			graph.faults = append(graph.faults, "collection batch result lacks its declared configured-receiver transfer: "+name)
+			return true
+		}
+		graph.lines["collection receiver result "+name+" "+collectionKey(boundary)] = true
+		concrete = program.Ref{Path: pgxModule, Name: "BatchResults"}
 	default:
 		return false
 	}
@@ -474,6 +506,10 @@ func (graph *collectionReceiverGraph) external(at int, owner *program.Collection
 		graph.faults = append(graph.faults, "collection receiver transfer lacks its actual receiver: "+name)
 	}
 	graph.nodes[at].types, graph.nodes[at].fixed = []program.Ref{concrete}, true
+	if concrete.Name == "BatchResults" {
+		graph.results = append(graph.results, collectionReceiverResult{children: slices.Clone(graph.nodes[at].children),
+			receiver: program.Ref{Path: call.Callee.Path, Name: strings.TrimSuffix(call.Callee.Name, ".SendBatch")}})
+	}
 	return true
 }
 

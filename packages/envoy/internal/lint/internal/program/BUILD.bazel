@@ -9,6 +9,7 @@ go_library(
         "census.go",
         "collection_callbacks.go",
         "collection_effects.go",
+        "collection_receiver_encoding.go",
         "collection_receiver_fields.go",
         "constants.go",
         "fields.go",

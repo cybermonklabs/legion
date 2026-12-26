@@ -19,6 +19,23 @@ type CollectionCallbackValue struct {
 	Complete, Nil bool
 }
 
+func (b *builder) collectionFunctionRef(function *types.Func) Ref {
+	if function == nil || function.Pkg() == nil {
+		return Ref{}
+	}
+	if function.Name() == "init" && function.Signature().Recv() == nil {
+		for _, file := range b.sources {
+			for _, declaration := range file.Decls {
+				if fn, ok := declaration.(*ast.FuncDecl); ok && b.pass.TypesInfo.Defs[fn.Name] == function {
+					return b.collectionDeclarationRef(file, fn)
+				}
+			}
+		}
+		return Ref{}
+	}
+	return Ref{Path: function.Pkg().Path(), Name: functionName(function)}
+}
+
 func (b *builder) collectionLiteralRef(literal *ast.FuncLit) Ref {
 	n := b.literals[literal]
 	if n == nil || n.sig == nil || n.ordinal < 1 {
@@ -26,7 +43,10 @@ func (b *builder) collectionLiteralRef(literal *ast.FuncLit) Ref {
 	}
 	owner := filepath.Base(b.pass.Fset.Position(n.at).Filename)
 	if n.declaring != nil {
-		owner = n.declaring.name
+		owner = b.collectionFunctionRef(n.declaring.object).Name
+		if owner == "" {
+			return Ref{}
+		}
 	}
 	return Ref{Path: b.pkg.Path, Name: fmt.Sprintf("%s$literal%d", owner, n.ordinal)}
 }
@@ -147,6 +167,7 @@ func (b *builder) recordCollectionCallbackEffects() {
 		effect := CollectionEffect{Function: ref, Code: LiteralCode(b.pass.Fset, n.lit), At: b.pos(n.at), Complete: true}
 		sink := NewSink(b.pass.TypesInfo, n.body, n.sig)
 		sink.ReadBodies(b.bodyOf)
+		sink.collectionLiteralRef = b.collectionLiteralRef
 		sink.collectionOwner = ref
 		reader := &collectionReader{sink: sink, effect: &effect, sites: map[ast.Node]int{}, pathsByNode: map[ast.Node]string{}, left: 1 << 14, builder: b, sourceFile: filepath.Base(b.pass.Fset.Position(n.at).Filename)}
 		reader.index(n.body)
@@ -160,7 +181,7 @@ func (b *builder) recordCollectionCallbackEffects() {
 		for _, hook := range reader.hooks {
 			hook.Function, hook.Code = ref, effect.Code
 			if n.declaring != nil {
-				declaring := Ref{Path: b.pkg.Path, Name: n.declaring.name}
+				declaring := b.collectionFunctionRef(n.declaring.object)
 				for _, declared := range b.pkg.CollectionEffects {
 					if declared.Function == declaring {
 						hook.Function, hook.Code = declared.Function, declared.Code
@@ -193,7 +214,7 @@ func (b *builder) recordCollectionCallbackObligations() {
 		if n.object == nil || n.lit != nil || n.body == nil {
 			continue
 		}
-		ref := Ref{Path: b.pkg.Path, Name: functionName(n.object)}
+		ref := b.collectionFunctionRef(n.object)
 		var effect *CollectionEffect
 		for index := range b.pkg.CollectionEffects {
 			if b.pkg.CollectionEffects[index].Function == ref {
@@ -206,6 +227,8 @@ func (b *builder) recordCollectionCallbackObligations() {
 		}
 		sink := NewSink(b.pass.TypesInfo, n.body, n.sig)
 		sink.ReadBodies(b.bodyOf)
+		sink.collectionOwner = ref
+		sink.collectionLiteralRef = b.collectionLiteralRef
 		reader := &collectionReader{sink: sink, effect: effect, builder: b, sites: map[ast.Node]int{}, left: 1 << 14}
 		reader.index(n.body)
 		paths := map[string]StoragePath{}

@@ -102,3 +102,82 @@ func Read() {
 		})
 	}
 }
+
+func TestCollectionArgumentsSourceAliasedPackAndIncomingBox(t *testing.T) {
+	t.Parallel()
+	const root = "github.com/sjawhar/envoy/internal/argumentalternatives"
+	const source = `package argumentalternatives
+import "strings"
+type Named []string
+func boundary(values ...any) {}
+func queue(arg any, ids []string) { if arg == nil { arg = "" }; boundary(arg, ids) }
+func Read() {
+ ids := []string{"title"}
+ args := []any{"safe", ids}
+ alias := args
+ _ = alias
+ boundary(args...)
+ queue("", ids)
+ _ = strings.Join(ids, ",")
+}
+`
+	for _, row := range []struct {
+		name, source string
+		safe         bool
+	}{
+		{"builtin", source, true},
+		{"aliased-pack-write", strings.Replace(source, "_ = alias", `alias[0] = Named{"changed"}`, 1), false},
+		{"incoming-named-box", strings.Replace(source, `queue("", ids)`, `queue(Named{"changed"}, ids)`, 1), false},
+		{"incoming-builtin-box", strings.Replace(source, `queue("", ids)`, `queue([]byte("safe"), ids)`, 1), true},
+		{"incoming-named-range-key", strings.Replace(source, `boundary(arg, ids)`, `for arg = range map[Key]bool{} {}; boundary(arg, ids)`, 1) + "\ntype Key string\n", false},
+		{"incoming-address-write", strings.Replace(source, `boundary(arg, ids)`, `replace(&arg); boundary(arg, ids)`, 1) + "\nfunc replace(arg *any) { *arg = Named{\"changed\"} }\n", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir, cleanup, err := analysistest.WriteFiles(map[string]string{root + "/root.go": row.source})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(cleanup)
+			var code *builtCode
+			analyzer := &analysis.Analyzer{Name: "argumentalternatives", Doc: "checks complete argument alternatives", Requires: []*analysis.Analyzer{program.Analyzer},
+				Run: func(pass *analysis.Pass) (any, error) {
+					prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+					code = newBuiltCode(prog)
+					owner := code.collections.effects[program.Ref{Path: root, Name: "Read"}]
+					if owner == nil {
+						t.Fatal("missing source reader effect")
+					}
+					var obligations []program.CollectionObligation
+					for _, call := range owner.Calls {
+						if call.Callee == (program.Ref{Path: root, Name: "queue"}) {
+							for _, binding := range call.Bindings {
+								if binding.To.Root.Kind == program.RootParameter && binding.To.Root.Slot == 1 {
+									obligations = append(obligations, program.CollectionObligation{Function: owner.Function, Storage: binding.From, Role: "actual"})
+								}
+							}
+						}
+					}
+					if len(obligations) == 0 {
+						t.Fatal("missing tracked argument obligation")
+					}
+					for _, pkg := range prog.Packages {
+						for index := range pkg.Texts {
+							if pkg.Texts[index].Name == root+".Read" {
+								pkg.Texts[index].Built = append(pkg.Texts[index].Built, program.Text{Kind: program.TextOther, Unpinned: true, Obligations: obligations})
+							}
+						}
+					}
+					code = newBuiltCode(prog)
+					delete(code.collections.effects, program.Ref{Path: root, Name: "boundary"})
+					code.collections.boundaries = map[string]CollectionBoundary{root + ".boundary": {Module: pgxModule, Version: pgxVersion,
+						Reason: "the fixture boundary accepts only exact builtin alternatives", GuardSlot: 0}}
+					return nil, nil
+				}}
+			analysistest.Run(t, dir, analyzer, root)
+			if code == nil {
+				t.Fatal("missing source consumer")
+			}
+			collectionArgumentsRequirePins(t, code, program.Ref{Path: root, Name: "Read"}, row.safe)
+		})
+	}
+}

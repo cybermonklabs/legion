@@ -39,7 +39,7 @@ func (c *initializationCollector) registryValue(sink *Sink, expression ast.Expr,
 		if enumerator == nil || enumerator.Pkg() == nil || enumerator.Pkg().Path() != "maps" || enumerator.Name() != "Keys" || len(keys.Args) != 1 {
 			return initializationUnknown("key iterator implementation"), true, false
 		}
-		variable := collectionAlias(c.b.pass.TypesInfo, keys.Args[0])
+		variable := c.registryVariable(keys.Args[0])
 		if variable == nil {
 			return initializationUnknown("registry declaration"), true, false
 		}
@@ -182,7 +182,7 @@ func (c *initializationCollector) registry(variable *types.Var) *registryProof {
 					held.complete = false
 					continue
 				}
-				other := collectionAlias(c.b.pass.TypesInfo, assignment.Rhs[index])
+				other := c.registryVariable(assignment.Rhs[index])
 				if other == nil || other == variable {
 					held.complete = false
 					continue
@@ -227,7 +227,7 @@ func (c *initializationCollector) registryKey(held *registryProof, expression as
 }
 
 func (c *initializationCollector) registrationStore(held *registryProof, variable *types.Var, indexed *ast.IndexExpr, assignment *ast.AssignStmt, source initializationSource) bool {
-	if source.function == nil || c.ordinary[source.function] || len(assignment.Lhs) != 1 || len(assignment.Rhs) != 1 {
+	if source.function == nil || c.ordinary[source.function] || assignment.Tok != token.ASSIGN || c.registryVariable(indexed.X) != variable || len(assignment.Lhs) != 1 || len(assignment.Rhs) != 1 {
 		return false
 	}
 	fn := c.functions[source.function]
@@ -396,9 +396,140 @@ func (c *initializationCollector) registryElement(expression ast.Expr, active ma
 }
 
 func (c *initializationCollector) registryUses(variable *types.Var, held *registryProof) bool {
+	if c.parents == nil {
+		c.parents = map[ast.Node]ast.Node{}
+		for _, file := range c.b.sources {
+			var stack []ast.Node
+			ast.Inspect(file, func(node ast.Node) bool {
+				if node == nil {
+					stack = stack[:len(stack)-1]
+					return false
+				}
+				if len(stack) > 0 {
+					c.parents[node] = stack[len(stack)-1]
+				}
+				stack = append(stack, node)
+				return true
+			})
+		}
+	}
+	info := c.b.pass.TypesInfo
+	for node := range c.sources {
+		if ident, ok := node.(*ast.Ident); ok {
+			used, _ := info.Uses[ident].(*types.Var)
+			if c.reaches(used, variable, map[*types.Var]bool{}) && !c.registryUse(ident, true) {
+				return false
+			}
+		}
+	}
+	return c.registryWritesAndEscapes(variable, held)
+}
+
+func (c *initializationCollector) registryVariable(expression ast.Expr) *types.Var {
+	var variable *types.Var
+	switch x := ast.Unparen(expression).(type) {
+	case *ast.Ident:
+		variable, _ = c.b.pass.TypesInfo.ObjectOf(x).(*types.Var)
+	case *ast.SelectorExpr:
+		if c.b.pass.TypesInfo.Selections[x] == nil {
+			variable, _ = c.b.pass.TypesInfo.Uses[x.Sel].(*types.Var)
+		}
+	}
+	if variable == nil {
+		return nil
+	}
+	if _, ok := variable.Type().Underlying().(*types.Map); !ok {
+		return nil
+	}
+	return variable
+}
+
+func (c *initializationCollector) registryUse(expression ast.Expr, packageBinding bool) bool {
+	info := c.b.pass.TypesInfo
+	for {
+		c.left--
+		if c.left < 0 {
+			return false
+		}
+		parent := c.parents[expression]
+		switch x := parent.(type) {
+		case *ast.ParenExpr:
+			expression = x
+			continue
+		case *ast.CallExpr:
+			if info.Types[x.Fun].IsType() {
+				if len(x.Args) != 1 || info.TypeOf(x) == nil {
+					return false
+				}
+				if _, mapValue := info.TypeOf(x).Underlying().(*types.Map); !mapValue {
+					return false
+				}
+				expression = x
+				continue
+			}
+			return slices.Contains(x.Args, expression)
+		case *ast.IndexExpr:
+			return x.X == expression
+		case *ast.RangeStmt:
+			return x.X == expression
+		case *ast.BinaryExpr:
+			var other ast.Expr
+			if x.X == expression {
+				other = x.Y
+			} else {
+				other = x.X
+			}
+			return (x.Op == token.EQL || x.Op == token.NEQ) && info.Types[other].IsNil()
+		case *ast.AssignStmt:
+			for _, target := range x.Lhs {
+				if target == expression {
+					return true
+				}
+			}
+			if !packageBinding || len(x.Lhs) != len(x.Rhs) {
+				return false
+			}
+			for index, value := range x.Rhs {
+				if value == expression {
+					target := c.registryVariable(x.Lhs[index])
+					return target != nil && packageLevel(target) && !target.Exported()
+				}
+			}
+		case *ast.ValueSpec:
+			if !packageBinding || len(x.Names) != len(x.Values) {
+				return false
+			}
+			for index, value := range x.Values {
+				if value == expression {
+					target, _ := info.Defs[x.Names[index]].(*types.Var)
+					if target == nil || !packageLevel(target) || target.Exported() {
+						return false
+					}
+					_, mapValue := target.Type().Underlying().(*types.Map)
+					return mapValue
+				}
+			}
+		}
+		return false
+	}
+}
+
+func (c *initializationCollector) registryWritesAndEscapes(variable *types.Var, held *registryProof) bool {
 	info := c.b.pass.TypesInfo
 	for node := range c.sources {
 		switch x := node.(type) {
+		case *ast.IncDecStmt:
+			if c.reaches(collectionAlias(info, x.X), variable, map[*types.Var]bool{}) {
+				return false
+			}
+		case *ast.RangeStmt:
+			if x.Tok == token.ASSIGN {
+				for _, target := range []ast.Expr{x.Key, x.Value} {
+					if target != nil && c.reaches(collectionAlias(info, target), variable, map[*types.Var]bool{}) {
+						return false
+					}
+				}
+			}
 		case *ast.UnaryExpr:
 			if x.Op == token.AND && c.reaches(collectionAlias(info, x.X), variable, map[*types.Var]bool{}) {
 				return false
@@ -501,6 +632,11 @@ func (c *initializationCollector) registryReadCall(call *ast.CallExpr, actual as
 	if declaration == nil || declaration.Body == nil {
 		return false
 	}
+	if selector, ok := withoutInstance(call.Fun).(*ast.SelectorExpr); ok {
+		if selection := c.b.pass.TypesInfo.Selections[selector]; selection != nil && selection.Kind() == types.MethodExpr {
+			return false
+		}
+	}
 	index := slices.Index(call.Args, actual)
 	if index < 0 || index >= fn.Signature().Params().Len() {
 		return false
@@ -508,6 +644,9 @@ func (c *initializationCollector) registryReadCall(call *ast.CallExpr, actual as
 	active[fn] = true
 	defer delete(active, fn)
 	parameter := fn.Signature().Params().At(index)
+	if _, mapParameter := parameter.Type().Underlying().(*types.Map); !mapParameter {
+		return false
+	}
 	info := c.b.pass.TypesInfo
 	shares := func(expression ast.Expr) bool {
 		return expression != nil && collectionAlias(info, expression) == parameter
@@ -529,6 +668,18 @@ func (c *initializationCollector) registryReadCall(call *ast.CallExpr, actual as
 			return false
 		}
 		switch x := node.(type) {
+		case *ast.Ident:
+			if info.Uses[x] == parameter && !c.registryUse(x, false) {
+				valid = false
+			}
+		case *ast.IncDecStmt:
+			if shares(x.X) {
+				valid = false
+			}
+		case *ast.RangeStmt:
+			if x.Tok == token.ASSIGN && (shares(x.Key) || shares(x.Value)) {
+				valid = false
+			}
 		case *ast.AssignStmt:
 			for _, target := range x.Lhs {
 				if shares(target) {
@@ -597,6 +748,7 @@ func (c *initializationCollector) registryReadCall(call *ast.CallExpr, actual as
 func (c *initializationCollector) filteredRegistry(sink *Sink, call *ast.CallExpr, declaration *ast.FuncDecl, active map[*types.Func]bool) (Text, bool, bool) {
 	var loop *ast.RangeStmt
 	var returned *ast.Ident
+	var accumulator *types.Var
 	for _, statement := range declaration.Body.List {
 		switch x := statement.(type) {
 		case *ast.DeclStmt:
@@ -605,19 +757,23 @@ func (c *initializationCollector) filteredRegistry(sink *Sink, call *ast.CallExp
 				return Text{}, false, false
 			}
 			value := general.Specs[0].(*ast.ValueSpec)
-			if len(value.Names) != 1 || len(value.Values) != 0 {
+			if accumulator != nil || loop != nil || returned != nil || len(value.Names) != 1 || len(value.Values) != 0 {
 				return Text{}, false, false
 			}
+			accumulator, _ = c.b.pass.TypesInfo.Defs[value.Names[0]].(*types.Var)
 		case *ast.RangeStmt:
-			if loop != nil {
+			if loop != nil || returned != nil {
 				return Text{}, false, false
 			}
 			loop = x
 		case *ast.ReturnStmt:
-			if len(x.Results) != 1 {
+			if loop == nil || returned != nil || len(x.Results) != 1 {
 				return Text{}, false, false
 			}
 			returned, _ = x.Results[0].(*ast.Ident)
+			if returned == nil {
+				return Text{}, false, false
+			}
 		default:
 			return Text{}, false, false
 		}
@@ -637,9 +793,9 @@ func (c *initializationCollector) filteredRegistry(sink *Sink, call *ast.CallExp
 	if !ok {
 		return Text{}, false, false
 	}
-	variable := collectionAlias(c.b.pass.TypesInfo, selected.X)
+	variable := c.registryVariable(selected.X)
 	if variable == nil {
-		return Text{}, false, false
+		return initializationUnknown("registry filter map storage"), true, false
 	}
 	appendStore, ok := branch.Body.List[0].(*ast.AssignStmt)
 	if !ok || len(appendStore.Lhs) != 1 || len(appendStore.Rhs) != 1 {
@@ -654,7 +810,7 @@ func (c *initializationCollector) filteredRegistry(sink *Sink, call *ast.CallExp
 		return Text{}, false, false
 	}
 	root := collectionAlias(c.b.pass.TypesInfo, returned)
-	if root == nil || collectionAlias(c.b.pass.TypesInfo, appendStore.Lhs[0]) != root || collectionAlias(c.b.pass.TypesInfo, appendCall.Args[0]) != root {
+	if root == nil || root != accumulator || appendStore.Tok != token.ASSIGN || collectionAlias(c.b.pass.TypesInfo, appendStore.Lhs[0]) != root || collectionAlias(c.b.pass.TypesInfo, appendCall.Args[0]) != root {
 		return initializationUnknown("registry filter accumulator"), true, false
 	}
 	key, ok := loop.Value.(*ast.Ident)

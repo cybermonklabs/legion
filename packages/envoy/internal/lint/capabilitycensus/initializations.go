@@ -13,7 +13,6 @@ import (
 type effectiveTextDeclaration struct {
 	declaration *program.TextDeclaration
 	failures    []string
-	assigned    bool
 }
 
 func (code *builtCode) installInitializations(prog *program.Program) {
@@ -117,7 +116,7 @@ func (code *builtCode) installInitializations(prog *program.Program) {
 				declared := code.decls[text.Name]
 				if effective, ok := code.initializations[text.Name]; ok {
 					declared = effective.declaration
-					if len(effective.failures) > 0 || effective.assigned {
+					if len(effective.failures) > 0 {
 						return false
 					}
 				} else if code.assigned[text.Name] {
@@ -161,7 +160,7 @@ func (code *builtCode) installInitializations(prog *program.Program) {
 
 func (code *builtCode) effectiveDeclaration(name string) (*program.TextDeclaration, []string, bool) {
 	if held, ok := code.initializations[name]; ok {
-		return held.declaration, held.failures, held.assigned
+		return held.declaration, held.failures, false
 	}
 	return code.decls[name], nil, code.assigned[name]
 }

@@ -166,7 +166,8 @@ func collectionBuiltinArguments(arguments []program.StorageArgument, slot int) b
 	return found
 }
 
-func (code *builtCode) collectionBoundary(owner *program.CollectionEffect, call program.StorageCall, storage program.StoragePath, builtin bool, conditions []program.ProofCondition, lines map[string]bool, frames ...collectionCallbackFrame) ([]program.StoragePath, []string, bool) {
+func (walk *collectionWalk) collectionBoundary(owner *program.CollectionEffect, call program.StorageCall, storage program.StoragePath, builtin bool, lines map[string]bool, depth int) ([]program.StoragePath, []string, bool) {
+	code := walk.code
 	name := collectionRef(call.Callee)
 	boundary, found := code.collections.boundaries[name]
 	if !found {
@@ -177,7 +178,7 @@ func (code *builtCode) collectionBoundary(owner *program.CollectionEffect, call 
 	}
 	var faults []string
 	if boundary.RequiresConfiguredReceiver {
-		faults = append(faults, code.collectionConfiguredReceiver(owner, call, lines, frames...)...)
+		faults = append(faults, code.collectionConfiguredReceiver(owner, call, lines, walk.callbackFrames...)...)
 	}
 	for function, pin := range boundary.Configuration {
 		ref := collectionFullRef(function)
@@ -201,10 +202,14 @@ func (code *builtCode) collectionBoundary(owner *program.CollectionEffect, call 
 		arguments := slices.Clone(call.Arguments)
 		for index := range arguments {
 			argument := &arguments[index]
-			if argument.Slot != boundary.GuardSlot || argument.Complete || len(argument.Types) > 0 {
+			if argument.Slot != boundary.GuardSlot {
 				continue
 			}
-			argument.Types, argument.Complete = code.collectionArgumentTypes(owner.Function, argument.Paths, lines)
+			if collectionArgumentOpen(owner, *argument) {
+				resolved, complete := walk.collectionArgumentTypes(owner.Function, call.Site, index, argument.Paths, lines, depth)
+				argument.Types = append(slices.Clone(argument.Types), resolved...)
+				argument.Complete = complete
+			}
 		}
 		guarded = collectionBuiltinArguments(arguments, boundary.GuardSlot)
 		if !guarded {
@@ -212,14 +217,16 @@ func (code *builtCode) collectionBoundary(owner *program.CollectionEffect, call 
 		}
 	}
 	lines["collection boundary "+name+" "+collectionKey(boundary)] = true
-	walk := &collectionWalk{code: code, conditions: conditions, active: map[string]bool{}, memo: map[string]collectionProofResult{}, left: 1 << 16}
 	for _, callback := range boundary.Callbacks {
 		if bound, applies := collectionTransfer(callback.From, callback.To, storage); applies {
-			checked := walk.function(collectionFullRef(callback.Function), bound, nil, guarded, 0)
+			previous := walk.callbackFrames
+			walk.callbackFrames = []collectionCallbackFrame{{Call: program.StorageCall{Callee: collectionFullRef(callback.Function)}}}
+			checked := walk.function(collectionFullRef(callback.Function), bound, nil, guarded, depth+1)
+			walk.callbackFrames = previous
 			mapsCopyCollection(lines, checked.lines)
 			faults = append(faults, checked.faults...)
 			for _, exit := range checked.exits {
-				if exit.Root.Kind != program.RootParameter && exit.Root.Kind != program.RootReceiver {
+				if !receiverSamePath(exit, bound) {
 					faults = append(faults, "collection boundary callback "+callback.Function+" retains its argument storage")
 				}
 			}
@@ -231,7 +238,7 @@ func (code *builtCode) collectionBoundary(owner *program.CollectionEffect, call 
 			transfers = append(transfers, path)
 		}
 	}
-	callbackTransfers, callbackFaults := code.collectionBoundaryCallbacks(owner, call, storage, guarded, conditions, lines, frames...)
+	callbackTransfers, callbackFaults := walk.collectionBoundaryCallbacks(owner, call, storage, guarded, lines, depth)
 	transfers = append(transfers, callbackTransfers...)
 	faults = append(faults, callbackFaults...)
 	return transfers, faults, guarded
@@ -250,12 +257,4 @@ func collectionFullRef(name string) program.Ref {
 		return program.Ref{Path: name[:at], Name: name[at+1:]}
 	}
 	return program.Ref{Name: name}
-}
-
-func (code *builtCode) collectionArgumentTypes(function program.Ref, paths []program.StoragePath, lines map[string]bool) ([]string, bool) {
-	walk := &collectionArgumentWalk{code: code, lines: lines, active: map[string]bool{},
-		memo: map[string]collectionArgumentResult{}, dependencies: map[program.Ref]bool{}, left: 1 << 14}
-	result := walk.sources(function, paths, nil, 0)
-	slices.Sort(result.types)
-	return slices.Compact(result.types), result.complete && len(result.types) > 0
 }

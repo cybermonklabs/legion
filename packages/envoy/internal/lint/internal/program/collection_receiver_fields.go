@@ -29,20 +29,15 @@ type CollectionReceiverStore struct {
 }
 
 type collectionReceiverFields struct {
-	builder           *builder
-	fields            map[string]*CollectionReceiverField
-	variables         map[string]*types.Var
-	exhausted         bool
-	projectionsByType map[types.Type]receiverFieldProjections
+	builder      *builder
+	fields       map[string]*CollectionReceiverField
+	variables    map[string]*types.Var
+	exhausted    bool
+	fieldsByType map[types.Type]receiverFieldReach
 }
 
-type receiverFieldProjection struct {
-	variable *types.Var
-	steps    []StorageStep
-}
-
-type receiverFieldProjections struct {
-	fields    []receiverFieldProjection
+type receiverFieldReach struct {
+	fields    []*types.Var
 	exhausted bool
 }
 
@@ -66,7 +61,7 @@ func (b *builder) recordCollectionReceiverFields() {
 			if object == nil {
 				continue
 			}
-			ref := Ref{Path: b.pkg.Path, Name: functionName(object)}
+			ref := ledger.builder.collectionDeclarationRef(file, fn)
 			var effect *CollectionEffect
 			for index := range b.pkg.CollectionEffects {
 				if b.pkg.CollectionEffects[index].Function == ref {
@@ -133,22 +128,28 @@ func (ledger *collectionReceiverFields) field(variable *types.Var) *CollectionRe
 	return ledger.fields[key]
 }
 
-func (ledger *collectionReceiverFields) projections(t types.Type) []receiverFieldProjection {
-	if held, ok := ledger.projectionsByType[t]; ok {
+func (ledger *collectionReceiverFields) reachableFields(t types.Type) []*types.Var {
+	if held, ok := ledger.fieldsByType[t]; ok {
 		ledger.exhausted = ledger.exhausted || held.exhausted
 		return held.fields
 	}
-	exhausted := false
-	var fields []receiverFieldProjection
+	return ledger.walkProjections(t, nil).fields
+}
+
+func (ledger *collectionReceiverFields) walkProjections(t types.Type, yield func(*types.Var, []StorageStep)) receiverFieldReach {
+	var result receiverFieldReach
+	unique := map[*CollectionReceiverField]bool{}
 	seen := map[types.Type]bool{}
-	var walk func(types.Type, []StorageStep, int)
-	walk = func(t types.Type, prefix []StorageStep, depth int) {
+	steps := make([]StorageStep, 0, 17)
+	count := 0
+	var walk func(types.Type, int)
+	walk = func(t types.Type, depth int) {
 		if t == nil || seen[t] {
 			return
 		}
-		if depth > 16 || len(fields) > 1<<14 {
+		if depth > 16 || count > 1<<14 {
 			ledger.exhausted = true
-			exhausted = true
+			result.exhausted = true
 			return
 		}
 		seen[t] = true
@@ -159,34 +160,48 @@ func (ledger *collectionReceiverFields) projections(t types.Type) []receiverFiel
 		}
 		switch held := t.Underlying().(type) {
 		case *types.Pointer:
-			walk(held.Elem(), prefix, depth+1)
+			walk(held.Elem(), depth+1)
 		case *types.Array:
-			walk(held.Elem(), append(slices.Clone(prefix), StorageStep{Kind: "element", Name: "*"}), depth+1)
+			steps = append(steps, StorageStep{Kind: "element", Name: "*"})
+			walk(held.Elem(), depth+1)
+			steps = steps[:len(steps)-1]
 		case *types.Slice:
-			walk(held.Elem(), append(slices.Clone(prefix), StorageStep{Kind: "element", Name: "*"}), depth+1)
+			steps = append(steps, StorageStep{Kind: "element", Name: "*"})
+			walk(held.Elem(), depth+1)
+			steps = steps[:len(steps)-1]
 		case *types.Map:
-			walk(held.Elem(), append(slices.Clone(prefix), StorageStep{Kind: "element", Name: "*"}), depth+1)
+			steps = append(steps, StorageStep{Kind: "element", Name: "*"})
+			walk(held.Elem(), depth+1)
+			steps = steps[:len(steps)-1]
 		case *types.Struct:
 			for variable := range held.Fields() {
-				steps := append(slices.Clone(prefix), StorageStep{Kind: "field", Name: variable.Name(), Field: ledger.builder.varKey(variable.Origin())})
-				if ledger.field(variable) != nil {
-					fields = append(fields, receiverFieldProjection{variable, steps})
+				steps = append(steps, StorageStep{Kind: "field", Name: variable.Name(), Field: ledger.builder.varKey(variable.Origin())})
+				if field := ledger.field(variable); field != nil {
+					count++
+					if !unique[field] {
+						unique[field] = true
+						result.fields = append(result.fields, variable)
+					}
+					if yield != nil {
+						yield(variable, steps)
+					}
 				}
-				walk(variable.Type(), steps, depth+1)
+				walk(variable.Type(), depth+1)
+				steps = steps[:len(steps)-1]
 			}
 		}
 	}
-	walk(t, nil, 0)
-	if ledger.projectionsByType == nil {
-		ledger.projectionsByType = map[types.Type]receiverFieldProjections{}
+	walk(t, 0)
+	if ledger.fieldsByType == nil {
+		ledger.fieldsByType = map[types.Type]receiverFieldReach{}
 	}
-	ledger.projectionsByType[t] = receiverFieldProjections{fields: fields, exhausted: exhausted}
-	return fields
+	ledger.fieldsByType[t] = result
+	return result
 }
 
 func (ledger *collectionReceiverFields) poisonType(t types.Type) {
-	for _, projection := range ledger.projections(t) {
-		ledger.field(projection.variable).Complete = false
+	for _, variable := range ledger.reachableFields(t) {
+		ledger.field(variable).Complete = false
 	}
 }
 
@@ -332,6 +347,23 @@ func (ledger *collectionReceiverFields) store(reader *collectionReader, variable
 	ledger.record(reader, variable, paths, target, node, constructed)
 }
 
+func (ledger *collectionReceiverFields) poisonWrite(reader *collectionReader, target ast.Expr) {
+	if field := ledger.field(storeVar(ledger.builder.pass.TypesInfo, target)); field != nil {
+		field.Complete = false
+	}
+	for _, path := range reader.addressPaths(target) {
+		origins, _ := ledger.origins(reader, path)
+		for _, origin := range origins {
+			for _, step := range origin.Steps {
+				if field := ledger.fields[step.Field]; field != nil {
+					field.Complete = false
+				}
+			}
+		}
+	}
+	ledger.expose(reader, target)
+}
+
 func (ledger *collectionReceiverFields) write(reader *collectionReader, target, source ast.Expr, node ast.Node) {
 	info := ledger.builder.pass.TypesInfo
 	paths := reader.addressPaths(target)
@@ -365,17 +397,17 @@ func (ledger *collectionReceiverFields) write(reader *collectionReader, target, 
 		return
 	}
 	sources := reader.paths(source)
-	for _, projection := range ledger.projections(t) {
+	ledger.walkProjections(t, func(variable *types.Var, steps []StorageStep) {
 		var projected []StoragePath
 		for _, path := range sources {
-			path.Steps = append(slices.Clone(path.Steps), projection.steps...)
+			path.Steps = append(slices.Clone(path.Steps), steps...)
 			projected = append(projected, path)
 		}
 		for _, path := range paths {
-			path.Steps = append(slices.Clone(path.Steps), projection.steps...)
-			ledger.record(reader, projection.variable, projected, path, node, false)
+			path.Steps = append(slices.Clone(path.Steps), steps...)
+			ledger.record(reader, variable, projected, path, node, false)
 		}
-	}
+	})
 }
 
 func (ledger *collectionReceiverFields) projectionsOfField(key string) []*types.Var {
@@ -505,19 +537,19 @@ func (ledger *collectionReceiverFields) call(reader *collectionReader, call *ast
 			ledger.expose(reader, expression)
 			return
 		}
-		if len(ledger.projections(formal.Type())) > 0 {
+		if len(ledger.reachableFields(formal.Type())) > 0 {
 			return
 		}
-		for _, projection := range ledger.projections(info.TypeOf(expression)) {
-			path := StoragePath{Root: StorageRoot{Kind: RootParameter, Slot: slot}, Steps: projection.steps}
+		ledger.walkProjections(info.TypeOf(expression), func(variable *types.Var, steps []StorageStep) {
+			path := StoragePath{Root: StorageRoot{Kind: RootParameter, Slot: slot}, Steps: steps}
 			if slot < 0 {
 				path.Root = StorageRoot{Kind: RootReceiver, Slot: -1}
 			}
 			left := 1 << 14
 			if !ledger.closedUse(function, path, map[string]bool{}, &left, 0) {
-				ledger.field(projection.variable).Complete = false
+				ledger.field(variable).Complete = false
 			}
-		}
+		})
 	}
 	if selected, ok := withoutInstance(call.Fun).(*ast.SelectorExpr); ok && signature.Recv() != nil {
 		if selection := info.Selections[selected]; selection != nil && selection.Kind() == types.MethodVal {
@@ -608,16 +640,25 @@ func (ledger *collectionReceiverFields) read(body *ast.BlockStmt, reader *collec
 					if len(x.Lhs) == len(x.Rhs) {
 						ledger.write(reader, target, x.Rhs[index], x)
 					} else {
-						ledger.expose(reader, target)
+						ledger.poisonWrite(reader, target)
 					}
 				} else {
-					ledger.expose(reader, target)
+					ledger.poisonWrite(reader, target)
 				}
 				if variable := storeVar(info, target); variable != nil && packageLevel(variable) && index < len(x.Rhs) {
 					ledger.expose(reader, x.Rhs[index])
 				}
 				if _, indexed := ast.Unparen(target).(*ast.IndexExpr); indexed && index < len(x.Rhs) {
 					ledger.expose(reader, x.Rhs[index])
+				}
+			}
+		case *ast.RangeStmt:
+			if x.Tok == token.ASSIGN {
+				if x.Key != nil {
+					ledger.poisonWrite(reader, x.Key)
+				}
+				if x.Value != nil {
+					ledger.poisonWrite(reader, x.Value)
 				}
 			}
 		case *ast.ValueSpec:
@@ -629,7 +670,11 @@ func (ledger *collectionReceiverFields) read(body *ast.BlockStmt, reader *collec
 				}
 			}
 		case *ast.CompositeLit:
-			structure, ok := info.TypeOf(x).Underlying().(*types.Struct)
+			t := info.TypeOf(x)
+			if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
+				t = pointer.Elem()
+			}
+			structure, ok := t.Underlying().(*types.Struct)
 			if !ok {
 				break
 			}

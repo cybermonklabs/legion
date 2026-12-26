@@ -60,6 +60,7 @@ type initializationCollector struct {
 	b                *builder
 	functions        map[*types.Func]*ast.FuncDecl
 	sources          map[ast.Node]initializationSource
+	parents          map[ast.Node]ast.Node
 	initial          map[*types.Func]bool
 	ordinary         map[*types.Func]bool
 	aliases          map[*types.Var][]*types.Var
@@ -187,6 +188,14 @@ func (b *builder) recordTextInitializations() {
 				case *ast.UnaryExpr:
 					if x.Op == token.AND {
 						record(x.X, 0, nil, "address escape")
+					}
+				case *ast.SelectorExpr:
+					if selection := b.pass.TypesInfo.Selections[x]; selection != nil && selection.Kind() == types.MethodVal {
+						if method, ok := selection.Obj().(*types.Func); ok && method.Signature().Recv() != nil {
+							if _, pointer := types.Unalias(method.Signature().Recv().Type()).(*types.Pointer); pointer {
+								record(x.X, 0, nil, "pointer receiver escape")
+							}
+						}
 					}
 				case *ast.CallExpr:
 					if ident, ok := ast.Unparen(x.Fun).(*ast.Ident); ok {

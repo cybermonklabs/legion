@@ -123,7 +123,7 @@ type builtKey struct {
 
 func (w *writesWalk) builder(statement writeStatement, functions, uncalled []string) builtText {
 	if w.c.code == nil {
-		w.c.code = newBuiltCode(w.c.prog)
+		w.c.code = newBuiltCodeWithBoundaries(w.c.prog, w.c.collectionBoundaries)
 	}
 	code := w.c.code.underConditions(w.c.code.collectionConditions(uncalled, w.table.Seams))
 	key := builtKey{site: statement.key, functions: strings.Join(functions, "\n")}
@@ -157,7 +157,7 @@ func (w *writesWalk) buildUnder(code *builtCode, statement writeStatement, funct
 		sources := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
 		others, _ := code.followSourcesUnder(fn, sent.Text, lines, sources, false, conditions)
 		built := builtText{read: true, others: others, in: fn, text: &sent.Text}
-		if code.ownCodeUnder(fn.Name, conditions) == "" {
+		if !code.statementCodeUnder(fn, lines, conditions) {
 			lines[""] = true
 			built.others = append(built.others, "the function "+fn.Name+", whose dependencies the census cannot pin")
 		}
@@ -165,7 +165,7 @@ func (w *writesWalk) buildUnder(code *builtCode, statement writeStatement, funct
 			if pinned := code.funcs[name]; pinned != nil {
 				lines["func "+pinned.Name+" "+pinned.Code] = true
 				sources["func "+pinned.Name+" "+pinned.Code] = true
-				if code.ownCodeUnder(pinned.Name, conditions) == "" {
+				if !code.statementCodeUnder(pinned, lines, conditions) {
 					lines[""] = true
 					built.others = append(built.others, "the function "+pinned.Name+", whose dependencies the census cannot pin")
 				}

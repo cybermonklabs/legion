@@ -60,6 +60,19 @@ func TestCollectionBoundaryRefusesMissingVersionConfigHooksAndTypes(t *testing.T
 			code.collections.effects[callback].Actions = append(code.collections.effects[callback].Actions,
 				program.StorageAction{Kind: program.StorageRetain, From: parameter, To: program.StoragePath{Root: program.StorageRoot{Kind: program.RootPackageVar, Name: path + ".held"}}})
 		}},
+		{"receiver-retaining-callback", func(code *builtCode) {
+			code.collections.effects[callback].Actions = append(code.collections.effects[callback].Actions,
+				program.StorageAction{Kind: program.StorageRetain, From: parameter, To: collectionStoragePath(program.RootReceiver, -1, "saved")})
+		}},
+		{"other-parameter-retaining-callback", func(code *builtCode) {
+			code.collections.effects[callback].Actions = append(code.collections.effects[callback].Actions,
+				program.StorageAction{Kind: program.StorageRetain, From: parameter, To: collectionStoragePath(program.RootParameter, 1)})
+		}},
+		{"reentrant-callback", func(code *builtCode) {
+			code.collections.effects[callback].Calls = []program.StorageCall{{Callee: callee, Site: 2,
+				Bindings:  []program.StorageBinding{{From: parameter, To: parameter}},
+				Arguments: []program.StorageArgument{{Slot: 0, Types: []string{"[]string"}, Complete: true}}}}
+		}},
 		{"mutating-callback", func(code *builtCode) {
 			write := parameter
 			write.Steps = []program.StorageStep{{Kind: "element", Name: "0"}}
@@ -104,5 +117,34 @@ func TestCollectionBoundaryVersionsUseExistingThirdPartyCheck(t *testing.T) {
 	}
 	if faults := thirdPartyFaults("Census.CollectionBoundaries", bumped, "module example\nrequire "+pgxModule+" "+pgxVersion+"\n"); len(faults) != len(reads) || len(faults) == 0 || !strings.Contains(faults[0], pgxModule) {
 		t.Errorf("changed collection boundary versions supply faults %q", faults)
+	}
+}
+
+func TestCollectionBoundarySuppliedTableSurvivesConditionedViews(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/suppliedboundaries"
+	owner := program.Ref{Path: path, Name: "Read"}
+	local := program.StoragePath{Root: program.StorageRoot{Kind: program.RootFresh, Name: "values"}}
+	callee := program.Ref{Path: pgxModule, Name: "Batch.Len"}
+	prog := &program.Program{Packages: []*program.Package{{Path: path,
+		Texts: []program.TextFunc{{Name: collectionRef(owner), Code: "reader", Built: []program.Text{{
+			Kind: program.TextOther, Unpinned: true, Obligations: []program.CollectionObligation{{Function: owner, Storage: local, Role: "actual"}},
+		}}}},
+		CollectionEffects: []program.CollectionEffect{{Function: owner, Code: "reader", Complete: true,
+			Calls: []program.StorageCall{{Callee: callee, Site: 1, Bindings: []program.StorageBinding{{From: local, To: collectionStoragePath(program.RootReceiver, -1)}}}},
+		}},
+	}}}
+	for _, supplied := range []bool{false, true} {
+		boundaries := map[string]CollectionBoundary{}
+		if supplied {
+			entry := collectionBoundaries[collectionRef(callee)]
+			entry.Configuration, entry.Hooks = nil, nil
+			boundaries[collectionRef(callee)] = entry
+		}
+		code := newBuiltCodeWithBoundaries(prog, boundaries)
+		collectionArgumentsRequirePins(t, code, owner, supplied)
+		conditioned := code.underConditions([]program.ProofCondition{{Key: "an unrelated scoped condition"}})
+		collectionArgumentsRequirePins(t, conditioned, owner, supplied)
+		collectionArgumentsRequirePins(t, conditioned.underConditions(nil), owner, supplied)
 	}
 }

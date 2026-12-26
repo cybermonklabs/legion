@@ -243,7 +243,7 @@ func mainStores(pass *analysis.Pass, prog *program.Program, table Census) {
 			})
 		}
 	}
-	code := newBuiltCode(prog)
+	code := newBuiltCodeWithBoundaries(prog, table.CollectionBoundaries)
 	for _, name := range slices.Sorted(maps.Keys(table.DepsFields)) {
 		decls := slices.Collect(maps.Keys(stores[name]))
 		got := mainStoresCode(pass, code, decls)
@@ -278,7 +278,7 @@ func depsReadFaults(pass *analysis.Pass, prog *program.Program, api map[string]b
 			held[fn.Within] = append(held[fn.Within], fn)
 		}
 	}
-	code := newBuiltCode(prog)
+	code := newBuiltCodeWithBoundaries(prog, table.CollectionBoundaries)
 	for _, name := range slices.Sorted(maps.Keys(table.DepsFields)) {
 		var roots []*program.Func
 		unfollowed := false

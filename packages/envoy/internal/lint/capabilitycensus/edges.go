@@ -369,7 +369,7 @@ func (r *run) edgeFaults(entries map[string]CarryEntry) []finding {
 		if entry, ok := entries[name]; ok {
 			pinned[name] = true
 			if code == nil {
-				code = newBuiltCode(r.c.prog)
+				code = newBuiltCodeWithBoundaries(r.c.prog, r.c.collectionBoundaries)
 			}
 			stale, mismatch := r.pinFault(code, checkUnread, "Unfollowed of it", name, named, entry.Code)
 			if !mismatch {

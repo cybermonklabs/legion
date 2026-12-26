@@ -393,6 +393,13 @@ func TestEachThirdPartyReadIsOfTheVersionGoModRequires(t *testing.T) {
 	for _, fault := range thirdPartyFaults("Census.ThirdParty", Stops.ThirdParty, string(gomod)) {
 		t.Error(fault)
 	}
+	boundaries := map[string]ThirdPartyRead{}
+	for name, entry := range Stops.CollectionBoundaries {
+		boundaries[name] = ThirdPartyRead{Module: entry.Module, Version: entry.Version, Reason: entry.Reason}
+	}
+	for _, fault := range thirdPartyFaults("Census.CollectionBoundaries", boundaries, string(gomod)) {
+		t.Error(fault)
+	}
 	pgx := map[string]ThirdPartyRead{}
 	for _, name := range append(slices.Clone(pgxReads), slices.Collect(maps.Keys(methodsRun))...) {
 		if _, read := Stops.ThirdParty[name]; !standardLibrary(name) && !read {

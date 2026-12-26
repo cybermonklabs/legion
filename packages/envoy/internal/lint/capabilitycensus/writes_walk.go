@@ -302,7 +302,7 @@ func (w *writesWalk) constants(texts, vars []string) []string {
 		return texts
 	}
 	if w.c.code == nil {
-		w.c.code = newBuiltCode(w.c.prog)
+		w.c.code = newBuiltCodeWithBoundaries(w.c.prog, w.c.collectionBoundaries)
 	}
 	if w.assignedVars == nil {
 		w.assignedVars = map[string]bool{}

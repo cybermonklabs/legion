@@ -331,7 +331,7 @@ func (r *run) renderingFaults(entries map[string]CarryEntry) []finding {
 		if entry, ok := entries[name]; ok {
 			pinned[name] = true
 			if code == nil {
-				code = newBuiltCode(r.c.prog)
+				code = newBuiltCodeWithBoundaries(r.c.prog, r.c.collectionBoundaries)
 			}
 			if stale, mismatch := r.pinFault(code, checkRule, "Renderings of it", name, named, entry.Code); mismatch {
 				faults = append(faults, stale)

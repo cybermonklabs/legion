@@ -16,10 +16,16 @@ type collectionCaller struct {
 	call     *program.StorageCall
 }
 
+type collectionCapture struct {
+	function program.Ref
+	bindings []program.StorageBinding
+}
+
 type collectionProofs struct {
 	program    *program.Program
 	effects    map[program.Ref]*program.CollectionEffect
 	callers    map[program.Ref][]collectionCaller
+	captures   map[program.Ref][]collectionCapture
 	packages   map[string][]program.Ref
 	owners     map[program.Ref]*program.Package
 	production map[string]bool
@@ -35,23 +41,40 @@ type collectionProofResult struct {
 	builtin bool
 }
 
-type collectionWalk struct {
-	code           *builtCode
-	conditions     []program.ProofCondition
-	active         map[string]bool
-	memo           map[string]collectionProofResult
-	left           int
-	callbackFrames []collectionCallbackFrame
+type collectionRoot struct {
+	function program.Ref
+	path     program.StoragePath
+	modeled  []program.StoragePath
+	argument bool
+	depth    int
 }
 
-func newCollectionProofs(prog *program.Program) *collectionProofs {
+type collectionWalk struct {
+	code            *builtCode
+	conditions      []program.ProofCondition
+	active          map[string]bool
+	memo            map[string]collectionProofResult
+	left            int
+	callbackFrames  []collectionCallbackFrame
+	argumentStorage bool
+	argumentAppends map[program.Ref]map[int]bool
+	arguments       map[collectionArgumentKey]collectionArgumentEvidence
+	pending         []collectionRoot
+}
+
+func newCollectionProofs(prog *program.Program, boundaries map[string]CollectionBoundary) *collectionProofs {
 	proofs := &collectionProofs{program: prog, effects: map[program.Ref]*program.CollectionEffect{}, callers: map[program.Ref][]collectionCaller{},
-		packages: map[string][]program.Ref{}, owners: map[program.Ref]*program.Package{}, boundaries: collectionBoundaries, memo: map[string]collectionProofResult{}}
+		packages: map[string][]program.Ref{}, owners: map[program.Ref]*program.Package{}, captures: map[program.Ref][]collectionCapture{}, boundaries: boundaries, memo: map[string]collectionProofResult{}}
 	for _, pkg := range prog.Packages {
 		proofs.hooks = append(proofs.hooks, pkg.CollectionHooks...)
 		for index := range pkg.CollectionEffects {
 			effect := &pkg.CollectionEffects[index]
 			proofs.effects[effect.Function], proofs.owners[effect.Function] = effect, pkg
+			for _, value := range effect.CallbackValues {
+				if value.Function.Path != "" && len(value.Captures) > 0 {
+					proofs.captures[value.Function] = append(proofs.captures[value.Function], collectionCapture{function: effect.Function, bindings: value.Captures})
+				}
+			}
 			roots := map[string]bool{}
 			for _, action := range effect.Actions {
 				for _, path := range []program.StoragePath{action.From, action.To} {
@@ -134,7 +157,8 @@ func (code *builtCode) checkCollectionObligations(obligations []program.Collecti
 		}{obligation, conditions})
 		result, held := code.collections.memo[key]
 		if !held {
-			walk := &collectionWalk{code: code, conditions: conditions, active: map[string]bool{}, memo: map[string]collectionProofResult{}, left: 1 << 16}
+			walk := &collectionWalk{code: code, conditions: conditions, active: map[string]bool{}, memo: map[string]collectionProofResult{}, left: 1 << 16,
+				arguments: map[collectionArgumentKey]collectionArgumentEvidence{}, argumentAppends: map[program.Ref]map[int]bool{}}
 			result = walk.close(obligation)
 			code.collections.memo[key] = result
 		}
@@ -193,22 +217,20 @@ func mergeCollection(result *collectionProofResult, child collectionProofResult)
 }
 
 func (walk *collectionWalk) close(obligation program.CollectionObligation) collectionProofResult {
-	type root struct {
-		function program.Ref
-		path     program.StoragePath
-		modeled  []program.StoragePath
-	}
-	queue := []root{{obligation.Function, obligation.Storage, obligation.Modeled}}
+	queue := []collectionRoot{{function: obligation.Function, path: obligation.Storage, modeled: obligation.Modeled}}
 	seen := map[string]bool{}
 	result := collectionProofResult{lines: map[string]bool{}}
-	for len(queue) > 0 {
+	for len(queue) > 0 || len(walk.pending) > 0 {
+		queue = append(queue, walk.pending...)
+		walk.pending = nil
 		each := queue[0]
 		queue = queue[1:]
 		key := collectionKey(struct {
 			Function program.Ref
 			Path     program.StoragePath
 			Modeled  []program.StoragePath
-		}{each.function, each.path, each.modeled})
+			Argument bool
+		}{each.function, each.path, each.modeled, each.argument})
 		if seen[key] {
 			continue
 		}
@@ -217,7 +239,8 @@ func (walk *collectionWalk) close(obligation program.CollectionObligation) colle
 			result.faults = append(result.faults, "collection root-caller closure exceeds the existing traversal bound")
 			break
 		}
-		closed := walk.function(each.function, each.path, each.modeled, false, 0)
+		walk.argumentStorage = each.argument
+		closed := walk.function(each.function, each.path, each.modeled, false, each.depth)
 		mergeCollection(&result, closed)
 		for _, exit := range closed.exits {
 			if same, identical := collectionRemainder(exit, each.path); identical && len(same) == 0 && (exit.Root.Kind == program.RootParameter || exit.Root.Kind == program.RootReceiver) {
@@ -225,7 +248,7 @@ func (walk *collectionWalk) close(obligation program.CollectionObligation) colle
 			}
 			switch exit.Root.Kind {
 			case program.RootPackageVar:
-				if obligation.Storage.Root.Kind != program.RootPackageVar || exit.Root.Name != obligation.Storage.Root.Name {
+				if each.argument || obligation.Storage.Root.Kind != program.RootPackageVar || exit.Root.Name != obligation.Storage.Root.Name {
 					result.faults = append(result.faults, "collection alias retained in package storage "+exit.Root.Name)
 				}
 			case program.RootResult, program.RootParameter, program.RootReceiver:
@@ -246,9 +269,22 @@ func (walk *collectionWalk) close(obligation program.CollectionObligation) colle
 							from, to = binding.From, binding.To
 						}
 						if path, ok := collectionTransfer(from, to, exit); ok {
-							queue = append(queue, root{caller.function, path, nil})
+							queue = append(queue, collectionRoot{function: caller.function, path: path, argument: each.argument, depth: each.depth})
 						}
 					}
+				}
+			case program.RootCapture:
+				found := false
+				for _, capture := range walk.code.collections.captures[each.function] {
+					for _, binding := range capture.bindings {
+						if path, applies := collectionTransfer(binding.To, binding.From, exit); applies {
+							found = true
+							queue = append(queue, collectionRoot{function: capture.function, path: path, argument: each.argument, depth: each.depth})
+						}
+					}
+				}
+				if !found {
+					result.faults = append(result.faults, "collection alias has unresolved lexical storage in "+collectionRef(each.function))
 				}
 			}
 		}
@@ -271,13 +307,14 @@ func collectionFrameKeys(frames []collectionCallbackFrame) []string {
 
 func (walk *collectionWalk) function(function program.Ref, storage program.StoragePath, modeled []program.StoragePath, builtin bool, depth int) collectionProofResult {
 	key := collectionKey(struct {
-		Function       program.Ref
-		Storage        program.StoragePath
-		Modeled        []program.StoragePath
-		Builtin        bool
-		Conditions     []program.ProofCondition
-		CallbackFrames []string
-	}{function, collectionPath(storage), modeled, builtin, walk.conditions, collectionFrameKeys(walk.callbackFrames)})
+		Function        program.Ref
+		Storage         program.StoragePath
+		Modeled         []program.StoragePath
+		Builtin         bool
+		Conditions      []program.ProofCondition
+		ArgumentStorage bool
+		CallbackFrames  []string
+	}{function, collectionPath(storage), modeled, builtin, walk.conditions, walk.argumentStorage, collectionFrameKeys(walk.callbackFrames)})
 	result := collectionProofResult{lines: map[string]bool{}, builtin: builtin}
 	fault := func(why string) {
 		result.faults = append(result.faults, "collection storage in "+collectionRef(function)+": "+why)
@@ -343,6 +380,9 @@ func (walk *collectionWalk) function(function program.Ref, storage program.Stora
 					covered := wholePackage && walk.code.coveredCollectionStore(effect, action, action.From.Root.Name)
 					modeledWrite := (action.Reason == "builtin append" || action.Reason == "ordered sort") &&
 						slices.ContainsFunc(modeled, func(known program.StoragePath) bool { return known.Root == action.From.Root && len(path.Steps) == 0 })
+					if walk.argumentStorage && action.Reason == "builtin append" && walk.argumentAppends[function][action.Site] {
+						modeledWrite = true
+					}
 					if !covered && !modeledWrite {
 						fault("a backing write at source operation " + fmt.Sprint(action.Site))
 					}
@@ -501,11 +541,11 @@ func (walk *collectionWalk) call(owner *program.CollectionEffect, call program.S
 	if call.Dynamic && call.StoredKey != "" {
 		stored := call
 		stored.Callee = collectionFullRef(call.StoredKey)
-		transfers, faults, guarded := walk.code.collectionBoundary(owner, stored, storage, builtin, walk.conditions, result.lines, walk.callbackFrames...)
+		transfers, faults, guarded := walk.collectionBoundary(owner, stored, storage, builtin, result.lines, depth)
 		result.exits, result.faults, result.builtin = transfers, append(result.faults, faults...), builtin || guarded
 		return result
 	}
-	transfers, faults, guarded := walk.code.collectionBoundary(owner, call, storage, builtin, walk.conditions, result.lines, walk.callbackFrames...)
+	transfers, faults, guarded := walk.collectionBoundary(owner, call, storage, builtin, result.lines, depth)
 	result.exits, result.faults, result.builtin = transfers, append(result.faults, faults...), builtin || guarded
 	return result
 }
@@ -562,7 +602,7 @@ func (code *builtCode) coveredCollectionStore(effect *program.CollectionEffect, 
 		return false
 	}
 	held, exists := code.initializations[name]
-	if !exists || len(held.failures) > 0 || held.assigned {
+	if !exists || len(held.failures) > 0 {
 		return false
 	}
 	for _, pkg := range code.collections.program.Packages {

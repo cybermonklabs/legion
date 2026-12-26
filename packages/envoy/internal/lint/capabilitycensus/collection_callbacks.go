@@ -253,6 +253,10 @@ func (walk *collectionWalk) collectionCallbackSources(source collectionCallbackS
 			break
 		}
 		if !framed {
+			if walk.code.taken[collectionRef(source.Function)] {
+				result.found = true
+				result.faults = append(result.faults, "callback supplier "+collectionRef(source.Function)+" is taken as a function value")
+			}
 			for _, caller := range walk.code.collections.callers[source.Function] {
 				if !walk.code.collections.inProduction(caller.function.Path) {
 					continue
@@ -334,7 +338,7 @@ func (walk *collectionWalk) collectionCallbackCall(owner *program.CollectionEffe
 				result.exits = append(result.exits, checked.exits...)
 			}
 			for _, exit := range checked.exits {
-				if target.Wrapper != nil && exit.Root.Kind != program.RootParameter {
+				if target.Wrapper != nil && !receiverSamePath(exit, bound) {
 					result.faults = append(result.faults, "a queued callback exposes retained batch storage through its result")
 				}
 			}
@@ -396,20 +400,19 @@ func (walk *collectionWalk) collectionCallbackCaptures(effect *program.Collectio
 	return result
 }
 
-func (code *builtCode) collectionBoundaryCallbacks(owner *program.CollectionEffect, call program.StorageCall, storage program.StoragePath, builtin bool, conditions []program.ProofCondition, lines map[string]bool, frames ...collectionCallbackFrame) ([]program.StoragePath, []string) {
-	entry, found := code.collections.boundaries[collectionRef(call.Callee)]
+func (walk *collectionWalk) collectionBoundaryCallbacks(owner *program.CollectionEffect, call program.StorageCall, storage program.StoragePath, builtin bool, lines map[string]bool, depth int) ([]program.StoragePath, []string) {
+	entry, found := walk.code.collections.boundaries[collectionRef(call.Callee)]
 	if !found || entry.CallbackWrapper == nil {
 		return nil, nil
 	}
 	wrapper := entry.CallbackWrapper
-	walk := &collectionWalk{code: code, conditions: conditions, active: map[string]bool{}, memo: map[string]collectionProofResult{}, left: 1 << 16, callbackFrames: frames}
 	var faults []string
 	arguments := collectionCallbackBindings(call, program.RootParameter, wrapper.Slot)
 	if len(arguments) == 0 {
 		faults = append(faults, "a declared queued wrapper has no callback argument binding")
 	}
 	for _, path := range arguments {
-		sources := walk.collectionCallbackSources(collectionCallbackSource{Function: owner.Function, Path: path, Frames: frames}, lines, map[string]bool{}, 0)
+		sources := walk.collectionCallbackSources(collectionCallbackSource{Function: owner.Function, Path: path, Frames: slices.Clone(walk.callbackFrames)}, lines, map[string]bool{}, depth)
 		faults = append(faults, sources.faults...)
 		if !sources.found || len(sources.targets) == 0 {
 			faults = append(faults, "a queued callback has unknown, open or unresolved result provenance")
@@ -422,11 +425,11 @@ func (code *builtCode) collectionBoundaryCallbacks(owner *program.CollectionEffe
 			if storage.Root.Kind == program.RootReceiver {
 				bound.Steps = slices.Clone(storage.Steps)
 			}
-			checked := walk.collectionCallbackInvoke(target, bound, builtin, 0)
+			checked := walk.collectionCallbackInvoke(target, bound, builtin, depth)
 			mapsCopyCollection(lines, checked.lines)
 			faults = append(faults, checked.faults...)
 			for _, exit := range checked.exits {
-				if exit.Root.Kind != program.RootParameter {
+				if !receiverSamePath(exit, bound) {
 					faults = append(faults, "a queued callback retains or returns its rows argument storage")
 				}
 			}

@@ -1,7 +1,13 @@
 package program_test
 
 import (
+	"bytes"
+	"encoding/gob"
+	"encoding/json"
+	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
@@ -88,6 +94,8 @@ func TestCollectionReceiverFieldsPoisonUnknownContainingObjectEscapes(t *testing
 		{"field-address-escape", `var held **Native; func Change(box *Box) { slot := &box.Pool; held = slot }`},
 		{"unknown-slot-writer", `var unknown func(**Native); func Change(box *Box) { slot := &box.Pool; unknown(slot) }`},
 		{"opaque-aggregate-retention", `var held any; func Change(box *Box) { held = box }`},
+		{"shared-left-path", `type Pair struct { Left Box; Right Box }; var unknown func(**Native); func Change(pair *Pair) { unknown(&pair.Left.Pool) }`},
+		{"shared-right-path", `type Pair struct { Left Box; Right Box }; var unknown func(**Native); func Change(pair *Pair) { unknown(&pair.Right.Pool) }`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pkg := collectionSummary(t, path, receiverFieldsFixture+row.source)
@@ -154,5 +162,172 @@ func Relay(box *Box, pool *Native) { box.Relay.Store(pool) }
 		}) {
 			t.Errorf("%s loses its ordinary mutation identity: %#v", row.function, field.Stores)
 		}
+	}
+}
+
+func TestCollectionReceiverFieldsStreamEveryAggregatePath(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/receiverfields"
+	pkg := collectionSummary(t, path, receiverFieldsFixture+`
+type Pair struct { Left Box; Right Box }
+func Change(pair, replacement *Pair) { *pair = *replacement }
+`)
+	field := receiverField(t, pkg, "Box.Pool")
+	var paths [][]string
+	for _, store := range field.Stores {
+		if store.Function.Name != "Change" || store.Kind != program.StorageRetain {
+			continue
+		}
+		var from, to []string
+		for _, step := range store.From.Steps {
+			if step.Kind == "field" {
+				from = append(from, step.Name)
+			}
+		}
+		for _, step := range store.To.Steps {
+			if step.Kind == "field" {
+				to = append(to, step.Name)
+			}
+		}
+		if store.From.Root.Kind != program.RootParameter || store.From.Root.Slot != 1 || store.To.Root.Kind != program.RootParameter || store.To.Root.Slot != 0 || !reflect.DeepEqual(from, to) {
+			t.Fatalf("aggregate transfer loses its distinct source and destination: %#v", store)
+		}
+		paths = append(paths, to)
+	}
+	if !field.Complete || !reflect.DeepEqual(paths, [][]string{{"Left", "Pool"}, {"Right", "Pool"}}) {
+		t.Fatalf("shared subtype loses or aliases an aggregate path: %v; complete=%t", paths, field.Complete)
+	}
+}
+
+func TestCollectionReceiverFieldsKeepProjectionExhaustion(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/receiverfields"
+	for _, test := range []struct{ name, source string }{
+		{"fieldless-depth", `var Deep ` + strings.Repeat("[1]", 17) + `int`},
+		{"repeated-field-occurrences", func() string {
+			var source strings.Builder
+			source.WriteString("type Layer0 = Box\n")
+			for level := 1; level <= 13; level++ {
+				fmt.Fprintf(&source, "type Layer%d struct { Left Layer%d; Right Layer%d }\n", level, level-1, level-1)
+			}
+			source.WriteString("var Deep Layer13\n")
+			return source.String()
+		}()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pkg := collectionSummary(t, path, receiverFieldsFixture+test.source+`
+func inspect(value any) {}
+func Probe() { inspect(Deep); inspect(Deep) }
+`)
+			for _, name := range []string{"Box.Pool", "Separate.Value"} {
+				if receiverField(t, pkg, name).Complete {
+					t.Errorf("%s remains complete after an exhausted receiver traversal", name)
+				}
+			}
+		})
+	}
+}
+
+func TestCollectionReceiverFieldsRefuseUnrepresentedStores(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/receiverfields"
+	for _, test := range []struct{ name, source string }{
+		{"tuple-field", `func pair(pool *Native) (*Native, error) { return pool, nil }; func Change(box *Box, pool *Native) { box.Pool, _ = pair(pool) }`},
+		{"tuple-address-alias", `func pair(pool *Native) (*Native, error) { return pool, nil }; func Change(box *Box, pool *Native) { slot := &box.Pool; *slot, _ = pair(pool) }`},
+		{"range-field", `func Change(box *Box, pools []*Native) { for _, box.Pool = range pools {} }`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pkg := collectionSummary(t, path, receiverFieldsFixture+test.source)
+			if receiverField(t, pkg, "Box.Pool").Complete {
+				t.Fatal("unrepresented receiver replacement supplies a complete field")
+			}
+			if !receiverField(t, pkg, "Separate.Value").Complete {
+				t.Fatal("unrepresented field replacement poisons unrelated storage")
+			}
+		})
+	}
+}
+
+func TestCollectionReceiverFieldsRecordElidedPointerConstruction(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/receiverfields"
+	pkg := collectionSummary(t, path, receiverFieldsFixture+`
+func BuildElided(pool *Native) []*Box { return []*Box{{Pool: pool}} }
+`)
+	field := receiverField(t, pkg, "Box.Pool")
+	if !field.Complete || !slices.ContainsFunc(field.Stores, func(store program.CollectionReceiverStore) bool {
+		return store.Function.Name == "BuildElided" && store.Constructed && store.From.Root.Kind == program.RootParameter && store.From.Root.Slot == 0
+	}) {
+		t.Fatalf("elided pointer construction loses its field store: %#v", field)
+	}
+}
+
+func TestCollectionReceiverFieldEncodingKeepsOrderedProofIdentity(t *testing.T) {
+	root := program.StorageRoot{Kind: program.RootParameter, Slot: 2}
+	first := program.StoragePath{Root: root, Steps: []program.StorageStep{{Kind: "field", Name: "Left", Field: "m.Pair.Left"}, {Kind: "field", Name: "Pool", Field: "m.Box.Pool"}}}
+	second := program.StoragePath{Root: root, Steps: []program.StorageStep{{Kind: "field", Name: "Right", Field: "m.Pair.Right"}, {Kind: "field", Name: "Pool", Field: "m.Box.Pool"}}}
+	for _, complete := range []bool{false, true} {
+		before := program.CollectionReceiverField{Field: "m.Box.Pool", Complete: complete, Stores: []program.CollectionReceiverStore{
+			{Function: program.Ref{Path: "m", Name: "Build"}, Code: "build", Site: 7, Kind: program.StorageRetain, From: first, To: second, Slot: -1, Constructed: true},
+			{Function: program.Ref{Path: "m", Name: "Change"}, Code: "change", Site: 8, Kind: program.StorageInvoke, From: second, To: first, Callee: program.Ref{Path: "m", Name: "separate"}, Slot: 1},
+			{Function: program.Ref{Path: "m", Name: "Build"}, Code: "build", Site: 7, Kind: program.StorageRetain, From: first, To: second, Slot: -1, Constructed: true},
+		}}
+		var wire bytes.Buffer
+		if err := gob.NewEncoder(&wire).Encode(&before); err != nil {
+			t.Fatal(err)
+		}
+		var after program.CollectionReceiverField
+		if err := gob.NewDecoder(&wire).Decode(&after); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(before, after) {
+			t.Fatalf("receiver field roundtrip changes ordered proof evidence: before %#v; after %#v", before, after)
+		}
+		beforeJSON, err := json.Marshal(before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		afterJSON, err := json.Marshal(after)
+		if err != nil || !bytes.Equal(beforeJSON, afterJSON) {
+			t.Fatalf("receiver field roundtrip changes JSON proof identity: %s; %s; %v", beforeJSON, afterJSON, err)
+		}
+	}
+	for _, before := range []program.CollectionReceiverField{
+		{Field: "nil"},
+		{Field: "empty", Stores: []program.CollectionReceiverStore{}},
+		{Field: "paths", Stores: []program.CollectionReceiverStore{{From: program.StoragePath{}, To: program.StoragePath{Steps: []program.StorageStep{}}}}},
+	} {
+		wire, err := before.GobEncode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var after program.CollectionReceiverField
+		if err := after.GobDecode(wire); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(before, after) {
+			t.Errorf("receiver encoding changes nil versus empty evidence: before %#v; after %#v", before, after)
+		}
+	}
+}
+
+func TestCollectionReceiverFieldEncodingRefusesDamagedEvidence(t *testing.T) {
+	path := program.StoragePath{Root: program.StorageRoot{Kind: program.RootReceiver, Slot: -1}, Steps: []program.StorageStep{{Kind: "field", Name: "Pool", Field: "m.Box.Pool"}}}
+	wire, err := program.CollectionReceiverField{Field: "m.Box.Pool", Complete: true, Stores: []program.CollectionReceiverStore{
+		{Function: program.Ref{Path: "m", Name: "Build"}, Code: "build", Site: 7, Kind: program.StorageRetain, From: path, To: path},
+	}}.GobEncode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, damaged := range map[string][]byte{
+		"empty":     nil,
+		"truncated": wire[:len(wire)-1],
+		"trailing":  append(bytes.Clone(wire), wire...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			held := program.CollectionReceiverField{Field: "m.Other.Pool"}
+			if err := held.GobDecode(damaged); err == nil {
+				t.Error("damaged receiver evidence decodes")
+			}
+			if !reflect.DeepEqual(held, program.CollectionReceiverField{Field: "m.Other.Pool"}) {
+				t.Errorf("damaged receiver evidence replaces the held field: %#v", held)
+			}
+		})
 	}
 }

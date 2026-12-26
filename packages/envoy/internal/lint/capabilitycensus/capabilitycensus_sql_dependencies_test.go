@@ -1047,3 +1047,545 @@ func Caller(ctx context.Context, q queryer) {
 		t.Errorf("an ignored opaque actual hides a hard dependency failure: hash %q, leaves %q", ignoredHard.hash, ignoredHard.others)
 	}
 }
+
+func TestOpaqueSQLRootActualsKeepScalarAndCollectionOperands(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/sqlrootactuals"
+	const source = `package sqlrootactuals
+import (
+	"context"
+	"strings"
+)
+type queryer interface { Exec(context.Context, string) (int, error) }
+const clause = "for update"
+var columns = []string{"id"}
+func render(values []string, suffix string) string { return strings.Join(values, ",") + suffix }
+func Read(ctx context.Context, q queryer, statement string) { _, _ = q.Exec(ctx, statement) }
+func ReadCallback(ctx context.Context, q queryer, callback func([]string) string) {
+	_, _ = q.Exec(ctx, "select " + callback(columns) + " from rows")
+}
+func Caller(ctx context.Context, q queryer) {
+	_, _ = q.Exec(ctx, "insert into unrelated (id) values (1)")
+	f := render
+	Read(ctx, q, f(columns, clause))
+	_ = f
+	ReadCallback(ctx, q, func(values []string) string { return "delete from rows" })
+}
+`
+	for _, row := range []struct {
+		name, actual, piece string
+	}{
+		{"dynamic-scalar", "f(columns, clause)", "for update"},
+		{"external-collection", `strings.Join(strings.Fields("delete from rows"), " ")`, "delete from rows"},
+		{"dynamic-collection", `strings.Join(func(value string) []string { return strings.Fields(value) }("delete from rows"), " ")`, "delete from rows"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, safe := range []bool{false, true} {
+				text := strings.Replace(source, "f(columns, clause)", row.actual, 1)
+				if safe {
+					text = strings.ReplaceAll(text, row.piece, "select id from rows")
+				}
+				dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/root.go": text})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(cleanup)
+				analyzer := &analysis.Analyzer{Name: "sqlrootactuals", Doc: "checks opaque SQL supplied outside reader bodies", Requires: []*analysis.Analyzer{program.Analyzer},
+					Run: func(pass *analysis.Pass) (any, error) {
+						prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+						code := newBuiltCode(prog)
+						w := &writesWalk{c: &checker{reader: &reader{pass: pass}}}
+						for _, name := range []string{"Read", "ReadCallback"} {
+							fn, text := prog.Func(path, name), code.funcs[path+"."+name]
+							if fn == nil || text == nil || len(text.Sent) != 1 {
+								t.Fatalf("the fixture keeps no single statement of %s", name)
+							}
+							got := w.build(code, writeStatement{fn: &node{fn: fn}, at: place{site: fn.Package.Site(text.Sent[0].At)}}, nil)
+							if !got.read || got.hash == "" || len(got.others) == 0 {
+								t.Errorf("%s loses ordinary result opacity: read %t, hash %q, leaves %q", name, got.read, got.hash, got.others)
+							}
+							if name == "Read" && !safe && !slices.Contains(got.writes, `"`+row.piece+`"`) {
+								t.Errorf("the root actual loses semantic operand %q: pieces %q, writes %q", row.piece, got.pieces, got.writes)
+							}
+							if name == "Read" && safe && len(got.writes) != 0 {
+								t.Errorf("the safe root actual invents SQL writes: %q", got.writes)
+							}
+							if slices.Contains(got.pieces, "insert into unrelated (id) values (1)") {
+								t.Errorf("%s scans unrelated caller SQL: %q", name, got.pieces)
+							}
+						}
+						return nil, nil
+					}}
+				analysistest.Run(t, dir, analyzer, path)
+			}
+		})
+	}
+}
+
+func TestNestedSpreadStoresCannotHideExecutedSQLSuppliers(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/sqlspreadstores"
+	const source = `package sqlspreadstores
+import (
+	"context"
+	"strings"
+)
+type queryer interface { Exec(context.Context, string) (int, error) }
+var mutableSQL = "delete from rows"
+func change() { mutableSQL = "select 1" }
+func helperSQL() string { return mutableSQL }
+func joined(groups ...[]string) string { return strings.Join(groups[0], ",") }
+func Read(ctx context.Context, q queryer, statement string) { _, _ = q.Exec(ctx, statement) }
+func Caller(ctx context.Context, q queryer) {
+	groups := [][]string{{"id"}}
+	groups[0] = []string{helperSQL()}
+	Read(ctx, q, joined(groups...))
+}
+`
+	for _, stored := range []bool{false, true} {
+		text := source
+		if !stored {
+			text = strings.Replace(text, "groups[0] = []string{helperSQL()}", "", 1)
+		}
+		dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/spread.go": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cleanup)
+		analyzer := &analysis.Analyzer{Name: "sqlspreadstores", Doc: "checks mutation invalidates nested spread preselection", Requires: []*analysis.Analyzer{program.Analyzer},
+			Run: func(pass *analysis.Pass) (any, error) {
+				prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+				code := newBuiltCode(prog)
+				name := path + ".Read"
+				got := code.ownCode(name)
+				if (got == "") != stored {
+					t.Errorf("stored %t supplies pin %q, want refusal only after the unrepresented store", stored, got)
+				}
+				if pin, missing := code.codeOf([]string{name}); (pin == "") != stored || (len(missing) > 0) != stored {
+					t.Errorf("stored %t supplies explicit pin %q and missing %q", stored, pin, missing)
+				}
+				return nil, nil
+			}}
+		analysistest.Run(t, dir, analyzer, path)
+	}
+}
+
+func TestLiteralLocalCollectionProofUsesItsLiteralOwner(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/sqlliteralowner"
+	const source = `package sqlliteralowner
+import "strings"
+func observe(values []string) int { return len(values) }
+func mutate(values []string) int { values[0] = "changed"; return len(values) }
+func use(statement string) string { return statement }
+func Read() {
+	func() {
+		values := []string{"id"}
+		callback := observe
+		_ = callback(values)
+		use(strings.Join(values, ","))
+	}()
+}
+func Caller() { Read() }
+`
+	for _, unsafe := range []bool{false, true} {
+		text := source
+		if unsafe {
+			text = strings.Replace(text, "callback := observe", "callback := mutate", 1)
+		}
+		dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/literal.go": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cleanup)
+		analyzer := &analysis.Analyzer{Name: "sqlliteralowner", Doc: "checks literal-local collection proof identity", Requires: []*analysis.Analyzer{program.Analyzer},
+			Run: func(pass *analysis.Pass) (any, error) {
+				code := newBuiltCode(pass.ResultOf[program.Analyzer].(*program.Result).Program())
+				fn := code.funcs[path+".use"]
+				if fn == nil {
+					t.Fatal("the fixture keeps no text consumer")
+				}
+				lines := map[string]bool{}
+				_, hard := code.followFrom(fn, program.Text{Kind: program.TextParam}, lines, false)
+				if (linesHash(lines) == "") != unsafe || (len(hard) > 0) != unsafe {
+					t.Errorf("unsafe %t supplies pin %q and hard failures %q", unsafe, linesHash(lines), hard)
+				}
+				supplier := false
+				for line := range lines {
+					supplier = supplier || strings.Contains(line, path+".mutate ")
+				}
+				if unsafe && !supplier {
+					t.Errorf("literal proof loses the mutating callback supplier: lines %v, failures %q", lines, hard)
+				}
+				return nil, nil
+			}}
+		analysistest.Run(t, dir, analyzer, path)
+	}
+}
+
+func TestSuccessfulProofOnlyHelperEditsMoveExplicitPins(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/sqlproofidentities"
+	const helper = `package helper
+func Observe(values []string) int { return len(values) }
+`
+	const source = `package sqlproofidentities
+import (
+	"context"
+	"strings"
+	"` + path + `/helper"
+)
+type queryer interface { Exec(context.Context, string) (int, error) }
+func predicate() string {
+	values := []string{"id"}
+	_ = helper.Observe(values)
+	return strings.Join(values, ",")
+}
+func Read(ctx context.Context, q queryer, statement string) {
+	_, _ = q.Exec(ctx, statement)
+	_ = func() { _, _ = q.Exec(ctx, predicate()) }
+}
+func Caller(ctx context.Context, q queryer) { Read(ctx, q, "select 1") }
+`
+	type pins struct {
+		own, explicit string
+		built         builtText
+		missing       []string
+	}
+	collect := func(t *testing.T, helper string) pins {
+		t.Helper()
+		dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+			path + "/proof.go":         source,
+			path + "/helper/helper.go": helper,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cleanup)
+		var got pins
+		analyzer := &analysis.Analyzer{Name: "sqlproofidentities", Doc: "checks successful proof identities in explicit SQL pins", Requires: []*analysis.Analyzer{program.Analyzer},
+			Run: func(pass *analysis.Pass) (any, error) {
+				prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+				code := newBuiltCode(prog)
+				name := path + ".Read"
+				got.own = code.ownCode(name)
+				got.explicit, got.missing = code.codeOf([]string{name})
+				fn, text := prog.Func(path, "Read"), code.funcs[name]
+				if fn == nil || text == nil || len(text.Sent) != 1 || len(text.PinSent) == 0 {
+					t.Fatal("the fixture keeps no direct statement with separate literal evidence")
+				}
+				w := &writesWalk{c: &checker{reader: &reader{pass: pass}}}
+				got.built = w.build(code, writeStatement{fn: &node{fn: fn}, at: place{site: fn.Package.Site(text.Sent[0].At)}}, nil)
+				return nil, nil
+			}}
+		analysistest.Run(t, dir, analyzer, path)
+		return got
+	}
+	baseline := collect(t, helper)
+	changed := collect(t, strings.Replace(helper, "return len(values)", `marker := "delete from proof_only"; _ = marker; return len(values)+1`, 1))
+	for _, row := range []struct{ name, before, after string }{
+		{"own", baseline.own, changed.own},
+		{"explicit", baseline.explicit, changed.explicit},
+		{"built-read", baseline.built.hash, changed.built.hash},
+	} {
+		if row.before == "" || row.after == "" || row.before == row.after {
+			t.Errorf("%s discards a changed successful helper proof: before %q, after %q", row.name, row.before, row.after)
+		}
+	}
+	if !changed.built.read || len(changed.built.writes) != 0 || slices.Contains(changed.built.pieces, "delete from proof_only") {
+		t.Errorf("proof-only helper identity becomes semantic SQL: read %t, pieces %q, writes %q", changed.built.read, changed.built.pieces, changed.built.writes)
+	}
+	if len(baseline.missing) > 0 || len(changed.missing) > 0 {
+		t.Errorf("successful proof evidence loses its explicit function: baseline %q, changed %q", baseline.missing, changed.missing)
+	}
+	hard := collect(t, strings.Replace(helper, "return len(values)", `values[0] = "changed"; return len(values)`, 1))
+	if hard.own != "" || hard.explicit != "" || hard.built.hash != "" {
+		t.Errorf("a failed helper proof supplies own/explicit/built pins %q/%q/%q", hard.own, hard.explicit, hard.built.hash)
+	}
+}
+
+func TestOpaqueNonTextResultsPreserveReceiverFailuresAndLeaves(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/sqlreceiverproof"
+	const source = `package sqlreceiverproof
+import (
+	"bytes"
+	"context"
+	"strings"
+)
+type queryer interface { Exec(context.Context, string) (int, error) }
+var mutableSQL = "delete from rows"
+func change() { mutableSQL = "select 1" }
+func source(value string) *bytes.Buffer { return bytes.NewBufferString(value) }
+func scalar(value string) string { return value }
+func generic[T ~string](value T) T { return value }
+func Read(ctx context.Context, q queryer, statement string) { _, _ = q.Exec(ctx, statement) }
+func Caller(ctx context.Context, q queryer) {
+	Read(ctx, q, string(source(generic(mutableSQL)).Bytes()))
+	Read(ctx, q, string([]byte(strings.ToUpper("select 1"))))
+}
+`
+	for _, unsafe := range []bool{false, true} {
+		text := source
+		if !unsafe {
+			text = strings.Replace(text, "generic(mutableSQL)", `scalar("select 1")`, 1)
+		}
+		dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/receiver.go": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cleanup)
+		analyzer := &analysis.Analyzer{Name: "sqlreceiverproof", Doc: "checks hard receiver evidence through opaque nontext results", Requires: []*analysis.Analyzer{program.Analyzer},
+			Run: func(pass *analysis.Pass) (any, error) {
+				code := newBuiltCode(pass.ResultOf[program.Analyzer].(*program.Result).Program())
+				fn := code.funcs[path+".Read"]
+				if fn == nil || len(fn.Sent) != 1 {
+					t.Fatal("the receiver fixture keeps no single statement")
+				}
+				lines := map[string]bool{}
+				others, hard := code.followFrom(fn, fn.Sent[0].Text, lines, false)
+				if (linesHash(lines) == "") != unsafe || (len(hard) > 0) != unsafe {
+					t.Errorf("unsafe %t keeps pin %q and hard receiver failures %q", unsafe, linesHash(lines), hard)
+				}
+				if !slices.ContainsFunc(others, func(why string) bool { return strings.Contains(why, "the value []byte(") }) {
+					t.Errorf("an opaque conversion loses its ordinary value leaf: %q", others)
+				}
+				if unsafe && !slices.ContainsFunc(hard, func(why string) bool { return strings.Contains(why, path+".generic") }) {
+					t.Errorf("the opaque receiver loses its unsupported generic supplier: %q", hard)
+				}
+				return nil, nil
+			}}
+		analysistest.Run(t, dir, analyzer, path)
+	}
+}
+
+func TestMutationCallOperandsStayProofOnlyButKeepExecutedSQL(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/sqlmutationproof"
+	const external = "github.com/jackc/pgx/v5"
+	const source = `package sqlmutationproof
+import (
+	"context"
+	"strings"
+	pgx "` + external + `"
+)
+type queryer interface { Exec(context.Context, string) (int, error) }
+const unrelated = "delete from unrelated_argument"
+var mutableSQL = "delete from hard_dependency"
+func change() { mutableSQL = "select 1" }
+func executedSQL() string { return "delete from executed_dependency" }
+func sideEffect(ctx context.Context, q queryer) string {
+	_, _ = q.Exec(ctx, executedSQL())
+	return "data"
+}
+func makeSQL(ctx context.Context, q queryer) string {
+	values := []string{"id"}
+	batch := &pgx.Batch{}
+	_ = batch.Queue("select 1", unrelated, values)
+	return "select " + strings.Join(values, ",") + " from rows"
+}
+func Read(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, makeSQL(ctx, q)) }
+`
+	for _, row := range []struct {
+		name, argument string
+		hard, executed bool
+	}{
+		{"ordinary", "unrelated", false, false},
+		{"hard", "mutableSQL", true, false},
+		{"executed", "sideEffect(ctx, q)", false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text := strings.Replace(source, "unrelated, values", row.argument+", values", 1)
+			dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+				path + "/mutation.go":  text,
+				external + "/batch.go": "package pgx\ntype Batch struct{}\nfunc (*Batch) Queue(sql, label string, values []string) int { return len(values) }\n",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(cleanup)
+			analyzer := &analysis.Analyzer{Name: "sqlmutationproof", Doc: "checks mutation operand proof and semantic source separation", Requires: []*analysis.Analyzer{program.Analyzer},
+				Run: func(pass *analysis.Pass) (any, error) {
+					prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+					code := newBuiltCodeWithBoundaries(prog, map[string]CollectionBoundary{external + ".Batch.Queue": {
+						Module: external, Version: pgxVersion, Reason: "the fixture batch observes but never retains or mutates its collection argument", GuardSlot: -1,
+					}})
+					fn, text := prog.Func(path, "Read"), code.funcs[path+".Read"]
+					if fn == nil || text == nil || len(text.Sent) != 1 {
+						t.Fatal("the mutation fixture keeps no single read")
+					}
+					w := &writesWalk{c: &checker{reader: &reader{pass: pass}}}
+					got := w.build(code, writeStatement{fn: &node{fn: fn}, at: place{site: fn.Package.Site(text.Sent[0].At)}}, nil)
+					if (got.hash == "") != row.hard {
+						t.Errorf("hard %t supplies pin %q and leaves %q", row.hard, got.hash, got.others)
+					}
+					if slices.Contains(got.pieces, "delete from unrelated_argument") {
+						t.Errorf("a mutation-only actual becomes semantic SQL: pieces %q", got.pieces)
+					}
+					if slices.Contains(got.writes, `"delete from executed_dependency"`) != row.executed {
+						t.Errorf("executed %t retains SQL writes %q", row.executed, got.writes)
+					}
+					if row.hard && !slices.ContainsFunc(got.others, func(why string) bool { return strings.Contains(why, path+".mutableSQL") }) {
+						t.Errorf("proof-only actual loses its hard declaration evidence: %q", got.others)
+					}
+					return nil, nil
+				}}
+			analysistest.Run(t, dir, analyzer, path)
+		})
+	}
+}
+
+func TestLiteralParameterBindingKeepsCollectionObligations(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/sqlliteralparam"
+	const source = `package sqlliteralparam
+import "strings"
+func inspect(groups [][]string) { _ = len(groups) }
+func alter(groups [][]string) { groups[0][0] = "changed" }
+func use(statement string) string { return statement }
+func Caller(values []string) {
+	func(values []string) {
+		groups := [][]string{values}
+		inspect(groups)
+		use(strings.Join(values, ","))
+	}(values)
+}
+`
+	for _, unsafe := range []bool{false, true} {
+		text := source
+		if unsafe {
+			text = strings.Replace(text, "inspect(groups)", "alter(groups)", 1)
+		}
+		dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/literal.go": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cleanup)
+		analyzer := &analysis.Analyzer{Name: "sqlliteralparam", Doc: "checks storage identities survive literal parameter rebinding", Requires: []*analysis.Analyzer{program.Analyzer},
+			Run: func(pass *analysis.Pass) (any, error) {
+				code := newBuiltCode(pass.ResultOf[program.Analyzer].(*program.Result).Program())
+				fn := code.funcs[path+".use"]
+				if fn == nil {
+					t.Fatal("the fixture keeps no literal text consumer")
+				}
+				lines := map[string]bool{}
+				_, hard := code.followFrom(fn, program.Text{Kind: program.TextParam}, lines, false)
+				if (linesHash(lines) == "") != unsafe || (len(hard) > 0) != unsafe {
+					t.Errorf("unsafe %t keeps pin %q and hard failures %q", unsafe, linesHash(lines), hard)
+				}
+				supplier := false
+				for line := range lines {
+					supplier = supplier || strings.Contains(line, path+".alter ")
+				}
+				if unsafe && !supplier {
+					t.Errorf("literal actual binding loses the mutating supplier: %v", lines)
+				}
+				return nil, nil
+			}}
+		analysistest.Run(t, dir, analyzer, path)
+	}
+}
+
+func TestNestedSpreadParameterStoresCannotSupplyPins(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/sqlspreadparams"
+	const source = `package sqlspreadparams
+import "strings"
+var mutableSQL = "delete from rows"
+func change() { mutableSQL = "select 1" }
+func helperSQL() string { return mutableSQL }
+func joined(groups ...[]string) string { return strings.Join(groups[0], ",") }
+func wrapped(groups [][]string) string {
+	groups[0] = []string{helperSQL()}
+	return joined(groups...)
+}
+`
+	for _, unsafe := range []bool{false, true} {
+		text := source
+		if !unsafe {
+			text = strings.Replace(text, "groups[0] = []string{helperSQL()}", "", 1)
+		}
+		dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/parameter.go": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cleanup)
+		analyzer := &analysis.Analyzer{Name: "sqlspreadparams", Doc: "checks unread parameter stores stay hard before spread binding", Requires: []*analysis.Analyzer{program.Analyzer},
+			Run: func(pass *analysis.Pass) (any, error) {
+				code := newBuiltCode(pass.ResultOf[program.Analyzer].(*program.Result).Program())
+				fn := code.funcs[path+".wrapped"]
+				if fn == nil {
+					t.Fatal("the fixture keeps no parameter wrapper")
+				}
+				lines := map[string]bool{}
+				_, hard := code.followFrom(fn, program.Text{Kind: program.TextAll, Of: fn.Returns}, lines, true)
+				if (linesHash(lines) == "") != unsafe || (len(hard) > 0) != unsafe {
+					t.Errorf("unsafe %t keeps pin %q and hard failures %q", unsafe, linesHash(lines), hard)
+				}
+				return nil, nil
+			}}
+		analysistest.Run(t, dir, analyzer, path)
+	}
+}
+
+func TestUnconfiguredSinksRefuseUnresolvedSharedSpreadStorage(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/sqlspreadunknown"
+	const source = `package sqlspreadunknown
+import "strings"
+func fill(groups ...[]string) { groups[0][0] = "changed" }
+func build() string {
+	values := []string{"id"}
+	groups := [][]string{values}
+	groups[0] = values
+	fill(groups...)
+	return strings.Join(values, ",")
+}
+func literal(values []string) {
+	func(values []string) {
+		groups := [][]string{values}
+		fill(groups...)
+		_ = strings.Join(values, ",")
+	}(values)
+}
+`
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/unknown.go": source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	analyzer := &analysis.Analyzer{Name: "sqlspreadunknown", Doc: "checks missing storage owners never imply spread independence", Requires: []*analysis.Analyzer{program.Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			code := newBuiltCode(pass.ResultOf[program.Analyzer].(*program.Result).Program())
+			bodies := map[*types.Func]*ast.BlockStmt{}
+			var build, literal *ast.FuncDecl
+			for _, file := range pass.Files {
+				for _, declaration := range file.Decls {
+					if fn, ok := declaration.(*ast.FuncDecl); ok {
+						bodies[pass.TypesInfo.Defs[fn.Name].(*types.Func)] = fn.Body
+						if fn.Name.Name == "build" {
+							build = fn
+						}
+						if fn.Name.Name == "literal" {
+							literal = fn
+						}
+					}
+				}
+			}
+			if build == nil || literal == nil {
+				t.Fatal("the fixture keeps no plain and literal sink bodies")
+			}
+			for _, declaration := range []*ast.FuncDecl{build, literal} {
+				fn := pass.TypesInfo.Defs[declaration.Name].(*types.Func)
+				sink := program.NewSink(pass.TypesInfo, declaration.Body, fn.Signature())
+				sink.ReadBodies(func(fn *types.Func) *ast.BlockStmt { return bodies[fn] })
+				var texts []program.Text
+				if declaration == build {
+					texts = sink.TextReturns()
+				} else {
+					for _, call := range sink.TextCalls() {
+						texts = append(texts, call.Of...)
+					}
+				}
+				lines := map[string]bool{}
+				_, hard := code.followFrom(&program.TextFunc{Name: path + "." + declaration.Name.Name},
+					program.Text{Kind: program.TextAll, Of: texts}, lines, false)
+				if len(hard) == 0 || linesHash(lines) != "" {
+					t.Errorf("unconfigured %s sink claims storage independence: pin %q, failures %q", declaration.Name.Name, linesHash(lines), hard)
+				}
+			}
+			return nil, nil
+		}}
+	analysistest.Run(t, dir, analyzer, path)
+}

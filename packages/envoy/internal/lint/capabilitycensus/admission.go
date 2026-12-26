@@ -122,7 +122,7 @@ func (r *run) admissionFaults(admission Admission) []finding {
 			"entry's reason against its code, and pin its hash there (capabilitycensus.Stops) where the reason holds for it"))
 	}
 	if c.code == nil {
-		c.code = newBuiltCode(c.prog)
+		c.code = newBuiltCodeWithBoundaries(c.prog, c.collectionBoundaries)
 	}
 	for _, name := range slices.Sorted(maps.Keys(admission.Code)) {
 		named := c.named[name]

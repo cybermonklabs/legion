@@ -120,6 +120,123 @@ func normal() string { return strings.Join(values, ",") }
 	}
 }
 
+func TestInitializationScalarUnionAndPointerReceiverMutation(t *testing.T) {
+	t.Parallel()
+	const source = `package initunion
+type label string
+var order label = "declared"
+func init() { order = "initial" }
+func normal() string { return string(order) }
+`
+	for _, row := range []struct {
+		name, addition string
+		valid          bool
+	}{
+		{"finite stores", "", true},
+		{"pointer receiver", `func (value *label) set(next string) { *value = label(next) }; func change() { order.set("later") }`, false},
+		{"bound pointer receiver", `func (value *label) set(next string) { *value = label(next) }; func change() { set := order.set; set("later") }`, false},
+		{"value receiver", `func (value label) set(next string) { value = label(next) }; func change() { order.set("later") }`, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			code, path := initializationCode(t, source+row.addition)
+			declared, failures, _ := code.effectiveDeclaration(path + ".order")
+			if declared == nil {
+				t.Fatal("the scalar supplier has no effective declaration")
+			}
+			want := program.Text{Kind: program.TextAll, Of: []program.Text{
+				{Kind: program.TextConst},
+				{Kind: program.TextConst, Name: "declared"},
+				{Kind: program.TextConst, Name: "initial"},
+			}}
+			if !reflect.DeepEqual(declared.Value, want) {
+				t.Errorf("phase-independent values %#v, want %#v", declared.Value, want)
+			}
+			if got := initializationHash(code, path+".normal"); (got != "") != row.valid {
+				t.Errorf("scalar supplier hash %q, want valid %t; failures %q", got, row.valid, failures)
+			}
+			if !row.valid && !strings.Contains(strings.Join(failures, "\n"), path+".order") {
+				t.Errorf("the refusal loses its scalar supplier: %q", failures)
+			}
+			if !code.assigned[path+".order"] {
+				t.Error("the immutable assignment inventory lost the scalar store")
+			}
+		})
+	}
+}
+
+func TestInitializationRegistryStorageRefusalReachesPins(t *testing.T) {
+	t.Parallel()
+	const source = `package initunion
+import ("maps"; "slices"; "strings")
+type entries map[string]int
+var registry = entries{"one": 1}
+var values []string
+func build() []string { return slices.Sorted(maps.Keys(registry)) }
+func init() { values = build() }
+func normal() string { return strings.Join(values, ",") }
+`
+	for _, row := range []struct {
+		name, addition string
+		valid          bool
+	}{
+		{"key reader", `func count(value entries) int { return len(value) }; var size = count(registry)`, true},
+		{"method", `func (value entries) add() { value["extra"] = 1 }; func change() { registry.add() }`, false},
+		{"increment", `func change() { registry["extra"]++ }`, false},
+		{"range", `func change() { for registry["extra"] = range []int{1} {} }`, false},
+		{"field alias", `var holder struct { values entries }; func change() { holder.values = registry; holder.values["extra"] = 1 }`, false},
+		{"element alias", `var holder [1]entries; func change() { holder[0] = registry; holder[0]["extra"] = 1 }`, false},
+		{"unknown use", `var boxed any = registry`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			code, path := initializationCode(t, source+row.addition)
+			if got := initializationHash(code, path+".normal"); (got != "") != row.valid {
+				t.Errorf("registry supplier hash %q, want valid %t", got, row.valid)
+			}
+			if !row.valid {
+				_, failures, _ := code.effectiveDeclaration(path + ".values")
+				if !strings.Contains(strings.Join(failures, "\n"), path+".values") {
+					t.Errorf("the refusal loses its initialized supplier: %q", failures)
+				}
+			}
+		})
+	}
+}
+
+func TestInitializationSelectedMapAndSeededFilterRefusePins(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, source string }{
+		{"selected map", `package initunion
+import ("maps"; "slices"; "strings")
+var outer = map[string]map[string]int{"outer": {"inner": 1}}
+var values []string
+func init() { values = slices.Sorted(maps.Keys(outer["outer"])) }
+func normal() string { return strings.Join(values, ",") }
+`},
+		{"seeded filter", `package initunion
+import ("maps"; "slices"; "strings")
+var registry = map[string]int{"one": 1}
+var values []string
+func filtered(result []string, keep func(int) bool) []string {
+for _, key := range slices.Sorted(maps.Keys(registry)) { if keep(registry[key]) { result = append(result, key) } }
+return result
+}
+func init() { values = filtered([]string{"extra"}, func(value int) bool { return value > 0 }) }
+func normal() string { return strings.Join(values, ",") }
+`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			code, path := initializationCode(t, row.source)
+			if got := initializationHash(code, path+".normal"); got != "" {
+				t.Errorf("uncertified key supplier receives hash %q", got)
+			}
+			_, failures, _ := code.effectiveDeclaration(path + ".values")
+			if !strings.Contains(strings.Join(failures, "\n"), path+".values") {
+				t.Errorf("the refusal loses its initialized supplier: %q", failures)
+			}
+		})
+	}
+}
+
 func initializationCode(t *testing.T, source string) (*builtCode, string) {
 	t.Helper()
 	const path = "github.com/sjawhar/envoy/internal/initunion"

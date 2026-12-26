@@ -201,17 +201,40 @@ func (b *builder) collectionEffect(fn *types.Func) *CollectionEffect {
 
 func (b *builder) readCollectionEffects(s *Sink) {
 	s.ReadCollectionEffects(b.collectionEffect)
+	s.collectionLiteralRef = b.collectionLiteralRef
 	for _, file := range b.sources {
 		for _, declaration := range file.Decls {
 			fn, ok := declaration.(*ast.FuncDecl)
 			if !ok || fn.Body != s.body {
 				continue
 			}
-			if object, ok := b.pass.TypesInfo.Defs[fn.Name].(*types.Func); ok {
-				s.collectionOwner = Ref{Path: object.Pkg().Path(), Name: functionName(object)}
-			}
+			s.collectionOwner = b.collectionDeclarationRef(file, fn)
 		}
 	}
+}
+
+func (b *builder) collectionDeclarationRef(file *ast.File, declaration *ast.FuncDecl) Ref {
+	object, _ := b.pass.TypesInfo.Defs[declaration.Name].(*types.Func)
+	if object == nil || object.Pkg() == nil {
+		return Ref{}
+	}
+	ref := Ref{Path: object.Pkg().Path(), Name: functionName(object)}
+	if declaration.Name.Name != "init" || declaration.Recv != nil {
+		return ref
+	}
+	ordinal := 0
+	for _, declared := range file.Decls {
+		fn, ok := declared.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "init" || fn.Recv != nil {
+			continue
+		}
+		ordinal++
+		if fn == declaration {
+			ref.Name = fmt.Sprintf("%s$init%d", filepath.Base(b.pass.Fset.Position(file.Pos()).Filename), ordinal)
+			return ref
+		}
+	}
+	return Ref{}
 }
 
 func (b *builder) recordCollectionEffects() {
@@ -225,7 +248,7 @@ func (b *builder) recordCollectionEffects() {
 			if object == nil {
 				continue
 			}
-			ref := Ref{Path: object.Pkg().Path(), Name: functionName(object)}
+			ref := b.collectionDeclarationRef(file, fn)
 			code := codeHash(b.pass.Fset, &ast.FuncDecl{Recv: fn.Recv, Name: fn.Name, Type: fn.Type, Body: fn.Body})
 			effect := CollectionEffect{Function: ref, Code: code, At: b.pos(fn.Pos()), Complete: fn.Body != nil}
 			if object.Signature().Recv() != nil && object.Name() == "RewriteQuery" {
@@ -266,6 +289,7 @@ type collectionReader struct {
 	builder     *builder
 	sourceFile  string
 	pathsByNode map[ast.Node]string
+	hookSlices  []StoragePath
 }
 
 func (r *collectionReader) index(root ast.Node) {
@@ -319,7 +343,11 @@ func (r *collectionReader) paths(expression ast.Expr) []StoragePath {
 		return []StoragePath{{Root: StorageRoot{Kind: RootUnknown, Name: "collection traversal bound"}}}
 	}
 	r.left--
-	if !collectionStorage(r.sink.info.TypeOf(expression)) {
+	held := r.sink.info.TypeOf(expression)
+	if tuple, ok := held.(*types.Tuple); ok && r.sink.info.Types[expression].HasOk() && tuple.Len() == 2 {
+		held = tuple.At(0).Type()
+	}
+	if !collectionStorage(held) {
 		return nil
 	}
 	step := func(paths []StoragePath, kind, name string) []StoragePath {
@@ -330,15 +358,24 @@ func (r *collectionReader) paths(expression ast.Expr) []StoragePath {
 	}
 	switch x := ast.Unparen(expression).(type) {
 	case *ast.Ident:
+		if x.Name == "_" {
+			return nil
+		}
 		if x.Name == "nil" && r.sink.info.Uses[x] == types.Universe.Lookup("nil") {
 			return nil
 		}
 		if variable, ok := r.sink.info.ObjectOf(x).(*types.Var); ok {
 			return []StoragePath{r.root(variable)}
 		}
+		if function, ok := r.sink.info.ObjectOf(x).(*types.Func); ok {
+			return []StoragePath{{Root: StorageRoot{Kind: RootFresh, Name: "function " + TextName(function)}}}
+		}
 	case *ast.SelectorExpr:
 		if variable, ok := r.sink.info.Uses[x.Sel].(*types.Var); ok && packageLevel(variable) {
 			return []StoragePath{r.root(variable)}
+		}
+		if function, ok := r.sink.info.Uses[x.Sel].(*types.Func); ok && r.sink.info.Selections[x] == nil {
+			return []StoragePath{{Root: StorageRoot{Kind: RootFresh, Name: "function " + TextName(function)}}}
 		}
 		return r.selected(r.paths(x.X), x)
 	case *ast.IndexExpr:
@@ -370,7 +407,10 @@ func (r *collectionReader) paths(expression ast.Expr) []StoragePath {
 				switch builtin.Name() {
 				case "append":
 					if len(x.Args) > 0 {
-						return r.paths(x.Args[0])
+						if paths := r.paths(x.Args[0]); len(paths) > 0 {
+							return paths
+						}
+						return []StoragePath{{Root: StorageRoot{Kind: RootFresh, Site: r.sites[x]}}}
 					}
 				case "make", "new":
 					return []StoragePath{{Root: StorageRoot{Kind: RootFresh, Site: r.sites[x]}}}
@@ -396,6 +436,13 @@ func (r *collectionReader) action(kind StorageActionKind, source, target Storage
 		action.SourceFile, action.SourcePath, action.Code = r.sourceFile, r.pathsByNode[node], codeHash(r.builder.pass.Fset, node)
 	}
 	r.effect.Actions = append(r.effect.Actions, action)
+}
+
+func (r *collectionReader) unsupported(paths []StoragePath, node ast.Node, reason string) {
+	r.effect.Complete = false
+	for _, path := range paths {
+		r.effect.Unknown = append(r.effect.Unknown, EffectUnknown{Path: path, Site: r.sites[node], Reason: reason})
+	}
 }
 
 func (r *collectionReader) transfer(source ast.Expr, targets []StoragePath, node ast.Node, kind StorageActionKind) {
@@ -448,9 +495,10 @@ func (r *collectionReader) read(body *ast.BlockStmt) {
 			}
 		case *ast.CompositeLit:
 			concrete := r.sink.info.TypeOf(x)
-			if pointer, ok := types.Unalias(concrete).(*types.Pointer); ok {
+			if pointer, ok := concrete.Underlying().(*types.Pointer); ok {
 				concrete = pointer.Elem()
 			}
+			structure, isStruct := concrete.Underlying().(*types.Struct)
 			if named, ok := types.Unalias(concrete).(*types.Named); ok && named.Obj().Pkg() != nil {
 				for _, path := range r.paths(x) {
 					r.effect.Values = append(r.effect.Values, StorageValue{Path: path, Concrete: named.Obj().Pkg().Path() + "." + named.Obj().Name()})
@@ -458,11 +506,11 @@ func (r *collectionReader) read(body *ast.BlockStmt) {
 			}
 			for index, element := range x.Elts {
 				kind, name := "element", strconv.Itoa(index)
-				if structure, ok := r.sink.info.TypeOf(x).Underlying().(*types.Struct); ok && index < structure.NumFields() {
+				if isStruct && index < structure.NumFields() {
 					kind, name = "field", structure.Field(index).Name()
 				}
 				if pair, ok := element.(*ast.KeyValueExpr); ok {
-					if _, structure := r.sink.info.TypeOf(x).Underlying().(*types.Struct); structure {
+					if isStruct {
 						kind, name = "field", types.ExprString(pair.Key)
 					} else if key := r.sink.info.Types[pair.Key].Value; key != nil {
 						name = key.ExactString()
@@ -470,19 +518,17 @@ func (r *collectionReader) read(body *ast.BlockStmt) {
 						name = "*"
 					}
 					element = pair.Value
-					if collectionHookName(name) {
-						r.hooks = append(r.hooks, CollectionHook{Kind: name, Site: r.sites[x]})
-					}
+				}
+				if kind == "field" && collectionHookName(name) {
+					r.hooks = append(r.hooks, CollectionHook{Kind: name, Site: r.sites[x]})
 				}
 				for _, root := range r.paths(x) {
 					target := storageStep(root, kind, name)
-					if kind == "field" && r.builder != nil {
-						if fields, ok := r.sink.info.TypeOf(x).Underlying().(*types.Struct); ok {
-							for field := range fields.Fields() {
-								if field.Name() == name {
-									target.Steps[len(target.Steps)-1].Field = r.builder.varKey(field.Origin())
-									break
-								}
+					if kind == "field" && isStruct {
+						for field := range structure.Fields() {
+							if field.Name() == name {
+								target = r.fieldStep(root, name, field)
+								break
 							}
 						}
 					}
@@ -490,10 +536,28 @@ func (r *collectionReader) read(body *ast.BlockStmt) {
 				}
 			}
 		case *ast.RangeStmt:
-			for _, path := range r.paths(x.X) {
-				r.action(StorageRead, storageStep(path, "element", "*"), StoragePath{}, x, "")
+			paths := r.paths(x.X)
+			var elements []StoragePath
+			for _, path := range paths {
+				element := storageStep(path, "element", "*")
+				elements = append(elements, element)
+				r.action(StorageRead, element, StoragePath{}, x, "")
 				for _, target := range r.paths(x.Value) {
-					r.action(StorageRetain, storageStep(path, "element", "*"), target, x, "")
+					r.action(StorageRetain, element, target, x, "")
+				}
+			}
+			for index, expression := range []ast.Expr{x.Key, x.Value} {
+				if expression == nil || !collectionStorage(r.sink.info.TypeOf(expression)) {
+					continue
+				}
+				held := collectionRangeType(r.sink.info.TypeOf(x.X), index)
+				concrete, complete := collectionArgumentType(held)
+				var sources []StoragePath
+				if index == 1 {
+					sources = elements
+				}
+				for _, target := range r.paths(expression) {
+					r.effect.Values = append(r.effect.Values, StorageValue{Path: target, Sources: sources, Type: collectionTypeName(held), Types: concrete, Complete: complete})
 				}
 			}
 		case *ast.TypeSwitchStmt:
@@ -565,6 +629,50 @@ func (r *collectionReader) read(body *ast.BlockStmt) {
 		}
 		return true
 	})
+	r.recordHookStorage()
+}
+
+func collectionRangeType(source types.Type, index int) types.Type {
+	if source == nil {
+		return nil
+	}
+	switch source := source.Underlying().(type) {
+	case *types.Pointer:
+		if array, ok := source.Elem().Underlying().(*types.Array); ok {
+			return collectionRangeType(array, index)
+		}
+	case *types.Slice:
+		if index == 1 {
+			return source.Elem()
+		}
+		return types.Typ[types.Int]
+	case *types.Array:
+		if index == 1 {
+			return source.Elem()
+		}
+		return types.Typ[types.Int]
+	case *types.Map:
+		if index == 0 {
+			return source.Key()
+		}
+		return source.Elem()
+	case *types.Chan:
+		return source.Elem()
+	case *types.Basic:
+		if source.Info()&types.IsString != 0 {
+			if index == 1 {
+				return types.Typ[types.Int32]
+			}
+			return types.Typ[types.Int]
+		}
+	case *types.Signature:
+		if source.Params().Len() == 1 {
+			if yield, ok := source.Params().At(0).Type().Underlying().(*types.Signature); ok && index < yield.Params().Len() {
+				return yield.Params().At(index).Type()
+			}
+		}
+	}
+	return nil
 }
 
 func (r *collectionReader) addressPaths(expression ast.Expr) []StoragePath {
@@ -635,16 +743,41 @@ func (r *collectionReader) fieldStep(path StoragePath, name string, variable *ty
 	if variable != nil && r.builder != nil {
 		path.Steps[len(path.Steps)-1].Field = r.builder.varKey(variable.Origin())
 	}
+	if variable != nil && collectionHookName(name) {
+		if _, slice := variable.Type().Underlying().(*types.Slice); slice {
+			if !slices.ContainsFunc(r.hookSlices, func(held StoragePath) bool {
+				return held.Root == path.Root && slices.Equal(held.Steps, path.Steps)
+			}) {
+				r.hookSlices = append(r.hookSlices, path)
+			}
+		}
+	}
 	return path
 }
 
 func (r *collectionReader) tupleStore(expression ast.Expr, index int, targets []StoragePath, node ast.Node) {
+	if len(targets) == 0 {
+		return
+	}
 	call, ok := ast.Unparen(expression).(*ast.CallExpr)
-	if !ok || len(targets) == 0 {
+	if !ok {
+		if index != 0 {
+			return
+		}
+		switch ast.Unparen(expression).(type) {
+		case *ast.TypeAssertExpr, *ast.IndexExpr:
+			r.transfer(expression, targets, node, StorageRetain)
+		default:
+			r.unsupported(targets, node, "an unsupported multi-value collection storage transfer")
+		}
 		return
 	}
 	tuple, ok := r.sink.info.TypeOf(call).(*types.Tuple)
-	if !ok || index >= tuple.Len() || !collectionStorage(tuple.At(index).Type()) {
+	if !ok || index >= tuple.Len() {
+		r.unsupported(targets, node, "a collection result without its declaration slot")
+		return
+	}
+	if !collectionStorage(tuple.At(index).Type()) {
 		return
 	}
 	source := StoragePath{Root: StorageRoot{Kind: RootCallResult, Site: r.sites[call], Slot: index}}
@@ -673,7 +806,7 @@ func (r *collectionReader) call(c *ast.CallExpr) {
 						if c.Ellipsis.IsValid() {
 							path = storageStep(path, "element", "*")
 						}
-						for _, target := range r.paths(c.Args[0]) {
+						for _, target := range r.paths(c) {
 							r.action(StorageRetain, path, storageStep(target, "element", "*"), c, "")
 						}
 					}
@@ -691,9 +824,12 @@ func (r *collectionReader) call(c *ast.CallExpr) {
 							sources[index] = storageStep(sources[index], "element", "*")
 						}
 					}
-					for _, target := range r.paths(c.Args[0]) {
+					for _, target := range r.paths(c) {
 						r.effect.Values = append(r.effect.Values, StorageValue{Path: storageStep(target, "element", "*"), Sources: sources, Type: collectionTypeName(actualType), Types: concrete, Complete: complete})
 					}
+				}
+				if builtin.Name() == "copy" && index == 1 && len(c.Args) == 2 {
+					r.shallowElements(argument, r.paths(c.Args[0]), c)
 				}
 			}
 			return
@@ -770,18 +906,48 @@ func (r *collectionReader) call(c *ast.CallExpr) {
 		}
 	}
 	if call.Dynamic {
-		for _, origin := range r.sink.FuncOrigins(c.Fun) {
-			if origin.Kind == ReadStored && origin.Var != nil && r.builder != nil {
-				call.StoredKey = r.builder.varKey(origin.Var)
+		var conditions []ProofCondition
+		contextOnly := true
+		var origin func(Origin)
+		origin = func(value Origin) {
+			switch value.Kind {
+			case ReadEither:
+				for _, child := range value.Of {
+					origin(child)
+				}
+			case ReadNil:
+			case ReadStored:
+				if value.Var != nil {
+					contextOnly = false
+					if r.builder != nil {
+						call.StoredKey = r.builder.varKey(value.Var)
+					}
+				} else if value.Name != "" {
+					condition := ProofCondition{Key: value.Name, Function: r.effect.Function, Site: r.sites[c], Code: r.effect.Code}
+					if !slices.Contains(conditions, condition) {
+						conditions = append(conditions, condition)
+					}
+				} else {
+					contextOnly = false
+				}
+			default:
+				contextOnly = false
 			}
-			if origin.Kind == ReadStored && origin.Var == nil && origin.Name != "" {
-				condition := ProofCondition{Key: origin.Name, Function: r.effect.Function, Site: r.sites[c], Code: r.effect.Code}
-				call.Conditions = append(call.Conditions, condition)
-				r.effect.Conditions = append(r.effect.Conditions, condition)
-			}
+		}
+		for _, value := range r.sink.FuncOrigins(c.Fun) {
+			origin(value)
+		}
+		if contextOnly && len(conditions) > 0 {
+			call.Conditions = conditions
+			r.effect.Conditions = append(r.effect.Conditions, conditions...)
+		} else if len(conditions) > 0 {
+			call.StoredKey = ""
 		}
 	}
 	if fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "slices" && slices.Contains([]string{"Clone", "Clip", "Contains", "Index", "Equal"}, fn.Name()) || fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "strings" && fn.Name() == "Join" {
+		if fn.Name() == "Clone" {
+			r.shallowElements(c.Args[0], r.paths(c), c)
+		}
 		for _, binding := range call.Bindings {
 			r.action(StorageRead, binding.From, StoragePath{}, c, "standard collection observation")
 		}
@@ -799,6 +965,30 @@ func (r *collectionReader) call(c *ast.CallExpr) {
 	if fn != nil && fn.Pkg() != nil && strings.Contains(fn.Pkg().Path(), "github.com/jackc/pgx/v5/pgtype") && slices.Contains([]string{"RegisterType", "RegisterTypes", "RegisterDefaultPgType"}, fn.Name()) {
 		r.hooks = append(r.hooks, CollectionHook{Kind: "TypeMap." + fn.Name(), Site: r.sites[c]})
 	}
+}
+
+func (r *collectionReader) shallowElements(source ast.Expr, targets []StoragePath, node ast.Node) {
+	held := r.sink.info.TypeOf(source)
+	if held == nil {
+		r.unsupported(targets, node, "a shallow collection copy without its element type")
+		return
+	}
+	var element types.Type
+	switch held := held.Underlying().(type) {
+	case *types.Slice:
+		element = held.Elem()
+	case *types.Basic:
+		return
+	default:
+		r.unsupported(targets, node, "an unsupported shallow collection copy")
+		return
+	}
+	if !collectionStorage(element) {
+		return
+	}
+	sources := r.paths(source)
+	r.unsupported(sources, node, "a shallow collection copy with shared nested storage")
+	r.unsupported(targets, node, "a shallow collection copy with shared nested storage")
 }
 
 func (r *collectionReader) argumentTypes(expression ast.Expr, seen map[*types.Var]bool) ([]string, bool) {
@@ -833,6 +1023,9 @@ func (r *collectionReader) argumentTypes(expression ast.Expr, seen map[*types.Va
 				if !seen[variable] {
 					seen[variable], depths[variable] = true, depth
 					held := r.sink.assignmentsOf(variable)
+					if variable == r.sink.recv || slices.Contains(r.sink.params, variable) || variable.Pos() < r.sink.body.Pos() || variable.Pos() >= r.sink.body.End() {
+						complete = false
+					}
 					complete = complete && !held.unread && len(held.values) > 0
 					reached = depth + 1
 					for _, value := range held.values {
@@ -897,12 +1090,92 @@ func collectionTypeName(t types.Type) string {
 }
 
 func (r *collectionReader) hookTarget(target ast.Expr, node ast.Node) {
-	selector, ok := ast.Unparen(target).(*ast.SelectorExpr)
-	if !ok {
-		return
+	switch target := ast.Unparen(target).(type) {
+	case *ast.IndexExpr:
+		r.hookTarget(target.X, node)
+	case *ast.SliceExpr:
+		r.hookTarget(target.X, node)
+	case *ast.StarExpr:
+		r.hookTarget(target.X, node)
+	case *ast.SelectorExpr:
+		if collectionHookName(target.Sel.Name) {
+			r.hooks = append(r.hooks, CollectionHook{Kind: target.Sel.Name, Site: r.sites[node]})
+		}
 	}
-	if collectionHookName(selector.Sel.Name) {
-		r.hooks = append(r.hooks, CollectionHook{Kind: selector.Sel.Name, Site: r.sites[node]})
+}
+
+func (r *collectionReader) recordHookStorage() {
+	for _, seed := range r.hookSlices {
+		name := seed.Steps[len(seed.Steps)-1].Name
+		queue := []StoragePath{seed}
+		seen := map[string]bool{}
+		found := false
+		for len(queue) > 0 && !found {
+			path := receiverLedgerPath(queue[0])
+			queue = queue[1:]
+			key := storagePathKey(path)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if r.left <= 0 || len(path.Steps) > 16 {
+				r.effect.Complete = false
+				r.hooks = append(r.hooks, CollectionHook{Kind: name})
+				break
+			}
+			r.left--
+			overlaps := func(other StoragePath) bool {
+				_, contains := receiverLedgerTransfer(path, StoragePath{}, other)
+				_, element := receiverLedgerTransfer(other, StoragePath{}, path)
+				return contains || element
+			}
+			switch path.Root.Kind {
+			case RootResult, RootUnknown:
+				found = true
+			case RootPackageVar:
+				found = len(path.Steps) == 0
+			}
+			if slices.ContainsFunc(path.Steps, func(step StorageStep) bool { return step.Kind == "capture" }) {
+				found = true
+			}
+			for _, unknown := range r.effect.Unknown {
+				if overlaps(unknown.Path) {
+					found = true
+					break
+				}
+			}
+			for _, action := range r.effect.Actions {
+				switch action.Kind {
+				case StorageWrite, StorageEscape, StorageReturn:
+					if overlaps(action.From) {
+						r.hooks = append(r.hooks, CollectionHook{Kind: name, Site: action.Site})
+						found = true
+					}
+				case StorageRetain:
+					if next, ok := receiverLedgerTransfer(action.From, action.To, path); ok {
+						queue = append(queue, next)
+					}
+					if next, ok := receiverLedgerTransfer(action.To, action.From, path); ok {
+						queue = append(queue, next)
+					}
+				}
+				if found {
+					break
+				}
+			}
+			if !found {
+				for _, call := range r.effect.Calls {
+					if slices.ContainsFunc(call.Bindings, func(binding StorageBinding) bool { return overlaps(binding.From) }) {
+						r.hooks = append(r.hooks, CollectionHook{Kind: name, Site: call.Site})
+						found = true
+						break
+					}
+				}
+			}
+			if found && !slices.ContainsFunc(r.hooks, func(hook CollectionHook) bool { return hook.Kind == name }) {
+				r.hooks = append(r.hooks, CollectionHook{Kind: name})
+			}
+		}
 	}
 }
 

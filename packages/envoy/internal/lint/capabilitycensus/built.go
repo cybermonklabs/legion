@@ -23,6 +23,7 @@ type builtCode struct {
 	collections     *collectionProofs
 	program         *program.Program
 	conditions      []program.ProofCondition
+	boundaries      map[string]CollectionBoundary
 	conditioned     map[string]*builtCode
 	hashes          map[string]string
 	unread          map[string][]string
@@ -46,17 +47,18 @@ type textCall struct {
 	call   program.Text
 }
 
-func newBuiltCode(prog *program.Program) *builtCode {
-	return newBuiltCodeUnder(prog, nil)
+func newBuiltCodeWithBoundaries(prog *program.Program, boundaries map[string]CollectionBoundary) *builtCode {
+	return newBuiltCodeUnderBoundaries(prog, nil, boundaries)
 }
 
-func newBuiltCodeUnder(prog *program.Program, conditions []program.ProofCondition) *builtCode {
+func newBuiltCodeUnderBoundaries(prog *program.Program, conditions []program.ProofCondition, boundaries map[string]CollectionBoundary) *builtCode {
 	code := &builtCode{funcs: map[string]*program.TextFunc{}, decls: map[string]*program.TextDeclaration{}, hashes: map[string]string{}, unread: map[string][]string{},
 		assigned: map[string]bool{}, taken: map[string]bool{}, callers: map[string][]textCall{}, fields: map[string][]program.FieldLiteral{},
 		stored: map[string]bool{}, maps: map[string]*program.TextMap{}, mapWrites: map[string]bool{}, called: map[string]bool{},
 		built: map[builtKey]builtText{}, rendered: map[*program.Text]rendering{}, joins: map[*program.Text][]string{}, takes: map[string]bool{}}
 	code.program = prog
 	code.conditions = slices.Clone(conditions)
+	code.boundaries = boundaries
 	hashNames := map[string][]string{}
 	for _, pkg := range prog.Packages {
 		for index := range pkg.Texts {
@@ -94,7 +96,7 @@ func newBuiltCodeUnder(prog *program.Program, conditions []program.ProofConditio
 			code.called[name] = true
 		}
 	}
-	code.collections = newCollectionProofs(prog)
+	code.collections = newCollectionProofs(prog, boundaries)
 	code.installInitializations(prog)
 	named := map[string]string{}
 	namedUnread := map[string][]string{}
@@ -153,7 +155,7 @@ func (code *builtCode) underConditions(conditions []program.ProofCondition) *bui
 	if code.conditioned == nil {
 		code.conditioned = map[string]*builtCode{}
 	}
-	held := newBuiltCodeUnder(code.program, conditions)
+	held := newBuiltCodeUnderBoundaries(code.program, conditions, code.boundaries)
 	code.conditioned[key] = held
 	return held
 }
@@ -236,10 +238,14 @@ func (code *builtCode) ownCodeUnder(name string, conditions []program.ProofCondi
 		return ""
 	}
 	if fn := code.funcs[name]; fn != nil {
-		if code.funcCodeUnder(fn, conditions) == "" {
+		lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
+		if !code.statementCodeUnder(fn, lines, conditions) {
 			return ""
 		}
-		return fn.Code
+		if len(lines) == 1 {
+			return fn.Code
+		}
+		return linesHash(lines)
 	}
 	return code.hashes[name]
 }
@@ -327,9 +333,10 @@ func (code *builtCode) codeOf(names []string) (hash string, missing []string) {
 	lines := map[string]bool{}
 	for _, name := range names {
 		declared, _, _ := code.effectiveDeclaration(name)
+		own := code.ownCode(name)
 		switch fn, hashed := code.funcs[name], code.hashes[name]; {
-		case fn != nil && code.ownCode(name) != "":
-			lines["func "+fn.Name+" "+fn.Code] = true
+		case fn != nil && own != "":
+			lines["func "+fn.Name+" "+own] = true
 		case declared != nil && declared.Code != "":
 			checked := map[string]bool{}
 			_, unread := code.followFrom(&program.TextFunc{Name: declared.Name, Code: declared.Code},
@@ -338,8 +345,8 @@ func (code *builtCode) codeOf(names []string) (hash string, missing []string) {
 				missing = append(missing, name)
 			}
 			maps.Copy(lines, checked)
-		case hashed != "" && code.ownCode(name) != "":
-			lines["func "+name+" "+hashed] = true
+		case hashed != "" && own != "":
+			lines["func "+name+" "+own] = true
 		default:
 			missing = append(missing, name)
 		}
@@ -414,6 +421,15 @@ func (code *builtCode) followSourcesUnder(in *program.TextFunc, text program.Tex
 			unheld("text in " + in.Name + " whose dependencies exceed the census's traversal bound")
 			lines[""] = true
 			exhausted = true
+			return
+		}
+		if text.ProofOnly {
+			text.ProofOnly = false
+			kept, failed, held := len(others), len(unpinned), seen
+			seen = maps.Clone(seen)
+			visit(at, text, true)
+			seen = held
+			others = append(others[:kept], unpinned[failed:]...)
 			return
 		}
 		for _, fault := range code.checkCollectionObligations(text.Obligations, conditions, lines) {
@@ -591,7 +607,7 @@ func (code *builtCode) followSourcesUnder(in *program.TextFunc, text program.Tex
 			if text.Unpinned && len(text.Obligations) == 0 {
 				unheld(text.Name + " in " + at.fn.Name)
 				lines[""] = true
-			} else if len(text.Obligations) == 0 {
+			} else if !text.Unpinned {
 				others = append(others, text.Name+" in "+at.fn.Name)
 			}
 			held := opaque
@@ -661,7 +677,7 @@ func (r *reader) builtHash(n *node, v value) (hash string, ok bool) {
 		return "", false
 	}
 	if r.code == nil {
-		r.code = newBuiltCode(r.prog)
+		r.code = newBuiltCodeWithBoundaries(r.prog, r.collectionBoundaries)
 	}
 	hashes, others := r.code.statements(n)
 	if at >= len(hashes) || len(others[at]) > 0 {
@@ -674,7 +690,7 @@ func (c *checker) staleBuilt(built map[string]map[string]string) []finding {
 	if len(built) == 0 {
 		return nil
 	}
-	code := newBuiltCode(c.prog)
+	code := newBuiltCodeWithBoundaries(c.prog, c.collectionBoundaries)
 	var faults []finding
 	for _, name := range slices.Sorted(maps.Keys(built)) {
 		var hashes []string
@@ -750,7 +766,7 @@ func (c *checker) codesOf(name string) []string {
 		hash := c.literalCode(n)
 		if declared := textName(n); hash == "" && declared != "" {
 			if c.code == nil {
-				c.code = newBuiltCode(c.prog)
+				c.code = newBuiltCodeWithBoundaries(c.prog, c.collectionBoundaries)
 			}
 			hash = c.code.functionCode(declared)
 		}
@@ -842,9 +858,11 @@ func (c *checker) literalCode(n *node) string {
 		own, names = program.LiteralCode(c.pass.Fset, n.lit), program.NamedDeclarations(c.pass.TypesInfo, n.lit.Body, sig)
 		if n.declaring != nil {
 			declaring = textName(n.declaring)
-			sent = c.sinkOf(n.declaring).LiteralPinSent(n.lit)
-		} else if n.fn != nil {
+		}
+		if n.fn != nil {
 			sent = n.fn.Function.PinSent
+		} else if n.declaring != nil {
+			sent = c.sinkOf(n.declaring).LiteralPinSent(n.lit)
 		} else {
 			sink := program.NewSink(c.pass.TypesInfo, &ast.BlockStmt{Lbrace: n.lit.Pos(), List: []ast.Stmt{&ast.ExprStmt{X: n.lit}}, Rbrace: n.lit.End()}, nil)
 			sink.ReadBodies(func(fn *types.Func) *ast.BlockStmt {
@@ -867,7 +885,7 @@ func (c *checker) literalCode(n *node) string {
 		return ""
 	}
 	if c.code == nil {
-		c.code = newBuiltCode(c.prog)
+		c.code = newBuiltCodeWithBoundaries(c.prog, c.collectionBoundaries)
 	}
 	return c.code.literalCode(declaring, own, names, sent)
 }
