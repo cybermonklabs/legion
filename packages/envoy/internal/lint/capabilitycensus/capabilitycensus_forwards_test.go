@@ -570,6 +570,12 @@ func NewCapturedVariadicReaders(_ int, options ...VariadicOption) (*VariadicRead
 		return NewVariadicReader(), NewVariadicReader(append([]VariadicOption{func() {}}, options...)...)
 	}()
 }
+func NewReassignedCapturedVariadicReaders(_ int, options ...VariadicOption) (*VariadicReader, *VariadicReader) {
+	return func() (*VariadicReader, *VariadicReader) {
+		options = append([]VariadicOption{func() {}}, options...)
+		return NewVariadicReader(), NewVariadicReader(options...)
+	}()
+}
 func (r *VariadicReader) Run() { for _, option := range r.options { option() } }
 `
 	const apiSource = `package api
@@ -604,6 +610,8 @@ func actualReaders() { forwardedReaders(ACTUAL) }
 		{name: "opaque actual callback", actual: "opaqueVariadicOption", call: "indexer.NewVariadicReaders(options...)", constructor: "NewVariadicReaders", rejected: true},
 		{name: "captured empty actual call", call: "indexer.NewCapturedVariadicReaders(7, options...)", constructor: "NewCapturedVariadicReaders"},
 		{name: "captured opaque actual callback", actual: "opaqueVariadicOption", call: "indexer.NewCapturedVariadicReaders(7, options...)", constructor: "NewCapturedVariadicReaders", rejected: true},
+		{name: "reassigned captured opaque actual callback", actual: "opaqueVariadicOption", call: "indexer.NewReassignedCapturedVariadicReaders(7, options...)", constructor: "NewReassignedCapturedVariadicReaders", rejected: true},
+		{name: "reassigned captured nonempty actual callback", actual: "func() {}", call: "indexer.NewReassignedCapturedVariadicReaders(7, options...)", constructor: "NewReassignedCapturedVariadicReaders", rejected: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := copiedTree(t, filepath.Join(analysistest.TestData(), "forwards"))
@@ -626,6 +634,169 @@ func actualReaders() { forwardedReaders(ACTUAL) }
 			}
 			if (len(setters) > 0) != row.rejected {
 				t.Errorf("variadic setter diagnostics = %v, want rejected %t; all diagnostics:\n%s", setters, row.rejected, strings.Join(found, "\n"))
+			}
+		})
+	}
+}
+
+func TestReturnedCallbackOriginsSurviveProductionFiltering(t *testing.T) {
+	const oidcPath = "github.com/sjawhar/envoy/internal/oidc"
+	const helperPath = "github.com/sjawhar/envoy/internal/armhelper"
+	const originPath = "github.com/sjawhar/envoy/internal/armorigin"
+	const oidcSource = `package oidc
+import (
+	"context"
+	"time"
+)
+type WaitArm func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+type options struct { arm WaitArm }
+func WithWaitArm(arm WaitArm) func(*options) {
+	return func(o *options) { o.arm = arm }
+}
+func Use(o *options) { o.arm(context.Background(), time.Second) }
+`
+	const helperSource = `package armhelper
+import (
+	"github.com/sjawhar/envoy/internal/armorigin"
+	"github.com/sjawhar/envoy/internal/oidc"
+)
+type config struct { arm oidc.WaitArm }
+func forward(arm oidc.WaitArm) { oidc.WithWaitArm(arm) }
+func Direct() { forward(armorigin.BoundArm(true)) }
+func Stored() {
+	c := config{arm: armorigin.BoundArm(true)}
+	forward(c.arm)
+}
+`
+	const originSource = `package armorigin
+import (
+	"context"
+	"time"
+)
+var opaque any
+func BoundArm(seed bool) func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
+	UNKNOWN
+	return func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		if seed { return context.WithCancel(ctx) }
+		return context.WithTimeout(ctx, time.Second)
+	}
+}
+`
+	const diagnostic = "it calls o.arm, which oidc.WithWaitArm stores from its parameter 0, and a call of oidc.WithWaitArm passes there a value the census cannot follow: " +
+		"pass the function itself, or a variable or a field whose every store names one"
+	for _, row := range []struct {
+		name, unknown string
+		unread        bool
+	}{
+		{name: "returned literal"},
+		{name: "unknown returned alternative", unknown: "if !seed { return opaque.(func(context.Context, time.Duration) (context.Context, context.CancelFunc)) }", unread: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+				apiPath + "/api.go": `package api
+import "github.com/sjawhar/envoy/internal/oidc"
+func Run() { oidc.Use(nil) }
+`,
+				apiPath + "/api_test.go": `package api
+import _ "github.com/sjawhar/envoy/internal/armhelper"
+`,
+				oidcPath + "/arm.go":      oidcSource,
+				helperPath + "/helper.go": helperSource,
+				originPath + "/arm.go":    strings.Replace(originSource, "UNKNOWN", row.unknown, 1),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			var inspected bool
+			inspect := &analysis.Analyzer{
+				Name:     "callbackorigins",
+				Doc:      "checks returned callbacks independently of production walk edges",
+				Requires: []*analysis.Analyzer{program.Analyzer},
+				Run: func(pass *analysis.Pass) (any, error) {
+					if pass.Pkg.Path() != apiPath || !slices.ContainsFunc(pass.Files, func(file *ast.File) bool {
+						return strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go")
+					}) {
+						return nil, nil
+					}
+					inspected = true
+					prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+					r := &reader{
+						pass: pass, prog: prog, nodes: map[*program.Func]*node{}, named: map[string][]*node{},
+						funcsRead: map[funcsKey]funcs{}, storedNames: map[string]string{},
+					}
+					r.declare(nil)
+					for _, n := range r.all {
+						r.readCalls(n)
+					}
+					bound := prog.Func(originPath, "BoundArm")
+					setter := r.nodes[prog.Func(oidcPath, "WithWaitArm")]
+					consumer := r.nodes[prog.Func(oidcPath, "Use")]
+					if bound == nil || r.nodes[bound] == nil || setter == nil || consumer == nil {
+						t.Fatal("the summary omitted the callback supplier, setter or consumer")
+					}
+					if r.inProduction(r.nodes[bound]) {
+						t.Fatal("the callback supplier must be imported only by the API test")
+					}
+					for _, name := range []string{"Direct", "Stored"} {
+						caller := r.nodes[prog.Func(helperPath, name)]
+						if caller == nil {
+							t.Fatalf("the summary omitted armhelper.%s", name)
+						}
+						var found bool
+						for _, c := range caller.calls {
+							if c.site.Callee.Path == originPath && c.site.Callee.Name == "BoundArm" {
+								found = true
+								if len(c.callees) != 0 {
+									t.Errorf("armhelper.%s keeps a test-only supplier as a production callee", name)
+								}
+								got := r.resultFuncs(caller, value{kind: program.ReadResult, call: c}, true, false, map[any]bool{})
+								if got.unread != row.unread || len(got.fns) != 1 || got.fns[0].fn.Declaring != bound {
+									t.Errorf("armhelper.%s result origins = %+v, want BoundArm's literal and unread %t", name, got, row.unread)
+								}
+							}
+						}
+						if !found {
+							t.Errorf("armhelper.%s has no summarized BoundArm call", name)
+						}
+					}
+					got := r.paramFuncs(setter, 0, map[any]bool{})
+					if got.unread != row.unread || len(got.fns) != 1 || got.fns[0].fn.Declaring != bound {
+						t.Errorf("WithWaitArm parameter origins = %+v, want BoundArm's literal and unread %t", got, row.unread)
+					}
+					run := &run{
+						c: &checker{reader: r},
+						unread: &unreading{
+							shapes: map[*call]*shape{}, params: map[paramKey]bool{},
+						},
+					}
+					var checked bool
+					for _, c := range consumer.calls {
+						if callText(consumer, c) != "o.arm" {
+							continue
+						}
+						checked = true
+						var messages []string
+						for _, fault := range run.shapeOf(consumer, c).faults {
+							messages = append(messages, fault.message())
+						}
+						if row.unread {
+							if len(messages) != 1 || messages[0] != diagnostic {
+								t.Errorf("stored callback diagnostics = %q, want %q", messages, diagnostic)
+							}
+						} else if len(messages) != 0 {
+							t.Errorf("known returned callback is unread: %q", messages)
+						}
+					}
+					if !checked {
+						t.Error("the summary omitted the stored callback call")
+					}
+					return nil, nil
+				},
+			}
+			analysistest.Run(t, dir, inspect, apiPath)
+			if !inspected {
+				t.Fatal("the analyzer did not inspect the API test pass")
 			}
 		})
 	}

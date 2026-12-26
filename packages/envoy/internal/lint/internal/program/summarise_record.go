@@ -39,6 +39,18 @@ func (b *builder) record() {
 		fn.Name, fn.Receiver, fn.At, fn.Ordinal = n.name, n.receiver, b.pos(n.at), n.ordinal
 		if n.lit != nil {
 			fn.Code, fn.Names = LiteralCode(b.pass.Fset, n.lit), NamedDeclarations(b.pass.TypesInfo, n.lit.Body, n.sig)
+			holder := n.declaring
+			if holder != nil {
+				fn.PinSent = holder.sink.LiteralPinSent(n.lit)
+			} else {
+				holder = n
+				for holder.within != nil {
+					holder = holder.within
+				}
+				sink := NewSink(b.pass.TypesInfo, &ast.BlockStmt{Lbrace: holder.lit.Pos(), List: []ast.Stmt{&ast.ExprStmt{X: holder.lit}}, Rbrace: holder.lit.End()}, nil)
+				sink.ReadBodies(b.bodyOf)
+				fn.PinSent = sink.LiteralPinSent(n.lit)
+			}
 		}
 		if n.declaring != nil {
 			fn.Declaring = n.declaring.index + 1

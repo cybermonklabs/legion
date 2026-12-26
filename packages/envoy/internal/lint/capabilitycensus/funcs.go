@@ -180,6 +180,13 @@ func (r *reader) resultFuncs(n *node, v value, sites, hold bool, seen map[any]bo
 }
 
 func (r *reader) staticCallee(c *call) []*node {
+	if c != nil && c.site != nil && c.site.Call.Names.Func != 0 {
+		for _, fn := range c.site.Named {
+			if callee := r.nodes[fn]; callee != nil && callee.fn != nil {
+				return []*node{callee}
+			}
+		}
+	}
 	if c == nil || c.called == nil || c.called.Pkg() == nil || !report.InModule(c.called.Pkg().Path()) {
 		return nil
 	}

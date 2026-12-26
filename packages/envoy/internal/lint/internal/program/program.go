@@ -173,6 +173,7 @@ type Function struct {
 	Derives        []Selector
 	Works          []Work
 	Names          []string
+	PinSent        []Text
 }
 
 // CensusSite is one place of a function's own body the capability census reads.

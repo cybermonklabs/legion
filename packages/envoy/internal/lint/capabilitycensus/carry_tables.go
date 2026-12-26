@@ -57,6 +57,7 @@ var carryTranslations = map[SiteKey]Translation{
 		"a value that outlives the request, a channel, an escaping closure, context.WithValue), and only a pinned function can add such a store, so that " +
 		"edit fails the entry",
 		Later: "api.patchLabelsMergeRefusal", Code: "6581e1c05ed826f4", Holds: map[string]string{
+			"access.CredentialCovers":                                 "4fcd8cde17c93cb1",
 			"api.ParentStatusRule.On":                                 "cdc1fa42307decc6",
 			"api.ParentStatusRule.holds":                              "49e457f5fa444a28",
 			"api.ParentStatusRule.reach":                              "b0e20b74eeed606b",
@@ -81,6 +82,8 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.plannedIssue.open":                                   "81b04c91479b932f",
 			"api.projectControllerMatches":                            "af146a8e3df78b67",
 			"api.projectStatusControllerMatches":                      "5082a3fb1df1025e",
+			"api.queryer.Query":                                       "364fb355531118cb",
+			"api.queryer.QueryRow":                                    "a57d1fb1ffed7c51",
 			"api.readChildStatusScope":                                "22a3b78eca291999",
 			"api.readRuleSubtrees":                                    "bf0a52149007c437",
 			"api.readStatusController":                                "ffcebf62407e6340",
@@ -114,7 +117,10 @@ var carryTranslations = map[SiteKey]Translation{
 			"boardrank.readRun":                                       "d24082fa1d3c50c1",
 			"boardrank.scanPosition":                                  "b2f5a4bf51656a3b",
 			"bus.consumerReplyWitness.Value":                          "da0b5ac055f3ebef",
+			"clock.Clock.Now":                                         "e7fa9d6ca59be659",
 			"inbox.Record.Scan":                                       "0b8685037a107dd2",
+			"model.Credential.Holds":                                  "91622e30a80d6670",
+			"model.Credential.IsPerson":                               "598b772f0d6685f1",
 			"poolguard.Check":                                         "4991905434ae0223",
 			"poolguard.Hold":                                          "d91f19b0448e6988",
 			"poolguard.HoldsPooledConnection":                         "79b0a47d8b7b88f8",
@@ -188,6 +194,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.projectControllerMatches":                       "af146a8e3df78b67",
 			"api.projectP0ControllerMatches":                     "c9f3c4ff06ac0b8e",
 			"api.projectStatusControllerMatches":                 "5082a3fb1df1025e",
+			"api.queryer.QueryRow":                               "a57d1fb1ffed7c51",
 			"api.readChildStatusScope":                           "22a3b78eca291999",
 			"api.readPriorityMove":                               "a5e63ca20b6a2491",
 			"api.readStatusController":                           "ffcebf62407e6340",
@@ -210,11 +217,15 @@ var carryTranslations = map[SiteKey]Translation{
 			"asof.refuse":                                        "bf9587727c99119e",
 			"asof.shadowList":                                    "61079a35d7bbd227",
 			"bus.consumerReplyWitness.Value":                     "da0b5ac055f3ebef",
+			"docs.API.Join":                                      "4e4ee03eafa55e35",
+			"docs.API.SettleIssueDocuments":                      "6ba819712bf2372f",
 			"docs.Ledger.Discard":                                "aacb4d7cb0d2c53e",
 			"docs.LoggedError":                                   "3d5b2b6bbcbefaa2",
 			"docs.Service.Join":                                  "8668e9e132cb631c",
 			"docs.withLedger":                                    "00cf7c921499231b",
 			"inbox.Record.Scan":                                  "0b8685037a107dd2",
+			"model.Credential.Holds":                             "91622e30a80d6670",
+			"model.Credential.IsPerson":                          "598b772f0d6685f1",
 			"poolguard.Check":                                    "4991905434ae0223",
 			"poolguard.HoldsPooledConnection":                    "79b0a47d8b7b88f8",
 			"store.Pool.QueryRow":                                "9ee6db83bf0751f0",
@@ -497,7 +508,7 @@ var carryResults = map[SiteKey]ResultCarry{
 	{Function: "api.server.judgeResultRecord", Form: "api.prepareHeadCIRecords", Ordinal: 1}: {Reason: "prepareHeadCIRecords calls no CI reader: it returns " +
 		"a bucket with a problem for an invalid repository, a nil reader or no pull requests, and otherwise an empty settled bucket. The judge " +
 		"returns refuseLegacyCIAbsence's error for a bucket with a problem before the external-reader at-call; headCIRecords.job preserves that " +
-		"problem, and no other part of the prepared bucket is read before the at-call"},
+		"problem, and no other part of the prepared bucket is read before the at-call", Code: "30f078099a504409"},
 }
 
 var carryRewrites = map[SiteKey]CarryEntry{

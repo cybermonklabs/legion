@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -54,7 +55,7 @@ func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
 
 func commentScopeWalk(start string, visible scopeVisibility) string {
 	ownVisible, specVisible, commentVisible := commentStepTests(visible)
-	step := commentOwnScope + `, ` + ownVisible + `, c.reply_to, cs.id, case when c.reply_to is null and own.id is null then ` + specVisible + ` end`
+	step := fmt.Sprintf(`%s, %s, c.reply_to, cs.id, case when c.reply_to is null and own.id is null then %s end`, commentOwnScope, ownVisible, specVisible)
 	return `walk (depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible, path) as (
 			select 1, c.id, ` + step + `, array[c.id]
 			from comments c ` + commentStepJoins + `

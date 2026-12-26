@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 
@@ -172,11 +173,24 @@ func (s *Sink) SentTexts(at func(token.Pos) Pos) []SentText {
 }
 
 func (s *Sink) pinSentTexts() []Text {
+	return s.literalPinSent(nil)
+}
+
+// LiteralPinSent is the statement dependencies of literal, with captures read in s and
+// literal-local parameters kept opaque rather than indexed as parameters of s.
+func (s *Sink) LiteralPinSent(literal *ast.FuncLit) []Text {
+	return s.literalPinSent(literal)
+}
+
+func (s *Sink) literalPinSent(target *ast.FuncLit) []Text {
 	var sent []Text
 	ast.Inspect(s.body, func(visited ast.Node) bool {
 		literal, ok := visited.(*ast.FuncLit)
 		if !ok {
 			return true
+		}
+		if target != nil && (literal.Pos() > target.Pos() || literal.End() < target.End()) {
+			return false
 		}
 		signature, _ := s.info.TypeOf(literal).(*types.Signature)
 		nested := NewSink(s.info, literal.Body, signature)
@@ -191,14 +205,21 @@ func (s *Sink) pinSentTexts() []Text {
 			}
 		}
 		var texts []Text
-		for _, statement := range nested.SentTexts(func(token.Pos) Pos { return Pos{} }) {
-			text := statement.Text
-			bind(&text)
-			texts = append(texts, text)
+		if target == nil || literal == target {
+			built := nested.Built()
+			texts = append(texts, built...)
+			for _, statement := range nested.SentTexts(func(token.Pos) Pos { return Pos{} }) {
+				if slices.ContainsFunc(built, func(text Text) bool { return reflect.DeepEqual(text, statement.Text) }) {
+					continue
+				}
+				texts = append(texts, statement.Text)
+			}
+			texts = append(texts, nested.pinSentTexts()...)
+		} else {
+			texts = append(texts, nested.literalPinSent(target)...)
 		}
-		for _, text := range nested.pinSentTexts() {
-			bind(&text)
-			texts = append(texts, text)
+		for index := range texts {
+			bind(&texts[index])
 		}
 		captures := map[*types.Var]bool{}
 		dependencies := Text{Kind: TextDeps, Of: texts}
@@ -220,7 +241,8 @@ func (s *Sink) pinSentTexts() []Text {
 					return true
 				}
 				variable, ok := s.info.Uses[ident].(*types.Var)
-				if !ok || captures[variable] || packageLevel(variable) || variable.Pos() >= literal.Pos() || variable.Pos() < s.body.Pos() ||
+				if !ok || captures[variable] || packageLevel(variable) || variable.Pos() >= literal.Pos() ||
+					variable.Pos() < s.body.Pos() && !slices.Contains(s.params, variable) ||
 					!unresolved["the variable "+variable.Name()] && !unresolved["the captured string collection "+variable.Name()] {
 					return true
 				}
@@ -274,7 +296,6 @@ func Pieces(root ast.Node) []string {
 }
 
 func (b *builder) recordAssignedVars() {
-	declarations := NewSink(b.pass.TypesInfo, &ast.BlockStmt{}, nil)
 	aliases := map[*types.Var][]*types.Var{}
 	for _, file := range b.sources {
 		for _, declared := range file.Decls {
@@ -342,7 +363,7 @@ func (b *builder) recordAssignedVars() {
 			}
 			ast.Inspect(declared, func(visited ast.Node) bool {
 				if x, ok := visited.(*ast.UnaryExpr); ok && x.Op == token.AND {
-					add(declarations.rootVar(x.X))
+					add(collectionAlias(b.pass.TypesInfo, x.X))
 				}
 				return true
 			})

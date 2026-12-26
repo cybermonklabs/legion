@@ -3,6 +3,7 @@ package capabilitycensus
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"go/ast"
 	"go/types"
 	"maps"
 	"reflect"
@@ -219,6 +220,10 @@ func (code *builtCode) statementCode(fn *program.TextFunc, lines map[string]bool
 	if fn.Code == "" || len(code.unread[fn.Name]) > 0 {
 		return false
 	}
+	return code.statementDependencies(fn, lines)
+}
+
+func (code *builtCode) statementDependencies(fn *program.TextFunc, lines map[string]bool) bool {
 	for _, text := range fn.Built {
 		if _, unread := code.followFrom(fn, text, lines, false); len(unread) > 0 {
 			return false
@@ -374,9 +379,17 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 			for _, returned := range callee.Returns {
 				visit(entered, returned)
 			}
-			if len(callee.PinSent) > 0 {
+			if len(callee.Built) > 0 || len(callee.Sent) > 0 || len(callee.PinSent) > 0 {
 				kept, failed, held := len(others), len(unpinned), seen
 				seen = map[string]bool{}
+				for _, built := range callee.Built {
+					visit(entered, built)
+				}
+				for _, sent := range callee.Sent {
+					if !slices.ContainsFunc(callee.Built, func(text program.Text) bool { return reflect.DeepEqual(text, sent.Text) }) {
+						visit(entered, sent.Text)
+					}
+				}
 				for _, sent := range callee.PinSent {
 					visit(entered, sent)
 				}
@@ -662,20 +675,53 @@ func literalPinFault(pin string, now []string, field string) string {
 func (c *checker) literalCode(n *node) string {
 	var own string
 	var names []string
+	var sent []program.Text
+	var declaring string
 	switch {
 	case n.lit != nil:
 		sig, _ := c.pass.TypesInfo.TypeOf(n.lit).(*types.Signature)
 		own, names = program.LiteralCode(c.pass.Fset, n.lit), program.NamedDeclarations(c.pass.TypesInfo, n.lit.Body, sig)
+		if n.declaring != nil {
+			declaring = textName(n.declaring)
+			sent = c.sinkOf(n.declaring).LiteralPinSent(n.lit)
+		} else if n.fn != nil {
+			sent = n.fn.Function.PinSent
+		} else {
+			sink := program.NewSink(c.pass.TypesInfo, &ast.BlockStmt{Lbrace: n.lit.Pos(), List: []ast.Stmt{&ast.ExprStmt{X: n.lit}}, Rbrace: n.lit.End()}, nil)
+			sink.ReadBodies(func(fn *types.Func) *ast.BlockStmt {
+				if declared := c.byObject[fn]; declared != nil {
+					return declared.body
+				}
+				return nil
+			})
+			sent = sink.LiteralPinSent(n.lit)
+		}
 	case n.fn != nil && n.fn.Function.Name == "":
-		own, names = n.fn.Function.Code, n.fn.Function.Names
+		own, names, sent = n.fn.Function.Code, n.fn.Function.Names, n.fn.Function.PinSent
+		if n.fn.Declaring != nil {
+			declaring = n.fn.Declaring.Package.Path + "." + n.fn.Declaring.Function.Name
+		}
 	default:
 		return ""
 	}
-	if len(names) == 0 {
-		return own
+	if own == "" {
+		return ""
 	}
 	if c.code == nil {
 		c.code = newBuiltCode(c.prog)
 	}
-	return c.code.withNames("literal", own, names)
+	lines := map[string]bool{"literal " + own: true}
+	in := &program.TextFunc{Name: declaring, Code: own, PinSent: sent}
+	for _, name := range names {
+		if _, unread := c.code.followFrom(in, program.Text{Kind: program.TextDecl, Name: name}, lines, false); len(unread) > 0 {
+			return ""
+		}
+	}
+	if !c.code.statementDependencies(in, lines) {
+		return ""
+	}
+	if len(lines) == 1 {
+		return own
+	}
+	return linesHash(lines)
 }

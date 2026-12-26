@@ -255,6 +255,20 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 			functions: []string{apiTree + ".callbackNestedOuter"},
 			leaves:    []string{"the package-level variable " + apiTree + ".callbackInnerQuery, which a function of the module assigns"},
 			want:      "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
+		{name: "nested-direct-invalid-supplier", extra: "\nvar callbackInnerQuery = \"select 1\"\nvar callbackInnerAlias = &callbackInnerQuery\n" +
+			"func callbackInnerSQL() string { return callbackInnerQuery }\n" +
+			"func callbackNestedOuter() string { return callbackNestedInner() }\n" +
+			"func callbackNestedInner() string {\n\tvar q interface { Exec(context.Context, string) (int, error) }\n" +
+			"\t_, _ = q.Exec(context.Background(), callbackInnerSQL())\n\treturn \"true\"\n}\n",
+			functions: []string{apiTree + ".callbackNestedOuter"},
+			want:      "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
+		{name: "nested-direct-unpinnable-supplier", extra: "\nfunc callbackParts() (string, []string) { return \"\", []string{\"true\"} }\n" +
+			"func callbackInnerSQL() string { _, arms := callbackParts(); return strings.Join(arms, \",\") }\n" +
+			"func callbackNestedOuter() string { return callbackNestedInner() }\n" +
+			"func callbackNestedInner() string {\n\tvar q interface { Exec(context.Context, string) (int, error) }\n" +
+			"\t_, _ = q.Exec(context.Background(), callbackInnerSQL())\n\treturn \"true\"\n}\n",
+			functions: []string{apiTree + ".callbackNestedOuter"},
+			want:      "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
 		{name: "invalid-hash-only-supplier", extra: "\nvar callbackOuterAlias = &callbackPredicate\nfunc callbackOuter() func() string { return func() string {\n" +
 			"\tvar q interface { Exec(context.Context, string) (int, error) }\n\t_, _ = q.Exec(context.Background(), callbackPredicate)\n\treturn \"true\"\n} }\n",
 			functions: []string{apiTree + ".callbackOuter"}, want: "whose dependencies the census cannot pin"},
@@ -534,6 +548,7 @@ func TestCarryPinsFindNamedCodeWithoutARecordedFunction(t *testing.T) {
 		{name: "m.emptyText"},
 		{name: "m.emptyHash"},
 		{name: "m.missing"},
+		{name: "m.text.Check"},
 		{name: "ambiguous.run"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

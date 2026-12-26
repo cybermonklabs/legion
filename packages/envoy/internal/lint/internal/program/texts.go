@@ -284,7 +284,11 @@ func (s *Sink) callText(c *ast.CallExpr, seen map[*types.Var]bool) Text {
 		}
 		called := Text{Kind: TextCall, Name: TextName(fn)}
 		for _, argument := range c.Args {
-			called.Of = append(called.Of, s.text(argument, seen))
+			if held := s.info.TypeOf(argument); held != nil && stringCollection(held) {
+				called.Of = append(called.Of, s.collectionSource(argument, seen))
+			} else {
+				called.Of = append(called.Of, s.text(argument, seen))
+			}
 		}
 		return called
 	}
@@ -755,7 +759,12 @@ func (b *builder) recordDeclarations(declared *ast.GenDecl) {
 				}
 				pieces = Pieces(value.Values[index])
 			} else if len(value.Values) > 0 {
-				text = Text{Kind: TextOther, Name: "a value of a call with more than one result"}
+				if stringCollection(object.Type()) && len(value.Values) == 1 {
+					text = sink.collectionSource(value.Values[0], map[*types.Var]bool{})
+					pieces = Pieces(value.Values[0])
+				} else {
+					text = Text{Kind: TextOther, Name: "a value of a call with more than one result"}
+				}
 			}
 			b.pkg.Declarations = append(b.pkg.Declarations, TextDeclaration{Name: objectName(object), Code: code, Var: declared.Tok == token.VAR, Value: text, Pieces: pieces})
 		}
@@ -896,6 +905,23 @@ func (s *Sink) collectionSource(expression ast.Expr, seen map[*types.Var]bool) T
 						add(store.Values[0])
 					}
 				}
+				if len(store.Values) == len(store.Names) {
+					for index, value := range store.Values {
+						source := root(value)
+						held := s.info.TypeOf(value)
+						if !aliases[source] || held == nil {
+							continue
+						}
+						if _, basic := held.Underlying().(*types.Basic); basic {
+							continue
+						}
+						target := root(store.Names[index])
+						if target == nil || packageLevel(target) || !aliases[target] {
+							text.Of = append(text.Of, Text{Kind: TextOther, Name: "the store of the local string collection " + variable.Name(),
+								Unpinned: true, Of: []Text{s.collectionSource(value, seen)}})
+						}
+					}
+				}
 			case *ast.SendStmt:
 				if aliases[root(store.Value)] {
 					text.Of = append(text.Of, Text{Kind: TextOther, Name: "the send of the local string collection " + variable.Name(), Unpinned: true})
@@ -1000,15 +1026,7 @@ func (s *Sink) collectionSource(expression ast.Expr, seen map[*types.Var]bool) T
 		if fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "slices" && (fn.Name() == "Clone" || fn.Name() == "Clip") && len(x.Args) == 1 {
 			return s.collectionSource(x.Args[0], seen)
 		}
-		called := s.text(x, seen)
-		if called.Kind == TextCall {
-			for index, argument := range x.Args {
-				if held := s.info.TypeOf(argument); held != nil && stringCollection(held) {
-					called.Of[index] = s.collectionSource(argument, seen)
-				}
-			}
-		}
-		return called
+		return s.text(x, seen)
 	default:
 		return s.text(expression, seen)
 	}
@@ -1041,6 +1059,12 @@ func collectionAlias(info *types.Info, expression ast.Expr) *types.Var {
 		case *ast.TypeAssertExpr:
 			expression = x.X
 		case *ast.CallExpr:
+			if fun, ok := ast.Unparen(x.Fun).(*ast.Ident); ok {
+				if builtin, ok := info.Uses[fun].(*types.Builtin); ok && builtin.Name() == "append" && len(x.Args) > 0 {
+					expression = x.Args[0]
+					continue
+				}
+			}
 			if len(x.Args) != 1 {
 				return nil
 			}
@@ -1169,6 +1193,17 @@ func (s *Sink) collectionReadOnlyCall(c *ast.CallExpr, aliases map[*types.Var]bo
 					variable := collectionAlias(s.info, target)
 					if variable == nil || packageLevel(variable) || !shared[variable] {
 						readOnly = false
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			if len(x.Values) == len(x.Names) {
+				for index, value := range x.Values {
+					if escaped(value) {
+						variable := collectionAlias(s.info, x.Names[index])
+						if variable == nil || packageLevel(variable) || !shared[variable] {
+							readOnly = false
+						}
 					}
 				}
 			}

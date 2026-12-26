@@ -242,6 +242,280 @@ var joined = "'" + strings.Join(Kinds(), "', '") + "'"
 	}
 }
 
+func TestCollectionProducersKeepProofFailuresAndSupplierOrigins(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/collectionproofs"
+	pkg := collectionSummary(t, path, `package collectionproofs
+
+import (
+	"slices"
+	"strings"
+)
+
+const title = "title"
+
+func fill(arms []string) { arms[0] = "login" }
+func parts() (string, []string) { return "label", []string{title} }
+func join(arms []string) string { return strings.Join(arms, ",") }
+func identity(arms []string) []string { return arms }
+
+func mutated() string {
+	arms := []string{title}
+	fill(arms)
+	return join(arms)
+}
+
+func tuple() string {
+	_, arms := parts()
+	return join(arms)
+}
+
+func collectionResult() []string {
+	arms := []string{title}
+	fill(arms)
+	return identity(arms)
+}
+
+func pointerFill(arms []string) {
+	var view = (*[1]string)(arms)
+	view[0] = "login"
+}
+
+func pointerHelper() []string {
+	arms := []string{title}
+	pointerFill(arms)
+	return arms
+}
+
+func pointerLocal() []string {
+	arms := []string{title}
+	var view = (*[1]string)(arms)
+	view[0] = "login"
+	return arms
+}
+
+func appended() []string {
+	arms := []string{title}
+	view := append(arms[:0], title)
+	fill(view)
+	return arms
+}
+
+func cloned() []string {
+	arms := []string{title}
+	view := slices.Clone(arms)
+	fill(view)
+	return arms
+}
+
+func observed(arms []string) string {
+	if slices.Contains(arms, title) { return title }
+	return ""
+}
+
+func readonly() string {
+	arms := []string{title}
+	_ = observed(arms)
+	return join(arms)
+}
+
+func opaque(arms []string) string { return join(arms) }
+
+func quote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+}
+
+func QuoteLiterals(values []string) string {
+	quoted := make([]string, len(values))
+	for index, value := range values { quoted[index] = quote(value) }
+	return strings.Join(quoted, ",")
+}
+
+func quoted() string {
+	arms := []string{title}
+	return QuoteLiterals(arms)
+}
+
+func targetArms(excludeKinds []string) []string {
+	arms := []string{title}
+	if slices.Contains(excludeKinds, "login") { arms = append(arms, "other") }
+	return arms
+}
+
+func excluded(excludeKinds []string) string {
+	arms := targetArms(excludeKinds)
+	arms = append(arms, targetArms(excludeKinds)...)
+	return join(arms)
+}
+`)
+	functions := map[string]program.TextFunc{}
+	for _, fn := range pkg.Texts {
+		functions[strings.TrimPrefix(fn.Name, path+".")] = fn
+	}
+	for _, row := range []struct {
+		name, supplier string
+		hard           bool
+	}{
+		{"mutated", "fill", true},
+		{"tuple", "parts", true},
+		{"collectionResult", "fill", true},
+		{"pointerHelper", "pointerFill", true},
+		{"pointerLocal", "", true},
+		{"appended", "fill", true},
+		{"cloned", "", false},
+		{"readonly", "join", false},
+		{"opaque", "join", false},
+		{"quoted", "QuoteLiterals", false},
+		{"excluded", "targetArms", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fn, found := functions[row.name]
+			if !found || len(fn.Returns) == 0 {
+				t.Fatalf("%s has no returned text summary", row.name)
+			}
+			var hard, origin bool
+			var visit func(program.Text)
+			visit = func(text program.Text) {
+				hard = hard || text.Unpinned
+				origin = origin || text.Kind == program.TextCall && text.Name == path+"."+row.supplier
+				for _, child := range text.Of {
+					visit(child)
+				}
+			}
+			for _, returned := range fn.Returns {
+				visit(returned)
+			}
+			if hard != row.hard {
+				t.Errorf("%s keeps hard failure %t, want %t: %#v", row.name, hard, row.hard, fn.Returns)
+			}
+			if row.supplier != "" && !origin {
+				t.Errorf("%s drops supplier %s: %#v", row.name, row.supplier, fn.Returns)
+			}
+		})
+	}
+	t.Run("opaque parameter", func(t *testing.T) {
+		returned := functions["opaque"].Returns
+		if len(returned) != 1 || returned[0].Kind != program.TextCall || len(returned[0].Of) != 1 {
+			t.Fatalf("opaque does not retain its joining call and actual: %#v", returned)
+		}
+		actual := returned[0].Of[0]
+		if actual.Kind != program.TextParam || actual.Value != 0 || actual.Unpinned {
+			t.Errorf("the read-only runtime collection is not ordinary parameter 0: %#v", actual)
+		}
+	})
+}
+
+func TestPackageCollectionInitializersKeepSuppliersAndEscapedStorage(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/collectioninitializers"
+	pkg := collectionSummary(t, path, `package collectioninitializers
+
+import "slices"
+
+type kinds []string
+const title = "title"
+func parts() (string, []string) { return "label", []string{title} }
+func onlyParts() (bool, []string) { return true, []string{title} }
+var _, tupleValues = parts()
+var _, onlyValues = onlyParts()
+
+var appendedValues = [...]string{title}
+var appendedView = append(appendedValues[:0], title)
+var _ = copy(appendedView, []string{"login"})
+
+var clippedValues = [...]string{title}
+var clippedAddress = &slices.Clip(clippedValues[:])[0]
+var convertedValues = [...]string{title}
+var convertedAddress = &kinds(convertedValues[:])[0]
+var localValues = [...]string{title}
+var localChange = func() bool {
+	p := &slices.Clip(localValues[:])[0]
+	change(p)
+	return true
+}()
+
+var clonedValues = [...]string{title}
+var clonedView = slices.Clone(clonedValues[:])
+var _ = copy(clonedView, []string{"login"})
+var clonedAddressValues = [...]string{title}
+var clonedAddress = &slices.Clone(clonedAddressValues[:])[0]
+
+func change(p *string) { *p = "login" }
+func changeGlobals() {
+	change(clippedAddress)
+	change(convertedAddress)
+	change(clonedAddress)
+}
+`)
+	for _, row := range []struct {
+		name, supplier string
+		hard           bool
+	}{
+		{"tupleValues", "parts", true},
+		{"onlyValues", "onlyParts", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			index := slices.IndexFunc(pkg.Declarations, func(declared program.TextDeclaration) bool { return declared.Name == path+"."+row.name })
+			if index < 0 {
+				t.Fatalf("the package keeps no declaration of %s", row.name)
+			}
+			value := pkg.Declarations[index].Value
+			var hard, origin bool
+			var visit func(program.Text)
+			visit = func(text program.Text) {
+				hard = hard || text.Unpinned
+				origin = origin || text.Kind == program.TextCall && text.Name == path+"."+row.supplier
+				for _, child := range text.Of {
+					visit(child)
+				}
+			}
+			visit(value)
+			if hard != row.hard || !origin {
+				t.Errorf("%s keeps hard failure %t and supplier %s %t, want hard %t and the supplier: %#v",
+					row.name, hard, row.supplier, origin, row.hard, value)
+			}
+		})
+	}
+	for _, name := range []string{"appendedValues", "appendedView", "clippedValues", "convertedValues", "localValues", "clonedView"} {
+		t.Run(name+" assigned", func(t *testing.T) {
+			if !slices.Contains(pkg.AssignedVars, path+"."+name) {
+				t.Errorf("initializer mutation or address escape omits %s: %q", name, pkg.AssignedVars)
+			}
+		})
+	}
+	for _, name := range []string{"clonedValues", "clonedAddressValues"} {
+		t.Run(name+" independent", func(t *testing.T) {
+			if slices.Contains(pkg.AssignedVars, path+"."+name) {
+				t.Errorf("mutation of an independent clone marks %s assigned: %q", name, pkg.AssignedVars)
+			}
+		})
+	}
+}
+
+func collectionSummary(t *testing.T, path, source string) *program.Package {
+	t.Helper()
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/collections.go": source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	var pkg *program.Package
+	analyzer := &analysis.Analyzer{Name: "collectionsummary", Doc: "reads collection producer dependencies", Requires: []*analysis.Analyzer{program.Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			for _, each := range pass.ResultOf[program.Analyzer].(*program.Result).Summary.Packages {
+				if each.Path == path {
+					pkg = each
+				}
+			}
+			return nil, nil
+		}}
+	analysistest.Run(t, dir, analyzer, path)
+	if pkg == nil {
+		t.Fatal("the analyzer produced no collection package summary")
+	}
+	return pkg
+}
+
 func TestEachFieldAndMapATextTakesIsKept(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), fieldTexts, "github.com/sjawhar/envoy/internal/fields")

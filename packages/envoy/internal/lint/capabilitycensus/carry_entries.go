@@ -528,12 +528,16 @@ func (c *checker) declaredFunc(name string) *types.Func {
 		seen[pkg] = true
 		if pkg.Name() == pkgName && report.InModule(pkg.Path()) {
 			object := pkg.Scope().Lookup(typeName)
-			if declared, ok := object.(*types.TypeName); ok && isMethod {
-				receiver := declared.Type()
-				if !types.IsInterface(receiver) {
-					receiver = types.NewPointer(receiver)
+			if isMethod {
+				declared, ok := object.(*types.TypeName)
+				object = nil
+				if ok {
+					receiver := declared.Type()
+					if !types.IsInterface(receiver) {
+						receiver = types.NewPointer(receiver)
+					}
+					object, _, _ = types.LookupFieldOrMethod(receiver, true, pkg, method)
 				}
-				object, _, _ = types.LookupFieldOrMethod(receiver, true, pkg, method)
 			}
 			if fn, ok := object.(*types.Func); ok {
 				fn = fn.Origin()

@@ -632,7 +632,7 @@ func keyWriters(prog *program.Program, pkgs []*program.Package, api, read map[st
 			for _, c := range fn.Calls {
 				for _, argument := range c.Call.Funcs {
 					for _, from := range argument.From {
-						if api[fn.Package.Path] && (from.Kind == program.ReadVariadic || from.Kind == program.ReadCapture || from.Kind == program.ReadEither) {
+						if api[fn.Package.Path] && (from.Kind == program.ReadVariadic || from.Kind == program.ReadCapture || from.Kind == program.ReadEither || from.Kind == program.ReadUnread) {
 							eachVariadicSetter(prog, fn, from, func(frame *program.Func, param int) {
 								for callee := range c.Runs() {
 									for _, key := range writes(callee, argument.Index) {
