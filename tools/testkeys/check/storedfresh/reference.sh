@@ -20,12 +20,11 @@
 # programs of the window. The one reader kept by hand is the script targets' logs, which name
 # several programs in one test and which casecap identifies no Go variant of (refmap.py).
 #
-# TWO Jobs per commit, because the targets take their arguments in two ways. A target of the
-# standard Go macros runs its test binary through bazel/go/wrapper.sh, which passes its arguments
-# on, so `--test-arg -test.v` reaches the binary and its report holds every name. A target that
-# runs a script reads its own positional arguments (packages/envoy/scripts/forced-order-run.sh
-# takes five and then its packages), and forced-order.sh ends with usage on any `-*` it does not
-# know, so those run with no --test-arg.
+# ONE Job per commit, with no test argument. `.bazelrc` gives `--config=ci` the test environment
+# GO_TEST_WRAP_TESTV=1, so rules_go runs each Go test binary with -test.v=test2json and its
+# test.xml holds every test and subtest it ran (measured on the probe: alertrules_test, 25 cases,
+# 19 of them subtests, with no test argument). A `-test.v` of our own would reach a script target
+# as one of its own positional arguments, which `forced-order.sh` ends with usage on.
 #
 # The build runner refuses a label that is no test rule, and refuses the whole Job before any test
 # runs, so one such word would cost the reference of every program of the commit. Each refusal
@@ -68,7 +67,7 @@ fi
 # The runner refuses such a word and makes no Job, so each is dropped here and the programs that
 # have nothing left are named; compare.py reports them incomplete, and the others still run.
 bad=()
-for kind in go script; do
+for kind in all; do
 	list=$W/bazel/$commit/labels.$kind
 	[ -s "$list" ] && continue
 	: >"$list"
@@ -77,8 +76,7 @@ for kind in go script; do
 		# and a row with an empty field is read one field short: the kind of a row that names
 		# no target would arrive in the labels. The unit separator is no whitespace, so each
 		# field keeps its place, empty or not.
-		IFS=$'\x1f' read -r _ _ row_labels _ row_kind <<<"${row//$'\t'/$'\x1f'}"
-		[ "${row_kind:-go}" = "$kind" ] || continue
+		IFS=$'\x1f' read -r _ _ row_labels _ _ <<<"${row//$'\t'/$'\x1f'}"
 		for label in $row_labels; do
 			if [[ $label =~ ^//[A-Za-z0-9._+/-]+:[A-Za-z0-9._+/=,@~-]+$ ]]; then
 				echo "$label" >>"$list"
@@ -92,7 +90,7 @@ done
 if ((${#bad[@]})); then
 	say "${#bad[@]} word(s) of $labels_file are no Bazel label, so no Job runs them: ${bad[*]}"
 fi
-say "$commit: ${#rows[@]} program(s), $(wc -l <"$W/bazel/$commit/labels.go") go label(s), $(wc -l <"$W/bazel/$commit/labels.script") script label(s)"
+say "$commit: ${#rows[@]} program(s), $(wc -l <"$W/bazel/$commit/labels.all") label(s) in one Job"
 
 # leg <kind>: the Job of one kind of target, with every refused label dropped and the Job started
 # again. Writes $W/bazel/$commit/artifacts.<kind>.tar.gz, or leaves it absent.
@@ -112,8 +110,8 @@ leg() {
 		((${#labels[@]})) || { say "$commit $kind: no label is left to run"; return 1; }
 		args=()
 		for label in "${labels[@]}"; do args+=(--bazel "$label"); done
+		# No --test-arg of ours: the ci configuration already runs each Go test binary verbosely.
 		extra=()
-		[ "$kind" != go ] || extra=(--test-arg -test.v)
 		log=$W/logs/bazel-$kind-$commit.$try.log
 		say "$commit $kind: Job $try over ${#labels[@]} label(s)"
 		"$runner" --owner "${SF_OWNER:-sami}" --project "${SF_PROJECT:-infra}" --ref "$commit" \
@@ -174,7 +172,7 @@ invocation() { # BEP OUT
 }
 
 failed=0
-for kind in go script; do
+for kind in all; do
 	tree=$W/bazel/$commit/tree.$kind
 	if ! leg "$kind"; then
 		say "$commit: the $kind leg made no archive; every program it would answer is incomplete"
@@ -196,16 +194,23 @@ for kind in go script; do
 		{ say "$commit $kind: $(cat "$testlogs/INVOCATION" 2>/dev/null)"; failed=$((failed + 1)); continue; }
 	observations=$W/bazel/$commit/observations.$kind.json
 	configuration="bazel test --config=ci --nocache_test_results"
-	[ "$kind" != go ] || configuration="$configuration --test_arg=-test.v"
+	# What this gathering itself could not read. Without the file, observe of #14272's head adds
+	# an unknown item of its own and the observations are no reference.
+	: >"$W/bazel/$commit/unreadable.txt"
+	sed -E 's/^/a label this commit has no test rule of: /' "$W/bazel/$commit/refused.$kind" \
+		>>"$W/bazel/$commit/unreadable.txt" 2>/dev/null || true
 	python3 "$inventory/tools/inventory/cli.py" observe --bep "$bep" --testlogs "$testlogs" \
 		--plan "$plan" --commit "$commit" --configuration "$configuration" --role reference \
-		--run-id "storedfresh-$kind-${commit:0:12}" --out "$observations" \
+		--unreadable "$W/bazel/$commit/unreadable.txt" \
+		--run-id "storedfresh-${commit:0:12}" --out "$observations" \
 		>"$W/logs/observe-$kind-$commit.out" 2>&1
 	say "$commit $kind: observe exited $? over $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d["targets"]), "target(s),", len(d["unknown"]), "unknown item(s)")' "$observations" 2>/dev/null || echo "no observations")"
 	[ -s "$observations" ] || { say "$commit $kind: observe wrote nothing"; failed=$((failed + 1)); continue; }
-	python3 "$here/refmap.py" --observations "$observations" --labels "$labels_file" \
-		--tree "$tree" --commit "$commit" --workdir "$W" --kind "$kind"
-	[ $? -le 1 ] || failed=$((failed + 1))
+	for rows_of in go script; do
+		python3 "$here/refmap.py" --observations "$observations" --labels "$labels_file" \
+			--tree "$tree" --commit "$commit" --workdir "$W" --kind "$rows_of"
+		[ $? -le 1 ] || failed=$((failed + 1))
+	done
 done
 
 say "$commit: the reference is made; $failed leg(s) of it are not whole"

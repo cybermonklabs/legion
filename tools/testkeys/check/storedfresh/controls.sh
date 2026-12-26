@@ -125,7 +125,7 @@ build_tool() { # name sed-expression
 last_one() { # NAME
 	[ "${SF_ONLY:-}" = "$1" ] || return 0
 	say "SF_ONLY=$1: this run stops after it; $fired fired or stayed quiet as required, $missed did not"
-	printf 'only %s: fired %s, missed %s\n' "$1" "$fired" "$missed" >"$D/controls.result"
+	printf 'only %s of ref %s: fired %s, missed %s\n' "$1" "$(git -C "$root" rev-parse HEAD)" "$fired" "$missed" >"$D/controls.result"
 	publish result "$D/controls.result"
 	exit $((missed > 0))
 }
@@ -308,6 +308,8 @@ fire c5 $? "the row is incomplete, although the two sets of keys are equal"
 
 publish c5 "$D/c5.verdict"
 say "controls: $fired fired or stayed quiet as required, $missed did not"
-printf 'fired %s, missed %s\n' "$fired" "$missed" >"$D/controls.result"
+# The result names the commit the pod ran, so a reader can hold it to one run ref and to no
+# other: launch.sh refuses to start the arms, the reference or gotest without this line.
+printf 'ref %s: fired %s, missed %s\n' "$(git -C "$root" rev-parse HEAD)" "$fired" "$missed" >"$D/controls.result"
 publish result "$D/controls.result"
 exit $((missed > 0))

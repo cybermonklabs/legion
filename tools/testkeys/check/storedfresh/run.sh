@@ -70,8 +70,17 @@ else
 fi
 [ -x "$BIN" ] || { say "FATAL: no $BIN"; exit 70; }
 if [ ! -x "$W/bin/subtestnames" ]; then
-	(cd "$root/tools" && go build -o "$W/bin/subtestnames" ./testkeys/check/subtestnames) ||
-		{ say "FATAL: cannot build check/subtestnames"; exit 70; }
+	# A copy of check/subtestnames with one more column on each refusal, what the source says of
+	# the refused name: constant, computed or opaque (subtestnames-kind.patch). The judge needs it
+	# to tell a name the code computes, which has no key, from a constant name the scanner could
+	# not settle, which leaves its row incomplete. Every other column, and the JSON form, are the
+	# program's own. check/subtestnames on the tool branch stays as it is.
+	rm -rf "$W/scanner" && mkdir -p "$W/scanner" &&
+		cp "$root/tools/testkeys/check/subtestnames/main.go" "$W/scanner/" &&
+		patch --batch --forward --fuzz=0 -p4 -d "$W/scanner" <"$here/subtestnames-kind.patch" >"$W/logs/scanner-patch.out" &&
+		printf 'module subtestnames\n\ngo %s\n' "$(go env GOVERSION | sed -E 's/^go//; s/^([0-9]+\.[0-9]+).*/\1/')" >"$W/scanner/go.mod" &&
+		(cd "$W/scanner" && GOWORK=off GOFLAGS= go build -o "$W/bin/subtestnames" .) ||
+		{ say "FATAL: cannot build the copy of check/subtestnames"; cat "$W/logs/scanner-patch.out" 2>/dev/null; exit 70; }
 fi
 SCANNER=$W/bin/subtestnames
 say "tool under test: $BIN, from $(git -C "$root" rev-parse HEAD)"
@@ -190,8 +199,14 @@ inventory() { # commit dir variant tree cgo goflags...
 			>"$W/meta/$commit.$slug.$variant.deps"
 	echo "${PIPESTATUS[0]}" >"$W/meta/$commit.$slug.$variant.deps.status"
 
-	# The source-side list of names, which decides which of the names a run reports are constant.
-	"$SCANNER" "$pkgdir" >"$out.subtests" 2>"$out.subtests.err"
+	# The source-side list of names, which says which of the names a run reports the source fixes.
+	# It is of the variant's own build: a tagged variant compiles test files that the plain build
+	# leaves out, and the names in them are constant names of that variant and of no other. The
+	# scanner takes no build flag, but the `go list` it runs reads GOFLAGS.
+	local scanflags=""
+	case $variant in race*) scanflags=-race ;; esac
+	case $variant in *tags:*) scanflags="$scanflags -tags=${variant#*tags:}" ;; esac
+	(cd "$tree" && CGO_ENABLED=$cgo GOFLAGS=${scanflags# } "$SCANNER" "$pkgdir") >"$out.subtests" 2>"$out.subtests.err"
 	echo "$?" >"$out.subtests.status"
 
 	# The test binary of the commit and the names it lists. Its SHA-256 goes beside them, so a

@@ -5,7 +5,7 @@
 #   launch.sh rules <run ref> <commit>...
 #   launch.sh arms <run ref> <shards> [first] [last]
 #   launch.sh collect <run ref> <shards> <workdir>
-#   launch.sh reference <labels dir> <workdir> <commit>...
+#   launch.sh reference <run ref> <labels dir> <workdir> <commit>...
 #   launch.sh gotest <run ref> <workdir> <commit>...
 #
 # The run ref is the head of the tool with this harness on it. `controls` runs first. `rules` takes
@@ -14,7 +14,9 @@
 # shard; started again with the same ref and shards, it takes back each program that an earlier Job
 # stored and runs the rest. `reference` runs each commit's own test targets at that commit
 # (reference.sh), from <labels dir>/<commit>.labels.tsv, the targets that exist there, and reads
-# what they reported through tools/inventory; it needs SF_INVENTORY and SF_RULES.
+# what they reported through tools/inventory; it needs SF_INVENTORY and SF_RULES. `arms`,
+# `reference` and `gotest` start no Job unless the five negative controls have fired on that exact
+# run ref, which `gated` reads from the result controls.sh stored.
 #
 # This runs on the box that reaches the build service, not inside a Job.
 set -uo pipefail
@@ -32,6 +34,26 @@ failed=0
 wait_all() { # PID...
 	local pid
 	for pid in "$@"; do wait "$pid" || failed=$((failed + 1)); done
+}
+
+# gated REF: true where the five negative controls have fired on this exact run ref, from the
+# result controls.sh stored (`--store-key storedfresh-controls-<ref>`), which names the commit the
+# pod ran. The arms, the reference and gotest all pass through here: three times now a lead has
+# started the arms before the controls of the harness they ran, and a Job that cannot be started
+# is the only form of that rule the next lead cannot read past.
+gated() { # RUN-REF
+	local ref=$1 key line
+	[[ $ref =~ ^[0-9a-f]{40}$ ]] || { echo "FATAL: '$ref' is no full commit hash" >&2; return 1; }
+	key=gs://theorem-build-io/out/legion/scored/storedfresh-controls-${ref:0:12}/controls-result.txt
+	line=$(gcloud storage cat "$key" 2>/dev/null)
+	if [ "$line" = "ref $ref: fired 5, missed 0" ]; then
+		echo "the five controls of $ref fired: $key says \"$line\""
+		return 0
+	fi
+	echo "REFUSED: the five negative controls have not fired on $ref, so no Job of this call starts." >&2
+	echo "  $key says: ${line:-nothing is stored there}" >&2
+	echo "  run them first: launch.sh controls $ref <older> <newer> <program> [variant]" >&2
+	return 1
 }
 
 pids=()
@@ -61,6 +83,7 @@ rules)
 arms)
 	ref=${1:?$usage}
 	shards=${2:?$usage}
+	gated "$ref" || exit 75
 	for shard in $(seq "${3:-0}" "${4:-$((shards - 1))}"); do
 		"$runner" "${common[@]}" --ref "$ref" --cpus 8 --mem 24Gi --work-disk 64Gi \
 			--deadline 43200 --expect-secs 28800 --store-key "storedfresh-${ref:0:12}-$shard-of-$shards" \
@@ -110,10 +133,12 @@ collect)
 	echo "collected $taken program archive(s), and $(ls "$work/done" 2>/dev/null | wc -l) carry a done mark"
 	;;
 reference)
-	labels=${1:?$usage}
-	work=${2:?$usage}
-	shift 2
+	ref=${1:?$usage}
+	labels=${2:?$usage}
+	work=${3:?$usage}
+	shift 3
 	(($#)) || { echo "FATAL: no commit given" >&2; exit 64; }
+	gated "$ref" || exit 75
 	# lists.py writes one file per commit, named <commit>.labels.tsv, holding the targets that
 	# exist AT that commit. Every one is checked before any Job starts, so a missing list stops the
 	# call rather than leaving one commit's reference silently unmade.
@@ -135,6 +160,7 @@ gotest)
 	work=${2:?$usage}
 	shift 2
 	(($#)) || { echo "FATAL: no commit given" >&2; exit 64; }
+	gated "$ref" || exit 75
 	mkdir -p "$work" || exit 70
 	log=$logs/gotest-${ref:0:12}.log
 	"$runner" "${common[@]}" --ref "$ref" --cpus 8 --mem 16Gi --work-disk 64Gi \

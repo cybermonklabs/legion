@@ -245,7 +245,7 @@ expect "an edit to a file go list names nowhere, which the kept run skipped" PAS
 # A name keyed under a test whose names the scanner refuses is unresolved, never a failure.
 build "$W"
 for arm in kept fresh; do printf 'TestOne/dyn\tkey-dyn\n' >>"$W/results/$C2/$SLUG.plain.$arm.keys"; done
-printf '%s\t?TestOne\ta_test.go:9\ta loop decides how often it runs: n\n' "$DIR" >>"$W/inventory/$C2/$SLUG.plain.subtests"
+printf '%s\t?TestOne\ta_test.go:9\ta loop decides how often it runs: n\tcomputed\n' "$DIR" >>"$W/inventory/$C2/$SLUG.plain.subtests"
 expect "a name keyed under a test the scanner refuses" PASS "so unresolved: 1," "$W"
 
 build "$W"
@@ -272,20 +272,50 @@ printf '%s\t\t\tthe fixture gives it none\n' "$TARGET" >"$D/filters/$C2.filters.
 expect "a target that declares no filter" INCOMPLETE "declare no filter" "$W"
 filter '.*'
 
-# Every subtest name the executed run reports is accounted for: keyed (a constant name), computed
-# (the scanner names the site that computes it), or unresolved, which leaves the row incomplete.
-# The two worlds differ in one line, the scanner's refusal of TestOne.
+# Every subtest name is accounted for: keyed (a constant name of the scanner that the run reports),
+# computed (the site that computes it is shown), or the row is incomplete. The worlds below differ
+# in what the scanner says of one place, and in whether the run reports a name there.
+refused() { # test where why kind
+	printf '%s\t?%s\t%s\t%s\t%s\n' "$DIR" "$1" "$2" "$3" "$4" >>"$W/inventory/$C2/$SLUG.plain.subtests"
+}
 reported() { # the reference reports one more subtest of TestOne
 	printf '{"Action":"run","Test":"TestOne/dyn-7"}\n{"Action":"pass","Test":"TestOne/dyn-7"}\n' >>"$W/inventory/$C2/$SLUG.plain.run.jsonl"
 }
 build "$W"
 reported
-expect "a reported subtest neither constant nor named as computed" INCOMPLETE "neither a constant name nor named as computed" "$W"
+expect "a reported subtest under no refusal" INCOMPLETE "('TestOne/dyn-7', 'under no refusal of the scanner')" "$W"
 
 build "$W"
 reported
-printf '%s\t?TestOne\ta_test.go:9\ta loop decides its names: n\n' "$DIR" >>"$W/inventory/$C2/$SLUG.plain.subtests"
-expect "a reported subtest the scanner says the code computes" PASS "('TestOne/dyn-7', 'a_test.go:9" "$W"
+refused TestOne a_test.go:9 'a loop decides how often it runs: n' computed
+expect "a reported subtest whose computing site is shown" PASS "('TestOne/dyn-7', 'TestOne at a_test.go:9 (a loop" "$W"
+
+build "$W"
+reported
+refused TestOne a_test.go:9 'a condition decides whether it runs: "dyn-7"' constant
+expect "a reported constant name the scanner refuses" INCOMPLETE "refuses 1 constant subtest name(s): ['TestOne at a_test.go:9" "$W"
+
+build "$W"
+refused TestOne a_test.go:9 'a condition decides whether it runs: "off"' constant
+expect "a refused constant name the run does not report" INCOMPLETE "refuses 1 constant subtest name(s)" "$W"
+
+build "$W"
+refused '' a_test.go:9 'no test that this program follows reaches it: "lost"' constant
+expect "a constant name at a call no test is seen to reach" INCOMPLETE "no known test at a_test.go:9" "$W"
+
+build "$W"
+reported
+refused TestOne a_test.go:9 'a loop decides how often it runs: n' computed
+refused TestOne a_test.go:12 'an interface method that can register subtests is called: sub' opaque
+expect "a computing site beside a place that names nothing" INCOMPLETE "no site shows that the code computes them" "$W"
+
+build "$W"
+printf '%s\t?TestOne\ta_test.go:9\ta loop decides how often it runs: n\n' "$DIR" >>"$W/inventory/$C2/$SLUG.plain.subtests"
+expect "a refusal that does not say what the name is" INCOMPLETE "do not say whether the name is constant" "$W"
+
+build "$W"
+printf '%s\tTestOne/quiet\n' "$DIR" >>"$W/inventory/$C2/$SLUG.plain.subtests"
+expect "a constant name of the source the run does not report" INCOMPLETE "no event for 1 constant-named subtest(s) of the source: ['TestOne/quiet']" "$W"
 
 # A digest line keeps the dot of a dot-directory: `lstrip("./")` takes every leading dot and slash,
 # so `./.gen/g.go` was read as a file of `gen`, a directory the tree does not hold.

@@ -141,6 +141,25 @@ def tagged_names(repo, commit, package, tag):
     return sorted(names)
 
 
+def module_path(repo, commit):
+    """The import path of the module of packages/envoy at the commit, from its own go.mod."""
+    shown = subprocess.run(["git", "-C", repo, "show", "%s:%s/go.mod" % (commit, ENVOY_MODULE)],
+                           capture_output=True, text=True)
+    for line in shown.stdout.splitlines():
+        if line.startswith("module "):
+            return line.split(None, 1)[1].strip()
+    return ""
+
+
+def import_of(module, program):
+    """The import path of a program: its directory under the module, joined to the module's own
+    path. Empty where go.mod could not be read, which refmap.py reports for a row that needs it."""
+    rest = program.removeprefix("./" + ENVOY_MODULE).strip("/")
+    if not module:
+        return ""
+    return module + "/" + rest if rest else module
+
+
 def named_test(graph, label):
     """The one test a wrapper names in its own arguments, or None. `--test <name>` is how
     `dispatch_build_test` declares it; a `timed_service_test` gives the deadline, the service and
@@ -283,18 +302,30 @@ def main(argv=None):
     rows = go_rows(graph, document, args.repo, args.commit)
     for key, targets in script_rows(graph, document).items():
         rows.setdefault(key, {}).update(targets)
+    # How a row's targets take their arguments, which is what the reference reads it by. casecap
+    # routes a target of the Go macros to its inner test binary, which bazel/go/wrapper.sh runs
+    # with the target's own arguments and whose report holds every test it ran; it identifies no
+    # Go variant of a script target, whose report holds one case, the target itself, and whose
+    # test names are in its log, tied to a program by the import path each event carries.
+    runners = {entry["label"]: entry["runner"] for entry in document["targets"]}
 
     programs = [line.rstrip("\n").split("\t") for line in open(args.programs)
                 if line.strip() and not line.startswith("#")]
     wanted = {(row[0], row[1]) for row in programs}
     unlisted = sorted(key for key in rows if key not in wanted)
+    module = module_path(args.repo, args.commit)
+    if not module:
+        print("%s: packages/envoy/go.mod names no module, so no row holds an import path"
+              % args.commit, file=sys.stderr)
 
     filters = {}
     with open(args.labels, "w") as handle:
         for program, variant in programs:
             targets = rows.get((program, variant), {})
             filters.update(targets)
-            handle.write("%s\t%s\t%s\n" % (program, variant, " ".join(sorted(targets))))
+            kind = "go" if all(runners.get(label) == "go" for label in targets) else "script"
+            handle.write("%s\t%s\t%s\t%s\t%s\n" % (program, variant, " ".join(sorted(targets)),
+                                                   import_of(module, program), kind))
     with open(args.filters, "w") as handle:
         for label in sorted(filters):
             handle.write("%s\t%s\t%s\t%s\n" % ((label,) + filters[label]))
