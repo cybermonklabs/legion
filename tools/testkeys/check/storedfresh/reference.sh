@@ -127,6 +127,40 @@ if [ ! -s "$chunks" ]; then
 	mv "$chunks.next" "$chunks"
 fi
 mapfile -t kinds <"$chunks"
+
+# A target whose own target_compatible_with names a constraint the Job's linux/amd64 pod does not
+# meet is skipped by bazel, and the runner then stores nothing of its whole leg. The rule graph of
+# the commit says which those are, so each is dropped before its Job and named in refused.<chunk>.
+# The words "on this pod: @platforms//" are what refmap.py reads: it is a fact of the platform, and
+# no other missing result is.
+python3 - "$rules" "$W/bazel/$commit" "${kinds[@]}" <<'PY' || { say "FATAL: the platform constraints of $commit are unread"; exit 70; }
+import json, sys
+rules, where, chunks = sys.argv[1], sys.argv[2], sys.argv[3:]
+met = {"@platforms//os:linux", "@platforms//cpu:x86_64"}
+unmet, named = {}, set()
+for line in open(rules):
+    rule = json.loads(line).get("rule") or {}
+    for attribute in rule.get("attribute", []):
+        if attribute.get("name") == "target_compatible_with":
+            named.add(rule["name"])
+            left = [v for v in attribute.get("stringListValue") or [] if v not in met]
+            if left:
+                unmet[rule["name"]] = left
+for chunk in chunks:
+    path = "%s/labels.%s" % (where, chunk)
+    labels = open(path).read().split()
+    unread = [l for l in labels if l not in named]
+    if unread:
+        raise SystemExit("the rule graph gives no target_compatible_with for %s" % unread[:3])
+    drop = [l for l in labels if l in unmet]
+    if drop:
+        with open("%s/refused.%s" % (where, chunk), "a") as handle:
+            for label in drop:
+                handle.write("%s\tthe run can make no result of it on this pod: %s\n" % (label, " ".join(unmet[label])))
+        with open(path, "w") as handle:
+            handle.write("".join(l + "\n" for l in labels if l not in unmet))
+        print("chunk %s: dropped %s" % (chunk, " ".join(drop)))
+PY
 ((${#kinds[@]})) || { say "FATAL: $labels_file left no chunk of labels"; exit 70; }
 if ((${#bad[@]})); then
 	say "${#bad[@]} word(s) of $labels_file are no Bazel label, so no Job runs them: ${bad[*]}"
@@ -165,14 +199,26 @@ leg() {
 			--out "$log" --tail 40 "${extra[@]}" "${args[@]}" >"$log.runner" 2>&1
 		status=$?
 		say "$commit $kind: the Job of try $try exited $status ($(tail -n 2 "$log.runner" | tr '\n' ' ' | cut -c1-300))"
-		bad_label=$(cat "$log" "$log.runner" 2>/dev/null |
-			sed -nE 's#^legion-remote-test: --bazel: (//[^ ]+) is no test rule.*#\1#p' | tail -n 1)
+		# Two ways one label costs the whole leg, and the same answer to both: drop it, write it
+		# to refused.<chunk>, which `observe` records as an unknown item, and start the Job
+		# again. The runner refuses a label that is no test rule before any test runs; and it
+		# stores nothing where the build event file holds no result of a label, which is what a
+		# target this pod cannot build leaves behind. `//packages/envoy:intake_receiver_image_arm64`
+		# is such a target ("target platform (@@platforms//host:host) didn't satisfy constraint
+		# @@platforms//cpu:aarch64"), and a leg of 155 tests, 152 of them passing, was thrown away
+		# for it at 23:30:35Z on 2026-12-26.
+		bad_label=$(cat "$log" "$log.runner" 2>/dev/null | sed -nE \
+			-e 's#^legion-remote-test: --bazel: (//[^ ]+) is no test rule.*#\1\tno test rule of that name at this commit#p' \
+			-e 's#.*the build event file holds no result of (//[^)]+)\).*#\1\tthe run left no result of it#p' |
+			tail -n 1)
+		bad_why=${bad_label#*$'\t'}
+		bad_label=${bad_label%%$'\t'*}
 		# A refusal of a label this list no longer holds is of an earlier try, and starting the
 		# Job again for it would drop nothing and run the same labels over.
 		if [ -n "$bad_label" ] && grep -qxF "$bad_label" "$list" && ((try < ${SF_BAZEL_TRIES:-25})); then
-			printf '%s\tthe runner refused it: no test rule of that name at this commit\n' "$bad_label" >>"$refused"
+			printf '%s\tthe runner refused it: %s\n' "$bad_label" "$bad_why" >>"$refused"
 			grep -vxF "$bad_label" "$list" >"$list.next" && mv "$list.next" "$list"
-			say "$commit $kind: dropped $bad_label, which is no test rule here; starting again"
+			say "$commit $kind: dropped $bad_label ($bad_why); starting again"
 			try=$((try + 1))
 			continue
 		fi
@@ -244,10 +290,13 @@ for kind in "${kinds[@]}"; do
 	observations=$W/bazel/$commit/observations.$kind.json
 	configuration="bazel test --config=ci --nocache_test_results"
 	# What this gathering itself could not read. Without the file, observe of #14272's head adds
-	# an unknown item of its own and the observations are no reference.
+	# an unknown item of its own and the observations are no reference. Each line starts with the
+	# label it is about, which is how refmap.py ties it to the programs that target runs: a line
+	# that starts with anything else is about the whole run, and leaves every row of the chunk
+	# without a reference.
 	: >"$W/bazel/$commit/unreadable.$kind.txt"
-	sed -E 's/^/a label this commit has no test rule of: /' "$W/bazel/$commit/refused.$kind" \
-		>>"$W/bazel/$commit/unreadable.$kind.txt" 2>/dev/null || true
+	awk -F'\t' 'NF { printf "%s: %s\n", $1, ($2 == "" ? "the runner refused it" : $2) }' \
+		"$W/bazel/$commit/refused.$kind" >>"$W/bazel/$commit/unreadable.$kind.txt" 2>/dev/null || true
 	python3 "$inventory/tools/inventory/cli.py" observe --bep "$bep" --testlogs "$testlogs" \
 		--plan "$plan" --commit "$commit" --configuration "$configuration" --role reference \
 		--unreadable "$W/bazel/$commit/unreadable.$kind.txt" \

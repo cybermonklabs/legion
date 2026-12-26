@@ -37,6 +37,8 @@ import subprocess
 import sys
 
 LABEL = re.compile(r"^(//[^\s:]*:[^\s:]+): ")
+# How reference.sh words a target the Job's own platform cannot build, read from the rule graph.
+FOREIGN = "on this pod: @platforms//"
 TERMINATOR = re.compile(r"^(?:ok|FAIL)\s+(\S+)")
 
 
@@ -158,6 +160,13 @@ def main(argv=None):
             labels = []
         for label in labels:
             target = seen.get(label)
+            foreign = [line for line in unknown_of.get(label, []) if FOREIGN in line]
+            if target is None and foreign and any(other in seen for other in labels):
+                # Another target of the same program and variant ran. This one stays named, and
+                # compare.py still expects every test its filter declares, so a test that only it
+                # runs leaves the row incomplete there.
+                froms.append("%s\tNOT RUN: %s" % (label, foreign[0]))
+                continue
             if target is None:
                 missing.append("%s: the run's events name no result of it" % label)
                 continue

@@ -200,11 +200,26 @@ it, and its `test.xml` holds one case, the target itself. Its test names are in 
 tied to a program by the import path `test2json -p` wrote beside each event (`refmap.py`, the fifth
 column of the label list).
 
-The runner refuses a label that is no test rule, and refuses the whole Job before any test runs:
-the Job of 39ea9d3668e9 exited 2 at `//packages/envoy/cmd/dispatch:dispatch_basebuild`, which is
-the name of a `go_tagged_inner` binary and of no target. `reference.sh` drops each refused label,
-writes it to `refused.<chunk>`, names it in `unreadable.<chunk>.txt`, which `observe` records, and
-starts the Job again.
+Two things cost a whole leg, and `reference.sh` answers both the same way: it drops the label,
+writes it with its reason to `refused.<chunk>`, names it in `unreadable.<chunk>.txt` — each line
+starting with the label, which is how `refmap.py` ties it to the programs that target runs — and
+starts the Job again. The runner refuses a label that is no test rule before any test runs: the
+Job of 39ea9d3668e9 exited 2 at `//packages/envoy/cmd/dispatch:dispatch_basebuild`, the name of a
+`go_tagged_inner` binary and of no target. And the runner stores nothing where the build event
+file holds no result of a label: `//packages/envoy:intake_receiver_image_arm64` is incompatible
+with a linux/amd64 host, and its leg of 155 tests, 152 of them passing, was thrown away for it at
+23:30:35Z on 2026-12-26.
+
+That one is known before its Job: the rule graph of the commit carries each rule's
+`target_compatible_with`, so `reference.sh` drops every label of every chunk that names a
+constraint the pod does not meet, and stops where the graph gives no such attribute for a label it
+is about to run. Over all six chunks of all ten commits of the window that is ten labels, one a
+commit, all `intake_receiver_image_arm64`, all in chunk 0.
+
+A row that such a target shares with one that did run is still whole: `refmap.py` takes the
+reference from the targets that ran and names the other as not run, but only where the reason is
+the pod's platform and another target of the row ran. A missing result of any other kind, or of
+every target, leaves the row without a reference.
 
 Two programs have no test target at all, and `bazel/test-inventory.sh` excludes both by name:
 `packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, each a
