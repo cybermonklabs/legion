@@ -837,13 +837,12 @@ Each field is a Pulumi input that a deployment can take from its store's outputs
 The store meets "What a deployment must provide" in `packages/envoy/internal/dispatch/telemetry/REFERENCE.md`.
 The Secret `<hostname>-dispatch` holds `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` and, with the read login, `DISPATCH_CLICKHOUSE_READ_PASSWORD`.
 Only the `envoy-dispatch` container reads these keys.
-With `roles`, each entry gets only the settings its roles use:
+With `roles`, the component selects the ClickHouse settings by entry:
 
 | Entry's roles | ClickHouse environment |
 | --- | --- |
-| Includes `worker`, without `api` | `DISPATCH_CLICKHOUSE_URL`, `DISPATCH_CLICKHOUSE_SCHEMA_USER` and `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD`; with `readUser`, also `DISPATCH_CLICKHOUSE_READ_USER` and `DISPATCH_CLICKHOUSE_READ_PASSWORD`. |
+| Includes `worker`, with or without `api` | `DISPATCH_CLICKHOUSE_URL`, `DISPATCH_CLICKHOUSE_SCHEMA_USER` and `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD`; with `readUser`, also `DISPATCH_CLICKHOUSE_READ_USER` and `DISPATCH_CLICKHOUSE_READ_PASSWORD`. |
 | Includes `api`, without `worker`, with `readUser` | `DISPATCH_CLICKHOUSE_URL`, `DISPATCH_CLICKHOUSE_READ_USER` and `DISPATCH_CLICKHOUSE_READ_PASSWORD`. |
-| Includes `api` and `worker` | Both sets, with the URL once; the read settings only with `readUser`. |
 | Includes `api`, without `worker`, without `readUser` | None. |
 | `rooms` alone | None; the component's role validation requires `api` and `rooms` in the same entry. |
 
