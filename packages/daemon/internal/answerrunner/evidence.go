@@ -23,9 +23,9 @@ const exitPipeEnv = "LEGION_ANSWER_RELAY_EXIT"
 // StartTicks is field 22 of the child's Linux proc stat. Status uses shell exit-code conventions.
 type Exit struct {
 	Invocation string
-	PID         int
-	StartTicks  uint64
-	Status      int
+	PID        int
+	StartTicks uint64
+	Status     int
 }
 
 // ExitWatch reads the relay's private evidence pipe. It is independent of both RPC streams,

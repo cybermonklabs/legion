@@ -146,6 +146,7 @@ var ErrPodGone = errors.New("the pod the locator records is not there")
 type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
+
 // LaunchOverlayReader reads the complete PI_CONFIG_FILES list a launch gives the claim's role.
 // Variants are the arms resolved for that launch. A retained pod can supply a different list from
 // current configuration. An empty list is a successful answer, not a request for a fallback.
@@ -154,7 +155,6 @@ type IssuePodReader interface {
 type LaunchOverlayReader interface {
 	LaunchOverlays(ctx context.Context, token claim.Token, role claim.Role, variants []Variant) ([]string, error)
 }
-
 
 type MemoryKillReportWaiter interface {
 	WaitMemoryKillReports()
