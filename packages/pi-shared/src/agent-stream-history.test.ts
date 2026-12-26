@@ -390,6 +390,64 @@ test("a history page uses all standalone bytes after a conversation clear", asyn
   expect(page.earlier).toBeUndefined();
 });
 
+test("an uninterrupted live view keeps a standalone-fit native notice when its timing stamp would clip it", () => {
+  const stamp = 1_000;
+  function sendNotice(padding: number) {
+    const body = headerBoundaryStart + "x".repeat(padding) + headerBoundaryEnd;
+    const { published, stream } = recordingPublisher();
+    stream.attachHistory(SESSION, { read: () => materializedHistory([]) });
+    stream.noteViewer();
+    expect(stream.replay(SESSION)).toMatchObject({ earlier: null, frames: [] });
+    const notice: AgentStreamEvent = {
+      content: body,
+      id: "omp:turn-boundary",
+      origin: headerBoundarySource,
+      readBackgroundJobs: () => [headerBoundaryJob],
+      role: "event",
+      timestamp: 11,
+    };
+    stream.record(SUBJECT, notice, false, undefined, "journal");
+    expect(published).toHaveLength(1);
+    const [frame] = published;
+    if (frame?.kind !== "message") throw new Error("Expected the live native result");
+    expect(frame.message.id).toBe("e:omp:turn-boundary");
+    expect(frame.message.backgroundJobs).toEqual([headerBoundaryJob]);
+    expect(frame.message.parts[0]).toEqual({
+      text: `${headerBoundarySource}:`,
+      type: "text",
+    });
+    const part = frame.message.parts[1];
+    if (part?.type !== "text") throw new Error("Expected the recorded notice");
+    return { body, frame, visible: part.text };
+  }
+
+  const sample = sendNotice(0);
+  expect(sample.frame.publishedAt).toBe(stamp);
+  const stampBytes = wireBytes({ publishedAt: stamp }) - 1;
+  const exactStampedFit = historyBytes - wireBytes([sample.frame]);
+  const standaloneFit = exactStampedFit + stampBytes;
+
+  const stamped = sendNotice(exactStampedFit);
+  expect(wireBytes([stamped.frame])).toBe(historyBytes);
+  expect(stamped.frame.publishedAt).toBe(stamp);
+  expect(stamped.visible).toBe(stamped.body);
+
+  for (const padding of [exactStampedFit + 1, standaloneFit - 3, standaloneFit]) {
+    const exact = sendNotice(padding);
+    expect(exact.visible).toBe(exact.body);
+    expect(exact.frame.publishedAt).toBeUndefined();
+    expect(wireBytes([exact.frame])).toBe(historyBytes + padding - standaloneFit);
+  }
+
+  const oversized = sendNotice(standaloneFit + 1);
+  expect(oversized.frame.publishedAt).toBe(stamp);
+  expect(oversized.visible.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+  expect(
+    oversized.body.startsWith(oversized.visible.slice(0, -AGENT_STREAM_TRUNCATION_SUFFIX.length))
+  ).toBe(true);
+  expect(wireBytes([oversized.frame])).toBe(historyBytes);
+});
+
 test("the first watch of a replacement publisher can recover a turn it never recorded", async () => {
   const missed = assistant(3, "recorded while the previous publisher was unwatched");
   const previous = publisher();

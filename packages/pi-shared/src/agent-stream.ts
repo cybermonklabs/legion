@@ -679,8 +679,10 @@ function frameFor(
           : jsonBytes(cleared) + 1);
     const frameBytes = jsonBytes(frame);
     const room = budget - frameBytes;
-    const canDefer = page === "replay" && readJobs !== undefined && budget < historyLimit;
-    if (room < 0 && !canDefer) return undefined;
+    const preserveWhole =
+      readJobs !== undefined &&
+      (publishedAt !== undefined || (page === "replay" && budget < historyLimit));
+    if (room < 0 && !preserveWhole) return undefined;
     let texts: Iterable<string>;
     if (message.role === "event") {
       const heading = `${message.host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
@@ -713,7 +715,7 @@ function frameFor(
           noticeBytes = TEXT_PART_BYTES + 1 + textBytes;
         }
         const stampBytes = publishedAt === undefined ? 0 : jsonBytes({ publishedAt }) - 1;
-        const jobs = canDefer ? readJobs() : undefined;
+        const jobs = preserveWhole ? readJobs() : undefined;
         if (jobs !== undefined) {
           const standaloneRoom = historyLimit - frameBytes;
           const completeFacts = fitBackgroundJobs(jobs, standaloneRoom - sourceBytes - noticeBytes);
@@ -726,8 +728,6 @@ function frameFor(
               false
             )
           ) {
-            // The replay header has its own cost. Keep a pageable notice intact so
-            // the replay budget can defer it, rather than advance past clipped text.
             return { ...frame, message: { ...frame.message, ...completeFacts } };
           }
           parts.length = 0;
@@ -1231,10 +1231,11 @@ export class AgentStreamPublisher {
       publishedAt,
     });
     if (frame === undefined || frame === null) return;
-    this.#deps.publish(
-      subject,
-      JSON.stringify(Object.assign(frame, { publishedAt: publishedAt ?? this.#deps.now() }))
-    );
+    const timed = JSON.stringify({ ...frame, publishedAt: publishedAt ?? this.#deps.now() });
+    const omitStamp =
+      publishedAt !== undefined &&
+      encoder.encode(timed).length + JSON_ARRAY_BYTES > AGENT_STREAM_LIMITS.historyBytes;
+    this.#deps.publish(subject, omitStamp ? JSON.stringify(frame) : timed);
   }
 
   restore<M>(

@@ -601,7 +601,6 @@ export function acceptHistoryReplay(
         ? priorReplay
         : { cursor: priorReplay.cursor, replay: priorReplay.replay };
   if (noticeCursor !== undefined) {
-    // History can already be complete in order while a retained notice still needs its full text.
     top = topAt("page", noticeCursor, replay);
   } else if (firstHeld !== undefined && provesStart) {
     top = { kind: "start" };
