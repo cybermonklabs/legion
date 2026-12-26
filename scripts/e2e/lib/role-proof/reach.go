@@ -701,9 +701,9 @@ func (r *reader) countedTarget(it item, st *state) string {
 		return ""
 	}
 	why := writesTo(st, places)
-	if r.bin != nil && r.bin.state != st {
+	if r.bin != nil {
 		if shared := r.bin.sharedPlaces(places); len(shared) > 0 {
-			why = append(why, writesTo(r.bin.state, shared)...)
+			why = append(why, writesTo(r.bin.originalWrites, shared)...)
 		}
 	}
 	if len(why) == 0 {
@@ -713,8 +713,29 @@ func (r *reader) countedTarget(it item, st *state) string {
 	return why[0]
 }
 
-func writesTo(st *state, places map[place]bool) []string {
-	p := st.p
+type writeFacts interface {
+	writeContext() (*program, *binary)
+	reached(*funcNode) bool
+	siteCallees(*callSite) []*object
+}
+
+type originalWriteView struct {
+	p       *program
+	bin     *binary
+	reach   map[*funcNode]bool
+	callees map[*callSite][]*object
+}
+
+func (v *originalWriteView) writeContext() (*program, *binary) { return v.p, v.bin }
+
+func (v *originalWriteView) reached(fn *funcNode) bool { return v.reach[fn] }
+
+func (v *originalWriteView) siteCallees(site *callSite) []*object { return v.callees[site] }
+
+func (s *state) writeContext() (*program, *binary) { return s.p, s.bin }
+
+func writesTo(st writeFacts, places map[place]bool) []string {
+	p, _ := st.writeContext()
 	var why []string
 	for _, a := range p.altered {
 		if !st.reached(a) {
@@ -760,10 +781,11 @@ func writesTo(st *state, places map[place]bool) []string {
 	return why
 }
 
-func writtenPlaces(st *state, t *template, from *node) []place {
+func writtenPlaces(st writeFacts, t *template, from *node) []place {
+	_, b := st.writeContext()
 	own := map[*node]*node{}
 	for _, r := range t.unseen {
-		if r.v != nil && !st.bin.taken.vars[r.v] {
+		if r.v != nil && !b.taken.vars[r.v] {
 			own[r.node] = r.vn
 		}
 	}
@@ -802,12 +824,12 @@ func writtenPlaces(st *state, t *template, from *node) []place {
 	}
 	if from == nil {
 		for _, n := range t.stores {
-			out = append(out, st.placesOf(n)...)
+			out = append(out, b.placesOf(n)...)
 		}
 	}
 	for _, f := range t.flows {
 		if holds([]source{f.from}) {
-			out = append(out, st.placesOf(f.to)...)
+			out = append(out, b.placesOf(f.to)...)
 		}
 	}
 	return out

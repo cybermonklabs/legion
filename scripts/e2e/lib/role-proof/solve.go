@@ -1250,14 +1250,14 @@ func assignableTo(t types.Type, ifaces []types.Type) bool {
 	return slices.ContainsFunc(ifaces, func(i types.Type) bool { return types.AssignableTo(t, i) })
 }
 
-func (s *state) placesOf(n *node) []place {
+func (b *binary) placesOf(n *node) []place {
 	switch {
-	case n.v != nil && s.bin.taken.vars[n.v]:
-		return s.p.lostPlaces(varPlace(n.v))
+	case n.v != nil && b.taken.vars[n.v]:
+		return b.p.lostPlaces(varPlace(n.v))
 	case n.v != nil:
 		return []place{varPlace(n.v)}
-	case n.elem && s.bin.taken.elems[n.typ]:
-		return s.p.lostPlaces(place{kind: placeElement, t: n.typ})
+	case n.elem && b.taken.elems[n.typ]:
+		return b.p.lostPlaces(place{kind: placeElement, t: n.typ})
 	case n.elem:
 		return []place{{kind: placeElement, t: n.typ}}
 	}

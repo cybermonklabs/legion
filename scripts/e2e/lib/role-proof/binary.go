@@ -36,6 +36,9 @@ type binary struct {
 	succ      map[*funcNode][]*funcNode
 	seedState *state
 	heldState *heldTypes
+
+	originalWrites *originalWriteView
+
 	// zero holds what zeroVar reads, once the binary's fixpoint is solved (findZero).
 	zero *zeroLocations
 	// wide is the binary's fixpoint with each candidate of its calls with no callee entered
@@ -267,8 +270,31 @@ func (b *binary) testFixpoint(test *funcNode) reached {
 
 func (b *binary) prepareTestFixpoints() {
 	seed := b.seed()
-	b.sharedPlaces(nil)
-	b.seedReads = b.readsOn(seed, seed.reachable())
+	b.sharedState()
+	if b.seedReads == nil {
+		b.seedReads = b.readsOn(seed, seed.reachable())
+	}
+	b.releaseOriginal()
+}
+
+func (b *binary) releaseOriginal() {
+	if b.originalWrites != nil {
+		return
+	}
+	view := &originalWriteView{p: b.p, bin: b, reach: map[*funcNode]bool{}, callees: map[*callSite][]*object{}}
+	for _, fn := range b.p.altered {
+		if !b.state.reached(fn) {
+			continue
+		}
+		view.reach[fn] = true
+		for _, site := range b.p.template(fn).calls {
+			if callees := b.state.siteCallees(site); len(callees) > 0 {
+				view.callees[site] = callees
+			}
+		}
+	}
+	b.originalWrites = view
+	b.state, b.read = nil, nil
 }
 
 func (b *binary) readsOn(base *state, bodies []*funcNode) map[*funcNode]baseRead {
@@ -448,6 +474,8 @@ func (b *binary) seedHiddenBubble(site *callSite) string {
 
 func (b *binary) sharedRead() reached {
 	seed := b.seed()
+	b.sharedState()
+	b.releaseOriginal()
 	read := newReader(seed)
 	read.bin = b
 	return read.reachOf(nil, seed.reachable())
@@ -873,12 +901,12 @@ func (b *binary) held() *heldTypes {
 func (b *binary) takenAt(pl place) []*node {
 	var out []*node
 	for _, v := range b.takenVars() {
-		if n := b.p.varNodeOf(v); n != nil && slices.Contains(b.wide.placesOf(n), pl) {
+		if n := b.p.varNodeOf(v); n != nil && slices.Contains(b.placesOf(n), pl) {
 			out = append(out, n)
 		}
 	}
 	for _, t := range b.takenElems() {
-		if n := b.p.elemNodeOf(t); n != nil && slices.Contains(b.wide.placesOf(n), pl) {
+		if n := b.p.elemNodeOf(t); n != nil && slices.Contains(b.placesOf(n), pl) {
 			out = append(out, n)
 		}
 	}
@@ -901,7 +929,7 @@ func (b *binary) placedObjects() map[place][]*object {
 			return
 		}
 		objs := b.wide.objects(n)
-		for _, pl := range b.wide.placesOf(n) {
+		for _, pl := range b.placesOf(n) {
 			if !want[pl] {
 				continue
 			}

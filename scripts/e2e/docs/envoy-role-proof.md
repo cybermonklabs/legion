@@ -305,8 +305,10 @@ A test's own fixpoint takes a candidate only for a call it finds empty or unknow
 
 A binary's walks run at once, up to `GOMAXPROCS` at a time, and then its per-test fixpoints do the same.
 The walks share the binary's reads of bodies, bubbles and helpers, each made from the binary's fixpoint, which no walk changes, so the first read of each stands for every walk.
-Each reads only what the program and the binary built before them: every body's template, the binary's fixpoint, the seed every test's own fixpoint starts from and the places of the binary's shared package state.
-Before they start, the binary reads each body the seed reaches once, in the seed, and records the locations and calls that read consulted.
+The walks and per-test fixpoints read facts the program and the binary built before them: every body's template, the walks' binary fixpoint, the seed every test's own fixpoint starts from and the places of the binary's shared package state.
+Before the per-test fixpoints start, the binary reads each body the seed reaches once, in the seed, and records the locations and calls that read consulted.
+It then drops its original fixpoint and reader so they do not stay alive alongside the per-test states.
+For the shared-state write rule, it retains the original reached altered bodies and their resolved call targets, not the seed's answers.
 A test's own fixpoint adds values to locations and callees to calls over the seed's, so a test takes the seed's read of a body where its own fixpoint added none to what that read consulted, and reads the body itself otherwise; either way the read is the one the test's own state gives.
 
 A refined test that calls, in its own body and outside a nested function literal, a repository function that another refined test of the binary calls too, takes the one of those functions whose closure in the binary's call graph, past the bodies the seed reaches, holds the most bodies, ties broken by its name.

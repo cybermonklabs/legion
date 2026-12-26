@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The role-proof architecture runner releases each binary's original solver state before
+  per-test refinement. Shared-state write findings retain the original altered writers and
+  their resolved call targets without retaining the full solver or its reader.
+time: 2026-12-26T03:15:00Z
+custom:
+    Issue: pr9239
