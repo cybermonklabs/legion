@@ -196,11 +196,24 @@ export function readWork(
   const tables = { db, read, observedAt: tablesObserved(known, observedAt), dispatchOrigin };
   const { issues, ...work } = readWorkFirst(tables, claims);
   const checkpoint = checkpointOf(read, since);
-  const { rows, last, ...card } = readShouldMove(tables, checkpoint, claims.shouldMove);
-  // The card's own claim names the issues whose priority is not known, which only its read counts.
-  const shouldMove = card.priorityUnknown
-    ? claimsFor({ ...known, priorityUnknown: card.priorityUnknown }, context).shouldMove
-    : claims.shouldMove;
+  const { rows, last, beforeFirstEvent, ...card } = readShouldMove(
+    tables,
+    checkpoint,
+    claims.shouldMove
+  );
+  // The card's own claim names what only its read can see: the issues whose priority is not
+  // known, and a checkpoint that reaches back before the oldest issue event these records hold.
+  const shouldMove =
+    beforeFirstEvent !== null || card.priorityUnknown
+      ? claimsFor(
+          {
+            ...known,
+            ...(beforeFirstEvent !== null ? { shouldMoveBeforeFirst: beforeFirstEvent } : {}),
+            ...(card.priorityUnknown ? { priorityUnknown: card.priorityUnknown } : {}),
+          },
+          context
+        ).shouldMove
+      : claims.shouldMove;
   return {
     ...work,
     asOf: iso(read.to),

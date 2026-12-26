@@ -47,6 +47,10 @@ export interface OverviewSources {
    * are not on it. An issue with no record at the cut is unknown to every open-work figure, which
    * the counts already state, so it is not one of these. */
   priorityUnknown?: number;
+  /** S4: the oldest issue event the should-move read holds for the selection, set only when the
+   * card's checkpoint reaches back before it. Then the card cannot tell an issue untouched since
+   * the checkpoint from one the records hold no event that far back for, so it refuses. */
+  shouldMoveBeforeFirst?: number;
   /** S10: the merges of the check-in the production step cannot place, once it has answered,
    * with how many merges each reason covers. Such a merge is never waiting for a deploy. */
   productionNotKnown?: { merges: number; reasons: { reason: string; merges: number }[] };
@@ -349,12 +353,21 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     counts: workFigure,
     series: workFigure,
     forecast: workFigure,
-    shouldMove: figure(work, [overview], noIssues ?? missing(overview, workData), [
-      workData,
-      sources.priorityUnknown
-        ? `${count(sources.priorityUnknown)} ${sources.priorityUnknown === 1 ? "issue of the selection has" : "issues of the selection have"} no known priority at ${time(to)}, so this list can miss some of them.`
-        : null,
-    ]),
+    shouldMove: figure(
+      work,
+      [overview],
+      noIssues ??
+        missing(overview, workData) ??
+        (sources.shouldMoveBeforeFirst !== undefined
+          ? `The checkpoint is before ${time(sources.shouldMoveBeforeFirst)}, the oldest issue event these records hold, so the issues with no change since the checkpoint cannot be told from those the records reach no event for.`
+          : null),
+      [
+        workData,
+        sources.priorityUnknown
+          ? `${count(sources.priorityUnknown)} ${sources.priorityUnknown === 1 ? "issue of the selection has" : "issues of the selection have"} no known priority at ${time(to)}, so this list can miss some of them.`
+          : null,
+      ]
+    ),
     // The hosts figure already says once that the lists leave out work on a lagging host, and
     // the hours are one of those lists, so this figure states only its own source's gap.
     agentHours: figure("session hours", [hours], noIssues ?? missing(hours, hourData), [hourData]),

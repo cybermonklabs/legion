@@ -466,8 +466,18 @@ export type ShouldMovePosition = { priority: number; lastChangeAt: number; key: 
 type ShouldMoveRow = ShouldMove["rows"][number];
 /** One page of the should-move list, and the place of its last row when another page follows. */
 export type ShouldMovePage = { rows: ShouldMoveRow[]; last: ShouldMovePosition | null };
-/** The counts the card states beside its list, and its words about the priority it used. */
-export type ShouldMoveCounts = Pick<ShouldMove, "count" | "unclaimed" | "priorityUnknown" | "note">;
+/** The counts the card states beside its list, its own words, and its priority note. */
+export type ShouldMoveCounts = Pick<
+  ShouldMove,
+  "count" | "unclaimed" | "priorityUnknown" | "basis" | "note"
+>;
+/**
+ * What the first-page read returns besides its page: the counts and words of the card, and, when
+ * the checkpoint reaches back before the oldest issue event the read holds, that event's time, so
+ * the route can refuse the card rather than read a 0 it cannot see behind.
+ */
+export type ShouldMoveRead = ShouldMoveCounts &
+  ShouldMovePage & { beforeFirstEvent: number | null };
 
 /** The least urgent priority the card reads: `shouldMovePriorities` names each one it holds. */
 const leastUrgent = Math.max(...Object.keys(shouldMovePriorities).map(Number));
@@ -565,16 +575,30 @@ export function readShouldMove(
   work: WorkRead,
   checkpoint: number,
   claim: Claims["shouldMove"]
-): ShouldMoveCounts & ShouldMovePage {
-  if (claim.state === "unknown")
-    return {
-      count: null,
-      unclaimed: null,
-      priorityUnknown: null,
-      note: null,
-      rows: [],
-      last: null,
-    };
+): ShouldMoveRead {
+  const empty = {
+    count: null,
+    unclaimed: null,
+    priorityUnknown: null,
+    basis: null,
+    note: null,
+    rows: [],
+    last: null,
+    beforeFirstEvent: null,
+  };
+  if (claim.state === "unknown") return empty;
+  // The oldest Dispatch issue event the read holds for the scope. The card's rows are issues
+  // with a priority, which only Dispatch records carry, so the boundary reads Dispatch's own
+  // `issued_at`; a life snapshot carries no priority and never reaches the card. A checkpoint
+  // before that event cannot tell an issue untouched since the checkpoint from one whose records
+  // reach no event that far back, so the card refuses rather than read a 0 where it sees least.
+  const earliest =
+    work.db
+      .query<{ earliest: number | null }, [Bindings]>(`${issuesAtCut(work.read, true)}
+      SELECT min(s.at) AS earliest FROM overview_work_snapshot s JOIN scoped c USING (issue_key)
+      WHERE s.source = 'dispatch' AND s.at <= $to AND s.observed_at <= $observedAt`)
+      .get(shouldMoveBindings(work, checkpoint, null))?.earliest ?? null;
+  if (earliest !== null && checkpoint < earliest) return { ...empty, beforeFirstEvent: earliest };
   const counts = work.db
     .query<
       { count: number; unclaimed: number; priorityUnknown: number; differing: number },
@@ -589,7 +613,13 @@ export function readShouldMove(
     .get(shouldMoveBindings(work, checkpoint, null));
   if (counts === null) throw new Error("The should-move counts returned no row.");
   const { differing, ...totals } = counts;
-  return { ...totals, note: priorityNote(differing), ...shouldMoveList(work, checkpoint, null) };
+  return {
+    ...totals,
+    basis: `The count is of issues with no change since ${iso(checkpoint)}.`,
+    note: priorityNote(differing),
+    beforeFirstEvent: null,
+    ...shouldMoveList(work, checkpoint, null),
+  };
 }
 
 /**

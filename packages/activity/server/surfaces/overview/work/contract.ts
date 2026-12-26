@@ -121,6 +121,11 @@ const shouldMove = z.strictObject({
    */
   priorityUnknown: count.nullable(),
   /**
+   * The card's own words that its count is of issues with no change since the checkpoint, so a
+   * daily reader and a weekly reader do not read it as the same list. Null when the card refuses.
+   */
+  basis: text.nullable(),
+  /**
    * The card's own words when a shown issue's own priority differs from the resolved one, which
    * says which of the two the card used; null when none of them differ.
    */
