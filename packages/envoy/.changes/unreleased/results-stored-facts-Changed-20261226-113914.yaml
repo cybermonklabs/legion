@@ -1,6 +1,7 @@
 kind: Changed
 body: |-
   Dispatch's results GETs answer from stored facts. With the continuous integration record serving, the only GitHub read they can start is a missing comparison of two fixed commits. Dispatch shares the read across processes and stores its answer. With an App key, that share allows 60 REST sends an hour across the App, including token requests, pages and retries. Results distinguish facts no writer recorded from earlier reads that failed.
+  Concurrent result writes on one server share a lookup for a missing repository default branch. A failed lookup leaves an unread fact that later results reads can cite.
 time: 2026-12-26T11:39:14Z
 custom:
     Issue: results-stored-facts

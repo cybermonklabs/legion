@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -33,6 +34,7 @@ type serverResultsState struct {
 	ownResultsCallsOnce   sync.Once
 	ownHoldMisses         *delivery.CommitHoldMisses
 	ownHoldMissesOnce     sync.Once
+	resultDefaultBranches singleflight.Group
 }
 
 const resultsGitHubTimeout = 40 * time.Second

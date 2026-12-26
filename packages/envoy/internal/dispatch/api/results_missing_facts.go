@@ -101,7 +101,14 @@ func (f *ResultsFacts) settleWith(
 			if !reads.Take() {
 				return outcome, f.s.storeBound(ctx, missed[index:], policy, &outcome)
 			}
-			err := reader.Resolve(readCtx, held.fact)
+			sharedDefaultBranch := held.fact.Kind == delivery.FactDefaultBranch && policy.Writer == resultWriteWriter
+			var storedUnread bool
+			var err error
+			if sharedDefaultBranch {
+				storedUnread, err = f.s.settleResultDefaultBranch(readCtx, reader, held.fact, policy.FailedBy)
+			} else {
+				err = reader.Resolve(readCtx, held.fact)
+			}
 			switch {
 			case err == nil:
 				outcome.Resolved++
@@ -109,8 +116,10 @@ func (f *ResultsFacts) settleWith(
 				return outcome, err
 			case errors.Is(err, delivery.ErrFactRefused):
 				outcome.Refused++
-			case policy.RefuseOnFailure:
+			case policy.RefuseOnFailure || sharedDefaultBranch && !storedUnread:
 				return outcome, err
+			case storedUnread:
+				outcome.Unread++
 			default:
 				if stored := delivery.StoreUnread(ctx, f.s.deps.Store.Pool, held.fact, delivery.UnreadReadFailed, policy.FailedBy, err); stored != nil {
 					return outcome, stored

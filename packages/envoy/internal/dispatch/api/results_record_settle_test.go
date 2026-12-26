@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -11,8 +12,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -21,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -202,6 +207,165 @@ func coldResultRows(t *testing.T, rig *coldRig, issue, commit string) int {
 		t.Fatalf("count the results of %s at %s: %v", issue, commit, err)
 	}
 	return rows
+}
+
+type coldDefaultBranchReads chan struct{}
+
+func (reads coldDefaultBranchReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(query.SQL, "from repository_default_branches where repo = lower($1)") {
+		select {
+		case reads <- struct{}{}:
+		default:
+		}
+	}
+	return ctx
+}
+
+func (coldDefaultBranchReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *coldRecorder) start(t *testing.T, issue, commit string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	body := resultBody("k5", "pass", commit, nil)
+	delete(body, "role")
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", body, "alice")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		c.handler.ServeHTTP(response, request)
+		answered <- response
+	}()
+	return answered
+}
+
+func TestConcurrentResultWritesShareOneDefaultBranchRead(t *testing.T) {
+	t.Parallel()
+	rig := newColdRig(t)
+	first := seedColdCase(t, coldFixture{rig: rig, repo: coldRepo, afterMerge: true})
+	second := seedColdCase(t, coldFixture{rig: rig, repo: coldRepo, afterMerge: true, pair: 1})
+	if fact, held, err := delivery.StoredDefaultBranch(t.Context(), rig.database.Pool, coldRepo); err != nil || held {
+		t.Fatalf("before either result write, default branch = %+v, held = %t, err = %v; want no row", fact, held, err)
+	}
+	path := "/repos/" + coldRepo
+	hold := rig.github.hold(t, path)
+	defer hold.release()
+	reads := make(coldDefaultBranchReads, 16)
+	writer := rig.recorder(t, func(options *testServerOptions) { options.tracer = reads })
+	mark := rig.github.mark()
+	one := writer.start(t, first.b, first.m2)
+	testwait.Receive(t, "the first write to ask GitHub for the repository", hold.entered)
+	for len(reads) > 0 {
+		<-reads
+	}
+	two := writer.start(t, second.b, second.m2)
+	testwait.Receive(t, "the second write to look for the missing default branch", reads)
+	_, _ = testwait.Within(hold.entered, coldSecondCompareWait)
+	hold.release()
+
+	for index, answer := range []<-chan *httptest.ResponseRecorder{one, two} {
+		response := testwait.Receive(t, "the result write to answer", answer)
+		if response.Code != http.StatusCreated {
+			t.Errorf("write %d: status = %d, body = %s; want 201", index+1, response.Code, response.Body)
+		}
+	}
+	for _, c := range []coldCase{first, second} {
+		if rows := coldResultRows(t, rig, c.b, c.m2); rows != 1 {
+			t.Errorf("issue %s stored %d new results, want 1", c.b, rows)
+		}
+	}
+	if fact, held, err := delivery.StoredDefaultBranch(t.Context(), rig.database.Pool, coldRepo); err != nil || !held || fact.Branch != coldBranch {
+		t.Errorf("after both writes, default branch = %+v, held = %t, err = %v; want %q", fact, held, err, coldBranch)
+	}
+	sent := rig.github.since(mark)
+	count := 0
+	for _, request := range sent {
+		if request.Method == http.MethodGet && request.Path == path {
+			count++
+		}
+	}
+	t.Logf("the overlapping result writes sent %d GET %s requests", count, path)
+	if count != 1 {
+		t.Errorf("overlapping result writes sent %d GET %s requests, want 1; all GitHub requests: %s", count, path, coldRequestsText(sent))
+	}
+}
+
+func TestConcurrentResultWritesKeepTheSharedDefaultBranchFailure(t *testing.T) {
+	t.Parallel()
+	rig := newColdRig(t)
+	first := seedColdCase(t, coldFixture{rig: rig, repo: coldRepo, afterMerge: true})
+	second := seedColdCase(t, coldFixture{rig: rig, repo: coldRepo, afterMerge: true, pair: 1})
+	existing := rig.recordKeyless(t, second.b, "k5", second.c2)
+	if err := delivery.RecordCommitPullCoverage(t.Context(), rig.database.Pool, coldRepo, second.c2, "read", time.Now()); err != nil {
+		t.Fatalf("store coverage of the result that was already recorded: %v", err)
+	}
+	path := "/repos/" + coldRepo
+	hold := &coldHold{entered: make(chan struct{}, 2), released: make(chan struct{})}
+	defer hold.release()
+	var asked atomic.Int32
+	proxy := coldRefusing(t, rig, func(pathSeen string) bool {
+		if pathSeen != path {
+			return false
+		}
+		if asked.Add(1) <= 2 {
+			hold.entered <- struct{}{}
+		}
+		<-hold.released
+		return true
+	})
+	reads := make(coldDefaultBranchReads, 16)
+	writer := rig.recorder(t, func(options *testServerOptions) {
+		options.tracer = reads
+		options.githubAPIBase = proxy.url
+	})
+
+	one := writer.start(t, first.b, first.m2)
+	testwait.Receive(t, "the first write to ask GitHub for the repository", hold.entered)
+	for len(reads) > 0 {
+		<-reads
+	}
+	two := writer.start(t, second.b, second.m2)
+	testwait.Receive(t, "the second write to look for the missing default branch", reads)
+	_, _ = testwait.Within(hold.entered, coldSecondCompareWait)
+	hold.release()
+
+	for index, answer := range []<-chan *httptest.ResponseRecorder{one, two} {
+		response := testwait.Receive(t, "the refused write to answer", answer)
+		coldWrite{what: fmt.Sprintf("write %d", index+1), response: response}.refused(t)
+	}
+	t.Logf("the overlapping result writes sent %d GET %s requests when GitHub answered 502", asked.Load(), path)
+	if got := asked.Load(); got != 1 {
+		t.Errorf("overlapping result writes sent %d GET %s requests, want 1; all GitHub requests: %s", got, path, proxy.text())
+	}
+	for _, c := range []coldCase{first, second} {
+		if rows := coldResultRows(t, rig, c.b, c.m2); rows != 0 {
+			t.Errorf("issue %s stored %d new results after the failed read, want 0", c.b, rows)
+		}
+	}
+	lines := logtest.JSONLines(t, writer.logged.String())
+	firstLog := coldWriteLogID(t, lines, "/api/v1/issues/"+first.b+"/results")
+	secondLog := coldWriteLogID(t, lines, "/api/v1/issues/"+second.b+"/results")
+	if firstLog == "" || secondLog == "" || firstLog == secondLog {
+		t.Fatalf("the sender and waiter must have distinct log ids, got %q and %q", firstLog, secondLog)
+	}
+	for _, line := range lines {
+		if line["msg"] == accesslog.Message && line["log_id"] == secondLog && fmt.Sprint(line["github_calls"]) != "1" {
+			t.Errorf("the waiter counted %v GitHub calls, want just its commit lookup", line["github_calls"])
+		}
+	}
+	if fact, held, err := delivery.StoredDefaultBranch(t.Context(), rig.database.Pool, coldRepo); err != nil || !held ||
+		fact.Branch != "" || fact.Unread.Reason != delivery.UnreadReadFailed || fact.Unread.By != firstLog ||
+		!strings.Contains(fact.Unread.Cause, "502") {
+		t.Errorf("stored default branch = %+v, held = %t, err = %v; want the 502 recorded as unread by %s", fact, held, err, firstLog)
+	}
+	coldReadEach(t, rig, second.b, func(read coldRead) {
+		coldNoSends(t, read)
+		coldStands(t, read, "k5", existing, second.c2, "unknown", "read_failed")
+		coldCause(t, read, causeWant{dependency: "the repository's default branch",
+			fields: map[string]any{"repo": coldRepo, "earlier_log_id": firstLog}})
+	})
+	rig.recordKeyed(t, second.b, "k5", second.m2)
+	if fact, held, err := delivery.StoredDefaultBranch(t.Context(), rig.database.Pool, coldRepo); err != nil || !held || fact.Branch != coldBranch {
+		t.Errorf("after a later write, default branch = %+v, held = %t, err = %v; want %q", fact, held, err, coldBranch)
+	}
 }
 
 // TestAResultWriteWhosePairReadFailsIsRefusedForNow: issue B's only merge is #51 at M1, and k6's

@@ -34,6 +34,8 @@ A results read at the present time writes `dispatch: a results read could not le
 one line for each cause the read met reading that check, written once however many checks it serves.
 The line's fields are `dependency`, what the read was of (such as `a commit's pull requests` or `a pull request's history`); `issue`, `repo`, `commit`, `branch`, `merge` and `number`, those that name that read; `checks`, the block ids of the checks the cause served; and `error`.
 For a stored unread fact, `earlier_at` and `earlier_error` come from the stored row, with `earlier_log_id` when the writer recorded an ID.
+Concurrent result writes on one server share an in-flight read of the same repository's default branch.
+If that read fails, the stored cause names the write that sent the request, not a write that waited for it.
 For a fact left unread by the writer's read bound, the cause explains that bound instead of reporting a failed GitHub request.
 If no writer recorded the fact, there is no earlier attempt to identify.
 

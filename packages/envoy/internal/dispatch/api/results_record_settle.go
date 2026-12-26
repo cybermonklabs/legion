@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -25,12 +26,12 @@ const resultFactRetryAfter = 5
 
 // settleResultWrite stores every fact the answer of the check's issue rests on before the record's
 // transaction opens, with the result the request carries read as one the check already holds. It
-// reads at most delivery.WriterFactReads facts, stores the facts past that bound unread
-// (delivery.UnreadReadBound) under the request's log id, and refuses the record on the first read
-// that failed, storing nothing for it. The commit's own pull requests are left out of every round,
-// since readThroughPullRequests reads that key once, after the record; settleRecordedResult then
-// stores the facts that answer exposes, within the reads this one returns. A deployment with no
-// GitHub App settles nothing, since no fact could be read, and returns no reads.
+// reads at most delivery.WriterFactReads facts and stores those past the bound unread
+// (delivery.UnreadReadBound) under the request's log id. The first read that fails refuses the
+// result. A failed shared default-branch read still stores its cause. Each round leaves the
+// commit's own pull requests to readThroughPullRequests, which reads that key once after the
+// record; settleRecordedResult stores the facts that answer exposes within the remaining reads.
+// A deployment with no GitHub App settles nothing and returns no reads.
 func (s *server) settleResultWrite(ctx context.Context, request *resultRequest) (*delivery.ReadCap, error) {
 	if s.deps.resultsGitHub() == nil {
 		return nil, nil
@@ -78,6 +79,41 @@ func (s *server) settleRecordedResult(ctx context.Context, request *resultReques
 			"writer", resultWriteWriter, "issue", issue, "log_id", logID, "unread", outcome.Unread)
 		delivery.ResultsWriterBound(s.deps.Metrics).Inc([2]string{"writer", resultWriteWriter})
 	}
+}
+
+func (s *server) settleResultDefaultBranch(ctx context.Context, reader *delivery.FactReads, fact delivery.MissingFact, failedBy string) (storedUnread bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	answer := s.resultDefaultBranches.DoChan(strings.ToLower(fact.Repo), func() (any, error) {
+		return s.readResultDefaultBranch(ctx, reader, fact, failedBy)
+	})
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case result := <-answer:
+		return result.Val.(bool), result.Err
+	}
+}
+
+func (s *server) readResultDefaultBranch(ctx context.Context, reader *delivery.FactReads, fact delivery.MissingFact, failedBy string) (storedUnread bool, err error) {
+	ctx = context.WithoutCancel(ctx)
+	readCtx, cancel := s.clock().WithTimeout(ctx, s.gitHubDeadline())
+	defer cancel()
+	stored, _, err := delivery.StoredDefaultBranch(readCtx, reader.Pool, fact.Repo)
+	if err != nil || stored.Branch != "" || stored.RefusedCause != "" {
+		return false, err
+	}
+	err = reader.Resolve(readCtx, fact)
+	if err == nil || errors.Is(err, delivery.ErrFactRefused) || errors.Is(err, delivery.ErrSendAllowanceSpent) {
+		return false, err
+	}
+	storeCtx, done := s.clock().WithTimeout(ctx, s.gitHubDeadline())
+	defer done()
+	if storeErr := delivery.StoreUnread(storeCtx, reader.Pool, fact, delivery.UnreadReadFailed, failedBy, err); storeErr != nil {
+		return false, errors.Join(err, storeErr)
+	}
+	return true, err
 }
 
 func skipOwnCommitPulls(request *resultRequest) func(delivery.MissingFact) bool {
