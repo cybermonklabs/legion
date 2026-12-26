@@ -314,6 +314,16 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 }
 
 func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines map[string]bool, supplier bool) ([]string, []string) {
+	return code.followSources(in, text, lines, nil, supplier)
+}
+
+func (code *builtCode) followSources(in *program.TextFunc, text program.Text, lines, sources map[string]bool, supplier bool) ([]string, []string) {
+	record := func(line string, proofOnly bool) {
+		lines[line] = true
+		if sources != nil && !proofOnly {
+			sources[line] = true
+		}
+	}
 	var others, unpinned []string
 	unheld := func(why string) {
 		others = append(others, why)
@@ -328,8 +338,8 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 		depth    int
 		supplier bool
 	}
-	var visit func(at *frame, text program.Text)
-	visit = func(at *frame, text program.Text) {
+	var visit func(at *frame, text program.Text, proofOnly bool)
+	visit = func(at *frame, text program.Text, proofOnly bool) {
 		if exhausted {
 			return
 		}
@@ -347,7 +357,7 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 				unheld("the declaration " + text.Name + ", which the census holds no summary of")
 				return
 			}
-			lines["decl "+declared.Name+" "+declared.Code] = true
+			record("decl "+declared.Name+" "+declared.Code, proofOnly)
 			if seen["decl "+declared.Name] {
 				return
 			}
@@ -355,7 +365,7 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 			if declared.Var && code.assigned[declared.Name] {
 				unheld("the package-level variable " + declared.Name + ", which a function of the module assigns")
 			}
-			visit(&frame{fn: &program.TextFunc{Name: declared.Name}}, declared.Value)
+			visit(&frame{fn: &program.TextFunc{Name: declared.Name}}, declared.Value, proofOnly)
 		case program.TextCall:
 			callee := code.funcs[text.Name]
 			if callee == nil {
@@ -365,7 +375,7 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 				unheld("a call of " + text.Name + ", whose result the census holds no text of")
 				return
 			}
-			lines["func "+callee.Name+" "+callee.Code] = true
+			record("func "+callee.Name+" "+callee.Code, proofOnly)
 			others = append(others, code.unread[callee.Name]...)
 			unpinned = append(unpinned, code.unread[callee.Name]...)
 			if callee.Code == "" {
@@ -378,10 +388,12 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 				lines[""] = true
 				return
 			}
-			kept, failed := len(others), len(unpinned)
+			kept, failed, held := len(others), len(unpinned), seen
+			seen = maps.Clone(seen)
 			for _, argument := range text.Of {
-				visit(at, argument)
+				visit(at, argument, true)
 			}
+			seen = held
 			others = append(others[:kept], unpinned[failed:]...)
 			entered := &frame{fn: callee, args: text.Of, caller: at, depth: at.depth + 1}
 			returns := callee.Returns
@@ -394,21 +406,22 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 				returns = callee.Results[text.Result-1]
 			}
 			for _, returned := range returns {
-				visit(entered, returned)
+				visit(entered, returned, proofOnly)
 			}
 			if len(callee.Built) > 0 || len(callee.Sent) > 0 || len(callee.PinSent) > 0 {
 				kept, failed, held := len(others), len(unpinned), seen
 				seen = map[string]bool{}
+				record("func "+callee.Name+" "+callee.Code, false)
 				for _, built := range callee.Built {
-					visit(entered, built)
+					visit(entered, built, false)
 				}
 				for _, sent := range callee.Sent {
 					if !slices.ContainsFunc(callee.Built, func(text program.Text) bool { return reflect.DeepEqual(text, sent.Text) }) {
-						visit(entered, sent.Text)
+						visit(entered, sent.Text, false)
 					}
 				}
 				for _, sent := range callee.PinSent {
-					visit(entered, sent)
+					visit(entered, sent, false)
 				}
 				seen = held
 				others = append(others[:kept], unpinned[failed:]...)
@@ -419,7 +432,10 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 					others = append(others, "parameter "+strconv.Itoa(text.Value)+" of "+at.fn.Name+", which a call spreads")
 					return
 				}
-				visit(at.caller, at.args[text.Value])
+				if proofOnly {
+					return
+				}
+				visit(at.caller, at.args[text.Value], proofOnly)
 				return
 			}
 			if at.supplier {
@@ -447,11 +463,11 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 					others = append(others, "parameter "+strconv.Itoa(text.Value)+" of "+at.fn.Name+", which a call of "+each.caller.Name+" spreads")
 					continue
 				}
-				visit(&frame{fn: each.caller}, each.call.Of[text.Value])
+				visit(&frame{fn: each.caller}, each.call.Of[text.Value], proofOnly)
 			}
 		case program.TextPure, program.TextAll, program.TextJoin, program.TextDeps:
 			for _, each := range text.Of {
-				visit(at, each)
+				visit(at, each, proofOnly)
 			}
 		case program.TextOther:
 			if text.Unpinned {
@@ -461,52 +477,57 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 				others = append(others, text.Name+" in "+at.fn.Name)
 			}
 			for _, each := range text.Of {
-				visit(at, each)
+				visit(at, each, proofOnly)
 			}
 		case program.TextField:
-			if other := code.field(text.Name, lines); other != "" {
+			if line, other := code.field(text.Name); other != "" {
 				others = append(others, other+" in "+at.fn.Name)
+			} else {
+				record(line, proofOnly)
 			}
 		case program.TextElem:
-			if other := code.element(text.Name, lines); other != "" {
+			if line, other := code.element(text.Name); other != "" {
 				others = append(others, other+" in "+at.fn.Name)
+			} else {
+				record(line, proofOnly)
 			}
 		}
 	}
-	visit(&frame{fn: in, supplier: supplier}, text)
+	visit(&frame{fn: in, supplier: supplier}, text, false)
+	if len(unpinned) > 0 {
+		lines[""] = true
+	}
 	slices.Sort(others)
 	slices.Sort(unpinned)
 	return slices.Compact(others), slices.Compact(unpinned)
 }
 
-func (code *builtCode) field(name string, lines map[string]bool) string {
+func (code *builtCode) field(name string) (line, other string) {
 	if code.stored[name] {
-		return "the field " + name + ", which a function of the module stores into"
+		return "", "the field " + name + ", which a function of the module stores into"
 	}
 	var values []string
 	for _, literal := range code.fields[name] {
 		if !literal.Constant {
-			return "the field " + name + ", which a composite literal of the module sets to a value built at run time"
+			return "", "the field " + name + ", which a composite literal of the module sets to a value built at run time"
 		}
 		values = append(values, strconv.Quote(literal.Text))
 	}
 	slices.Sort(values)
-	lines["field "+name+" "+strings.Join(slices.Compact(values), ",")] = true
-	return ""
+	return "field " + name + " " + strings.Join(slices.Compact(values), ","), ""
 }
 
-func (code *builtCode) element(name string, lines map[string]bool) string {
+func (code *builtCode) element(name string) (line, other string) {
 	declared := code.maps[name]
 	switch {
 	case declared == nil:
-		return "an element of the map " + name + ", whose declaration the census holds no summary of"
+		return "", "an element of the map " + name + ", whose declaration the census holds no summary of"
 	case !declared.Constant:
-		return "an element of the map " + name + ", whose literal holds a value built at run time"
+		return "", "an element of the map " + name + ", whose literal holds a value built at run time"
 	case code.mapWrites[name]:
-		return "an element of the map " + name + ", which a function of the module writes or hands on"
+		return "", "an element of the map " + name + ", which a function of the module writes or hands on"
 	}
-	lines["map "+name+" "+declared.Code] = true
-	return ""
+	return "map " + name + " " + declared.Code, ""
 }
 
 func (r *reader) builtHash(n *node, v value) (hash string, ok bool) {

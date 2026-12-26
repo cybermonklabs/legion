@@ -311,7 +311,37 @@ func zeroText(t types.Type) Text {
 	return Text{Kind: TextConst}
 }
 
+func (s *Sink) declarationOperands(c *ast.CallExpr, signature *types.Signature, visit func(int, ast.Expr, int)) {
+	offset := 0
+	if selector, ok := withoutInstance(c.Fun).(*ast.SelectorExpr); ok {
+		if selection := s.info.Selections[selector]; selection != nil && selection.Kind() == types.MethodExpr {
+			offset = 1
+		}
+	}
+	operand := 0
+	add := func(expression ast.Expr, result int) {
+		index := operand - offset
+		operand++
+		if signature.Variadic() && index >= signature.Params().Len()-1 {
+			index = signature.Params().Len() - 1
+		}
+		visit(index, expression, result)
+	}
+	for _, argument := range c.Args {
+		if tuple, ok := s.info.TypeOf(argument).(*types.Tuple); ok && len(c.Args) == 1 {
+			for index := range tuple.Len() {
+				add(argument, index)
+			}
+		} else {
+			add(argument, -1)
+		}
+	}
+}
+
 func (s *Sink) callText(c *ast.CallExpr, seen *textWalk) Text {
+	if bounded, exhausted := s.textBound(c, seen); exhausted {
+		return bounded
+	}
 	if t, ok := s.info.Types[c.Fun]; ok && t.IsType() && len(c.Args) == 1 {
 		if held := s.info.TypeOf(c.Args[0]); held != nil && stringCollection(held) {
 			return s.collectionSource(c.Args[0], seen)
@@ -327,44 +357,70 @@ func (s *Sink) callText(c *ast.CallExpr, seen *textWalk) Text {
 			return Text{Kind: TextOther, Name: "the interface call " + types.ExprString(c.Fun)}
 		}
 		called := Text{Kind: TextCall, Name: TextName(fn)}
-		arguments := c.Args
-		if selector, ok := withoutInstance(c.Fun).(*ast.SelectorExpr); ok {
-			if selection := s.info.Selections[selector]; selection != nil && selection.Kind() == types.MethodExpr && len(arguments) > 0 {
-				arguments = arguments[1:]
+		signature := fn.Signature()
+		s.declarationOperands(c, signature, func(index int, argument ast.Expr, result int) {
+			if index < 0 {
+				return
 			}
-		}
-		for _, argument := range arguments {
-			if tuple, ok := s.info.TypeOf(argument).(*types.Tuple); ok {
-				if call, ok := ast.Unparen(argument).(*ast.CallExpr); ok {
-					for index := range tuple.Len() {
-						unread := Text{Kind: TextOther, Name: "a forwarded result whose text the census cannot follow"}
-						if textOperand(tuple.At(index).Type()) {
-							called.Of = append(called.Of, s.resultText(call, index, unread, seen))
-						} else {
-							called.Of = append(called.Of, unread)
-						}
-					}
-					continue
+			var value Text
+			if result >= 0 {
+				value = Text{Kind: TextOther, Name: "a forwarded result whose text the census cannot follow"}
+				tuple := s.info.TypeOf(argument).(*types.Tuple)
+				if call, ok := ast.Unparen(argument).(*ast.CallExpr); ok && textOperand(tuple.At(result).Type()) {
+					value = s.resultText(call, result, value, seen)
 				}
-			}
-			if !textOperand(s.info.TypeOf(argument)) {
-				called.Of = append(called.Of, s.opaqueText(argument, seen))
+			} else if !textOperand(s.info.TypeOf(argument)) {
+				value = s.opaqueText(argument, seen)
 			} else if held := s.info.TypeOf(argument); held != nil && stringCollection(held) {
-				called.Of = append(called.Of, s.collectionSource(argument, seen))
+				value = s.collectionSource(argument, seen)
 			} else {
-				called.Of = append(called.Of, s.argumentText(argument, seen))
+				value = s.argumentText(argument, seen)
 			}
-		}
-		if signature := fn.Signature(); signature.Variadic() && !c.Ellipsis.IsValid() {
-			last := signature.Params().Len() - 1
-			if last <= len(called.Of) {
-				tail := Text{Kind: TextDeps, Of: slices.Clone(called.Of[last:])}
-				called.Of = append(called.Of[:last:last], tail)
+			if signature.Variadic() && !c.Ellipsis.IsValid() && index == signature.Params().Len()-1 {
+				if len(called.Of) == index {
+					called.Of = append(called.Of, Text{Kind: TextDeps})
+				}
+				called.Of[index].Of = append(called.Of[index].Of, value)
+			} else {
+				called.Of = append(called.Of, value)
 			}
+		})
+		if signature.Variadic() && !c.Ellipsis.IsValid() && len(called.Of) < signature.Params().Len() {
+			called.Of = append(called.Of, Text{Kind: TextDeps})
 		}
 		return called
 	}
 	name := fn.Pkg().Path() + "." + fn.Name()
+	if name == "cmp.Or" {
+		alternatives := Text{Kind: TextAll}
+		s.declarationOperands(c, fn.Signature(), func(index int, argument ast.Expr, result int) {
+			if result >= 0 {
+				unread := Text{Kind: TextOther, Name: "a cmp.Or operand whose result the census cannot follow", Unpinned: true}
+				if call, ok := ast.Unparen(argument).(*ast.CallExpr); ok {
+					alternatives.Of = append(alternatives.Of, s.resultText(call, result, unread, seen))
+				} else {
+					alternatives.Of = append(alternatives.Of, unread)
+				}
+			} else if c.Ellipsis.IsValid() {
+				if literal, ok := ast.Unparen(argument).(*ast.CompositeLit); ok {
+					for _, element := range literal.Elts {
+						if pair, ok := element.(*ast.KeyValueExpr); ok {
+							element = pair.Value
+						}
+						alternatives.Of = append(alternatives.Of, s.argumentText(element, seen))
+					}
+				} else {
+					alternatives.Of = append(alternatives.Of, s.collectionSource(argument, seen), zeroText(s.info.TypeOf(c)))
+				}
+			} else {
+				alternatives.Of = append(alternatives.Of, s.argumentText(argument, seen))
+			}
+		})
+		if len(alternatives.Of) == 0 {
+			return zeroText(s.info.TypeOf(c))
+		}
+		return alternatives
+	}
 	if !slices.Contains(pureTextFunctions, name) || fn.Signature().Recv() != nil {
 		return Text{Kind: TextOther, Name: "the call " + types.ExprString(c.Fun)}
 	}
@@ -395,6 +451,9 @@ func (s *Sink) argumentText(expression ast.Expr, seen *textWalk) Text {
 	if textResultType(s.info.TypeOf(expression)) {
 		return s.text(expression, seen)
 	}
+	if _, literal := ast.Unparen(expression).(*ast.CompositeLit); literal && textOperand(s.info.TypeOf(expression)) {
+		return s.collectionSource(expression, seen)
+	}
 	if ident, ok := ast.Unparen(expression).(*ast.Ident); ok {
 		if variable, ok := s.info.Uses[ident].(*types.Var); ok && !packageLevel(variable) {
 			return s.text(expression, seen)
@@ -410,24 +469,40 @@ func (s *Sink) argumentText(expression ast.Expr, seen *textWalk) Text {
 }
 
 func (s *Sink) resultText(c *ast.CallExpr, index int, unread Text, seen *textWalk) Text {
+	if bounded, exhausted := s.textBound(c, seen); exhausted {
+		return bounded
+	}
 	fn := calledFunc(s.info, c)
 	if fn == nil || fn.Pkg() == nil || !report.InModule(fn.Pkg().Path()) {
 		return unread
 	}
 	results := fn.Signature().Results()
-	if index < 0 || index >= results.Len() || !textResultType(results.At(index).Type()) {
+	if index < 0 || index >= results.Len() {
 		return unread
 	}
-	called := s.callText(c, seen)
-	if results.Len() > 1 {
-		if called.Kind != TextCall {
+	supported := textResultType(results.At(index).Type())
+	if !supported {
+		concrete := s.info.TypeOf(c)
+		if tuple, ok := concrete.(*types.Tuple); ok {
+			concrete = tuple.At(index).Type()
+		}
+		if !textResultType(concrete) {
 			return unread
 		}
-		if s.unfollowedResult(fn) {
-			return Text{Kind: TextOther, Name: "the result of " + types.ExprString(c.Fun) +
-				", whose result index the census cannot follow", Of: []Text{called}, Unpinned: true}
+	}
+	called := s.callText(c, seen)
+	if called.Kind != TextCall {
+		if hardText(called) {
+			return called
 		}
+		return unread
+	}
+	if results.Len() > 1 {
 		called.Result = index + 1
+	}
+	if !supported || results.Len() > 1 && s.unfollowedResult(fn) {
+		return Text{Kind: TextOther, Name: "the result of " + types.ExprString(c.Fun) +
+			", whose declaration result the census cannot follow", Of: []Text{called}, Unpinned: true}
 	}
 	return called
 }
@@ -1285,33 +1360,11 @@ func collectionAlias(info *types.Info, expression ast.Expr) *types.Var {
 }
 
 func (s *Sink) collectionReadOnlyCall(c *ast.CallExpr, aliases map[*types.Var]bool, entered map[*types.Func]bool) bool {
-	heldType := s.info.TypeOf(c.Fun)
-	if heldType == nil {
-		return false
-	}
-	signature, _ := heldType.Underlying().(*types.Signature)
-	if signature == nil {
-		return false
-	}
-	if selected, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok && aliases[collectionAlias(s.info, selected.X)] {
-		return false
-	}
-	var passed []int
-	for index, argument := range c.Args {
-		if !aliases[collectionAlias(s.info, argument)] {
-			continue
-		}
-		held := s.info.TypeOf(argument)
-		if held == nil {
-			passed = append(passed, index)
-			continue
-		}
-		if _, basic := held.Underlying().(*types.Basic); !basic {
-			passed = append(passed, index)
-		}
-	}
 	fn := calledFunc(s.info, c)
 	if fn == nil || fn.Pkg() == nil {
+		return false
+	}
+	if selected, ok := withoutInstance(c.Fun).(*ast.SelectorExpr); ok && aliases[collectionAlias(s.info, selected.X)] {
 		return false
 	}
 	if fn.Pkg().Path() == "slices" && slices.Contains([]string{"Clone", "Clip", "Contains", "Index", "Equal"}, fn.Name()) ||
@@ -1330,14 +1383,28 @@ func (s *Sink) collectionReadOnlyCall(c *ast.CallExpr, aliases map[*types.Var]bo
 	callee := NewSink(s.info, body, fn.Signature())
 	callee.ReadBodies(s.bodies)
 	shared := map[*types.Var]bool{}
-	for _, index := range passed {
-		if signature.Variadic() && index >= signature.Params().Len()-1 {
-			index = signature.Params().Len() - 1
+	bound := true
+	s.declarationOperands(c, fn.Signature(), func(index int, argument ast.Expr, result int) {
+		if result >= 0 {
+			bound = false
+			return
 		}
-		if index >= len(callee.params) {
-			return false
+		if !aliases[collectionAlias(s.info, argument)] {
+			return
+		}
+		if held := s.info.TypeOf(argument); held != nil {
+			if _, basic := held.Underlying().(*types.Basic); basic {
+				return
+			}
+		}
+		if index < 0 || index >= len(callee.params) {
+			bound = false
+			return
 		}
 		shared[callee.params[index]] = true
+	})
+	if !bound {
+		return false
 	}
 	for changed := true; changed; {
 		changed = false

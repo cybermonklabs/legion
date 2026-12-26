@@ -15,7 +15,10 @@ body: |-
   results, independently keyed literal sends, captured caller inputs, helper
   calls and storage aliases. Failed collection proofs cannot be waived by
   opaque-value leaves, including mutations through pointer aliases and
-  reused append storage. Summary expansion is bounded before pin traversal.
+  reused append storage. Summary expansion is bounded before pin traversal,
+  proof-only callers cannot supply unrelated SQL pieces, and every supported
+  result of an explicit supplier retains its dependency proof. Method and
+  forwarded tuple operands share declaration-slot mapping.
   Retained callback analysis refuses missing result summaries, unproved
   tuple arguments, aggregate transfers and backing-array escapes, terminates
   on recursive container types and proves empty forwarded variadic setters

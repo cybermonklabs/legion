@@ -259,6 +259,29 @@ func parts() (string, []string) { return "label", []string{title} }
 func join(arms []string) string { return strings.Join(arms, ",") }
 func identity(arms []string) []string { return arms }
 
+type T struct{}
+func (T) fill(values, unused []string) { values[0] = "login" }
+func (T) observe(unused, values []string) { _ = strings.Join(values, ",") }
+func (T) observeTail(unused []string, values ...[]string) { _ = len(values) }
+
+func methodMutated() string {
+	arms := []string{title}
+	T.fill(T{}, arms, nil)
+	return join(arms)
+}
+
+func methodReadonly() string {
+	arms := []string{title}
+	T.observe(T{}, nil, arms)
+	return join(arms)
+}
+
+func methodReadonlyTail() string {
+	arms := []string{title}
+	T.observeTail(T{}, nil, arms, arms)
+	return join(arms)
+}
+
 func mutated() string {
 	arms := []string{title}
 	fill(arms)
@@ -357,6 +380,9 @@ func excluded(excludeKinds []string) string {
 		hard           bool
 	}{
 		{"mutated", "fill", true},
+		{"methodMutated", "T.fill", true},
+		{"methodReadonly", "join", false},
+		{"methodReadonlyTail", "join", false},
 		{"tuple", "parts", false},
 		{"collectionResult", "fill", true},
 		{"pointerHelper", "pointerFill", true},
@@ -467,6 +493,18 @@ func changeViews() {
 	change(&slices.Clone(functionClonedValues[:])[0])
 }
 
+var functionLocalClippedValues = [...]string{title}
+var functionLocalConvertedValues = [...]string{title}
+var functionLocalClonedValues = [...]string{title}
+func changeLocalViews() {
+	clipped := slices.Clip(functionLocalClippedValues[:])
+	change(&clipped[0])
+	converted := kinds(functionLocalConvertedValues[:])
+	change(&converted[0])
+	cloned := slices.Clone(functionLocalClonedValues[:])
+	change(&cloned[0])
+}
+
 var clonedValues = [...]string{title}
 var clonedView = slices.Clone(clonedValues[:])
 var _ = copy(clonedView, []string{"login"})
@@ -510,14 +548,15 @@ func changeGlobals() {
 		})
 	}
 	for _, name := range []string{"appendedValues", "appendedView", "appendOnlyValues", "clippedValues", "convertedValues", "localValues",
-		"localClippedValues", "localConvertedValues", "functionClippedValues", "functionConvertedValues", "clonedView"} {
+		"localClippedValues", "localConvertedValues", "functionClippedValues", "functionConvertedValues",
+		"functionLocalClippedValues", "functionLocalConvertedValues", "clonedView"} {
 		t.Run(name+" assigned", func(t *testing.T) {
 			if !slices.Contains(pkg.AssignedVars, path+"."+name) {
 				t.Errorf("initializer mutation or address escape omits %s: %q", name, pkg.AssignedVars)
 			}
 		})
 	}
-	for _, name := range []string{"clonedValues", "clonedAddressValues", "localClonedValues", "functionClonedValues"} {
+	for _, name := range []string{"clonedValues", "clonedAddressValues", "localClonedValues", "functionClonedValues", "functionLocalClonedValues"} {
 		t.Run(name+" independent", func(t *testing.T) {
 			if slices.Contains(pkg.AssignedVars, path+"."+name) {
 				t.Errorf("mutation of an independent clone marks %s assigned: %q", name, pkg.AssignedVars)
@@ -544,10 +583,12 @@ var limit = 1
 func assignLimit() { limit = 2 }
 func helperSQL() string { return "select 1" }
 func parts() (string, []string) { return "label", []string{"title"} }
+func methodArgs() (T, string) { return T{}, helperSQL() }
 func ReadOuter(statement string) {}
 func ReadCollections(arms []string) {}
 func (T) inner(statement string) string { return statement }
 func scalar(parts ...string) string { return strings.Join(parts, "") }
+func joined(groups ...[]string) string { return strings.Join(groups[0], ",") }
 func collections(parts ...[]string) []string { return parts[0] }
 func contextValue() context.Context { return context.Background() }
 func runtimeValue() T { return T{} }
@@ -571,6 +612,8 @@ func supplyCollections() {
 	func() { ReadCollections(arms) }()
 }
 func methodCall() string { return T.inner(T{}, helperSQL()) }
+func forwardedMethodCall() string { return T.inner(methodArgs()) }
+func literalSpreadCall() string { return joined([][]string{{helperSQL()}}...) }
 func scalarCall() string { return scalar("select ", helperSQL()) }
 func emptyTail() string { return scalar() }
 func spreadCall(arms []string) string { return scalar(arms...) }
@@ -606,6 +649,8 @@ func supplyLimit() { ReadLimit(limit) }
 		{"supplyIIFE", "ReadOuter", "helperSQL", false},
 		{"supplyCollections", "ReadCollections", "parts", false},
 		{"methodCall", "T.inner", "helperSQL", false},
+		{"forwardedMethodCall", "T.inner", "methodArgs", false},
+		{"literalSpreadCall", "joined", "helperSQL", false},
 		{"scalarCall", "scalar", "helperSQL", false},
 	} {
 		t.Run(row.owner, func(t *testing.T) {
@@ -628,6 +673,12 @@ func supplyLimit() { ReadLimit(limit) }
 			}
 		})
 	}
+	t.Run("forwarded method selects only the nonreceiver result", func(t *testing.T) {
+		each := call(t, "forwardedMethodCall", "T.inner")
+		if len(each.Of) != 1 || each.Of[0].Kind != program.TextCall || each.Of[0].Name != path+".methodArgs" || each.Of[0].Result != 2 {
+			t.Errorf("the method formal loses tuple result 2: %#v", each)
+		}
+	})
 	for _, row := range []struct{ owner, callee string }{
 		{"namedOuterInput", "ReadOuter"},
 		{"spreadCall", "scalar"},
@@ -696,6 +747,109 @@ func supplyLimit() { ReadLimit(limit) }
 			}
 		}
 	})
+	t.Run("cmp alternatives retain dependency proof", func(t *testing.T) {
+		const source = `package textbindings
+
+import (
+	"cmp"
+	"strings"
+)
+
+const statement = "select 1"
+func helperSQL() string { return "select 2" }
+func fill(values []string) { values[0] = "select 3" }
+func joined(values []string) string { return strings.Join(values, ",") }
+func choice() string { return cmp.Or("", statement, helperSQL()) }
+func scalarPair() (string, string) { return statement, helperSQL() }
+func forwardedChoice() string { return cmp.Or(scalarPair()) }
+func spreadChoice() string { return cmp.Or([]string{statement, helperSQL()}...) }
+func emptyChoice() string { return cmp.Or[string]() }
+func hardChoice() string {
+	values := []string{statement}
+	fill(values)
+	return cmp.Or("", joined(values))
+}
+`
+		var originalDeclaration, originalHelper string
+		for _, row := range []struct{ name, before, after string }{
+			{"original", "", ""},
+			{"declaration edit", `statement = "select 1"`, `statement = "select 10"`},
+			{"helper edit", `return "select 2"`, `return "select 20"`},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				changed := source
+				if row.before != "" {
+					changed = strings.Replace(source, row.before, row.after, 1)
+				}
+				pkg := collectionSummary(t, path, changed)
+				functions := map[string]program.TextFunc{}
+				for _, fn := range pkg.Texts {
+					functions[strings.TrimPrefix(fn.Name, path+".")] = fn
+				}
+				declaration := ""
+				for _, declared := range pkg.Declarations {
+					if declared.Name == path+".statement" {
+						declaration = declared.Code
+					}
+				}
+				if declaration == "" || functions["helperSQL"].Code == "" {
+					t.Fatal("cmp.Or alternatives have no dependency code")
+				}
+				switch row.name {
+				case "original":
+					originalDeclaration, originalHelper = declaration, functions["helperSQL"].Code
+				case "declaration edit":
+					if declaration == originalDeclaration {
+						t.Error("the declaration edit leaves its dependency code unchanged")
+					}
+				case "helper edit":
+					if functions["helperSQL"].Code == originalHelper {
+						t.Error("the helper edit leaves its dependency code unchanged")
+					}
+				}
+				for _, name := range []string{"choice", "forwardedChoice", "spreadChoice", "hardChoice"} {
+					returns := functions[name].Returns
+					if len(returns) != 1 || returns[0].Kind != program.TextAll {
+						t.Fatalf("%s loses cmp.Or alternatives: %#v", name, returns)
+					}
+					if name == "choice" && (len(returns[0].Of) != 3 || returns[0].Of[0].Kind != program.TextConst || returns[0].Of[0].Name != "") {
+						t.Errorf("cmp.Or loses its zero constant alternative: %#v", returns[0])
+					}
+					declaration, supplier, hard, mutator := false, false, false, false
+					var visit func(program.Text)
+					visit = func(text program.Text) {
+						hard = hard || text.Unpinned
+						declaration = declaration || text.Kind == program.TextDecl && text.Name == path+".statement"
+						supplier = supplier || text.Kind == program.TextCall && text.Name == path+".helperSQL"
+						mutator = mutator || text.Kind == program.TextCall && text.Name == path+".fill"
+						if text.Kind == program.TextCall && text.Name == path+".scalarPair" {
+							if text.Result != 1 && text.Result != 2 {
+								t.Fatalf("cmp.Or loses the forwarded tuple selector: %#v", text)
+							}
+							for _, returned := range functions["scalarPair"].Results[text.Result-1] {
+								visit(returned)
+							}
+						}
+						for _, each := range text.Of {
+							visit(each)
+						}
+					}
+					visit(returns[0])
+					if name == "hardChoice" {
+						if !hard || !mutator {
+							t.Errorf("cmp.Or drops hard mutated-actual proof %t or mutator %t", hard, mutator)
+						}
+					} else if !declaration || !supplier || hard {
+						t.Errorf("%s loses declaration %t, helper %t, or adds hard failure %t", name, declaration, supplier, hard)
+					}
+				}
+				returns := functions["emptyChoice"].Returns
+				if len(returns) != 1 || returns[0].Kind != program.TextConst || returns[0].Name != "" || returns[0].Unpinned {
+					t.Errorf("empty cmp.Or loses its zero result: %#v", returns)
+				}
+			})
+		}
+	})
 }
 
 func TestCollectionProducerBoundsRecursiveMutatorArguments(t *testing.T) {
@@ -748,25 +902,40 @@ func TestTextProducerBoundKeepsHardFailureAndSupplier(t *testing.T) {
 		source += "v" + strconv.Itoa(index) + " := " + before + " + " + before + "\n"
 	}
 	source += "return v16\n}\n"
+	source += "func seed() (string, string) { return \"select 1\", \"select 2\" }\n"
+	source += "func pair(a, b string) (string, string) { return a, b }\n"
+	nested := "seed()"
+	for range 16 {
+		nested = "pair(" + nested + ")"
+	}
+	source += "func tupleBounded() string { first, _ := " + nested + "; return first }\n"
 	pkg := collectionSummary(t, path, source)
-	index := slices.IndexFunc(pkg.Texts, func(fn program.TextFunc) bool { return fn.Name == path+".bounded" })
-	if index < 0 {
-		t.Fatal("bounded has no summary")
-	}
-	hard, supplier := false, false
-	var visit func(program.Text)
-	visit = func(text program.Text) {
-		hard = hard || text.Unpinned
-		supplier = supplier || text.Kind == program.TextCall && text.Name == path+".helperSQL"
-		for _, each := range text.Of {
-			visit(each)
-		}
-	}
-	for _, text := range pkg.Texts[index].Returns {
-		visit(text)
-	}
-	if !hard || !supplier {
-		t.Errorf("exhausted producer loses hard failure %t or known supplier %t", hard, supplier)
+	for _, row := range []struct{ name, supplier string }{{"bounded", "helperSQL"}, {"tupleBounded", "seed"}} {
+		t.Run(row.name, func(t *testing.T) {
+			index := slices.IndexFunc(pkg.Texts, func(fn program.TextFunc) bool { return fn.Name == path+"."+row.name })
+			if index < 0 {
+				t.Fatal("bounded function has no summary")
+			}
+			hard, supplier, visited := false, false, 0
+			var visit func(program.Text)
+			visit = func(text program.Text) {
+				visited++
+				if visited > 1<<16 {
+					t.Fatal("the producer expands beyond its summary traversal bound")
+				}
+				hard = hard || text.Unpinned
+				supplier = supplier || text.Kind == program.TextCall && text.Name == path+"."+row.supplier
+				for _, each := range text.Of {
+					visit(each)
+				}
+			}
+			for _, text := range pkg.Texts[index].Returns {
+				visit(text)
+			}
+			if !hard || !supplier {
+				t.Errorf("exhausted producer loses hard failure %t or known supplier %t", hard, supplier)
+			}
+		})
 	}
 }
 
@@ -796,6 +965,13 @@ func mutated() ([]string, string) {
 	return values, second
 }
 func missing() ([]string, string)
+func helperSQL() string { return "select 1" }
+func genericPair[T ~string](value T) (string, T) { return "label", value }
+var _, genericStatement = genericPair(helperSQL())
+func genericLocal() string {
+	_, statement := genericPair(helperSQL())
+	return statement
+}
 var rules, guard, facts = parts(true)
 var changed, unchanged = mutated()
 var unknown, other = missing()
@@ -887,6 +1063,30 @@ func local() (string, []string) {
 			t.Errorf("bodyless tuple becomes an opaque or empty result: %#v", text)
 		}
 	})
+	for _, name := range []string{"genericStatement", "genericLocal"} {
+		t.Run(name+" missing generic result fails hard", func(t *testing.T) {
+			texts := functions[name].Returns
+			if name == "genericStatement" {
+				texts = []program.Text{declarations[name].Value}
+			}
+			hard, selected, supplier := false, false, false
+			var visit func(program.Text)
+			visit = func(text program.Text) {
+				hard = hard || text.Unpinned
+				selected = selected || text.Kind == program.TextCall && text.Name == path+".genericPair" && text.Result == 2
+				supplier = supplier || text.Kind == program.TextCall && text.Name == path+".helperSQL"
+				for _, each := range text.Of {
+					visit(each)
+				}
+			}
+			for _, text := range texts {
+				visit(text)
+			}
+			if !hard || !selected || !supplier {
+				t.Errorf("selected concrete generic result loses hard failure %t, slot %t, or supplier %t: %#v", hard, selected, supplier, texts)
+			}
+		})
+	}
 	t.Run("integer return retained", func(t *testing.T) {
 		if fn, ok := functions["Version"]; !ok || len(fn.Returns) != 1 || fn.Returns[0].Unpinned {
 			t.Errorf("supported integer return loses its runtime summary: %#v", fn)

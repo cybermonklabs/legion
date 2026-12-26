@@ -697,9 +697,6 @@ func (r *reader) nodeOf(fn *types.Func) *node {
 		if found := r.prog.Func(fn.Pkg().Path(), name[strings.Index(name, ".")+1:]); found != nil {
 			return r.nodes[found]
 		}
-		if held := r.named[name]; len(held) > 0 {
-			return held[0]
-		}
 	}
 	n := &node{name: name, object: fn, renders: program.Rendering(fn)}
 	if r.byObject == nil {

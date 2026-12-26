@@ -340,31 +340,26 @@ func (b *builder) recordAssignedVars() {
 	}
 	for _, file := range b.sources {
 		ast.Inspect(file, func(visited ast.Node) bool {
-			call, ok := visited.(*ast.CallExpr)
-			if !ok || len(call.Args) < 2 {
-				return true
-			}
-			fun, ok := ast.Unparen(call.Fun).(*ast.Ident)
-			if !ok {
-				return true
-			}
-			if builtin, ok := b.pass.TypesInfo.Uses[fun].(*types.Builtin); ok &&
-				(builtin.Name() == "copy" || builtin.Name() == "append") {
-				add(collectionAlias(b.pass.TypesInfo, call.Args[0]))
+			switch x := visited.(type) {
+			case *ast.UnaryExpr:
+				if x.Op == token.AND {
+					add(collectionAlias(b.pass.TypesInfo, x.X))
+				}
+			case *ast.CallExpr:
+				if len(x.Args) < 2 {
+					break
+				}
+				fun, ok := ast.Unparen(x.Fun).(*ast.Ident)
+				if !ok {
+					break
+				}
+				if builtin, ok := b.pass.TypesInfo.Uses[fun].(*types.Builtin); ok &&
+					(builtin.Name() == "copy" || builtin.Name() == "append") {
+					add(collectionAlias(b.pass.TypesInfo, x.Args[0]))
+				}
 			}
 			return true
 		})
-		for _, declared := range file.Decls {
-			if gen, ok := declared.(*ast.GenDecl); !ok || gen.Tok != token.VAR {
-				continue
-			}
-			ast.Inspect(declared, func(visited ast.Node) bool {
-				if x, ok := visited.(*ast.UnaryExpr); ok && x.Op == token.AND {
-					add(collectionAlias(b.pass.TypesInfo, x.X))
-				}
-				return true
-			})
-		}
 	}
 	b.pkg.AssignedVars = slices.Sorted(maps.Keys(held))
 }

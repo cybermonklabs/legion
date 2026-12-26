@@ -102,6 +102,50 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 func TestCapabilityMatrixRecords(t *testing.T) {
 	t.Parallel()
 	runCapabilityMatrix(t, "records")
+	t.Run("deploy-recorder", func(t *testing.T) {
+		t.Parallel()
+		options, github := resultsGitHubCountedOptions(t, map[string]bool{"acme/matrix-deploys": true},
+			map[string]bool{headCommit: true}, "main", func(string, string) (int, string) { return http.StatusOK, "ahead" })
+		options.deployRecorderRows = mustDeployRecorderRows(t,
+			deploysTokenService+"="+deploysTokenSession+"=acme/matrix-deploys=worker")
+		family := capabilityMatrixFamilies["records"]
+		family.options = func(*testing.T) testServerOptions { return options }
+		rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), family, "browser")
+		rig.class = deployCapabilityCaller(t, rig.capabilityRig)
+		for _, each := range capabilityMatrixDeployRecorderCases {
+			t.Run(each.state, func(t *testing.T) {
+				beforeAdviceRows := countRows(t, rig.check.database, `select count(*) from deploys`)
+				beforeRows := countRows(t, rig.call.database, `select count(*) from deploys`)
+				beforeGitHub := len(github.Requests())
+				rig.run(t, each)
+				if rows := countRows(t, rig.check.database, `select count(*) from deploys`); rows != beforeAdviceRows {
+					t.Errorf("capability advice left %d deploy rows, want %d", rows, beforeAdviceRows)
+				}
+				requests := github.Requests()[beforeGitHub:]
+				if each.want(rig.class).verdict == "denied" {
+					if rows := countRows(t, rig.call.database, `select count(*) from deploys`); rows != beforeRows {
+						t.Errorf("the refused recorder left %d deploy rows, want %d", rows, beforeRows)
+					}
+					if len(requests) != 0 {
+						t.Errorf("the refused recorder made GitHub requests: %+v", requests)
+					}
+					return
+				}
+				if rows := countRows(t, rig.call.database, `select count(*) from deploys`); rows != beforeRows+1 {
+					t.Errorf("the granted recorder left %d deploy rows, want %d", rows, beforeRows+1)
+				}
+				commitReads := 0
+				for _, request := range requests {
+					if request.Method == http.MethodGet && request.Path == "/repos/acme/matrix-deploys/commits/"+headCommit {
+						commitReads++
+					}
+				}
+				if commitReads != 1 {
+					t.Errorf("the granted recorder made %d commit lookups, want one; requests = %+v", commitReads, requests)
+				}
+			})
+		}
+	})
 	t.Run("github", func(t *testing.T) {
 		t.Parallel()
 		var calls atomic.Int64
@@ -737,6 +781,20 @@ var matrixLensAuthor = map[string]matrixWant{
 	"writing-personal": wantRuleAtCall("VISIBILITY_WIDER_THAN_PARENT"),
 }
 
+var capabilityMatrixDeployRecorderCases = []capabilityMatrixCase{
+	{tool: "dispatch_deploy", state: "ungranted-recorder-program", route: "POST /api/v2/deploys", traced: true,
+		policy: map[string]any{"repo": "acme/matrix-deploys", "program": "scheduler", "commit": headCommit},
+		want: func(credentialClass) matrixWant {
+			return matrixWant{verdict: "denied", code: "DEPLOYS_ONLY_TOKEN",
+				message: "the deploy token cannot record this repository and program"}
+		}},
+	{tool: "dispatch_deploy", state: "granted-recorder-program", route: "POST /api/v2/deploys", traced: true,
+		policy: map[string]any{"repo": "acme/matrix-deploys", "program": "worker", "commit": headCommit},
+		want: func(credentialClass) matrixWant {
+			return wantRuleAtCallAnswering("DEPLOY_COMMIT_UNKNOWN", http.StatusCreated)
+		}},
+}
+
 var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 	{tool: "dispatch_result", state: "retract-a-recorded-result",
 		lookup: map[string]string{"retract": matrixFreshResult}, policy: map[string]any{"reason": "The run was stale."},
@@ -1156,9 +1214,7 @@ var _ = capabilityMatrixStates{
 	"api.standingRetraction": {noFixture: "it reads the retraction of a result that resultIsRetracted found standing under the check " +
 		"issue's owner lock, or, past the write, the one the route found standing or wrote and committed, and no route of this server " +
 		"deletes a retraction"},
-	"api.DeployRecorderRows.refusal": {noFixture: "the global capability matrix class list omits deploys-only credentials; " +
-		"TestDeployJudgeSharesRecorderGrantWithTheMountedWrite covers their recorder grants through mounted capability advice, " +
-		"direct input-order judgments and matching mounted deploy writes"},
+	"api.DeployRecorderRows.refusal":      {cases: []string{"dispatch_deploy/ungranted-recorder-program"}},
 	"api.projectDefaultAssigneeCandidate": {cases: []string{"dispatch_project/no-default-assignee"}},
 	"api.projectDefaultAssigneeRefusal":   {cases: []string{"dispatch_project/assignee-not-allowed", "dispatch_project/restricted-assignee"}},
 	"api.heldProjectKeyRefusal": {cases: []string{

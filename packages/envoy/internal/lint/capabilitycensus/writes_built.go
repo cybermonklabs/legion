@@ -150,7 +150,9 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 			continue
 		}
 		lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
-		built := builtText{read: true, others: code.follow(fn, sent.Text, lines), in: fn, text: &sent.Text}
+		sources := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
+		others, _ := code.followSources(fn, sent.Text, lines, sources, false)
+		built := builtText{read: true, others: others, in: fn, text: &sent.Text}
 		if code.ownCode(fn.Name) == "" {
 			lines[""] = true
 			built.others = append(built.others, "the function "+fn.Name+", whose dependencies the census cannot pin")
@@ -158,17 +160,19 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 		for _, name := range functions {
 			if pinned := code.funcs[name]; pinned != nil {
 				lines["func "+pinned.Name+" "+pinned.Code] = true
+				sources["func "+pinned.Name+" "+pinned.Code] = true
 				if code.ownCode(pinned.Name) == "" {
 					lines[""] = true
 					built.others = append(built.others, "the function "+pinned.Name+", whose dependencies the census cannot pin")
 				}
-				others, unpinned := code.followFrom(pinned, program.Text{Kind: program.TextAll, Of: pinned.Returns}, lines, true)
+				others, unpinned := code.followSources(pinned, program.Text{Kind: program.TextAll, Of: returnedTexts(pinned)}, lines, sources, true)
 				built.others = append(built.others, others...)
 				if len(unpinned) > 0 {
 					lines[""] = true
 				}
 			} else if hash, found := code.hashes[name]; found {
 				lines["func "+name+" "+hash] = true
+				sources["func "+name+" "+hash] = true
 				if code.ownCode(name) == "" {
 					lines[""] = true
 					built.others = append(built.others, "the function "+name+", whose dependencies the census cannot pin")
@@ -178,7 +182,7 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 			}
 		}
 		built.hash = linesHash(lines)
-		for line := range lines {
+		for line := range sources {
 			kind, rest, _ := strings.Cut(line, " ")
 			name, _, _ := strings.Cut(rest, " ")
 			var pieces []string
@@ -191,19 +195,7 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 				for _, sent := range held.Sent {
 					elsewhere = append(elsewhere, sent.Text)
 				}
-				returns := held.Returns
-				if len(held.Results) > 0 {
-					count := len(returns)
-					for _, result := range held.Results {
-						count += len(result)
-					}
-					returns = make([]program.Text, 0, count)
-					returns = append(returns, held.Returns...)
-					for _, result := range held.Results {
-						returns = append(returns, result...)
-					}
-				}
-				placed = placedPieces(returns, elsewhere)
+				placed = placedPieces(returnedTexts(held), elsewhere)
 			case kind == "decl" && code.decls[name] != nil:
 				pieces = code.decls[name].Pieces
 				placed = placedPieces([]program.Text{code.decls[name].Value}, nil)
@@ -235,6 +227,28 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 		return built
 	}
 	return builtText{}
+}
+
+func returnedTexts(fn *program.TextFunc) []program.Text {
+	if len(fn.Results) == 0 {
+		return fn.Returns
+	}
+	var texts []program.Text
+	count := 0
+	for _, result := range fn.Results {
+		if len(result) > 0 {
+			texts = result
+			count += len(result)
+		}
+	}
+	if count == len(texts) {
+		return texts
+	}
+	texts = make([]program.Text, 0, count)
+	for _, result := range fn.Results {
+		texts = append(texts, result...)
+	}
+	return texts
 }
 
 func pieceTakes(piece string) bool {

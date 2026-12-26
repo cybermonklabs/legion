@@ -67,3 +67,36 @@ func TestExhaustedTextDependenciesCannotSupplyACodePin(t *testing.T) {
 		t.Errorf("an exhausted returned dependency walk supplies hash %q and unread %q", got, unread)
 	}
 }
+
+func TestForwardedActualProofKeepsItsDependenciesWithinTheBound(t *testing.T) {
+	t.Parallel()
+	const leaf = "m.statement"
+	check := func(body string, assigned bool) (string, []string) {
+		pkg := &program.Package{
+			Texts: []program.TextFunc{{Name: "m.forward", Code: "forward", Returns: []program.Text{{Kind: program.TextParam, Value: 0}}}},
+			Declarations: []program.TextDeclaration{{
+				Name: leaf, Code: body, Var: true, Value: program.Text{Kind: program.TextConst, Name: body},
+			}},
+		}
+		if assigned {
+			pkg.AssignedVars = []string{leaf}
+		}
+		text := program.Text{Kind: program.TextDecl, Name: leaf}
+		for range 20 {
+			text = program.Text{Kind: program.TextCall, Name: "m.forward", Of: []program.Text{text}}
+		}
+		code := newBuiltCode(&program.Program{Packages: []*program.Package{pkg}})
+		return code.closure(&program.TextFunc{Name: "m.read", Code: "read"}, text)
+	}
+	baseline, unread := check("select 1", false)
+	if baseline == "" || len(unread) != 0 {
+		t.Fatalf("forwarding a complete actual exhausts its proof: pin %q, unread %q", baseline, unread)
+	}
+	changed, unread := check("select 2", false)
+	if changed == "" || changed == baseline || len(unread) != 0 {
+		t.Errorf("a changed forwarded dependency keeps pin %q with unread %q", changed, unread)
+	}
+	if pin, unread := check("select 1", true); pin != "" || len(unread) == 0 {
+		t.Errorf("an assigned forwarded dependency supplies pin %q with unread %q", pin, unread)
+	}
+}

@@ -865,3 +865,81 @@ func Read(ctx context.Context, q queryer) {
 		t.Errorf("a selected collection's failed mutation proof supplies pin %q", pin)
 	}
 }
+
+func TestSQLPiecesExcludeProofOnlyTupleDataCallers(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/sqlpieces"
+	const source = `package sqlpieces
+
+import "context"
+
+type queryer interface { Exec(context.Context, string, ...any) (int, error) }
+var mutableID = "id"
+func assignID() { mutableID = "changed" }
+func insertSQL() string { return "insert into side_effects (id) values ($1)" }
+func sideEffectID(ctx context.Context, q queryer) string {
+	_, _ = q.Exec(ctx, insertSQL(), "id")
+	return "id"
+}
+func itemQuery(table, itemID string) (string, []any) {
+	return "select id from " + table + " where id = $1", []any{itemID}
+}
+func Read(ctx context.Context, q queryer, table, itemID string) {
+	query, args := itemQuery(table, itemID)
+	_, _ = q.Exec(ctx, query, args...)
+}
+func Write(ctx context.Context, q queryer, itemID string) {
+	_, _ = q.Exec(ctx, "insert into unrelated (id) values ($1)", itemID)
+	Read(ctx, q, "rows", itemID)
+}
+`
+	collect := func(t *testing.T, source string) builtText {
+		t.Helper()
+		dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/pieces.go": source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cleanup)
+		var got builtText
+		analyzer := &analysis.Analyzer{Name: "sqlpieces", Doc: "checks SQL pieces separately from tuple-data proof identities", Requires: []*analysis.Analyzer{program.Analyzer},
+			Run: func(pass *analysis.Pass) (any, error) {
+				prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+				code := newBuiltCode(prog)
+				fn := prog.Func(path, "Read")
+				text := code.funcs[path+".Read"]
+				if fn == nil || text == nil || len(text.Sent) != 1 {
+					t.Fatal("the fixture keeps no single SQL statement of Read")
+				}
+				w := &writesWalk{c: &checker{reader: &reader{pass: pass}}}
+				got = w.build(code, writeStatement{fn: &node{fn: fn}, at: place{site: fn.Package.Site(text.Sent[0].At)}}, nil)
+				return nil, nil
+			}}
+		analysistest.Run(t, dir, analyzer, path)
+		if !got.read {
+			t.Fatal("the SQL-piece consumer did not read the selected tuple statement")
+		}
+		return got
+	}
+	baseline := collect(t, source)
+	if baseline.hash == "" || len(baseline.writes) != 0 {
+		t.Fatalf("a tuple's data-only caller supplies hash %q and SQL writes %q, want a complete read pin without unrelated writes", baseline.hash, baseline.writes)
+	}
+	changed := collect(t, strings.Replace(source, "insert into unrelated (id)", "insert into another_unrelated (id)", 1))
+	if changed.hash == "" || changed.hash == baseline.hash || len(changed.writes) != 0 {
+		t.Errorf("an unrelated caller edit supplies hash %q and writes %q, want a changed proof hash without SQL-piece contamination", changed.hash, changed.writes)
+	}
+	for _, row := range []struct{ name, from, to string }{
+		{"returned-sql", `"select id from " + table + " where id = $1"`, `insertSQL()`},
+		{"nested-executable-send", `itemQuery(table, itemID)`, `itemQuery(table, sideEffectID(ctx, q))`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := collect(t, strings.Replace(source, row.from, row.to, 1)); len(got.writes) == 0 {
+				t.Errorf("a returned or executed SQL write loses its source pieces: hash %q, pieces %q", got.hash, got.pieces)
+			}
+		})
+	}
+	hard := collect(t, strings.Replace(source, `Read(ctx, q, "rows", itemID)`, `Read(ctx, q, "rows", mutableID)`, 1))
+	if hard.hash != "" {
+		t.Errorf("an assigned declaration in a proof-only actual supplies hash %q", hard.hash)
+	}
+}
