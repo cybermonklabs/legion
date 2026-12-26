@@ -119,7 +119,13 @@ func (s *Service) startSending(ctx context.Context) {
 					_ = old.flush(flushCtx)
 				})
 			}
+			if hook := s.hooks.sendingInstalled; hook != nil {
+				hook(ctx, next.connection)
+			}
 			next.readClockOffset(ctx)
+			if s.hooks.serverExpiryOnly {
+				return
+			}
 		}
 	})
 }
@@ -160,10 +166,12 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 	s.senders.mu.Lock()
 	s.senders.connections[c] = struct{}{}
 	s.senders.mu.Unlock()
-	// The callout's whole-second iat can precede the dial by almost a second.
-	c.endMu.Lock()
-	c.end = time.AfterFunc(max(0, time.Until(dialed.Add(life-time.Second-sendingLead(life)))), c.close)
-	c.endMu.Unlock()
+	if !s.hooks.serverExpiryOnly {
+		// The callout's whole-second iat can precede the dial by almost a second.
+		c.endMu.Lock()
+		c.end = time.AfterFunc(max(0, time.Until(dialed.Add(life-time.Second-sendingLead(life)))), c.close)
+		c.endMu.Unlock()
+	}
 	if ctx.Err() != nil || s.stopped() {
 		c.close()
 		return nil, context.Canceled
@@ -180,10 +188,12 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 		c.close()
 		return nil, err
 	}
-	if err := c.readExpiry(ctx, life); err != nil {
-		s.leaseEvent("expiry_refused", c, err)
-		c.close()
-		return nil, err
+	if !s.hooks.serverExpiryOnly {
+		if err := c.readExpiry(ctx, life); err != nil {
+			s.leaseEvent("expiry_refused", c, err)
+			c.close()
+			return nil, err
+		}
 	}
 	if hook := s.hooks.socketDialed; hook != nil {
 		hook(connection, time.Now())
@@ -201,7 +211,7 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 				return
 			}
 			select {
-			case <-ctx.Done():
+			case <-s.stop:
 				return
 			case <-c.done:
 				return
@@ -256,7 +266,9 @@ func (c *sendingConn) close() {
 		hook(c.connection, time.Now())
 	}
 	c.endMu.Lock()
-	c.end.Stop()
+	if c.end != nil {
+		c.end.Stop()
+	}
 	c.endMu.Unlock()
 	c.client.Close()
 	s := c.s

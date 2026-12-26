@@ -1011,12 +1011,12 @@ func (r *drainRig) row(t *testing.T) *drainRow {
 // partitions owned, starts the program on the row's proxy with the drain limit drainLimit, its
 // durations divided by timeDivisor and its rate slots at slotRate times the process's clock
 // (TestTimeDivisorEnv, TestSlotRateEnv), and returns once it serves (awaitServing).
-func (row *drainRow) start() *program {
+func (row *drainRow) start(extraSettings ...string) *program {
 	row.t.Helper()
 	catchuptest.FanoutOwned(row.t, row.rig.cluster)
-	p := startProgram(row.t, row.rig.binary, catchuptest.Environ(row.t, row.rig.cluster,
+	p := startProgram(row.t, row.rig.binary, append(catchuptest.Environ(row.t, row.rig.cluster,
 		catchup.NATSURLsSetting+"="+row.proxy.URL(), catchup.DrainLimitSetting+"="+(drainLimit*timeDivisor).String(),
-		TestTimeDivisorEnv+"="+strconv.Itoa(timeDivisor), TestSlotRateEnv+"="+slotRate))
+		TestTimeDivisorEnv+"="+strconv.Itoa(timeDivisor), TestSlotRateEnv+"="+slotRate), extraSettings...))
 	p.awaitServing(row.t, row.rig.cluster)
 	row.program = p
 	return p

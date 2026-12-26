@@ -174,7 +174,8 @@ type hooks struct {
 	pinnedRenewBefore time.Duration
 	// sendingLife takes the place of L, the most a sending connection's user lives, so a test
 	// runs a lease of seconds; zero keeps L.
-	sendingLife time.Duration
+	sendingLife      time.Duration
+	serverExpiryOnly bool
 	// confirmMargin takes the place of M, the margin past L a confirmation's writer waits; zero
 	// keeps M.
 	confirmMargin time.Duration
@@ -222,6 +223,8 @@ type hooks struct {
 	// socketDialed is told, with the test host's clock, when the replica dials each sending
 	// connection, named connection.
 	socketDialed func(connection string, at time.Time)
+
+	sendingInstalled func(ctx context.Context, connection string)
 	// socketClosed is told, with the test host's clock, when the replica itself closes the socket
 	// of each sending connection, named connection.
 	socketClosed func(connection string, at time.Time)

@@ -2012,6 +2012,70 @@ func TestASessionsOwnRetirementOverAnUnresolvedRegistrationIsRefusedUnknown(t *t
 	}
 }
 
+func TestASessionsOwnRetirementOverAnUnresolvedRegistrationPreservesItsHeadAndSourcedRecords(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		build func(t *testing.T, r *rig, c *contextClient)
+	}{
+		{"a registration that resolves unknown", func(t *testing.T, r *rig, c *contextClient) { unknownRegistration(t, r, c) }},
+		{"a registration whose own record left before any confirmation", func(t *testing.T, r *rig, c *contextClient) {
+			_, revision, _ := unconfirmedRegistration(t, r, c)
+			(resolutionState{c: c, expireThrough: r.writer.Landed(c.sid, c.ctx, revision)}).expireRecords(t, r)
+			landSync(t, r)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			c := r.contextOf(1, rigSession, 0)
+			row.build(t, r, c)
+			r.start("a", 0, replicaConfig{})
+			head, before := r.writer.Head(c.sid, c.ctx), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			notifications := r.streamInfo(bus.Stream).State
+			first := native.ContextRetirementPair{Seq: notifications.FirstSeq, Stream: r.writer.RegistrationStream()}
+			fences := publishesOn(t, r, fenceSubject(t, c.sid))
+			change := newChangeID()
+			t.Logf("retirement change=%s initial_head_revision=%d notifications_first_pair=%+v notifications_last_seq=%d initial_head=%s", change, head.Revision, first, notifications.LastSeq, encoded(*head.Value))
+			result, refusal := c.retireAs(change)
+			t.Logf("retirement change=%s result=%+v refusal=%+v", change, result, refusal)
+			h := r.writer.Head(c.sid, c.ctx)
+			if h.Value == nil {
+				t.Errorf("retirement change=%s left head_revision=%d with no head value: %+v", change, h.Revision, h)
+			} else {
+				t.Logf("retirement change=%s head_revision=%d status=%s change_kind=%s stored_change=%s head=%s", change, h.Revision, h.Value.Status, h.Value.Change.Kind, h.Value.Change.ID, encoded(*h.Value))
+				if h.Revision != head.Revision {
+					r.writer.Landed(c.sid, c.ctx, h.Revision)
+				}
+			}
+			for _, record := range recordsAfter(r, c, notifications.LastSeq) {
+				v := record.Value
+				if v == nil {
+					t.Errorf("retirement change=%s wrote source_revision=%d record_seq=%d with no head value: %+v", change, record.Revision, record.Seq, record)
+					continue
+				}
+				t.Logf("retirement change=%s source_revision=%d record_seq=%d status=%s change_kind=%s stored_change=%s own_record=%t record=%s", change, record.Revision, record.Seq, v.Status, v.Change.Kind, v.Change.ID, contextstate.OwnRecord(v, record.Revision), encoded(*v))
+				if head.Value.Registration.ContextRetirementPair == nil && v.Registration.ContextRetirementPair != nil {
+					t.Errorf("retirement change=%s confirmed registration=%s at pair=%+v notifications_first_pair=%+v first_sequence_confirmation=%t source_revision=%d record_seq=%d status=%s change_kind=%s", change, v.Registration.ID, *v.Registration.ContextRetirementPair, first, *v.Registration.ContextRetirementPair == first, record.Revision, record.Seq, v.Status, v.Change.Kind)
+				}
+				if v.Change.ID == change && v.Change.Kind == listenerwire.CatchupChangeRetirement && v.Status == listenerwire.CatchupStatusRetired {
+					t.Errorf("retirement change=%s stored a retirement at source_revision=%d record_seq=%d head_revision=%d status=%s change_kind=%s own_record=%t", change, record.Revision, record.Seq, h.Revision, v.Status, v.Change.Kind, contextstate.OwnRecord(v, record.Revision))
+				} else {
+					t.Errorf("retirement change=%s wrote a head record at source_revision=%d record_seq=%d status=%s change_kind=%s stored_change=%s, want no head record", change, record.Revision, record.Seq, v.Status, v.Change.Kind, v.Change.ID)
+				}
+			}
+			fencedNothing(t, r, c, "the session's own retirement", head.Revision, before, fences, 1)
+			if h.Value != nil && !reflect.DeepEqual(h.Value, head.Value) {
+				t.Errorf("retirement change=%s changed the head from %s to %s", change, encoded(*head.Value), encoded(*h.Value))
+			}
+			if h.Value == nil || !reflect.DeepEqual(h.Value.Registration.ContextRetirementPair, head.Value.Registration.ContextRetirementPair) || !sameWitness(h.Value.Registration.Witness, head.Value.Registration.Witness) {
+				t.Errorf("retirement change=%s changed the registration's confirmation or witness at head_revision=%d", change, h.Revision)
+			}
+			if result != nil || refusal == nil || refusal.Refused != native.ContextRefusalUnknown {
+				t.Errorf("retirement change=%s answered result %+v, refusal %+v; want native refusal unknown", change, result, refusal)
+			}
+		})
+	}
+}
+
 // A registration equal to the one in force commits nothing and answers its resolved pair (case
 // 19): after a registration's record expires, a restore of ENVOY_NOTIFICATIONS that keeps its
 // sequence gives the stream a new identity, and the library registers again with the same accepted
@@ -2695,6 +2759,63 @@ func TestAChangeAgainstAHeadWithNoRegistrationInForceStoresNothing(t *testing.T)
 		if after := r.streamInfo(bus.Stream).State.LastSeq; after != notifications {
 			t.Errorf("a part request of a follow against the retirement moved %s's last sequence from %d to %d", bus.Stream, notifications, after)
 		}
+	}
+}
+
+func TestAFollowSentAgainAfterARetirementAnswersItsFirstCommit(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	idF := newChangeID()
+	result, refusal := c.followAs(idF, betaTopic)
+	stored(t, "F", result, refusal)
+	firstF := *result
+	idD := newChangeID()
+	result, refusal = c.retireAs(idD)
+	retirementSeq := stored(t, "D", result, refusal)
+
+	records := r.writer.Records(c.sid, c.ctx)
+	var followRecord, retirementRecord catchuptest.HeadRecord
+	for _, record := range records {
+		if record.Seq == firstF.Seq {
+			followRecord = record
+		}
+		if record.Seq == retirementSeq {
+			retirementRecord = record
+		}
+	}
+	if followRecord.Value == nil || followRecord.Value.Change.ID != idF || followRecord.Value.Change.Kind != listenerwire.CatchupChangeFollow ||
+		!contextstate.OwnRecord(followRecord.Value, followRecord.Revision) {
+		t.Fatalf("before F's retry, the context subject holds %+v at F's sequence %d, want F's own follow record %s", followRecord, firstF.Seq, idF)
+	}
+	if retirementRecord.Value == nil || retirementRecord.Value.Change.ID != idD || retirementRecord.Value.Change.Kind != listenerwire.CatchupChangeRetirement ||
+		!contextstate.OwnRecord(retirementRecord.Value, retirementRecord.Revision) || firstF.Seq >= retirementSeq {
+		t.Fatalf("before F's retry, the context subject holds %+v at D's sequence %d, want D's own retirement record %s after F at %d", retirementRecord, retirementSeq, idD, firstF.Seq)
+	}
+	head := r.writer.Head(c.sid, c.ctx)
+	if head.Value == nil || head.Value.Change.ID != idD || head.Value.Status != listenerwire.CatchupStatusRetired || head.Value.Lost != "" {
+		t.Fatalf("before F's retry, the head is %+v, want D's nonlost retirement %s", head, idD)
+	}
+	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	notifications := r.streamInfo(bus.Stream).State.LastSeq
+
+	result, refusal = c.followAs(idF, betaTopic)
+	stored(t, "F's retry after D", result, refusal)
+	if !sameCommit(*result, firstF) {
+		t.Errorf("F's retry after D answered %+v, want F's first commit answer %+v", *result, firstF)
+	}
+	if after := r.writer.Head(c.sid, c.ctx); after.Revision != head.Revision || after.Value == nil || after.Value.Change.ID != idD {
+		t.Errorf("F's retry after D left the head %+v, want D at unchanged revision %d", after, head.Revision)
+	}
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
+		t.Errorf("F's retry after D moved the bucket's last sequence from %d to %d, want no write", before, after)
+	}
+	if after := r.streamInfo(bus.Stream).State.LastSeq; after != notifications {
+		t.Errorf("F's retry after D moved %s's last sequence from %d to %d, want no write", bus.Stream, notifications, after)
+	}
+	if after := len(r.writer.Records(c.sid, c.ctx)); after != len(records) {
+		t.Errorf("F's retry after D left %d records on the context's subject, want %d", after, len(records))
 	}
 }
 

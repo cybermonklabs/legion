@@ -7,6 +7,7 @@ body: |-
   Catch-up test fixtures observe attempted publications across all replicas and both storage
   connections, including overwritten and refused writes, and establish their held-write,
   position-reader and skipped-history preconditions before injecting faults.
+  Confirmation fixtures apply the observed copy before aging its read or trying a store.
 time: 2026-12-26T17:34:00Z
 custom:
   Issue: INFRA-9513

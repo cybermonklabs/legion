@@ -721,17 +721,38 @@ func TestTheBudgetsFaultsBF14RefundsAtTheStop(t *testing.T) {
 	})
 	landing := f.r.contextOf(1, rigSession, 1)
 	landing.registered()
+	before := budgetValue(t, f.r, landing)
+	held := collectionPresent(t, f.r, budgetKey(t, f.c))
 	f.refund(100)
 	catchup.StartContextRefundForTest(f.a.service, landing.sid, landing.ctx, 100, time.Now())
 	testwait.Receive(t, "the held refund's first read", entered)
 	ctx, cancel := context.WithTimeout(testnats.Context(t), time.Second)
 	defer cancel()
 	if err := f.a.service.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("stop = %v", err)
+		t.Errorf("stop = %v", err)
 	}
 	f.fault("refunded", 1)
 	f.fault("refund_dropped", 1)
-	logtest.AwaitLogged(t, f.logs, "the dropped refund's line before stop returns", `"msg":"budget refund lost"`, `"kind":"refund_dropped"`, `"nonce":""`)
+	logged := f.logs.String()
+	lines := logtest.JSONLines(t, logged)
+	lost := 0
+	for _, line := range lines {
+		if line["msg"] == "budget refund lost" {
+			lost++
+		}
+	}
+	line, found := logtest.LineWhere(lines, func(line map[string]any) bool {
+		return line["msg"] == "budget refund lost"
+	})
+	if lost != 1 || !found || line["kind"] != "refund_dropped" || line["sid"] != f.c.sid || line["ctx"] != f.c.ctx || line["charge"] != float64(100) || line["nonce"] != "" {
+		t.Errorf("lost refund lines = %d, line = %+v; want one refund_dropped for %s/%s, charge 100, empty nonce; log:\n%s", lost, line, f.c.sid, f.c.ctx, logged)
+	}
+	if got, want := budgetValue(t, f.r, landing).Balance, before.Balance+100; got != want {
+		t.Errorf("completed refund balance = %d, want %d", got, want)
+	}
+	if got := collectionPresent(t, f.r, budgetKey(t, f.c)).Sequence; got != held.Sequence {
+		t.Errorf("unsent refund changed the budget revision from %d to %d", held.Sequence, got)
+	}
 }
 
 func TestTheBudgetsFaultsBF14StoreHeldAtTheStop(t *testing.T) { budgetStoreHeldRuns(t, true) }

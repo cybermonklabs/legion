@@ -430,6 +430,7 @@ func TestTheStoreNamesTheNewestCopyReadLPlusMBefore(t *testing.T) {
 	r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPrivate, 20)}})
 	first := r.writer.LastCopy()
 	log.read(t, identity, first)
+	requireApplied(t, a, identity, first)
 	if err := catchup.ConfirmationTryForTest(testnats.Context(t), a.service); err != nil {
 		t.Fatal(err)
 	}
@@ -440,6 +441,7 @@ func TestTheStoreNamesTheNewestCopyReadLPlusMBefore(t *testing.T) {
 	r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPrivate, 21)}})
 	second := r.writer.LastCopy()
 	log.read(t, identity, second)
+	requireApplied(t, a, identity, second)
 	if err := catchup.ConfirmationTryForTest(testnats.Context(t), a.service); err != nil {
 		t.Fatal(err)
 	}
@@ -1021,6 +1023,7 @@ func unansweredConfirmation(t *testing.T, rows ...string) {
 			r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPrivate, 20)}})
 			seq, identity := r.writer.LastCopy(), r.writer.ControlIdentity()
 			log.read(t, identity, seq)
+			requireApplied(t, a, identity, seq)
 			catchup.AgeConfirmationReadsForTest(a.service, confirmationWait)
 			var held *testnats.Withheld
 			if row == "publish_dropped" {
