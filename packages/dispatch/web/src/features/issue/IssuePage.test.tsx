@@ -1871,7 +1871,7 @@ const ANSWERED = coverageAnswer([
   coverageRow("r2", REQUIREMENT_WORDS.r2, ["has no check", "has no plan task"]),
 ]);
 
-const COVERAGE_KEY = issueCoverageQuery("CORE-1").queryKey;
+const COVERAGE_KEY = issueCoverageQuery("CORE-1", false).queryKey;
 
 type CoverageAnswer = IssueCoverage | 500 | Promise<IssueCoverage | 500>;
 

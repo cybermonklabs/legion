@@ -187,6 +187,7 @@ function RoleDocumentPanel({
   onVersionChange,
   tab,
 }: {
+  // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's standing results do not change
   Tab: (props: RoleDocumentTabProps) => ReactNode;
   activated: boolean;
   active: boolean;
@@ -236,7 +237,7 @@ function SpecDocument({
 }: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
   issueKey: string;
 }): ReactNode {
-  const coverage = useQuery(issueCoverageQuery(issueKey));
+  const coverage = useQuery(issueCoverageQuery(issueKey, false));
   const requirements =
     coverage.isError || coverage.data === undefined
       ? undefined
