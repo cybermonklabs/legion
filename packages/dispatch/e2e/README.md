@@ -267,8 +267,9 @@ The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copy
 Bazel runs the browser targets side by side, and none runs alone. Each target keeps its
 writable files in its own test directory and holds its loopback ports until its services stop.
 A target's `cpu:N` tag reserves the CPUs it uses at its busiest: a per-spec target runs one
-Playwright worker, with its own Dispatch stack, for each CPU it reserves (its `workers`, passed as
-`DISPATCH_E2E_CPU_BUDGET`), so a whole spec reserves one and a part of a split spec two.
+Playwright worker for each of its `workers` (passed as `DISPATCH_E2E_CPU_BUDGET`), and a target
+that starts the Dispatch stack reserves one CPU more for it. A whole real-stack spec reserves two,
+a part of a split real-stack spec three, and a stubbed spec one for each worker.
 `e2e_chromium_alone` reserves the four CPUs of a CI test runner
 (its clock tests count main-thread time, which a test beside it would add to), and every other
 target reserves the 90th percentile of the cores it used alone, read once a second. Because no
