@@ -1,5 +1,6 @@
+import type { HandoffHistoryPage } from "@legion/contracts/dispatch-api";
 import { Button } from "@legion/design/ui";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { type InfiniteData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -45,6 +46,44 @@ function compareVersions(first: HandoffSummary, second: HandoffSummary): number 
   );
 }
 
+interface HandoffReveal {
+  readonly data: InfiniteData<HandoffHistoryPage> | undefined;
+  readonly versions: readonly HandoffSummary[];
+  readonly remaining: number;
+  readonly requested: number;
+}
+
+function revealHandoffs(
+  data: InfiniteData<HandoffHistoryPage>,
+  previouslyRevealed: readonly HandoffSummary[],
+  requested: number
+): HandoffReveal {
+  const fresh = data.pages.flatMap((page) => page.handoffs ?? []);
+  const read = new Set(fresh.map((version) => version.id));
+  const kept = previouslyRevealed.filter((version) => !read.has(version.id));
+  const known = kept.length === 0 ? fresh : [...fresh, ...kept].sort(compareVersions);
+  const oldestRevealed = previouslyRevealed.at(-1);
+  const alreadyRevealed =
+    oldestRevealed === undefined
+      ? (data.pages[0]?.handoffs?.length ?? 0)
+      : known.filter((version) => compareVersions(version, oldestRevealed) <= 0).length;
+  const buffered = known.length - alreadyRevealed;
+  const page = data.pages.at(-1);
+  const complete = buffered >= requested || page?.before == null;
+  const shown = alreadyRevealed + (complete ? Math.min(buffered, requested) : 0);
+  const boundary = fresh.at(-1);
+  const heldPastBoundary =
+    boundary === undefined
+      ? 0
+      : kept.filter((version) => compareVersions(version, boundary) > 0).length;
+  return {
+    data,
+    versions: known.slice(0, shown),
+    remaining: known.length - shown + Math.max(0, (page?.remaining ?? 0) - heldPastBoundary),
+    requested: complete ? 0 : requested,
+  };
+}
+
 function HandoffVersions({
   issueKey,
   onOpen,
@@ -58,30 +97,25 @@ function HandoffVersions({
     ...handoffHistoryQuery(issueKey, THREADS_PAGE),
     enabled: open,
   });
-  const [revealed, setRevealed] = useState<{
-    readonly data: typeof history.data;
-    readonly versions: readonly HandoffSummary[];
-    readonly remaining: number;
-  }>({ data: undefined, versions: [], remaining: 0 });
-  const data = history.data;
+  const { data, fetchNextPage, hasNextPage, isFetching, isFetchingNextPage, isFetchNextPageError } =
+    history;
+  const [revealed, setRevealed] = useState<HandoffReveal>({
+    data: undefined,
+    versions: [],
+    remaining: 0,
+    requested: 0,
+  });
+  const { remaining, requested, versions } = revealed;
   if (data !== undefined && data !== revealed.data) {
-    const fresh = data.pages.flatMap((page) => page.handoffs ?? []);
-    const read = new Set(fresh.map((version) => version.id));
-    const kept = revealed.versions.filter((version) => !read.has(version.id));
-    const boundary = fresh.at(-1);
-    const heldPastBoundary =
-      boundary === undefined
-        ? 0
-        : kept.filter((version) => compareVersions(version, boundary) > 0).length;
-    setRevealed({
-      data,
-      versions: kept.length === 0 ? fresh : [...fresh, ...kept].sort(compareVersions),
-      remaining: Math.max(0, (data.pages.at(-1)?.remaining ?? 0) - heldPastBoundary),
-    });
+    setRevealed(revealHandoffs(data, versions, requested));
   }
+  useEffect(() => {
+    if (open && requested > 0 && hasNextPage && !isFetching && !isFetchNextPageError) {
+      void fetchNextPage({ cancelRefetch: false });
+    }
+  }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, open, requested]);
   if (!open) return null;
   if (history.data === undefined) return <HandoffsUnread read={history} />;
-  const { remaining, versions } = revealed;
   if (versions.length === 0) return <p>{THREADS_WORDS.handoffs_empty}</p>;
   return (
     <>
@@ -116,10 +150,16 @@ function HandoffVersions({
         <p role="status">{THREADS_WORDS.handoffs_page_failed}</p>
       ) : null}
       <ShowNext
-        busy={history.isFetchingNextPage}
-        held={history.isFetching && !history.isFetchingNextPage}
+        busy={isFetchingNextPage || (requested > 0 && !isFetchNextPageError)}
+        held={isFetching && !isFetchingNextPage}
         left={remaining}
-        onShow={() => void history.fetchNextPage({ cancelRefetch: false })}
+        onShow={() => {
+          if (requested > 0) {
+            void fetchNextPage({ cancelRefetch: false });
+          } else if (data !== undefined) {
+            setRevealed(revealHandoffs(data, versions, Math.min(THREADS_PAGE, remaining)));
+          }
+        }}
       />
     </>
   );
