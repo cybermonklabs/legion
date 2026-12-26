@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,7 +53,11 @@ type hub struct {
 
 func startHub(t *testing.T) *hub {
 	t.Helper()
-	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
+	startCluster := testnats.LargeFileStoreLimit.StartCluster
+	if runtime.GOOS == "linux" {
+		startCluster = testnats.LargeFileStoreLimit.StartClusterOnMemoryFilesystem
+	}
+	cluster := startCluster(t, 3)
 	conn := testnats.Connect(t, cluster.Servers[0].URL(), nats.CustomInboxPrefix(natsgrant.TopologyInbox))
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
