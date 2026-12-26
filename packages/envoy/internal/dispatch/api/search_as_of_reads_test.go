@@ -556,7 +556,11 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
+	maintenance := "vacuum analyze"
+	if !indexed {
+		maintenance += " public.embeddings, public.search_text_versions"
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, maintenance); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
 }
