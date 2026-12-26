@@ -48,6 +48,42 @@ arms)
 	done
 	wait_all "${pids[@]}"
 	;;
+collect)
+	# Every program each arms Job stored, unpacked into one workdir, which is what compare.py
+	# reads. The arms Jobs and the reference Jobs write into the same tree: the arms give each
+	# program its keys, traces and package lists, bazelref.sh gives it its executed reference.
+	ref=${1:?$usage}
+	shards=${2:?$usage}
+	work=${3:?$usage}
+	mkdir -p "$work" || exit 70
+	tmp=$(mktemp -d "${TMPDIR:-/tmp}/storedfresh-collect.XXXXXX") || exit 70
+	trap 'rm -rf "$tmp"' EXIT
+	taken=0
+	for shard in $(seq 0 $((shards - 1))); do
+		key=storedfresh-${ref:0:12}-$shard-of-$shards
+		prefix=gs://theorem-build-io/out/legion/scored/$key
+		rm -rf "$tmp/$shard"
+		mkdir -p "$tmp/$shard"
+		if ! gcloud storage cp --no-user-output-enabled "$prefix/*" "$tmp/$shard/" 2>"$tmp/$shard.err"; then
+			echo "shard $shard: nothing under $prefix ($(tr '\n' ' ' <"$tmp/$shard.err" | cut -c1-120))" >&2
+			failed=$((failed + 1))
+			continue
+		fi
+		local_n=0
+		for a in "$tmp/$shard"/*.tar.gz; do
+			[ -e "$a" ] || continue
+			tar --force-local -xzf "$a" -C "$work" && local_n=$((local_n + 1))
+		done
+		echo "shard $shard: $local_n program archive(s) from $prefix"
+		taken=$((taken + local_n))
+	done
+	# An empty collection is not an empty result: it means nothing was read.
+	if ((taken == 0)); then
+		echo "UNKNOWN: no program archive was taken from any of the $shards shard(s); this collected nothing, so it is no result" >&2
+		exit 70
+	fi
+	echo "collected $taken program archive(s), and $(ls "$work/done" 2>/dev/null | wc -l) carry a done mark"
+	;;
 reference)
 	labels=${1:?$usage}
 	work=${2:?$usage}
