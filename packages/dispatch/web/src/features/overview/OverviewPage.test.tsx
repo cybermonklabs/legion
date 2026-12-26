@@ -188,28 +188,35 @@ describe("the Overview route's claim rules", () => {
   test("no figure's number is stated in two cards", () => {
     const container = show(read());
     let checked = 0;
+    let linked = 0;
     for (const tile of container.querySelectorAll<HTMLElement>("[data-overview-card]")) {
       const href = tile.querySelector("a[href^='#']")?.getAttribute("href");
-      const card = href === undefined || href === null ? null : container.querySelector<HTMLElement>(href);
+      const card =
+        href === undefined || href === null ? null : container.querySelector<HTMLElement>(href);
       if (card === null) continue;
+      linked++;
       const label = tile.querySelector("dt")?.textContent ?? "";
       const stated = new Set(numbers(tile.textContent));
-      // A card holds its own rows; what it may not do is repeat, in its headings or its
-      // controls, a number its summary card already gives.
+      expect([label, stated.size]).not.toEqual([label, 0]);
+      // A card holds its own rows; what its headings and controls may not do is carry a
+      // number at all, because every total they could state is its summary card's.
       for (const node of card.querySelectorAll("h2, h3, button, summary")) {
-        for (const found of numbers(node.textContent)) {
-          checked++;
-          expect([label, node.textContent, found, stated.has(found)]).toEqual([
-            label,
-            node.textContent,
-            found,
-            false,
-          ]);
-        }
+        checked++;
+        const found = numbers(node.textContent);
+        expect([label, node.textContent, found.filter((n) => stated.has(n))]).toEqual([
+          label,
+          node.textContent,
+          [],
+        ]);
+        expect([label, node.textContent, found]).toEqual([label, node.textContent, []]);
       }
     }
-    // The sweep read something: one that enumerated nothing would pass while saying nothing.
-    expect(checked).toBeGreaterThan(0);
+    // The sweep read something, and from more than one card: one that enumerated nothing, or
+    // followed no card's link, would pass while saying nothing. This is the guard that caught
+    // the first version of this test, which counted only the digits it found and so counted
+    // none on a page whose lower cards carry no digit by design.
+    expect(linked).toBeGreaterThan(1);
+    expect(checked).toBeGreaterThan(1);
   });
   test("an unread list says it was not read; an empty one says there is nothing", () => {
     // Null is "nothing read this list"; an empty list is a source that answered and named no
