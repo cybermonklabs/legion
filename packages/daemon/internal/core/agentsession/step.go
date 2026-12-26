@@ -474,6 +474,9 @@ func compactFailed(s State, e CompactFailed) (State, []Effect) {
 	s.Compacting = false
 	s.Method = ""
 	s.CoversTo = 0
+	if e.Stopping {
+		return tryComplete(s)
+	}
 	code := CodeContextOverflow
 	if e.HistoryRefused {
 		code = CodeHistoryRefused
@@ -600,9 +603,8 @@ func recovered(s State, e Recovered) (State, []Effect) {
 			EndedBy: s.EndedBy})
 	}
 	switch {
-	case keep && blocked(s):
+	case s.Compacting && blocked(s):
 		effects = append(effects, CompactSkipped{Reason: ReasonStopping})
-		fallthrough
 	case !keep:
 		s.Compacting = false
 		s.Method = ""
@@ -610,7 +612,7 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	default:
 		effects = append(effects, Compact{Method: s.Method, CoversTo: s.CoversTo})
 	}
-	s.Asking = 0
+	s.Asking = s.EvidenceRound
 	if quiet(s) && len(s.AwaitingEvidence) == 0 {
 		stops := slices.Clone(s.Stops)
 		for i, stop := range stops {
@@ -785,6 +787,10 @@ func childrenStopping(s State, e ChildrenStopping) (State, []Effect) {
 
 func stopComplete(s State, request int64) (State, []Effect) {
 	s.Stops = slices.DeleteFunc(slices.Clone(s.Stops), func(stop Stop) bool { return stop.Seq == request })
+	if len(s.Stops) == 0 {
+		s.Asking = 0
+		s.EvidenceRound = 0
+	}
 	return resume(s)
 }
 
