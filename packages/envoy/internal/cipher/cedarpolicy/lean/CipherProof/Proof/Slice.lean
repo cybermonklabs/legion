@@ -129,4 +129,21 @@ theorem cipher_slice_sound : CipherSliceSound := by
   exact isAuthorized_eq_for_sound_policy_slice req entities
     (cipherSlice req.action req.resource ps) ps (cipher_slice_is_sound req entities ps)
 
+theorem cipher_slice_retains_exactly : CipherSliceRetainsExactly := by
+  intro action resource ps p
+  refine ⟨?_, ?_, ?_⟩
+  · simp only [cipherSlice, List.mem_filter]
+  · intro hmem hnot req entities haction hresource
+    have hkeep : cipherKeeps req.action req.resource p = false := by
+      rw [haction, hresource]
+      cases hc : cipherKeeps action resource p with
+      | false => rfl
+      | true =>
+        refine absurd ?_ hnot
+        simp only [cipherSlice, List.mem_filter]
+        exact ⟨hmem, hc⟩
+    exact dropped_policy_evaluates_false hkeep
+  · intro q ha hr
+    simp only [cipherKeeps, ha, hr]
+
 end CipherProof

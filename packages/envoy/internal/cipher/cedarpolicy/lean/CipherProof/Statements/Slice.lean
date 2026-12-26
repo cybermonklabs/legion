@@ -71,4 +71,27 @@ def CipherSliceSound : Prop :=
     isAuthorized req entities (cipherSlice req.action req.resource ps) =
       isAuthorized req entities ps
 
+/--
+Exact retention for one view key, over every rule list and every key.
+
+The third claim is the one an equation between `Response` values cannot make.
+A filter that prunes on a dimension the shipped code never reads — the principal
+scope, say — still answers every request the same way, because a rule it drops
+for that reason could not have been satisfied anyway; so `CipherSliceSound`
+holds of it. It is still not `compile`, whose loop calls `scopeCanMatch` twice
+and on the action and resource scopes alone.
+-/
+def CipherSliceRetainsExactly : Prop :=
+  ∀ (action resource : EntityUID) (ps : Policies) (p : Policy),
+    (p ∈ cipherSlice action resource ps ↔
+        p ∈ ps ∧ cipherKeeps action resource p = true) ∧
+    (p ∈ ps → p ∉ cipherSlice action resource ps →
+      ∀ (req : Request) (entities : Entities),
+        req.action = action → req.resource = resource →
+        evaluate p.toExpr req entities = .ok false) ∧
+    (∀ q : Policy,
+      p.actionScope = q.actionScope →
+      p.resourceScope = q.resourceScope →
+      cipherKeeps action resource p = cipherKeeps action resource q)
+
 end CipherProof
