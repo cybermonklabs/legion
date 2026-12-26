@@ -49,8 +49,10 @@
 //     that ask by sequence alone as the second run;
 //   - its standard error holds an envoy.mark line with its program's stamp;
 //   - for the listener, neither snapshot holds a key under census. in envoy_known_sessions, the
-//     absence producer's records, where the first run's pre-stop snapshot holds one and serves an
-//     envoy_absence_census_ series, so the comparison distinguishes a producer that writes.
+//     absence producer's records, where the first run's pre-stop snapshot holds one, so the
+//     comparison distinguishes a producer that writes; the first run also serves an
+//     envoy_absence_census_ series, which shows the base's metrics list includes those names
+//     (presence of those series alone does not distinguish producer-on from producer-off).
 //
 // The count of stored-message gets leaves out those that ask by subject (next_by_subj,
 // last_by_subj), since the kept-lane sweep asks by subject and runs at fixed times of the wall

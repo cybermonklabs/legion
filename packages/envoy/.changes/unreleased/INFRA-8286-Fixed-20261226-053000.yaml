@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A replay that only fills a historical CI run's supplemental metadata remains a
+  duplicate observation while the completed write still stores that metadata.
+  New historical runs, later run states and changed per-App evidence remain
+  transitions. The infrastructure test's direct AWS credential dependency is
+  classified as direct without changing its version.
+  The CI-wait volume seed bounds the two CI tables' compression buffers during
+  their inserts and restores their table settings afterward, without changing
+  the generated rows, insert blocks or server memory cap.
+  Test fixtures create their independent copied buckets in one joined wave and
+  publish the fixture marker only after every bucket is ready.
+time: 2026-12-26T05:30:00Z
+custom:
+  Issue: INFRA-8286

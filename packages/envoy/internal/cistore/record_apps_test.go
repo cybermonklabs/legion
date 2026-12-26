@@ -82,7 +82,9 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 			recordAll(t, s, append([]contracts.CIObservation{build}, row.first...)...)
 			settled, revision := settleRecordRunsHead(t, s, fake)
 			fake.Advance(time.Second)
-			recordAll(t, s, row.then)
+			if decision, err := s.Record(t.Context(), row.then); err != nil || decision != DecisionTransition {
+				t.Fatalf("run %d of App %s answered %q, %v, want transition", row.then.CheckRunID, row.then.AppID, decision, err)
+			}
 			st, written := recordRunsStored(t, s)
 			if written <= revision || st.Hash() == settled.Hash() || st.SettledEmitted ||
 				st.Generation != settled.Generation+1 || st.LastEventAt != fake.Now().UnixMilli() {
