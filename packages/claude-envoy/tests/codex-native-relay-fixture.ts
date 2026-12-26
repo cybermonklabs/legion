@@ -1354,9 +1354,11 @@ globalThis.fetch = (url, options) => {
 import { appendFileSync, writeFileSync } from "node:fs"
 const Ws = require("ws")
 const send = Ws.prototype.send
+let refusedAdd = false
 Ws.prototype.send = function (data, ...args) {
   if (this.url === "ws://localhost/" && typeof data === "string") {
     const packet = JSON.parse(data)
+    if (refusedAdd && packet.method === "initialized") process.kill(process.pid, "SIGSTOP")
     if (${JSON.stringify(fault)} === "before" && packet.method === "initialized") {
       writeFileSync(${JSON.stringify(gate)}, "before")
       process.kill(process.pid, "SIGSTOP")
@@ -1385,6 +1387,7 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       const reply = JSON.parse(String(data))
       const queued = reply.result?.queuedSubmission
       if (["refusal", "capacity"].includes(${JSON.stringify(fault)}) && reply.id === 2) {
+        refusedAdd = reply.error != null
         writeFileSync(${JSON.stringify(gate)}, JSON.stringify(reply.error ?? null))
       }
       if (${JSON.stringify(fault)} === "reply" && queued?.clientUserMessageId) {
@@ -1722,7 +1725,10 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
         })
       }
       expect(await takenBy(inbox, entry)).toBe("server")
-      expect(await readManagedCodexHandoff(source(), inbox, entry)).toMatchObject({ clientId: retainedClientId })
+      expect(await readManagedCodexHandoff(source(), inbox, entry)).toMatchObject({
+        clientId: retainedClientId,
+        admission: "prepared",
+      })
       const queuedAfterRefusal = Queued.parse(await native.rpc("thread/queue/list", { threadId, limit: queueLimit })).data
       expect(queuedAfterRefusal).toHaveLength(capacity ? queueLimit : 0)
       expect(queuedAfterRefusal.some(({ clientUserMessageId }) => clientUserMessageId === retainedClientId)).toBe(false)
