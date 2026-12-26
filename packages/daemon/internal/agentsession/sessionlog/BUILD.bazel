@@ -5,13 +5,17 @@ go_library(
     name = "sessionlog",
     srcs = [
         "append.go",
+        "fence.go",
         "log.go",
         "pg.go",
         "quarantine.go",
         "read.go",
+        "reapers.go",
         "registry.go",
+        "stop.go",
         "stops.go",
         "wake.go",
+        "wait.go",
         "workspace.go",
     ],
     embedsrcs = glob(["migrations/*.up.sql"]),  # keep
@@ -41,6 +45,8 @@ go_test(
         "fence_test.go",
         "log_test.go",
         "quarantine_test.go",
+        "registration_stop_test.go",
+        "stop_test.go",
     ],
     args = [
         "-test.skip",

@@ -546,10 +546,14 @@ begin
         return 'ok';
     elsif event_kind = 'cgroup_retired' then
         if not req = any(pending) or reg.host_ref not like 'host:%' or cgroup is null then
-            raise sqlstate 'P1008' using message = 'cgroup_retired: no pending stop names this retirement';
+            raise sqlstate 'P1008' using message = 'stale_report: no pending stop names this retirement';
         end if;
-        entry := coalesce(entry, jsonb_build_object('generation', 0, 'last_started', 0, 'cutoff', 0, 'lost', '[]'::jsonb,
-            'fenced', false, 'cgroup_ids', '{}'::jsonb, 'retired_cgroup_ids', '{}'::jsonb));
+        if entry is null or not exists (
+            select 1 from jsonb_each_text(coalesce(entry -> 'cgroup_ids', '{}'::jsonb)) recorded
+            where recorded.value = cgroup
+        ) then
+            raise sqlstate 'P1008' using message = 'stale_report: cgroup_id does not match the recorded instance';
+        end if;
         entry := jsonb_set(entry, array['retired_cgroup_ids', cgroup],
             coalesce(entry -> 'retired_cgroup_ids' -> cgroup, '[]'::jsonb) || to_jsonb(req), true);
         update public.sessions set reapers = jsonb_set(reapers, array[key], entry, true) where id = sid;
@@ -563,7 +567,12 @@ begin
             if reg.host_ref not like 'host:%' or cgroup is null or not req = any(pending) then
                 raise sqlstate 'P1008' using message = 'stale_report: a session_cgroup report needs a pending stop';
             end if;
-            if not exists (select 1 from jsonb_each(all_reapers) r where r.value -> 'retired_cgroup_ids' -> cgroup @> to_jsonb(req)) then
+            if not exists (
+                select 1 from jsonb_each(all_reapers) r
+                join public.executor_incarnations i on r.key = i.executor_id || '/' || i.incarnation::text
+                where i.executor_id = exec_id and i.host_ref = reg.host_ref
+                    and r.value -> 'retired_cgroup_ids' -> cgroup @> to_jsonb(req)
+            ) then
                 raise sqlstate 'P1008' using message = 'stale_report: the cgroup was not retired for that stop';
             end if;
             for other in
