@@ -148,8 +148,7 @@ html[data-issue-page-drawn] {
   }
 
   .prose a {
-    /* design-allow spacing: derive the link's extra hit area from its actual line pitch. */
-    padding-block: calc((1lh - 1.25em) / 2);
+    padding-block: var(--spacing-prose-link-padding);
   }
 
   .dispatch-inline-link {
@@ -287,8 +286,7 @@ html[data-issue-page-drawn]
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) {
   border: 1px solid var(--color-editor-quote-line);
-  /* design-allow spacing: keep the document table's six-pixel row inset. */
-  padding: 0.375rem calc(var(--spacing) * 3);
+  padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3);
   text-align: left;
   vertical-align: top;
 }

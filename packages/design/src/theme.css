@@ -37,6 +37,8 @@
     sans-serif;
   --leading-prose: 22px;
   --spacing-indent: 28px;
+  /* Keep a prose link's touch padding inside its line. Inter's ascent and descent fit in 1.25em. */
+  --spacing-prose-link-padding: calc((1lh - 1.25em) / 2);
 }
 
 @theme {
