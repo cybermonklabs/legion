@@ -7,6 +7,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/fanout/deployread",
+        "//packages/envoy/internal/fanout/readiness",
         "//packages/envoy/internal/fanout/store",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",

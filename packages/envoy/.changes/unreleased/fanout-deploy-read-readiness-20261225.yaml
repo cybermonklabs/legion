@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Fan-out's deploy read records readiness's body, server-stored time and sequence at the window's
+  end, using the same leader stream-message read as owner keys and checkpoints. It reverts an apply
+  when the shared readiness decoder rejects that entry, including stale, missing or malformed
+  readiness. Recorded windows include readiness, with a stale-readiness case and fault controls.
+time: 2026-12-25T20:30:00Z
+custom:
+  Issue: INFRA-8633

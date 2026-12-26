@@ -1,0 +1,33 @@
+Control readiness-census-before-reads judges liveness against the server time before an unbounded census.
+It must fail the named readiness-put observation:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestPartitionZeroPutsTheReadinessKeyEveryFiveMinutesWhileEveryPartitionIsOwned/late-census$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/readiness.go
++++ b/packages/envoy/internal/fanout/service/readiness.go
+@@ -73,11 +73,13 @@
+ 	if s.Health().Status != listenerwire.HealthHealthy {
+ 		return nil, fmt.Errorf("service: the replica is not healthy")
+ 	}
+-	ctx, cancel := context.WithTimeout(ctx, storeReadTimeout)
+-	defer cancel()
+ 	state := "KV_" + topology.FanoutStateBucket
+ 	live := "KV_" + topology.FanoutLivenessBucket
+ 	body := listenerwire.Health{Status: listenerwire.HealthHealthy, Service: listenerwire.FanoutReadinessService, Partitions: int(s.settings.Partitions), OwnerPhases: make([]listenerwire.FanoutOwnerPhase, 0, s.settings.Partitions)}
++	status, err := s.client.StreamStatus(ctx, live, "")
++	if err != nil {
++		return nil, err
++	}
+ 	var oldest time.Time
+ 	for p := range s.settings.Partitions {
+ 		owner, err := s.client.LastBySubject(ctx, state, "$KV."+topology.FanoutStateBucket+"."+store.OwnerKey(p))
+@@ -101,10 +103,6 @@
+ 		}
+ 		body.OwnerPhases = append(body.OwnerPhases, listenerwire.FanoutOwnerPhase{Slot: listenerwire.PartitionToken(p), Phase: string(record.Phase)})
+ 	}
+-	status, err := s.client.StreamStatus(ctx, live, "")
+-	if err != nil {
+-		return nil, err
+-	}
+ 	if age, ttl := status.ServerTime.Sub(oldest), topology.FanoutLivenessFixedSettings().Bucket.TTL; age >= ttl {
+ 		return nil, fmt.Errorf("service: the ownership census ended %v after the oldest owner liveness renewal, at or past %v", age, ttl)
+ 	}

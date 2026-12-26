@@ -103,7 +103,8 @@ func (o *Owner) ResolveRetirements(ctx context.Context, now time.Time) ([]protoc
 	if now.Before(o.resolveRetirementsAt) {
 		return nil, nil
 	}
-	due := func(kept keptRetirement) bool { return !now.Before(kept.sent.Add(RetirementResolveEvery)) }
+	every := cmp.Or(o.cfg.RetirementResendEvery, RetirementResolveEvery)
+	due := func(kept keptRetirement) bool { return !now.Before(kept.sent.Add(every)) }
 	var resolve, renew bool
 	for _, kept := range o.retirements {
 		if due(kept) {
@@ -119,7 +120,7 @@ func (o *Owner) ResolveRetirements(ctx context.Context, now time.Time) ([]protoc
 			return nil, err
 		}
 	}
-	o.resolveRetirementsAt = now.Add(RetirementResolveEvery)
+	o.resolveRetirementsAt = now.Add(every)
 	keys := slices.SortedFunc(func(yield func(retirementKey) bool) {
 		for key := range o.retirements {
 			if !yield(key) {

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/deployread"
 	"github.com/sjawhar/envoy/internal/fanout/deployread/cases"
@@ -49,6 +50,9 @@ func TestTheDeployReadDecidesEachRecordedWindow(t *testing.T) {
 		{"6-a-checkpoint-stops-while-the-stream-grows", deployread.Revert, []deployread.Reason{
 			{Rule: deployread.RuleCheckpointStopped, Partition: partition(1)},
 		}},
+		{"7-readiness-is-stale", deployread.Revert, []deployread.Reason{
+			{Rule: "stale_readiness"},
+		}},
 		{"8-no-pass-record-is-younger-than-60-seconds", deployread.Revert, []deployread.Reason{
 			{Rule: deployread.RuleNoRecentPass, PassSeq: 3000},
 		}},
@@ -75,6 +79,51 @@ func TestTheDeployReadDecidesEachRecordedWindow(t *testing.T) {
 			}
 			if got.Outcome != c.verdict || !slices.EqualFunc(got.Reasons, c.reasons, sameReason) {
 				t.Fatalf("the deploy read of %s decided %s for %s, want %s for %s", c.window, got.Outcome, reasonsText(got.Reasons), c.verdict, reasonsText(c.reasons))
+			}
+		})
+	}
+}
+
+func TestTheDeployReadJudgesReadinessByItsStoredTime(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		age  time.Duration
+		body []byte
+		code int
+	}{
+		{"fresh", time.Minute, []byte(`{"service":"envoy-fanout","partitions":2,"status":"healthy","owner_phases":[{"slot":"0","phase":"damaged"}]}`), 0},
+		{"freshness boundary", 15 * time.Minute, []byte(`{"service":"envoy-fanout","partitions":2,"status":"healthy"}`), 0},
+		{"stale with fresh body timestamp", 15*time.Minute + time.Nanosecond, []byte(`{"service":"envoy-fanout","partitions":2,"status":"healthy","updated_at":"2099-01-01T00:00:00Z"}`), 3},
+		{"malformed body", 0, []byte(`{`), 3},
+		{"missing entry", 0, nil, 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			records, err := deployread.ReadRecords(filepath.Join(windows, "1-one-project-fails-in-some-passes"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			records.Readiness = deployread.Stored{}
+			if row.body != nil {
+				records.Readiness = deployread.Stored{Seq: 9500, Time: records.Readings[1].At.Add(-row.age), Data: row.body}
+			}
+			dir := t.TempDir()
+			if err := records.Write(dir); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			if code := deployread.Run(context.Background(), []string{"--records", dir}, &stdout, &stderr, nil); code != row.code {
+				t.Fatalf("readiness %s: exit %d, want %d; stdout %q, stderr %q", row.name, code, row.code, stdout.String(), stderr.String())
+			}
+			var verdict deployread.Verdict
+			if err := json.Unmarshal(stdout.Bytes(), &verdict); err != nil {
+				t.Fatal(err)
+			}
+			if row.code == 3 {
+				if verdict.Outcome != deployread.Revert || len(verdict.Reasons) != 1 || verdict.Reasons[0].Rule != "stale_readiness" {
+					t.Fatalf("readiness %s: verdict %+v, want only stale_readiness", row.name, verdict)
+				}
+			} else if verdict.Outcome != deployread.Keep || len(verdict.Reasons) != 0 {
+				t.Fatalf("readiness %s: verdict %+v, want keep without reasons", row.name, verdict)
 			}
 		})
 	}

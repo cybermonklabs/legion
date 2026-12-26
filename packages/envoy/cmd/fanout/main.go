@@ -165,6 +165,10 @@ func options(values service.Values, pinned *store.PinnedClient, logger *slog.Log
 		FenceRefreshEvery:     store.FenceRefreshEvery,
 		AuthorityPassEvery:    store.AuthorityPassEvery,
 		AuthorityRewriteEvery: protocol.AuthorityRewriteInterval,
+		ReadinessEvery:        service.ReadinessEvery,
+		AbsenceLimit:          protocol.AbsenceLimit,
+		RetirementResendEvery: store.RetirementResolveEvery,
+		WakeAfter:             protocol.WakeAfter,
 	}
 }
 

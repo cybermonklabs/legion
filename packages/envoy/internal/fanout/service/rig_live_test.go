@@ -129,6 +129,10 @@ func (w *world) options(holder string) service.Options {
 		FenceRefreshEvery:     store.FenceRefreshEvery,
 		AuthorityPassEvery:    500 * time.Millisecond,
 		AuthorityRewriteEvery: protocol.AuthorityRewriteInterval,
+		ReadinessEvery:        service.ReadinessEvery,
+		AbsenceLimit:          protocol.AbsenceLimit,
+		RetirementResendEvery: store.RetirementResolveEvery,
+		WakeAfter:             protocol.WakeAfter,
 	}
 }
 

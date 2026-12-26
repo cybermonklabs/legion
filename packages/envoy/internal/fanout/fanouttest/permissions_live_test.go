@@ -3,6 +3,7 @@
 package fanouttest_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -21,8 +22,7 @@ import (
 
 // Fan-out's storage user holds only its grant. On a rig whose stores Stores and ContextHeads
 // made, the server refuses the user's publish into the agent-input family, into a role's mailbox,
-// on the sender-notice lane, notifications.envoy.kept.session.<project>.<sid>, on the shared wake
-// lane, bus.LegionWakeTopic, on catch-up's witness in ENVOY_CONTROL,
+// on the sender-notice lane, notifications.envoy.kept.session.<project>.<sid>,
 // notifications.envoy.control.catchup.witness, and on a subject under fan-out's own part of
 // ENVOY_CONTROL other than its control fence and its pass subject, which its grant names each
 // literally, while its account's import of that part is lane-wide; on a context's head subject in
@@ -33,10 +33,10 @@ import (
 // queue group, listenerwire.MoveBackQueue, and its publish of an answer under _R_., where
 // nats-server sends the reply of a request that crossed an account's import.
 // JetStream stores the user's put of a head key, h.<sid>.<ctx>, and of the sync key, h.sync, in
-// envoy_context_records, and a project's wake on the project's public lane and on its private
-// one, each crossing from fan-out's serving account into the Notifications account through the
-// import of its lane. The proxy between the user and the cluster recorded every one of those
-// publishes, in the order the connection sent them.
+// envoy_context_records, a project's wake on the project's public lane and on its private one,
+// and its body-free readiness report on bus.LegionWakeTopic, each crossing from fan-out's serving
+// account into the Notifications account. The proxy recorded every publish,
+// in the order the connection sent them.
 func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
 	ops := rig.ConnectOperators(t, 0)
@@ -78,7 +78,6 @@ func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 		agentInput,
 		roleMailbox,
 		bus.KeptTopicPrefix + "session.INFRA." + sid,
-		bus.LegionWakeTopic,
 		"notifications.envoy.control.catchup.witness",
 		topology.ControlFanoutPrefix + "other",
 		"$JS.API.DIRECT.GET.KV_" + native.TransfersBucket + "." + transferKey,
@@ -128,12 +127,15 @@ func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 	}{
 		{public, listenerwire.WakeReport{Kind: listenerwire.WakeKindAgentMessage, Session: sid, At: now, Service: "envoy-fanout"}},
 		{private, listenerwire.WakeReport{Kind: listenerwire.WakeKindAgentMessage, Session: sid, At: now, Service: "envoy-fanout"}},
+		{bus.LegionWakeTopic, listenerwire.WakeReport{Kind: listenerwire.WakeKindFanoutReady, At: now, Service: "envoy-fanout"}},
 	} {
 		body, err := json.Marshal(wake.report)
 		if err != nil {
 			t.Fatalf("encode the wake report: %v", err)
 		}
-		ack, err := js.Publish(wake.subject, body, natsgo.MsgId(wake.subject), natsgo.Context(testnats.Context(t)))
+		publish, cancel := context.WithTimeout(testnats.Context(t), 2*time.Second)
+		ack, err := js.Publish(wake.subject, body, natsgo.MsgId(wake.subject), natsgo.Context(publish))
+		cancel()
 		if err != nil || ack.Stream != bus.Stream {
 			t.Fatalf("store a wake on %s as fan-out's storage user: %+v, %v; want it stored in %s", wake.subject, ack, err, bus.Stream)
 		}

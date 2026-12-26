@@ -200,23 +200,33 @@ func (r *Recovery) OpenRebuild() *listenerwire.FanoutOpenRebuild { return r.open
 // that fails answers as Owner.Checkpoint's does.
 func (w *CopyWriter) StoreOpenRebuild(ctx context.Context, checkpoint listenerwire.FanoutCheckpoint) error {
 	o := w.owner
+	o.writes.Lock()
+	defer o.writes.Unlock()
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	if stop := o.stopped.Load(); stop != nil {
+		o.mu.Unlock()
 		return stop
 	}
-	if o.pending != nil || o.acceptedStream != "" {
+	if len(o.pending) != 0 || o.acceptedStream != "" {
+		o.mu.Unlock()
 		return fmt.Errorf("store: partition %d's owner stores an open rebuild only before its first advance", o.cfg.Partition)
+	}
+	checkpoint.Unknown = o.unknown
+	encoded, err := listenerwire.EncodeFanout(checkpoint)
+	o.mu.Unlock()
+	if err != nil {
+		return err
 	}
 	if err := o.cfg.ClockSkew.Held(); err != nil {
 		return err
 	}
-	checkpoint.Unknown = o.unknown
-	encoded, err := listenerwire.EncodeFanout(checkpoint)
-	if err != nil {
+	if err := o.commitOwnedLocked(ctx, "store the open rebuild", []batchEntry{{key: listenerwire.CheckpointKey(o.cfg.Partition), value: encoded}}); err != nil {
 		return err
 	}
-	return o.commitOwnedLocked(ctx, "store the open rebuild", []batchEntry{{key: listenerwire.CheckpointKey(o.cfg.Partition), value: encoded}})
+	o.mu.Lock()
+	o.committedCheckpoint = encoded
+	o.mu.Unlock()
+	return nil
 }
 
 // Recover is the partition's recovery at its owner's activation, read before the writer stores

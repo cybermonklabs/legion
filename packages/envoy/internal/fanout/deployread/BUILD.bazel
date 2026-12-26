@@ -15,6 +15,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/readiness",
         "//packages/envoy/internal/fanout/store",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",

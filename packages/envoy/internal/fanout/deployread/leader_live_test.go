@@ -4,6 +4,7 @@ package deployread_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"log/slog"
 	"slices"
 	"strings"
@@ -31,7 +32,8 @@ import (
 // the pass records stored from the apply on, walked back along the pass chain through a validation
 // record, oldest first.
 func TestTheDeployReadReadsItsKeysAtTheLeader(t *testing.T) {
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{StoreRoom: fanouttest.ReplicaLossStoreRoom})
+	fanouttest.RequireStoresInMemory(t, rig)
 	ops := rig.ConnectOperators(t, 0)
 	fanouttest.Stores(t, ops, fanouttest.Options{})
 	ctx := testnats.Context(t)
@@ -42,6 +44,11 @@ func TestTheDeployReadReadsItsKeysAtTheLeader(t *testing.T) {
 		listenerwire.CheckpointKey(0): encodeFanout(t, listenerwire.FanoutCheckpoint{SourceStreamID: "notifications", SourceSeq: 9, MailboxStreamID: "mailboxes"}),
 		store.OwnerKey(1):             encodeFanout(t, listenerwire.FanoutOwner{Term: 1, Holder: "envoy-fanout-b", Phase: listenerwire.FanoutPhaseActive, CopyFenceSeq: 6, MailboxFenceSeq: 7}),
 	}
+	readinessBody, err := json.Marshal(listenerwire.Health{Service: listenerwire.FanoutReadinessService, Partitions: 2, Status: listenerwire.HealthHealthy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	values["readiness"] = readinessBody
 	state, err := ops.JetStream(fanouttest.StateStream).KeyValue(ctx, topology.FanoutStateBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", topology.FanoutStateBucket, err)
@@ -50,6 +57,10 @@ func TestTheDeployReadReadsItsKeysAtTheLeader(t *testing.T) {
 		if _, err := state.Put(ctx, key, value); err != nil {
 			t.Fatalf("put %s: %v", key, err)
 		}
+	}
+	readinessStored, err := state.Get(ctx, "readiness")
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	writer, err := jetstream.New(rig.Connect(t, 2, rig.Writer))
@@ -95,6 +106,7 @@ func TestTheDeployReadReadsItsKeysAtTheLeader(t *testing.T) {
 			gets[key] = proxy.RecordAnswers(fanouttest.MessageGet(fanouttest.StateStream), `"last_by_subj":"`+fanouttest.StateSubject(key)+`"`)
 		}
 	}
+	gets["readiness"] = proxy.RecordAnswers(fanouttest.MessageGet(fanouttest.StateStream), `"last_by_subj":"`+fanouttest.StateSubject("readiness")+`"`)
 	proxy.TakeSubjects(t)
 	clk := clocktest.New(time.Now())
 	clk.MoveAtEachArm(t)
@@ -116,6 +128,24 @@ func TestTheDeployReadReadsItsKeysAtTheLeader(t *testing.T) {
 		if got := len(recorded.Answers()); got < reads {
 			t.Errorf("the live mode sent %d stream message gets of %s naming last_by_subj, want one for each of its %d reads", got, key, reads)
 		}
+	}
+	if got := records.Readiness; !bytes.Equal(got.Data, readinessStored.Value()) || got.Seq != readinessStored.Revision() || !got.Time.Equal(readinessStored.Created()) {
+		t.Errorf("readiness read %+v, want server-stored sequence %d, time %s and body %q", got, readinessStored.Revision(), readinessStored.Created(), readinessStored.Value())
+	}
+	dir := t.TempDir()
+	if err := records.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := deployread.ReadRecords(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window, err := replayed.Window()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := window.Readiness; !bytes.Equal(got.Data, readinessStored.Value()) || got.Seq != readinessStored.Revision() || !got.Time.Equal(readinessStored.Created()) {
+		t.Errorf("recorded readiness read %+v, want server-stored sequence %d, time %s and body %q", got, readinessStored.Revision(), readinessStored.Created(), readinessStored.Value())
 	}
 	if len(records.Owners) != 2 || len(records.Readings[0].Checkpoints) != 2 || len(records.Readings[1].Checkpoints) != 2 {
 		t.Fatalf("the live mode read %d owner keys and %d and %d checkpoints, want each of 2 partitions'", len(records.Owners), len(records.Readings[0].Checkpoints), len(records.Readings[1].Checkpoints))

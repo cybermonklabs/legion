@@ -244,3 +244,43 @@ func TestACopyToASessionWithNoPresenceForSixtySecondsOwesOneWake(t *testing.T) {
 		}
 	})
 }
+
+func TestConfiguredAbsenceAndWakeBoundsKeepTheirDefaultsOrUseTheirOverrides(t *testing.T) {
+	for _, row := range []struct {
+		name          string
+		override      bool
+		absence, wake time.Duration
+	}{
+		{"defaults", false, 72 * time.Hour, 60 * time.Second},
+		{"overrides", true, 3 * time.Second, 2 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cfg := protocol.Config{}
+			if row.override {
+				cfg.AbsenceLimit, cfg.WakeAfter = row.absence, row.wake
+			}
+			p := onePartition(t, cfg)
+			registered := registration(t, 1, "ses_a", ctxID(1), scope("INFRA"), "notifications.dispatch.>")
+			registered.StoredAt = t0
+			step(t, p, registered)
+			p.Presence("ses_a", t0)
+			p.PresenceTailRead()
+			p.Tick(t0)
+			if writes := p.Tick(t0.Add(row.absence - time.Nanosecond)); len(writes) != 0 {
+				t.Fatalf("retirement before the absence bound: %+v", writes)
+			}
+			if writes := p.Tick(t0.Add(row.absence)); len(writes) != 1 || writes[0].Kind != protocol.WriteRetirement {
+				t.Fatalf("retirement at the absence bound: %+v; want one request", writes)
+			}
+			topic := "notifications.dispatch.issue.INFRA.INFRA-1.updated"
+			before := step(t, p, source(2, topic, t0.Add(row.wake-time.Nanosecond)))
+			if wakes := writesOf(before.Writes, protocol.WriteWake); len(wakes) != 0 {
+				t.Fatalf("wake before its bound: %+v", wakes)
+			}
+			atBound := step(t, p, source(3, topic, t0.Add(row.wake)))
+			if wakes := writesOf(atBound.Writes, protocol.WriteWake); len(wakes) != 1 {
+				t.Fatalf("wake at its bound: %+v; want one", wakes)
+			}
+		})
+	}
+}

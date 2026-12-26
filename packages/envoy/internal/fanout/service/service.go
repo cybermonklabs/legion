@@ -90,6 +90,11 @@ type Options struct {
 	// AuthorityRewriteEvery the longest a key's sets in force go without a record,
 	// protocol.AuthorityRewriteInterval, 24 hours.
 	AuthorityPassEvery, AuthorityRewriteEvery time.Duration
+	// ReadinessEvery is the readiness report and partition-zero batch interval.
+	ReadinessEvery time.Duration
+	// AbsenceLimit and WakeAfter are the protocol's stored-time bounds; RetirementResendEvery is
+	// the minimum interval between requests for the same retirement.
+	AbsenceLimit, RetirementResendEvery, WakeAfter time.Duration
 	// Clock, which only a test sets, is the clock every owner's intervals run on and the hold
 	// gauges' now; nil is the wall clock.
 	Clock clock.Clock
@@ -132,6 +137,10 @@ func (o Options) check() error {
 		{"FenceRefreshEvery", o.FenceRefreshEvery},
 		{"AuthorityPassEvery", o.AuthorityPassEvery},
 		{"AuthorityRewriteEvery", o.AuthorityRewriteEvery},
+		{"ReadinessEvery", o.ReadinessEvery},
+		{"AbsenceLimit", o.AbsenceLimit},
+		{"RetirementResendEvery", o.RetirementResendEvery},
+		{"WakeAfter", o.WakeAfter},
 	} {
 		if t.value <= 0 {
 			return fmt.Errorf("service: Options.%s is %s: want a positive duration", t.name, t.value)
@@ -173,7 +182,8 @@ func (o Options) armConfig(logger *slog.Logger, unreadable, wakesRefused *metric
 			PassEvery:     o.AuthorityPassEvery,
 			RewriteEvery:  o.AuthorityRewriteEvery,
 		},
-		CheckpointEvery:   o.CheckpointEvery,
+		CheckpointEvery: o.CheckpointEvery,
+		AbsenceLimit:    o.AbsenceLimit, WakeAfter: o.WakeAfter, RetirementResendEvery: o.RetirementResendEvery,
 		LivenessEvery:     o.LivenessEvery,
 		FenceRefreshEvery: o.FenceRefreshEvery,
 		ContendEvery:      o.ContendEvery,
@@ -244,9 +254,10 @@ type Service struct {
 	health   listenerwire.Health
 	draining bool
 	// err is why the arm stopped on its own, nil while it runs or once it ended at the drain.
-	err     error
-	hooks   hooks
-	failRun context.CancelCauseFunc
+	err            error
+	hooks          hooks
+	failRun        context.CancelCauseFunc
+	readinessEvery time.Duration
 }
 
 // Run starts the service on conn, the replica's storage connection as fan-out's storage user
@@ -273,7 +284,8 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 		conn: conn, client: store.StorageClient(conn), pinned: opts.Pinned, settings: opts.Settings, log: logger,
 		clock:    cmp.Or[clock.Clock](opts.Clock, clock.Real()),
 		registry: registry, stop: make(chan struct{}), done: make(chan struct{}),
-		health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the fan-out service has not read its stores yet"},
+		readinessEvery: opts.ReadinessEvery,
+		health:         listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the fan-out service has not read its stores yet"},
 	}
 	var err error
 	if s.arm, err = scan.New(conn, opts.armConfig(logger, unreadable, wakesRefused, boundaryWaitGauge(registry, opts.Settings.Partitions), &s.hooks)); err != nil {
@@ -335,6 +347,16 @@ func (s *Service) serve(ctx context.Context) error {
 	}
 	s.report(listenerwire.HealthHealthy, "")
 	s.log.Info("fan-out serves", "holder", s.settings.Holder, "partitions", s.settings.Partitions)
+	readinessCtx, stopReadiness := context.WithCancel(ctx)
+	readinessDone := make(chan struct{})
+	go func() {
+		defer close(readinessDone)
+		s.readiness(readinessCtx, s.readinessEvery, s.clock)
+	}()
+	defer func() {
+		stopReadiness()
+		<-readinessDone
+	}()
 	return s.arm.Run(ctx)
 }
 

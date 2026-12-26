@@ -321,3 +321,24 @@ func requireToSendAgain(t *testing.T, again []protocol.Write, sid, cid string, r
 		t.Fatalf("the owner answered %+v to send again, want the retirement request of %s/%s at %d alone", again, sid, cid, revision)
 	}
 }
+
+func TestAConfiguredRetirementResendWaitsItsOwnInterval(t *testing.T) {
+	w := startWorld(t)
+	clk := clocktest.New(retirementStart)
+	cfg := config(0, holderA)
+	cfg.Clock, cfg.RetirementResendEvery = clk, 3*time.Second
+	owner, _, _ := w.acquire(t, 0, cfg)
+	if _, err := owner.RequestRetirement(testnats.Context(t), sid(0), ctxN(1), 7); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(3*time.Second - time.Nanosecond)
+	if again, err := owner.ResolveRetirements(testnats.Context(t), clk.Now()); err != nil || len(again) != 0 {
+		t.Fatalf("before the configured resend bound: %+v, %v; want none", again, err)
+	}
+	clk.Advance(time.Nanosecond)
+	again, err := owner.ResolveRetirements(testnats.Context(t), clk.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireToSendAgain(t, again, sid(0), ctxN(1), 7)
+}

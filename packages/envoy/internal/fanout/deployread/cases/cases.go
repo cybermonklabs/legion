@@ -4,12 +4,14 @@
 package cases
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/deployread"
+	fanoutready "github.com/sjawhar/envoy/internal/fanout/readiness"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -18,9 +20,11 @@ import (
 // Command writes the recorded windows again, from the repository's root.
 const Command = "go -C packages/envoy run ./internal/fanout/deployread/gen internal/fanout/deployread/testdata/windows"
 
-const readme = "Each directory is one recorded window of the deploy read's case set, named by the case's number.\n" +
-	"Every file is a value as fan-out stores it, written by fan-out's own encoders with `" + Command + "`.\n" +
-	"TestTheRecordedWindowsMatchTheirGenerator fails on any difference from a fresh run of that command.\n"
+const readme = "Each directory is one synthetic recorded window of the deploy read's case set, named by the case's number.\n" +
+	"Every body uses fan-out's production encoders; window.json holds server-stored times and sequences, with readiness in second/readiness.json.\n" +
+	"All cases have fresh readiness except case 7, whose server-stored readiness is stale.\n" +
+	"Generate with `" + Command + "`.\n" +
+	"TestTheRecordedWindowsMatchTheirGenerator checks every byte and file; these records do not prove live service readiness.\n"
 
 // Write puts README.md and each case's recorded window in dir.
 func Write(dir string) error {
@@ -76,6 +80,9 @@ func all() []namedCase {
 		{"6-a-checkpoint-stops-while-the-stream-grows", healthy().with(func(w *window) {
 			stopped := checkpoint(passSeq(19)-10, 19)
 			w.checkpoints[0][1], w.checkpoints[1][1] = stopped, stopped
+		})},
+		{"7-readiness-is-stale", healthy().with(func(w *window) {
+			w.readinessAt = readingsAt[1].Add(-fanoutready.Freshness - time.Nanosecond)
 		})},
 		{"8-no-pass-record-is-younger-than-60-seconds", healthy().with(func(w *window) {
 			w.lines = w.lines[:20]
@@ -142,10 +149,11 @@ type window struct {
 	lines       [][]listenerwire.CatchupPassProject
 	owners      []*listenerwire.FanoutOwner
 	checkpoints [2][]*listenerwire.FanoutCheckpoint
+	readinessAt time.Time
 }
 
 func healthy() window {
-	var w window
+	w := window{readinessAt: readingsAt[1].Add(-time.Minute)}
 	for range passCount {
 		w.lines = append(w.lines, []listenerwire.CatchupPassProject{
 			line("DISPATCH", native.ProjectVisibilityPrivate, 4),
@@ -168,7 +176,7 @@ func healthy() window {
 }
 
 func (w window) with(change func(*window)) window {
-	copied := window{owners: append([]*listenerwire.FanoutOwner(nil), w.owners...)}
+	copied := window{owners: append([]*listenerwire.FanoutOwner(nil), w.owners...), readinessAt: w.readinessAt}
 	for _, lines := range w.lines {
 		copied.lines = append(copied.lines, append([]listenerwire.CatchupPassProject(nil), lines...))
 	}
@@ -214,6 +222,17 @@ func readFailed(l listenerwire.CatchupPassProject, lastSucceeded uint64) listene
 // records is w with each value encoded by fan-out's own encoders.
 func (w window) records() (deployread.Records, error) {
 	r := deployread.Records{AppliedAt: appliedAt, Owners: make([][]byte, len(w.owners))}
+	readiness, err := json.Marshal(listenerwire.Health{
+		Service: listenerwire.FanoutReadinessService, Partitions: partitions, Status: listenerwire.HealthHealthy,
+		OwnerPhases: []listenerwire.FanoutOwnerPhase{
+			{Slot: "0", Phase: listenerwire.FanoutReadinessActive},
+			{Slot: "1", Phase: listenerwire.FanoutReadinessActive},
+		},
+	})
+	if err != nil {
+		return deployread.Records{}, fmt.Errorf("readiness: %w", err)
+	}
+	r.Readiness = deployread.Stored{Seq: 9500, Time: w.readinessAt, Data: readiness}
 	for i, lines := range w.lines {
 		k := i + 1
 		data, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{

@@ -246,6 +246,10 @@ type Config struct {
 	// FreshnessWindow is the core's freshness window (protocol.Config.FreshnessWindow), zero for the
 	// spec's 60 s.
 	FreshnessWindow time.Duration
+	// AbsenceLimit and WakeAfter override the protocol's stored-time bounds; zero keeps its constants.
+	AbsenceLimit, WakeAfter time.Duration
+	// RetirementResendEvery overrides the owner's retirement retry interval; zero keeps its constant.
+	RetirementResendEvery time.Duration
 	// Authority is partition 0's authority writer's configuration: its projects, Cipher and
 	// account, and its reader of each project's visibility, required, and its intervals. The arm
 	// fills its Stored from the state partition 0's owner recovers, and runs a pass at once on taking
@@ -512,6 +516,17 @@ func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 // ClockSkew is the replica's reading of its clock against the NATS servers', which every owner the
 // arm runs shares (Config.ClockSkew).
 func (a *Arm) ClockSkew() *store.ClockSkew { return a.cfg.ClockSkew }
+
+// PutReadiness puts body through the current owner of partition zero, if this replica owns it.
+func (a *Arm) PutReadiness(ctx context.Context, body []byte) error {
+	a.mu.Lock()
+	p := a.owned[0]
+	a.mu.Unlock()
+	if p == nil {
+		return nil
+	}
+	return p.owner.PutReadiness(ctx, body)
+}
 
 // Owned is each partition the arm runs now, in ascending order.
 func (a *Arm) Owned() []uint32 {
