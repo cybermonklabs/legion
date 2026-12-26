@@ -10,6 +10,7 @@ go_library(
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/core/agentsession",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 

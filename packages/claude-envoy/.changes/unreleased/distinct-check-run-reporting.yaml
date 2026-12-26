@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  The no-proc Codex test target runs its remaining scenarios without obsolete
+  filters for SessionStart tests that moved to the main Codex target.

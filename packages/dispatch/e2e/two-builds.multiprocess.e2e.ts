@@ -11,6 +11,7 @@ import type { DatadogRum } from "@datadog/browser-rum-slim";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
+import { withAnswerCard } from "./answer-card-option";
 import {
   baseUrl,
   createBroadcast,
@@ -34,6 +35,7 @@ import { codeSamples } from "./code-samples";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { setModelRules } from "./fake-model-helpers";
 import { controlRow } from "./filters";
 import {
   binaryB,
@@ -45,6 +47,7 @@ import {
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
+import { modKey } from "./keyboard-palette";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
@@ -126,6 +129,7 @@ const session: FakeSession = {
 
 const shown = {
   agentReply: "The release notes are read.",
+  answer: "The release is waiting on the canary.",
   child: "Split the rollout",
   comment: "The rollout waits on the canary.",
   document: "The handbook explains the rollout.",
@@ -266,6 +270,7 @@ interface Visit {
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
   readonly press?: (page: Page) => Locator;
+  readonly after?: (page: Page) => Promise<void>;
   readonly outline?: true;
 }
 
@@ -299,6 +304,41 @@ const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
 
 const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
+function hasChunk(dist: Dist, name: string): boolean {
+  return [...dist.files.keys()].some(
+    (path) => path.startsWith(`/assets/${name}-`) && path.endsWith(".js")
+  );
+}
+
+async function prepareAnswerCard(dist: Dist): Promise<boolean> {
+  if (!hasChunk(dist, "GoingCard")) return false;
+  expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
+  expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
+  await setModelRules([
+    {
+      model: "stand-in-command-bar",
+      reply: {
+        text: JSON.stringify({
+          answer: shown.answer,
+          block: { kind: "none", title: "", spec: "" },
+        }),
+      },
+    },
+  ]);
+  return true;
+}
+
+async function visitInboxAnswer(page: Page, dist: Dist): Promise<void> {
+  if (!hasChunk(dist, "GoingCard")) return;
+  await page.keyboard.press(`${await modKey(page)}+k`);
+  const search = page.getByRole("dialog", { name: "Search" });
+  await search.getByRole("combobox", { name: "Search" }).fill("rollout canary");
+  await expect(search.getByTestId("going-answer-text")).toHaveText(shown.answer);
+  await expect(search.getByTestId("going-answer")).toHaveAttribute("data-state", "ended");
+  await page.keyboard.press("Escape");
+  await expect(search).toBeHidden();
+}
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -307,7 +347,13 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   return [
-    { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
+    {
+      after: (page) => visitInboxAnswer(page, dist),
+      loads: ["answer-card"],
+      route: "/",
+      shows: (page) => [heading(page, "Inbox")],
+      url: "/",
+    },
     {
       loads: ["compose"],
       press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
@@ -590,7 +636,16 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
-      loads: ["echarts"],
+      after: async (page) => {
+        if (hasChunk(dist, "PRList")) {
+          await page.getByRole("button", { exact: true, name: "List" }).click();
+          const rows = page.locator("tbody tr[data-pr-row]");
+          await expect(rows).toHaveCount(2);
+          await expect(rows.nth(0)).toBeVisible();
+          await expect(rows.nth(1)).toBeVisible();
+        }
+      },
+      loads: ["delivery-list", "echarts"],
       route: "/delivery",
       shows: (page) => [
         heading(page, "Delivery timeline"),
@@ -728,10 +783,12 @@ async function walk(
 ): Promise<void> {
   const dist = given.dists[pageProcess];
   const planned = walkOf(await seedEveryRoute(), dist);
+  const hasAnswerCard = await prepareAnswerCard(dist);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
+  if (hasAnswerCard) await withAnswerCard(context, "alice");
   await signIn(context, "alice");
   const offOriginRum = new Set<string>();
   await context.route(
@@ -817,6 +874,7 @@ async function walk(
           if (visit.route === "/" && startsRum(pageProcess)) {
             await expectInboxRum(page, rumReplies, pageProcess);
           }
+          await visit.after?.(page);
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
@@ -1005,9 +1063,11 @@ async function roll(
     );
   }
   const planned = walkOf(await seedEveryRoute(), from.dist);
+  const hasAnswerCard = await prepareAnswerCard(from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
+  if (hasAnswerCard) await withAnswerCard(context, "alice");
   await signIn(context, "alice");
   const page = await context.newPage();
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
@@ -1150,6 +1210,7 @@ async function roll(
             return true;
           })
           .toBe(true);
+        if (refused.length === before.refused) await visit.after?.(page);
       } catch (error) {
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);

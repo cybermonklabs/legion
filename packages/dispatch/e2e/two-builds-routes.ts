@@ -20,6 +20,9 @@ export const walkRoutes = ROUTES.flatMap((route) => {
 export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];
 
 export const lazyPieces = {
+  "answer-card":
+    "Search's answer card (features/search/GoingCard.tsx), shown after a qualifying query " +
+    "when the reader opts in and the answer model is configured",
   "code-highlighting":
     "the syntax highlighter's Web Worker (features/refs/code-highlighting.worker.ts), with its " +
     "engine, its two themes and the grammar of each language it is asked for, which a body " +
@@ -30,6 +33,8 @@ export const lazyPieces = {
     "(features/inbox/ComposeDialog.tsx)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
+  "delivery-list":
+    "Delivery's PR list (features/delivery/PRList.tsx), shown when the reader selects List",
   echarts: "the delivery timeline's chart, echarts (features/delivery/Timeline.tsx)",
   editor:
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +
