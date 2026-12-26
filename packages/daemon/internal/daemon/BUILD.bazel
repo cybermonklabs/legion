@@ -389,6 +389,7 @@ go_test(
 go_tagged_test(
     name = "notice_delivery_replay_test",
     size = "small",
+    timeout = "short",
     of = "daemon_test",
     check = "//tests/models:notice_delivery_replay_cases",
     data = [
