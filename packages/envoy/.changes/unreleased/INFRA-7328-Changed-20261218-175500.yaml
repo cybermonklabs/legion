@@ -33,8 +33,10 @@ body: |-
   builds and in the supplemental code-rule checks; call-only entries permit no direct verifier
   or caller-context read. Follower and subscription-removal rules compare a credential's proved
   session with the path independently of the body's actor, before claiming or replaying a key.
-  The v1 agent-upload rule checks the body's actor for JSON and multipart uploads before a key is
-  claimed or a saved success is replayed, preserving the original bytes for the request digest.
+  The v1 agent-upload rule refuses an established wrong actor before a key is claimed and checks
+  the actor before a saved success is replayed, preserving the original bytes for the request digest.
+  Ordinary parser failures keep fresh-key echo and failure storage, identical-error replay and
+  corrected-body `422 KEY_REUSED`; multipart temporary-file `5xx` failures release the key.
   Repeats observed in flight still discard file payloads without temporary files, keep their read
   deadline and immediate Expect refusal, and rejudge settled or released keys without running
   the repeat. Complete actor admission is kept separate from unrelated query or form errors;

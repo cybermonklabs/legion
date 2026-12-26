@@ -319,7 +319,11 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
-		run(answer, r.WithContext(runs))
+		if prepared.inspectErr != nil {
+			s.writeHandlerError(answer, r.WithContext(runs), prepared.inspectErr)
+		} else {
+			run(answer, r.WithContext(runs))
+		}
 		stopRenewing()
 		running.Store(false)
 		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load())
@@ -514,6 +518,7 @@ type preparedKeyedRequest struct {
 	digest       string
 	size         int64
 	err          error
+	inspectErr   error
 	stopCounting func()
 }
 
@@ -624,10 +629,12 @@ func (s *server) prepareKeyedBody(
 	if refusal == nil {
 		return r, prepared, true
 	}
-	if established || !s.answerReusedRequestKey(w, r, route, prepared) {
+	if established {
 		s.writeHandlerError(w, r, refusal)
+		return r, prepared, false
 	}
-	return r, prepared, false
+	prepared.inspectErr = refusal
+	return r, prepared, true
 }
 
 func (prepared *preparedKeyedRequest) restoreBody(r *http.Request) error {
@@ -679,22 +686,6 @@ func (s *server) discardKeyedRequest(
 	r.Body = http.NoBody
 	prepared.digest, prepared.size, prepared.err = hex.EncodeToString(digest.Sum(nil)), read.size, read.err
 	return established, refusal
-}
-
-func (s *server) answerReusedRequestKey(w http.ResponseWriter, r *http.Request, route keyedRoute, prepared *preparedKeyedRequest) bool {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
-	defer cancel()
-	held, found, err := s.readHeldRequestKey(ctx, prepared.login, prepared.key)
-	switch {
-	case err != nil:
-		w.Header().Set(contracts.IdempotencyKeyHeader, prepared.key)
-		s.refuseKeyed(w, r, route, err, nil)
-		return true
-	case !found || held.expired || held.digest == prepared.digest:
-		return false
-	}
-	w.Header().Set(contracts.IdempotencyKeyHeader, prepared.key)
-	return s.answerHeldKey(w, r, prepared.key, held, keyReused, route)
 }
 
 type spillWriter struct{ file *os.File }
@@ -1048,6 +1039,16 @@ func filterKeyedHeaders(headers http.Header) {
 func (s *server) answerHeldKey(
 	w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, state keyState, route keyedRoute,
 ) bool {
+	if prepared := preparedKeyedRequestOf(r); prepared != nil && prepared.inspectErr != nil {
+		success := state == keyRecovered || state == keyAnswered && held.status != nil &&
+			*held.status >= http.StatusOK && *held.status < http.StatusMultipleChoices
+		if success {
+			w.Header().Del(contracts.IdempotencyKeyHeader)
+			w.Header().Del(contracts.IdempotencyReplayedHeader)
+			s.writeHandlerError(w, r, prepared.inspectErr)
+			return true
+		}
+	}
 	switch state {
 	case keyReused:
 		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
