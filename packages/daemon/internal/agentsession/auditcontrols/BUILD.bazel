@@ -35,14 +35,14 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         (
             "dispatch-before-commit",
             _HARNESS + "driver",
-            "driver",
+            "driver_turns",
             "TestReplyActsOnlyAfterCommit",
             "a tool started before its reply committed",
         ),
         (
             "task-skips-start-write",
             _HARNESS + "driver",
-            "driver",
+            "driver_turns_2",
             "TestDriverPlacedCallWaitsForFencedStart/task",
             "a driver-placed call took effect without its start record",
         ),
@@ -157,7 +157,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         (
             "seed-model-from-previous-turn",
             _HARNESS + "driver",
-            "driver",
+            "driver_turns_2",
             "TestReplyFreeTurnHasNoModel",
             "a reply-free turn named a model",
         ),
@@ -251,7 +251,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         (
             "cancel-fallback-skip-on-arrival",
             _HARNESS + "driver",
-            "driver",
+            "driver_turns",
             "TestACancelDuringAModelFallbackStopsTheCall",
             "the fallback model's context did not end within two seconds of the cancel",
         ),
@@ -378,7 +378,7 @@ audit_control(
     filter = "TestInputUsedOnlyAfterCommit",
     library = "//packages/daemon/internal/agentsession/driver",
     message = "an input was used before its commit",
-    test = "driver",
+    test = "driver_turns_2",
 )
 
 audit_control(

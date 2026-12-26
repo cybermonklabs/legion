@@ -64,6 +64,110 @@ LEASE_RETRY_TESTS = [
     "TestNewBuildRetriesQuarantineWithoutOperator",
 ]
 
+# keep
+TURN_TESTS = [
+    "TestLiveToolStartDoesNotCopyTheCallWindow",
+    "TestLiveCoreMatchesReplayAndKeepsObservedStates",
+    "TestAReplyAndItsFirstToolPlanCommitTogether",
+    "TestTheDriverReadsNoEmptyRangeForItsOwnCommits",
+    "TestACancelDuringAModelFallbackStopsTheCall",
+    "TestARejectedAcquireReconcileCannotBlockTheTurn",
+    "TestAnUnconfirmedKillIsRetriedAndEndsTheTurn",
+    "TestAnExpiredExecutorSettlesItsStartedCalls",
+    "TestACancelAfterATokenChangeKillsTheTool",
+    "TestNoReacquireAfterTheDriverLetsASessionGo",
+    "TestATurnRunsAToolAndTheDriverLetsTheSessionGo",
+    "TestADriverDecodesOnlyNewEventsBetweenModelCalls",
+    "TestAPausedDriverWritesNothingAndTheNextDriverAttachesItsTool",
+    "TestNoModelCallStartsBetweenTheCostLimitAndItsCancel",
+    "TestANotStartedCallEndsItsTurn",
+    "TestAReconcileRacingTheResultFeedsTheRealResult",
+    "TestALostRecordShowsTheCallAsMayHaveRun",
+    "TestAFailedTurnStaysEndedWhenAnotherDriverResumes",
+    "TestAnEventWhoseReadBackFailedStillReachesTheLiveSink",
+    "TestACancelStopsTheModelCall",
+    "TestCancelledModelAttemptContributesToTurnSpend",
+    "TestReplyFreeTurnHasNoModel",
+    "TestFaultedAttemptDoesNotNameTheTurnModel",
+    "TestSDKRefusalGivesTheModelAnotherStep",
+    "TestFailedAttemptStopsFallbackAtTheTurnCostLimit",
+    "TestPolicyKeepsRoutesAndPromptTogetherAcrossTakeover",
+    "TestWorkspaceAttachKeepsTheToolsArrayAndChangesAvailability",
+    "TestTurnStopsAtTheModelStepLimitWithoutACharge",
+    "TestPartialOutputEndsTurnWithoutLosingTheReply",
+    "TestChildNoticeSurvivesCoveredRepliesAndSessionEnd",
+    "TestACancelReadWithAResultStartsNoModelCall",
+    "TestAFailedCompactionStartsNoModelCall",
+    "TestACancelReadBeforeAQueuedRunStartsNoTool",
+    "TestTheCostLimitHoldsAcrossACompaction",
+    "TestATurnResumesWithItsCheckpointSpendAndFiles",
+    "TestAContextWindowCutCompactsAndRetriesTheStep",
+    "TestACheckpointRecordsTheMethodsThatFellThrough",
+    "TestARouteTooSmallForTheRequestIsSkippedAndTheStepCompacts",
+    "TestMeteredSizeCountsInputCommittedDuringTheCall",
+    "TestNonVisionToolImageUsesTheMarkerSize",
+    "TestTheRequestSizeCountsWhatTheRequestCarries",
+    "TestASessionNearItsContextWindowCompactsByItself",
+    "TestAnInputACostLimitLeftUnseenStartsOneNextTurn",
+    "TestARefusedSessionEndDoesNotSendAStop",
+    "TestAResumedDriverStopsATurnLeftOverItsCostLimit",
+    "TestTheLiveCostLimitPrecedesMoreWork",
+    "TestARepeatedModelCallIDRunsEachCall",
+    "TestChildAuthority",
+    "TestFullTreeRefusesBothChildrenWithoutWaitingForASlot",
+    "TestInputUsedOnlyAfterCommit",
+    "TestChildrenInheritASharedWorkspace",
+    "TestChildWorkspaceConflictIsARefusal",
+    "TestCompiledInToolExecutionErrorsDoNotCountAsRefusals",
+    "TestRefusedLoopSurvivesDriverTakeover",
+    "TestRecursionLimit",
+    "TestChildWorkspaceAndEnv",
+    "TestChildSharesBudget",
+    "TestClosingAParentEndsItsRunningChildren",
+    "TestTheNotesSurviveASoftCompaction",
+    "TestADriverStopsAfterStopWithoutARenewal",
+    "TestReplyActsOnlyAfterCommit",
+    "TestDriverPlacedCallWaitsForFencedStart",
+    "TestRepeatingAnUnavailableWorkspaceToolStopsAsARefusedLoop",
+    "TestCostStopReplaysUnansweredInputIntoTheNextTurn",
+    "TestInputCommittedDuringSummaryJoinsTheRequestThatActuallySawIt",
+    "TestAFailedSessionLetsItsLeaseGo",
+]
+
+# keep
+STATE_TESTS = [
+    "TestSessionCallIDsDeduplicateProviderRepeats",
+    "TestADriverLeavesASessionAnotherDriverHoldsToIt",
+    "TestACompiledInCallPastItsDeadlineIsATimeoutResult",
+    "TestADriverRenewsEveryLeaseInOneCall",
+    "TestARenewalCountsFromItsSend",
+    "TestEndingTheLastLeaseEndsItsRenewal",
+    "TestAFailedResumeReadsNoLogToFlush",
+    "TestLateNoticesOfASessionsOwnCommitsStartNoLoop",
+    "TestToolStartWireBudget",
+    "TestFiveMinutesOfDatabaseReadOutageDoesNotSetAside",
+    "TestModelWorkerPanicEndsAnAttemptWithoutQuarantine",
+    "TestASummaryIsSizedForTheRoutesItCalls",
+    "TestAResultAboveTheRecoveryBandLetsTheNextMethodRun",
+    "TestASummaryTheModelRefusesAsTooLongIsSplit",
+    "TestTheSoftLimitComesBackWhenAFailedOrStoppedTurnEnds",
+    "TestTheSoftLimitFollowsEveryReservation",
+    "TestALiveHeapPastTheSoftLimitKeepsWorking",
+    "TestReviewTwoDriversShareWaitingSessions",
+    "TestReviewResumeShrinksTheReservation",
+    "TestADriverSetsItsGCPercentUnlessGOGCIsSet",
+    "TestAWindowsBytesRaiseItsReservation",
+    "TestASoftCompactionKeepsTheTailOhMyPiKeeps",
+    "TestAShakeThatLeavesTheRequestTooLargeFallsThrough",
+    "TestARequestNoMethodCanShrinkMakesNoCompaction",
+    "TestACancelStopsASoftSummaryAtOnce",
+    "TestACancelSendsNoSessionWideStop",
+    "TestReplayRefusesUnknownEvent",
+    "TestAPanicInThePoolStopsTheProcess",
+    "TestSoftCompactionDiscardsTheWireCacheBeforeCallingTheModel",
+    "TestAFedReplyAndResultDoNotRetainTheirRawBodies",
+]
+
 go_test(
     name = "driver_test",
     size = "small",  # keep
@@ -86,7 +190,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(EXECUTOR_TESTS + CRASH_TESTS + LEASE_RETRY_TESTS),
+        anchored(EXECUTOR_TESTS + CRASH_TESTS + LEASE_RETRY_TESTS + TURN_TESTS + STATE_TESTS),
     ],  # keep
     data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
     deadline = 60,  # keep
@@ -138,6 +242,24 @@ go_test_part(
     deadline = 60,
     gc_goopts = ["-d=libfuzzer"],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        of = "driver_test",
+        args = ["-test.run", anchored(tests)],
+        deadline = 60,
+        shared = True,
+        visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+    )
+    for name, tests in [
+        ("driver_turns_test", TURN_TESTS[::2]),
+        ("driver_turns_test_shard_2", TURN_TESTS[1::2]),
+        ("driver_state_test", STATE_TESTS),
+    ]
+]
 
 # keep
 go_test_part(

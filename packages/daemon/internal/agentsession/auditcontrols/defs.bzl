@@ -28,6 +28,8 @@ _TOOLUSER_ATTRS = {
 _TESTS = {
     "agentdef": struct(label = _HARNESS + "agentdef:agentdef_test", attrs = {}),
     "driver": struct(label = _HARNESS + "driver:driver_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
+    "driver_turns": struct(label = _HARNESS + "driver:driver_turns_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
+    "driver_turns_2": struct(label = _HARNESS + "driver:driver_turns_test_shard_2", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "driver_executor": struct(label = _HARNESS + "driver:driver_executor_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_recovery": struct(label = _HARNESS + "e2e:e2e_recovery_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
