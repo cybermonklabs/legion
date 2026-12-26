@@ -2340,7 +2340,7 @@ and the teardown hook stops them (e2e/global-teardown.ts). The Bazel cross-build
 its stack; the hook checks that stack but does not manage its lifetime. A stub-only run and a
 run that reuses servers start no stack. A deployed run starts only its local fake services.
 Before any of that, it prepares the library every Chromium preloads (`projects` below).
-The Bazel dashboard and cross-build targets borrow a library that Bazel builds, as described above.
+The Bazel multiprocess and cross-build targets borrow a library that Bazel builds, as described above.
 Other runs without a supplied library build `e2e/chromium-netlink.c` with `CC` (or `cc` when
 unset), in a directory the run makes under the machine's temporary directory, which this user
 alone reads and no other run names; the teardown removes it.
