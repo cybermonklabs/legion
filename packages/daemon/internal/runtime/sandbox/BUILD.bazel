@@ -1,7 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
-# gazelle:build_tags e2e,sandbox_retained_role_init
+# gazelle:build_tags e2e
+# gazelle:build_tags sandbox_retained_role_init
 
 go_library(
     name = "sandbox",
