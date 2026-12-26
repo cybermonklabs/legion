@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -114,13 +115,79 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 	return "B"
 }
 
+const excerptObserverTest = "TestEachBuildAloneAnswersTheReferencesRoutesAlike"
+
+func excerptObserverNote(t *testing.T, phase string) {
+	if t.Name() != excerptObserverTest {
+		return
+	}
+	now := time.Now()
+	giveUp, bounded := testwait.GiveUpAt(t)
+	deadline, deadlineBounded := t.Deadline()
+	_, _ = fmt.Fprintf(os.Stderr, "excerpt-observer phase=%q wall=%s clock=%v give_up_bounded=%t give_up=%v give_up_left=%s binary_bounded=%t binary_deadline=%v binary_left=%s failed=%t\n",
+		phase, now.Format(time.RFC3339Nano), now, bounded, giveUp, giveUp.Sub(now),
+		deadlineBounded, deadline, deadline.Sub(now), t.Failed())
+}
+
+func excerptObserverPhase(t *testing.T, phase string) func() {
+	if t.Name() != excerptObserverTest {
+		return func() {}
+	}
+	began := time.Now()
+	excerptObserverNote(t, phase+" begin")
+	return func() {
+		excerptObserverNote(t, fmt.Sprintf("%s end duration=%s", phase, time.Since(began)))
+	}
+}
+
+func excerptObserverOutput(t *testing.T, p *dispatchProcess, when string) {
+	if t.Name() != excerptObserverTest || p == nil {
+		return
+	}
+	state := "exit not observed"
+	select {
+	case <-p.Exited:
+		state = p.Cmd.ProcessState.String()
+	default:
+	}
+	excerptObserverNote(t, fmt.Sprintf("%s pid=%d state=%q", when, p.Cmd.Process.Pid, state))
+	output := p.Output.String()
+	_, _ = fmt.Fprintf(os.Stderr, "excerpt-observer child-output-begin pid=%d bytes=%d when=%q\n%s\nexcerpt-observer child-output-end pid=%d\n",
+		p.Cmd.Process.Pid, len(output), when, output, p.Cmd.Process.Pid)
+}
+
 func stop(t *testing.T, processes ...*dispatchProcess) {
 	t.Helper()
-	for _, p := range processes {
-		p.Terminate(t)
+	observe := t.Name() == excerptObserverTest
+	if observe {
+		finish := excerptObserverPhase(t, "stop")
+		defer finish()
+		defer func() {
+			for _, p := range processes {
+				excerptObserverOutput(t, p, "stop return or failure before cleanup")
+			}
+		}()
 	}
 	for _, p := range processes {
+		if observe {
+			excerptObserverNote(t, fmt.Sprintf("before SIGTERM pid=%d", p.Cmd.Process.Pid))
+		}
+		signalled := p.Terminate(t)
+		if observe {
+			excerptObserverNote(t, fmt.Sprintf("SIGTERM issued pid=%d at=%v", p.Cmd.Process.Pid, signalled))
+		}
+	}
+	for _, p := range processes {
+		var began time.Time
+		if observe {
+			began = time.Now()
+			excerptObserverNote(t, fmt.Sprintf("before WaitExit pid=%d", p.Cmd.Process.Pid))
+		}
 		p.WaitExit(t, "SIGTERM")
+		if observe {
+			excerptObserverNote(t, fmt.Sprintf("exit observed pid=%d wait_duration=%s state=%q",
+				p.Cmd.Process.Pid, time.Since(began), p.Cmd.ProcessState.String()))
+		}
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -55,6 +56,7 @@ type excerptSide struct {
 
 func newExcerptSide(t *testing.T, name string, binary twoBuildExecutable, webDist string) *excerptSide {
 	t.Helper()
+	defer excerptObserverPhase(t, name+" fixture setup")()
 	database := soloDatabase(t, binary)
 	_, natsURL := multiprocessNATS(t)
 	return &excerptSide{
@@ -97,6 +99,7 @@ func (s *excerptSide) start(t *testing.T) {
 
 func (s *excerptSide) launch(t *testing.T) {
 	t.Helper()
+	defer excerptObserverPhase(t, s.name+" launch")()
 	options := dispatchOptions{
 		NATSURL:    s.nats,
 		SigningKey: multiprocessSigningKey,
@@ -104,10 +107,18 @@ func (s *excerptSide) launch(t *testing.T) {
 		Env:        referenceIndexWakeEnv(),
 	}
 	s.process = s.binary.start(t, s.databaseURL, options)
+	if t.Name() == excerptObserverTest {
+		p := s.process
+		excerptObserverNote(t, fmt.Sprintf("%s launched pid=%d", s.name, p.Cmd.Process.Pid))
+		t.Cleanup(func() {
+			excerptObserverOutput(t, p, s.name+" before process cleanup")
+		})
+	}
 }
 
 func (s *excerptSide) stop(t *testing.T) {
 	t.Helper()
+	defer excerptObserverPhase(t, s.name+" stop")()
 	if s.process == nil {
 		return
 	}
@@ -116,6 +127,7 @@ func (s *excerptSide) stop(t *testing.T) {
 }
 
 func (s *excerptSide) releaseForIndex(t *testing.T, release func(), sameSource bool) {
+	defer excerptObserverPhase(t, s.name+" releaseForIndex")()
 	s.startIndexDrain(t, release, sameSource)
 	if !sameSource {
 		waitTwoBuildHealthy(t, s.process)
@@ -124,22 +136,28 @@ func (s *excerptSide) releaseForIndex(t *testing.T, release func(), sameSource b
 
 func (s *excerptSide) startIndexDrain(t *testing.T, release func(), sameSource bool) {
 	t.Helper()
+	defer excerptObserverPhase(t, fmt.Sprintf("%s startIndexDrain sameSource=%t", s.name, sameSource))()
 	if sameSource {
 		release()
 		return
 	}
+	excerptObserverNote(t, s.name+" before stop with worker leases not yet released")
 	s.stop(t)
+	excerptObserverNote(t, s.name+" before clearing block-index duty passes")
 	if _, err := s.database.Pool.Exec(testwait.Context(t), `
 		delete from duty_passes where lease = $1 or starts_with(lease, $1 || '/')
 	`, docs.BlockIndexLease); err != nil {
 		t.Fatalf("%s: free the block-index pass for startup: %v", s.name, err)
 	}
+	excerptObserverNote(t, s.name+" before releasing worker leases")
 	release()
+	excerptObserverNote(t, s.name+" worker leases released; before launch")
 	s.launch(t)
 }
 
 func (s *excerptSide) rebuildRefs(t *testing.T) string {
 	t.Helper()
+	defer excerptObserverPhase(t, s.name+" rebuild-refs")()
 	home := t.TempDir()
 	cmd := exec.CommandContext(testwait.Context(t), s.binary.path, "rebuild-refs")
 	cmd.Dir = home
@@ -148,6 +166,11 @@ func (s *excerptSide) rebuildRefs(t *testing.T) string {
 		"DATABASE_URL=" + s.databaseURL, "DISPATCH_SERVER_URL=" + referenceServerURL,
 	}
 	output, err := runTwoBuildCommand(t, s.binary, cmd)
+	if t.Name() == excerptObserverTest {
+		excerptObserverNote(t, fmt.Sprintf("%s rebuild-refs returned err=%v bytes=%d", s.name, err, len(output)))
+		_, _ = fmt.Fprintf(os.Stderr, "excerpt-observer rebuild-output-begin side=%q bytes=%d\n%s\nexcerpt-observer rebuild-output-end side=%q\n",
+			s.name, len(output), output, s.name)
+	}
 	if err != nil {
 		t.Fatalf("%s: rebuild-refs: %v\n%s", s.name, err, output)
 	}
@@ -201,6 +224,7 @@ func wakeTwoBuildBlockIndex(t *testing.T, database *store.Store) {
 
 func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases []string, processes ...*dispatchProcess) func() {
 	t.Helper()
+	defer excerptObserverPhase(t, label+" hold worker leases")()
 	ctx := context.Background()
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -227,10 +251,13 @@ func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases 
 			return readWith("pg_try_advisory_lock answered false: another session holds it", processOutputs(processes)), held
 		})
 		taken = append(taken, name)
+		excerptObserverNote(t, fmt.Sprintf("%s lease held backend_pid=%d lease=%q", label, conn.Conn().PgConn().PID(), name))
 	}
 	var once sync.Once
+	backendPID := conn.Conn().PgConn().PID()
 	release := func() {
 		once.Do(func() {
+			defer excerptObserverPhase(t, fmt.Sprintf("%s release worker leases backend_pid=%d leases=%q", label, backendPID, leases))()
 			if err := duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, leases); err != nil {
 				t.Errorf("%s: free held worker leases: %v", label, err)
 			}
@@ -247,6 +274,7 @@ func waitForExcerptSettlement(t *testing.T, label string, database *store.Store,
 
 func waitForExcerptSettlementAs(t *testing.T, label string, database *store.Store, withOwed bool, docIDs []string, processes ...*dispatchProcess) {
 	t.Helper()
+	defer excerptObserverPhase(t, label+" excerpt settlement")()
 	ctx := context.Background()
 	checkForms := hasTable(t, database, "refs_forms_owed")
 	testwait.Until(t, label+": the database to settle (no drifted excerpt, each document indexed at its latest version, no refs_forms_owed row for them)", func() (withOutput[string], bool) {
@@ -586,6 +614,7 @@ type crossSideCheck struct {
 
 func compareAcrossSides(t *testing.T, prev, curr *excerptSide, check crossSideCheck) {
 	t.Helper()
+	defer excerptObserverPhase(t, "compare "+check.stage)()
 	wantStatus := check.wantStatus
 	if wantStatus == 0 {
 		wantStatus = http.StatusOK
@@ -871,23 +900,33 @@ func largeListTail(items int) string {
 
 func startExcerptPair(t *testing.T, prev, curr *excerptSide) {
 	t.Helper()
+	defer excerptObserverPhase(t, "start excerpt pair")()
 	prev.launch(t)
 	curr.launch(t)
 	waitTwoBuildHealthy(t, prev.process)
+	excerptObserverNote(t, prev.name+" healthy; before current health wait")
 	waitTwoBuildHealthy(t, curr.process)
 }
 
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	t.Parallel()
+	defer excerptObserverPhase(t, "test body")()
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
 	currBinary := currentTwoBuildExecutable(t)
 	_, currentCommit := twoBuildCurrentSource(t)
 	sameSource := prevBuild.commit == currentCommit
+	excerptObserverNote(t, fmt.Sprintf("build inputs ready sameSource=%t", sameSource))
 
 	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
 	curr := newExcerptSide(t, "current build", currBinary, "")
+	defer func() {
+		excerptObserverOutput(t, prev.process, "test body return or failure previous")
+		excerptObserverOutput(t, curr.process, "test body return or failure current")
+	}()
+	excerptObserverNote(t, "before reserving two process slots")
 	dispatchSlots.reserve(t, 2)
+	excerptObserverNote(t, "two process slots reserved")
 	startExcerptPair(t, prev, curr)
 
 	targetProject := uniqueProjectKey(t, "EXT")
