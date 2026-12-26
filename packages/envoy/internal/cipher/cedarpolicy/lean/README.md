@@ -37,11 +37,19 @@ cedar-policy/cedar-spec, revision `031ba9512ee863f709a3497b19133da7186c64ab`, di
 
 cedar-spec pins Lean 4.36.0. This project pins 4.37.0, the toolchain Perennial pins, so that the
 Cedar semantics and the Goose translation of this package's Go are checked in one project rather
-than two with an unchecked link between them. Under 4.37.0 one upstream proof script fails, and
-`upstream.patch` repairs that script and nothing else; `upstream-base.sha256` records the bytes it
-was written against and `apply-upstream-patch.sh` refuses to apply to anything else.
+than two with an unchecked link between them. `upstream.patch` edits seven cedar-spec files for
+that. It adds `import Batteries.Tactic.Init` to each, and in
+`Cedar/Thm/Authorization/Authorizer.lean`, for `asEntityUID_of_uid`, it keeps
+`unfold Value.asEntityUID` and replaces the subsequent case split and simplification with `rfl`.
+`upstream-base.sha256` records the bytes it was written against
+and `apply-upstream-patch.sh` refuses to apply to anything else.
 
 `axiom-equality-control.sh` runs two comparisons, apart, because they answer different questions.
+**`verify.sh` does not run it**, so a passing `verify.sh` is no evidence for either; the results
+below were measured on 2026-12-26 by that script, over the constants reachable in the imported
+`Cedar.Thm.PolicySlice` environment — 4,529 on the original side and 4,524 on the patched one,
+which is the scope of the comparison and not every constant cedar-spec declares — and they stand
+only for a run whose own controls fired, which that run's log records beside them.
 
 The patch, with the toolchain held fixed: every constant reachable in the imported
 `Cedar.Thm.PolicySlice` environment, by kind, by a hash of its statement, by a hash of its body
@@ -62,7 +70,8 @@ run with one recorded line removed must fail.
 
 `translation-mutation-control.sh` asks whether a one-token change to this package's Go reaches the
 translation at all: a proof over a translation that cannot see the change would be worth nothing.
-It takes the module's source as its input. Measured on 2026-12-26, with Goose
+It takes as its input the Go of commit `3ca160eb83f6341b9de64fbd5319e0f30cbb84bb`, which
+`translation.lock` records and which is not this branch's head. Measured on 2026-12-26, with Goose
 at the pinned Perennial revision:
 
 | Edit | Translation |
@@ -114,10 +123,11 @@ translated, so the list is in the lock beside the filter and not in a script.
 `verify.sh` runs everything this project claims, on one tree, in one run: the toolchain from its
 pins, the translation check, the build, the check again over what the build consumed, the
 controls, and the two axiom gates. The runner passes `IN` and `OUT`, the prefixes it stages the
-inputs under and reads the logs back from. `summary.txt` carries each phase and its exit code, a
-digest of every file of the tree, and the count of failures. It exits 0 only when every required
-phase passed and every output a phase must leave is there, and it publishes the logs on every
-path out, a failure included.
+inputs under and reads the logs back from. `summary.txt` carries each phase and its exit code, the
+number of files in the tree, the tree's git id, and the count of failures. `tree-listing.txt`
+carries a digest of every file of the tree. The run exits 0 only when every required phase passed
+and every output a phase must leave is there, and it publishes the logs on every path out, a
+failure included.
 
 By hand, in such a project directory, the same steps are:
 
@@ -144,3 +154,13 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
 - That cedar-go's parser builds, from a policy's text, the AST that the Go-to-Cedar relation maps.
 - Anything about the compiled binary. That bridge names the Go toolchain, the module versions, the
   embedded schema and request table, and the image digest, and is checked separately.
+- **`CompileRetainsExactly` (`CipherProof/Statements/Compile.lean`) is stated and not proved.** No
+  proof of it exists in this project, and nothing listed in `expected-claims-bridge.txt` entails
+  it. A reader who sees the statement and the passing gates together should read the gates as
+  saying nothing about it.
+- **The Go-side gate covers `scopeCanMatch` and the scope relation around it, not the compiler
+  loop.** `expected-claims-bridge.txt` lists the entity and scope relations, the `GoScopeKeeps`
+  lemmas, `RetainsExactlyGo.cedar` and the six `wp_scopeCanMatch` triples: one translated
+  function and the facts that tie its Boolean to Cedar's `canMatch`. The loop in `compile` that
+  builds the per-key views, the row loop above it, and the error paths are outside every claim
+  that gate checks.
