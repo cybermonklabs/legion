@@ -1416,7 +1416,6 @@
 ["TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession"]	300
 ["TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage"]	300
 ["TestAStopUsesTheDatabasePressTimeDespiteHostClockSkew"]	300
-["TestAStopWithdrawsTheNewestAttemptAtThePressDespiteAnAcceptedRetry"]	300
 ["TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen"]	300
 ["TestAStoredSizeInEitherSpellingReadsAsOneNumber"]	300
 ["TestAStoredUnitFormSizeReadsAsTheCountItSpells"]	300
@@ -3593,7 +3592,6 @@
 ["TestResolvingADecidedSuggestionKeepsItsDecision"]	300
 ["TestRestoreAnswersRestoreNotAvailable"]	300
 ["TestResultAgainstACICheckHoldingAResultIsRecorded"]	300
-["TestResultAgainstACheckCIProvesIsRefused"]	300
 ["TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn"]	300
 ["TestResultAtACommitTheRepositoryDoesNotHoldIsRefused"]	300
 ["TestResultAtACommitTheRepositoryHoldsIsStored"]	300

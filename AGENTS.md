@@ -48,7 +48,14 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `.github/workflows/ci.yaml`: CI, which runs the Bazel tests a change reaches; its header says how it selects them.
 
-- Use [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) to run named Go tests on the build cluster.
+- Use [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
+
+## Researcher requests in `INFRA`
+
+If your Legion project is `INFRA` and a researcher asks for a change to Legion or Dispatch, learn what the researcher needs and what gets in their way.
+You can make a quick prototype to get their feedback.
+Document what you learn, what you try, and the feedback you get.
+For work in `INFRA`, get approval through a Dispatch ask to `sami@theorem.dev` for every change to Legion or Dispatch.
 
 ## Pull requests and merging
 
@@ -58,6 +65,11 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - This repository is public: no name of the private infrastructure it deploys into (an account id, IAM role, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
   Use placeholders (`example/<service>/<name>`), and make a value a live script needs a required input.
+
+- For portability, require Theorem deployment resource identifiers as configuration wherever executable code or a deployment manifest needs them.
+  Put examples or placeholders in the local test rig.
+  For example, have Legion require the broker writer's service account in `DISPATCH_BROKER_SERVICE_ACCOUNT`, agent-infra supply its own account, and the local rig supply an example account.
+  Comments and documentation may refer to deployment resources within the privacy rule above.
 
 - Do not add comments except documentation comments on exported names and tool directives.
   A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/` and `docs/superpowers/`, which hold history.
