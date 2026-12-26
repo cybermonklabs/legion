@@ -1,11 +1,12 @@
 package headsreads_test
 
 import (
-	"fmt"
 	"go/ast"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -17,13 +18,17 @@ import (
 
 const deliveryPackage = "github.com/sjawhar/envoy/internal/dispatch/delivery"
 
+var (
+	expectation = regexp.MustCompile("`[^`]*`|\"(?:[^\"\\\\]|\\\\.)*\"")
+	missing     = regexp.MustCompile(`^(\S+):(\d+): no diagnostic was reported matching `)
+)
+
 // If this test fails because it is brittle, delete it.
 func TestABreakOfTheHeadsReadsInventoryIsReported(t *testing.T) {
 	t.Parallel()
 	dir := analysistest.TestData()
 	var complaints linttest.Recorder
 	results := analysistest.Run(&complaints, dir, headsreads.Analyzer, deliveryPackage)
-	var want []string
 	testPasses := 0
 	for _, result := range results {
 		if result.Pass == nil {
@@ -35,26 +40,40 @@ func TestABreakOfTheHeadsReadsInventoryIsReported(t *testing.T) {
 		})
 		if test {
 			testPasses++
+			continue
 		}
 		for _, diagnostic := range result.Diagnostics {
-			at := result.Pass.Fset.Position(diagnostic.Pos)
-			if !test {
-				t.Errorf("the plain pass reports %s: %s", at, diagnostic.Message)
-				continue
-			}
-			if !strings.HasSuffix(at.Filename, "_test.go") {
-				file, err := filepath.Rel(filepath.Join(dir, "src"), at.Filename)
-				if err != nil {
-					t.Fatal(err)
-				}
-				want = append(want, fmt.Sprintf("%s:%d", filepath.ToSlash(file), at.Line))
-			}
+			t.Errorf("the plain pass reports %s: %s", result.Pass.Fset.Position(diagnostic.Pos), diagnostic.Message)
 		}
 	}
 	if testPasses != 1 {
 		t.Errorf("analysistest ran %d passes whose files hold a test file, want 1", testPasses)
 	}
-	missing := regexp.MustCompile(`^(\S+):(\d+): no diagnostic was reported matching `)
+
+	source := filepath.Join(dir, "src", filepath.FromSlash(deliveryPackage))
+	entries, err := os.ReadDir(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		text, err := os.ReadFile(filepath.Join(source, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for index, line := range strings.Split(string(text), "\n") {
+			_, after, found := strings.Cut(line, "// want")
+			if !found {
+				continue
+			}
+			for range expectation.FindAllString(after, -1) {
+				want = append(want, deliveryPackage+"/"+entry.Name()+":"+strconv.Itoa(index+1))
+			}
+		}
+	}
 	var got []string
 	for _, complaint := range complaints.Complaints {
 		match := missing.FindStringSubmatch(complaint)
@@ -67,6 +86,6 @@ func TestABreakOfTheHeadsReadsInventoryIsReported(t *testing.T) {
 	slices.Sort(want)
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
-		t.Errorf("the unmatched plain-pass diagnostics are %q, want one for each matched non-test diagnostic: %q", got, want)
+		t.Errorf("the expectations no pass matched are %q, want each expectation of a non-test file once, which the plain pass alone leaves: %q", got, want)
 	}
 }
