@@ -73,7 +73,8 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   `pinned_go_module_proxy` (`bazel/go/module_proxy.bzl`) acquires and verifies just that module's `go.mod` and `go.sum` dependencies during Bazel repository loading.
   A sandboxed action unpacks the resulting archive with the pinned `tar`; the build reads only that proxy.
 
-- `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
+- `bazel test //bazel/go:check_go_work_sum` uses the `go_module_graph` tool and the ordinary workspace proxy to make its offline module tree.
+  The graph action writes only the files that differ from the ordinary proxy; the check links the shared files at the same module paths.
   It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
   The proxy action and the checksum test declare the skeleton and worker workspace flags directly; unrelated tool repositories do not read them.

@@ -43,6 +43,8 @@ the tree, as they were. That check's verdict is whether a download adds a sum or
 a go.mod, so the action keeps what go downloads whether or not the checked-in sums pin it, and
 fails only where a command fails: go still verifies each zip and .mod against those sums, or
 against sum.golang.org where they hold none.
+Graph mode writes only new or differing files and lists the paths it shares with the
+declared workspace proxy. The check exposes exactly those files through one offline view.
 
 go_import_skeleton: that skeleton, written by tools/go-import-skeleton from srcs' .go
 files, at their paths, with each go.mod whole (a nested module's go.mod marks where its parent's
@@ -78,7 +80,7 @@ done
 if [ -n "${GO_MODULE_PROXY_GRAPH:-}" ]; then
   skeleton=${GO_MODULE_PROXY_SKELETON:+$PWD/$GO_MODULE_PROXY_SKELETON}
   worker_drops=${GO_MODULE_PROXY_WORKER_DROPS:+$PWD/$GO_MODULE_PROXY_WORKER_DROPS}
-  bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy graph "$skeleton" "$worker_drops"
+  bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy graph "$skeleton" "$worker_drops" "$PWD/$GO_MODULE_PROXY_WORKSPACE"
 else
   bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy "$mode"
 fi
@@ -107,15 +109,18 @@ def _go_module_proxy_impl(ctx):
         if ctx.attr.mode != "workspace":
             fail("go_module_proxy %s: graph takes mode workspace" % ctx.label)
         env["GO_MODULE_PROXY_GRAPH"] = "1"
+        if not ctx.file.workspace_proxy:
+            fail("go_module_proxy %s: graph needs its declared workspace proxy" % ctx.label)
         for src, key in [
             (ctx.file.skeleton, "GO_MODULE_PROXY_SKELETON"),
             (ctx.file.worker_drops, "GO_MODULE_PROXY_WORKER_DROPS"),
+            (ctx.file.workspace_proxy, "GO_MODULE_PROXY_WORKSPACE"),
         ]:
             if src:
                 env[key] = src.path
                 graph_inputs.append(src)
-    elif ctx.file.skeleton or ctx.file.worker_drops:
-        fail("go_module_proxy %s: skeleton and worker_drops take graph = True" % ctx.label)
+    elif ctx.file.skeleton or ctx.file.worker_drops or ctx.file.workspace_proxy:
+        fail("go_module_proxy %s: skeleton, worker_drops and workspace_proxy take graph = True" % ctx.label)
     ctx.actions.run_shell(
         command = _SCRIPT,
         arguments = [args],
@@ -136,6 +141,7 @@ go_module_proxy = rule(
         "graph": attr.bool(doc = "The tree of a check that reads every module of each build list: `go mod download all`, and what go downloads is kept whether or not the srcs' sums pin it (the module docstring)."),
         "skeleton": attr.label(allow_single_file = True, doc = "With graph, a go_import_skeleton of the modules' sources, where the action also runs go mod tidy -diff and go work sync (the module docstring)."),
         "worker_drops": attr.label(allow_single_file = True, doc = "With graph, the worker image's workspace -dropuse flags, one per line."),
+        "workspace_proxy": attr.label(allow_single_file = True, doc = "The ordinary module proxy whose matching files graph mode reuses."),
         "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True, doc = "This repository's Go module downloader, shared with dispatch_release_source."),
         "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the srcs' sums."),
     },
@@ -185,11 +191,13 @@ go_module_proxy(
     graph = {graph},
     skeleton = "@@//bazel/go:workspace_import_skeleton" if {graph} else None,
     worker_drops = "@@//bazel/go:worker_workspace_drops" if {graph} else None,
+    workspace_proxy = {workspace_proxy},
     visibility = ["//visibility:public"],
 )
 """.format(
         srcs = json.encode(rctx.attr.srcs),
         graph = rctx.attr.graph,
+        workspace_proxy = repr(str(Label("@go_module_proxy//:proxy"))) if rctx.attr.graph else "None",
     ))
 
 go_module_proxy_repository = repository_rule(

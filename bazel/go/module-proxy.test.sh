@@ -24,6 +24,9 @@ case "$*" in
   fi
   versions=(example.com/m@v1.0.0)
   ;;
+"mod download all")
+  versions=(example.com/m@v1.0.0 example.com/graph@v1.0.0)
+  ;;
 "mod download "*)
   shift 2
   versions=("$@") named=yes
@@ -127,6 +130,45 @@ run_sums "sums: each version the sums name is fetched, and only the go.mod of on
 run_sums "sums: go.mod lines alone fetch no zip, and the tree holds their go.mod files" \
   'example.com/t v1.0.0/go.mod h1:ghi=\n' "example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"
 run_sums "sums: an empty go.sum writes an empty tree" '' "" "example.com"
+
+run_graph_reuse() {
+  local case_dir prefix log
+  case_dir=$(mktemp -d "$work/case.XXXXXX")
+  prefix=example.com/m/@v/v1.0.0
+  mkdir -p "$case_dir/tree" "$case_dir/base/${prefix%/*}"
+  printf 'use ./mod\n' > "$case_dir/tree/go.work"
+  printf 'zip\n' > "$case_dir/base/$prefix.zip"
+  printf 'different module metadata\n' > "$case_dir/base/$prefix.mod"
+  printf '{"Version":"v1.0.0"}\n' > "$case_dir/base/$prefix.info"
+  printf 'workspace-only version\n' > "$case_dir/base/${prefix%/*}/v9.0.0.mod"
+  if ! log=$(TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" "$pinned" \
+    "$case_dir/tree" "$case_dir/out" module_proxy_test graph "" "" "$case_dir/base" 2>&1); then
+    printf 'FAIL: graph proxy generation: %s\n' "$log"
+    return 1
+  fi
+  if [ -f "$case_dir/out/$prefix.zip" ] || [ -f "$case_dir/out/modules/$prefix.zip" ]; then
+    echo "FAIL: the graph proxy wrote the shared zip again"
+    return 1
+  fi
+  mv -- "$case_dir/out/modules/$prefix.mod" "$case_dir/graph.mod"
+  ln -s -- "$case_dir/graph.mod" "$case_dir/out/modules/$prefix.mod"
+  chmod a-w "$case_dir/out/modules/${prefix%/*}"
+  if ! bash "$PWD/bazel/go/graph-proxy-view.sh" "$case_dir/out" "$case_dir/base" "$case_dir/view"; then
+    echo "FAIL: graph proxy view could not be built"
+    return 1
+  fi
+  if ! [ "$case_dir/base/$prefix.zip" -ef "$case_dir/view/$prefix.zip" ] ||
+    ! [ "$case_dir/base/$prefix.info" -ef "$case_dir/view/$prefix.info" ] ||
+    [ -e "$case_dir/view/${prefix%/*}/v9.0.0.mod" ] ||
+    [ "$(cat "$case_dir/view/$prefix.mod")" != 'module example.com/m' ] ||
+    [ "$(cat "$case_dir/view/example.com/graph/@v/v1.0.0.zip")" != 'zip' ]; then
+    echo "FAIL: the graph view lost a shared, differing or graph-only file, or exposed a workspace-only file"
+    return 1
+  fi
+  echo "ok: graph proxy reuses equal files without changing its visible module paths"
+}
+
+run_graph_reuse || failures=$((failures + 1))
 
 [ "$failures" = 0 ] || { echo "module-proxy.test.sh: $failures case(s) failed"; exit 1; }
 echo "module-proxy.test.sh: every case passed"
