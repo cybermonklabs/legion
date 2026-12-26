@@ -264,9 +264,6 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))
 }
 
-// asOfMigrationBodies reads and comment-strips the migrations once for the process. Searching
-// them for each index asOfSyntheticFinish rebuilds cost more under -race than building the
-// indexes: 3.2 s of searching against 0.9 s of builds, measured on one corpus build.
 var asOfMigrationBodies = sync.OnceValues(func() ([][]byte, error) {
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*.up.sql"))
 	if err != nil {
