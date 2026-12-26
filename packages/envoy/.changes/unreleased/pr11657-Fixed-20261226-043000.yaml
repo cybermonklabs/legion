@@ -21,7 +21,7 @@ body: |-
   after its fixture server stops. It retains the same corpus, windows and comparison controls.
   Text-read coverage includes paged incoming references and their two existing measured budgets.
   Its cost observer counts completed trips without copying the growing statement history twice.
-  Independent text reads use two isolated databases and counted pools while each read keeps
+  Independent text reads use three isolated databases and counted pools while each read keeps
   its warming, physical-cold, warm, kept and conditional passes in order.
   Stored-format answers include the decisions reader's question document while preserving
   complete-answer comparisons. The comment-read observation recognizes the existing cutoff
@@ -33,6 +33,8 @@ body: |-
   advice deadline.
   The text-read cost matrix and historical-search scenarios run without competing package
   tests, retaining their corpus, assertions, measured budgets and case-time ceilings.
+  Each historical-search scenario runs its isolated all-reader and limited-reader cases
+  concurrently, with synchronized reuse of their original raw-input counts.
 time: 2026-12-26T04:30:00Z
 custom:
   Issue: pr11657

@@ -64,12 +64,12 @@ type scopedReadCount struct {
 // exactly: a change that intends to move a count writes it again with -update-text-read-costs and
 // gives the reason in its pull request, and every other change must match it.
 //
-//nolint:paralleltest // both database-backed cost worlds share one 60-second wall-clock bound, with no allowance for competing package tests.
+//nolint:paralleltest // three database-backed cost worlds share one 60-second wall-clock bound, with no allowance for competing package tests.
 func TestEachTextReadKeepsItsStatementsAndRoundTrips(t *testing.T) {
 	inventory := scopedReadInventory()
 	requireScopedReadCoverage(t, inventory)
 	reads := slices.Concat(inventory, scopedCostOnlyReads())
-	const worlds = 2
+	const worlds = 3
 	var worldCosts [worlds]map[string]map[string]scopedReadCount
 	t.Run("worlds", func(t *testing.T) {
 		var running sync.WaitGroup
