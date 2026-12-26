@@ -630,10 +630,13 @@ func walkStatuses(t *testing.T, db *store.Store) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
+	// The order reads of a status both whether it is done and whether it is todo (R48: at one rank
+	// an eligible active issue comes before one in todo), so the move out of todo moves the inputs
+	// and advances the revision, and a move between two active statuses moves neither.
 	for _, step := range []struct {
 		status string
 		moves  bool
-	}{{"in_progress", false}, {"needs_review", false}, {"done", true}, {"todo", true}} {
+	}{{"in_progress", true}, {"needs_review", false}, {"done", true}, {"todo", true}} {
 		before, beforeRevisions := readRankInputs(t, tx, "REV", []string{"REV-1", "REV-2", "REV-4"})
 		if _, err := tx.Exec(ctx, `update issues set status = $1 where key = 'REV-2'`, step.status); err != nil {
 			t.Fatalf("set REV-2 %s: %v", step.status, err)
