@@ -1581,6 +1581,10 @@ func (h *resolutionHold) classified(_ context.Context, sid, cid string, _ uint64
 
 // during arms h for c on proxy, sends, and then sends on what h held back.
 func (h *resolutionHold) during(proxy *testnats.Proxy, c *contextClient, send func() (*native.ContextCommitAnswer, *native.ContextRefusal)) (*native.ContextCommitAnswer, *native.ContextRefusal) {
+	c.t.Helper()
+	if proxy == nil {
+		c.t.Fatal("a resolution hold needs its replica's pinned proxy")
+	}
 	h.mu.Lock()
 	h.proxy, h.sid, h.cid = proxy, c.sid, c.ctx
 	h.mu.Unlock()
@@ -1845,11 +1849,11 @@ func TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown(t *testing.
 func publishesOn(t *testing.T, r *rig, subject string) func() int {
 	t.Helper()
 	r.replicas.mu.Lock()
+	defer r.replicas.mu.Unlock()
 	before := make(map[*replica]int, len(r.replicas.all))
 	for _, p := range r.replicas.all {
 		before[p] = p.count(t, subject)
 	}
-	r.replicas.mu.Unlock()
 	return func() int {
 		t.Helper()
 		r.replicas.mu.Lock()
