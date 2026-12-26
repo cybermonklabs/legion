@@ -63,37 +63,60 @@ type scopedReadCount struct {
 // The budget (scopedReadCostsGolden) holds the count of each read, and every run compares with it
 // exactly: a change that intends to move a count writes it again with -update-text-read-costs and
 // gives the reason in its pull request, and every other change must match it.
+//
+//nolint:paralleltest // three database-backed cost worlds share one 60-second wall-clock bound, with no allowance for competing package tests.
 func TestEachTextReadKeepsItsStatementsAndRoundTrips(t *testing.T) {
-	t.Parallel()
 	inventory := scopedReadInventory()
 	requireScopedReadCoverage(t, inventory)
 	reads := slices.Concat(inventory, scopedCostOnlyReads())
-	database := storetest.Open(t)
-	seedHandler, _, seedDeps := newTestServer(t, testServerOptions{store: database})
-	f := seedScopedReads(t, seedHandler, database)
-	documents, ok := seedDeps.Docs.(*docs.Service)
-	if !ok {
-		t.Fatalf("the seed's server runs document service %T, which cannot close its rooms", seedDeps.Docs)
-	}
-	if err := documents.Quiesce(context.Background()); err != nil {
-		t.Fatalf("close the seed's document rooms: %v", err)
-	}
-	rig := newScopedCostRig(t, database)
+	const worlds = 3
+	var worldCosts [worlds]map[string]map[string]scopedReadCount
+	t.Run("worlds", func(t *testing.T) {
+		var running sync.WaitGroup
+		for first := range worlds {
+			running.Go(func() {
+				t.Run(fmt.Sprintf("world %d of %d", first+1, worlds), func(t *testing.T) {
+					database := storetest.Open(t)
+					seedHandler, _, seedDeps := newTestServer(t, testServerOptions{store: database})
+					f := seedScopedReads(t, seedHandler, database)
+					documents, ok := seedDeps.Docs.(*docs.Service)
+					if !ok {
+						t.Fatalf("the seed's server runs document service %T, which cannot close its rooms", seedDeps.Docs)
+					}
+					if err := documents.Quiesce(context.Background()); err != nil {
+						t.Fatalf("close the seed's document rooms: %v", err)
+					}
+					rig := newScopedCostRig(t, database)
+					costs := map[string]map[string]scopedReadCount{}
+					worldCosts[first] = costs
+					for index := first; index < len(reads); index += worlds {
+						read := reads[index]
+						for _, trees := range []bool{false, true} {
+							name := scopedReadVariant(read, trees)
+							t.Run(name, func(t *testing.T) {
+								costs[name] = rig.measureRead(t, f, read, trees)
+							})
+						}
+					}
+				})
+			})
+		}
+		running.Wait()
+	})
 	costs := map[string]map[string]scopedReadCount{}
+	for _, measured := range worldCosts {
+		maps.Copy(costs, measured)
+	}
 	var report strings.Builder
 	report.WriteString("| read | pass | statements | round trips |\n| --- | --- | ---: | ---: |\n")
 	for _, read := range reads {
 		for _, trees := range []bool{false, true} {
 			name := scopedReadVariant(read, trees)
-			t.Run(name, func(t *testing.T) {
-				counts := rig.measureRead(t, f, read, trees)
-				costs[name] = counts
-				for _, pass := range scopedCostPasses {
-					if count, ok := counts[pass]; ok {
-						fmt.Fprintf(&report, "| %s | %s | %d | %d |\n", name, pass, count.Statements, count.RoundTrips)
-					}
+			for _, pass := range scopedCostPasses {
+				if count, ok := costs[name][pass]; ok {
+					fmt.Fprintf(&report, "| %s | %s | %d | %d |\n", name, pass, count.Statements, count.RoundTrips)
 				}
-			})
+			}
 		}
 	}
 	t.Logf("statements and round trips of each text read:\n%s", report.String())
@@ -187,7 +210,7 @@ func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read sco
 func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag string, status int, pass string) (*httptest.ResponseRecorder, scopedReadCount) {
 	t.Helper()
 	awaitQuietDatabase(t, r.database, false)
-	statements, trips := len(r.sent.Statements()), r.sent.RoundTripCount()
+	trips := r.sent.RoundTripCount()
 	r.guard.begin()
 	response := r.serve(t, target, trees, etag, status, pass)
 	awaitQuietDatabase(t, r.database, false)
@@ -198,12 +221,12 @@ func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag st
 		t.Fatalf("%s: the recorder could not read the wire: %v", pass, blind)
 	}
 	count := scopedReadCount{}
-	for _, statement := range r.sent.Statements()[statements:] {
-		if !scopedReadConnectionSetup(statement) {
-			count.Statements++
-		}
-	}
 	for _, trip := range r.sent.RoundTripsSince(trips) {
+		for _, statement := range trip.Statements {
+			if !scopedReadConnectionSetup(statement) {
+				count.Statements++
+			}
+		}
 		if trip.Kind != storetest.RoundTripStartup &&
 			!(trip.Kind == storetest.RoundTripSimple && len(trip.Statements) == 1 && scopedReadConnectionSetup(trip.Statements[0])) {
 			count.RoundTrips++

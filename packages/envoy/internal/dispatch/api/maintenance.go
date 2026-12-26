@@ -30,9 +30,11 @@ const maintenanceLease = "suggestion-outcomes"
 // their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
 // with their opened hits (sweepSearchRecords), folds write counts older than two hours and drops
-// expired counts (store.SweepEmbeddingsWriteCounts), and settles owed delivery attempts nothing
-// can send any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343). A nil
-// callback skips only delivery settlement. It stops when ctx is done.
+// expired counts (store.SweepEmbeddingsWriteCounts), settles owed delivery attempts nothing can
+// send any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343), and, last,
+// resumes the follow removals still pending (resumeRemovals, resumePendingRemovals), so the
+// delivery pass runs whatever that step waits on. A nil callback skips its step. It stops when
+// ctx is done.
 //
 // No commit announces the passage of a deadline or the death of the process holding a delivery,
 // so the work needs a timer. The sweeps share one timer and lease connection because a separate
@@ -49,21 +51,21 @@ const maintenanceLease = "suggestion-outcomes"
 // logged and the others still run.
 func RunMaintenanceSweep(
 	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases,
-	settleDeliveries func(context.Context) error,
+	settleDeliveries, resumeRemovals func(context.Context) error,
 ) {
-	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, settleDeliveries)
+	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, settleDeliveries, resumeRemovals)
 }
 
 func runMaintenanceSweepOn(
 	ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases,
-	settleDeliveries func(context.Context) error,
+	settleDeliveries, resumeRemovals func(context.Context) error,
 ) {
 	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
-		maintenancePass(ctx, pool, settleDeliveries)
+		maintenancePass(ctx, pool, settleDeliveries, resumeRemovals)
 	})
 }
 
-func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries func(context.Context) error) {
+func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries, resumeRemovals func(context.Context) error) {
 	installWriteCountsTriggers(ctx, pool)
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
@@ -98,10 +100,14 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries fun
 	if _, _, err := store.SweepEmbeddingsWriteCounts(ctx, pool, store.EmbeddingsWriteCountsSweepLimit); err != nil {
 		slog.Warn("dispatch: embeddings write counts sweep failed", "error", err)
 	}
-	if settleDeliveries == nil {
-		return
+	if settleDeliveries != nil {
+		if err := settleDeliveries(ctx); err != nil {
+			slog.Warn("dispatch: delivery sweep failed", "error", err)
+		}
 	}
-	if err := settleDeliveries(ctx); err != nil {
-		slog.Warn("dispatch: delivery sweep failed", "error", err)
+	if resumeRemovals != nil {
+		if err := resumeRemovals(ctx); err != nil {
+			slog.Warn("dispatch: pending-removal step failed", "error", err)
+		}
 	}
 }

@@ -134,6 +134,7 @@ claimant_settings=(
   DISPATCH_IDENTITY=cookie
   DISPATCH_INSECURE_COOKIE=1
   DISPATCH_LISTEN_HOST=127.0.0.1
+  DISPATCH_NATIVE_REMOVAL_STEP=off
   DISPATCH_WEB_DIST="$work/web-dist"
   ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
   ENVOY_URL="http://127.0.0.1:$envoy_port"

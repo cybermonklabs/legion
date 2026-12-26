@@ -263,6 +263,8 @@ type testServerOptions struct {
 	afterIssueLoad               func(ctx context.Context, key string)
 	relatedBound                 time.Duration
 	metrics                      *metrics.Registry
+	nativeRemoval                NativeRemoval
+	removalHooks                 removalHooks
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
@@ -526,6 +528,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		CIEvidence:               options.ciEvidence,
 		DispatchChecks:           options.dispatchChecks,
 		GitHubRate:               options.githubRate,
+		NativeRemoval:            options.nativeRemoval,
 
 		StagedCI:                     options.stagedCI,
 		CIRecords:                    options.ciRecords,
@@ -573,6 +576,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.claimWalkBound = options.claimWalkBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	served.removalHooks = options.removalHooks
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache
 	}

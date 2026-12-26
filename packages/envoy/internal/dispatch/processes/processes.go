@@ -21,7 +21,11 @@
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records whether the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
-// project's starting point (EarlierLegionIntake). Four registration tables hold
+// project's starting point (EarlierLegionIntake), and its native removal step's protocol
+// (NativeRemovalProtocol, migration 20261224190902), below which an insert is refused once the
+// step's turn-on record exists and a live row holds back that record's write
+// (LiveBelowNativeRemovalProtocol), and its configured value of that step, which the step's
+// turn-off reads of every live row (LiveNativeRemovalSettings). Four registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -123,6 +127,7 @@ type Instance struct {
 	FileStore          bool
 	GoingRunShape      int
 	MergeableReadSince time.Time
+	NativeRemovalStep  bool
 	Clock              clock.Clock
 }
 
@@ -171,6 +176,83 @@ const selectLive = `
 // own clock. What the intake does while such a row is in the fleet (EarlierLegionIntake) is the
 // rule of legion's startBlocked.
 const LegionStateIntake = 1
+
+// NativeRemovalProtocol is the native removal step's protocol this build registers in
+// server_processes (native_removal_protocol, migration 20261224190902_native_removal_protocol;
+// admit): 1, a build that reads the step's turn-on record before every follow removal. A row at 0,
+// the column's default, is written by a build before this one, which removes a follow from the
+// listener alone: once the record exists, the table's trigger refuses its registration and the
+// return of its lapsed row, and while no record exists a live row of it holds back the record's
+// write (LiveBelowNativeRemovalProtocol).
+const NativeRemovalProtocol = 1
+
+const selectLiveBelowNativeRemovalProtocol = `
+	select instance::text, commit, heartbeat_at
+	from server_processes
+	where native_removal_protocol < $2
+		and heartbeat_at > now() - make_interval(secs => $1)
+	order by started_at, instance`
+
+// LiveBelowNativeRemovalProtocol returns each live process (one Live counts: its heartbeat within
+// LiveWindow of the database's now()) of a build below NativeRemovalProtocol, the oldest first, with
+// its id, commit and heartbeat. The native removal step's turn-on writes no record while one lives
+// (api's ReadTurnOnFacts, and again inside its write's transaction). A lapsed row does not count:
+// its return is an insert, which the table's trigger refuses once the record exists.
+func LiveBelowNativeRemovalProtocol(ctx context.Context, db store.Queryer) ([]Process, error) {
+	rows, err := db.Query(ctx, selectLiveBelowNativeRemovalProtocol, LiveWindow.Seconds(), NativeRemovalProtocol)
+	if err != nil {
+		return nil, fmt.Errorf("read the live server processes below the native removal step's protocol: %w", err)
+	}
+	below, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Process, error) {
+		var p Process
+		err := row.Scan(&p.ID, &p.Commit, &p.HeartbeatAt)
+		return p, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the live server processes below the native removal step's protocol: %w", err)
+	}
+	return below, nil
+}
+
+func nativeRemovalSetting(step bool) string {
+	if step {
+		return "on"
+	}
+	return "off"
+}
+
+// ProcessSetting is one live process's native removal step value, as its row reports it.
+type ProcessSetting struct {
+	ID                   string
+	Commit               string
+	HeartbeatAt          time.Time
+	NativeRemovalSetting *string
+}
+
+const selectLiveNativeRemovalSettings = `
+	select instance::text, commit, heartbeat_at, native_removal_setting
+	from server_processes
+	where heartbeat_at > now() - make_interval(secs => $1)
+	order by started_at, instance`
+
+// LiveNativeRemovalSettings returns each live process (one Live counts: its heartbeat within
+// LiveWindow of the database's now()) with its id, commit, heartbeat and native removal step value,
+// the oldest first. The step's turn-off reads it, and refuses beside any value but off.
+func LiveNativeRemovalSettings(ctx context.Context, db store.Queryer) ([]ProcessSetting, error) {
+	rows, err := db.Query(ctx, selectLiveNativeRemovalSettings, LiveWindow.Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("read the live server processes' native removal step values: %w", err)
+	}
+	settings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ProcessSetting, error) {
+		var setting ProcessSetting
+		err := row.Scan(&setting.ID, &setting.Commit, &setting.HeartbeatAt, &setting.NativeRemovalSetting)
+		return setting, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the live server processes' native removal step values: %w", err)
+	}
+	return settings, nil
+}
 
 // VersionForms is the highest version form this build reads, which admit registers in
 // server_process_version_forms (migration 20261222010750_server_processes_version_forms): 2, a
@@ -584,9 +666,9 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake, going_run_shape)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($15::integer, 0))
-			on conflict (instance) do update set heartbeat_at = now()
+				legion_state_intake, going_run_shape, native_removal_protocol, native_removal_setting)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($15::integer, 0), $16, $17)
+			on conflict (instance) do update set heartbeat_at = now(), native_removal_setting = excluded.native_removal_setting
 			returning instance
 		), ranks as (
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
@@ -610,7 +692,8 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do update set read_since = excluded.read_since`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder, instance.GoingRunShape); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder, instance.GoingRunShape,
+		NativeRemovalProtocol, nativeRemovalSetting(instance.NativeRemovalStep)); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -692,6 +775,9 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	if err := LockRegistry(ctx, tx); err != nil {
 		return nil, err
 	}
+	r.mu.Lock()
+	instance := r.instance
+	r.mu.Unlock()
 	var live bool
 	err = tx.QueryRow(ctx, `
 		select heartbeat_at > clock_timestamp() - make_interval(secs => $2)
@@ -701,14 +787,12 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 		return nil, err
 	}
 	if live {
-		if _, err := tx.Exec(ctx, `update server_processes set heartbeat_at = now() where instance = $1`, r.ID); err != nil {
+		if _, err := tx.Exec(ctx, `update server_processes set heartbeat_at = now(), native_removal_setting = $2 where instance = $1`,
+			r.ID, nativeRemovalSetting(instance.NativeRemovalStep)); err != nil {
 			return nil, err
 		}
 		return nil, tx.Commit(ctx)
 	}
-	r.mu.Lock()
-	instance := r.instance
-	r.mu.Unlock()
 	refusal, err = admit(ctx, tx, r.ID, instance)
 	if err != nil {
 		return nil, err

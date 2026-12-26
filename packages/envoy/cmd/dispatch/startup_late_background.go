@@ -36,7 +36,9 @@ func (state *startupState) startLateBackgroundLoops() {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
-	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.SettleDeliveries)
+	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases,
+		background.SettleDeliveries, background.ResumePendingRemovals)
+	go state.latch.Run(ctx, state.serving)
 	go (&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
 	if !boot.MigrateStep {
 		state.startEventStoreMigrations()

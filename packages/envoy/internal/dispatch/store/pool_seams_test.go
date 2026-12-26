@@ -53,6 +53,9 @@ func TestHealthyOnEndsItsProbeAtTheBoundArmedOnItsClock(t *testing.T) {
 		{"HealthyOnBy arms its deadline's moment", 7 * time.Second, func(ctx context.Context, p *Pool, c clock.Clock) (int, error) {
 			return p.HealthyOnBy(ctx, c, clock.DeadlineAt(start.Add(7*time.Second), true))
 		}},
+		{"HealthyOnByThen arms its deadline's moment", 7 * time.Second, func(ctx context.Context, p *Pool, c clock.Clock) (int, error) {
+			return p.HealthyOnByThen(ctx, c, clock.DeadlineAt(start.Add(7*time.Second), true), func(context.Context, Queryer) {})
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			read := &probeReadDeadline{seen: make(chan readDeadline, 1)}

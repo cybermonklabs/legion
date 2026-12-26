@@ -2331,9 +2331,9 @@ Git's potentially credential-bearing diagnostic. A whole checkout whose refs mat
 fetches no objects, but still needs the remote ref read. A shallow checkout is fetched with
 `--unshallow` even when all its refs are present.
 
-`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
-rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
-from.
+`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback,
+rank-first and pre-step commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin
+must descend from.
 `dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file.
 
 The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
@@ -2345,7 +2345,7 @@ the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses
 files in another output base when the pin, floor, tools and fetch rule match. The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
-`:dispatch_rollback_floor_release` and `:dispatch_base_release`.
+`:dispatch_rollback_floor_release`, `:dispatch_pre_step_release` and `:dispatch_base_release`.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
@@ -2364,10 +2364,12 @@ runs on its own shard, and the remaining shards exclude those tests.
 In `//packages/envoy/cmd/dispatch`, `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the protocol-0 refusal rows against the pinned
 first-rollout build and the step rows against the pinned rollback floor. It,
-`dispatch_twobuild_same_test` (this tree beside its own build) and `dispatch_basebuild_test`
+`dispatch_twobuild_same_test` (this tree beside its own build), `dispatch_basebuild_test`
 (`TestNoReadReachesTheDecisionsDocument` beside the pinned base release, which `--base-build` links
-as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres server of their
-own, and are cacheable.
+as `$TMPDIR/base-dispatch`), and `dispatch_twobuild_pre_step_exit_test` and
+`dispatch_twobuild_pre_step_migrations_test` (one row each of `twobuild_native_removal_test.go`
+beside the pinned pre-step release) hold every build, run in the sandbox with a Postgres server of
+their own, and are cacheable.
 On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
 `PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release in the repository phase, before the offline build.
 

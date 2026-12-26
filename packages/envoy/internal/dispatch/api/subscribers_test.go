@@ -80,6 +80,9 @@ type fakeListener struct {
 	filterInterests bool
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
 	refuseList func(w http.ResponseWriter, path string) bool
+	// refuseInterest, when set, answers a read of one session's interest in place of its row when
+	refuseInterest  func(w http.ResponseWriter) bool
+	holdUnsubscribe func()
 }
 
 type unsubscribeCall struct {
@@ -106,6 +109,12 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		state.mu.Lock()
+		hold := state.holdUnsubscribe
+		state.mu.Unlock()
+		if hold != nil {
+			hold()
 		}
 		state.mu.Lock()
 		if state.failUnsubscribe {
@@ -159,6 +168,9 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			WriteJSON(w, http.StatusOK, rows)
 			return
 		}
+		if state.refuseInterest != nil && state.refuseInterest(w) {
+			return
+		}
 		topics, ok := state.interests[sessionID]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
@@ -187,26 +199,35 @@ func (f *fakeListener) unsubscribeCalls() []unsubscribeCall {
 
 func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string) http.Handler {
 	t.Helper()
+	handler, _ := newSubscribersHandlerWith(t, database, envoyURL, nil, nil)
+	return handler
+}
+
+func newSubscribersHandlerWith(t *testing.T, database *store.Store, envoyURL string, latch *Latch, remover NativeRemoval) (http.Handler, *server) {
+	t.Helper()
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond,
 	})
 	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
-		Store:       database,
-		Identity:    headerIdentity(database),
-		AgentTokens: sharedAgentTokens(t, "agent-token"),
-		ServerURL:   "https://dispatch.example",
-		Docs:        documentService,
-		Events:      broker,
-		EnvoyURL:    envoyURL,
+		Store:         database,
+		Identity:      headerIdentity(database),
+		AgentTokens:   sharedAgentTokens(t, "agent-token"),
+		ServerURL:     "https://dispatch.example",
+		Docs:          documentService,
+		Events:        broker,
+		EnvoyURL:      envoyURL,
+		Latch:         latch,
+		NativeRemoval: remover,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
-	return mux
+	served := register(mux, t.Context(), deps)
+	testcleanup.Add(t, served.background().Wait)
+	return mux, served
 }
 
 func createTestIssue(t *testing.T, handler http.Handler, project, title string) string {
@@ -882,6 +903,22 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 		}
 	}
 
+	stepOn := storetest.Open(t)
+	writeTurnOnRecord(t, stepOn)
+	onFrame := newLatchFrame(t, stepOn, stepOn)
+	for _, version := range []string{"v1", "v2"} {
+		target := "/api/" + version + "/issues/" + onFrame.key + "/subscribers/" + onFrame.session
+		refused := agentRequest(t, onFrame.handler, http.MethodDelete, target, naming(onFrame.session), "agent-token")
+		if refused.Code != http.StatusForbidden || responseCode(t, refused) != apicode.OAuthScopeRequired.Name() ||
+			refused.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopePerson) {
+			t.Fatalf("step on: %s removing its own subscription on %s: status=%d challenge=%q body=%s, want 403 OAUTH_SCOPE_REQUIRED naming the person scope",
+				onFrame.session, version, refused.Code, refused.Header().Get("WWW-Authenticate"), refused.Body.String())
+		}
+	}
+	if calls := onFrame.listener.unsubscribeCalls(); len(calls) != 0 {
+		t.Fatalf("step on: the refused removals reached the listener: %#v", calls)
+	}
+
 	for _, version := range []string{"v1", "v2"} {
 		for _, removal := range []struct{ named, path string }{{"planner", "planner"}, {"planner", "watcher"}} {
 			target := "/api/" + version + "/issues/" + hiddenKey + "/subscribers/" + removal.path
@@ -1028,16 +1065,17 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 		t.Fatalf("take the issue's owner lock: %v", err)
 	}
 	type completion struct {
-		event *model.Event
-		err   error
+		outcome removalOutcome
+		err     error
 	}
+	record := pendingRemoval{RequestID: request.ID, CreatedAt: request.CreatedAt, Owner: own, SessionID: session, Topics: topics, By: actor}
 	completed := make(chan completion, 1)
 	go func() {
-		event, err := served.completeSubscriptionRemoval(ctx, own, session, request.ID, actor)
-		completed <- completion{event: event, err: err}
+		outcome, err := served.completeSubscriptionRemoval(ctx, record, actor, TurnOnState{}, nil, false)
+		completed <- completion{outcome: outcome, err: err}
 	}()
 	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the removal's completion", completed); answered {
-		t.Fatalf("the completion answered (%v, %v) while this test held the issue's owner lock", early.event, early.err)
+		t.Fatalf("the completion answered (%+v, %v) while this test held the issue's owner lock", early.outcome, early.err)
 	} else if holdingXid != 0 {
 		t.Fatalf("%d backends wait on the owner lock holding a transaction id, want none", holdingXid)
 	}

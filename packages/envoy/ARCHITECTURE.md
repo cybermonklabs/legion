@@ -67,6 +67,14 @@ The four share one module, which pins their dependency versions, and one image; 
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
+- Once the native follow-removal step serves on, its turn-on record keeps it on in the database, whatever a process's `DISPATCH_NATIVE_REMOVAL_STEP` says (`internal/dispatch/api/native_removal_latch.go`).
+  Every removal decides its path from a read of the record, and no code updates or deletes the record except the turn-off command, which a person approves and which runs only once every live process reports the value off and the turn-off record exists: the record's triggers refuse an update, a truncate and every other delete of it.
+  Dispatch writes the record only once its own facts hold, among them that no live process is of a build below the step's protocol, in one transaction under the registry's lock and the step's gate; while the record exists, the database refuses every registration below that protocol, so no build before the step registers beside it.
+  After a restore that lost the record, a process whose value is on and whose database holds no turn-off record writes it again once its read of catch-up's `served` key, through `envoybus` at its start and on each minute tick, answers served, in the same transaction and with no wait for the other facts (`internal/dispatch/api/native_removal_repair.go`).
+
+- A follow removal completes only once its legacy part succeeded, or its transfer read was `activated`, and, where the stack's native removal step is on, once catch-up's removal succeeded or catch-up answered that the session cannot be native (`internal/dispatch/api/subscription_removal.go`).
+  Until then it stays pending, and the maintenance sweep finishes it with no call of the client; while the turn-on record exists, the database refuses a `subscription.removed` without the step's mark, so a build before the step completes no removal.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.

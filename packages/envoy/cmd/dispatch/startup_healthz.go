@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -32,23 +34,23 @@ type natsHealth struct {
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
-	issuers issuers, reads *gitHubReads) http.Handler {
+	issuers issuers, reads *gitHubReads, latch *api.Latch) http.Handler {
 	mux := http.NewServeMux()
 	mountDispatchHandlers(mux, handler, registry, database, release, d, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
-		issuers, reads)
+		issuers, reads, latch)
 	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
 func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
-	issuers issuers, reads *gitHubReads) {
+	issuers issuers, reads *gitHubReads, latch *api.Latch) {
 	healthzPath.Handle(mux, healthzHandler(database, clock.Real(), d, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
-		issuers, reads))
+		issuers, reads, latch))
 	readyzPath.HandleFunc(mux, readyzHandler(database, release))
 	livezPath.HandleFunc(mux, livez)
 	metricsPath.Handle(mux, registry.Handler())
@@ -156,7 +158,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
-	issuers issuers, reads *gitHubReads) http.HandlerFunc {
+	issuers issuers, reads *gitHubReads, latch *api.Latch) http.HandlerFunc {
 	var reportedCommit *string
 	if commit != "" {
 		reportedCommit = &commit
@@ -180,8 +182,20 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		}
 		databaseOK := database != nil && database.Pool != nil
 		var schemaVersion *int
+		var records api.RecordRead
 		if databaseOK {
-			version, err := database.Pool.HealthyOnBy(req.Context(), probeClock, d)
+			version, err := database.Pool.HealthyOnByThen(req.Context(), probeClock, d, func(ctx context.Context, q store.Queryer) {
+				if state, err := api.ReadTurnOnRecord(ctx, q); err != nil {
+					slog.Warn("dispatch: health probe could not read the native removal step's turn-on record", "error", err)
+				} else {
+					records.State, records.Read = state, true
+				}
+				if turnOff, err := api.ReadTurnOffRecord(ctx, q); err != nil {
+					slog.Warn("dispatch: health probe could not read the native removal step's turn-off record", "error", err)
+				} else {
+					records.TurnOff, records.TurnOffRead = turnOff, true
+				}
+			})
 			if err != nil {
 				slog.Warn("dispatch: health probe failed", "error", err)
 				databaseOK = false
@@ -219,25 +233,26 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(struct {
-			OK              bool               `json:"ok"`
-			DB              bool               `json:"db"`
-			NATS            *bool              `json:"nats"`
-			MissingStreams  []string           `json:"missing_streams"`
-			Files           *bool              `json:"files"`
-			SignIn          *bool              `json:"signin"`
-			ServiceTokens   *bool              `json:"service_tokens"`
-			GitHub          *gitHubReadsMember `json:"github"`
-			Commit          *string            `json:"commit"`
-			FleetCommit     *string            `json:"fleet_commit"`
-			SchemaVersion   *int               `json:"schema_version"`
-			OutboxPublisher bool               `json:"outbox_publisher"`
-			IdempotencyKeys bool               `json:"idempotency_keys"`
+			OK              bool                   `json:"ok"`
+			DB              bool                   `json:"db"`
+			NATS            *bool                  `json:"nats"`
+			MissingStreams  []string               `json:"missing_streams"`
+			Files           *bool                  `json:"files"`
+			SignIn          *bool                  `json:"signin"`
+			ServiceTokens   *bool                  `json:"service_tokens"`
+			GitHub          *gitHubReadsMember     `json:"github"`
+			Commit          *string                `json:"commit"`
+			FleetCommit     *string                `json:"fleet_commit"`
+			SchemaVersion   *int                   `json:"schema_version"`
+			OutboxPublisher bool                   `json:"outbox_publisher"`
+			IdempotencyKeys bool                   `json:"idempotency_keys"`
+			NativeRemoval   api.NativeRemovalState `json:"native_removal"`
 			// kept for one release: decisions-step
 			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
-			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
+			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true, NativeRemoval: latch.Healthz(records),
 			// kept for one release: decisions-step
 			DecisionsStepOwed: decisions.OwedTotal(),
 		})

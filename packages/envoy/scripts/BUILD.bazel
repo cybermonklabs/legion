@@ -117,7 +117,10 @@ filegroup(
         "lib/project-access-stack.sh",
         "lib/rig-banner.sh",
     ],
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch/stepsetting:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 filegroup(
@@ -745,6 +748,7 @@ sh_binary(
         ("base", "BASE_COMMIT"),
         ("first_rollout", "FIRST_ROLLOUT_COMMIT"),
         ("include_parent", "INCLUDE_PARENT_COMMIT"),
+        ("pre_step", "PRE_STEP_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rank_first", "RANK_FIRST_COMMIT"),
         ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),

@@ -30,6 +30,12 @@ func prepareStartup() *startupState {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
+	var step settingProblems
+	checkNativeRemovalStep(env, &step)
+	if err := step.first(); err != nil {
+		slog.Error("dispatch: resolve boot config", "error", err)
+		os.Exit(1)
+	}
 	logConnectionBudget(boot.ConnectionBudget)
 	if boot.EnvoyGoogleAudience != "" {
 		if err := dispatchenvoy.CheckGoogleIdentity(context.Background()); err != nil {

@@ -112,6 +112,7 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
+	{Function: Function{"internal/dispatch/duty/session_lock.go", "FreeSessionLockThenReset"}, Reason: "gives back a session advisory lock and resets its connection, which writes nothing of the request's"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
@@ -128,6 +129,10 @@ var Allowed = []Exception{
 	{Function: Function{"internal/dispatch/api/suggestions.go", "server.persistSuggestions"}, Reason: "records what a committed write offered, after that write marked its key"},
 	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.storeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
 	{Function: Function{"internal/dispatch/docs/conditional_edit_queue.go", "Service.releaseConditionalEdit"}, Reason: "writes the queue's own count after the edit, which no key marks"},
+	{Function: Function{"internal/dispatch/api/unproven_removals.go", "server.recordUnprovenRemoval"}, Reason: "records that a subscriber DELETE was made, whatever it writes after, and must mark no key"},
+	{Function: Function{"internal/dispatch/api/unproven_removals.go", "writeUnprovenRemovalsHeartbeat"}, Reason: "the latch tick's heartbeat, reached by a keyed request only through the tick's test hook"},
+	{Function: Function{"internal/dispatch/api/native_removal_turn_off.go", "Latch.writeTurnOffRecord"}, Reason: "the latch tick's turn-off record, reached by a keyed request only through the tick's test hook"},
+	{Function: Function{"internal/dispatch/api/subscription_removal.go", "server.runLegacyPart"}, Reason: "records the legacy part's success on the connection holding the record's lock, after the record marked the key"},
 }
 
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations

@@ -42,6 +42,11 @@ To rotate the shared agent token without locking agents out, set `DISPATCH_AGENT
 new value followed by the old one, separated by a space, until every agent has moved, then set
 the new value alone.
 
+Dispatch refuses to start unless `DISPATCH_NATIVE_REMOVAL_STEP` is `on` or `off`, naming it: set it
+to `off` unless the deployment turns the native follow-removal step on
+([The native removal step](#the-native-removal-step)). `/healthz` reports it as
+`native_removal.setting`, and Dispatch's other commands do not read it.
+
 When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads the NATS address
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
 whatever that file's `envoy.enabled` says, so set one of them explicitly.
@@ -376,12 +381,14 @@ with Docker, Bun, and Go installed:
    DISPATCH_LISTEN_HOST=127.0.0.1 \
    DISPATCH_INSECURE_COOKIE=1 \
    DISPATCH_NATS_DISABLED=1 \
+   DISPATCH_NATIVE_REMOVAL_STEP=off \
    DISPATCH_WEB_DIST="$PWD/packages/dispatch/web/dist" \
    go -C packages/envoy run ./cmd/dispatch
    ```
 
    `DISPATCH_WEB_DIST` is where the web app was built. `DISPATCH_NATS_DISABLED=1` keeps this run off
-   any message bus. `DISPATCH_DEV_SIGNIN=1` lets you sign in without an issuer.
+   any message bus. `DISPATCH_DEV_SIGNIN=1` lets you sign in without an issuer. Dispatch refuses to
+   start without `DISPATCH_NATIVE_REMOVAL_STEP`, which takes `on` or `off`.
 
 4. Open `http://127.0.0.1:8766/auth/_dev/signin?login=<your email>`. It signs in anyone by the email
    it names, with no issuer. Dispatch accepts it only on your own machine, with every address in the
@@ -547,7 +554,7 @@ application routes, `/healthz` and those routes answer `503 NOT_READY`, a body w
 fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"native_removal":{"setting":false,"turned_on_at":null,"record":"absent","step":false,"pending":[],"unproven_session_removals":{"state":"unread","started_at":null,"span_started_at":null,"kinds":{"transition":null,"tmux":null,"other":null}},"turn_off_record":"absent","served_read":null}}
 ```
 
 - `ok` is whether this server can serve requests, the same as `db`.
@@ -577,6 +584,44 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 - `outbox_publisher` is whether this server is the one publishing notifications to NATS now. One
   server publishes at a time, so a healthy server can say `false`, and it always does when NATS is
   turned off. It never decides `ok` or the status.
+- `native_removal` describes the native follow-removal step, and never decides `ok` or the
+  status. `setting` is `DISPATCH_NATIVE_REMOVAL_STEP` as the server read it at start: `true` for
+  `on`, `false` for `off`. `step` is whether the step is on, which it is exactly when the step's
+  turn-on record exists, whatever `setting` says. `record` is `present` or `absent`, from a read of
+  the record that the database probe makes at each request after it reads `schema_version`, or
+  `read_failed` when either read failed: the error goes to the server's log, never to the answer,
+  and `step` is then `false`. `turned_on_at` is when the record was written, or `null` when no
+  record was read. `unproven_session_removals` is the record of subscriber `DELETE`s by a
+  credential that names a session in its `actor` but proves none:
+  `kinds` holds the time of the last such `DELETE` of each kind of credential, `null` where none was
+  made, `started_at` when a release that keeps the record first served, and `span_started_at` the
+  start of its latest span of minute heartbeats with no gap of more than 10 minutes. The kind is the
+  caller's own word, never proven: `tmux` where the `actor`'s `origin` names a tmux pane,
+  `transition` for the shared agent token otherwise, and `other` for any other credential, a
+  personal token among them. The member is a copy that each server refreshes once a minute, so the
+  probe reads nothing for it: `state` is `unread`, with no time, until a refresh succeeds and while
+  the last one failed, and `read` otherwise. `pending` lists each fact of the turn-on that does
+  not hold, as the minute tick's last try of the record's write found it, and is `[]` where
+  `setting` is `false`, before the first try, and in every answer whose own read finds the record,
+  so no answer reports the step on and a pending fact together. Each entry's `fact` names it:
+  `inbox_prefix` while `DISPATCH_INBOX_PREFIX` is unset; `unproven_session_removal`, with its
+  `kind` and its time `at`, for a kind whose last such `DELETE` was made at or after 00:00 UTC of
+  the last complete UTC day; `start_time` and `span`, each with its `at` where the record holds
+  one, while the start time or the start of the latest span is after that 00:00, the span also
+  while its newest heartbeat is more than 10 minutes old, when its `at` is that heartbeat once the
+  span's start is early enough; and `process_below_protocol`, with its `process`, `commit` and
+  heartbeat `at`, for each live server process of a build before the step's protocol.
+  `read_failed` and `write_failed` name a failed read of the facts or of the record, and a failed
+  write, with the error in the server's log alone. `turn_off_record` is `present` or `absent`, from
+  a read of the turn-off record that the database probe makes after its read of the turn-on record,
+  or `read_failed` when that read or the `schema_version` read failed, with the error in the
+  server's log alone: a server whose value is `off` writes the turn-off record while the turn-on
+  record exists. `served_read` is the last answer of the server's read of catch-up's `served` key,
+  `{"answer": …, "at": …}`, where `setting` is `true` and the answer's own read finds no turn-on
+  record, and `null` otherwise, also before the server's first read: `answer` is `served`,
+  `absent`, or `read_failed` for a read that failed or took more than a second, or for a server
+  with no read, with the error in the server's log alone, and `at` is the read's time.
+  [The native removal step](#the-native-removal-step) says more.
 
 A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
 A check that needs the bucket or sign-in asserts `files: true` or `signin: true` itself.
@@ -707,6 +752,139 @@ than 1 MiB, a note that Dispatch cannot parse, or a model it refuses. The delive
 re-listings of older runs never fail its pass, but a failure of the first kind that they meet still
 counts.
 
+## The native removal step
+
+The native follow-removal step is on once its turn-on record exists in Dispatch's database,
+whatever `DISPATCH_NATIVE_REMOVAL_STEP` says. The record holds when the step turned on and the
+commit of the release that wrote it. No write of Dispatch changes or removes it but the turn-off
+command's delete ([Turning the native removal step off](#turning-the-native-removal-step-off)),
+and the database refuses an update, a truncate and every other delete of it. Each subscriber
+`DELETE` reads the record before it does anything else, and answers `503 ENVOY_UNAVAILABLE`,
+writing nothing, when that read fails. Each server reports its value of
+`DISPATCH_NATIVE_REMOVAL_STEP` in its registry row at each registration and heartbeat.
+
+Where the record exists, Dispatch refuses to start while `DISPATCH_NATS_DISABLED=1`, naming that
+setting, whatever `DISPATCH_NATIVE_REMOVAL_STEP` says. A server whose value is `off` and that finds
+the record at start logs a warning naming the record's time and commit, and serves with the step
+on. A server that cannot read the record at start logs the error and starts.
+
+Where the step is on, a subscriber `DELETE` whose credential proves no session and holds no `person`
+scope is refused `403 OAUTH_SCOPE_REQUIRED`, before it records anything or asks the listener: only
+the session's own broker-issued credential, or a person, removes a session's follow. At either
+value of the step, such a `DELETE` whose `actor` names a session first stores the time of the
+last one of its kind, which `/healthz` reports as `native_removal.unproven_session_removals`;
+where that time cannot be stored, the `DELETE` answers `503 ENVOY_UNAVAILABLE`, saying that
+nothing was recorded, and removes nothing.
+
+Where the step is on, a follow removal completes only once catch-up has removed the session's
+native contexts for the removed topics, as well as the listener's follow, or the session's transfer
+state read `activated`. Until then the `DELETE` answers `503 ENVOY_UNAVAILABLE` with a
+`Retry-After`, catch-up's retry interval where it gave one, else 60 seconds, and a message that the
+removal is recorded and finishes by itself; the removal stays pending, and each pass of the
+maintenance sweep tries it again, the oldest last attempt first, under the same change id. A
+repeat of the `DELETE` under the same `Idempotency-Key` on `/api/v2` answers the removal as it
+stands then, and never `409 KEY_COMMITTED`; once the removal has completed, the repeat answers
+`404 SUBSCRIBER_NOT_FOUND` where the removal removed nothing, which its `subscription.removed`
+records as `none_removed`: the session had no legacy follow of the topics when the removal was
+recorded, and catch-up removed them from no context or answered that the session cannot be
+native. It answers `204` otherwise. Catch-up's final refusal ends the removal with
+`subscription.remove_refused` and answers `502 ENVOY_UNSUBSCRIBE_FAILED`; a new `DELETE` records a
+new removal. A pending removal recorded with the step off whose credential proved no session is
+ended the same way, under `OAUTH_SCOPE_REQUIRED`, by the next sweep pass or by a retry of its
+`DELETE`, and catch-up is never asked for it. A server that builds no catch-up removal call
+answers every removal `503` while the record exists, and its removals stay pending.
+
+A server writes the record's `started_at` once the registry admits it and before it serves, unless
+one is there; each server's minute tick writes the heartbeat, and a heartbeat that finds the last
+one more than 10 minutes old starts a new span. Two things a reader of `/healthz` may not expect:
+
+- After a gap, until a server's heartbeat succeeds, `/healthz` still shows the old
+  `span_started_at`, although the span has broken.
+- A server whose insert of `started_at` failed logs it and serves, and `started_at` and
+  `span_started_at` read `null`; the heartbeat of an absent row writes nothing, so the row stays
+  absent until a server next starts and writes it.
+
+### Turning the native removal step on
+
+No start writes the turn-on record but the repair of a restore ([After a restore of the
+database](#after-a-restore-of-the-database)). A server whose `DISPATCH_NATIVE_REMOVAL_STEP` is
+`on` tries to write it on each minute tick once it serves, after the tick's heartbeat, and writes
+it only once every fact of the turn-on holds, each judged against 00:00 UTC of the last complete
+UTC day before the try, on the database's clock:
+
+- `DISPATCH_INBOX_PREFIX` is set;
+- for each kind of credential, the last subscriber `DELETE` that named a session it does not prove
+  was made before that 00:00, or none was made;
+- `started_at` and `span_started_at` are each at or before that 00:00, and the newest heartbeat is
+  no more than 10 minutes old, so the span is unbroken now;
+- no live server process is of a build before the native removal step's protocol.
+
+It reads them again in one transaction, bounded at 1 second, which takes the registry's lock and
+then the step's gate, the locks a registration of an earlier build takes, and inserts the record
+only where no such process is live. Until the record exists the step is off, a removal answers as
+with the step off, and `/healthz` lists in `native_removal.pending` each fact that does not hold.
+A write that fails is logged, listed as `write_failed`, and stops nothing; the next tick tries
+again. A server whose value is `off` never writes the record.
+
+Once the record exists, Dispatch's database refuses the registration of every build before the
+step's protocol, also the return of such a process whose heartbeat lapsed, so a rollback to such a
+release does not start: a fix goes forward.
+
+### Turning the native removal step off
+
+Once the record exists, only the turn-off command, `envoy-dispatch native-removal-turn-off`, turns
+the step off. It deletes data, so it acts only on a person's approval under the deployment's rule
+for deleting data, and records that approval where no later turn-on removes it.
+
+1. Roll every Dispatch server of the stack to `DISPATCH_NATIVE_REMOVAL_STEP=off`, and wait until
+   each server's `/healthz` reports `native_removal.turn_off_record: "present"`. A server whose
+   value is `off` writes the turn-off record at its start and on each minute tick, and only while
+   the turn-on record exists.
+2. Get a person's approval in Dispatch.
+3. Run the command against the stack's database, with who gave the approval and the link to that
+   person's answer:
+
+   ```sh
+   DATABASE_URL=<the stack's database> envoy-dispatch native-removal-turn-off \
+     --approved-by <who> --approval <link to the answer>
+   ```
+
+The command refuses, deleting nothing, unless every live server process reports the value `off`
+in its registry row and the turn-off record exists; a live process of a build from before that
+report reports no value, which counts as not off. It prints each unmet fact, each process that
+fails one with its id and commit, and exits 1. Otherwise, in one transaction under the registry's
+lock and the step's gate, it reads both facts again, appends the approval, with the deleted
+record's time and commit, to `native_removal_turn_offs`, whose rows are never changed or removed,
+and deletes the turn-on record with its trigger in place; it prints what it deleted and recorded,
+and exits 0. The record's trigger admits that delete alone, in that command's transaction, and
+reads both facts again itself. A missing flag or `DATABASE_URL` exits 2.
+
+Each server's `/healthz` then reports `record: "absent"` and `step: false`. The turn-off record
+stays until a later turn-on's write deletes it. A stack where the step never turned on holds no
+record, and setting its value to `off` needs no turn-off command.
+
+### After a restore of the database
+
+A restore of Dispatch's database to a time before the turn-on loses the turn-on record. Where the
+value is `on` and the database holds neither the turn-on record nor the turn-off record, each
+server reads whether catch-up has served on the stack, from catch-up's `served` key in
+`envoy_context_records`, at its start, before it serves, and on each minute tick, so within a
+sweep interval of a restore under a running server too. Each read waits at most a second. Once a
+read answers `served`, the server writes the record again in the transaction of the turn-on, which
+reads the live server processes again and writes nothing beside one of a build before the step's
+protocol, with no wait for the other facts of the turn-on; a removal then asks catch-up. Until
+then the step is off, a removal answers as with the step off, and `/healthz` reports each read in
+`native_removal.served_read`. A server whose value is `on` makes the read over a NATS connection of
+its own, which it connects before it serves. One whose connect fails, as against a NATS that does
+not answer at its start, logs the failure at `ERROR` and serves; each later read connects again,
+within its second, and reports `read_failed` until one connect succeeds, so the first tick once
+NATS answers reads, with no restart. A server with no read, NATS turned off, logs that once, at
+`INFO`, and reports `read_failed`.
+
+With the value `off`, or where the turn-off record exists, a server repairs nothing: the step stays
+off, and with the value `on` the record waits for the facts of the turn-on, as at a first turn-on.
+So does a restore on a stack where catch-up never served.
+
 ## Metrics
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
@@ -746,6 +924,22 @@ and anyone who reaches the port reads this endpoint. A copy that waits a minute 
 that names the owner, the earlier event and that event's last publish error. The cause is the
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
+
+Three counters count the follow removals that wait for catch-up, each series declared at 0 when
+the server starts. `envoy_dispatch_follow_removal_unavailable_total{cause="no_responders"}` counts
+each subscriber `DELETE` answered `503` because catch-up's removal found no responders; a `503` of
+any other cause is logged with its cause and not counted.
+`envoy_dispatch_follow_removals_overdue_total` counts each removal still pending one sweep interval
+after its first answer, once, after its own attempt in the sweep's pass, whichever server holds the
+sweep, at either value of the step; a removal that pass completes is not counted.
+`envoy_dispatch_follow_removals_refused_total` counts each `subscription.remove_refused`, labelled
+`code`. Each of the three events also writes one line through the server's log, whose message
+names its event, so a log-match alert that matches the message whole finds it with no scrape: each
+no-responders `503` logs `dispatch: follow removal unavailable: catch-up found no responders for the
+removal` at WARN, each overdue count logs `dispatch: follow removal overdue: still pending one sweep
+interval after its first answer` at WARN, and each `subscription.remove_refused`, once its append has
+committed, logs `dispatch: follow removal refused: subscription.remove_refused recorded` at ERROR,
+with its `code`.
 
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that

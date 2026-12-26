@@ -29,6 +29,10 @@ const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
+const preStepBuildVariable = "DISPATCH_PRE_STEP_BUILD"
+
+const preStepRelease = "e8e1d26bdf25f82542a018411663ff985f7d6c7d"
+
 const rankFirstBuildVariable = "DISPATCH_RANK_FIRST_BUILD"
 
 const rankFirstRelease = "4cf2bd80d2bb68ead8850588867fa1cc707a0461"
@@ -66,6 +70,11 @@ func openFirstRolloutBuild(t *testing.T) previousBuild {
 func openRankFirstBuild(t *testing.T) previousBuild {
 	t.Helper()
 	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, "rank-first", "rankFirstRelease")
+}
+
+func openPreStepBuild(t *testing.T) previousBuild {
+	t.Helper()
+	return openPinnedBuild(t, preStepBuildVariable, preStepRelease, "pre-step", "preStepRelease")
 }
 
 func openPinnedBuild(t *testing.T, variable, release, what, pin string) previousBuild {

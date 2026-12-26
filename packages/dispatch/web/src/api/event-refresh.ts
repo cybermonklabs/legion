@@ -851,7 +851,6 @@ function issueWriteTargets(
         when: (data) => {
           if (!Array.isArray(data)) return true;
           if (data.length < 2 || names?.length === 0) return false;
-          // A status or rank change matters only when two options tie in the picker.
           return data.some((label: unknown, index) => {
             if (typeof label !== "string" || names?.includes(label) === false) return false;
             const spelling = label.trim();
@@ -1006,6 +1005,8 @@ export const QUESTION_MAP_RULES: Record<
   "settings.repo_project.updated": "none",
   "settings.spec_source.updated": "none",
   "step.recorded": "none",
+  "subscription.remove_legacy_done": "none",
+  "subscription.remove_refused": "none",
   "subscription.remove_requested": "none",
   "subscription.removed": "none",
   "suggestion.accepted": "none",
@@ -1316,7 +1317,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   ) {
     return [];
   }
-  if (event.type === "subscription.remove_requested") {
+  if (
+    event.type === "subscription.remove_requested" ||
+    event.type === "subscription.remove_legacy_done" ||
+    event.type === "subscription.remove_refused"
+  ) {
     return [];
   }
   if (

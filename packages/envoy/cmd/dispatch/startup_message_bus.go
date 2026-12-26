@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -74,6 +75,27 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		agentStream = agentstream.NewNATS(streamConn)
 	}
 
+	var servedReader api.ServedReader
+	if natsClient != nil && boot.NativeRemovalStep {
+		read := api.NewBusServedReader(func() (*envoybus.CatchupServedReader, error) {
+			return envoybus.ConnectCatchupServed("dispatch-catchup-served", envoyConfig.Envoy.NatsURLs, env.lookup)
+		})
+		if err := read.Connect(); err != nil {
+			slog.Error("dispatch: connect the read of catch-up's served key; the repair of a restore of the native removal step's turn-on record connects again at each read", "error", err)
+		}
+		servedReader = read
+		closeAgentStream := closeStream
+		closeStream = func() {
+			closed := make(chan struct{})
+			go func() {
+				defer close(closed)
+				closeNATSOnExit(clock.Real(), "catchup-served", func() { _ = read.Close() })
+			}()
+			closeAgentStream()
+			<-closed
+		}
+	}
+
 	var agentPublisher api.AgentPublisher
 	switch {
 	case natsClient != nil:
@@ -88,6 +110,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	state.presence = presence
 	state.agentStream = agentStream
 	state.agentPublisher = agentPublisher
+	state.servedReader = servedReader
 	returned = true
 	return closeStream, closeNATS
 }

@@ -8,13 +8,18 @@ import {
   AskEditEventPayloadSchema,
   AskEventPayloadSchema,
   AskFollowerEventPayloadSchema,
+  AskSchema,
   CheckStateChangedEventPayloadSchema,
   DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
+  SubscriptionRemoveLegacyDoneEventPayloadSchema,
+  SubscriptionRemoveRefusedEventPayloadSchema,
   WrittenAskEditEventPayloadSchema,
+  WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
+  WrittenSubscriptionRemovedEventPayloadSchema,
 } from "./dispatch-api";
 
 const SOURCE = import.meta.dir;
@@ -138,6 +143,33 @@ describe("an ask event reads the same with and without the document of its quest
     },
   ] as const;
 
+  test("an HTTP ask preserves its question document", () => {
+    const { thread_logins: _, ...http } = opened;
+    const unscoped: unknown = AskSchema.parse(http);
+    expect(unscoped).toEqual(http);
+    for (const question_document of [scope, null]) {
+      const payload = { ...http, question_document };
+      const parsed: unknown = AskSchema.parse(payload);
+      expect(parsed).toEqual(payload);
+    }
+    for (const question_document of [1, false, {}, []]) {
+      expect(AskSchema.safeParse({ ...http, question_document }).success).toBe(false);
+    }
+  });
+
+  for (const writer of [
+    { name: "ask.opened", schema: WrittenAskEventPayloadSchema, payload: opened },
+    { name: "ask.answered", schema: AskAnsweredEventPayloadSchema, payload: answered },
+    { name: "ask.edited", schema: WrittenAskEditEventPayloadSchema, payload: edited },
+  ]) {
+    test(`${writer.name} refuses a reader's question document`, () => {
+      expect(writer.schema.safeParse(writer.payload).success).toBe(true);
+      expect(writer.schema.safeParse({ ...writer.payload, question_document: scope }).success).toBe(
+        false
+      );
+    });
+  }
+
   for (const reader of readers) {
     test(`${reader.name} keeps scope_artifact_id and reads a payload without it as before`, () => {
       const scoped = reader.schema.safeParse({ ...reader.payload, scope_artifact_id: scope });
@@ -191,6 +223,70 @@ test("message rows and written events accept deliveries with or without withdraw
   expect(
     MessageWithdrawnEventPayloadSchema.safeParse({ ...receipt, body: "not carried" }).success
   ).toBe(false);
+});
+
+describe("a follow removal's events as the native removal step writes them", () => {
+  const removed = {
+    session_id: "ses_one",
+    by: { kind: "user", id: "alice" },
+    topics: ["dispatch.issue.DSP-1", "dispatch.issue.DSP-1.>"],
+    pending: false,
+    request_event_id: 41,
+  } as const;
+  const marked = {
+    ...removed,
+    asker: { kind: "person", id: "alice" },
+    change: "0123456789abcdef0123456789abcdef",
+    seq: 0,
+    native_removal_protocol: 1,
+    no_legacy_follow: true,
+    none_removed: true,
+  } as const;
+
+  test("the written removal reads who asked, the change id, catch-up's seq, the step's mark, no_legacy_follow and none_removed, and a payload without them as before", () => {
+    expect(WrittenSubscriptionRemovedEventPayloadSchema.parse(marked)).toEqual(marked);
+    const bySession = { ...marked, asker: { kind: "session", id: "ses_one" }, seq: 7 } as const;
+    expect(WrittenSubscriptionRemovedEventPayloadSchema.parse(bySession)).toEqual(bySession);
+    expect(WrittenSubscriptionRemovedEventPayloadSchema.parse(removed)).toEqual(removed);
+  });
+
+  test.each([
+    ["an asker of a kind catch-up does not take", { asker: { kind: "user", id: "alice" } }],
+    ["an asker with no id", { asker: { kind: "person" } }],
+    [
+      "an asker with a member it does not declare",
+      { asker: { kind: "person", id: "alice", by: 1 } },
+    ],
+    ["a change id in capitals", { change: "0123456789ABCDEF0123456789ABCDEF" }],
+    ["a change id of 31 characters", { change: "0123456789abcdef0123456789abcde" }],
+    ["a change id of 33 characters", { change: "0123456789abcdef0123456789abcdef0" }],
+    ["a negative seq", { seq: -1 }],
+    ["a fractional seq", { seq: 1.5 }],
+    ["the mark at 0", { native_removal_protocol: 0 }],
+    ["the mark at 2", { native_removal_protocol: 2 }],
+    ["no_legacy_follow as text", { no_legacy_follow: "true" }],
+    ["none_removed as text", { none_removed: "true" }],
+  ])("the written removal refuses %s", (_name, fields) => {
+    expect(
+      WrittenSubscriptionRemovedEventPayloadSchema.safeParse({ ...marked, ...fields }).success
+    ).toBe(false);
+  });
+
+  test("each progress event names its request, a refusal with its code, and refuses any other member", () => {
+    const done = { request_event_id: 41 };
+    const refused = { request_event_id: 41, code: "OAUTH_SCOPE_REQUIRED" };
+    expect(SubscriptionRemoveLegacyDoneEventPayloadSchema.parse(done)).toEqual(done);
+    expect(SubscriptionRemoveRefusedEventPayloadSchema.parse(refused)).toEqual(refused);
+    for (const [schema, payload] of [
+      [SubscriptionRemoveLegacyDoneEventPayloadSchema, done],
+      [SubscriptionRemoveRefusedEventPayloadSchema, refused],
+    ] as const) {
+      expect(schema.safeParse({ ...payload, request_event_id: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...payload, request_event_id: undefined }).success).toBe(false);
+      expect(schema.safeParse({ ...payload, session_id: "ses_one" }).success).toBe(false);
+    }
+    expect(SubscriptionRemoveRefusedEventPayloadSchema.safeParse(done).success).toBe(false);
+  });
 });
 
 test("a retired document's superseded approval accepts a carried version, null and older events", () => {

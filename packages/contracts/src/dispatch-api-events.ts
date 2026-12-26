@@ -64,6 +64,8 @@ import type {
 import type {
   RoleUndeliveredEventPayload,
   SubscriptionRemovedEventPayload,
+  SubscriptionRemoveLegacyDoneEventPayload,
+  SubscriptionRemoveRefusedEventPayload,
 } from "./dispatch-api-sessions";
 import type {
   UserAgentStateUpdatedEventPayload,
@@ -549,6 +551,14 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "subscription.removed";
       readonly payload: SubscriptionRemovedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "subscription.remove_legacy_done";
+      readonly payload: SubscriptionRemoveLegacyDoneEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "subscription.remove_refused";
+      readonly payload: SubscriptionRemoveRefusedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "ask.follower_added";

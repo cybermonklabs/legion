@@ -315,6 +315,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		problems.add("DISPATCH_TEST_RUM_INTAKE_ORIGIN", class, err)
 	}
 	boot.ClickHouse = clickHouseConfig(env, problems)
+	boot.NativeRemovalStep = env.get("DISPATCH_NATIVE_REMOVAL_STEP") == "on"
 	boot.PodView = podViewConfig(env, problems)
 	return boot
 }
@@ -418,6 +419,20 @@ func strictOnOffSetting(env settingValues, name string) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
+	}
+}
+
+// checkNativeRemovalStep is the server start's refusal of DISPATCH_NATIVE_REMOVAL_STEP unset or
+// other than on or off, which config check reports too. It stays out of collectBootConfig, which
+// migrate and migrate wait share with the server: every command but the server takes any value or
+// none.
+func checkNativeRemovalStep(env settingValues, problems *settingProblems) {
+	const name = "DISPATCH_NATIVE_REMOVAL_STEP"
+	switch value, set := env.lookup(name); {
+	case !set:
+		problems.add(name, "required", fmt.Errorf("%s is unset; the server starts only with it set to on or off", name))
+	case value != "on" && value != "off":
+		problems.invalid(name, fmt.Errorf("%s=%q (expected on or off)", name, value))
 	}
 }
 

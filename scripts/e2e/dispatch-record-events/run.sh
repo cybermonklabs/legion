@@ -150,6 +150,7 @@ start_server() {
     --setting DISPATCH_APP_CLIENT_ID=Iv1.e2efake --setting DISPATCH_APP_PEM_B64="$app_pem" \
     --setting DISPATCH_DEV_SIGNIN=1 --setting DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$github_port" \
     --setting DISPATCH_IDENTITY=cookie --setting DISPATCH_INSECURE_COOKIE=1 \
+    --setting DISPATCH_NATIVE_REMOVAL_STEP=off \
     --setting DISPATCH_SERVER_URL="http://127.0.0.1:$port" --setting DISPATCH_TEST_HOOKS=1 \
     --setting DISPATCH_DEV_SIGNIN_SHARED_KEY="$signing_key" \
     --setting DISPATCH_WEB_DIST="$web/web" \

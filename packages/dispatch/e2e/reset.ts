@@ -109,7 +109,6 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
-  // Deleting embeddings can append write counts; the next reset pass empties this table.
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "reference_excerpt_backoff",
@@ -195,6 +194,11 @@ const tables = [
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
+  "unproven_session_removals",
+  "unproven_session_removals_since",
+  "subscription_removal_attempts",
+  "envoy_transfers_sighting",
+  "native_removal_turn_off",
 ];
 
 const tablesIfPresent = [
@@ -209,8 +213,6 @@ const tablesIfPresent = [
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
-  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
-  // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
@@ -313,6 +315,10 @@ const kept: Readonly<Record<string, string>> = {
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
     "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
+  native_removal_latch:
+    "the native removal step's turn-on record (migration 20261224190900_native_removal_latch): the shared server runs with DISPATCH_NATIVE_REMOVAL_STEP off, so the table holds no row, and its trigger refuses a delete of one",
+  native_removal_turn_offs:
+    "each run of the native removal step's turn-off command, with the approval it acted on (migration 20261224190900_native_removal_latch): its trigger refuses a delete, and the shared server runs with DISPATCH_NATIVE_REMOVAL_STEP off and never holds the turn-on record, so no turn-off command runs there and the table holds no row",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:

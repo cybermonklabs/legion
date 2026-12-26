@@ -286,6 +286,12 @@ if [ -n "${DISPATCH_PARENT_STATUS_RULE_PROJECTS+set}" ]; then
   parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE_PROJECTS="$DISPATCH_PARENT_STATUS_RULE_PROJECTS")
 fi
 
+native_removal_step=${DISPATCH_NATIVE_REMOVAL_STEP-off}
+
+inbox_prefix_env=()
+if [ -n "${DISPATCH_INBOX_PREFIX+set}" ]; then
+  inbox_prefix_env=(DISPATCH_INBOX_PREFIX="$DISPATCH_INBOX_PREFIX")
+fi
 served_origins_env=()
 for name in DISPATCH_SERVED_ORIGINS DISPATCH_FORMER_ORIGINS; do
   if [ -n "${!name+set}" ]; then
@@ -399,6 +405,8 @@ exec "${listen[@]}" env \
   "${delivery_reconcile_env[@]}" \
   "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
+  DISPATCH_NATIVE_REMOVAL_STEP="$native_removal_step" \
+  "${inbox_prefix_env[@]}" \
   "${served_origins_env[@]}" \
   "${migrate_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \

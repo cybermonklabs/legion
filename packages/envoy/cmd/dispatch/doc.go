@@ -63,6 +63,47 @@
 // One process publishes the outbox at a time. A healthy standby can report false without changing
 // readiness.
 //
+// native_removal describes the native follow-removal step (api.NativeRemovalState) and never
+// changes readiness. setting is DISPATCH_NATIVE_REMOVAL_STEP as the process read it at start, which
+// its latch alone holds (api.Latch). step is true exactly when the step's turn-on record exists,
+// whatever setting says. The database probe reads the record on each request, as a statement of
+// its own on the probe's connection after the one that reads schema_version
+// (store.Pool.HealthyOnByThen): record is present or absent from that read, and read_failed where
+// it failed or the schema read failed first, with the error in the log alone, and step false.
+// turned_on_at is the record's time, null where no record was read.
+//
+// unproven_session_removals is the record of subscriber DELETEs by a credential that names a
+// session in its actor but proves none (api.UnprovenSessionRemovals): kinds holds the time of the
+// last such DELETE of each kind of credential, transition, tmux and other, null where none was
+// made, started_at the time a release that keeps the record first served, and span_started_at the
+// start of its latest span of minute heartbeats with no gap of more than 10 minutes. The kind is
+// the caller's own word: tmux where the actor's origin names a tmux pane, transition for the
+// shared agent token otherwise, and other for any other credential. The member is a copy that the
+// latch's minute tick refreshes, so the probe reads nothing for it: state is unread, with no time,
+// until a refresh succeeds and while the last one failed, and read otherwise. After a gap, until a
+// heartbeat succeeds, it still shows the old span_started_at. started_at and span_started_at are
+// null where the record holds no start row, as after a start whose insert of it failed, which the
+// next start writes again.
+//
+// pending is the list of the turn-on's facts that do not hold (api.TurnOnPending), as the latch's
+// minute tick last tried the record's write (api.Latch.TurnOn): empty where setting is off, before
+// the first try, and in every answer whose own read finds the record, so no answer reports step
+// true beside a pending fact. Each entry's fact is inbox_prefix, unproven_session_removal with its
+// kind and at, start_time and span with their at, or process_below_protocol with its process,
+// commit and heartbeat at; read_failed and write_failed name a failed read or write, whose error is
+// in the log alone.
+//
+// turn_off_record is present or absent from a read of the native removal step's turn-off record
+// (api.ReadTurnOffRecord), a statement of its own on the probe's connection after the read of the
+// turn-on record, and read_failed where it failed or the schema read failed first, with the error
+// in the log alone.
+//
+// served_read is the latch's last answer of its read of catch-up's served key (api.ServedRead),
+// where setting is on and this answer's own read finds no turn-on record, and null otherwise, also
+// before the first read: answer is served, absent, or read_failed for a read that failed or passed
+// its 1-second bound, or for a process with no read, with the error in the log alone, and at is the
+// read's time on the latch's clock.
+//
 // GET /livez needs no credential.
 //
 // It returns 204 with no body and reads no dependency. It checks only whether the process answers.
@@ -72,6 +113,47 @@
 //
 // See the [Operating limits] reference for the health pool size, live window and other declared
 // operating limits.
+//
+// # The native removal step at start
+//
+// Where the turn-on record exists, Dispatch refuses to start while DISPATCH_NATS_DISABLED=1, naming
+// it, whatever DISPATCH_NATIVE_REMOVAL_STEP says: with the step on, every follow removal asks
+// catch-up over NATS. A process whose setting is off and that finds the record logs a warning
+// naming the record's time and commit, and serves with the step on. A read of the record that fails
+// at start is logged and refuses no start: /healthz then names the failed read, and each removal
+// answers 503 from its own read. No start writes the turn-on record but the repair of a restore
+// (below). A process whose setting is off writes the turn-off record, where it is absent, at its
+// start and on each minute tick, and only while the turn-on record exists; the write of a new
+// turn-on record deletes it.
+//
+// Once the registry admits it and before it serves, a process writes the start time of the record
+// of unproven session removals unless one is there, within 5 seconds; a failure is logged and the
+// process serves.
+//
+// A process whose setting is on tries to write the turn-on record on each minute tick once it
+// serves, after the tick's heartbeat (api.Latch.TurnOn), and writes it only once
+// DISPATCH_INBOX_PREFIX is set and, against 00:00 UTC of the last complete UTC day, each kind's last
+// unproven subscriber DELETE was made before it or is absent, the record of unproven session
+// removals started at or before it, its span did too and is unbroken, and no live server process
+// is below the native removal step's protocol (processes.NativeRemovalProtocol): in one transaction
+// of at most a second, under the registry's lock and then the step's gate, it reads the live
+// processes again and inserts the record where none is below. A failed write is logged, listed in
+// pending, and stops nothing. With the setting off it never writes. Once the record exists,
+// Dispatch's database refuses the registration of a build below the step's protocol, so such a
+// process exits before it serves.
+//
+// A process whose setting is on repairs a restore that lost the turn-on record: where the database
+// holds neither the turn-on record nor the turn-off record, it reads catch-up's served key, over a
+// NATS connection of its own (envoybus.ConnectCatchupServed), at its start before it serves
+// (api.Latch.Start) and on each minute tick before its try of the write, each read within a second
+// on the wall clock. On served it writes the record in the write's transaction, which reads the
+// live processes below the step's protocol again and judges no other fact of the turn-on, and the
+// tick then tries no write of its own; on any other answer it writes nothing. A process whose
+// connect of the read failed at start logs that failure at ERROR and serves: each later read
+// connects again within its second (api.BusServedReader) and reports read_failed until one does,
+// so the first tick once NATS answers reads, with no restart. A process with NATS disabled has no
+// read: it logs once, at INFO, that it has no read, and reports read_failed. With the setting off,
+// or beside the turn-off record, it repairs nothing.
 //
 // # GitHub read attempts in readiness
 //
@@ -318,6 +400,19 @@
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
 // logs "dispatch: a result write named its role" at INFO with the issue, the session and held.
+//
+// envoy_dispatch_follow_removal_unavailable_total{cause} counts each subscriber DELETE answered 503
+// because catch-up's removal found no responders, under its one cause, no_responders; each logs
+// "dispatch: follow removal unavailable: catch-up found no responders for the removal" at WARN.
+// envoy_dispatch_follow_removals_overdue_total counts each follow removal once, still pending one
+// sweep interval after its first answer, after its own attempt in the maintenance sweep's pass,
+// marked in subscription_removal_attempts so no process counts it twice; each logs "dispatch:
+// follow removal overdue: still pending one sweep interval after its first answer" at WARN.
+// envoy_dispatch_follow_removals_refused_total{code} counts each subscription.remove_refused by its
+// code once its append has committed; each logs "dispatch: follow removal refused:
+// subscription.remove_refused recorded" at ERROR with the code. Each series is declared at 0 when
+// the server starts, and each line goes through the server's log (api.Deps.Logger), whose message a
+// deployment's log-match alert matches whole.
 //
 // envoy_dispatch_csp_reports_total{directive, format} counts reports accepted by POST
 // /api/csp-reports. The directive is lowercased and restricted to CSP Level 3 names or other;

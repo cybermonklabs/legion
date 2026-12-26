@@ -627,6 +627,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
@@ -1118,6 +1119,42 @@ dispatch_build_test(
     tools = ["bun"],
 )
 
+# keep
+dispatch_build_test(
+    name = "dispatch_twobuild_pre_step_exit_test",
+    size = "small",
+    builds = {"DISPATCH_PRE_STEP_BUILD": "//packages/envoy/scripts:dispatch_pre_step_release"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    declare = _CURRENT_DECLARE,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = "TestABuildBelowTheStepsProtocolExitsAtItsFirstRegistration",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_twobuild_pre_step_migrations_test",
+    size = "small",
+    builds = {"DISPATCH_PRE_STEP_BUILD": "//packages/envoy/scripts:dispatch_pre_step_release"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    declare = _CURRENT_DECLARE,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = "TestTheStepMigrationsLetTheLastReleaseHeartbeatAndDeregister",
+)
+
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
 
 # keep
@@ -1276,4 +1313,10 @@ exports_files(
         "startup_github_loops.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["subcommands.go"],
+    visibility = ["//packages/envoy/cmd/dispatch/stepsetting:__pkg__"],
 )

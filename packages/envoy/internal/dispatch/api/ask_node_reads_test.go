@@ -182,8 +182,8 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it holds its session message's advice to production's 500 ms statement_timeout (adviceTimeoutSetting), a wall-clock bound the load of the tests beside it could make it miss.
 func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
-	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "NODES", "Answers on their nodes", "A spec")

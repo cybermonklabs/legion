@@ -357,7 +357,6 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(
     name = "bun_checkout",
-    # Extracting the pinned archive is cheaper than checking every output blob in the remote cache.
     remote_cache_store = False,
 )
 
@@ -566,6 +565,10 @@ dispatch_release_sources.release(
     pin = "INCLUDE_PARENT_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_pre_step_release_source",
+    pin = "PRE_STEP_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_previous_release_source",
     pin = "PREVIOUS_RELEASE_COMMIT",
 )
@@ -602,6 +605,7 @@ use_repo(
     "dispatch_include_parent_release_source",
     "dispatch_issue_create_source",
     "dispatch_owner_source",
+    "dispatch_pre_step_release_source",
     "dispatch_previous_release_source",
     "dispatch_rank_first_release_source",
     "dispatch_retry_rollback_release_source",

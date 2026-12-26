@@ -32,6 +32,7 @@ export function dispatchServerEnvironment(
           DISPATCH_IDENTITY_HEADER_TRUSTED: "1",
         }),
     DISPATCH_NATS_DISABLED: "1",
+    DISPATCH_NATIVE_REMOVAL_STEP: "off",
     DISPATCH_LISTEN_HOST: "127.0.0.1",
     DISPATCH_PORT: String(settings.port),
     DISPATCH_SERVER_URL: `http://127.0.0.1:${settings.port}`,

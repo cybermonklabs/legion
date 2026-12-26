@@ -160,6 +160,7 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
+		Latch:          startup.latch,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
 	built.MergeWindowRepos = mergeWindow

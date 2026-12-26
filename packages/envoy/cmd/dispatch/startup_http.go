@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -98,6 +99,7 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 		EmbedderIdentity:   embedderIdentity,
 		FileStore:          state.fileStore != nil,
 		MergeableReadSince: state.mergeableReadSince,
+		NativeRemovalStep:  state.boot.NativeRemovalStep,
 	}, state.release.DashboardAssets, state.gate)
 }
 
@@ -235,7 +237,7 @@ func (state *startupState) serve() {
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
-		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads, state.latch)
 	if !boot.MigrateStep {
 		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
 		if boot.TestHooksEnabled {
@@ -264,6 +266,7 @@ func (state *startupState) serve() {
 	registration := state.registration
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
+	recordStartTime(ctx, database)
 	registerPoolMetrics(met, database.Pool, registration)
 	ciInstance.set(registration.ID)
 	state.startEmbeddingQueue()
@@ -332,6 +335,16 @@ func (state *startupState) serve() {
 		slog.Error("dispatch: serve", "error", err)
 		state.stopGitHubRate()
 		os.Exit(1)
+	}
+}
+
+const startTimeInsertTimeout = 5 * time.Second
+
+func recordStartTime(ctx context.Context, database *store.Store) {
+	ctx, cancel := context.WithTimeout(ctx, startTimeInsertTimeout)
+	defer cancel()
+	if err := api.RecordStartTime(ctx, database.Pool); err != nil {
+		slog.Warn("dispatch: record the start time of unproven session removals", "error", err)
 	}
 }
 

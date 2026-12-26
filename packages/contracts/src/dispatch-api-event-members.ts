@@ -79,6 +79,8 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "settings.repo_project.updated": "no_text",
   "settings.spec_source.updated": "no_text",
   "step.recorded": "no_text",
+  "subscription.remove_legacy_done": "no_text",
+  "subscription.remove_refused": "no_text",
   "subscription.remove_requested": "no_text",
   "subscription.removed": "no_text",
   "suggestion.accepted": "no_text",

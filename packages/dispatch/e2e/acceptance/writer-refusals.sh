@@ -25,6 +25,9 @@ sections:
   reads         people, known sessions and subscriber lists, self-unsubscribe, a private project
   kept          the OpenAPI scope comparison and its five controls, then each refusal that stays,
                 refused and then admitted
+  step-on       self-unsubscribe with the native removal step on, on a stack of its own whose
+                database holds the step's turn-on record before its server starts
+  step-on-row   step-on's child section, run on that stack
   text          command help and issue-update's close-with-children and cascade validation
 USAGE
 }
@@ -36,7 +39,7 @@ fi
 
 readonly section="$1"
 case "$section" in
-  close | close-rule | project | spec | tree | person-scope | own-post | reads | kept | text) ;;
+  close | close-rule | project | spec | tree | person-scope | own-post | reads | kept | step-on | step-on-row | text) ;;
   *)
     printf 'unknown section: %s\n' "$section" >&2
     usage
@@ -77,8 +80,22 @@ printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 child_db=""
 child_db_maint_url=""
 child_db_url=""
+step_on_boot_pid=""
+step_on_nats_pid=""
+step_on_child_pid=""
 
 cleanup() {
+  if [[ -n "$step_on_child_pid" ]]; then
+    kill "$step_on_child_pid" 2>/dev/null || true
+    wait "$step_on_child_pid" 2>/dev/null || true
+  fi
+  if [[ -n "$step_on_boot_pid" ]]; then
+    stop_step_on_boot "$step_on_boot_pid"
+  fi
+  if [[ -n "$step_on_nats_pid" ]]; then
+    kill "$step_on_nats_pid" 2>/dev/null || true
+    wait "$step_on_nats_pid" 2>/dev/null || true
+  fi
   if [[ -n "$child_db" && -n "$child_db_maint_url" ]]; then
     env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE \
       dropdb --if-exists --force --maintenance-db="$child_db_maint_url" "${child_db}_broker" >/dev/null 2>&1 || true
@@ -2462,6 +2479,211 @@ run_kept() {
 }
 
 
+readonly step_on_boot_bound_s=600
+readonly step_on_stop_bound_s=40
+readonly step_on_inbox_prefix="_INBOX_envoy.dispatch.e2e-step-on"
+readonly -a step_on_rows=(
+  unsubscribe-own-refused-issue-v1
+  unsubscribe-own-refused-issue-v2
+  unsubscribe-own-refused-document-v1
+  unsubscribe-own-refused-document-v2
+)
+
+step_on_nats_url=""
+step_on_app_pem=""
+
+start_step_on_nats() {
+  local line waited=0
+  mkdir -p "$work/bin" "$work/nats-store"
+  (cd -- "$dispatch_dir/../envoy" && go build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd) >"$work/natsd-build" 2>&1 ||
+    fixture_fail "build natsd in ${dispatch_dir}/../envoy" "$(tail -c 600 "$work/natsd-build")"
+  "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store" >"$work/nats.log" 2>&1 &
+  step_on_nats_pid=$!
+  until grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$work/nats.log"; do
+    kill -0 "$step_on_nats_pid" 2>/dev/null || fixture_fail "start natsd" "it exited: $(tail -c 600 "$work/nats.log")"
+    ((waited < 300)) || fixture_fail "start natsd" "it provisioned no ENVOY_NOTIFICATIONS within 60 s: $(tail -c 600 "$work/nats.log")"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  line="$(grep -m 1 -E 'Listening for client connections on [^ ]+:[0-9]+$' "$work/nats.log")" ||
+    fixture_fail "start natsd" "it logged no client address: $(tail -c 600 "$work/nats.log")"
+  step_on_nats_url="nats://${line##* }"
+}
+
+stop_step_on_boot() {
+  local pid="$1" waited=0
+  kill "$pid" 2>/dev/null || true
+  while kill -0 "$pid" 2>/dev/null && ((waited < 50)); do
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
+boot_step_on_database() {
+  local log="$work/step-on-boot.log" server_bin="$dispatch_dir/../envoy/dispatch-e2e" started waited=0 setting
+  [[ -x "$server_bin" ]] || fixture_fail "find the stack's server build" "${server_bin} is no executable run-server.sh built"
+  local -a settings=(
+    "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=${dispatch_dir}/e2e/fake-broker-account-token"
+    "DISPATCH_AGENT_SECRETS_URL=http://127.0.0.1:${FAKE_BROKER_PORT}"
+    DISPATCH_DEV_SIGNIN=1
+    DISPATCH_AGENT_TOKEN=e2e-token
+    DISPATCH_APP_CLIENT_ID=Iv1.e2efake
+    "DISPATCH_GITHUB_API_BASE=http://127.0.0.1:${FAKE_GITHUB_PORT}"
+    DISPATCH_IDENTITY=cookie
+    DISPATCH_INSECURE_COOKIE=1
+    DISPATCH_LISTEN_HOST=127.0.0.1
+    DISPATCH_NATIVE_REMOVAL_STEP=off
+    DISPATCH_NATS_DISABLED=1
+    'DISPATCH_PORT={port}'
+    'DISPATCH_SERVER_URL=http://127.0.0.1:{port}'
+    DISPATCH_SPEC_ROOTS=STE-1
+    DISPATCH_TEST_EMBEDDER_OFF=1
+    DISPATCH_TEST_HOOKS=1
+    DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW=500ms
+    DISPATCH_TEST_MARK_WAIT=250ms
+    DISPATCH_TEST_ROSTER_UNCACHED=1
+    DISPATCH_TEST_SETTLE_DELAY=250ms
+    DISPATCH_TEST_UNRECORDED_MARK_TTL=4s
+    "DISPATCH_WEB_DIST=${dispatch_dir}/web/dist"
+    "ENVOY_URL=${fake_envoy}"
+    "ENVOY_ACCOUNT_TOKEN_FILE=${dispatch_dir}/e2e/fake-listener-account-token"
+    HOME=/nonexistent
+    XDG_CACHE_HOME=/nonexistent
+    XDG_CONFIG_HOME=/nonexistent
+    XDG_DATA_HOME=/nonexistent
+  )
+  local -a held=(--fd-env DISPATCH_LISTEN_FD --pass PATH --pass DATABASE_URL --pass DISPATCH_APP_PEM_B64)
+  if [[ -n "$saved_tmpdir" ]]; then
+    held+=(--pass TMPDIR)
+  fi
+  for setting in "${settings[@]}"; do
+    held+=(--env "$setting")
+  done
+  (
+    export DATABASE_URL="$child_db_url" DISPATCH_APP_PEM_B64="$step_on_app_pem"
+    exec python3 "$repo_root/scripts/e2e/lib/held-port.py" exec "${held[@]}" -- "$server_bin"
+  ) >"$log" 2>&1 &
+  step_on_boot_pid=$!
+  started="${EPOCHREALTIME/[.,]/}"
+  until grep -qF 'msg="dispatch: listening"' "$log"; do
+    kill -0 "$step_on_boot_pid" 2>/dev/null ||
+      fixture_fail "boot the step-on database" "the server exited before it listened: $(tail -c 600 "$log")"
+    ((${EPOCHREALTIME/[.,]/} - started < step_on_boot_bound_s * 1000000)) ||
+      fixture_fail "boot the step-on database" "the server did not listen within ${step_on_boot_bound_s}s: $(tail -c 600 "$log")"
+    sleep 0.2
+  done
+  printf 'step-on: the first boot listened %d ms after it started\n' "$(((${EPOCHREALTIME/[.,]/} - started) / 1000))"
+  kill "$step_on_boot_pid"
+  while kill -0 "$step_on_boot_pid" 2>/dev/null && ((waited < step_on_stop_bound_s * 5)); do
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  if kill -0 "$step_on_boot_pid" 2>/dev/null; then
+    fixture_fail "stop the step-on database's first boot" \
+      "it still ran ${step_on_stop_bound_s}s after SIGTERM, and a kill would leave its registry row live: $(tail -c 600 "$log")"
+  fi
+  wait "$step_on_boot_pid" || true
+  step_on_boot_pid=""
+}
+
+run_step_on() {
+  require_env DATABASE_URL FAKE_GITHUB_PORT FAKE_BROKER_PORT
+  require_commands go psql python3 openssl createdb dropdb
+  loopback_database_url "$database_url" || fixture_fail "read DATABASE_URL" "it names no one loopback PostgreSQL"
+  local row="step-on" child_rc=0 passed=0 step_on_row
+
+  start_step_on_nats
+  step_on_app_pem="$(openssl genrsa 2048 2>/dev/null)" || fixture_fail "make the GitHub App key" "openssl genrsa failed"
+  make_child_db e2e_9377_on
+  boot_step_on_database
+  env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$child_db_url" -v ON_ERROR_STOP=1 -Atqc \
+    "insert into native_removal_latch (build_commit, setting_seen) values ('e2e-step-on', 'on')" \
+    >"$work/psql.out" 2>"$work/psql" || fixture_fail "write the turn-on record on ${child_db}" "psql: $(<"$work/psql")"
+
+  (
+    cd -- "$dispatch_dir"
+    exec env \
+      -u DISPATCH_E2E_REUSE_SERVERS \
+      -u DISPATCH_E2E_STACKS \
+      -u DISPATCH_E2E_STACK_COUNT \
+      -u DISPATCH_E2E_FILE_STORE_BUCKET \
+      -u DISPATCH_E2E_PROCESSES \
+      -u PLAYWRIGHT_BASE_URL \
+      -u DEV_OIDC_ISSUER_PORT \
+      -u DISPATCH_E2E_PORT \
+      -u DISPATCH_E2E_PORT_A \
+      -u DISPATCH_E2E_PORT_B \
+      -u FAKE_BROKER_PORT \
+      -u FAKE_EMBEDDER_PORT \
+      -u FAKE_ENVOY_PORT \
+      -u FAKE_GITHUB_PORT \
+      -u FAKE_MODEL_PORT \
+      -u PLAIN_HTTP_PORT \
+      -u REAL_BROKER_PORT \
+      -u DISPATCH_E2E_SIGNIN_ISSUER_PORT \
+      DISPATCH_NATIVE_REMOVAL_STEP=on \
+      DISPATCH_E2E_NATS_URLS="$step_on_nats_url" \
+      DISPATCH_INBOX_PREFIX="$step_on_inbox_prefix" \
+      DATABASE_URL="$child_db_url" \
+      bash e2e/acceptance/with-harness.sh bash e2e/acceptance/writer-refusals.sh step-on-row
+  ) >"$work/step-on-row.out" 2>&1 &
+  step_on_child_pid=$!
+  wait "$step_on_child_pid" || child_rc=$?
+  step_on_child_pid=""
+
+  kill "$step_on_nats_pid" 2>/dev/null || true
+  wait "$step_on_nats_pid" 2>/dev/null || true
+  step_on_nats_pid=""
+  drop_child_db
+
+  for step_on_row in "${step_on_rows[@]}"; do
+    if grep -qxF "PASS: step-on-row/${step_on_row}" "$work/step-on-row.out"; then
+      passed=$((passed + 1))
+    fi
+  done
+  if ((child_rc == 0 && passed == ${#step_on_rows[@]})); then
+    row_pass "$row"
+  else
+    row_fail "$row" "exit=$child_rc" "STEP_ON_ROW_FAILED" "$(sanitize_line <"$work/step-on-row.out")"
+  fi
+}
+
+no_removal_of_session() {
+  psql_fixture "count ${session}'s removal events of $1" "select count(*) from events
+    where issue_key = '$1' and type in ('subscription.remove_requested', 'subscription.removed')
+      and payload ->> 'session_id' = '${session}'"
+  [[ "$(<"$work/psql.out")" == "0" ]]
+}
+
+unsubscribe_own_refused() {
+  local row="$1" version="$2" owner="$3"
+  reads_owner "$owner"
+  seed_interests "$(interests_of "$reads_base")"
+  send DELETE "/api/${version}${reads_path}/subscribers/${session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
+  if [[ "$status" != "403" || "$(api_code)" != "OAUTH_SCOPE_REQUIRED" ]]; then
+    row_fail_http "$row"
+  elif unsubscribed "$session" "${reads_base}.>"; then
+    row_fail "$row" "$status" "ASSERT_KEPT" "the fake Envoy recorded an unsubscribe of ${session} from ${reads_base}.>"
+  elif [[ "$owner" == "issue" ]] && ! no_removal_of_session "$plain_issue"; then
+    row_fail "$row" "$status" "ASSERT_NO_REMOVAL" "${plain_issue} holds $(<"$work/psql.out") removal events of ${session}"
+  else
+    row_pass "$row"
+  fi
+}
+
+run_step_on_row() {
+  require_env DATABASE_URL
+  require_commands psql
+  loopback_database_url "$database_url" || fixture_fail "read DATABASE_URL" "it names no one loopback PostgreSQL"
+  unsubscribe_own_refused unsubscribe-own-refused-issue-v1 v1 issue
+  unsubscribe_own_refused unsubscribe-own-refused-issue-v2 v2 issue
+  unsubscribe_own_refused unsubscribe-own-refused-document-v1 v1 document
+  unsubscribe_own_refused unsubscribe-own-refused-document-v2 v2 document
+}
+
+
 run_text() {
   local rc=0 row="help-issue-update-include-children"
   cli issue-update --help >"$work/out" 2>&1 || rc=$?
@@ -2569,6 +2791,8 @@ case "$section" in
   person-scope) run_person_scope ;;
   own-post)   run_own_post ;;
   reads)      run_reads ;;
+  step-on)    run_step_on ;;
+  step-on-row) run_step_on_row ;;
   kept)       run_kept ;;
   text)       run_text ;;
 esac

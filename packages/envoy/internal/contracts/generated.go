@@ -556,6 +556,8 @@ var DispatchEventTypes = []string{
 	"settings.repo_project.updated",
 	"settings.spec_source.updated",
 	"step.recorded",
+	"subscription.remove_legacy_done",
+	"subscription.remove_refused",
 	"subscription.remove_requested",
 	"subscription.removed",
 	"suggestion.accepted",

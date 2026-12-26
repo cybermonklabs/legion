@@ -10,6 +10,15 @@ import (
 
 const OwnerLockNamespace int32 = 0x4F574E52
 
+// NativeRemovalGateNamespace and NativeRemovalGateKey ("NRMG", 0) are the native removal step's
+// gate, which migration 20261224190902_native_removal_protocol's trigger takes for each
+// registration below the step's protocol and the step's turn-on write (api's Latch.TurnOn) takes
+// too, so the two serialize: they must stay the keys the migration spells.
+const (
+	NativeRemovalGateNamespace int32 = 0x4E524D47
+	NativeRemovalGateKey       int32 = 0
+)
+
 const OwnerLockProtocol = 1
 
 const OwnerLockLegacyWindow = 10 * time.Minute

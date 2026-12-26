@@ -424,6 +424,36 @@ test("a thread follower change says who followed or left the thread", () => {
   ]);
 });
 
+test("a follow removal's progress names its request, and a refusal its code", () => {
+  const progress = (
+    type: "subscription.remove_legacy_done" | "subscription.remove_refused",
+    payload: Record<string, unknown>
+  ) =>
+    ({
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-12-21T00:00:00Z",
+      id: 12,
+      issue_key: "CORE-1",
+      notify: false,
+      payload,
+      seq: 12,
+      type,
+    }) as DispatchEvent;
+
+  expect(
+    activityDescription(progress("subscription.remove_legacy_done", { request_event_id: 11 }))
+  ).toEqual(["removed the Envoy listener's follow for the unsubscribe requested in event 11"]);
+  expect(
+    activityDescription(
+      progress("subscription.remove_refused", {
+        code: "OAUTH_SCOPE_REQUIRED",
+        request_event_id: 11,
+      })
+    )
+  ).toEqual([
+    "could not unsubscribe: the request in event 11 was refused with OAUTH_SCOPE_REQUIRED",
+  ]);
+});
 test("an event of a type this build does not know reads as its type", () => {
   const event = {
     ...projectEvent,

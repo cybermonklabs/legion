@@ -78,7 +78,9 @@ func configCommand(_ context.Context, args []string, env settingValues, stdout, 
 		return 2
 	}
 	_, _, problems := collectConfig(env, processEnvironNames())
-	if !printConfigCheck(problems, stdout, stderr) {
+	var step settingProblems
+	checkNativeRemovalStep(env, &step)
+	if !printConfigCheck(append(problems, step.found...), stdout, stderr) {
 		return 1
 	}
 	return 0

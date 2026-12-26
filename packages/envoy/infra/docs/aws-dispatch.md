@@ -203,10 +203,13 @@ cluster, load balancer listener, database server, the secrets it holds outside P
 role's boundary and path, the alarm topic and the metric namespaces. Build the resource policies
 you keep on those secrets first, from the role ARNs above, and pass them in `secretPolicies`.
 
-The move replaces `<N>-bootstrap-task` and `<N>-database-bootstrap`. The task refuses a changed
-`databaseUser`, names the `psql` variables of `connectRoles` by index, and verifies RDS endpoints
-against their region's roots. The Command takes the credentials' version as a trigger. Its
-replacement reruns the bootstrap; the statements can run again without changing the database.
+The move replaces `<N>-bootstrap-task`, `<N>-task` and `<N>-database-bootstrap`. The bootstrap
+task refuses a changed `databaseUser`, names the `psql` variables of `connectRoles` by index, and
+verifies RDS endpoints against their region's roots. `<N>-task`'s server container adds
+`DISPATCH_NATIVE_REMOVAL_STEP=off`, which the server refuses to start without, so its replacement
+rolls the service onto the new task definition. The Command takes the credentials' version as a
+trigger. Its replacement reruns the bootstrap; the statements can run again without changing the
+database.
 The move also creates `<N>-roll-on-new-login`, which exists only in Pulumi state until a later
 password change. [Check the preview](pulumi-adoption.md) on the live stack before applying.
 

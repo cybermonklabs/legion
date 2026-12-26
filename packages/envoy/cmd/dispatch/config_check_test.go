@@ -30,7 +30,7 @@ func releaseCommand(t *testing.T, env map[string]string, args ...string) *exec.C
 	values := map[string]string{
 		"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home,
 		"DATABASE_URL": "postgres://dispatch@127.0.0.1:5432/dispatch", "DISPATCH_AGENT_TOKEN": "agent-token",
-		"DISPATCH_WEB_DIST": home,
+		"DISPATCH_NATIVE_REMOVAL_STEP": "off", "DISPATCH_WEB_DIST": home,
 	}
 	maps.Copy(values, env)
 	cmd := exec.CommandContext(ctx, cmdtest.Build(t, "envoy-dispatch", serverTag), args...)

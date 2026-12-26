@@ -893,6 +893,7 @@ The component refuses invalid or duplicate project keys, and refuses this input 
 `nativeRemovalStep`, `false` by default, renders `DISPATCH_NATIVE_REMOVAL_STEP` on the `envoy-dispatch` container in every mode that runs Dispatch: `on` when true, `off` otherwise.
 The variable is never absent, so that a later Dispatch build that refuses to start without the setting can reach a stack that already renders it; an image that does not read the setting ignores it.
 An unset input renders `off` too, so the first update that renders the variable replaces the app's pods once, as any change to its pod template does.
+Once a Dispatch build that keeps the step's turn-on record serves with the value on and its own facts hold, it writes that record, and the step then stays on whatever the input later says, until the turn-off command runs (`docs/site/src/content/docs/dispatch/running-dispatch.md`, "Turning the native removal step off").
 `clusterOnly` refuses it, since that mode runs no Dispatch.
 
 ### Pod priority and disruption budgets

@@ -1,0 +1,26 @@
+kind: Added
+body: |-
+  A server whose `DISPATCH_NATIVE_REMOVAL_STEP` is `on` writes the native removal step's turn-on
+  record itself, on its minute tick once it serves, only once `DISPATCH_INBOX_PREFIX` is set, no
+  kind of credential has made a subscriber DELETE naming a session it does not prove since 00:00
+  UTC of the last complete UTC day, the record of such removals started at or before that 00:00
+  with an unbroken span since, and no live server process is of a build below the step's protocol;
+  it writes in one transaction of at most a second under the registry's lock and the step's gate.
+  `/healthz`'s `native_removal` gains `pending`, each fact that does not hold, or `write_failed` and
+  `read_failed`. Each process registers `server_processes.native_removal_protocol` 1, and once the
+  record exists the database refuses the registration of every build below it, the return of a
+  lapsed row among them. The
+  two-build harness gains the pre-step build (`DISPATCH_PRE_STEP_BUILD`, `PRE_STEP_COMMIT` in
+  `scripts/dispatch-build-pins.txt`, built as `//packages/envoy/scripts:dispatch_pre_step_release`).
+  After a restore that lost the turn-on record, such a server writes it again, in the same
+  transaction and with no wait for the other facts, where its database holds no turn-off record
+  and its read of catch-up's `served` key answers served: it reads the key through
+  `envoybus.ConnectCatchupServed`, over a NATS connection of its own, at its start before it serves
+  and on each minute tick, each read within a second; a read with no connection, after a connect
+  that failed at start, connects again within that second. `/healthz`'s `native_removal` gains
+  `served_read`, the last read's answer (`served`, `absent` or `read_failed`) and its time, where
+  the value is on and no turn-on record exists. `api.NewLatch` takes that read
+  (`api.NewBusServedReader`), nil with NATS disabled.
+time: 2026-12-21T11:06:28Z
+custom:
+  Issue: pr11657

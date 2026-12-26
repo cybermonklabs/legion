@@ -811,6 +811,7 @@ class RefusalTest(CommandTest):
     def test_every_job_owned_row_is_refused(self):
         for name in ("DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_PORT", "DISPATCH_LISTEN_HOST",
                      "DISPATCH_LISTEN_FD", "DISPATCH_SERVER_URL", "HOME", "DISPATCH_NATS_DISABLED",
+                     "DISPATCH_NATIVE_REMOVAL_STEP",
                      "DISPATCH_IDENTITY", "DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_SIGNING_KEY"):
             with self.subTest(name=name):
                 self.refused(spec(builds=[build(rows=DEV | {name: "example"})]), name)

@@ -461,6 +461,16 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_source_kind_check":                           onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
 
 	"merge_window_file_bootstrap_budget.merge_window_file_bootstrap_budget_singleton_check": singleton,
+
+	"envoy_transfers_sighting.envoy_transfers_sighting_id_check":               singleton,
+	"native_removal_latch.native_removal_latch_id_check":                       singleton,
+	"native_removal_latch.native_removal_latch_setting_seen_check":             onlySQL("the turn-on record's write names the setting on, a literal of its statement; no Go set governs the stored value"),
+	"native_removal_turn_off.native_removal_turn_off_id_check":                 singleton,
+	"native_removal_turn_offs.native_removal_turn_offs_approval_check":         testedIn("api.TurnOffNativeRemoval refuses an approval whose link is blank (strings.TrimSpace)", "api.TestTheTurnOffCommandChecksEveryProcessAndTheTurnOffRecord"),
+	"native_removal_turn_offs.native_removal_turn_offs_approved_by_check":      testedIn("api.TurnOffNativeRemoval refuses an approval whose giver is blank (strings.TrimSpace)", "api.TestTheTurnOffCommandChecksEveryProcessAndTheTurnOffRecord"),
+	"server_processes.server_processes_native_removal_setting_check":           onlySQL("processes.nativeRemovalSetting writes on or off from the process's bool; no Go set lists the words"),
+	"unproven_session_removals.unproven_session_removals_kind_check":           onlySQL("api.server.unprovenRemovalKind writes one of its three kind constants; no Go set lists them"),
+	"unproven_session_removals_since.unproven_session_removals_since_id_check": singleton,
 }
 
 var (

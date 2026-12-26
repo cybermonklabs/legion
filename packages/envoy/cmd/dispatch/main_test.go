@@ -75,6 +75,7 @@ func signInEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
 		"DATABASE_URL":                  "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":          "agent-token",
+		"DISPATCH_NATIVE_REMOVAL_STEP":  "off",
 		"DISPATCH_SIGNIN_ISSUER":        "https://issuer.example/pool",
 		"DISPATCH_SIGNIN_CLIENT_ID":     "dispatch-client",
 		"DISPATCH_SIGNIN_CLIENT_SECRET": "client-secret",
@@ -90,6 +91,7 @@ func headerIdentityEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
+		"DISPATCH_NATIVE_REMOVAL_STEP":     "off",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 	}
@@ -103,11 +105,12 @@ const testIAPAudience = "/projects/123456789012/global/backendServices/987654321
 
 func iapIdentityEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
-		"DATABASE_URL":           "postgres://dispatch",
-		"DISPATCH_AGENT_TOKEN":   "agent-token",
-		"DISPATCH_IDENTITY":      "iap",
-		"DISPATCH_IAP_AUDIENCE":  testIAPAudience,
-		"DISPATCH_SIGNIN_DOMAIN": "example.com",
+		"DATABASE_URL":                 "postgres://dispatch",
+		"DISPATCH_AGENT_TOKEN":         "agent-token",
+		"DISPATCH_NATIVE_REMOVAL_STEP": "off",
+		"DISPATCH_IDENTITY":            "iap",
+		"DISPATCH_IAP_AUDIENCE":        testIAPAudience,
+		"DISPATCH_SIGNIN_DOMAIN":       "example.com",
 	}
 	for name, value := range overrides {
 		values[name] = value
@@ -213,8 +216,9 @@ func TestResolveBootConfigFencesIAPIdentity(t *testing.T) {
 
 func noSignInEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
-		"DATABASE_URL":         "postgres://dispatch",
-		"DISPATCH_AGENT_TOKEN": "agent-token",
+		"DATABASE_URL":                 "postgres://dispatch",
+		"DISPATCH_AGENT_TOKEN":         "agent-token",
+		"DISPATCH_NATIVE_REMOVAL_STEP": "off",
 	}
 	for name, value := range overrides {
 		values[name] = value
@@ -268,7 +272,7 @@ func TestResolveBootConfigRefusesAPartialSignIn(t *testing.T) {
 
 func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 	t.Parallel()
-	noSignIn := map[string]string{"DATABASE_URL": "postgres://dispatch", "DISPATCH_AGENT_TOKEN": "agent-token"}
+	noSignIn := map[string]string{"DATABASE_URL": "postgres://dispatch", "DISPATCH_AGENT_TOKEN": "agent-token", "DISPATCH_NATIVE_REMOVAL_STEP": "off"}
 	issuerUserinfo := "madeUpIssuerUser0123:madeUpIssuerSecret0123" + "@"
 	const queryToken = "madeUpQueryToken0123456789"
 	const schemelessIssuer = "accounts.google.com"
@@ -399,6 +403,7 @@ func TestResolveBootConfigDisablesNATS(t *testing.T) {
 	boot, err := resolveBootConfig(envGetter(map[string]string{
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
+		"DISPATCH_NATIVE_REMOVAL_STEP":     "off",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"DISPATCH_NATS_DISABLED":           "1",
@@ -416,6 +421,7 @@ func TestResolveBootConfigDefaultsAndValidatesEnvoyURL(t *testing.T) {
 	base := map[string]string{
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "t",
+		"DISPATCH_NATIVE_REMOVAL_STEP":     "off",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 	}
@@ -445,6 +451,7 @@ func TestResolveBootConfigLeavesAgentSecretsOffByDefault(t *testing.T) {
 	boot, err := resolveBootConfig(envGetter(map[string]string{
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
+		"DISPATCH_NATIVE_REMOVAL_STEP":     "off",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 	}))
@@ -458,6 +465,7 @@ func TestResolveBootConfigAcceptsAgentSecretsURLAndTokenFile(t *testing.T) {
 	boot, err := resolveBootConfig(envGetter(map[string]string{
 		"DATABASE_URL":                              "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":                      "agent-token",
+		"DISPATCH_NATIVE_REMOVAL_STEP":              "off",
 		"DISPATCH_IDENTITY":                         "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
 		"DISPATCH_AGENT_SECRETS_URL":                "https://broker.internal/",
@@ -479,6 +487,7 @@ func TestResolveBootConfigRejectsAgentSecretsURLWithPathOrBadScheme(t *testing.T
 	base := map[string]string{
 		"DATABASE_URL":                              "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":                      "agent-token",
+		"DISPATCH_NATIVE_REMOVAL_STEP":              "off",
 		"DISPATCH_IDENTITY":                         "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "/var/run/secrets/broker/token",
@@ -501,6 +510,7 @@ func TestResolveBootConfigRefusesAgentSecretsURLWithoutNamingItsCredential(t *te
 		return envGetter(map[string]string{
 			"DATABASE_URL":                              "postgres://dispatch",
 			"DISPATCH_AGENT_TOKEN":                      "agent-token",
+			"DISPATCH_NATIVE_REMOVAL_STEP":              "off",
 			"DISPATCH_IDENTITY":                         "header:X-Dispatch-User",
 			"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
 			"DISPATCH_AGENT_SECRETS_URL":                brokerURL,
@@ -554,6 +564,7 @@ func TestResolveBootConfigRefusesACredentialInAgentSecretsURLByTheSettingAlone(t
 			_, err := resolveBootConfig(envGetter(map[string]string{
 				"DATABASE_URL":                              "postgres://dispatch",
 				"DISPATCH_AGENT_TOKEN":                      "agent-token",
+				"DISPATCH_NATIVE_REMOVAL_STEP":              "off",
 				"DISPATCH_IDENTITY":                         "header:X-Dispatch-User",
 				"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
 				"DISPATCH_AGENT_SECRETS_URL":                row.brokerURL,
@@ -576,6 +587,7 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 	_, envoyErr := resolveBootConfig(envGetter(map[string]string{
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
+		"DISPATCH_NATIVE_REMOVAL_STEP":     "off",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"ENVOY_URL":                        "dispatch:" + secret + at + "envoy.invalid:9020",
@@ -694,6 +706,7 @@ func TestResolveBootConfigRequiresTheAccountTokenFileWhenAgentSecretsURLSet(t *t
 	_, err := resolveBootConfig(envGetter(map[string]string{
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
+		"DISPATCH_NATIVE_REMOVAL_STEP":     "off",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"DISPATCH_AGENT_SECRETS_URL":       "https://broker.internal",
@@ -846,6 +859,7 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 	base := map[string]string{
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
+		"DISPATCH_NATIVE_REMOVAL_STEP":     "off",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 	}
@@ -886,7 +900,7 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 
 func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 	t.Parallel()
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -905,7 +919,7 @@ func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 func TestDispatchHandlerReportsDisconnectedNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown)}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown)}, nil, nil, "", nil, nil, issuers{}, nil, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -948,7 +962,7 @@ func TestHealthzNamesAMissingStream(t *testing.T) {
 				ok     string
 			}{{database, http.StatusOK, "true"}, {nil, http.StatusServiceUnavailable, "false"}} {
 				response := httptest.NewRecorder()
-				handler := dispatchHandler(http.NewServeMux(), metrics.New(), db.store, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: row.presence}, nil, nil, "", nil, nil, issuers{}, nil)
+				handler := dispatchHandler(http.NewServeMux(), metrics.New(), db.store, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: row.presence}, nil, nil, "", nil, nil, issuers{}, nil, nil)
 				handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 				var body map[string]json.RawMessage
 				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
@@ -1013,7 +1027,7 @@ func TestDispatchHandlerLivezAnswersWithoutDependencies(t *testing.T) {
 		t.Errorf("the router served %s %s", r.Method, r.URL.Path)
 	})
 	response := httptest.NewRecorder()
-	dispatchHandler(router, metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/livez", nil))
+	dispatchHandler(router, metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/livez", nil))
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("GET /livez status = %d, want %d", response.Code, http.StatusNoContent)
 	}
@@ -1034,7 +1048,7 @@ func TestDispatchHandlerServesMetrics(t *testing.T) {
 	failures.Inc([2]string{"reason", "denied"})
 
 	response := httptest.NewRecorder()
-	dispatchHandler(router, registry, nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	dispatchHandler(router, registry, nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /metrics status = %d, want %d", response.Code, http.StatusOK)
 	}
@@ -1052,7 +1066,7 @@ func TestDispatchHandlerReportsTheFileStore(t *testing.T) {
 	probe := func(store files.Store) (int, map[string]any) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, store, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, store, "", nil, nil, issuers{}, nil, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health map[string]any
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
@@ -1080,7 +1094,7 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	probe := func(configured issuers) (int, map[string]any) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, configured, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, configured, nil, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health map[string]any
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
@@ -1115,7 +1129,7 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const commit = "0123456789abcdef0123456789abcdef01234567"
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, nil, issuers{}, nil, nil)
 	probe := func() map[string]any {
 		t.Helper()
 		response := httptest.NewRecorder()
@@ -1150,7 +1164,7 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	t.Parallel()
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health map[string]any
 	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 		t.Fatalf("decode health response: %v", err)
@@ -1158,9 +1172,16 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	want := map[string]any{
 		"ok": false, "db": false, "nats": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false, "idempotency_keys": true,
+		"native_removal": map[string]any{
+			"setting": false, "turned_on_at": nil, "record": "read_failed", "step": false, "pending": []any{}, "turn_off_record": "read_failed", "served_read": nil,
+			"unproven_session_removals": map[string]any{
+				"state": "unread", "started_at": nil, "span_started_at": nil,
+				"kinds": map[string]any{"transition": nil, "tmux": nil, "other": nil},
+			},
+		},
 	}
 	for field, value := range want {
-		if got, found := health[field]; !found || got != value {
+		if got, found := health[field]; !found || !reflect.DeepEqual(got, value) {
 			t.Fatalf("healthz %s = %#v (present %t), want %#v", field, got, found, value)
 		}
 	}
@@ -1169,6 +1190,57 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	}
 	if response.Code != http.StatusServiceUnavailable {
 		t.Errorf("healthz without a database returned %d, want %d", response.Code, http.StatusServiceUnavailable)
+	}
+}
+
+func TestHealthzReportsTheNativeRemovalSetting(t *testing.T) {
+	t.Parallel()
+	for _, setting := range []bool{true, false} {
+		response := httptest.NewRecorder()
+		dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil, api.NewLatch(nil, setting, false, "", clock.Real(), nil)).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		var health struct {
+			NativeRemoval map[string]json.RawMessage `json:"native_removal"`
+		}
+		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
+			t.Fatalf("decode health response: %v", err)
+		}
+		want := map[string]json.RawMessage{
+			"setting": json.RawMessage(strconv.FormatBool(setting)), "turned_on_at": json.RawMessage("null"),
+			"record": json.RawMessage(`"read_failed"`), "step": json.RawMessage("false"), "pending": json.RawMessage("[]"),
+			"unproven_session_removals": json.RawMessage(
+				`{"state":"unread","started_at":null,"span_started_at":null,"kinds":{"transition":null,"tmux":null,"other":null}}`),
+			"turn_off_record": json.RawMessage(`"read_failed"`), "served_read": json.RawMessage("null"),
+		}
+		if !reflect.DeepEqual(health.NativeRemoval, want) {
+			t.Errorf("healthz native_removal with the setting %t = %s, want %s", setting, health.NativeRemoval, want)
+		}
+	}
+
+	database := storetest.Open(t)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil,
+		api.NewLatch(database.Pool, false, false, "", clock.Real(), nil))
+	turnOffRecord := func() string {
+		t.Helper()
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		var health struct {
+			NativeRemoval struct {
+				TurnOffRecord string `json:"turn_off_record"`
+			} `json:"native_removal"`
+		}
+		if err := json.NewDecoder(response.Body).Decode(&health); err != nil || response.Code != http.StatusOK {
+			t.Fatalf("healthz with a database: %d (%v), want 200", response.Code, err)
+		}
+		return health.NativeRemoval.TurnOffRecord
+	}
+	if got := turnOffRecord(); got != "absent" {
+		t.Fatalf("healthz turn_off_record with no turn-off record = %q, want absent", got)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `insert into native_removal_turn_off (build_commit) values ('turn-off')`); err != nil {
+		t.Fatalf("write the turn-off record: %v", err)
+	}
+	if got := turnOffRecord(); got != "present" {
+		t.Fatalf("healthz turn_off_record once the turn-off record exists = %q, want present", got)
 	}
 }
 
@@ -1250,7 +1322,7 @@ type gitHubReadsHealth struct {
 func probeGitHubReads(t *testing.T, database *store.Store, reads *gitHubReads) (int, gitHubReadsHealth) {
 	t.Helper()
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, reads).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, reads, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health gitHubReadsHealth
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
 		t.Fatalf("decode health response %s: %v", response.Body.String(), err)
@@ -1329,7 +1401,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 		go func() { publisher.Run(ctx); close(done) }()
 		stop := func() { cancel(); <-done }
 		t.Cleanup(stop)
-		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
+		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown)}, publisher, nil, "", nil, nil, issuers{}, nil, nil), stop: stop}
 	}
 	probe := func(p *process) bool {
 		t.Helper()
@@ -1385,7 +1457,7 @@ func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 		"no database":       {nil, http.StatusServiceUnavailable},
 	} {
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), probe.database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), probe.database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		if response.Code != probe.status {
 			t.Errorf("healthz with %s: status %d, want %d", name, response.Code, probe.status)
 		}
@@ -1436,7 +1508,7 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 		defer connection.Release()
 	}
 
-	handler := dispatchHandler(http.NotFoundHandler(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NotFoundHandler(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, "/healthz", nil))
 	var health map[string]any
@@ -1511,7 +1583,7 @@ func TestHealthzBoundsColdOutages(t *testing.T) {
 				bucket = unansweringBucket{filestest.NewMemory(), fake, bucketStarted}
 				wantFiles = false
 			}
-			handler := healthzHandler(db, fake, clock.Deadline{}, natsHealth{}, nil, bucket, "", nil, nil, issuers{}, nil)
+			handler := healthzHandler(db, fake, clock.Deadline{}, natsHealth{}, nil, bucket, "", nil, nil, issuers{}, nil, nil)
 			response := httptest.NewRecorder()
 			done := make(chan struct{})
 			stopped.Store(true)
@@ -1938,10 +2010,11 @@ func TestWriteRebuildRefsReport(t *testing.T) {
 
 func devSignInEnvironment(overrides map[string]string) settingValues {
 	values := map[string]string{
-		"DATABASE_URL":         "postgres://postgres:x@127.0.0.1:5432/dispatch_e2e?sslmode=disable",
-		"DISPATCH_AGENT_TOKEN": "x",
-		"DISPATCH_LISTEN_HOST": "127.0.0.1",
-		"DISPATCH_DEV_SIGNIN":  "1",
+		"DATABASE_URL":                 "postgres://postgres:x@127.0.0.1:5432/dispatch_e2e?sslmode=disable",
+		"DISPATCH_AGENT_TOKEN":         "x",
+		"DISPATCH_NATIVE_REMOVAL_STEP": "off",
+		"DISPATCH_LISTEN_HOST":         "127.0.0.1",
+		"DISPATCH_DEV_SIGNIN":          "1",
 	}
 	for key, value := range overrides {
 		values[key] = value

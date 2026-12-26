@@ -184,13 +184,11 @@ type AppContextOptions struct {
 	DevSignIn                    bool
 	APIV1End                     time.Time
 	ParentStatusRule             api.ParentStatusRule
+	Latch                        *api.Latch
 	Telemetry                    *telemetry.Reader
 	TrustedProxyRanges           []netip.Prefix
 	ConversationFrameOrigins     []string
-	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
-	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
-	// answer.
-	GitHubFacts githubapi.Facts
+	GitHubFacts                  githubapi.Facts
 }
 
 // BuildAppContext bundles the shared HTTP-handler state.
@@ -320,6 +318,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		QuestionMapETagKeys:          opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
 		DashboardAssets:              dashboardAssets,
 		ParentStatusRule:             opts.ParentStatusRule,
+		Latch:                        opts.Latch,
 		Telemetry:                    opts.Telemetry,
 	})
 	if err != nil {

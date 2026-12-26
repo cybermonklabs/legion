@@ -496,6 +496,16 @@ type Deps struct {
 	// PARENT_STATUS_CONFLICT, and a reopen moves the closed issues above it to in_progress
 	// (parent_status_rule.go). The zero value holds in no project.
 	ParentStatusRule ParentStatusRule
+	// Latch is this process's latch of the native removal step (NewLatch), the one holder of
+	// DISPATCH_NATIVE_REMOVAL_STEP. Each subscriber DELETE reads the turn-on record through it
+	// (Latch.ReadStep) before it branches. Nil is a process whose setting is off, as every server a
+	// test builds without one runs.
+	Latch *Latch
+	// NativeRemoval is how a follow removal reaches catch-up and the sessions' transfer states where
+	// the native removal step is on (NativeRemoval). Nil is a process that builds none: there a
+	// removal whose step reads on answers 503 ENVOY_UNAVAILABLE and stays pending, with no listener
+	// call and no request to catch-up.
+	NativeRemoval NativeRemoval
 	// Telemetry reads the event store's views: the Legion board's numbers and each project's
 	// Delivery and Pipeline numbers (cmd/dispatch: DISPATCH_CLICKHOUSE_READ_USER beside
 	// DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a deployment with no ClickHouse or no read
@@ -761,6 +771,10 @@ type DepsInput struct {
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS; see Deps.ParentStatusRule.
 	ParentStatusRule ParentStatusRule
+	// Latch is the process's latch of the native removal step; see Deps.Latch.
+	Latch *Latch
+	// NativeRemoval is how a follow removal reaches catch-up; see Deps.NativeRemoval.
+	NativeRemoval NativeRemoval
 	// Telemetry reads the event store's views; nil reads none. See Deps.Telemetry.
 	Telemetry *telemetry.Reader
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
@@ -938,6 +952,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		DashboardAssets:              input.DashboardAssets,
 		Clock:                        input.Clock,
 		ParentStatusRule:             input.ParentStatusRule,
+		Latch:                        input.Latch,
+		NativeRemoval:                input.NativeRemoval,
 		Telemetry:                    input.Telemetry,
 		Logger:                       input.Logger,
 	}
@@ -1038,6 +1054,7 @@ type server struct {
 	serverQuestionsState
 	serverAuthState
 	serverIssueMapsState
+	serverRemovalState
 	serverSessionsState
 }
 
@@ -1140,6 +1157,7 @@ func (s *server) background() Background {
 		ListenAgent:               s.listenAgentAtItsDirectory,
 		ArmExit:                   s.natsExit.arm,
 		SettleDeliveries:          s.settleOwedDeliveries,
+		ResumePendingRemovals:     s.resumePendingRemovals,
 		EventHead:                 s.eventFeedHead,
 		PageLogin:                 s.pageLogin,
 		EventHorizon:              s.horizon,
@@ -1169,6 +1187,10 @@ type Background struct {
 	// owed attempts nothing can send any more and sends none, since the outbox's relay sends every
 	// delivery (dispatch://INFRA-7343). The maintenance loop runs it (RunMaintenanceSweep).
 	SettleDeliveries func(context.Context) error
+	// ResumePendingRemovals is one pass of the pending-removal step (resumePendingRemovals): every
+	// follow removal still pending takes its next attempt, the oldest last attempt first. The
+	// maintenance loop runs it last (RunMaintenanceSweep).
+	ResumePendingRemovals func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
 	EventHead func(context.Context) (int64, error)
@@ -1446,6 +1468,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.checkStatesSchedule = checkStatesProduction
 	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
 	s.sourceMapReads = semaphore.NewWeighted(maxSourceMapReads)
+	s.removalLocks = semaphore.NewWeighted(store.FollowRemovalLockConnections)
+	s.removalMarks = registerRemovalMarks(deps.Metrics)
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
 	// ends the process when the system's source fails.
 	s.searchLogKey = make([]byte, 32)

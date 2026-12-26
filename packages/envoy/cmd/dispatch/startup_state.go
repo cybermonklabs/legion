@@ -66,6 +66,7 @@ type startupState struct {
 	presence       *streamPresence
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
+	servedReader   api.ServedReader
 
 	database                  *store.Store
 	mergeWindow               []string
@@ -77,6 +78,7 @@ type startupState struct {
 	dashboardEntry            string
 	releaseEnv                releasePassEnv
 	fileStore                 files.Store
+	latch                     *api.Latch
 	searchIndexesInBackground bool
 
 	signIn                 *oidc.CodeFlow

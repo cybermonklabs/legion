@@ -684,6 +684,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "messages_issue_or_target, an issue's message and a target's",
 		rows:  []map[string]string{{}, {"target": "'seed-target'"}},
 	},
+	"native_removal_latch.setting_seen": {meets: "native_removal_latch_setting_seen_check, the one value of the setting a turn-on record holds", literal: "'on'"},
 	"near_copy_checks": {
 		meets: "near_copy_checks_check, near_copy_checks_check1 and near_copy_checks_check2, a check that passed and made its issue, and one refused " +
 			"with its spec; near_copy_checks_check3 and near_copy_checks_read_stage_check, a read time with its stage",
@@ -769,9 +770,17 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"search_text_versions.body_from":        {meets: "search_text_versions_body_from_check", literal: "'row'"},
 	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},
 	"search_text_versions_spec.spec_vector": {meets: "search_text_versions_spec_spec_vector_check", literal: "'row'"},
-	"server_processes.owner_lock_protocol":  {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
-	"spec_check_results.commit_sha":         {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
-	"spec_check_results.verdict":            {meets: "spec_check_results_verdict_check", literal: "'pass'"},
+	"server_processes.native_removal_protocol": {
+		meets: "server_processes_native_removal_floor, which refuses a row below the native removal step's protocol while the turn-on " +
+			"record the seed writes exists, so each registration is at this build's protocol",
+		literal: "1",
+	},
+	"server_processes.native_removal_setting": {
+		meets: "server_processes_native_removal_setting_check, a configured value of the native removal step", literal: "'on'",
+	},
+	"server_processes.owner_lock_protocol": {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
+	"spec_check_results.commit_sha":        {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
+	"spec_check_results.verdict":           {meets: "spec_check_results_verdict_check", literal: "'pass'"},
 	"spec_check_run_reads": {
 		meets: "spec_check_run_reads_outcome_check; spec_check_run_reads_reason, a refused read with its reason and no " +
 			"results, and a recorded one with neither",
@@ -784,7 +793,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"text_trees.version": {meets: "text_trees' partitions, of which only text_trees_legacy covers a version on a database no boot ensured, every version below its bound H, " +
 		"which is 1 on a database whose text_trees and text_tree_builds held no row when 20261221081300 ran", literal: "0"},
 	"text_trees_legacy.version": {meets: "text_trees_legacy_versions, version below H, and text_trees_legacy's bound as a partition", literal: "0"},
-	"user_threads.kind":         {meets: "user_threads_kind_check", literal: "'comment'"},
+	"unproven_session_removals": {
+		meets: "unproven_session_removals_kind_check, two of the kinds of credential, unique as the key",
+		rows:  []map[string]string{{"kind": "'transition'"}, {"kind": "'tmux'"}},
+	},
+	"user_threads.kind": {meets: "user_threads_kind_check", literal: "'comment'"},
 	"word_questions": {
 		meets: "word_questions_source_check, word_questions_verdict_check, word_questions_event and word_questions_verdict, a done event record and a pending Define record",
 		rows: []map[string]string{
