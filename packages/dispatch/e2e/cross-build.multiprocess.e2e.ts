@@ -177,6 +177,7 @@ import { type Dist, pairVerdict, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
 import {
   authenticatedWritable,
+  authenticationOutcome,
   decodeFrame,
   frameBytes,
   installEarlierDocumentSendHold,
@@ -3883,7 +3884,8 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
   const writable = await pageWritable(sql, "a", "a", schemaBuilds).catch((error: unknown) =>
     unknown(String(error).replace(/^(?:Error: )?UNKNOWN: /u, ""))
   );
-  const [document] = await savedEditDocuments("A restored document", ["Restored notes"]);
+  const heading = "Restored notes";
+  const [document] = await savedEditDocuments("A restored document", [heading]);
   if (document === undefined) throw new Error("one document");
   const editsPath = `/api/v1/artifacts/${document.id}/edits`;
   const written = {
@@ -3898,6 +3900,7 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
     await deleteWrittenDocument(onA, document.id);
     await restoreWrittenDocument(onA, document.id);
     const page = await context.newPage();
+    const sockets = watchDocumentSockets(page, document.id);
     const pageEdits = await watchRoutedAnswers(page, "POST", editsPath);
     const held = await outage(page, `**${editsPath}`, "POST");
     const key = await seedQueuedWrite(page, editsPath, editBatch(written.pageAt0, 0));
@@ -3905,9 +3908,21 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
     const editor = documentEditor(page);
     await expect(editor).toContainText(document.shows);
     await expect(connectedDot(page)).toHaveText("connected");
-    await expect(editor).toHaveAttribute("contenteditable", String(writable));
+    const admission = await pollReading(
+      () => authenticationOutcome(sockets[0], document.id),
+      expectTimeout
+    );
+    if (admission?.kind === "authenticated") {
+      await expect(editor).toHaveAttribute(
+        "contenteditable",
+        String(admission.scope === "read-write")
+      );
+    }
+    note("A's observed socket admission", JSON.stringify(admission ?? null));
     note("pageWritable(a,a)", writable ? "writable" : "read-only");
-    if (writable) {
+    const typeAtCountOne =
+      writable && admission?.kind === "authenticated" && admission.scope === "read-write";
+    if (typeAtCountOne) {
       await typeAtEnd(page, written.pageAt1);
       await expect
         .poll(() => storedText(document.id), {
@@ -3955,12 +3970,24 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
       "200 (no code)",
       "409 DOCUMENT_DELETED_SINCE_READ",
     ]);
-    const stored = await storedText(document.id);
+    const stored = await checkedStoredText(document, "after both HTTP paths answered");
     expect(stored, "doc_updates holds the request's edit at count 1").toContain(written.requestAt1);
     expect(stored, "doc_updates holds the page's edit at count 0").not.toContain(written.pageAt0);
     expect(stored, "doc_updates holds the request's edit at count 0").not.toContain(
       written.requestAt0
     );
+    const expected = `${heading}\n${document.shows} ${written.requestAt1}`;
+    expect(stored, "doc_updates holds only the original text and the two count-1 edits").toBe(
+      typeAtCountOne ? `${expected}\n${written.pageAt1}` : expected
+    );
+    if (admission === undefined) unknown("build A's document socket did not answer authentication");
+    expect(
+      admission,
+      `${builds.a}'s editor admission agrees with the fleet's schema reading`
+    ).toEqual({
+      kind: "authenticated",
+      scope: writable ? "read-write" : "readonly",
+    });
     if (answer === undefined) unknown("build A's queued count-0 edit did not receive an answer");
     if (!writable) unknown(`${builds.a}'s server admits its own page read-only beside ${builds.b}`);
   } finally {
