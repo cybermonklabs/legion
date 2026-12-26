@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 func serveCappedGoalRuns(t *testing.T, w http.ResponseWriter, r *http.Request, runs []workflowRun) {
@@ -218,7 +220,7 @@ func TestGoalBudgetHoldsOnlyAClientThatCarriesIt(t *testing.T) {
 func TestGoalWaitHoldsAResetAlreadyPastASecond(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	if err := goalWait(t.Context(), start.Add(-10*time.Second)); err != nil {
+	if err := goalWait(t.Context(), clock.Real(), start.Add(-10*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if waited := time.Since(start); waited < time.Second {
@@ -228,6 +230,7 @@ func TestGoalWaitHoldsAResetAlreadyPastASecond(t *testing.T) {
 
 type goalSearchBudget struct {
 	mu      sync.Mutex
+	clock   clock.Clock
 	left    int
 	reset   time.Time
 	take    bool
@@ -242,7 +245,9 @@ func (b *goalSearchBudget) set(left int, reset time.Time, take bool) {
 	b.left, b.reset, b.take, b.refused = left, reset, take, 0
 }
 
-func (b *goalSearchBudget) fresh() { b.set(30, time.Now().Add(time.Minute), false) }
+func (b *goalSearchBudget) fresh() {
+	b.set(30, cmp.Or(b.clock, clock.Real()).Now().Add(time.Minute), false)
+}
 
 func (b *goalSearchBudget) refusals() int {
 	b.mu.Lock()
@@ -250,11 +255,12 @@ func (b *goalSearchBudget) refusals() int {
 	return b.refused
 }
 
-func (b *goalSearchBudget) serve(w http.ResponseWriter, now time.Time) bool {
+func (b *goalSearchBudget) serve(w http.ResponseWriter) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !now.Before(b.reset.Add(b.late)) {
-		b.left, b.reset = 30, now.Add(time.Minute)
+	c := cmp.Or(b.clock, clock.Real())
+	if !c.Now().Before(b.reset.Add(b.late)) {
+		b.left, b.reset = 30, c.Now().Add(time.Minute)
 	}
 	refused := b.left == 0
 	if refused {
@@ -335,7 +341,7 @@ func TestGoalSearchesWaitForTheSearchReset(t *testing.T) {
 			var coreAt atomic.Pointer[time.Time]
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/search/issues" {
-					if search.serve(w, time.Now()) {
+					if search.serve(w) {
 						_, _ = fmt.Fprint(w, `{"total_count":0,"incomplete_results":false,"items":[]}`)
 					}
 					return

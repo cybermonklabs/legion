@@ -13,6 +13,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 const inputLimit = 64 << 20
@@ -28,6 +30,7 @@ func (e *statusError) Error() string {
 
 type apiClient struct {
 	http                                         *http.Client
+	clock                                        clock.Clock
 	github, githubToken, dispatch, dispatchToken string
 	budget                                       *goalBudget
 	tokenCommand                                 string

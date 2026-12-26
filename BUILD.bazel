@@ -28,13 +28,10 @@ tool_harness_test(
         ".github/workflows/aws-provider.yaml",
         ".github/workflows/dispatch-ci-inputs.yaml",
         ".github/workflows/dispatch-grant-backfill.yaml",
-        ".github/workflows/image-candidate.yaml",
-        ".github/workflows/image-candidate-build.yaml",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
-        ".github/workflows/worker-image-build.yaml",
     ],
     tools = ["pyyaml"],
 )
@@ -101,7 +98,10 @@ harness_test(
     src = ".github/scripts/check-private-names.sh",
     args = ["."],
     data = [":tree"],
-    env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
+    env = {
+        "LEGION_HARNESS_READONLY_RUNFILES": "yes",
+        "PRIVATE_NAME_PUBLIC_ONLY": "yes",
+    },
 )
 
 # keep
@@ -129,6 +129,15 @@ tool_harness_test(
 )
 
 # keep
+harness_test(
+    name = "ci_failed_targets_test",
+    size = "small",
+    src = ".github/scripts/ci-failed-targets.test.sh",
+    data = [".github/scripts/ci-failed-targets.py"],
+    tags = ["block-network"],
+)
+
+# keep
 tool_harness_test(
     name = "ci_selection_inputs_test",
     size = "small",
@@ -139,6 +148,40 @@ tool_harness_test(
     ],
     tags = ["block-network"],
     tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "test_target_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "test_target_test",
+    ],
+    data = [
+        ".github/scripts/test-target.py",
+        ".github/scripts/test_target_test.py",
+        "//bazel/go:test2json",
+    ],
+    env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+harness_test(
+    name = "bazel_cache_reuse_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "bazel_cache_reuse_test",
+    ],
+    data = [
+        ".github/scripts/bazel-cache-reuse.py",
+        ".github/scripts/bazel_cache_reuse_test.py",
+    ],
 )
 
 # keep
@@ -160,6 +203,7 @@ tool_harness_test(
     data = [
         ".github/scripts/check-private-names.sh",
         ".github/scripts/check-private-names-test-lib.sh",
+        "//bazel/sh:harness.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["git"],
@@ -272,6 +316,13 @@ tool_harness_test(
 )
 
 # keep
+filegroup(
+    name = "workflows",
+    srcs = glob([".github/workflows/*.y*ml"]),
+    visibility = ["//packages/envoy/internal/dispatch/mergebot:__pkg__"],
+)
+
+# keep
 tool_harness_test(
     name = "release_push_test",
     size = "medium",
@@ -285,7 +336,6 @@ tool_harness_test(
         ".github/scripts/release-bump.sh",
         ".github/scripts/release-push.sh",
         ".github/scripts/workflow_conditions.py",
-        ".github/workflows/image-candidate.yaml",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         "//bazel/sh:test-lib.sh",

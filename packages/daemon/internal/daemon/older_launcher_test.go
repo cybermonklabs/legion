@@ -530,7 +530,7 @@ func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
 			if id, ok := claudelaunch.Transcript(tc.file); ok {
 				c.Session = id
 			}
-			if err := r.st.PutClaim(r.ctx, c); err != nil {
+			if _, err := r.st.PutClaim(r.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			if tc.heldElsewhere {
@@ -559,7 +559,7 @@ func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
 			if tc.previousRole != "" {
 				before := c
 				before.Role, before.Session, before.SessionFile = tc.previousRole, "", ""
-				if err := r.st.PutClaim(r.ctx, before); err != nil {
+				if _, err := r.st.PutClaim(r.ctx, before); err != nil {
 					t.Fatal(err)
 				}
 				r.restart()
@@ -572,10 +572,10 @@ func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
 				r.must(supervise.RequestReady{Claim: r.token, Generation: r.claim().Generation, Session: c.Session})
 				r.must(supervise.StreamTurnStart{Claim: r.token})
 				r.must(supervise.StreamTurnEnd{Claim: r.token})
-				r.must(supervise.RequestSuspend{Claim: r.token, By: supervise.SuspendedByOperator})
+				r.must(supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true})
 				c = r.stored()
-				c.Role, c.State, c.SuspendedBy = claim.RoleImplementer, supervise.StateQueued, ""
-				if err := r.st.PutClaim(r.ctx, c); err != nil {
+				c.Role, c.State = claim.RoleImplementer, supervise.StateQueued
+				if _, err := r.st.PutClaim(r.ctx, c); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -657,8 +657,8 @@ func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
 
 func (r *olderLauncherRig) spawnAfterBoot() error {
 	r.t.Helper()
-	if r.claim().State == supervise.StateLaunchUncertain {
-		if _, err := r.machine.ReleaseUncertainLaunch(r.ctx); err != nil {
+	if r.claim().State == supervise.StateLaunching {
+		if _, err := r.machine.ReleaseUnfinishedLaunch(r.ctx); err != nil {
 			r.t.Fatal(err)
 		}
 	}
@@ -762,9 +762,9 @@ func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) 
 	var texts []text
 	posted := r.dispatch.messages
 	if len(posted) != 1 {
-		t.Fatalf("the outbox posted %d messages on the issue; want the forget's one", len(posted))
+		t.Fatalf("the outbox posted %d comments on the issue; want the forget's one", len(posted))
 	}
-	texts = append(texts, text{"the message posted on the issue", posted[0]})
+	texts = append(texts, text{"the comment posted on the issue", posted[0]})
 	architect := mustClaimToken(t, olderLauncherIssue, claim.RoleArchitect)
 	if published := r.publishedOn(controllerRoleTopic); len(published) != 0 {
 		t.Errorf("the outbox published %d times on the controller's role topic; want nothing: the forget is the architect's", len(published))
@@ -840,7 +840,7 @@ func TestAForgetADaemonStopCutShortIsToldOnce(t *testing.T) {
 		}
 	}
 	r.restart()
-	if _, err := r.machine.ReleaseUncertainLaunch(r.ctx); err != nil {
+	if _, err := r.machine.ReleaseUnfinishedLaunch(r.ctx); err != nil {
 		t.Fatalf("release the claim's unfinished launch: %v", err)
 	}
 	from := len(r.rt.Calls())

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 var errGitHubRedirectOrigin = errors.New("refusing GitHub's redirect to another origin")
@@ -49,7 +52,7 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 		if err != nil {
 			return nil, "", err
 		}
-		if c.tokenCommand != "" && (held || !time.Now().Before(c.tokenRenewAt)) {
+		if c.tokenCommand != "" && (held || !cmp.Or(c.clock, clock.Real()).Now().Before(c.tokenRenewAt)) {
 			if err := c.renewToken(ctx); err != nil {
 				return nil, "", err
 			}
@@ -98,6 +101,7 @@ type goalBudget struct {
 	remaining, limit int
 	coreReset        time.Time
 	searchReset      time.Time
+	clock            clock.Clock
 }
 
 func (b *goalBudget) note(headers http.Header) {
@@ -110,21 +114,21 @@ func (b *goalBudget) note(headers http.Header) {
 		if err != nil {
 			return
 		}
-		b.remaining, b.coreReset = remaining, goalReset(headers, time.Hour)
+		b.remaining, b.coreReset = remaining, goalReset(headers, time.Hour, cmp.Or(b.clock, clock.Real()))
 		if limit, err := strconv.Atoi(headers.Get("X-RateLimit-Limit")); err == nil {
 			b.limit = limit
 		}
 	case "search":
 		if headers.Get("X-RateLimit-Remaining") == "0" {
-			b.searchReset = goalReset(headers, time.Minute)
+			b.searchReset = goalReset(headers, time.Minute, cmp.Or(b.clock, clock.Real()))
 		}
 	}
 }
 
-func goalReset(headers http.Header, window time.Duration) time.Time {
+func goalReset(headers http.Header, window time.Duration, c clock.Clock) time.Time {
 	reset, err := strconv.ParseInt(headers.Get("X-RateLimit-Reset"), 10, 64)
 	if err != nil {
-		return time.Now().Add(window)
+		return c.Now().Add(window)
 	}
 	return time.Unix(reset, 0)
 }
@@ -138,35 +142,22 @@ func (b *goalBudget) pace(ctx context.Context, path string) (held bool, err erro
 	}
 	if !strings.HasPrefix(path, goalSearchPath) {
 		if b.remaining >= 0 && b.remaining <= goalBudgetFloor {
-			return true, goalWait(ctx, b.coreReset)
+			return true, goalWait(ctx, cmp.Or(b.clock, clock.Real()), b.coreReset)
 		}
 		return false, nil
 	}
 	if b.searchReset.IsZero() {
 		return false, nil
 	}
-	if err := goalWait(ctx, b.searchReset); err != nil {
+	if err := goalWait(ctx, cmp.Or(b.clock, clock.Real()), b.searchReset); err != nil {
 		return true, err
 	}
 	b.searchReset = time.Time{}
 	return true, nil
 }
 
-// goalSleep waits out a rate-limit reset. A test replaces it, so the wait costs no real time
-// while the pacing it exercises stays the same.
-var goalSleep = func(ctx context.Context, wait time.Duration) error {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
-func goalWait(ctx context.Context, reset time.Time) error {
-	return goalSleep(ctx, max(time.Until(reset), 0)+time.Second)
+func goalWait(ctx context.Context, c clock.Clock, reset time.Time) error {
+	return c.Sleep(ctx, max(reset.Sub(c.Now()), 0)+time.Second)
 }
 
 func (b *goalBudget) refused(resp *http.Response) bool {
@@ -198,6 +189,6 @@ func (c *apiClient) renewToken(ctx context.Context) error {
 	if token == "" || strings.ContainsAny(token, " \t\r\n") {
 		return errors.New("--github-token-command printed no token")
 	}
-	c.githubToken, c.tokenRenewAt = token, time.Now().Add(goalTokenRenewal)
+	c.githubToken, c.tokenRenewAt = token, cmp.Or(c.clock, clock.Real()).Now().Add(goalTokenRenewal)
 	return nil
 }
