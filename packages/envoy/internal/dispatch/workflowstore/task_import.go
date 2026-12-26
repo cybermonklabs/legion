@@ -30,23 +30,24 @@ type TaskImportPlan struct {
 }
 
 type TaskImportAttempt struct {
-	ID          string             `json:"id" required:"true"`
-	Task        string             `json:"task" required:"true"`
-	TeamRun     string             `json:"team_run" required:"true"`
-	Current     bool               `json:"current"`
-	StartedAt   *time.Time         `json:"started_at,omitempty"`
-	Previous    string             `json:"previous_attempt,omitempty"`
-	Inputs      []AttemptInput     `json:"inputs,omitempty"`
-	Launches    []TaskImportLaunch `json:"launches,omitempty"`
-	Report      *report.Receipt    `json:"report,omitempty"`
-	Decision    string             `json:"decision,omitempty"`
-	CheckSerial int64              `json:"check_serial,omitempty"`
-	PlanVersion *int               `json:"plan_version,omitempty"`
-	Role        string             `json:"role,omitempty"`
-	Type        string             `json:"type,omitempty"`
-	Model       string             `json:"model,omitempty"`
-	LegacyTask  string             `json:"legacy_task,omitempty"`
-	LegacyPlace int                `json:"legacy_place,omitempty"`
+	ID             string             `json:"id" required:"true"`
+	Task           string             `json:"task" required:"true"`
+	TeamRun        string             `json:"team_run" required:"true"`
+	Current        bool               `json:"current"`
+	StartedAt      *time.Time         `json:"started_at,omitempty"`
+	Previous       string             `json:"previous_attempt,omitempty"`
+	Inputs         []AttemptInput     `json:"inputs,omitempty"`
+	Launches       []TaskImportLaunch `json:"launches,omitempty"`
+	Report         *report.Receipt    `json:"report,omitempty"`
+	Decision       string             `json:"decision,omitempty"`
+	CheckSerial    int64              `json:"check_serial,omitempty"`
+	PlanVersion    *int               `json:"plan_version,omitempty"`
+	Role           string             `json:"role,omitempty"`
+	Type           string             `json:"type,omitempty"`
+	Model          string             `json:"model,omitempty"`
+	LegacyTask     string             `json:"legacy_task,omitempty"`
+	LegacyPlace    int                `json:"legacy_place,omitempty"`
+	LegacyReviewID int64              `json:"legacy_review_id,omitempty"`
 }
 
 type TaskImportLaunch struct {
