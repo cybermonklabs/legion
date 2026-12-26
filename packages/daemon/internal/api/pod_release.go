@@ -50,7 +50,7 @@ type NoReaderObservationView struct {
 	LastReadAt       *time.Time         `json:"lastReadAt,omitempty"`
 	LastEvidence     []string           `json:"lastEvidence,omitempty"`
 	ArchitectNotice  NoReaderNoticeView `json:"architectNotice"`
-	ControllerNotice NoReaderNoticeView `json:"controllerNotice"`
+	ControllerNotice NoReaderNoticeView `json:"controllerNotice,omitzero"`
 }
 
 type NoReaderNoticeView struct {
