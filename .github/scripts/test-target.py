@@ -66,6 +66,8 @@ def prepare(args):
     if actual != args.workflow_sha:
         raise ValueError(f"workflow HEAD {actual} does not match workflow_sha {args.workflow_sha}")
     labels = exact_labels(args.labels)
+    if args.tested_sha != "8b8f5822f0da1a8e13fabf30bfe229c5d71027df" or labels != ["//packages/envoy/internal/dispatch/store/storetest:storetest_test"] or args.evidence != "go-cases":
+        raise ValueError("this measurement runner accepts only the corrected template-restore case at its pinned commit")
     write_json(args.output / "request.json", {
         "workflow_sha": actual, "tested_sha": args.tested_sha,
         "labels": labels, "request_id": args.request_id, "evidence": args.evidence,
@@ -95,6 +97,8 @@ def check(args):
 
 def run(args):
     request = request_at(args.output)
+    if request["tested_sha"] != "8b8f5822f0da1a8e13fabf30bfe229c5d71027df" or request["labels"] != ["//packages/envoy/internal/dispatch/store/storetest:storetest_test"] or request["evidence"] != "go-cases":
+        raise ValueError("this measurement runner accepts only the corrected template-restore case at its pinned commit")
     check_checkout(args.tested_checkout, args.output, request)
     for label in request["labels"]:
         query = subprocess.run(
@@ -155,6 +159,7 @@ def run(args):
         f"--build_event_json_file={args.output / 'bep.json'}",
         "--build_event_json_file_path_conversion=false",
         "--remote_download_outputs=all",
+        "--test_filter=^TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound$",
         *request["labels"],
     ]
     write_json(args.output / "command.json", command)
