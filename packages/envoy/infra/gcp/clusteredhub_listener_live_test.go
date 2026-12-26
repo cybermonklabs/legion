@@ -75,7 +75,7 @@ func startLiveListener(t *testing.T, name, binary, natsURL string) (*cmdtest.Pro
 	t.Helper()
 	bustest.ProvisionURL(t, natsURL, 1)
 	return startReservedListener(t, name, binary, func(port int) []string {
-		return liveListenerEnv(t, port, natsURL, true)
+		return append(liveListenerEnv(t, port, natsURL, true), "ENVOY_INSTANCE_ID=listener-"+strconv.Itoa(port))
 	})
 }
 
@@ -337,7 +337,8 @@ func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
 	second, secondPort := startLiveListener(t, "the second listener", binary, natsURL)
 	listeners++
 
-	_, body, reads := awaitListenerStatus(t, second, secondPort, `"status":"healthy"`, `"role":"standby"`, `"active_instance":`)
+	_, body, reads := awaitListenerStatus(t, second, secondPort, `"status":"healthy"`, `"role":"standby"`,
+		`"active_instance":"listener-`+strconv.Itoa(firstPort)+`"`)
 	answers += reads
 	require.NotZero(t, reads, "no /healthz answer was read while waiting for the standby")
 	t.Logf("the second listener's /healthz while the first holds the lease: %s", strings.TrimSpace(body))
