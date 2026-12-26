@@ -572,6 +572,9 @@ type DispatchCheckState struct {
 func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
 
 type DispatchResultChanged struct {
+	CheckIssue     string `json:",omitempty"`
+	RecordingIssue string `json:",omitempty"`
+
 	Key        string
 	Seq        int64
 	ResultID   string
@@ -583,6 +586,11 @@ type DispatchResultChanged struct {
 }
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
+
+// RecordsOwnCheck reports whether the recording issue and check owner both match the event issue.
+func (f DispatchResultChanged) RecordsOwnCheck() bool {
+	return f.Key != "" && f.CheckIssue == f.Key && f.RecordingIssue == f.Key
+}
 
 type DispatchConsumerPosition struct {
 	AckFloorStream int64

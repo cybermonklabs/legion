@@ -62,6 +62,24 @@ type Notice struct {
 	HeldSince        *time.Time       `json:"heldSince,omitempty"`
 }
 
+type ClosedChildNoticeProof struct {
+	Parent       string `json:"parent"`
+	ParentTask   string `json:"parent_task"`
+	Tree         string `json:"tree"`
+	Generation   uint64 `json:"generation"`
+	CloseEvent   int64  `json:"close_event"`
+	CloseSeq     int64  `json:"close_seq"`
+	ResultEvent  int64  `json:"result_event"`
+	ResultSeq    int64  `json:"result_seq"`
+	ResultID     string `json:"result_id"`
+}
+
+// ClosedChildCheckNotice is the outbox representation. Only its Notice is sent.
+type ClosedChildCheckNotice struct {
+	Notice
+	Proof ClosedChildNoticeProof `json:"closed_child"`
+}
+
 func (n Notice) validateObligation(issue string) error {
 	if err := n.Obligation.validate(); err != nil {
 		return err

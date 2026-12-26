@@ -98,6 +98,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
+	if reopen := intake.TaskChildReopenOf(ctx, fact); reopen != nil {
+		retained, err := e.retainTaskChildReopen(ctx, tx, *issue, reopen)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if len(retained) != 0 {
+			return intake.Result{}, e.reenterChild(ctx, tx, *issue, fact, retained)
+		}
+	}
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
 		fact.Status != issue.DispatchStatus && !fact.DaemonActor
 	if fact.Status == issue.Status && !closedAgain {

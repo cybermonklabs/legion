@@ -49,7 +49,21 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if !fact.AdmissionBound() {
 			continue
 		}
-		if recorded := records[fact.Key]; fact.Parent == "" && recorded != nil {
+		recorded := records[fact.Key]
+		if w.taskIssues != nil && recorded != nil && recorded.Parent != nil && *recorded.Parent == fact.Parent &&
+			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
+			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
+			settled, err := w.recoverListedTaskChildTodo(ctx, fact)
+			if err != nil {
+				w.log.Warn("could not settle the child before admitting its listed todo", "issue", fact.Key, "error", err)
+				w.taskIssues.deferRead(hint)
+				continue
+			}
+			if settled {
+				continue
+			}
+		}
+		if fact.Parent == "" && recorded != nil {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			recoverClose := recorded.VerifiedClosedRoot()
 			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
@@ -110,6 +124,23 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		w.admission.QueueRetainedListings(ctx, retained)
 		return nil
 	})
+}
+
+func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
+	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, fact.Key)
+	if err != nil {
+		return false, err
+	}
+	if snapshot.Issue != fact.Key || snapshot.Project != w.dispatchProject || snapshot.Revision < fact.Seq {
+		return false, fmt.Errorf("Dispatch workflow does not cover the listed todo of %s at revision %d", fact.Key, fact.Seq)
+	}
+	if !snapshot.Open || snapshot.Status != "todo" || snapshot.Parent != nil && snapshot.Parent.Issue != fact.Parent {
+		return true, nil
+	}
+	if snapshot.Parent == nil {
+		return snapshot.Revision > fact.Seq, nil
+	}
+	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot)
 }
 
 func (w *workflowRuntime) taskRootIssueAt(ctx context.Context, key, project, status string, revision int64) (dispatch.Issue, error) {
