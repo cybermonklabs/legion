@@ -157,7 +157,7 @@ async function refreshWithin(
   const at = ["-C", directory];
   if (!existsSync(join(directory, "HEAD"))) {
     await mkdir(dirname(directory), { recursive: true, mode: 0o700 });
-    await must(git, ["clone", "--bare", "--filter=tree:0", "--no-tags", remote, directory], signal);
+    await must(git, ["clone", "--bare", "--filter=blob:none", "--no-tags", remote, directory], signal);
   }
   await must(
     git,
@@ -173,7 +173,7 @@ async function refreshWithin(
   // known to have held up to this moment; a push while the fetch runs may already be in them, so
   // no later moment is credited.
   const tipsAt = Date.now();
-  await must(git, [...at, "fetch", "--prune", "--no-tags", "--filter=tree:0", "origin"], signal);
+  await must(git, [...at, "fetch", "--prune", "--no-tags", "--filter=blob:none", "origin"], signal);
   await must(git, [...at, "commit-graph", "write", "--reachable"], signal);
   const fetchedAt = Date.now();
   const branch = (await must(git, [...at, "symbolic-ref", "--short", "HEAD"], signal)).trim();
