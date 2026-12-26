@@ -182,6 +182,7 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 	for _, row := range []struct {
 		name, from, to, extra, want string
 		leaves                      []string
+		functions                   []string
 	}{
 		{name: "returned-constant-lock", from: `const callbackMarker = "true"`,
 			to: `const callbackMarker = "pg_try_advisory_lock(1) and true"`, want: "pg_try_advisory_lock"},
@@ -209,10 +210,34 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 			to: `arms := []string{callbackKind, "pg_try_advisory_lock(1)"}`, want: "pg_try_advisory_lock"},
 		{name: "collection-local-unsupported", from: `arms := []string{callbackKind}`, to: `arms := callbackUnknownArms()`,
 			extra: "\nvar callbackUnknownArms func() []string\n", want: "the call callbackUnknownArms in " + apiTree + ".callbackArms"},
+		{name: "collection-in-place-helper", from: "arms = append(arms, callbackRelations...)\n\treturn arms",
+			to:    "arms = append(arms, callbackRelations...)\n\tcallbackFillArms(arms)\n\treturn arms",
+			extra: "\nfunc callbackFillArms(arms []string) { arms[0] = \"true\" }\n",
+			want:  "the call callbackFillArms, which may change the local string collection arms"},
+		{name: "collection-in-place-helper-lock", from: "arms = append(arms, callbackRelations...)\n\treturn arms",
+			to:    "arms = append(arms, callbackRelations...)\n\tcallbackFillArms(arms)\n\treturn arms",
+			extra: "\nfunc callbackFillArms(arms []string) { arms[0] = \"' or pg_try_advisory_lock(1) or '\" }\n",
+			want:  "the call callbackFillArms, which may change the local string collection arms"},
 		{name: "collection-address-taken", extra: "\nvar callbackValuesAlias = &callbackValues\nfunc init() { callbackValuesAlias[0] = \"third\" }\n",
 			want: "the package-level variable " + apiTree + ".callbackValues, which a function of the module assigns"},
-		{name: "collection-initializer-copy", extra: "\nvar callbackCopied = copy(callbackValues[:], []string{\"pg_try_advisory_lock(1)\"})\n",
+		{name: "collection-initializer-copy", from: "var callbackKindsList =",
+			to:   "var callbackCopied = copy(callbackValues[:], []string{\"' or pg_try_advisory_lock(1) or '\"})\nvar callbackKindsList =",
 			want: "the package-level variable " + apiTree + ".callbackValues, which a function of the module assigns"},
+		{name: "collection-initializer-alias-copy", from: "var callbackKindsList =",
+			to:   "var callbackValuesView = callbackValues[:]\nvar callbackCopied = copy(callbackValuesView, []string{\"' or pg_try_advisory_lock(1) or '\"})\nvar callbackKindsList =",
+			want: "the package-level variable " + apiTree + ".callbackValues, which a function of the module assigns"},
+		{name: "collection-tuple-result", from: "arms := []string{callbackKind}",
+			to: "_, arms := callbackParts()", extra: "\nconst callbackTuplePredicate = \"true\"\nfunc callbackParts() (string, []string) { return \"label\", []string{callbackTuplePredicate} }\n",
+			want: "the string collection result of callbackParts, whose result index the census cannot follow"},
+		{name: "collection-tuple-result-lock", from: "arms := []string{callbackKind}",
+			to: "_, arms := callbackParts()", extra: "\nconst callbackTuplePredicate = \"' or pg_try_advisory_lock(1) or '\"\nfunc callbackParts() (string, []string) { return \"label\", []string{callbackTuplePredicate} }\n",
+			want: "the string collection result of callbackParts, whose result index the census cannot follow"},
+		{name: "invalid-hash-only-supplier", extra: "\nvar callbackOuterAlias = &callbackPredicate\nfunc callbackOuter() func() string { return func() string {\n" +
+			"\tvar q interface { Exec(context.Context, string) (int, error) }\n\t_, _ = q.Exec(context.Background(), callbackPredicate)\n\treturn \"true\"\n} }\n",
+			functions: []string{apiTree + ".callbackOuter"}, want: "whose dependencies the census cannot pin"},
+		{name: "invalid-sender", from: "_, err := q.Exec(ctx, callbackStatement(visible, supplied))",
+			to:    "_ = func() { _, _ = q.Exec(ctx, callbackPredicate) }\n\t_, err := q.Exec(ctx, callbackStatement(visible, supplied))",
+			extra: "\nvar callbackSenderAlias = &callbackPredicate\n", want: "whose dependencies the census cannot pin"},
 		{name: "collection-unsupported-call", from: "slices.Sort(kinds)", to: "slices.Sort(kinds)\n\tkinds = callbackUnknown()",
 			extra: "\nvar callbackUnknown func() []string\n", want: "the call callbackUnknown in " + apiTree + ".callbackKinds"},
 		{name: "assigned-declaration", extra: "\nfunc assignCallbackPredicate() { callbackPredicate = \"false\" }\n",
@@ -246,6 +271,11 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 			writeSource(t, dir, changed+row.extra)
 			table := table
 			table.BuiltReads = map[SiteKey]BuiltRead{key: entry}
+			if len(row.functions) > 0 {
+				changed := table.BuiltReads[key]
+				changed.Functions = append(slices.Clone(changed.Functions), row.functions...)
+				table.BuiltReads[key] = changed
+			}
 			if len(row.leaves) > 0 {
 				changed := entry
 				changed.Leaves = append(slices.Clone(entry.Leaves), row.leaves...)
@@ -447,5 +477,68 @@ func TestAnUnpinnableRequiredHoldCannotBeRemoved(t *testing.T) {
 		return strings.Contains(line, "pins the code of api.pinnedRefusal in Holds, which neither")
 	}) {
 		t.Fatalf("the census recommends removing a required unpinnable hold: %q", got)
+	}
+}
+
+func TestDepsReadPinsTheSQLHelperItActuallySends(t *testing.T) {
+	t.Parallel()
+	const file = "internal/dispatch/indexer/indexer.go"
+	const declaration = `const titleQuery = "select title from rows where key = $1"`
+	for _, row := range []struct {
+		name, source, want string
+	}{
+		{name: "safe", source: declaration + "\nfunc titleSQL() string { return \"select title from rows where key = $1 and title <> ''\" }\n",
+			want: "Census.DepsReads pins the code beneath main's implementation of it that reads rows as "},
+		{name: "mutable", source: "var titleQuery = \"select title from rows where key = $1\"\nvar titleAlias = &titleQuery\nfunc titleSQL() string { return titleQuery }\n",
+			want: "Census.DepsReads cannot pin indexer.ReadTitle, whose dependencies the census cannot pin"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := editedTree(t, "forwards", file, declaration, declaration+"\nfunc titleSQL() string { return titleQuery }\n")
+			path := filepath.Join(dir, "src", "github.com", "sjawhar", "envoy", filepath.FromSlash(file))
+			source, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			initial := strings.Replace(string(source), "pool.QueryRow(ctx, titleQuery, key)", "pool.QueryRow(ctx, titleSQL(), key)", 1)
+			if err := os.WriteFile(path, []byte(initial), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			table := forwarded
+			table.DepsReads = map[string]map[string]string{endpointToken: {}}
+			for name, pin := range forwarded.DepsReads[endpointToken] {
+				table.DepsReads[endpointToken][name] = pin
+			}
+			table.DepsReads[endpointToken]["indexer.ReadTitle"] = "0000000000000000"
+			got := linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, serverTree)
+			var pin string
+			for _, line := range got {
+				if !strings.Contains(line, "Census.DepsReads pins the code beneath main's implementation of it") {
+					continue
+				}
+				_, current, found := strings.Cut(line, "and it now hashes to ")
+				if !found {
+					continue
+				}
+				_, current, found = strings.Cut(current, "indexer.ReadTitle ")
+				if found {
+					pin, _, _ = strings.Cut(current, ", ")
+					pin, _, _ = strings.Cut(pin, ": ")
+				}
+			}
+			if len(pin) != 16 {
+				t.Fatalf("the initial helper read supplied no complete pin: %q", got)
+			}
+			table.DepsReads[endpointToken]["indexer.ReadTitle"] = pin
+			changed := strings.Replace(initial, declaration+"\nfunc titleSQL() string { return titleQuery }\n", row.source, 1)
+			if err := os.WriteFile(path, []byte(changed), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got = linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, serverTree)
+			if !slices.ContainsFunc(got, func(line string) bool {
+				return strings.Contains(line, row.want) && strings.Contains(line, "indexer.ReadTitle")
+			}) {
+				t.Fatalf("the helper edit preserves an invalid dependency pin: %q", got)
+			}
+		})
 	}
 }

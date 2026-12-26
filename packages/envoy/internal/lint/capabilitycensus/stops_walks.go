@@ -361,9 +361,10 @@ var unfollowedCalls = map[string]CarryEntry{
 	"bus.boundedBeside": {Code: "085daf8a174dbc43", Reason: "stop holds its own empty literal or the literal connWatch.bound returns " +
 		"(request_lost.go), which cancels the context bound made and runs no other function of the module; every walk enters that " +
 		"literal from connWatch.bound"},
-	"cistore.ClientReader.bind": {Code: "e31155b8e809c514", Reason: "r.opts holds the options NewClientReader was handed: none, or the " +
-		"literal WithSettlerLookup returns (cmd/dispatch/cireconcile.go, delivery's ci_merged_heads.go), which sets the settler flag of " +
-		"the reader's options and runs no other function of the module; every walk enters that literal from WithSettlerLookup"},
+	"cistore.ClientReader.bind": {Code: "e31155b8e809c514", Reason: "r.opts holds the options NewClientReader was handed: none, the " +
+		"WithSettlerLookup literal setting the settler flag, or the WithReaderClock literal setting the reader's clock. " +
+		"NewWindowAndSettlerReaders adds the settler option before the options its caller supplies, and delivery's newMergedHeadRecords " +
+		"supplies both literals. Neither literal runs another function of the module, and each walk enters it from its declaring function"},
 	"inbox.scanPage": {Code: "332671d20111bed1", Reason: "part.into is a literal the local ofAsk or ofReply returns, or ofIndex returns " +
 		"(read.go): each looks the record's key up in a map of the page and hands the record to a literal scanPage declares, which sets a field " +
 		"of a row of the page; each is passed to the local each, and every walk enters those literals from the function that declares them"},
@@ -770,7 +771,7 @@ var atCalls = map[SiteKey][]string{
 		"docs.Service.Text", "docs.Service.TextWithBlocks", "pmdoc.ParseRendering",
 		"api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
 		"api.refuseResultOnClosedIssue", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
-	{Function: "api.server.judgeDeploy", Form: atCallForm, Ordinal: 1}:         {"api.server.recordDeploy"},
+	{Function: "api.server.judgeDeploy", Form: atCallForm, Ordinal: 1}:         {"api.server.recordNewDeploy"},
 	{Function: "api.server.judgeProjectCreate", Form: atCallForm, Ordinal: 1}:  {"api.heldProjectKeyRefusal"},
 	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 1}: {"api.findWrittenNode"},
 	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 2}: {"api.lensKindNamed"},
@@ -854,7 +855,8 @@ var atCallReasons = map[string]string{
 		"before, by startCloseCheckRead, which the judge reaches); a read that changed makes the call read the checks again, and the write " +
 		"answers 503 ISSUE_CHECKS_CHANGED (closeCheckInputsChanged) once its attempts are spent; after its own writes writeIssueAttempt reads the " +
 		"inputs once more (recheckCloseBasis), whose one refusal of the same code the site stop of writeIssueAttempt holds",
-	"api.server.recordDeploy": "GitHub answers whether the repository holds the commit, which only the call asks",
+	"api.server.recordNewDeploy": "GitHub answers whether the repository holds the commit, which only the call asks, before the recorder " +
+		"takes the deploy-program lock and compares the newest deploy under that lock; the judge shares the earlier input and recorder-grant predicates",
 	"api.server.recordResultUnderOwnerLocks": "it records the result under the owner locks of the recording issue and the check's issue and " +
 		"refuses by what it reads under them, which only the call takes",
 	"api.server.refuseResultScreenshots": "it reads the image documents the screenshots name as the write's transaction holds them, which " +

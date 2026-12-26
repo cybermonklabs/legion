@@ -556,3 +556,70 @@ func (r *ClientReader) Run() { for _, option := range r.opts { option() } }
 	}
 	analysistest.Run(t, dir, inspect, path)
 }
+
+func TestServedVariadicSettersProveEmptyActualCalls(t *testing.T) {
+	const readerSource = `package indexer
+type VariadicOption func()
+type VariadicReader struct { options []VariadicOption }
+func NewVariadicReader(options ...VariadicOption) *VariadicReader { return &VariadicReader{options: options} }
+func NewVariadicReaders(options ...VariadicOption) (*VariadicReader, *VariadicReader) {
+	return NewVariadicReader(), NewVariadicReader(append([]VariadicOption{func() {}}, options...)...)
+}
+func (r *VariadicReader) Run() { for _, option := range r.options { option() } }
+`
+	const apiSource = `package api
+import (
+	"net/http"
+	"github.com/sjawhar/envoy/internal/dispatch/indexer"
+)
+var variadicReader *indexer.VariadicReader
+func (s *server) handleVariadicReader(w http.ResponseWriter, r *http.Request) {
+	variadicReader.Run()
+	WriteJSON(w, http.StatusOK, nil)
+}
+func (s *server) judgeVariadicReader(input string) (*ruleAtCall, error) { return nil, nil }
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/forwards/variadic-reader", Handler: s.handleVariadicReader, Versions: onlyV2}
+})
+func init() { declareCapabilityJudge("POST /api/v2/forwards/variadic-reader", (*server).judgeVariadicReader) }
+`
+	const mainSource = `package main
+import "github.com/sjawhar/envoy/internal/dispatch/indexer"
+var opaqueVariadicOption func()
+func forwardedReaders(options ...indexer.VariadicOption) {
+	indexer.NewVariadicReaders(options...)
+}
+func actualReaders() { forwardedReaders(ACTUAL) }
+`
+	for _, row := range []struct {
+		name, actual string
+		rejected     bool
+	}{
+		{name: "empty actual call"},
+		{name: "opaque actual callback", actual: "opaqueVariadicOption", rejected: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := copiedTree(t, filepath.Join(analysistest.TestData(), "forwards"))
+			for name, source := range map[string]string{
+				"internal/dispatch/indexer/z_variadic.go": readerSource,
+				"internal/dispatch/api/z_variadic.go":     apiSource,
+				"cmd/dispatch/z_variadic.go":              strings.Replace(mainSource, "ACTUAL", row.actual, 1),
+			} {
+				path := filepath.Join(dir, "src", "github.com/sjawhar/envoy", filepath.FromSlash(name))
+				if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			found := linttest.Reported(t, dir, newAnalyzer(held(t, forwarded, "forwards")), linttest.Unmatched, serverTree)
+			var setters []string
+			for _, line := range found {
+				if strings.Contains(line, "main.forwardedReaders: it calls indexer.NewVariadicReaders, which writes internal/dispatch/indexer.VariadicReader.options") {
+					setters = append(setters, line)
+				}
+			}
+			if (len(setters) > 0) != row.rejected {
+				t.Errorf("variadic setter diagnostics = %v, want rejected %t; all diagnostics:\n%s", setters, row.rejected, strings.Join(found, "\n"))
+			}
+		})
+	}
+}

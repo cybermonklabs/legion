@@ -209,7 +209,27 @@ func (s *server) resolveResultCheckForStep(ctx context.Context, q queryer, calle
 	return resolvedCheck{}, errStepTargetUnreadable
 }
 
-func (s *server) judgeDeploy(context.Context, queryer, ruleCaller, ruleStep) (*ruleAtCall, error) {
+func (s *server) judgeDeploy(_ context.Context, _ queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
+	input := step.decoded.body.(deployInput)
+	repo, err := deployRepository(input.Repo)
+	if err != nil {
+		return nil, err
+	}
+	if err := deployBuildRefusal(input.Program, input.Commit); err != nil {
+		return nil, err
+	}
+	if err := s.deps.DeployRecorderRows.refusal(caller.actor, repo, input.Program); err != nil {
+		return nil, err
+	}
+	if err := deployProvenanceRefusal(input.Generation, input.ImageDigest); err != nil {
+		return nil, err
+	}
+	if err := deployFingerprintRefusal(input.ConfigFingerprint); err != nil {
+		return nil, err
+	}
+	if _, err := deployTimeOf(input.DeployedAt, s.clock().Now().UTC()); err != nil {
+		return nil, err
+	}
 	return ruleAtCallOf(apicode.DeployCommitUnknown,
 		"GitHub answers whether the repository holds the commit, which only the call asks"), nil
 }

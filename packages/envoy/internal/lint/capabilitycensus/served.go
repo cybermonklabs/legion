@@ -387,7 +387,12 @@ func programReads(roots []*program.Func, held map[*program.Func][]*program.Func,
 			fn = fn.Declaring
 		}
 		if fn.Function.Name != "" {
-			pins[censusName(fn)] = code.ownCode(fn.Package.Path + "." + fn.Function.Name)
+			name := fn.Package.Path + "." + fn.Function.Name
+			hash := code.ownCode(name)
+			if text := code.funcs[name]; text != nil && (len(text.Built) > 0 || len(text.Sent) > 0) {
+				hash = code.functionCode(name)
+			}
+			pins[censusName(fn)] = hash
 		}
 	}
 	return pins
@@ -531,6 +536,7 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 				"write it in a package of that program, or leave its calls unread", checkRule, strings.TrimPrefix(pkg.Path, report.ModulePath+"/"), strings.TrimPrefix(key, report.ModulePath+"/"))
 		}
 	}
+	arguments := setterArguments{prog: prog}
 	for _, fn := range prog.Functions {
 		if !served[fn.Package.Path] || api[fn.Package.Path] {
 			continue
@@ -538,7 +544,7 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 		for _, c := range fn.Calls {
 			for callee := range c.Runs() {
 				for _, each := range writers[callee] {
-					if each.param >= 0 && !keptArgument(prog, fn.Package, c.Call, each.param) {
+					if each.param >= 0 && !arguments.kept(fn, c.Call, callee, each.param, map[setterParam]bool{}) {
 						continue
 					}
 					program.Report(pass, c.Site(), "%s: %s: it calls %s, which writes %s, whose func values package api's pass follows at the calls of its own program alone: "+
@@ -584,7 +590,7 @@ func keyWriters(prog *program.Program, pkgs []*program.Package, api, read map[st
 	writes := func(callee *program.Func, param int) []string {
 		var keys []string
 		for _, each := range writers[callee] {
-			if each.param < 0 || each.param == param {
+			if each.param < 0 || each.param == param || callee.Function.Variadic > 0 && each.param == callee.Function.Variadic-1 && param >= each.param {
 				keys = append(keys, each.key)
 			}
 		}
@@ -593,14 +599,13 @@ func keyWriters(prog *program.Program, pkgs []*program.Package, api, read map[st
 	for changed := true; changed; {
 		changed = false
 		for _, fn := range prog.Functions {
-			if !api[fn.Package.Path] {
-				continue
-			}
-			for _, use := range fn.Function.Uses {
-				for _, hand := range use.Hands {
-					for callee := range fn.Calls[hand.Call].Runs() {
-						for _, key := range writes(callee, hand.Arg) {
-							changed = add(fn, setter{key: key, param: use.Param}) || changed
+			if api[fn.Package.Path] {
+				for _, use := range fn.Function.Uses {
+					for _, hand := range use.Hands {
+						for callee := range fn.Calls[hand.Call].Runs() {
+							for _, key := range writes(callee, hand.Arg) {
+								changed = add(fn, setter{key: key, param: use.Param}) || changed
+							}
 						}
 					}
 				}
@@ -608,8 +613,15 @@ func keyWriters(prog *program.Program, pkgs []*program.Package, api, read map[st
 			for _, c := range fn.Calls {
 				for _, argument := range c.Call.Funcs {
 					for _, from := range argument.From {
+						if api[fn.Package.Path] && from.Kind == program.ReadVariadic {
+							for callee := range c.Runs() {
+								for _, key := range writes(callee, argument.Index) {
+									changed = add(fn, setter{key: key, param: from.Value}) || changed
+								}
+							}
+						}
 						literal := prog.Function(fn.Package, from.Value)
-						if from.Kind != program.ReadFunc || literal == nil || literal.Function.Name != "" || literal.Declaring != fn || !runsCaptured(literal, held) {
+						if !api[fn.Package.Path] || from.Kind != program.ReadFunc || literal == nil || literal.Function.Name != "" || literal.Declaring != fn || !runsCaptured(literal, held) {
 							continue
 						}
 						for callee := range c.Runs() {
@@ -810,21 +822,87 @@ func keptValues(prog *program.Program, pkg *program.Package, values []program.Va
 	})
 }
 
-func keptArgument(prog *program.Program, pkg *program.Package, c *program.Call, param int) bool {
-	at := slices.IndexFunc(c.Funcs, func(each program.ArgFrom) bool { return each.Index == param })
-	if at < 0 {
+type setterParam struct {
+	fn    *program.Func
+	param int
+}
+
+type setterArguments struct {
+	prog    *program.Program
+	callers map[*program.Func][]*program.CallSite
+	taken   map[string]bool
+}
+
+func (a *setterArguments) kept(fn *program.Func, c *program.Call, callee *program.Func, param int, seen map[setterParam]bool) bool {
+	if c.TupleArgs {
 		return true
 	}
-	return slices.ContainsFunc(c.Funcs[at].From, func(read program.Read) bool {
-		switch read.Kind {
-		case program.ReadNil, program.ReadInert:
-			return false
-		case program.ReadOutside:
-			return len(read.Of) > 0
-		case program.ReadFunc:
-			return read.Interface > 0 || prog.Function(pkg, read.Value) != nil
+	variadic := callee.Function.Variadic > 0 && param == callee.Function.Variadic-1
+	if variadic && c.Arity <= param {
+		return false
+	}
+	found := false
+	for _, arg := range c.Funcs {
+		if arg.Index != param && (!variadic || arg.Index < param) {
+			continue
 		}
+		found = true
+		for _, read := range arg.From {
+			if a.from(fn, read, seen) {
+				return true
+			}
+		}
+	}
+	return !found
+}
+
+func (a *setterArguments) from(fn *program.Func, read program.Read, seen map[setterParam]bool) bool {
+	switch read.Kind {
+	case program.ReadNil, program.ReadInert:
+		return false
+	case program.ReadEither:
+		return slices.ContainsFunc(read.Of, func(each program.Read) bool { return a.from(fn, each, seen) })
+	case program.ReadCapture:
+		frame := a.prog.Function(fn.Package, read.Value)
+		return frame == nil || slices.ContainsFunc(read.Of, func(each program.Read) bool { return a.from(frame, each, seen) })
+	case program.ReadParam, program.ReadVariadic:
+		return a.parameter(fn, read.Value, seen)
+	case program.ReadOutside:
+		return len(read.Of) > 0
+	case program.ReadFunc:
+		return read.Interface > 0 || a.prog.Function(fn.Package, read.Value) != nil
+	}
+	return true
+}
+
+func (a *setterArguments) parameter(fn *program.Func, param int, seen map[setterParam]bool) bool {
+	key := setterParam{fn: fn, param: param}
+	if a.taken == nil {
+		a.taken = map[string]bool{}
+		for _, pkg := range a.prog.Packages {
+			for _, name := range pkg.Taken {
+				a.taken[name] = true
+			}
+		}
+	}
+	if seen[key] || fn.Function.Name == "" || a.taken[fn.Package.Path+"."+fn.Function.Name] {
 		return true
+	}
+	seen[key] = true
+	defer delete(seen, key)
+	if a.callers == nil {
+		a.callers = map[*program.Func][]*program.CallSite{}
+		for _, caller := range a.prog.Functions {
+			for _, call := range caller.Calls {
+				for callee := range call.Runs() {
+					a.callers[callee] = append(a.callers[callee], call)
+				}
+			}
+		}
+	}
+	callers := a.callers[fn]
+	return len(callers) == 0 || slices.ContainsFunc(callers, func(call *program.CallSite) bool {
+		return a.kept(call.Func, call.Call, fn, param, seen)
 	})
 }
 

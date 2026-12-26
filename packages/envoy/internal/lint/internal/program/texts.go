@@ -861,11 +861,29 @@ func (s *Sink) collectionSource(expression ast.Expr, seen map[*types.Var]bool) T
 					add(store.X)
 				}
 			case *ast.CallExpr:
-				if fun, ok := ast.Unparen(store.Fun).(*ast.Ident); ok && len(store.Args) == 2 {
-					if builtin, ok := s.info.Uses[fun].(*types.Builtin); ok && builtin.Name() == "copy" && root(store.Args[0]) == variable {
-						add(store.Args[1])
+				if fun, ok := ast.Unparen(store.Fun).(*ast.Ident); ok {
+					if builtin, ok := s.info.Uses[fun].(*types.Builtin); ok {
+						if builtin.Name() == "copy" && len(store.Args) == 2 && root(store.Args[0]) == variable {
+							add(store.Args[1])
+						}
+						return true
 					}
 				}
+				passed := slices.ContainsFunc(store.Args, func(argument ast.Expr) bool { return root(argument) == variable })
+				if selected, ok := ast.Unparen(store.Fun).(*ast.SelectorExpr); ok && root(selected.X) == variable {
+					passed = true
+				}
+				if !passed {
+					break
+				}
+				if fn := calledFunc(s.info, store); fn != nil && fn.Pkg() != nil {
+					if fn.Pkg().Path() == "slices" && (fn.Name() == "Clone" || fn.Name() == "Sort") ||
+						fn.Pkg().Path() == "strings" && fn.Name() == "Join" {
+						break
+					}
+				}
+				text.Of = append(text.Of, Text{Kind: TextOther, Name: "the call " + types.ExprString(store.Fun) +
+					", which may change the local string collection " + variable.Name()})
 			}
 			return true
 		})
@@ -898,6 +916,17 @@ func (s *Sink) collectionSource(expression ast.Expr, seen map[*types.Var]bool) T
 			}
 		}
 		fn := calledFunc(s.info, x)
+		if fn != nil && fn.Signature().Results().Len() > 1 {
+			textResults := 0
+			for result := range fn.Signature().Results().Variables() {
+				if isString(result.Type()) || stringCollection(result.Type()) {
+					textResults++
+				}
+			}
+			if textResults > 1 {
+				return Text{Kind: TextOther, Name: "the string collection result of " + types.ExprString(x.Fun) + ", whose result index the census cannot follow"}
+			}
+		}
 		if fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "slices" && fn.Name() == "Clone" && len(x.Args) == 1 {
 			return s.collectionSource(x.Args[0], seen)
 		}

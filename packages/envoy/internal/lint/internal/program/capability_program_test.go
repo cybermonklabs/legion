@@ -160,7 +160,8 @@ const firstKind = "first"
 var values = [...]string{firstKind}
 var relations = []string{"second"}
 var filled = []string{"before"}
-var copied = copy(filled, []string{"after"})
+var filledView = filled[:]
+var copied = copy(filledView, []string{"after"})
 
 func Kinds() []string {
 	kinds := append(slices.Clone(values[:]), relations...)
@@ -171,6 +172,13 @@ func Kinds() []string {
 func Local() string {
 	kinds := Kinds()
 	kinds = append(kinds, firstKind)
+	return strings.Join(kinds, ",")
+}
+
+func Parts() (string, []string) { return "label", []string{firstKind} }
+
+func Tuple() string {
+	_, kinds := Parts()
 	return strings.Join(kinds, ",")
 }
 
@@ -195,8 +203,12 @@ var joined = "'" + strings.Join(Kinds(), "', '") + "'"
 		t.Fatal("the summary holds no string collection package")
 	}
 	var declarations, calls []string
+	var tupleUnread bool
 	var visit func(program.Text)
 	visit = func(text program.Text) {
+		if text.Kind == program.TextOther && strings.Contains(text.Name, "whose result index the census cannot follow") {
+			tupleUnread = true
+		}
 		if text.Kind == program.TextDecl {
 			declarations = append(declarations, strings.TrimPrefix(text.Name, path+"."))
 		}
@@ -224,6 +236,9 @@ var joined = "'" + strings.Join(Kinds(), "', '") + "'"
 	}
 	if !slices.Contains(pkg.AssignedVars, path+".filled") {
 		t.Errorf("initializer copy leaves its package collection out of AssignedVars: %q", pkg.AssignedVars)
+	}
+	if !tupleUnread {
+		t.Fatal("a joined collection from a tuple was replaced by the function's scalar string result")
 	}
 }
 

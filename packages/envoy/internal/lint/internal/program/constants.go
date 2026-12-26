@@ -205,10 +205,43 @@ func Pieces(root ast.Node) []string {
 }
 
 func (b *builder) recordAssignedVars() {
+	declarations := NewSink(b.pass.TypesInfo, &ast.BlockStmt{}, nil)
+	aliases := map[*types.Var][]*types.Var{}
+	for _, file := range b.sources {
+		for _, declared := range file.Decls {
+			gen, ok := declared.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				value, ok := spec.(*ast.ValueSpec)
+				if !ok || len(value.Values) != len(value.Names) {
+					continue
+				}
+				for index, name := range value.Names {
+					variable, ok := b.pass.TypesInfo.Defs[name].(*types.Var)
+					if !ok {
+						continue
+					}
+					switch variable.Type().Underlying().(type) {
+					case *types.Slice, *types.Pointer:
+						if source := declarations.rootVar(value.Values[index]); source != nil {
+							aliases[variable] = append(aliases[variable], source)
+						}
+					}
+				}
+			}
+		}
+	}
 	held := map[string]bool{}
-	add := func(variable *types.Var) {
-		if variable != nil && packageLevel(variable) {
-			held[objectName(variable)] = true
+	var add func(*types.Var)
+	add = func(variable *types.Var) {
+		if variable == nil || !packageLevel(variable) || held[objectName(variable)] {
+			return
+		}
+		held[objectName(variable)] = true
+		for _, source := range aliases[variable] {
+			add(source)
 		}
 	}
 	for _, n := range b.nodes {
@@ -219,7 +252,6 @@ func (b *builder) recordAssignedVars() {
 			add(variable)
 		}
 	}
-	declarations := NewSink(b.pass.TypesInfo, &ast.BlockStmt{}, nil)
 	for _, file := range b.sources {
 		ast.Inspect(file, func(visited ast.Node) bool {
 			call, ok := visited.(*ast.CallExpr)

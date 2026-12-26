@@ -151,21 +151,24 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 		}
 		lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
 		built := builtText{read: true, others: code.follow(fn, sent.Text, lines), in: fn, text: &sent.Text}
-		if fn.Code == "" {
+		if code.ownCode(fn.Name) == "" {
 			lines[""] = true
+			built.others = append(built.others, "the function "+fn.Name+", whose dependencies the census cannot pin")
 		}
 		for _, name := range functions {
 			if pinned := code.funcs[name]; pinned != nil {
 				lines["func "+pinned.Name+" "+pinned.Code] = true
-				if pinned.Code == "" {
+				if code.ownCode(pinned.Name) == "" {
 					lines[""] = true
+					built.others = append(built.others, "the function "+pinned.Name+", whose dependencies the census cannot pin")
 				}
 				others, _ := code.followFrom(pinned, program.Text{Kind: program.TextAll, Of: pinned.Returns}, lines, true)
 				built.others = append(built.others, others...)
 			} else if hash, found := code.hashes[name]; found {
 				lines["func "+name+" "+hash] = true
-				if hash == "" {
+				if code.ownCode(name) == "" {
 					lines[""] = true
+					built.others = append(built.others, "the function "+name+", whose dependencies the census cannot pin")
 				}
 			} else {
 				built.missing = append(built.missing, name)

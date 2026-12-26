@@ -696,11 +696,10 @@ func (b *builder) staysStored(e ast.Expr, parents map[ast.Node]ast.Node) bool {
 func (b *builder) recordRetainedEscapes() {
 	info := b.pass.TypesInfo
 	open := map[string]bool{}
+	aggregates := namedSeen{}
 	mark := func(e ast.Expr) {
-		if t := info.TypeOf(e); t != nil {
-			if key := retainedElementKey(t); key != "" {
-				open[key] = true
-			}
+		if key := retainedElementKey(info.TypeOf(e)); key != "" {
+			open[key] = true
 		}
 	}
 	alias := func(e ast.Expr) {
@@ -774,11 +773,12 @@ func (b *builder) recordRetainedEscapes() {
 						if fn.Origin().Signature().Variadic() {
 							at = min(at, params.Len()-1)
 						}
-						safe = at >= 0 && at < params.Len() && types.Identical(info.TypeOf(argument), params.At(at).Type()) &&
-							retainedElementKey(params.At(at).Type()) == retainedElementKey(info.TypeOf(argument))
+						key := retainedElementKey(info.TypeOf(argument))
+						safe = at >= 0 && at < params.Len() && key != "" && types.Identical(info.TypeOf(argument), params.At(at).Type()) &&
+							retainedElementKey(params.At(at).Type()) == key
 					}
 					if !safe {
-						mark(argument)
+						markRetainedType(info.TypeOf(argument), aggregates, open)
 					}
 				}
 			case *ast.CompositeLit:
@@ -800,6 +800,39 @@ func (b *builder) recordRetainedEscapes() {
 	}
 	for _, elem := range slices.Sorted(maps.Keys(open)) {
 		b.pkg.RetainedOpen = append(b.pkg.RetainedOpen, b.str(elem))
+	}
+}
+
+func markRetainedType(t types.Type, seen namedSeen, open map[string]bool) {
+	if t == nil {
+		return
+	}
+	if key := retainedElementKey(t); key != "" {
+		open[key] = true
+		return
+	}
+	switch t := types.Unalias(t).(type) {
+	case *types.Named:
+		if seen.add(t) {
+			markRetainedType(t.Underlying(), seen, open)
+		}
+	case *types.Pointer:
+		markRetainedType(t.Elem(), seen, open)
+	case *types.Struct:
+		for field := range t.Fields() {
+			markRetainedType(field.Type(), seen, open)
+		}
+	case *types.Tuple:
+		for variable := range t.Variables() {
+			markRetainedType(variable.Type(), seen, open)
+		}
+	case *types.Slice:
+		markRetainedType(t.Elem(), seen, open)
+	case *types.Array:
+		markRetainedType(t.Elem(), seen, open)
+	case *types.Map:
+		markRetainedType(t.Key(), seen, open)
+		markRetainedType(t.Elem(), seen, open)
 	}
 }
 
@@ -851,7 +884,11 @@ func funcElement(t types.Type) types.Type {
 }
 
 func leafFunc(t types.Type) types.Type {
+	seen := namedSeen{}
 	for t != nil {
+		if named, ok := types.Unalias(t).(*types.Named); ok && !seen.add(named) {
+			return nil
+		}
 		var elem types.Type
 		switch container := t.Underlying().(type) {
 		case *types.Slice:

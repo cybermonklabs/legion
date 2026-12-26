@@ -396,20 +396,11 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 	if err != nil {
 		return nil, err
 	}
-	plan, _, err := s.planStatusChangeOn(ctx, q, key, change, writer, issueWriteLocks(read.steps(change)), nil)
+	plan, _, err := s.planStatusChangeOn(ctx, q, key, change, writer, issueWriteLocks(read.steps(change)), nil, &caller.viewer)
 	if err != nil {
 		return nil, err
 	}
 	for closing, edit := range change.closingSteps(key, plan.steps) {
-		if closing != key {
-			found, sees, err := readSightRow(ctx, q, projectPathIssue, stepPath{"key": closing}, caller.viewer)
-			if err != nil {
-				return nil, err
-			}
-			if !found || !sees {
-				return nil, errStepTargetUnreadable
-			}
-		}
 		if checks, err := s.closeChecksAtCall(ctx, q, closing, writer.callerProject, edit); err != nil || checks != nil {
 			return checks, err
 		}

@@ -11,20 +11,25 @@ body: |-
   caller-resolution exceptions to configured credential resolution and reject
   changed transaction settings, replacement transactions, advisory try-locks
   and unsupported Unicode-escaped SQL identifiers.
-  SQL-builder pins include returned declarations, local string-list suppliers
-  and initializer mutations, and refuse incomplete dependency traversals.
-  Retained callback analysis refuses unproved tuple arguments and backing-array
-  escapes instead of treating supplied callbacks as absent.
+  SQL-builder and dependency pins follow returned declarations, local
+  string-list suppliers, helper calls and initializer alias mutations, and
+  refuse incomplete or ambiguous dependency traversals.
+  Retained callback analysis refuses unproved tuple arguments, aggregate
+  transfers and backing-array escapes, terminates on recursive container types
+  and proves empty forwarded variadic setters from actual calls.
   OIDC test deadlines are built inside the issuer package, where the census
   follows their implementation instead of treating the callback as a test seam.
   Result checks judge database-backed CI absence and supersession on the
   capability transaction, preserve mapped SQL failures and local legacy
   refusals, and retain at-call answers for external CI readers.
+  Deploy checks share the recorder's repository-and-program grant and input
+  predicates before the GitHub commit boundary.
   Approved close checks read stored Verification and plan failures before
   outside CI or deployment state, without replacing live document reads.
-  Derived close targets retain the caller's original read visibility, empty
-  approved check sets continue to later rules, and CI-attester annotation
-  selects stored-plan refusals in a stable order.
+  Derived status-change targets retain the caller's original read visibility
+  before child authorization, empty approved check sets continue to later
+  rules, and CI-attester annotation selects stored-plan refusals in a stable
+  order.
 time: 2026-12-26T00:05:00Z
 custom:
     Issue: INFRA-7640

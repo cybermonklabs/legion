@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"go/types"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -198,6 +199,9 @@ func (code *builtCode) ownCode(name string) string {
 		return ""
 	}
 	if fn := code.funcs[name]; fn != nil {
+		if code.funcCode(fn) == "" {
+			return ""
+		}
 		return fn.Code
 	}
 	return code.hashes[name]
@@ -210,6 +214,14 @@ func (code *builtCode) funcCode(fn *program.TextFunc) string {
 	lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
 	for _, text := range fn.Built {
 		if _, unread := code.followFrom(fn, text, lines, false); len(unread) > 0 {
+			return ""
+		}
+	}
+	for _, sent := range fn.Sent {
+		if slices.ContainsFunc(fn.Built, func(text program.Text) bool { return reflect.DeepEqual(text, sent.Text) }) {
+			continue
+		}
+		if _, unread := code.followFrom(fn, sent.Text, lines, false); len(unread) > 0 {
 			return ""
 		}
 	}

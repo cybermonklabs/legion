@@ -82,6 +82,9 @@ func TestRetainedVariadicFunctionsKeepBackingSliceProvenance(t *testing.T) {
 		{name: "generic aggregate field", caller: `type Box[T any] struct{ options T }; func use(send func(any)) { options := []Option{func() {}}; New(options...); send(Box[[]Option]{options: options}) }`, open: true},
 		{name: "canonical alias mutation", caller: `type Alias = Option; func use() { options := []Option{func() {}}; New(options...); mutate([]Alias{func() {}}) }; func mutate(options []Alias) { options[0] = func() {} }`, open: true},
 		{name: "tuple argument", caller: `func pair() (int, Option) { return 1, func() {} }; func use() { NewTupleReader(pair()) }`},
+		{name: "private aggregate generic transfer", caller: `func overwrite[T any](dst, src struct{ options []T }) { copy(dst.options, src.options) }; func use() { reader := New(func() {}); overwrite[Option](*reader, Ordinary{options: []Option{func() {}}}) }`, open: true},
+		{name: "private aggregate pointer transfer", caller: `func overwrite[T any](dst, src *struct{ options []T }) { copy(dst.options, src.options) }; func use() { reader := New(func() {}); other := Ordinary{options: []Option{func() {}}}; overwrite[Option]((*struct{ options []Option })(reader), (*struct{ options []Option })(&other)) }`, open: true},
+		{name: "recursive slice without callback", caller: `type Nodes []Nodes; func empty() Nodes { return Nodes{} }; func use() { _ = empty(); New(func() {}) }`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			const path = "github.com/sjawhar/envoy/internal/retained"

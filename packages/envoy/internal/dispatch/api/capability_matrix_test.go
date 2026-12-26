@@ -466,6 +466,13 @@ func requireStepAsCall(t *testing.T, what string, step capabilityStepForTest, ca
 			t.Errorf("%s: the step is at-call TARGET_NOT_READABLE, and its call answered %d %s", what, call.status, call.body)
 		}
 		refused := call.status >= http.StatusBadRequest && call.status < http.StatusInternalServerError
+		if step.Reason == "INPUT_REFUSED" {
+			var refusal refusalAnswer
+			_ = json.Unmarshal([]byte(call.body), &refusal)
+			if !refused || call.code != step.Code || refusal.Error != step.Message {
+				t.Errorf("%s: the input refusal is %s %q, and its call answered %d %s", what, step.Code, step.Message, call.status, call.body)
+			}
+		}
 		if want.status != 0 && (call.status != want.status || (refused && call.code != "" && step.Code != "" && call.code != step.Code)) {
 			t.Errorf("%s: the step is at-call %s %s, and its call answered %d %s, want %d", what, step.Reason, step.Code, call.status, call.body, want.status)
 		}

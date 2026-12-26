@@ -340,22 +340,39 @@ func TestCapabilityClosePreflightRedactsUnreadableDerivedChildren(t *testing.T) 
 	fixture := capabilityMatrixFixture(t)
 	parent, child := matrixIssue(matrixPrivateChildParent), matrixIssuesPrivate+"-1"
 	for _, row := range []struct {
-		name     string
-		document bool
-		approved bool
-		newer    bool
-		status   int
-		code     string
+		name          string
+		document      bool
+		approved      bool
+		newer         bool
+		managed       bool
+		staleSequence bool
+		status        int
+		code          string
 	}{
 		{name: "no-verification", status: http.StatusOK},
 		{name: "live-verification", document: true, status: http.StatusConflict, code: "ISSUE_CHECKS_NOT_PASSING"},
 		{name: "approved-verification", document: true, approved: true, status: http.StatusConflict, code: "ISSUE_CHECKS_NOT_PASSING"},
 		{name: "unreadable-approved-verification", document: true, approved: true, newer: true, status: http.StatusConflict, code: "DOC_NEWER_CONTENT"},
+		{name: "legion-managed-child-before-verification", managed: true, status: http.StatusForbidden, code: "STATUS_WRITE_NOT_PERMITTED"},
+		{name: "named-stale-sequence-before-hidden-child", managed: true, staleSequence: true, status: http.StatusConflict, code: "ISSUE_CHANGED"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := newCapabilityMatrixRig(t, fixture, capabilityMatrixFamilies["issues"], "project-scoped-unseen")
+			family := capabilityMatrixFamilies["issues"]
+			if row.managed {
+				options := family.options
+				family.options = func(t *testing.T) testServerOptions {
+					serving := options(t)
+					serving.parentStatusRuleProjects = append(serving.parentStatusRuleProjects, matrixIssuesPrivate)
+					return serving
+				}
+			}
+			rig := newCapabilityMatrixRig(t, fixture, family, "project-scoped-unseen")
 			browser := rig.capabilityRig.class(t, "browser")
 			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+				if row.managed {
+					seedExec(t, twin.database, "the private child's Legion-managed ancestor", `
+						update issues set labels = array_append(labels, $2) where key = $1`, parent, legion.Label)
+				}
 				seedExec(t, twin.database, "the private child's Verification gate", `
 					update projects set gated_steps = $2 where key = $1`, matrixIssuesPrivate, []string{model.GatedStepCriteria})
 				writePullRequestHeads(t, twin.database, pullRequestHead{
@@ -386,17 +403,34 @@ func TestCapabilityClosePreflightRedactsUnreadableDerivedChildren(t *testing.T) 
 			}
 			targets := map[string]string{"issue": parent}
 			policy := map[string]any{"status": "done", "include_children": true}
+			if row.staleSequence {
+				policy["expected_sequence"] = 0
+			}
 			answer := rig.tracedAsk(t, rig.class, "dispatch_issue_update", targets, policy)
 			if answer.Command != "dispatch_issue_update" {
 				t.Errorf("the derived close names command %q, want dispatch_issue_update", answer.Command)
 			}
-			requireUnreadableStep(t, "the private child's close preflight", answer, http.MethodPatch, "/api/v2/issues/{key}")
+			step := oneStep(t, row.name, answer)
+			want := wantTargetWritable()
+			if row.staleSequence {
+				want = wantDenied("ISSUE_CHANGED")
+				if answer.Decision != "denied" || len(answer.Gaps) != 0 || step.Verdict != "denied" ||
+					step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+parent ||
+					step.Code != "ISSUE_CHANGED" || step.Reason != "" || step.Input != "" {
+					t.Errorf("the named stale-sequence capability answered %+v, want denied ISSUE_CHANGED before derived-child visibility", answer)
+				}
+			} else {
+				requireUnreadableStep(t, "the private child's close preflight", answer, http.MethodPatch, "/api/v2/issues/{key}")
+			}
 			call := rig.makeCall(t, rig.class, "dispatch_issue_update", callArguments(targets, policy), nil)
 			if call.method != http.MethodPatch || call.path != "/api/v2/issues/"+parent || call.status != row.status || call.code != row.code {
 				t.Fatalf("the paired derived close took %s %s and answered %d %s, want PATCH /api/v2/issues/%s answering %d %s",
 					call.method, call.path, call.status, call.body, parent, row.status, row.code)
 			}
-			requireStepAsCall(t, row.name, oneStep(t, row.name, answer), call, wantTargetWritable())
+			if row.managed && !row.staleSequence && !strings.Contains(call.body, child+" stays ") {
+				t.Errorf("the paired write did not retain its derived-child authorization refusal: %s", call.body)
+			}
+			requireStepAsCall(t, row.name, step, call, want)
 		})
 	}
 }
@@ -805,7 +839,8 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantDenied("PARENT_TOO_DEEP"), nil)},
 	{tool: "dispatch_issue_update", state: "external-links-as-strings",
 		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"external_links": []any{"https://github.com/acme/matrix/issues/9"}},
-		want: matrixIssuesWant(matrixWant{verdict: "at-call", reason: "INPUT_REFUSED", code: "INVALID_JSON", input: "external_links"}, nil)},
+		want: matrixIssuesWant(matrixWant{verdict: "at-call", reason: "INPUT_REFUSED", code: "INVALID_JSON", input: "external_links",
+			status: http.StatusBadRequest, callCode: "INVALID_JSON"}, nil)},
 	{tool: "dispatch_issue_update", state: "advances-two-without-a-revision",
 		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"advances": []any{capabilityMissingID, capabilityPrivateComment}},
 		want: matrixIssuesWant(wantDenied("ADVANCES_REVISION"), nil)},

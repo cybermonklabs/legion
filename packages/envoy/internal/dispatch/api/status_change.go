@@ -310,11 +310,11 @@ func (s *server) planStatusChangeUnderLocks(
 	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
 		return statusChangePlan{}, nil, err
 	}
-	return s.planStatusChangeOn(ctx, tx, key, change, writer, held, resumed)
+	return s.planStatusChangeOn(ctx, tx, key, change, writer, held, resumed, nil)
 }
 
 func (s *server) planStatusChangeOn(
-	ctx context.Context, q queryer, key string, change statusChange, writer issueWriter, held []string, resumed *statusChangeRecovery,
+	ctx context.Context, q queryer, key string, change statusChange, writer issueWriter, held []string, resumed *statusChangeRecovery, readViewer *model.Viewer,
 ) (statusChangePlan, *statusChangeRead, error) {
 	callerProject := writer.callerProject
 	var credential access.Credential
@@ -387,6 +387,13 @@ func (s *server) planStatusChangeOn(
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
 	steps = planned
+	if readViewer != nil {
+		for _, write := range writes.steps {
+			if write.key != key && !viewerReads(*readViewer, write.project) {
+				return statusChangePlan{}, nil, errStepTargetUnreadable
+			}
+		}
+	}
 	for _, write := range writes.steps {
 		if _, err := s.authorizeChildStatus(ctx, q, writer, write, nil, false); err != nil {
 			return statusChangePlan{}, nil, err

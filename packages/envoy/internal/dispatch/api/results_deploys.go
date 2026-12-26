@@ -77,6 +77,41 @@ func deployRepository(value string) (string, error) {
 	return strings.ToLower(owner + "/" + repo), nil
 }
 
+func deployBuildRefusal(program, commit string) error {
+	if !deployProgram.MatchString(program) || !commitid.Valid(commit) {
+		return errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be "+commitid.Words)
+	}
+	return nil
+}
+
+func deployProvenanceRefusal(generation *int64, imageDigest *string) error {
+	if generation != nil && !validDeployGeneration(*generation) {
+		return errorf(apicode.DeployInput, "generation must be an integer of 1 or more")
+	}
+	if imageDigest != nil && !deployImageDigest.MatchString(*imageDigest) {
+		return errorf(apicode.DeployInput, "image_digest must be sha256: and 64 lowercase hexadecimal characters")
+	}
+	return nil
+}
+
+func deployFingerprintRefusal(fingerprint *string) error {
+	if fingerprint != nil && !validDeployFingerprint(*fingerprint) {
+		return errorf(apicode.DeployInput, "config_fingerprint must be 1 to %d characters", deployFingerprintMax)
+	}
+	return nil
+}
+
+func deployTimeOf(stated *time.Time, now time.Time) (time.Time, error) {
+	deployedAt := now
+	if stated != nil {
+		deployedAt = stated.UTC()
+	}
+	if deployedAt.After(now.Add(5 * time.Minute)) {
+		return time.Time{}, errorf(apicode.DeployInput, "deployed_at must not be more than five minutes in the future")
+	}
+	return deployedAt, nil
+}
+
 type deployRecorderRow struct{ repo, program string }
 type deployRecorderOwner struct{ service, session string }
 
@@ -108,6 +143,13 @@ func ParseDeployRecorderRows(value string) (DeployRecorderRows, error) {
 func (rows DeployRecorderRows) allows(actor model.Actor, repo, program string) bool {
 	owner, ok := rows[deployRecorderRow{repo, program}]
 	return ok && actor.Proven && actor.Service != nil && *actor.Service == owner.service && actor.ID == owner.session
+}
+
+func (rows DeployRecorderRows) refusal(actor model.Actor, repo, program string) error {
+	if actor.Credential != nil && actor.Credential.DeploysOnly && !rows.allows(actor, repo, program) {
+		return errorf(apicode.DeploysOnlyToken, "the deploy token cannot record this repository and program")
+	}
+	return nil
 }
 
 func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
@@ -156,32 +198,25 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
-	if !deployProgram.MatchString(input.Program) || !commitid.Valid(input.Commit) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be "+commitid.Words)
+	if err := deployBuildRefusal(input.Program, input.Commit); err != nil {
+		return displaymodel.Deploy{}, false, err
 	}
-	if actor.Credential != nil && actor.Credential.DeploysOnly && !s.deps.DeployRecorderRows.allows(actor, repo, input.Program) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeploysOnlyToken, "the deploy token cannot record this repository and program")
+	if err := s.deps.DeployRecorderRows.refusal(actor, repo, input.Program); err != nil {
+		return displaymodel.Deploy{}, false, err
 	}
-	if input.Generation != nil && !validDeployGeneration(*input.Generation) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "generation must be an integer of 1 or more")
-	}
-	if input.ImageDigest != nil && !deployImageDigest.MatchString(*input.ImageDigest) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "image_digest must be sha256: and 64 lowercase hexadecimal characters")
+	if err := deployProvenanceRefusal(input.Generation, input.ImageDigest); err != nil {
+		return displaymodel.Deploy{}, false, err
 	}
 	warnOfALoneCR(r, "url", input.URL)
 	if input.ConfigFingerprint != nil {
 		warnOfALoneCR(r, "config_fingerprint", *input.ConfigFingerprint)
 	}
-	if input.ConfigFingerprint != nil && !validDeployFingerprint(*input.ConfigFingerprint) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "config_fingerprint must be 1 to %d characters", deployFingerprintMax)
+	if err := deployFingerprintRefusal(input.ConfigFingerprint); err != nil {
+		return displaymodel.Deploy{}, false, err
 	}
-	now := s.clock().Now().UTC()
-	deployedAt := now
-	if input.DeployedAt != nil {
-		deployedAt = input.DeployedAt.UTC()
-	}
-	if deployedAt.After(now.Add(5 * time.Minute)) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "deployed_at must not be more than five minutes in the future")
+	deployedAt, err := deployTimeOf(input.DeployedAt, s.clock().Now().UTC())
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
 	}
 	pool, err := s.readyPool()
 	if err != nil {
@@ -199,15 +234,19 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if repeated {
 		return stored, false, nil
 	}
-	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, repo, input.Commit)
+	return s.recordNewDeploy(ctx, record)
+}
+
+func (s *server) recordNewDeploy(ctx context.Context, record displaymodel.Deploy) (displaymodel.Deploy, bool, error) {
+	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, record.Repo, record.Commit)
 	if readErr == nil && !held {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployCommitUnknown, "the repository holds no such commit")
 	}
 	// As refuseUnknownCommit does, refuse a proof of absence, not a read that failed.
 	if readErr != nil {
-		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
+		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", record.Repo, "commit", record.Commit, "error", readErr)
 	}
-	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.deps.Events, record)
+	deploy, created, err := delivery.RecordDeploy(ctx, s.deps.Store.Pool, s.deps.Events, record)
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}
