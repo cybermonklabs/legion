@@ -501,15 +501,12 @@ func jsonTypeName(value any) string {
 }
 
 func alwaysWrittenFields(value any) []string {
-	structure := reflect.TypeOf(value)
 	var names []string
-	for index := range structure.NumField() {
-		tag := structure.Field(index).Tag.Get("json")
-		name, _, _ := strings.Cut(tag, ",")
-		if name == "-" || openAPIOmitsEmpty(tag) {
+	for key, field := range openAPIObjectFields(reflect.TypeOf(value)) {
+		if openAPIOmitsEmpty(field.Tag.Get("json")) {
 			continue
 		}
-		names = append(names, name)
+		names = append(names, key.Field)
 	}
 	return names
 }
@@ -711,6 +708,33 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 				problems := mainShapeProblems(dropped, mainShape, "edges")
 				if !slices.ContainsFunc(problems, func(problem string) bool { return strings.HasPrefix(problem, row.want) }) {
 					t.Errorf("an answer without %s departs from main's by %q, want a problem that says %q", row.name, problems, row.want)
+				}
+			})
+		}
+		type promoted struct {
+			Required string `json:"required"`
+			Optional string `json:"optional,omitzero"`
+		}
+		for name, zero := range map[string]any{
+			"an edge": graphEdgeRead{},
+			"a node":  model.GraphNode{},
+			"a struct that embeds a required and an optional field": struct {
+				promoted
+				Direct string `json:"direct"`
+			}{},
+		} {
+			t.Run("the fields always written of "+name, func(t *testing.T) {
+				raw, err := json.Marshal(zero)
+				if err != nil {
+					t.Fatalf("encode the zero value: %v", err)
+				}
+				var encoded map[string]any
+				if err := json.Unmarshal(raw, &encoded); err != nil {
+					t.Fatalf("decode the zero value %s: %v", raw, err)
+				}
+				got := slices.Sorted(slices.Values(alwaysWrittenFields(zero)))
+				if want := slices.Sorted(maps.Keys(encoded)); !slices.Equal(got, want) {
+					t.Errorf("alwaysWrittenFields names %q, and the encoder writes %q for the zero value", got, want)
 				}
 			})
 		}
