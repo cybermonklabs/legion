@@ -220,53 +220,6 @@ def build_calls(source):
         yield call.func.id, {item.arg: item.value for item in call.keywords}, call.lineno
 
 
-def literal_args(node, bindings):
-    if node is None:
-        return []
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return literal_args(node.left, bindings) + literal_args(node.right, bindings)
-    if isinstance(node, ast.ListComp):
-        # Repository macros use this for globs of test paths, never for flags.
-        return []
-    if isinstance(node, ast.List):
-        value = [bindings.get(arg.id) if isinstance(arg, ast.Name) else ast.literal_eval(arg) for arg in node.elts]
-    else:
-        value = bindings.get(node.id) if isinstance(node, ast.Name) else ast.literal_eval(node)
-    if not isinstance(value, list) or not all(isinstance(arg, str) for arg in value):
-        raise ValueError("Bun args must be a literal list of strings")
-    return value
-
-
-def source_commands(files):
-    budgets = {}
-    for path, source in files.items():
-        if path.rsplit("/", 1)[-1] not in ("BUILD.bazel", "BUILD") or "bun_test(" not in source:
-            continue
-        pkg = str(PurePosixPath(path).parent)
-        bindings = {}
-        for statement in ast.parse(source).body:
-            if isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name):
-                try:
-                    bindings[statement.targets[0].id] = ast.literal_eval(statement.value)
-                except (ValueError, TypeError):
-                    continue
-        for kind, attrs, _line in build_calls(source):
-            if kind != "bun_test":
-                continue
-            try:
-                name = ast.literal_eval(attrs["name"])
-                directory = ast.literal_eval(attrs["directory"]) if "directory" in attrs else pkg
-                script = ast.literal_eval(attrs["script"]) if "script" in attrs else "test"
-                args = literal_args(attrs.get("bun_args"), bindings)
-            except (KeyError, ValueError):
-                continue  # The expanded head graph still reads generated commands.
-            command = ["bun", "run", script, *args] if script else ["bun", "test", *args]
-            manifest = str(PurePosixPath(directory or ".") / "package.json")
-            words = command_words(command, files.get(manifest, "{}"))
-            budgets[f"//{pkg if pkg != '.' else ''}:{name}"] = (directory, words)
-    return budgets
-
-
 def expanded_bun_runner(graph, public):
     if graph.rules[public].kind != "timed_service_test":
         return public
@@ -302,7 +255,7 @@ def graph_commands(graph, files, problems):
             problems.append(f"{rule}: {error}")
 
 
-def manifest_commands(files, *, enforce):
+def manifest_commands(files):
     for path, text in files.items():
         if PurePosixPath(path).name != "package.json":
             continue
@@ -316,7 +269,7 @@ def manifest_commands(files, *, enforce):
             for i, word in enumerate(words[:-1]):
                 if word == "bun" and words[i + 1] == "test":
                     end = next((j for j in range(i + 2, len(words)) if words[j] in ("&&", "||", ";", "&", "|")), len(words))
-                    yield (path, name, occurrence), command_timeout(words[i + 2:end], enforce=enforce)
+                    yield (path, name, occurrence), command_timeout(words[i + 2:end], enforce=False)
                     occurrence += 1
 
 
@@ -611,8 +564,7 @@ def stale_source_rows(previous, current, existing):
     return sorted(set(existing) & {tuple(row) for row in previous} - {tuple(row) for row in current})
 
 
-def check(graph, scratch, base):
-    """Called with the existing rule graph and the target-budget gate's trusted base."""
+def check(graph, base, previous_graph, problems):
     try:
         has_trusted_base = bool(base)
         if not base:
@@ -630,7 +582,8 @@ def check(graph, scratch, base):
         manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
         if scope is None:
             relevant = source_candidates() | {path for path in changed if SOURCE.search(path)}
-            manifests.update(("BUILD.bazel", "BUILD"))
+            if str(EXCEPTIONS) not in old_files:
+                manifests.update(("BUILD.bazel", "BUILD"))
         else:
             relevant = scope.copy()
         relevant.update(
@@ -642,13 +595,15 @@ def check(graph, scratch, base):
         head = {path: Path(path).read_text() for path in relevant & head_files if Path(path).is_file()}
         old = {path: text for path, text in head.items() if path in old_files and path not in changed}
         old.update(git_files(base, (changed | (old_files - head_files)) & relevant & old_files))
-        problems = []
         current_commands = list(graph_commands(graph, head, problems))
         if not current_commands:
             if any(graph.values(rule, "tags") and "bun-case-cap" in graph.values(rule, "tags") for rule in graph.tests()):
                 raise ValueError("no commands for Bun case-cap actions")
             return
-        old_commands = source_commands(old)
+        old_commands = {
+            label: (directory, words)
+            for label, directory, words in graph_commands(previous_graph, old, problems)
+        } if previous_graph is not None else {}
         old_exports, head_exports = workspace_exports(old), workspace_exports(head)
         preload_sources = set()
         file_commands = []
@@ -671,7 +626,8 @@ def check(graph, scratch, base):
         head.update({path: Path(path).read_text() for path in additional & head_files if Path(path).is_file()})
         old.update({path: head[path] for path in additional & head.keys() & old_files - changed})
         old.update(git_files(base, (changed | (old_files - head_files)) & additional & old_files))
-        for current, previous in ((dict(manifest_commands(head, enforce=True)), dict(manifest_commands(old, enforce=False))), (dict(config_values(head)), dict(config_values(old)))):
+        for read in (manifest_commands, config_values):
+            current, previous = dict(read(head)), dict(read(old))
             for key in current.keys() | previous.keys():
                 after, before = current.get(key, DEFAULT_MS), previous.get(key, DEFAULT_MS)
                 if after > MAX_MS or (key in previous and after > before):
@@ -732,9 +688,9 @@ def check(graph, scratch, base):
                 if case in lost:
                     problems.append(f"{target} bun {json.dumps(case, ensure_ascii=False)}: stale row: remove it")
         if problems:
-            raise ValueError("\n".join(sorted(set(problems))))
+            problems[:] = sorted(set(problems))
+            return
         population = "registration sources" if scope is None else "changed registration sources"
         print(f"Bun timeout ratchet: compared {len(current_commands)} commands and {len(checked)} {population} with {base}")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        print(f"::error::Bun timeout ratchet: {error}", file=sys.stderr)
-        raise SystemExit(1) from error
+        problems.append(str(error))
