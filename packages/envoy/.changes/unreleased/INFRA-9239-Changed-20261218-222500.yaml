@@ -8,7 +8,8 @@ body: |-
   required-set read hashes `ci.yaml` in the repository's own object format, SHA-1 or SHA-256, taken
   from the id it is compared with, and refuses an id of neither.
   The count-filters checks declare Dispatch's contrast-type inputs through the existing design
-  filegroup. The Sign-ins wording-only test is removed; sign-in and revoke behavior tests remain.
+  filegroup. Sign-ins confirmation, decline and accepted-revoke behavior is checked without pinning
+  wording; the incidental wording test is removed.
   The Inbox keeps its list mounted when the last row is dismissed, so focus follows the list's
   visibility. Phone composer tests await the loaded dialog, and Agents round-trip tests await
   the committed Inbox before returning.
