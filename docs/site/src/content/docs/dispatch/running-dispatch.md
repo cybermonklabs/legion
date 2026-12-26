@@ -507,7 +507,8 @@ order:
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
   `pass document-search-fill`, `pass session-titles-fill`, `pass version-counts-fill` (while
-  this build's receipt is missing), `pass issue-sessions-fill` (while its progress row remains or
+  this build's receipt is missing), `pass task-run-starts-fill` (while this build's receipt is
+  missing), `pass issue-sessions-fill` (while its progress row remains or
   its table is missing, with or without a dashboard build), `pass agent-projection-fill`,
   `pass user-agent-unread-fill`, `pass comment-anchor-artifacts-fill` and
   `pass comment-scope-facts-fill` (each while this build's receipt is missing),
@@ -1388,8 +1389,8 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `document_search` fill, the `session_titles` fill, the
-   `artifact_version_counts` fill, the `issue_sessions` fill, the agents projection fill
-   (`agent_activity` and `agent_roster`), the `user_agent_unread` fill, the
+   `artifact_version_counts` fill, the task run starts fill, the `issue_sessions` fill,
+   the agents projection fill (`agent_activity` and `agent_roster`), the `user_agent_unread` fill, the
    `comment_anchor_artifacts` fill, the `comment_scope_facts` fill, the decisions step's first phase, the
    parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
