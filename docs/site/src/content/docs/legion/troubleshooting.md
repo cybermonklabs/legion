@@ -2215,15 +2215,25 @@ These arrive as comments on the Dispatch issue:
   from that head leaves it undecided until the new head arrives. The remedy is the reviewer's
   approval of the head itself, which ends the round once the record reaches that head and GitHub
   reports that head one the issue may advance on.
+- **A review round whose pull request has already merged.** The reviewer submits its review of the
+  task's own pull request with `submit_review` as for an open one, and the daemon posts it at the
+  merged head its record holds. An approval an earlier round submitted does not decide this one, so
+  the reviewer submits its approval again, which ends the round. After a `request_changes`, Legion
+  sends nothing back and tells the reviewer to complete its step; that completion is taken even
+  where the reviewer had completed before, and records a defect of the issue for its next change.
+  Send no `failed_tasks` with it where the step reads no other task's work.
 - **A later review round reads the whole change, or from an older commit.** The reviewer's task of
   a later round names `Last reviewed commit: <sha>`, and the reviewer reads the difference from that
   commit to the head. A review moves that commit only when it is the reviewer's own (the daemon
   recorded it from the reviewer's `submit_review` under the reviewer's claim), the reviewer's phase
   row holds the task of an entry, and the entry the daemon recorded with the review, the claim's
-  entry when it was submitted, is the entry on that row. A review recorded at another entry, such
-  as a review of a round before a new generation or a carried hand-over's promotion entered the
-  reviewer again, decides its round as any other and leaves the commit where it stands; so does a
-  person's review. The next round then reads from an older commit, or the whole change where none
+  entry when it was submitted, is the entry on that row. A review recorded at another entry whose
+  submission reached the daemon after the standing entry was raised, such as one a carried reviewer
+  submits before its claim serves the new entry, decides its round as any other and leaves the commit
+  where it stands; so does a person's review. One whose submission reached the daemon before the
+  standing entry was raised, at another entry, decides nothing, even if the daemon posted it after,
+  such as a submission still in flight when its task entered
+  reviewing again. The next round then reads from an older commit, or the whole change where none
   stands, and a new generation clears the commit, so its first round reads the whole change. The
   `submittedReviews` that `read_record` lists show the entry and head of each review of the
   reviewer's.

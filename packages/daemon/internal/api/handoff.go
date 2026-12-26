@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -303,6 +304,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return key
 	}
 	eventID := completionKey(pass)
+	if decision := position.roleRow(role).Decision; record.IssueMerged(position.pullRequest) && decision != nil && decision.State == coreworkflow.DecisionChangesRequested {
+		eventID += fmt.Sprintf(":rejected:%d", decision.ReviewID)
+	}
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
