@@ -22,7 +22,7 @@ import (
 )
 
 const controlPerson = "policy-gate-control@example.invalid"
-const controlGroup = "policy-gate@example.invalid"
+const controlGroupBase = "policy-gate@example.invalid"
 
 var repositoryEquality = regexp.MustCompile(`context\.target\.repository == GitHubRepository::("[^"/]+/[^"/]+")`)
 var requesterPerson = regexp.MustCompile(`\bprincipal in \[Person::"(?:[^"\\]|\\.)*"`)
@@ -558,8 +558,9 @@ func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev
 	applied := loader.ApplyProfiles(sources)
 	out := base
 	out.Sources = withControlEntry(base.Sources, name, sources.Secrets[name])
-	out.Owners = withControlEntry(base.Owners, name, record.GroupPrefix+controlGroup)
-	out.Groups = controlGroups{base.Groups}
+	group := controlGroupAddress(base)
+	out.Owners = withControlEntry(base.Owners, name, record.GroupPrefix+group)
+	out.Groups = controlGroups{base: base.Groups, group: group}
 	out.AppIDs = withControlEntry(base.AppIDs, name, appID)
 	out.Served = func(credential string) bool {
 		return credential == name || base.Served != nil && base.Served(credential)
@@ -592,17 +593,23 @@ func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev
 	return out, name, account, nil
 }
 
-// controlGroups answers for the control App's owner group, which the gate reads as a group with no
-// members, and passes every other name to the group source the gate was given. It carries that
-// source's reads too, so a control run reads the groups that the run beside it reads.
-type controlGroups struct{ base record.Groups }
+// controlGroups answers for the witness App's owner group, as a group that was read and lists
+// nobody, and passes every other name to the group source the gate was given. The control
+// comparisons ask Membership alone; the reader methods serve a Run on the witness's own inputs.
+type controlGroups struct {
+	base  record.Groups
+	group string
+}
 
 func (g controlGroups) Membership(group, login string) (bool, bool) {
-	if group == controlGroup {
+	if group == g.group {
 		return false, true
 	}
 	if g.base == nil {
-		return false, false
+		// No source at all admits nobody to a group, which is how policy.Set.Groups reads its
+		// own nil. A base that has a source keeps its answer, so a group it has not read stays
+		// unread here.
+		return false, true
 	}
 	return g.base.Membership(group, login)
 }
@@ -612,9 +619,12 @@ func (g controlGroups) reader() (gateGroupReader, bool) {
 	return reader, ok
 }
 
+// Want leaves the witness's group out: Members answers for it, so a directory read would be for a
+// group that exists only here. controlGroupAddress picks a group the inputs do not name, so no
+// configured group is left out. The copy keeps the caller's slice, which readGroups reads again.
 func (g controlGroups) Want(names []string) {
 	if reader, ok := g.reader(); ok {
-		reader.Want(names)
+		reader.Want(slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == g.group }))
 	}
 }
 
@@ -631,13 +641,36 @@ func (g controlGroups) WaitReads(ctx context.Context) {
 }
 
 func (g controlGroups) Members(name string) ([]string, bool) {
-	if name == controlGroup {
+	if name == g.group {
 		return nil, true
 	}
 	if reader, ok := g.reader(); ok {
 		return reader.Members(name)
 	}
 	return nil, false
+}
+
+// controlGroupAddress picks the witness App's owner group against the groups the inputs name, so
+// that the wrapper answers for no group the deployment configured.
+func controlGroupAddress(base Inputs) string {
+	named := map[string]bool{}
+	if base.Set != nil {
+		for _, group := range base.Set.GroupNames() {
+			named[group] = true
+		}
+	}
+	for _, owner := range base.Owners {
+		if group, ok := record.GroupOf(policy.CanonicalConversionOwner(owner)); ok {
+			named[group] = true
+		}
+	}
+	if base.PersonGroup != "" {
+		named[base.PersonGroup] = true
+	}
+	for _, group := range base.RosterGroups {
+		named[group] = true
+	}
+	return unusedPrincipal(controlGroupBase, named)
 }
 
 func controlOperationBinding(out *Inputs, name, owner string, bindings map[string]config.AppOperationBinding, credentials []policyrev.CredentialRow) (caller, boundOwner string) {

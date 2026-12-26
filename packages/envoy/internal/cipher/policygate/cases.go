@@ -22,30 +22,53 @@ type gateGroupReader interface {
 	Members(string) ([]string, bool)
 }
 
+// readGroups reads every group the serving broker reads, so that the gate's reader holds what
+// Current's reload holds, and reports as unknown only the groups this comparison uses: the ones
+// a converted policy references, the roster's, and the owner and requester paths of the App
+// secrets, profiles and access words the gate compares. A group that only a secret of another
+// kind names is read for that parity alone, and no comparison asks about it, so not reading it
+// hides nothing from this gate.
 func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *Report) []string {
-	names := in.Set.GroupNames()
+	var compared []string
 	for _, name := range policyGroups {
 		if address, ok := record.GroupOf(name); ok {
-			names = append(names, address)
+			compared = append(compared, address)
 		}
 	}
 	for name, owner := range in.Owners {
 		if group, ok := record.GroupOf(policy.CanonicalConversionOwner(owner)); ok && policy.ActsAsGitHubApp(in.Sources[name].Type()) {
-			names = append(names, group)
+			compared = append(compared, group)
+		}
+	}
+	for _, secret := range in.Set.Secrets {
+		if !policy.ActsAsGitHubApp(secret.Type()) {
+			continue
+		}
+		if group, ok := record.GroupOf(secret.Owner); ok {
+			compared = append(compared, group)
+		}
+		_, _, listed := policy.SplitRequesters(secret.Requesters)
+		for _, entry := range listed {
+			if group, ok := record.GroupOf(entry); ok {
+				compared = append(compared, group)
+			}
 		}
 	}
 	if in.PersonGroup != "" {
-		names = append(names, in.PersonGroup)
+		compared = append(compared, in.PersonGroup)
 	}
-	names = append(names, in.RosterGroups...)
+	compared = append(compared, in.RosterGroups...)
+	slices.Sort(compared)
+	compared = slices.Compact(compared)
+	names := append(slices.Clone(compared), in.Set.GroupNames()...)
 	slices.Sort(names)
 	names = slices.Compact(names)
 	reader, ok := in.Groups.(gateGroupReader)
 	if !ok {
-		// With no directory the gate reads no membership at all, so a group that a policy, an
-		// owner or the roster names is as unknown here as one whose read failed below.
+		// With no directory the gate reads no membership at all, so a group a comparison
+		// consults is as unknown here as one whose read failed below.
 		report.Sources["groups"] = 0
-		for _, name := range names {
+		for _, name := range compared {
 			report.Unknown = append(report.Unknown, "group:"+name)
 		}
 		return nil
@@ -55,10 +78,12 @@ func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *R
 	reader.WaitReads(ctx)
 	var people []string
 	for _, name := range names {
-		if members, fresh := reader.Members(name); fresh {
+		members, fresh := reader.Members(name)
+		switch {
+		case fresh:
 			report.Sources["groups"]++
 			people = append(people, members...)
-		} else {
+		case slices.Contains(compared, name):
 			report.Unknown = append(report.Unknown, "group:"+name)
 		}
 	}

@@ -5,12 +5,18 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 const (
 	gateOwnerGroup  = "owners@example.com"
 	gatePolicyGroup = "policy@example.com"
+	gateRosterGroup = "roster@example.com"
+	gateTeamGroup   = "sre@example.com"
 )
 
 // groupsOnlyFixture is the records-only gate (BROKER_POLICY_GATE_PERSONS=records): no directory
@@ -112,4 +118,47 @@ func (d fixtureDirectory) WaitReads(context.Context) {}
 func (d fixtureDirectory) Members(group string) ([]string, bool) {
 	members, read := d.groups[group]
 	return members, read
+}
+
+// The gate reports as unknown the groups its own comparison uses: a group a converted policy
+// references, the roster's, and the owner and requester paths of the App secrets it compares. A
+// records-mode deployment also serves group-owned secrets of other kinds, whose groups the
+// serving broker reads and this gate never asks about: one of those must not turn records mode
+// permanently red. The App here carries a token-value profile, so no installations path is
+// exercised by this fixture.
+func TestRecordsModeBlocksOnlyOnAGroupTheComparisonUses(t *testing.T) {
+	const requesterGroup = "requesters@example.com"
+	app := policytest.TypeSecret("FIRST_APP", requestOwner, policy.TierAgent, policy.TypeGitHubAppKMS, requestAppValue)
+	app.Tags[policy.TagGitHubOwners] = "acme"
+	app.Tags[policy.TagRequesters] = record.GroupPrefix + requesterGroup
+	app.Tags[policy.TagMaxGrant] = "1h"
+	stored := []memory.Secret{app, policytest.Secret("TEAM_TOKEN", record.GroupPrefix+gateTeamGroup, policy.TierAgent, "team-value")}
+	loader := policytest.Loader(memory.New(stored...))
+	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(
+		`{"name":"FIRST_APP_READ","source":"FIRST_APP","github":{"accounts":["acme"],"repositories":["acme/widgets"],"permissions":{"metadata":"read"},"value":"token"}}`))
+	raw, err := loader.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := loader.ApplyProfiles(raw)
+	if !slices.Contains(set.GroupNames(), gateTeamGroup) || !slices.Contains(set.GroupNames(), requesterGroup) {
+		t.Fatalf("fixture serves %v; want the non-App group and the App's requester group, refused %+v", set.GroupNames(), raw.Refused)
+	}
+	in := Inputs{
+		Inputs:       cedarconvert.Inputs{Set: set, Sources: raw.Secrets, Owners: map[string]string{"FIRST_APP": record.GroupPrefix + gateOwnerGroup}},
+		RosterGroups: []string{gateRosterGroup},
+	}
+	report := Report{Sources: map[string]Count{}}
+	readGroups(t.Context(), in, []string{record.GroupPrefix + gatePolicyGroup}, &report)
+	for _, want := range []string{gatePolicyGroup, gateRosterGroup, gateOwnerGroup, requesterGroup} {
+		if !slices.Contains(report.Unknown, "group:"+want) {
+			t.Fatalf("the comparison uses %s and did not report it: %v", want, report.Unknown)
+		}
+	}
+	if slices.Contains(report.Unknown, "group:"+gateTeamGroup) {
+		t.Fatalf("a group only a non-App secret names blocked the gate: %v", report.Unknown)
+	}
+	if report.ExitCode() != 3 {
+		t.Fatalf("a nonempty database with a required unknown must exit 3, got %d", report.ExitCode())
+	}
 }

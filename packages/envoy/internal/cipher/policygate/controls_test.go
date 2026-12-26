@@ -8,8 +8,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
 	"github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 func TestPolicyGateEachControlProducesADifference(t *testing.T) {
@@ -204,5 +206,52 @@ func requirePolicyGateControls(t *testing.T, got Report, requireFallback bool) {
 	want := []string{"widen-repository", "widen-account", "use-target", "change-requester", "admit-unseen-outsider", "automatic-to-owner-approval", "skip-pre-conversion-evaluation", "omit-request-profile", "change-installation", "change-mint-permission", "refuse-readable-pair"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("controls = %v, want %v", names, want)
+	}
+}
+
+// The control's instrument must read as the gate's. A gate with no group source admits nobody to
+// a group, which is how policy.Set.Groups documents its own nil; a source that has not read a
+// group must keep answering that it has not, since Cedar answers requester-group-unread for an
+// unread group and no-policy-permits for one that admits nobody.
+func TestControlGroupsTakeTheGateReadingOfASourceAndOfNone(t *testing.T) {
+	var none controlGroups
+	if listed, fresh := none.Membership(gateTeamGroup, requestOwner); listed || !fresh {
+		t.Fatalf("with no source: listed %t, fresh %t; want not a member, read", listed, fresh)
+	}
+	unread := controlGroups{base: groupstest.New()}
+	if listed, fresh := unread.Membership(gateTeamGroup, requestOwner); listed || fresh {
+		t.Fatalf("a group the source has not read: listed %t, fresh %t; want unread", listed, fresh)
+	}
+}
+
+// Every other identity the witness adds is picked against the deployment's own names, and its
+// owner group is too: the wrapper answers for that group before the source beneath it, so a
+// group the deployment configured must not be the one it answers for.
+func TestControlWitnessTakesAGroupTheDeploymentDoesNotName(t *testing.T) {
+	directory := groupstest.New()
+	directory.Set(controlGroupBase, requestOwner)
+	base := Inputs{
+		Inputs: cedarconvert.Inputs{Owners: map[string]string{"THEIR_APP": record.GroupPrefix + controlGroupBase}},
+		Groups: directory,
+	}
+	out, name, _, err := addControlWitness(t.Context(), base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out.Owners[name]; got == record.GroupPrefix+controlGroupBase {
+		t.Fatalf("the witness took the group the deployment names: %s", got)
+	}
+	if got := out.Owners["THEIR_APP"]; got != record.GroupPrefix+controlGroupBase {
+		t.Fatalf("the deployment's own owner changed: %s", got)
+	}
+	groups, ok := out.Groups.(controlGroups)
+	if !ok || record.GroupPrefix+groups.group != out.Owners[name] {
+		t.Fatalf("the wrapper answers for %+v, not for the witness's own group %s", out.Groups, out.Owners[name])
+	}
+	if listed, fresh := groups.Membership(controlGroupBase, requestOwner); !listed || !fresh {
+		t.Fatalf("the deployment's group was answered here, not by its directory: listed %t, fresh %t", listed, fresh)
+	}
+	if listed, fresh := groups.Membership(groups.group, requestOwner); listed || !fresh {
+		t.Fatalf("the witness's own group: listed %t, fresh %t; want not a member, read", listed, fresh)
 	}
 }
