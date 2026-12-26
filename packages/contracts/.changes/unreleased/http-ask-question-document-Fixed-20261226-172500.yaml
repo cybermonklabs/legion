@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The HTTP Ask schema accepts the existing question document as a document id, null, or an absent field. Written ask events still refuse this reader-only metadata.
+time: 2026-12-26T17:25:00Z
+custom:
+  Issue: INFRA-8489
