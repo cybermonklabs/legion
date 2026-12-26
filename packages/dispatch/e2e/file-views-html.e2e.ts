@@ -245,7 +245,8 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
         ? `direct page.goto: response=${directNavigation.value?.status() ?? "none"}`
         : `direct page.goto navigation failed: ${String(directNavigation.reason)}`
     );
-    observations.push(`after new-tab navigation pages=${JSON.stringify(await snapshotPages())}`);
+    const afterNewTab = await snapshotPages();
+    observations.push(`after new-tab navigation pages=${JSON.stringify(afterNewTab)}`);
     await page.evaluate((href) => {
       const link = document.createElement("a");
       link.textContent = "Open file page address";
@@ -273,7 +274,8 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
         ? "link click completed"
         : `link click failed: ${String(clickedAction.reason)}`
     );
-    observations.push(`after link click pages=${JSON.stringify(await snapshotPages())}`);
+    const afterClick = await snapshotPages();
+    observations.push(`after link click pages=${JSON.stringify(afterClick)}`);
 
     // Also use page.goto on the already initialized application tab, as the verification names.
     const [sameTabDownload, sameTabNavigation] = await Promise.allSettled([
@@ -295,13 +297,17 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
         ? `same-tab page.goto: response=${sameTabNavigation.value?.status() ?? "none"}`
         : `same-tab page.goto navigation failed: ${String(sameTabNavigation.reason)}`
     );
-    observations.push(`after same-tab navigation pages=${JSON.stringify(await snapshotPages())}`);
+    const afterSameTab = await snapshotPages();
+    observations.push(`after same-tab navigation pages=${JSON.stringify(afterSameTab)}`);
     console.log(`file-page download comparison: ${observations.join("; ")}`);
     if (
       directDownload.status !== "fulfilled" ||
       clickedDownload.status !== "fulfilled" ||
       clickedAction.status !== "fulfilled" ||
-      sameTabDownload.status !== "fulfilled"
+      sameTabDownload.status !== "fulfilled" ||
+      [...afterNewTab, ...afterClick, ...afterSameTab].some(
+        (state) => "error" in state || state.syntheticReady !== null
+      )
     ) {
       throw new Error(`page-address download did not complete: ${observations.join("; ")}`);
     }
