@@ -102,7 +102,7 @@ type ArchitectStall struct {
 const AgentDecisionNotice NoticeKind = "agent-decision"
 
 func NoticePerClaim(kind NoticeKind) bool {
-	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
+	return kind == TreeStalledNotice
 }
 
 // A kind this release retired: nothing here queues one, and a row of one that an earlier release

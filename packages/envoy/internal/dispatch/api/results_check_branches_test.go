@@ -46,45 +46,87 @@ func requireBranchCheck(t *testing.T, phase string, check displaymodel.CheckBloc
 	slices.Sort(tested)
 	if !slices.Equal(compared, bases) || !slices.Equal(tested, subjects) || check.ComparedNothing != reason ||
 		check.PassStands.Answer != answer || check.PassStands.Reason != reason {
-		t.Errorf("%s, check %s: compared %v (%q), subjects %v, pass_stands %q (%q); want compared %v (%q), subjects %v, pass_stands %q (%q)",
-			phase, check.BlockID, compared, check.ComparedNothing, tested, check.PassStands.Answer, check.PassStands.Reason, bases, reason, subjects, answer, reason)
+		t.Errorf("%s, check %s: compared %v (%q), subjects %+v, pass_stands %q (%q); want compared %v (%q), subjects at %v, pass_stands %q (%q)",
+			phase, check.BlockID, compared, check.ComparedNothing, check.PassStands.Subjects, check.PassStands.Answer, check.PassStands.Reason, bases, reason, subjects, answer, reason)
 	}
 }
 
 func TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches(t *testing.T) {
 	t.Parallel()
-	rig := newHeadRuleRig(t)
 	text := ciCheckBlock("part", `branches="`+partRef+`"`) + "\n" + ciCheckBlock("whole", "")
-	if w := uploadVerification(t, rig.handler, rig.issue, text); w.Code != http.StatusCreated {
-		t.Fatalf("write verification.md: status %d: %s", w.Code, w.Body)
-	}
-	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, nil)
-	writeBranchCheckHead(t, rig, 2, wholeIssueRef, ciJobHead, nil)
-	recordStored(t, rig.handler, rig.issue, "part", ciJobCommit)
-	recordStored(t, rig.handler, rig.issue, "whole", ciJobHead)
+	rig := newCheckStatesRig(t, text)
+	heads := headRuleRig{database: rig.database, issue: rig.issue}
+	writeBranchCheckHead(t, heads, 1, partRef, ciJobCommit, nil)
+	writeBranchCheckHead(t, heads, 2, wholeIssueRef, ciJobHead, nil)
+	eachHeadResult(t, rig.handler, rig.issue, "part", "tester", "pass", ciJobCommit)
+	eachHeadResult(t, rig.handler, rig.issue, "whole", "tester", "pass", ciJobHead)
+	events := settleOwed(t, rig)
 
 	partCommits := []string{ciJobCommit}
 	wholeHead := []string{ciJobHead}
 	read := readResults(t, rig.handler, rig.issue)
 	requireBranchCheck(t, "both pull requests open", checkOf(t, read, "part"), partCommits, partCommits, "yes", "")
 	requireBranchCheck(t, "both pull requests open", checkOf(t, read, "whole"), wholeHead, wholeHead, "yes", "")
+	for _, want := range []struct{ check, head, otherHead string }{
+		{"part", ciJobCommit, ciJobHead},
+		{"whole", ciJobHead, ciJobCommit},
+	} {
+		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, want.head, want.check); !held || row.state != model.PassStandsYes {
+			t.Errorf("both pull requests open: %s at %s has state %q (present %t), want yes", want.check, want.head, row.state, held)
+		}
+		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, want.otherHead, want.check); held {
+			t.Errorf("both pull requests open: %s at %s has state %q/%q, want no state", want.check, want.otherHead, row.state, row.reason)
+		}
+	}
+	t.Run("state events while both pull requests are open", func(t *testing.T) {
+		states := slices.DeleteFunc(events, func(event checkStatesEvent) bool { return event.check() == "" })
+		wantEventSet(t, "the two passes", states,
+			stateWant{"part", ciJobCommit, "yes", ""}, stateWant{"whole", ciJobHead, "yes", ""})
+		for _, event := range states {
+			if event.Issue != rig.issue || event.Payload.Repo != ciJobRepository {
+				t.Errorf("state event %s, want issue %s in %s", event.line(), rig.issue, ciJobRepository)
+			}
+		}
+	})
 
 	partMerged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, &partMerged)
+	writeBranchCheckHead(t, heads, 1, partRef, ciJobCommit, &partMerged)
 	read = readResults(t, rig.handler, rig.issue)
 	requireBranchCheck(t, "part merged", checkOf(t, read, "part"), partCommits, partCommits, "yes", "")
 	requireBranchCheck(t, "part merged", checkOf(t, read, "whole"), wholeHead, wholeHead, "yes", "")
 
 	wholeMerged := partMerged.Add(time.Hour)
-	writeBranchCheckHead(t, rig, 2, wholeIssueRef, finalHead, &wholeMerged)
-	recordStored(t, rig.handler, rig.issue, "whole", finalHead)
+	writeBranchCheckHead(t, heads, 2, wholeIssueRef, finalHead, &wholeMerged)
 	read = readResults(t, rig.handler, rig.issue)
-	requireBranchCheck(t, "both pull requests merged", checkOf(t, read, "part"), partCommits, partCommits, "yes", "")
-	whole := checkOf(t, read, "whole")
-	requireBranchCheck(t, "both pull requests merged", whole, []string{finalHead}, []string{finalHead}, "yes", "")
-	if len(whole.PassStands.Subjects) == 1 && whole.PassStands.Subjects[0].Answer != model.PassStandsYes {
-		t.Errorf("whole's final head answer = %q, want yes", whole.PassStands.Subjects[0].Answer)
+	for _, want := range []struct {
+		check, head, answer, reason string
+		number                      int
+	}{
+		{"part", ciJobCommit, model.PassStandsYes, "", 1},
+		{"whole", finalHead, model.PassStandsNo, model.PassSubjectReasonNoResult, 2},
+	} {
+		check := checkOf(t, read, want.check)
+		bases, subjects := check.ComparedWith, check.PassStands.Subjects
+		if len(bases) != 1 || bases[0].Commit != want.head || !bases[0].Merged ||
+			bases[0].PullRequest == nil || *bases[0].PullRequest != want.number ||
+			len(subjects) != 1 || subjects[0].Basis.Commit != want.head || !subjects[0].Basis.Merged ||
+			subjects[0].Basis.PullRequest == nil || *subjects[0].Basis.PullRequest != want.number ||
+			subjects[0].Answer != want.answer || subjects[0].Reason != want.reason {
+			t.Errorf("both merged without a new result: %s compares with %+v and has subjects %+v, want only merged pull request #%d at %s with %q/%q",
+				want.check, bases, subjects, want.number, want.head, want.answer, want.reason)
+		}
 	}
+
+	t.Run("a fresh pass at the whole pull request's final head", func(t *testing.T) {
+		recordStored(t, rig.handler, rig.issue, "whole", finalHead)
+		read := readResults(t, rig.handler, rig.issue)
+		requireBranchCheck(t, "both pull requests merged", checkOf(t, read, "part"), partCommits, partCommits, "yes", "")
+		whole := checkOf(t, read, "whole")
+		requireBranchCheck(t, "both pull requests merged", whole, []string{finalHead}, []string{finalHead}, "yes", "")
+		if len(whole.PassStands.Subjects) == 1 && whole.PassStands.Subjects[0].Answer != model.PassStandsYes {
+			t.Errorf("whole's final head answer = %q, want yes", whole.PassStands.Subjects[0].Answer)
+		}
+	})
 
 	t.Run("repository-qualified branches", checkQualifiedBranchesAcrossRepositories)
 }

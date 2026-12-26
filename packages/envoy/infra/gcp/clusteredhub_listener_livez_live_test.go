@@ -10,14 +10,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-func TestClusteredNatsHubListenerAnswersLivez(t *testing.T) {
-	t.Parallel()
+func checkClusteredNatsHubListenerLivez(t *testing.T, natsURL string) {
+	t.Helper()
 	binary := buildLiveListener(t)
-	_, natsURL := testnats.Start(t)
 	process, port := startLiveListener(t, "the listener", binary, natsURL)
 
 	answers := 0

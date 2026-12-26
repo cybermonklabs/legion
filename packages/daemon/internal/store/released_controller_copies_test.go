@@ -53,6 +53,9 @@ func TestNoMigrationAfterTheBaseDeletesAQueuedEscalationOrStallCopy(t *testing.T
 		t.Fatalf("the queue before the migrations holds %q, want the five rows seeded", before)
 	}
 
+	if len(afterTheBase) == 0 {
+		t.Fatal("no migrations to apply after the base")
+	}
 	for _, migration := range afterTheBase {
 		if _, err := st.apply(ctx, migration); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)

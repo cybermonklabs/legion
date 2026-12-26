@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    When a Dispatch read fails during plan or gate registration, the 502 refusal and daemon log
+    identify the failed request and its cause, such as an expired request deadline or an upstream
+    HTTP error status. If Dispatch supplies an invalid issue key or document ID, registration
+    reports the supplying read and omits the invalid value.
+    These diagnostics omit Dispatch's response body and authorization headers.
+time: 2026-12-25T05:12:21Z
+custom:
+    Issue: INFRA-3570

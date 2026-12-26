@@ -15,11 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -27,55 +25,10 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 	if r.supervisor == nil {
 		return errors.New("issue workspace check executor has no claim supervisor")
 	}
-	if _, ok := r.supervisor.deps.Runtime.(runtime.IssueReleaser); !ok {
+	if _, ok := r.supervisor.deps.Runtime.(runtime.IssueSuspender); !ok {
 		return nil
 	}
-	if payload.LeftPodClose() {
-		return r.checkLeftPodWorkspace(ctx, row, payload)
-	}
-	decision, err := r.trees.IssueReleaseCheck(ctx, r.project, row.Issue, row.ID)
-	if err != nil {
-		return err
-	}
-	switch decision.Act {
-	case store.ReleaseOver:
-		r.log.Info("outbox release workspace check finished without acting: the pod's release is over",
-			"row", row.ID, "issue", row.Issue)
-		return nil
-	case store.ReleaseCancel:
-		hold, why := releaseHold(decision.Cause)
-		return r.cancelRelease(ctx, row.Issue, payload.Tree, hold, why)
-	}
-	readAt := r.now().UTC()
-	work, failed := r.readIssueWorkspace(ctx, row.Issue, payload)
-	if readOtherPod(payload, work, failed) {
-		r.log.Info("outbox: the release's check read another pod than the one the release was marked over; the read is discarded and the release cancelled",
-			"issue", row.Issue, "role", payload.Role, "launcher", payload.Launcher, "markedPod", payload.PodUID,
-			"readPod", readPodOf(work, failed), "workspaceReadScope", shimwire.ReadScope(payload.AllHeads))
-		hold, why := releaseHold(store.ReleaseCauseOvertaken)
-		return r.cancelRelease(ctx, row.Issue, payload.Tree, hold, why)
-	}
-	read := r.checkRead(row.Issue, payload, readAt, work, failed)
-	if !read.clean() {
-		return r.declineRelease(ctx, row.Issue, row.ID, payload, !decision.SuspendsNoRole, read)
-	}
-	if err := r.trees.ForgetIdleDecline(ctx, r.project, row.Issue); err != nil {
-		return err
-	}
-	r.log.Info("outbox: the release read the issue's workspace and found nothing that no branch or tag on origin holds; the release goes on",
-		append([]any{"issue", row.Issue, "role", payload.Role, "launcher", payload.Launcher, "head", work.Head}, read.attrs()...)...)
-	return nil
-}
-
-func (r *outbox) checkRead(issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) workspaceRead {
-	read := workspaceRead{pod: readPod(payload, work, failed), at: readAt, work: work, err: failed, allHeads: payload.AllHeads}
-	if !payload.Launcher {
-		read.role = payload.Role
-		if read.pod == "" {
-			read.pod = livePod(r.supervisor.deps.Runtime, issue)
-		}
-	}
-	return read
+	return r.checkLeftPodWorkspace(ctx, row, payload)
 }
 
 func (r *outbox) readIssueWorkspace(ctx context.Context, issue string, payload record.IssueWorkspaceCheck) (runtime.WorkspaceWork, error) {
@@ -85,7 +38,7 @@ func (r *outbox) readIssueWorkspace(ctx context.Context, issue string, payload r
 			return runtime.WorkspaceWork{}, errors.New("the runtime cannot have the pod's launcher read the issue workspace")
 		}
 		return readWithMergedHeads(ctx, r.trees, r.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
-			return reader.PodWorkspaceWork(ctx, issue, payload.AllHeads, heads)
+			return reader.PodWorkspaceWork(ctx, issue, heads)
 		})
 	}
 	reader, ok := r.supervisor.deps.Runtime.(runtime.WorkspaceWorkReader)
@@ -198,7 +151,7 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 	var why string
 	if declines {
 		var err error
-		if decline, hold, why, err = r.declineFor(ctx, row.Issue, payload, !payload.Launcher, r.checkRead(row.Issue, payload, readAt, work, failed)); err != nil {
+		if decline, hold, why, err = r.declineFor(ctx, row.Issue, payload, readAt, work, failed); err != nil {
 			return err
 		}
 	}
@@ -267,46 +220,24 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 	})
 }
 
-func (r *outbox) declineFor(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, liveRoles bool, read workspaceRead) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
-	if noReader := noReaderOf(read.err); noReader != nil {
-		act, role := store.PodReleaseIdleRelease, payload.Role
-		if payload.LeftPodClose() {
-			act = store.PodReleaseLeftPodClose
-		}
+func (r *outbox) declineFor(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
+	if noReader := noReaderOf(failed); noReader != nil {
+		act, role := store.PodReleaseLeftPodClose, payload.Role
 		if payload.Launcher || role == "" {
 			role = claim.RoleArchitect
 		}
-		hold, why := declineHold(!liveRoles, read.work, read.err)
+		hold, why := declineHold(payload.Launcher, work, failed)
 		kept, err := r.supervisor.store.DeclinedWorkOf(ctx, r.project, issue, noReader.PodUID)
 		if err != nil {
 			return store.IdleReleaseDecline{}, hold, why, err
 		}
-		var covered bool
-		if act != store.PodReleaseLeftPodClose {
-			if covered, err = r.stopCoversRead(ctx, issue, noReader.PodUID); err != nil {
-				return store.IdleReleaseDecline{}, hold, why, err
-			}
-		}
-		decline, err := noReaderDecline(issue, role, act, read.at, noReader, kept, covered)
+		decline, err := noReaderDecline(issue, role, act, readAt, noReader, kept)
 		return decline, hold, why, err
 	}
-	if payload.AllHeads {
-		decline := silentKeptDecline(read.pod, read.at, read.work, read.err)
-		hold, why := declineHold(!liveRoles, read.work, read.err)
-		return decline, hold, why, nil
-	}
 	if payload.Launcher {
-		return r.keptDecline(ctx, issue, read.at, read.work, read.err)
+		return r.keptDecline(ctx, issue, readAt, work, failed)
 	}
-	return r.roleDecline(issue, payload, read)
-}
-
-func (r *outbox) stopCoversRead(ctx context.Context, issue, pod string) (bool, error) {
-	stops, err := r.supervisor.store.PauseStopPodsOf(ctx, r.dispatchProject, []string{issue})
-	if err != nil {
-		return false, fmt.Errorf("read the stops of %s's pauses for the notices of its pod %s that no path can read: %w", issue, pod, err)
-	}
-	return stops[issue].Merge(r.stopViewsOf(issue).owed).Covers(pod), nil
+	return r.roleDecline(issue, payload, readAt, work, failed)
 }
 
 func silentKeptDecline(pod string, at time.Time, work runtime.WorkspaceWork, failed error) store.IdleReleaseDecline {
@@ -367,8 +298,8 @@ func quotedEvidence(evidence []string) string {
 }
 
 func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, readAt time.Time, noReader *runtime.NoWorkspaceReaderError,
-	kept store.DeclinedWork, covered bool, facts ...string) (store.IdleReleaseDecline, error) {
-	toArchitect, toController := noReaderNotice(issue, act, noReader, kept, covered, facts...)
+	kept store.DeclinedWork, facts ...string) (store.IdleReleaseDecline, error) {
+	toArchitect, toController := noReaderNotice(issue, act, noReader, kept, facts...)
 	architect, err := record.NewOutboxRow(issue, record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: toArchitect}, readAt)
 	if err != nil {
 		return store.IdleReleaseDecline{}, fmt.Errorf("encode the architect's notice of %s's pod that no path can read: %w", issue, err)
@@ -388,7 +319,7 @@ func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, rea
 }
 
 func noReaderNotice(issue string, act store.PodReleaseAct, noReader *runtime.NoWorkspaceReaderError, kept store.DeclinedWork,
-	covered bool, facts ...string) (architect, controller string) {
+	facts ...string) (architect, controller string) {
 	parts := []string{
 		fmt.Sprintf("The daemon did not delete pod %s of %s. The workspace check for %s found no reader.",
 			noReader.PodUID, issue, podReleaseActWords(act)),
@@ -401,18 +332,10 @@ func noReaderNotice(issue string, act store.PodReleaseAct, noReader *runtime.NoW
 	if kept.Holds() {
 		parts = append(parts, keptWorkWords(kept))
 	}
-	if covered {
-		parts = append(parts, noReaderStopCoveredWords)
-	}
-	read, shows := strings.Join(parts, " "), noReaderCaseOf(noReader, kept, covered)
+	read, shows := strings.Join(parts, " "), noReaderCaseOf(noReader, kept)
 	return read + " " + noReaderArchitectSteps(issue, noReader.PodUID, shows),
 		read + " " + noReaderControllerSteps(issue, noReader.PodUID, shows)
 }
-
-const noReaderStopCoveredWords = "A project's pause stopped a role in this pod, so the disk can hold a commit on a head that no working copy and no bookmark reaches. " +
-	"So no person's confirmation lets the idle release, an update round or a launch delete this disk. " +
-	"Only a read of every head of the disk that finds nothing that origin lacks lets them take the pod. " +
-	"Until such a read, the pod stays until a close, a park or a linger of the tree, the end of a production check's look or a tree's teardown takes it."
 
 func noReaderFinding(noReader *runtime.NoWorkspaceReaderError) string {
 	if noReader.ShimRefused {
@@ -442,16 +365,10 @@ const (
 	noReaderKeptWork noReaderCase = iota
 	noReaderRefused
 	noReaderUnasked
-	noReaderStopCovered
-	noReaderStopCoveredWork
 )
 
-func noReaderCaseOf(noReader *runtime.NoWorkspaceReaderError, kept store.DeclinedWork, covered bool) noReaderCase {
+func noReaderCaseOf(noReader *runtime.NoWorkspaceReaderError, kept store.DeclinedWork) noReaderCase {
 	switch {
-	case covered && kept.Holds():
-		return noReaderStopCoveredWork
-	case covered:
-		return noReaderStopCovered
 	case kept.Holds():
 		return noReaderKeptWork
 	case noReader.ShimRefused:
@@ -464,10 +381,6 @@ const noReaderRules = "The full rules are in “A pod no reader can read” in d
 
 const noReaderCarryWork = "The steps that carry that work out of the pod by hand are in “Carrying unpushed work out of an issue's pod” in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md."
 
-const noReaderCarryDisk = "To keep the work on the disk, carry it out of the pod by hand, as “Carrying unpushed work out of an issue's pod” in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md says."
-
-const noReaderPauseRules = "The rules of a pod in which a pause stopped a role are in “Pausing a project” in docs/kubernetes/pausing-a-project.md."
-
 func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	var steps []string
 	switch shows {
@@ -475,7 +388,7 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 		steps = []string{
 			"Ask no person whether the pod may go.",
 			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
-			"If no such role runs, send the project's controller a message to resume one.",
+			"If no such role runs, send the project's controller a message to start one with its fresh_session.",
 			fmt.Sprintf("Name issue %s and pod %s in the message.", issue, pod),
 			"Ask a person only after a later read finds that work gone.",
 			noReaderCarryWork,
@@ -483,27 +396,9 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	case noReaderUnasked:
 		steps = []string{
 			"Ask no person whether the pod may go.",
-			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, send the project's controller a message to resume one.", issue),
+			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, send the project's controller a message to start one with its fresh_session.", issue),
 			fmt.Sprintf("Name issue %s and pod %s in the message.", issue, pod),
 			"The shim of that role then reads the workspace.",
-		}
-	case noReaderStopCovered:
-		steps = []string{
-			"Ask no person whether the pod may go.",
-			"A confirmation does not let the idle release, an update round or a launch take this pod.",
-			noReaderCarryDisk,
-			noReaderPauseRules,
-			fmt.Sprintf("If %s leaves the workflow, no retro holds the pod and the pod stays, the project's controller asks a person about its close.", issue),
-		}
-	case noReaderStopCoveredWork:
-		steps = []string{
-			"Ask no person whether the pod may go.",
-			"A confirmation does not let the idle release, an update round or a launch take this pod.",
-			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
-			"If no such role runs, send the project's controller a message to resume one.",
-			fmt.Sprintf("Name issue %s and pod %s in the message.", issue, pod),
-			noReaderCarryWork,
-			noReaderPauseRules,
 		}
 	default:
 		steps = append([]string{"Ask a person whether the pod may go, in one dispatch ask on the root issue of the tree."},
@@ -528,13 +423,13 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 			"Ask nobody for a confirmation.",
 			"The operation confirm_pod_release refuses this pod while the decline keeps that work.",
 			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
-			"If no such role runs, start one with resume_agent first.",
+			"If no such role runs, start one first with its fresh_session.",
 			noReaderCarryWork,
 		}
 	case noReaderUnasked:
 		steps = append([]string{
 			"Ask no person yet.",
-			fmt.Sprintf("Start one suspended role of %s, other than the reviewer, with resume_agent.", issue),
+			fmt.Sprintf("Start one role of %s whose session ended, other than the reviewer, with its fresh_session.", issue),
 			"The read that the start causes sends no notice.",
 			"Once the turn of that role ends and the pod is idle, read " + observation + ".",
 			"If the pod went, or a later read found work, ask nobody.",
@@ -545,27 +440,6 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 		steps = append(steps, noReaderDaily(issue, pod)...)
 		steps = append(steps, fmt.Sprintf("If its lastEvidence then records a refusal of a role shim, and you have opened no ask about pod %s, ask the person as above.", pod))
 		steps = append(steps, noReaderConfirm(issue, pod)...)
-	case noReaderStopCovered:
-		steps = []string{
-			fmt.Sprintf("Ask nobody for a confirmation while %s is in the workflow or a retro holds its pod.", issue),
-			"If the stop is recorded and the workflow or a retro keeps the pod live, confirm_pod_release records or returns the confirmation with a warning. A stop still owed by a machine does not trigger this warning. The idle release, an update round and a launch do not use a confirmation in either case.",
-			noReaderCarryDisk,
-			noReaderPauseRules,
-		}
-		steps = append(steps, noReaderDaily(issue, pod)...)
-		steps = append(steps, fmt.Sprintf("If %s has left the workflow by then, no retro holds the pod, the pod still stays and you have opened no ask about pod %s, its close waits for a person's confirmation.", issue, pod),
-			"Then ask the person, in one dispatch ask on the root issue of the tree.")
-		steps = append(steps, noReaderAsk(issue, pod, "the failed read from this notice")...)
-		steps = append(steps, noReaderConfirm(issue, pod)...)
-	case noReaderStopCoveredWork:
-		steps = []string{
-			"Ask nobody for a confirmation.",
-			"The operation confirm_pod_release refuses this pod while the decline keeps that work.",
-			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
-			"If no such role runs, start one with resume_agent first.",
-			noReaderCarryWork,
-			noReaderPauseRules,
-		}
 	default:
 		steps = append([]string{
 			fmt.Sprintf("The architect of %s asks a person whether the pod may go.", issue),
@@ -611,18 +485,14 @@ func noReaderConfirm(issue, pod string) []string {
 		"`Can't`, or a request to keep the pod, is no confirmation.",
 		fmt.Sprintf("A later start or turn of a role of %s ends a confirmation.", issue),
 		"After that, confirm again only on a `Done` that covers the work written since.",
-		fmt.Sprintf("If confirm_pod_release warns that a recorded pause stop covers the pod, the confirmation is recorded or returned unchanged. The idle release, an update round and a launch cannot use it. Only the pod's close can use it once %s has left the workflow and no retro holds the pod.", issue) + " " + noReaderCarryDisk,
 	}
 }
 
 func podReleaseActWords(act store.PodReleaseAct) string {
-	switch act {
-	case store.PodReleaseLeftPodClose:
-		return "the close of the pod of an issue that left the workflow"
-	case store.PodReleaseUpdateRound:
-		return "a replacement of the pod, an update round's or a launch's,"
+	if act == store.PodReleaseUpdateRound {
+		return "an update round that replaces the pod"
 	}
-	return "the idle release of the pod"
+	return "the close of the pod of an issue that left the workflow"
 }
 
 func unreadReason(failed error) string {
@@ -637,17 +507,25 @@ func farSideQuoted(text string) string {
 	return strconv.Quote(storetext.FarSideErrorEnds(text))
 }
 
-func (r *outbox) roleDecline(issue string, payload record.IssueWorkspaceCheck, read workspaceRead) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
-	decline := declineOf(payload.Role, read.pod, read.at, read.work, read.err)
-	hold, why := declineHold(false, read.work, read.err)
-	if read.err != nil {
+func (r *outbox) roleDecline(issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
+	pod := readPod(payload, work, failed)
+	if pod == "" {
+		if podRuntime, ok := r.supervisor.deps.Runtime.(issuePods); ok {
+			if uid, read := podRuntime.IssuePod(issue); read {
+				pod = uid
+			}
+		}
+	}
+	decline := declineOf(payload.Role, pod, readAt, work, failed)
+	hold, why := declineHold(false, work, failed)
+	if failed != nil {
 		return decline, hold, why, nil
 	}
 	token, err := r.checkedClaim(issue, payload)
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", err
 	}
-	message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(token), Body: declineMessage(issue, read.work)}, read.at)
+	message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(token), Body: declineMessage(issue, work)}, readAt)
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", fmt.Errorf("encode the message of %s's declined release: %w", issue, err)
 	}
@@ -679,73 +557,6 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 	return decline, nil
 }
 
-func (r *outbox) declineRelease(ctx context.Context, issue string, checkRow int64, payload record.IssueWorkspaceCheck, liveRoles bool, read workspaceRead) error {
-	decline, hold, why, err := r.declineFor(ctx, issue, payload, liveRoles, read)
-	if err != nil {
-		return err
-	}
-	return store.TransactScoped(ctx, r.trees.Pool(), "decline a release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if decline.NoReader != nil {
-			confirmed, ok, err := r.releaseConfirmationNow(ctx, issue, payload, decline.PodUID)
-			if err != nil {
-				return err
-			}
-			if ok {
-				views := r.stopViewsOf(issue)
-				if views.deciding.token != "" {
-					return wait.Errorf("%s: issue %s, pod %q, the machine of claim %s", checkDecidingWait, issue, decline.PodUID, views.deciding.token)
-				}
-				ok, err = store.NoteConfirmedIssueReleaseTx(ctx, tx, r.project, issue, checkRow,
-					store.PauseStopFence{Pod: decline.PodUID, Owed: views.owed})
-				if err != nil {
-					return err
-				}
-			}
-			if ok {
-				if err := r.trees.ForgetIdleDecline(ctx, r.project, issue); err != nil {
-					return err
-				}
-				if err := r.useReleaseConfirmation(ctx, issue, decline.PodUID, confirmed, store.PodReleaseIdleRelease); err != nil {
-					return err
-				}
-				pg.OnCommit(ctx, func() {
-					r.log.Info("outbox: no path of the pod can read the issue's workspace, and a person confirmed that the workspace can go; the release goes on, authorized by that confirmation",
-						append([]any{"issue", issue, "pod", decline.PodUID, "role", payload.Role, "launcher", payload.Launcher},
-							confirmationAttrs(heldConfirmationOf(confirmed))...)...)
-				})
-				return nil
-			}
-		}
-		declined, err := r.trees.DeclineIssueRelease(ctx, r.project, issue, decline, r.releaseResume(issue, payload.Tree), record.OutOfWorkflow,
-			r.pausedCancel())
-		if err != nil {
-			return err
-		}
-		if !declined.Declined {
-			pg.OnCommit(ctx, func() {
-				r.log.Info("outbox release workspace check finished without acting: the pod's release was over when it declined",
-					append([]any{"issue", issue, "hold", hold.String(), "reason", why}, read.attrs()...)...)
-			})
-			return nil
-		}
-		if err := store.RecordPodHoldTx(ctx, tx, store.PodHold{Project: r.project, Issue: issue,
-			Reason: hold.String(), Detail: why, At: r.now().UTC()}); err != nil {
-			return err
-		}
-		pg.OnCommit(ctx, func() {
-			line := "outbox: the release of an issue's pod is declined, and the pod stays with its workspace"
-			if decline.NoReader != nil {
-				line = "outbox: the release of an issue's pod is declined: no path of the pod can read its workspace, so the pod stays with its workspace and no timer reads it again"
-			}
-			r.log.Info(line, append([]any{"issue", issue, "hold", hold.String(), "reason", why, "role", payload.Role,
-				"launcher", payload.Launcher, "told", declined.Told}, read.attrs()...)...)
-		})
-		return nil
-	})
-}
-
-const checkDecidingWait = "the release's workspace check decides nothing while the machine of a claim of its issue is in a decision, which may be a pause's stop that it has not published yet"
-
 func declineReason(work runtime.WorkspaceWork) string {
 	return fmt.Sprintf("%d commit(s) not on origin, working-copy change %t, head %s, commits %s, merged heads sent %s",
 		work.Count, work.Changed, work.Head, commitList(work.Commits), commitList(work.MergedHeads))
@@ -759,11 +570,10 @@ func commitList(ids []string) string {
 }
 
 func declineMessage(issue string, work runtime.WorkspaceWork) string {
-	found := append([]string{"The daemon did not release this issue's idle pod. Its workspace holds work that no branch or tag on origin holds."},
+	found := append([]string{"The daemon did not close this issue's pod. Its workspace holds work that no branch or tag on origin holds."},
 		workFound(work)...)
 	found = append(found,
-		"The idle release does not take a pod whose workspace holds such work, so the pod stays and the release waits for your push. "+
-			"The daemon does not push for you.",
+		"The pod stays until that work is resolved. The daemon does not push for you.",
 		fmt.Sprintf("Push the work that you keep to legion/%s, and abandon the work that you do not keep. "+
 			"You are told this once: the daemon reads the workspace again after a turn of a role of this issue, and tells you again only if it finds other work.", issue))
 	return strings.Join(found, " ")
@@ -801,7 +611,7 @@ func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.Works
 		"The launcher could not read the workspace",
 		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or lingers. "+
 			"The daemon reads the workspace again after a role of the issue starts or runs a turn.",
-		fmt.Sprintf("To keep the work, start a role of %s in this pod, for example with `legion claims resume` or `legion claims retry`, and push the work to legion/%s. "+
+		fmt.Sprintf("To keep the work, a role of %s must run in this pod and push the work to legion/%s. If no such role runs, send the project's controller a message to start one in this pod. "+
 			"You are told this once for this pod.", issue, issue))
 }
 

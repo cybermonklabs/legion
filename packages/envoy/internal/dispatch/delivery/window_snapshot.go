@@ -240,6 +240,7 @@ func dispatchClaimKey(body string) string {
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{
 		Number: p.Head.Number, Head: p.Head.HeadSHA, StoredHeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef,
+		CrossRepository: p.cross != nil && *p.cross,
 	}
 	if p.SelectedLayer {
 		pr.HeadRef = p.Head.HeadRef

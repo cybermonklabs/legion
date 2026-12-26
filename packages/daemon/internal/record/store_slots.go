@@ -50,6 +50,14 @@ func (s *Postgres) Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error) {
 	return slots, nil
 }
 
+func (s *Postgres) HoldsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var held bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, issue).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether %s holds an admission slot: %w", issue, err)
+	}
+	return held, nil
+}
+
 func (s *Postgres) MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, waits bool, at time.Time) error {
 	if !waits {
 		if _, err := tx.Exec(ctx, "delete from slot_waits where issue = $1", issue); err != nil {

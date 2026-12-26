@@ -90,6 +90,7 @@ func routeAnswerProblemsOf(pairs map[routeAnswer]bool) []string {
 }
 
 func TestTheAnswerCensusRejectsASuccessOnARemovedRoute(t *testing.T) {
+	t.Parallel()
 	const route, signoff = "POST /legion/v1/phase/retry", "POST /legion/v1/signoff"
 	problems := routeAnswerProblemsOf(map[routeAnswer]bool{
 		{pattern: route, id: AnswerEmptyObject}:   true,

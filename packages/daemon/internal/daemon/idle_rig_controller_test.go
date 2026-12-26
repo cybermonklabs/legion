@@ -44,6 +44,8 @@ const (
 
 const idleRigHeld = "issue escalated to the controller"
 
+const idleRigSender = "idle-rig-sender"
+
 func TestIdleRigAControllerAwayUntilItsClaimIsFreedIsGivenTheHoldOnceItClaimsItsRole(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigControllerRig(t)

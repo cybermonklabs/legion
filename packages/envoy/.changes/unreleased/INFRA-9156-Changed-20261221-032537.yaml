@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    The Legion Agent Client Protocol extension reports `actor` and, for relayed inputs, `via` in history, and the session `owner` in state. Services can set `dev.theorem.legion/actingFor` in request metadata. Refusals distinguish an unpermitted action (`forbidden`) from a delivery identifier already used by another actor (`delivery_id_taken`).
+time: 2026-12-21T03:25:37Z
+custom:
+    Issue: INFRA-9156

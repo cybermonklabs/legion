@@ -20,11 +20,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const noticeExceptionSubjects = "notifications.envoy.exceptions." + notify.RoleTopicPrefix + ">"
@@ -173,7 +175,43 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
 			fmt.Sprintf("not delivered: its architect %s will not hold its role again: %s", architect, ended))
 	}
+	if err := r.wakeRootForNotice(ctx, tree, architect); err != nil {
+		return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
+	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
+}
+
+func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, architect claim.Token) error {
+	root := tree.root
+	own, err := claim.NewToken(tree.project, root.Key, claim.RoleArchitect)
+	if err != nil || own != architect || r.pool == nil || r.records == nil {
+		return nil
+	}
+	held := r.supervisedClaim(architect)
+	if held.State != supervise.StateQueued || held.Session == "" || !record.InWorkflow(root) || root.Lingers() {
+		return nil
+	}
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		run, err := r.records.RoleRun(ctx, tx, architect, root, claim.RoleArchitect)
+		if err != nil {
+			return err
+		}
+		run.Claim = nil
+		if _, coming := workflow.ArchitectStartPending(root, 0, run); coming {
+			return nil
+		}
+		start, err := record.NewOutboxRow(root.Key, workflow.SessionWakeRow(root, pods.WakeRoleMessage, string(architect)), r.now())
+		if err != nil {
+			return err
+		}
+		if err := r.records.Enqueue(ctx, tx, start); err != nil {
+			return err
+		}
+		pg.OnCommit(ctx, func() {
+			r.log.Info("outbox notice starts the root architect whose session ended", "issue", root.Key, "architect", architect)
+		})
+		return nil
+	})
 }
 
 func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
@@ -303,7 +341,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	if err != nil {
 		return err
 	}
-	if held.ProjectReleased() || !holdsRole(held) {
+	if held.ProjectReleased() || !holdsRole(held) || supervise.RunsNothingState(held.State) {
 		_, lingers, err := r.issueTree(ctx, issue)
 		if err != nil {
 			return err
@@ -367,6 +405,18 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		return true, nil
 	}
 	queue := func(ctx context.Context, tx pgx.Tx) error {
+		if notice.GoalCheck != nil {
+			pending, err := r.records.GoalCheckNoticePending(ctx, tx, issue, notice.GoalCheck.Opening, reported.claims)
+			if err != nil || pending {
+				if pending {
+					pg.OnCommit(ctx, func() {
+						r.log.Info("outbox goal-check notice not re-held: another notice of its opening already waits",
+							"issue", issue, "key", key, "opening", notice.GoalCheck.Opening)
+					})
+				}
+				return err
+			}
+		}
 		if notice.CatchUp != nil && notice.CatchUp.Kept != nil && reported.claims != 0 {
 			id, err := r.records.EnqueueID(ctx, tx, row)
 			if err != nil {
@@ -509,7 +559,7 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 			if err != nil {
 				return err
 			}
-			if owner, err := noticeArchitect(route.project, route.issues, issue, notice, r.holdsItsRole); err == nil && slices.Contains(architects, owner) {
+			if owner, err := noticeArchitect(route.project, route.issues, issue, notice, r.ownerRuns(route.coming)); err == nil && slices.Contains(architects, owner) {
 				released = append(released, row)
 			}
 		}

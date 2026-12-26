@@ -43,8 +43,15 @@ func TestAPauseAndAResumeReachNoControllerLive(t *testing.T) {
 		t.Fatalf("pause: state = %+v, want the operator's open pause %d for %q", opened, began.Pause.ID, reason)
 	}
 	t.Logf("project %s: state shows open operator pause %d", r.cfg.Project, opened.ID)
-	r.boardQuietDrain(record.ProjectPausedNotice)
-	r.boardQuietBarrier(controller, session, marker+"-while-paused")
+	r.await("the operator's pause to stop the controller", paneReady, func() bool {
+		var stopped bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists (
+			select 1 from project_pause_stops where pause_id = $1 and claim = $2 and ended_as = 'stopped'
+		)`, opened.ID, controller).Scan(&stopped); err != nil {
+			t.Fatalf("read the controller's pause stop: %v", err)
+		}
+		return stopped
+	})
 
 	var resumed api.ProjectResumeResponse
 	r.boardQuietAction("resume", nil, &resumed)
@@ -55,6 +62,10 @@ func TestAPauseAndAResumeReachNoControllerLive(t *testing.T) {
 		t.Fatalf("resume: open pause = %+v, last pause = %+v, want operator to end pause %d", state.Paused, ended, opened.ID)
 	}
 	t.Logf("project %s: state shows operator ended pause %d", r.cfg.Project, ended.ID)
+	if got := r.registered("controller-registration-after-resume", controller); got != session {
+		t.Fatalf("resume: controller registered session %s, want its kept session %s", got, session)
+	}
+	r.boardQuietDrain(record.ProjectPausedNotice)
 	r.boardQuietDrain(record.ProjectResumedNotice)
 	r.boardQuietBarrier(controller, session, marker+"-after-resume")
 

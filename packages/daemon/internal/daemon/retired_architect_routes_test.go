@@ -143,7 +143,7 @@ func noticeGrant(t *testing.T, ctx context.Context, sup *supervisor, grants *cre
 		t.Fatal(err)
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: sup.project, Tree: root.Tree, Issue: root.Key,
-		Role: role, State: supervise.StateQueued}, "")
+		Role: role, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create the %s's claim: %v", role, err)
 	}
