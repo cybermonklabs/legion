@@ -397,6 +397,7 @@ func TestLoaderScopesSkipOnlyAccessDeniedSources(t *testing.T) {
 	}
 	spec := document("PUB-1", "PUB", "spec", true)
 	hiddenSpec := document("PUB-2", "PRIV", "spec", true)
+	directDocument := document("PUB-1", "PUB", "direct", false)
 	reserved := document("PUB-1", "PUB", "reserved", false)
 	combined := document("PRIV-1", "PRIV", "reserved", false)
 	for _, id := range []string{reserved, combined} {
@@ -430,6 +431,12 @@ func TestLoaderScopesSkipOnlyAccessDeniedSources(t *testing.T) {
 	publicReservedAsk := insertScopeAsk(t, tx, "PUB-1", "anchor", accessPublicDocument)
 	reserveForAuthor(t, tx, "ask", publicReservedAsk)
 	authorOnlyAskReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", askID: publicReservedAsk})
+	authorOnlyAskParentReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", replyTo: authorOnlyAskReply})
+	authorOnlyAskBlockReply := insertScopeRow(t, tx, "reply to the reserved ask reply's block", `
+		insert into comments (issue_key, author, body, reply_to, replies_to_block)
+		select 'PUB-1', '{"kind":"user","id":"alice"}', 'reply', c.id, 'comment/' || c.id::text || '#b1' from comments c where c.id = $1
+		returning id::text`, authorOnlyAskReply)
+	directBeforeReservedAsk := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", anchor: directDocument, askID: publicReservedAsk})
 	combinedIntermediateAsk := insertScopeAsk(t, tx, "PRIV-1", "anchor", accessPublicDocument)
 	reserveForAuthor(t, tx, "ask", combinedIntermediateAsk)
 	combinedAskReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", askID: combinedIntermediateAsk})
@@ -467,6 +474,7 @@ func TestLoaderScopesSkipOnlyAccessDeniedSources(t *testing.T) {
 		returning id::text`, message)
 	for _, item := range []struct{ kind, id string }{
 		{"ask", hiddenAsk}, {"comment", hiddenComment},
+		{"comment", authorOnlyAskReply},
 	} {
 		if _, err := tx.Exec(ctx, `
 			insert into `+item.kind+`_blocks (`+item.kind+`_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at, removed_at)
@@ -482,9 +490,9 @@ func TestLoaderScopesSkipOnlyAccessDeniedSources(t *testing.T) {
 		t.Fatalf("index message block: %v", err)
 	}
 	cases := []struct {
-		name, kind, id    string
-		outsider, insider string
-		parent, removed   bool
+		name, kind, id         string
+		outsider, insider      string
+		parent, removed, every bool
 	}{
 		{name: "ask anchor", kind: "ask", id: hiddenAsk, outsider: spec, insider: accessPrivateDocument},
 		{name: "comment anchor", kind: "comment", id: hiddenComment, outsider: spec, insider: accessPrivateDocument},
@@ -498,7 +506,11 @@ func TestLoaderScopesSkipOnlyAccessDeniedSources(t *testing.T) {
 		{name: "hidden intermediate ask", kind: "comment", id: hiddenAskReply, outsider: spec, insider: accessPublicDocument},
 		{name: "hidden intermediate comment", kind: "comment", id: hiddenReply, outsider: spec, insider: accessPublicDocument},
 		{name: "deep hidden intermediate comment", kind: "comment", id: deepHiddenReply, outsider: spec, insider: accessPublicDocument},
-		{name: "author-only intermediate ask", kind: "comment", id: authorOnlyAskReply, outsider: accessPublicDocument, insider: accessPublicDocument},
+		{name: "author-only intermediate ask", kind: "comment", id: authorOnlyAskReply, insider: accessPublicDocument, every: true},
+		{name: "author-only ask comment block holder", kind: "comment_block", id: "comment/" + authorOnlyAskReply + "#b1", insider: accessPublicDocument, parent: true, every: true},
+		{name: "author-only ask reply parent", kind: "comment", id: authorOnlyAskParentReply, insider: accessPublicDocument, parent: true, every: true},
+		{name: "author-only ask quoted block parent", kind: "comment", id: authorOnlyAskBlockReply, insider: accessPublicDocument, parent: true, every: true},
+		{name: "direct document before author-only ask", kind: "comment", id: directBeforeReservedAsk, outsider: directDocument, insider: directDocument, every: true},
 		{name: "combined intermediate ask", kind: "comment", id: combinedAskReply, insider: accessPublicDocument},
 		{name: "author-only intermediate comment", kind: "comment", id: authorOnlyReply, insider: accessPublicDocument},
 		{name: "combined intermediate comment", kind: "comment", id: combinedReply, insider: accessPublicDocument},
@@ -520,10 +532,15 @@ func TestLoaderScopesSkipOnlyAccessDeniedSources(t *testing.T) {
 	}
 	for _, one := range cases {
 		t.Run(one.name, func(t *testing.T) {
-			for _, reader := range []struct {
+			readers := []struct {
 				who  model.Actor
 				want string
-			}{{accessOutsider, one.outsider}, {accessInsider, one.insider}} {
+			}{{accessOutsider, one.outsider}, {accessInsider, one.insider}}
+			if one.every {
+				readers = append(readers, readers[0], readers[1])
+				readers[2].who, readers[3].who = openOutsider, openInsider
+			}
+			for _, reader := range readers {
 				var node model.GraphNode
 				var found bool
 				var err error
@@ -543,7 +560,7 @@ func TestLoaderScopesSkipOnlyAccessDeniedSources(t *testing.T) {
 					got = node.Parent.QuestionDocument
 				}
 				if want := (model.TextScope{Named: true, Document: reader.want}); got != want {
-					t.Errorf("%s reads %s scope %#v, want %#v", reader.who.ID, one.id, got, want)
+					t.Errorf("%s reads %s scope %#v, want %#v (every-project=%t)", reader.who.ID, one.id, got, want, access.SeesEveryRow(*reader.who.Viewer))
 				}
 			}
 		})

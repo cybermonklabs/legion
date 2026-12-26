@@ -185,9 +185,10 @@ var readsWithoutAViewer = map[string]string{
 	"RecordExcerpts": serverWork,
 	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
-	"RemovedBlockNode": nodeDetail,
-	"ScopeSources":     serverWork,
-	"SourceText":       serverWork,
+	"RemovedBlockNode":         nodeDetail,
+	"ScopeSources":             serverWork,
+	"ShortCardSourcesReadable": noNode + " - whether every input of one short-answer run remains readable; it returns only a boolean, and the stream checks its own credential before calling",
+	"SourceText":               serverWork,
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",

@@ -199,7 +199,7 @@ var (
 	itemBlockNodeScopes = sync.OnceValue(func() map[ItemKind]string {
 		return map[ItemKind]string{
 			ItemAsk:     ScopeColumn(string(ItemAsk), "t.id", "$3"),
-			ItemComment: ScopeColumn(string(ItemComment), "t.id", "$3"),
+			ItemComment: loaderScopeColumn(string(ItemComment), "t.id", "$3", nil),
 		}
 	})
 	messageBlockNodeScope = sync.OnceValue(func() string { return ScopeColumn("message", "m.id", "$2") })

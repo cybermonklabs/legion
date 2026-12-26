@@ -2037,11 +2037,11 @@ func itemParentNamed(kind string, issueKey *string, project, slug, id string, na
 
 var (
 	askNodeScope       = sync.OnceValue(func() string { return ScopeColumn("ask", "k.id", "$2") })
-	commentNodeScope   = sync.OnceValue(func() string { return ScopeColumn("comment", "c.id", "$2") })
+	commentNodeScope   = sync.OnceValue(func() string { return loaderScopeColumn("comment", "c.id", "$2", nil) })
 	commentParentScope = sync.OnceValue(func() string {
 		return `case
-		         when c.replies_to_block is not null then ` + ReplyBlockScopeColumn("c.replies_to_block", "$2") + `
-		         when c.reply_to is not null then ` + ScopeColumn("comment", "c.reply_to", "$2") + `
+		         when c.replies_to_block is not null then ` + loaderReplyBlockScopeColumn("c.replies_to_block", "$2", nil) + `
+		         when c.reply_to is not null then ` + loaderScopeColumn("comment", "c.reply_to", "$2", nil) + `
 		         when c.ask_id is not null then ` + ScopeColumn("ask", "c.ask_id", "$2") + `
 		       end`
 	})

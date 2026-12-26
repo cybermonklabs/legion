@@ -141,6 +141,11 @@ func (scope loaderScopeAccess) document(id string) string {
 }
 
 func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility) string {
+	if scope.viewer == nil {
+		direct := commentOwnScopeUsing(`null::uuid`, nil)
+		blocked := direct + ` is null and k.id is not null and not ` + visible.of("ask", `k.id::text`)
+		return commentScopeWalkUsing(start, visible, commentStepJoins, commentOwnScope, `c.reply_to`, `cs.id`, blocked, "")
+	}
 	askReadable := scope.readable("ask", `k.id`)
 	askDocumentVisible := visible.of("artifact", `(select scope_ask_document.ref_key from artifacts scope_ask_document where scope_ask_document.id = `+askScope+`)`)
 	replyDocument := `coalesce(` + commentOwnScope + `, case when c.reply_to is null then cs.id end)`
@@ -158,8 +163,8 @@ func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility
 		cross join lateral (
 			select coalesce(scope_direct.doc, case when ` + askReadable + ` then ` + askScopeUsing("k", "ks", scope.document) + ` end) as own_doc,
 			       ` + reply + ` as reply_to, ` + scope.document(`cs.id`) + ` as spec_doc,
-			       scope_direct.doc is null and k.id is not null and not ` + askReadable + `
-			         and (not ` + visible.of("ask", `k.id::text`) + ` or not ` + askDocumentVisible + `) as blocked
+			       scope_direct.doc is null and k.id is not null
+			         and (not ` + visible.of("ask", `k.id::text`) + ` or (not ` + askReadable + ` and not ` + askDocumentVisible + `)) as blocked
 			offset 0
 		) scope_step
 		left join artifacts own on own.id = scope_step.own_doc`
@@ -169,6 +174,9 @@ func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility
 
 func (scope loaderScopeAccess) source(kind string) string {
 	visible := scopeVisibleAt(scope.seen)
+	if scope.viewer == nil && kind != "comment" {
+		return sourceScope(kind, visible)
+	}
 	switch kind {
 	case "ask":
 		document := askScopeUsing("k", "ks", scope.document)

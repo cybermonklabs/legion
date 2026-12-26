@@ -36,7 +36,10 @@ An answer is cut at 120 words with `cut`, one the model wrote no text for at all
 A run has at most 20 minutes from its `POST`. Each server runs at most 32 short answers at once. A new question supersedes the same person's earlier answer across servers. The next model call waits until the earlier call releases its database lease.
 `PUT /api/v2/going-requests/{id}/cancellation` stops the caller's answer, even if another server runs it. Repeating it returns the first cancellation time and does not replace the ending.
 On shutdown the server stops its outstanding cards with `SERVER_RESTARTED`. If a pod dies without writing its ending, another reader or the [maintenance sweep](/legion/dispatch/server/background-loops/) ends the stream after the recorded `ends_at` with `ANSWER_DID_NOT_ARRIVE`.
-Before the model's first call, Dispatch records each item it gives the model in `going_request_sources`. Before sending frames, the stream checks the caller's current access to each of those items, cited or not. If the caller can no longer read one, the stream withdraws the answer, including its prose and links.
+Before the model's first call, Dispatch records each item it gives the model in `going_request_sources`.
+Before sending frames, the stream checks the caller's current access to each of those items, cited or not.
+The reference graph applies the same source-access decision when reading the interaction's stored frames.
+If the caller can no longer read one, both views withdraw the answer, including its prose and links.
 A run is readable for one hour, by its `going_requests` row's `created_at` (`contracts.GoingRequestTTL`), as in the release before;
 then the maintenance sweep states its `interaction` node `gone` and removes its `going_requests` and `going_events` rows, and the node, its `words`, its `frame` values and every tuple into it, a `changed_by_run` among them, stay in the store, read by nobody: its address and its stream answer it as a run nobody holds, and no edge names it (`sweepGoingRequests`).
 The sweep takes a run's interaction node row first and then its `going_requests` row, the order every frame takes them in, and deletes no row of `graph_nodes` or `graph_tuples`;
@@ -74,5 +77,8 @@ A write on a context with no run appends none, so the block-index reconciliation
 A document's settlement carries no run either (`docs.Service.settleRoomWithin`), even the one an issue's close runs on the closer's context before it closes (`settleIssueBeforeClose`): it saves what the room's writers left in it, so the asks it retracts or restores and the blocks it indexes name no run.
 
 The delete of a comment or an issue message whose text a run gave its model ends that run's stream for every reader after it, as the stream route's description in `GET /api/v1` says (`goingWithdrawal`, `internal/dispatch/api/going.go`).
-A read of the run's own address answers the same as the node's `frames`: the one withdrawal frame the stream writes, `error` with `ANSWER_WITHDRAWN`, at the sequence of the run's ending, or at the sequence its ending would take where the run has stored none, and none of the frames the run stored; the read writes nothing, and the two read one test of the delete (`graphstore.RunWithdrawnSQL`, `interactionFrames` in `internal/dispatch/refs/interaction_nodes.go`).
+A read of the run's own address answers the same as the node's `frames`: the one withdrawal frame the stream writes, `error` with `ANSWER_WITHDRAWN`, at the sequence of the run's ending, or at the sequence its ending would take where the run has stored none, and none of the frames the run stored.
+The read writes nothing.
+Both views use the same deleted-post test (`graphstore.RunWithdrawnSQL`) and current-source access decision (`refs.ShortCardSourcesReadable`).
+The graph reads that decision and the selected frames in one statement snapshot.
 
