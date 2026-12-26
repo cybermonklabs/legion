@@ -11,9 +11,9 @@ body: |-
   caller-resolution exceptions to configured credential resolution and reject
   changed transaction settings, replacement transactions, advisory try-locks
   and unsupported Unicode-escaped SQL identifiers.
-  SQL-builder and dependency pins follow returned declarations, local
-  string-list suppliers, helper calls and initializer alias mutations, and
-  refuse incomplete or ambiguous dependency traversals.
+  SQL-builder and dependency pins follow returned declarations, literal SQL
+  sends, local string-list suppliers, helper calls and initializer alias
+  mutations. Failed collection proofs cannot be waived by opaque-value leaves.
   Retained callback analysis refuses unproved tuple arguments, aggregate
   transfers and backing-array escapes, terminates on recursive container types
   and proves empty forwarded variadic setters from actual calls.

@@ -92,7 +92,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.server.authorizeChildStatus":                         "c1d9493fe4a17ff5",
 			"api.server.judgeIssueWrite":                              "e9913fb1a5536508",
 			"api.server.patchStatusRights":                            "03779f6207fd3af4",
-			"api.server.writeIssueAttempt":                            "2f420e5b46042808",
+			"api.server.writeIssueAttempt":                            "1fd55ca4fbc5fb80",
 			"api.stringPointersEqual":                                 "472c0f4284304a57",
 			"api.unreadTargetQueryer.Query":                           "a60c9b1019b3125d",
 			"api.unreadTargetQueryer.QueryRow":                        "86c9225a9389683b",
@@ -199,7 +199,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.server.refuseUnauthorizedCloseBeforeSettlement": "0eb185fdeaa47093",
 			"api.server.settleIssueBeforeClose":                  "efd31b477a69d1c0",
 			"api.server.unauthorizedCloseRefusal":                "8d745be634a3d557",
-			"api.server.writeIssueAttempt":                       "2f420e5b46042808",
+			"api.server.writeIssueAttempt":                       "1fd55ca4fbc5fb80",
 			"api.stringPointersEqual":                            "472c0f4284304a57",
 			"api.unreadTargetQueryer.QueryRow":                   "86c9225a9389683b",
 			"asof.Bind":                                          "4fc79d4865d1e764",
@@ -248,7 +248,7 @@ var carryTranslations = map[SiteKey]Translation{
 		"(statusChangePlan.conflict), which judgeIssueStatusChange returns after the plan's error and the close checks' at-call, and " +
 		"changeIssueStatusFrom answers after the close checks and before any step writes; its error is returned (if err != nil); where the named " +
 		"issue's reopen after it is refused (requireChildReopenAuthority) or a read fails, that refusal or error is returned in its place, for the " +
-		"write as for the judge, which both plan through this same function", Code: "a53a54fd7e408ea2"},
+		"write as for the judge, which both plan through this same function", Code: "f0283489ba640c44"},
 	{Function: "api.readCreateParent", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                            {Reason: "a missing parent is the write's own refusal (parentNotFound), which the write answers through this same function", Code: "8ae369bf7e6ebf41"},
 	{Function: "api.readRetractedResult", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                         {Reason: "a missing result is the write's own refusal (retractedResultMissing), which the write answers through this same function", Code: "11ee7a5668e14e4a"},
 	{Function: "api.requireIssueForAdvances", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                     {Reason: "a missing advances issue is the write's own ADVANCES_INPUT refusal, which the write answers through this same function", Code: "607372e03aa48e94"},
@@ -261,13 +261,13 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.queryProjectControllerMatch", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                 {Reason: "a project whose controller binding names no such session answers false, which its callers decide on; the write reads it through this same function", Code: "f4db08d9e677ec3e"},
 	{Function: "api.server.unauthorizedCloseRefusal", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                             {Reason: "an issue no row holds refuses nothing here and is left to the lock step's own answer; the write runs this same function", Code: "8d745be634a3d557"},
 	{Function: "api.readIssuePriorityStanding", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                   {Reason: "an issue with no priority row answers found false, which its callers decide on; the write reads it through this same function", Code: "b9b1fababef98b89"},
-	{Function: "api.refuseDeletedStandingDocument", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                               {Reason: "a standing document with no row is no deleted one, so the rule refuses nothing; the write runs this same function", Code: "f58dda3dfc873c04"},
+	{Function: "api.refuseDeletedStandingDocument", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                               {Reason: "a standing document with no row is no deleted one, so the rule refuses nothing; the write runs this same function", Code: "11f67d5a09d04b2c"},
 	{Function: "api.server.verificationDocument", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                 {Reason: "a result with no verification document answers found false, which its callers decide on; the write reads it through this same function", Code: "1d615aebfdf825b4"},
-	{Function: "api.storedGone", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                                  {Reason: "a node with no stored row answers gone false, which its callers decide on; the write reads it through this same function", Code: "a12e6b2db1a92d3d"},
+	{Function: "api.storedGone", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                                  {Reason: "a node with no stored row answers gone false, which its callers decide on; the write reads it through this same function", Code: "12ecc69624207180"},
 	{Function: "prioritystore.Read", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                              {Reason: "a node with no priority row answers found false, which its callers decide on; the write reads it through this same function", Code: "def7e8e6220ea5cd"},
 	{Function: "refs.CurrentItemBlock", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                           {Reason: "an item with no block row answers found false, which its callers decide on; the write reads it through this same function", Code: "25126ef0cb2fcea8"},
 	{Function: "refs.CurrentItemBlockText", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                       {Reason: "an item with no block row answers \"\", which its callers decide on; the write reads it through this same function", Code: "e7bf36aefafd057e"},
-	{Function: "refs.interactionFrames", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                          {Reason: "a run excluded by the node's state, source or visibility predicate answers no frames; any other read error is wrapped with %w and returned", Code: "55e0fd7aae6ad5e9"},
+	{Function: "refs.interactionFrames", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                          {Reason: "a run excluded by the node's state, source or visibility predicate answers no frames; any other read error is wrapped with %w and returned", Code: "250d48c8d449b043"},
 	{Function: "api.carriedBlocksRefusal", Form: "errors.As(err, &carriedErr)", Ordinal: 1}:                                                          {Reason: "itemblocks' carried-blocks error is the write's own INVALID_COMMENT refusal, mapped by this same helper", Code: "46e0ff5bf7c60c86"},
 	{Function: "api.refuseBoardRank", Form: "errors.Is(err, boardrank.ErrMissingNeighbour)", Ordinal: 1}:                                             {Reason: "boardrank's missing-neighbour error is the write's own RANK_INPUT refusal, mapped by this same helper", Code: "a77497ae18e3d9c4"},
 	{Function: "api.refuseBoardRank", Form: "errors.Is(err, boardrank.ErrOlderRelease)", Ordinal: 1}:                                                 {Reason: "boardrank's older-release error is the write's own RANK_CONTENDED refusal, mapped by this same helper", Code: "a77497ae18e3d9c4"},
@@ -310,7 +310,7 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.loadMessageReplyParent", Form: "pgx.Row.Scan", Ordinal: 1}:                                                        {Reason: "each branch makes the function's one read; its error is tested after both (if err != nil): a parent not found is answered as invalid, and any other error is returned", Code: "465f13d11abd9595"},
 	{Function: "api.loadMessageReplyParent", Form: "pgx.Row.Scan", Ordinal: 2}:                                                        {Reason: "each branch makes the function's one read; its error is tested after both (if err != nil): a parent not found is answered as invalid, and any other error is returned", Code: "465f13d11abd9595"},
 	{Function: "api.blockIndexOwed", Form: "api.errorf", Ordinal: 1}:                                                                  {Reason: "the refusal is returned with its Retry-After set on it first", Code: "bccc9bd377ed009d"},
-	{Function: "api.findWrittenNode", Form: "api.findEndUnderIssue", Ordinal: 1}:                                                      {Reason: "its error is returned as it stands unless it is a 404 refusal; that 404 is returned again, or answered as the node's own gone refusal (nodeGone) where the read finds the node gone under the issue", Code: "ea514d7f45c7eff4"},
+	{Function: "api.findWrittenNode", Form: "api.findEndUnderIssue", Ordinal: 1}:                                                      {Reason: "its error is returned as it stands unless it is a 404 refusal; that 404 is returned again, or answered as the node's own gone refusal (nodeGone) where the read finds the node gone under the issue", Code: "7fd90ba8e8ac797a"},
 	{Function: "api.server.loadProject", Form: "pgx.Row.Scan", Ordinal: 1}:                                                            {Reason: "a key no project holds is answered 404 PROJECT_NOT_FOUND; any other error is returned", Code: "90f23ddb9b7cd767"},
 	{Function: "api.scanProjectKey", Form: "pgx.Row.Scan", Ordinal: 1}:                                                                {Reason: "a target no row holds, or an id Postgres will not read (unaddressed), resolves to no project, which withinProjectScope refuses to a project-scoped caller; any other error is returned", Code: "2edd606bf42d075d"},
 	{Function: "api.namedBlock.setQuote", Form: "pmdoc.Parse", Ordinal: 1}:                                                            {Reason: "its error is wrapped with %w and returned; err is reused by FindPlain's call after it", Code: "22574b0b12ade1fd"},
@@ -352,7 +352,7 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.queueAskDetails", Form: "api.queueAskCountsAndParts", Ordinal: 1}:                                                 {Reason: "the count's refusal is held in countsErr and answered first by the apply the function returns, once the batch is closed", Code: "3c78a2c37154a671"},
 	{Function: "api.documentRefKey", Form: "pgx.Row.Scan", Ordinal: 1}:                                                                {Reason: "a missing document, or one access.DocumentClause excludes for reads, answers \"\", so no block prefix is resolved within it; an invalid uuid also names none, and any other read error is wrapped with %w and returned", Code: "d1c8fe6aedc75cb0"},
 	{Function: "api.issueRefKeys", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                 {Reason: "an issue key no issue holds answers no keys, as a reference that names none does; any other error is returned", Code: "8e4e08514d5e00cb"},
-	{Function: "api.findWrittenNode", Form: "errors.Is(readErr, pgx.ErrNoRows)", Ordinal: 1}:                                          {Reason: "a node the gone read does not find under the issue answers err, FindNodeUnderIssue's own 404, again", Code: "ea514d7f45c7eff4"},
+	{Function: "api.findWrittenNode", Form: "errors.Is(readErr, pgx.ErrNoRows)", Ordinal: 1}:                                          {Reason: "a node the gone read does not find under the issue answers err, FindNodeUnderIssue's own 404, again", Code: "7fd90ba8e8ac797a"},
 	{Function: "api.resultIsRetracted", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                            {Reason: "no retraction row answers false, a result not retracted; any other error is wrapped with %w and returned", Code: "27502a5fcf106caf"},
 	{Function: "api.specFormMarkdown", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                             {Reason: "a version no row holds is the function's own 404 VERSION_NOT_FOUND; any other error is wrapped with %w and returned", Code: "8e4129fe0099ef6d"},
 	{Function: "boardrank.neighbour", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                              {Reason: "a neighbour no issue holds, or one the writer may not see, is ErrMissingNeighbour, which refuseBoardRank answers as the move's RANK_INPUT; any other error is returned", Code: "805d5e6bbf09460e"},
@@ -456,13 +456,13 @@ var carryResults = map[SiteKey]ResultCarry{
 	{Function: "refs.PlanNewItemIndex", Form: "refs.itemBodySource", Ordinal: 1}: {Reason: "the block source is handed to planItemBlocks, whose error and plan the function returns as they stand", Code: "0fcfe68eca794ff3"},
 	{Function: "api.server.judgeIssueStatusChange", Form: "api.server.planStatusChangeOn", Ordinal: 1}: {Reason: "statusChangePlan's conflict is the parent-status " +
 		"rule's refusal of the whole plan, which the judge returns (if plan.conflict != nil) after the plan's error and the close checks' at-call " +
-		"(closeChecksAtCall), as changeIssueStatusFrom answers it after the close checks (readClosingChecks) and before any step writes", Code: "80ea281c7e7d8345"},
+		"(closeChecksAtCall), as changeIssueStatusFrom answers it after the close checks (readClosingChecks) and before any step writes", Code: "359a819df77ee195"},
 	{Function: "api.server.closeChecksAtCall", Form: "api.server.startCloseCheckRead", Ordinal: 1}: {Reason: "the read's refusal " +
 		"(closeCheckRead.refusal) is that of the parent the close names (proposedParentRefusal) or the basis refusal, which startCloseCheckRead alone " +
 		"sets there, and the judge returns it as its error (if read.refusal " +
 		"!= nil) right after the read's own error, as readClosingChecks returns it and writeIssueAttempt answers it through validateIssueParent " +
 		"or confirmCloseCheckRead; " +
-		"the read's inputs, and then the approved Verification version they name, decide the at-call", Code: "b2af178342d2de67"},
+		"the read's inputs, and then the approved Verification version they name, decide the at-call", Code: "6729eda03f02d4aa"},
 
 	{Function: "api.server.closeSettlesAtCall", Form: "api.server.startCloseCheckRead", Ordinal: 1}: {Reason: "the judge asks of the read only " +
 		"whether the write settles, which it does for a read that holds no refusal; a refusal the read holds is answered by closeChecksAtCall, whose " +
@@ -494,6 +494,10 @@ var carryResults = map[SiteKey]ResultCarry{
 	{Function: "pmdoc.renderDocument", Form: "pmdoc.renderBlocks", Ordinal: 2}: {Reason: "the second render replaces the first only where the first " +
 		"holds no err, and its own err is returned (if r.err != nil, return nil, r.err) before the renderer is answered, so result 0 is answered " +
 		"only with no refusal in it", Code: "28181fa0b0b0df56"},
+	{Function: "api.server.judgeResultRecord", Form: "api.prepareHeadCIRecords", Ordinal: 1}: {Reason: "prepareHeadCIRecords calls no CI reader: it returns " +
+		"a bucket with a problem for an invalid repository, a nil reader or no pull requests, and otherwise an empty settled bucket. The judge " +
+		"returns refuseLegacyCIAbsence's error for a bucket with a problem before the external-reader at-call; headCIRecords.job preserves that " +
+		"problem, and no other part of the prepared bucket is read before the at-call"},
 }
 
 var carryRewrites = map[SiteKey]CarryEntry{

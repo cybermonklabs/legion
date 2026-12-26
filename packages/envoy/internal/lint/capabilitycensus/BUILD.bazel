@@ -183,6 +183,7 @@ go_analysis_test(
         "capabilitycensus_corpus_test.go",
         "capabilitycensus_forwards_test.go",
         "capabilitycensus_pins_test.go",
+        "capabilitycensus_sql_dependencies_test.go",
         "capabilitycensus_test.go",
         "layers_test.go",
         "mapping_reader_test.go",

@@ -208,13 +208,20 @@ func (code *builtCode) ownCode(name string) string {
 }
 
 func (code *builtCode) funcCode(fn *program.TextFunc) string {
-	if fn.Code == "" || len(code.unread[fn.Name]) > 0 {
+	lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
+	if !code.statementCode(fn, lines) {
 		return ""
 	}
-	lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
+	return linesHash(lines)
+}
+
+func (code *builtCode) statementCode(fn *program.TextFunc, lines map[string]bool) bool {
+	if fn.Code == "" || len(code.unread[fn.Name]) > 0 {
+		return false
+	}
 	for _, text := range fn.Built {
 		if _, unread := code.followFrom(fn, text, lines, false); len(unread) > 0 {
-			return ""
+			return false
 		}
 	}
 	for _, sent := range fn.Sent {
@@ -222,10 +229,15 @@ func (code *builtCode) funcCode(fn *program.TextFunc) string {
 			continue
 		}
 		if _, unread := code.followFrom(fn, sent.Text, lines, false); len(unread) > 0 {
-			return ""
+			return false
 		}
 	}
-	return linesHash(lines)
+	for _, text := range fn.PinSent {
+		if _, unread := code.followFrom(fn, text, lines, false); len(unread) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (code *builtCode) pinned(name string) (hash string, found bool) {
@@ -362,6 +374,15 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 			for _, returned := range callee.Returns {
 				visit(entered, returned)
 			}
+			if len(callee.PinSent) > 0 {
+				kept, failed, held := len(others), len(unpinned), seen
+				seen = map[string]bool{}
+				for _, sent := range callee.PinSent {
+					visit(entered, sent)
+				}
+				seen = held
+				others = append(others[:kept], unpinned[failed:]...)
+			}
 		case program.TextParam:
 			if at.caller != nil {
 				if text.Value >= len(at.args) {
@@ -403,7 +424,12 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 				visit(at, each)
 			}
 		case program.TextOther:
-			others = append(others, text.Name+" in "+at.fn.Name)
+			if text.Unpinned {
+				unheld(text.Name + " in " + at.fn.Name)
+				lines[""] = true
+			} else {
+				others = append(others, text.Name+" in "+at.fn.Name)
+			}
 			for _, each := range text.Of {
 				visit(at, each)
 			}

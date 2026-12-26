@@ -8,6 +8,9 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
 func (r *run) laterFaults(walked spread) {
@@ -488,8 +491,63 @@ func (r *run) pinFaults(code *builtCode) []finding {
 }
 
 func (r *run) entryCode(code *builtCode, n *node) string {
-	if hash := r.c.literalCode(n); hash != "" {
-		return hash
+	if n.lit != nil || n.fn != nil && n.fn.Function.Name == "" {
+		return r.c.literalCode(n)
 	}
-	return code.ownCode(textName(n))
+	fn, name := n.object, textName(n)
+	if name == "" {
+		fn = r.c.declaredFunc(n.name)
+		if fn == nil {
+			return ""
+		}
+		name = program.TextName(fn)
+	}
+	if _, found := code.funcs[name]; found {
+		return code.ownCode(name)
+	}
+	if _, found := code.hashes[name]; found {
+		return code.ownCode(name)
+	}
+	if fn == nil || fn.Signature().Recv() == nil || !types.IsInterface(fn.Signature().Recv().Type()) {
+		return ""
+	}
+	return linesHash(map[string]bool{"interface " + types.ObjectString(fn, nil): true})
+}
+
+func (c *checker) declaredFunc(name string) *types.Func {
+	pkgName, member, _ := strings.Cut(name, ".")
+	typeName, method, isMethod := strings.Cut(member, ".")
+	seen := map[*types.Package]bool{}
+	var found *types.Func
+	ambiguous := false
+	var search func(pkg *types.Package)
+	search = func(pkg *types.Package) {
+		if seen[pkg] {
+			return
+		}
+		seen[pkg] = true
+		if pkg.Name() == pkgName && report.InModule(pkg.Path()) {
+			object := pkg.Scope().Lookup(typeName)
+			if declared, ok := object.(*types.TypeName); ok && isMethod {
+				receiver := declared.Type()
+				if !types.IsInterface(receiver) {
+					receiver = types.NewPointer(receiver)
+				}
+				object, _, _ = types.LookupFieldOrMethod(receiver, true, pkg, method)
+			}
+			if fn, ok := object.(*types.Func); ok {
+				fn = fn.Origin()
+				ambiguous = ambiguous || found != nil && program.TextName(found) != program.TextName(fn)
+				found = fn
+			}
+		}
+		for _, imported := range pkg.Imports() {
+			search(imported)
+		}
+	}
+	search(c.pass.Pkg)
+	if ambiguous {
+		return nil
+	}
+	return found
 }

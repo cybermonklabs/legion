@@ -565,6 +565,11 @@ func NewVariadicReader(options ...VariadicOption) *VariadicReader { return &Vari
 func NewVariadicReaders(options ...VariadicOption) (*VariadicReader, *VariadicReader) {
 	return NewVariadicReader(), NewVariadicReader(append([]VariadicOption{func() {}}, options...)...)
 }
+func NewCapturedVariadicReaders(_ int, options ...VariadicOption) (*VariadicReader, *VariadicReader) {
+	return func() (*VariadicReader, *VariadicReader) {
+		return NewVariadicReader(), NewVariadicReader(append([]VariadicOption{func() {}}, options...)...)
+	}()
+}
 func (r *VariadicReader) Run() { for _, option := range r.options { option() } }
 `
 	const apiSource = `package api
@@ -587,23 +592,25 @@ func init() { declareCapabilityJudge("POST /api/v2/forwards/variadic-reader", (*
 import "github.com/sjawhar/envoy/internal/dispatch/indexer"
 var opaqueVariadicOption func()
 func forwardedReaders(options ...indexer.VariadicOption) {
-	indexer.NewVariadicReaders(options...)
+	CALL
 }
 func actualReaders() { forwardedReaders(ACTUAL) }
 `
 	for _, row := range []struct {
-		name, actual string
-		rejected     bool
+		name, actual, call, constructor string
+		rejected                        bool
 	}{
-		{name: "empty actual call"},
-		{name: "opaque actual callback", actual: "opaqueVariadicOption", rejected: true},
+		{name: "empty actual call", call: "indexer.NewVariadicReaders(options...)", constructor: "NewVariadicReaders"},
+		{name: "opaque actual callback", actual: "opaqueVariadicOption", call: "indexer.NewVariadicReaders(options...)", constructor: "NewVariadicReaders", rejected: true},
+		{name: "captured empty actual call", call: "indexer.NewCapturedVariadicReaders(7, options...)", constructor: "NewCapturedVariadicReaders"},
+		{name: "captured opaque actual callback", actual: "opaqueVariadicOption", call: "indexer.NewCapturedVariadicReaders(7, options...)", constructor: "NewCapturedVariadicReaders", rejected: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := copiedTree(t, filepath.Join(analysistest.TestData(), "forwards"))
 			for name, source := range map[string]string{
 				"internal/dispatch/indexer/z_variadic.go": readerSource,
 				"internal/dispatch/api/z_variadic.go":     apiSource,
-				"cmd/dispatch/z_variadic.go":              strings.Replace(mainSource, "ACTUAL", row.actual, 1),
+				"cmd/dispatch/z_variadic.go":              strings.NewReplacer("ACTUAL", row.actual, "CALL", row.call).Replace(mainSource),
 			} {
 				path := filepath.Join(dir, "src", "github.com/sjawhar/envoy", filepath.FromSlash(name))
 				if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
@@ -613,7 +620,7 @@ func actualReaders() { forwardedReaders(ACTUAL) }
 			found := linttest.Reported(t, dir, newAnalyzer(held(t, forwarded, "forwards")), linttest.Unmatched, serverTree)
 			var setters []string
 			for _, line := range found {
-				if strings.Contains(line, "main.forwardedReaders: it calls indexer.NewVariadicReaders, which writes internal/dispatch/indexer.VariadicReader.options") {
+				if strings.Contains(line, "main.forwardedReaders: it calls indexer."+row.constructor+", which writes internal/dispatch/indexer.VariadicReader.options") {
 					setters = append(setters, line)
 				}
 			}

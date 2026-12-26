@@ -171,6 +171,75 @@ func (s *Sink) SentTexts(at func(token.Pos) Pos) []SentText {
 	return sent
 }
 
+func (s *Sink) pinSentTexts() []Text {
+	var sent []Text
+	ast.Inspect(s.body, func(visited ast.Node) bool {
+		literal, ok := visited.(*ast.FuncLit)
+		if !ok {
+			return true
+		}
+		signature, _ := s.info.TypeOf(literal).(*types.Signature)
+		nested := NewSink(s.info, literal.Body, signature)
+		nested.ReadBodies(s.bodies)
+		var bind func(*Text)
+		bind = func(text *Text) {
+			if text.Kind == TextParam {
+				*text = Text{Kind: TextOther, Name: "parameter " + strconv.Itoa(text.Value) + " of a function literal, whose calls the statement text does not give"}
+			}
+			for index := range text.Of {
+				bind(&text.Of[index])
+			}
+		}
+		var texts []Text
+		for _, statement := range nested.SentTexts(func(token.Pos) Pos { return Pos{} }) {
+			text := statement.Text
+			bind(&text)
+			texts = append(texts, text)
+		}
+		for _, text := range nested.pinSentTexts() {
+			bind(&text)
+			texts = append(texts, text)
+		}
+		captures := map[*types.Var]bool{}
+		dependencies := Text{Kind: TextDeps, Of: texts}
+		unresolved := map[string]bool{}
+		var collect func(Text)
+		collect = func(text Text) {
+			if text.Kind == TextOther {
+				unresolved[text.Name] = true
+			}
+			for _, each := range text.Of {
+				collect(each)
+			}
+		}
+		collect(dependencies)
+		if len(texts) > 0 {
+			ast.Inspect(literal.Body, func(visited ast.Node) bool {
+				ident, ok := visited.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				variable, ok := s.info.Uses[ident].(*types.Var)
+				if !ok || captures[variable] || packageLevel(variable) || variable.Pos() >= literal.Pos() || variable.Pos() < s.body.Pos() ||
+					!unresolved["the variable "+variable.Name()] && !unresolved["the captured string collection "+variable.Name()] {
+					return true
+				}
+				captures[variable] = true
+				switch {
+				case isString(variable.Type()):
+					dependencies.Of = append(dependencies.Of, s.Text(ident))
+				case stringCollection(variable.Type()):
+					dependencies.Of = append(dependencies.Of, s.collectionSource(ident, map[*types.Var]bool{}))
+				}
+				return true
+			})
+			sent = append(sent, dependencies)
+		}
+		return false
+	})
+	return sent
+}
+
 func (s *Sink) sentSQL(c *ast.CallExpr) ast.Expr {
 	fn := calledFunc(s.info, c)
 	if fn == nil || fn.Signature().Recv() == nil {
@@ -225,7 +294,7 @@ func (b *builder) recordAssignedVars() {
 					}
 					switch variable.Type().Underlying().(type) {
 					case *types.Slice, *types.Pointer:
-						if source := declarations.rootVar(value.Values[index]); source != nil {
+						if source := collectionAlias(b.pass.TypesInfo, value.Values[index]); source != nil && packageLevel(source) {
 							aliases[variable] = append(aliases[variable], source)
 						}
 					}
@@ -263,7 +332,7 @@ func (b *builder) recordAssignedVars() {
 				return true
 			}
 			if builtin, ok := b.pass.TypesInfo.Uses[fun].(*types.Builtin); ok && builtin.Name() == "copy" {
-				add(declarations.rootVar(call.Args[0]))
+				add(collectionAlias(b.pass.TypesInfo, call.Args[0]))
 			}
 			return true
 		})

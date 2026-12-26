@@ -162,8 +162,11 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 					lines[""] = true
 					built.others = append(built.others, "the function "+pinned.Name+", whose dependencies the census cannot pin")
 				}
-				others, _ := code.followFrom(pinned, program.Text{Kind: program.TextAll, Of: pinned.Returns}, lines, true)
+				others, unpinned := code.followFrom(pinned, program.Text{Kind: program.TextAll, Of: pinned.Returns}, lines, true)
 				built.others = append(built.others, others...)
+				if len(unpinned) > 0 {
+					lines[""] = true
+				}
 			} else if hash, found := code.hashes[name]; found {
 				lines["func "+name+" "+hash] = true
 				if code.ownCode(name) == "" {

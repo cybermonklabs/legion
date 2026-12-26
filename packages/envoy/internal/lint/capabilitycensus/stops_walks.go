@@ -105,7 +105,7 @@ var depsFields = map[string]string{
 	"api.Deps.LiveSocketAge": "neither main nor any other non-test file stores it (server.go:348-352): nil draws the socket's age " +
 		"(randomLiveSocketAge, live_socket.go:145-150) and a test returns a fixed one; it answers a duration and no error, which no write " +
 		"reads as a refusal",
-	"api.Deps.ReferenceReadGate": "main stores nothing: the router stores its gateAPIV1Member as it mounts the API (routes/router.go:469), " +
+	"api.Deps.ReferenceReadGate": "main stores nothing: the router stores its gateAPIV1Member as it mounts the API (routes/router.go:470), " +
 		"which wraps each single read a read of several records runs (reference_reads.go:49-51) and refuses an /api/v1 member as that " +
 		"read sent alone is refused (410 API_V1_ENDED once /api/v1 has ended, server.go:158-164); it wraps GET reads only, so no write " +
 		"runs it",
@@ -358,13 +358,6 @@ var unfollowedCalls = map[string]CarryEntry{
 	"api.server.writeMarksIn": {Code: "6c7ca816babbda9b", Reason: "step is each markStep its caller collected from planMarkWrite " +
 		"(v2_me.go): a literal planMarkWrite declares itself, or one that planThreadMark or planAskMark declares and planMarkWrite " +
 		"returns (planMessageMark returns none), and every walk enters each from the function that declares it, which planMarkWrite calls"},
-	"bus.boundedBeside": {Code: "085daf8a174dbc43", Reason: "stop holds its own empty literal or the literal connWatch.bound returns " +
-		"(request_lost.go), which cancels the context bound made and runs no other function of the module; every walk enters that " +
-		"literal from connWatch.bound"},
-	"cistore.ClientReader.bind": {Code: "e31155b8e809c514", Reason: "r.opts holds the options NewClientReader was handed: none, the " +
-		"WithSettlerLookup literal setting the settler flag, or the WithReaderClock literal setting the reader's clock. " +
-		"NewWindowAndSettlerReaders adds the settler option before the options its caller supplies, and delivery's newMergedHeadRecords " +
-		"supplies both literals. Neither literal runs another function of the module, and each walk enters it from its declaring function"},
 	"inbox.scanPage": {Code: "332671d20111bed1", Reason: "part.into is a literal the local ofAsk or ofReply returns, or ofIndex returns " +
 		"(read.go): each looks the record's key up in a map of the page and hands the record to a literal scanPage declares, which sets a field " +
 		"of a row of the page; each is passed to the local each, and every walk enters those literals from the function that declares them"},
@@ -531,21 +524,21 @@ var builtReads = map[SiteKey]BuiltRead{
 		Reason: "it reads one issue with its progress: the select issueRowSelect writes over the issue, its advances, components, repository and " +
 			"priority terms (issue_queries.go), through issueRowSelectForViewer, whose viewer branch, which issueRowSelect never takes (it hands no " +
 			"viewer parameter), wraps the parent and priority-source keys in visibleIssueKeyColumn's case expression over issueKeyHiddenSQL's " +
-			"exists subselects (issue_visibility.go, sight.go), a column of the same select. asof.sqlList quotes each event type of a package-level " +
-			"slice of constants as a string literal, and inboxsql.DocumentRolePredicate adds a dot to its alias, a constant each caller hands it " +
-			"(inboxsql.AliasedVerificationRole and aliasedPlanRole hand \"a\"), so the text is a select whatever those two leaves hold",
-		Leaves: []string{sqlListLeaf, documentRoleAliasLeaf}},
+			"exists subselects (issue_visibility.go, sight.go), a column of the same select. asof.sqlList uses strings.ReplaceAll to double every single " +
+			"quote before enclosing each value in quotes and joining its literal list; inboxsql.DocumentRolePredicate adds a dot to its alias, a " +
+			"constant each caller hands it (inboxsql.AliasedVerificationRole and aliasedPlanRole hand \"a\"), so these leaves cannot add SQL outside a read",
+		Leaves: []string{sqlListLeaf, sqlListReplaceLeaf, documentRoleAliasLeaf}},
 	{Function: "events.OpenedEventIDs", Form: "Query", Ordinal: 1}: {Code: "24d7946552e859bb",
-		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, cutLiteralLeaf}},
+		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, sqlListReplaceLeaf, cutLiteralLeaf}},
 	{Function: "events.QueueOpenedEventIDs", Form: "Queue", Ordinal: 1}: {Code: "09a596e2130056b4",
-		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, cutLiteralLeaf}},
+		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, sqlListReplaceLeaf, cutLiteralLeaf}},
 	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 2}: {Code: "68eebbbbc895798d",
 		Reason: "at a cut, it reads the open approval requests of the documents: the select inboxsql.OpenApprovalAsksAtCutFor writes, which " +
 			"openApprovalAsksAtCutStatement holds (reviews.go), or inboxsql.GateOpenAsksAtCut, that select after GateArtifactsTerms (gates.go), " +
 			"whose latest reviews docs.CurrentReviewAuthoritySQL, a constant, filters. " +
-			"asof.sqlList quotes the event types of a slice of constants, and inboxsql.DocumentRolePredicate adds a dot to its alias, a constant " +
-			"each caller hands it, so the text is a select whatever those leaves hold",
-		Leaves: []string{sqlListLeaf, documentRoleAliasLeaf}},
+			"asof.sqlList doubles single quotes with strings.ReplaceAll before enclosing each event type in quotes and joining its literal list; " +
+			"inboxsql.DocumentRolePredicate adds a dot to its callers' constant alias, so these leaves cannot add SQL outside a read",
+		Leaves: []string{sqlListLeaf, sqlListReplaceLeaf, documentRoleAliasLeaf}},
 	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 3}: {Code: "25fdc533c9be1935",
 		Reason: "it reads the open approval requests of the documents: the select inboxsql.OpenApprovalAsksFor writes, which " +
 			"openApprovalAsksStatement holds (reviews.go), or inboxsql.GateOpenAsks, that select after GateArtifactsTerms (gates.go), whose " +
@@ -557,52 +550,111 @@ var builtReads = map[SiteKey]BuiltRead{
 			"(inbox/inboxsql/asks.go) each readerIssueAsksQuery and readerArtifactAsksQuery variable (asks.go), the open and answered ones with " +
 			"asks.NodeStateOf's state, documentIssueAsksQuery's select of the issue's asks of one document, filtered by asks.NodeStateOf's state " +
 			"(asks.go), and askThreadRowsQuery (thread_pages.go) hold. Their reader-scope column is refs.ScopeColumn's select expression. " +
-			"ScopeColumn's local closure supplies VisibleKind alone to scopeVisibility.of and scopeVisibility.and: visibleWhere builds a scalar select, " +
-			"comparison.authorIs builds boolean comparisons through graphstore's author SQL helpers, and notStaleOfLiteralKind builds true or " +
-			"StaleSQL's exists over standingWalkSQL's recursive select. StoredKindOf and storedKindSQL use the registry's literal kind rewrites; " +
-			"QuoteLiterals quotes the standing kinds. commentStepTests supplies only these predicates to commentScopeWalk's select columns " +
-			"and where clauses. The entry pins those builders behind the function-valued and multi-result leaves. " +
-			"asks.answerKindsList quotes each answer kind AnswerKinds names, a list of constants, so the text is a select whatever those leaves hold",
+			"ScopeColumn's local closure supplies VisibleKind alone to scopeVisibility.of and scopeVisibility.and, with literal kinds and row " +
+			"expressions (`ask`, `artifact`, `comment`, `message` and `k.id::text`, `s.ref_key`, `own.ref_key`, `cs.ref_key`, `c.id::text`) and the " +
+			"bound credential placeholder `$2`/`$6`. VisibleKind transitively builds visibleWhere's scalar select over graph_nodes, comparison.authorIs " +
+			"through graphstore's author SQL helpers, and notStaleOfLiteralKind's true or StaleSQL's exists over standingWalkSQL's recursive select " +
+			"and CurrentFarEndSQL. StoredKindOf returns either the registered literal storedKind (`block`, set only by storedAsBlock) or its kind " +
+			"input, and storedKindSQL wraps a kind expression in a CASE over registrySQL.storedRewrites, which deriveRegistryLists builds from " +
+			"registered literal `when '<kind>' then '<stored>'` arms. store.QuoteLiteral doubles single quotes before store.QuoteLiterals joins " +
+			"the quoted standing kinds into an IN list. commentStepTests supplies only these predicates to commentScopeWalk's select columns and " +
+			"where clauses. The explicit suppliers pin the concrete returned SQL construction behind the callback and multi-result leaves. " +
+			"asks.answerKindsList quotes each answer kind AnswerKinds names, a list of constants. The opaque registry-field inputs are held by " +
+			"this literal-kind construction reason rather than declaration pins; no hard dependency-proof failure is admitted",
 		Functions: []string{
-			dispatchPath + "/refs.scopeVisibility.and", dispatchPath + "/refs.scopeVisibility.of", dispatchPath + "/refs.commentStepTests",
-			dispatchPath + "/refs.VisibleKind", dispatchPath + "/refs.visibleWhere", dispatchPath + "/refs.StoredKindOf",
-			dispatchPath + "/refs.comparison.authorIs", dispatchPath + "/refs.notStaleOfLiteralKind",
-			dispatchPath + "/refs.StaleSQL", dispatchPath + "/refs.standingWalkSQL", dispatchPath + "/refs.CurrentFarEndSQL",
-			dispatchPath + "/refs.storedKindSQL",
-			dispatchPath + "/graphstore.AuthorIsSQL", dispatchPath + "/graphstore.AuthorKeySQL",
-			dispatchPath + "/graphstore.BoundAuthorKeySQL", dispatchPath + "/graphstore.authorSQL", dispatchPath + "/graphstore.authorKeySQL",
-			dispatchPath + "/graphstore.AuthorCredentialIsSQL", dispatchPath + "/graphstore.namesCredentialSQL",
-			dispatchPath + "/graphstore.authorNameSQL", dispatchPath + "/graphstore.actingCredentialSQL",
-			dispatchPath + "/graphstore.AddressKindSQL", dispatchPath + "/graphstore.FindingIDSQL",
-			dispatchPath + "/graphstore.CurrentTupleRead", dispatchPath + "/graphstore.CurrentTupleReadIn",
-			dispatchPath + "/store.QuoteLiterals", dispatchPath + "/store.QuoteLiteral",
+			dispatchPath + "/refs.scopeVisibility.and",
+			dispatchPath + "/refs.scopeVisibility.of",
+			dispatchPath + "/refs.commentStepTests",
+			dispatchPath + "/refs.VisibleKind",
+			dispatchPath + "/refs.deriveRegistryLists",
 		},
 		Leaves: []string{
+			"parameter 0 of " + dispatchPath + "/refs.VisibleKind, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
+			"parameter 1 of " + dispatchPath + "/refs.VisibleKind, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
+			"parameter 2 of " + dispatchPath + "/refs.VisibleKind, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
 			"strings.Join of a slice that is no literal in " + dispatchPath + "/asks.answerKindsList",
+			quoteLiteralsLeaf,
+			quoteLiteralReplaceLeaf,
 			"the call visible in " + dispatchPath + "/refs.scopeVisibility.and",
 			"the call visible in " + dispatchPath + "/refs.scopeVisibility.of",
+			"the field " + dispatchPath + "/refs.nodeVisibility.storedKind, which a function of the module stores into in " + dispatchPath + "/refs.StoredKindOf",
+			"the field registrySQL.storedRewrites in " + dispatchPath + "/refs.storedKindSQL",
 			"the local commentVisible, which a result of a call gives in " + dispatchPath + "/refs.commentScopeWalk",
 			"the local specVisible, which a result of a call gives in " + dispatchPath + "/refs.commentScopeWalk",
 		}},
 	{Function: "refs.QueueAskBacklinkCounts", Form: "Queue", Ordinal: 1}: {Code: "113ecc2554b22a1c",
 		Reason: "it counts the edges into each asked ask: a select of the count backlink_counts stores for each ask whose row is exact, and, behind a " +
 			"filter on the stored rows, the live count backlinkCountStatement builds for every other (keptAskCountStatementWith, kept_counts.go), a " +
-			"select of to_id, count(*) over the union of the arms backlinkTargetArms builds (backlinkCountSQL), each a select backlinkArm.sql or " +
-			"backlinkTarget.readOnce writes, whose code the entry pins (backlink_counts.go). A test's rewrite, which WithCountStatement alone puts in a " +
-			"context, may replace the live statement, and no non-test file calls it. The stored select's where clause joins the checks " +
-			"keptAskCountStatementWith appends with and: its own predicates, the definition's hex digest in quotes (keptAskCountDefinition) and " +
-			"the storage identity keptCountStorage selects; its select list adds keptReaderCount's parts, each a coalesce of the row's delta at a " +
-			"key's position (part); for several asks strings.ReplaceAll puts a sub-select of the missing asks where the live statement binds " +
-			"any($1); and the pending rows' expansion (keptPendingReach, kept_counts_worker.go) joins with union all the selects it lists and " +
-			"those it builds from each item kind's tables, constants of ItemKind.tables. So the text is a select whatever those leaves hold. Around " +
-			"it, store.QueueStatementTimeout queues the batch's transaction-local statement_timeout bound and its restore (Census.ParamSent)",
-		Functions: []string{dispatchPath + "/refs.backlinkArm.sql", dispatchPath + "/refs.backlinkTarget.readOnce"},
-		Leaves: []string{"strings.Join of a slice that is no literal in " + dispatchPath + "/refs.backlinkCountSQL",
-			"the call rewrite in " + dispatchPath + "/refs.backlinkCountStatement",
+			"select of to_id, count(*) over the union of the arms backlinkTargetArms builds (backlinkCountSQL), each a select backlinkArm.sql, " +
+			"mentionBacklinkArms or backlinkTarget.readOnce writes (backlink_counts.go). A test's rewrite, which WithCountStatement alone puts in a " +
+			"context, may replace the live statement, and no non-test file calls it. The readOnce callback parameter is supplied only by the closures " +
+			"in backlinkArm.tupleSQL, backlinkArm.storedSQL, heldMentionsArm and carriedTupleArm, each a select over graph_tuples (currentRelations / " +
+			"currentRelationsFrom) or refs (heldByABlock); backlinkTarget.read, currentBlockOfItem and addressed supply only the counted column " +
+			"expression, fixed ItemKind.tables join and `$1` equality/ANY predicate behind the multi-result leaves, and backlinkTarget.blocks/kind " +
+			"hold only declared backlinkArms keys and ItemKind.tables/ItemKind.BlockKind constants. The arm where, kept and held locals append only " +
+			"declared arm predicates, rowNamesNoNode, projectionCarries, blockRefCarries, liveVisibleNode and item block_refs selects; mentionBacklinkArms' " +
+			"local arm closure builds selects over block_refs and itemBlockLinks; authorOnlyGate's admitted local is QuoteLiterals(graphstore.AuthorOnlyKinds()) " +
+			"from storeAdmitsAuthor's OnceValues; and registrySQL.credentialCompared/storedRewrites come from deriveRegistryLists' quoted literal kind " +
+			"lists and CASE rewrite arms. The stored select's where clause joins the checks keptAskCountStatementWith appends with and: its own predicates, " +
+			"the definition's sha256 hex digest in quotes (keptAskCountDefinition) and the storage identity keptCountStorage's package initializer builds " +
+			"through store.StorageIdentity.SQL and keptCountTriggers; its select list adds keptReaderCount's parts, each a coalesce of the row's delta at " +
+			"a key's position (part); for several asks strings.ReplaceAll puts a sub-select of the missing asks where the live statement binds any($1); " +
+			"and the pending rows' expansion (keptPendingReach, kept_counts_worker.go) joins with union all the selects it lists and those it builds from " +
+			"each item kind's tables, constants of ItemKind.tables. Opaque IIFE, OnceValue, registry, arm-field and item-kind inputs are held by " +
+			"these concrete SELECT/literal/hex construction reasons rather than declaration pins; no hard dependency-proof failure is admitted. " +
+			"Around it, store.QueueStatementTimeout queues the batch's transaction-local statement_timeout bound and its restore (Census.ParamSent)",
+		Functions: []string{
+			dispatchPath + "/refs.heldByABlock",
+			dispatchPath + "/refs.itemBlockLinks",
+			dispatchPath + "/refs.ItemKind.tables",
+			dispatchPath + "/refs.rowNamesNoNode",
+			dispatchPath + "/refs.projectionCarries",
+			dispatchPath + "/refs.deriveRegistryLists",
+			dispatchPath + "/refs.keptCountTriggers",
+			dispatchPath + "/store.StorageIdentity.SQL",
+			dispatchPath + "/graphstore.BoundCredentialKeySQL",
+		},
+		Leaves: []string{
+			"parameter 0 of " + dispatchPath + "/refs.heldByABlock, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
+			"parameter 0 of " + dispatchPath + "/refs.projectionCarries, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
+			"parameter 1 of " + dispatchPath + "/refs.projectionCarries, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
+			"parameter 2 of " + dispatchPath + "/refs.projectionCarries, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
+			"parameter 0 of " + dispatchPath + "/refs.rowNamesNoNode, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
+			"parameter 0 of " + dispatchPath + "/graphstore.BoundCredentialKeySQL, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
+			"strings.Join of a slice that is no literal in " + dispatchPath + "/refs.backlinkCountSQL",
+			"strings.Join of a slice that is no literal in " + dispatchPath + "/refs.heldByABlock",
 			"strings.Join of a slice that is no literal in " + dispatchPath + "/refs.keptAskCountStatementWith",
 			"strings.Join of a slice that is no literal in " + dispatchPath + "/refs.keptPendingReach",
+			quoteLiteralsLeaf,
+			"strings.Join of a slice that is no literal in " + dispatchPath + "/store.StorageIdentity.SQL",
+			"the call (func() string literal) in " + dispatchPath + "/refs.keptCountStorage",
+			"the call arm in " + dispatchPath + "/refs.mentionBacklinkArms",
+			"the call keptAskCountDefinition in " + dispatchPath + "/refs.keptAskCountStatementWith",
+			"the call len in " + dispatchPath + "/store.StorageIdentity.SQL",
 			"the call part in " + dispatchPath + "/refs.keptReaderCount",
-			"the call strings.ReplaceAll in " + dispatchPath + "/refs.keptAskCountStatementWith"},
+			"the call rewrite in " + dispatchPath + "/refs.backlinkCountStatement",
+			"the call rows in " + dispatchPath + "/refs.backlinkTarget.readOnce",
+			"the call strings.ReplaceAll in " + dispatchPath + "/refs.keptAskCountStatementWith",
+			quoteLiteralReplaceLeaf,
+			"the field " + dispatchPath + "/refs.backlinkTarget.blocks, which a composite literal of the module sets to a value built at run time in " + dispatchPath + "/refs.backlinkTarget.readOnce",
+			"the field " + dispatchPath + "/refs.backlinkTarget.kind, which a composite literal of the module sets to a value built at run time in " + dispatchPath + "/refs.carriedInOnePass",
+			"the field " + dispatchPath + "/refs.nodeVisibility.storedKind, which a function of the module stores into in " + dispatchPath + "/refs.StoredKindOf",
+			"the field registrySQL.credentialCompared in " + dispatchPath + "/refs.authorIsOfRow",
+			"the field registrySQL.storedRewrites in " + dispatchPath + "/refs.storedKindSQL",
+			"the field s.Parts in " + dispatchPath + "/store.StorageIdentity.SQL",
+			"the local admitted, which a result of a call gives in " + dispatchPath + "/refs.authorOnlyGate",
+			"the local held, which the body assigns as the census cannot follow in " + dispatchPath + "/refs.heldIssueMentionsArm",
+			"the local item, which the body assigns as the census cannot follow in " + dispatchPath + "/refs.heldByABlock",
+			"the local join, which a result of a call gives in " + dispatchPath + "/refs.backlinkArm.sql",
+			"the local kept, which the body assigns as the census cannot follow in " + dispatchPath + "/refs.carriedTupleArm",
+			"the local keyed, which a result of a call gives in " + dispatchPath + "/refs.backlinkArm.sql",
+			"the local keyed, which a result of a call gives in " + dispatchPath + "/refs.backlinkTarget.readOnce",
+			"the local where, which the body assigns as the census cannot follow in " + dispatchPath + "/refs.backlinkArm.sql",
+			"the local where, which the body assigns as the census cannot follow in " + dispatchPath + "/refs.backlinkArm.tupleSQL",
+			"the variable counted in " + dispatchPath + "/refs.backlinkTarget.currentBlockOfItem",
+			"the variable counted in " + dispatchPath + "/refs.backlinkTarget.read",
+			"the variable kind in " + dispatchPath + "/refs.ItemKind.BlockKind",
+		},
 		Uncalled: []string{dispatchPath + "/refs.WithCountStatement"}},
 	{Function: "store.argumentReleaser.TraceRelease", Form: "Exec", Ordinal: 1}: {Code: "ab08b7549859ae36",
 		Reason: "pgxpool runs the pool's release tracer at each release of a connection, the check's own among them: on a connection a statement " +
@@ -627,13 +679,16 @@ var paramSent = map[string]ParamSent{
 }
 
 const (
-	dispatchPath          = "github.com/sjawhar/envoy/internal/dispatch"
-	sqlListLeaf           = "strings.Join of a slice that is no literal in " + dispatchPath + "/asof.sqlList"
-	documentRoleAliasLeaf = "the parameter alias, which the body assigns in " + dispatchPath + "/inbox/inboxsql.DocumentRolePredicate"
-	cutLiteralLeaf        = "the call c.t.Format in " + dispatchPath + "/asof.Cut.String"
-	openedEventIDsRead    = "it reads the lowest event id of each ask's opening events at the cut: a select over asof.AskEventsAtCut (identity.go). " +
-		"Cut.Literal formats a time as a quoted timestamp (asof.go), and asof.sqlList quotes the event types of a slice of constants, so the " +
-		"text is a select whatever the cut"
+	dispatchPath            = "github.com/sjawhar/envoy/internal/dispatch"
+	sqlListLeaf             = "strings.Join of a slice that is no literal in " + dispatchPath + "/asof.sqlList"
+	sqlListReplaceLeaf      = "the call strings.ReplaceAll in " + dispatchPath + "/asof.sqlList"
+	quoteLiteralsLeaf       = "strings.Join of a slice that is no literal in " + dispatchPath + "/store.QuoteLiterals"
+	quoteLiteralReplaceLeaf = "the call strings.ReplaceAll in " + dispatchPath + "/store.QuoteLiteral"
+	documentRoleAliasLeaf   = "the parameter alias, which the body assigns in " + dispatchPath + "/inbox/inboxsql.DocumentRolePredicate"
+	cutLiteralLeaf          = "the call c.t.Format in " + dispatchPath + "/asof.Cut.String"
+	openedEventIDsRead      = "it reads the lowest event id of each ask's opening events at the cut: a select over asof.AskEventsAtCut (identity.go). " +
+		"Cut.Literal formats a time as a quoted timestamp (asof.go), and asof.sqlList doubles single quotes with strings.ReplaceAll before " +
+		"enclosing each event type in quotes and joining its literal list, so neither leaf can add SQL outside a read"
 )
 
 const parentStatusRuleMethod = "ParentStatusRule is a struct of package api (parent_status_rule.go), so the call runs its own method"
@@ -693,6 +748,10 @@ var depsCalls = map[SiteKey]Call{
 	},
 	{Function: "api.server.patchStatusRights", Form: "holds", Ordinal: 1}: {
 		Followed: []string{"api.ParentStatusRule.holds"}, Reason: parentStatusRuleMethod,
+	},
+	{Function: "api.server.judgeDeploy", Form: "refusal", Ordinal: 1}: {
+		Followed: []string{"api.DeployRecorderRows.refusal"},
+		Reason:   "DeployRecorderRows is a map type of package api (results_deploys.go), so the call runs its own refusal method",
 	},
 	{Function: "api.server.lookUpResultCommit", Form: "HeadsAttributedTo", Ordinal: 1}: {
 		Followed: []string{"delivery.Attributor.HeadsAttributedTo"}, Reason: attributorHeadsReason + "headsAttributedWriterRead)",

@@ -246,17 +246,7 @@ func mainStores(pass *analysis.Pass, prog *program.Program, table Census) {
 	code := newBuiltCode(prog)
 	for _, name := range slices.Sorted(maps.Keys(table.DepsFields)) {
 		decls := slices.Collect(maps.Keys(stores[name]))
-		var names []string
-		for _, decl := range decls {
-			fn, _ := pass.TypesInfo.Defs[decl.Name].(*types.Func)
-			var sig *types.Signature
-			if fn != nil {
-				sig = fn.Signature()
-			}
-			names = append(names, program.NamedDeclarations(pass.TypesInfo, decl.Body, sig)...)
-		}
-		slices.Sort(names)
-		got := code.withNames("main", mainStoresHash(pass.Fset, decls), slices.Compact(names))
+		got := mainStoresCode(pass, code, decls)
 		if got == "" && len(decls) > 0 {
 			report.Absence(pass, 0, "%s: %s: Census.MainHashes cannot pin main's functions that store it (%s), whose dependencies the census "+
 				"cannot pin: build their statements from constants, declarations nothing assigns and functions of the module", checkUnread, name, mainStoresNames(stores[name]))
@@ -389,7 +379,7 @@ func programReads(roots []*program.Func, held map[*program.Func][]*program.Func,
 		if fn.Function.Name != "" {
 			name := fn.Package.Path + "." + fn.Function.Name
 			hash := code.ownCode(name)
-			if text := code.funcs[name]; text != nil && (len(text.Built) > 0 || len(text.Sent) > 0) {
+			if text := code.funcs[name]; text != nil && (len(text.Built) > 0 || len(text.Sent) > 0 || len(text.PinSent) > 0) {
 				hash = code.functionCode(name)
 			}
 			pins[censusName(fn)] = hash
@@ -437,6 +427,35 @@ func mainStoresHash(fset *token.FileSet, decls []*ast.FuncDecl) string {
 	}
 	sum := sha256.Sum256(text.Bytes())
 	return hex.EncodeToString(sum[:])[:16]
+}
+
+func mainStoresCode(pass *analysis.Pass, code *builtCode, decls []*ast.FuncDecl) string {
+	var names []string
+	for _, decl := range decls {
+		fn, _ := pass.TypesInfo.Defs[decl.Name].(*types.Func)
+		var sig *types.Signature
+		if fn != nil {
+			sig = fn.Signature()
+		}
+		names = append(names, program.NamedDeclarations(pass.TypesInfo, decl.Body, sig)...)
+	}
+	slices.Sort(names)
+	own := code.withNames("main", mainStoresHash(pass.Fset, decls), slices.Compact(names))
+	if own == "" {
+		return ""
+	}
+	lines := map[string]bool{"main " + own: true}
+	for _, decl := range decls {
+		if fn, ok := pass.TypesInfo.Defs[decl.Name].(*types.Func); ok {
+			if text := code.funcs[program.TextName(fn)]; text != nil && !code.statementCode(text, lines) {
+				return ""
+			}
+		}
+	}
+	if len(lines) == 1 {
+		return own
+	}
+	return linesHash(lines)
 }
 
 func mainStoresNames(decls map[*ast.FuncDecl]bool) string {
@@ -613,12 +632,14 @@ func keyWriters(prog *program.Program, pkgs []*program.Package, api, read map[st
 			for _, c := range fn.Calls {
 				for _, argument := range c.Call.Funcs {
 					for _, from := range argument.From {
-						if api[fn.Package.Path] && from.Kind == program.ReadVariadic {
-							for callee := range c.Runs() {
-								for _, key := range writes(callee, argument.Index) {
-									changed = add(fn, setter{key: key, param: from.Value}) || changed
+						if api[fn.Package.Path] && (from.Kind == program.ReadVariadic || from.Kind == program.ReadCapture || from.Kind == program.ReadEither) {
+							eachVariadicSetter(prog, fn, from, func(frame *program.Func, param int) {
+								for callee := range c.Runs() {
+									for _, key := range writes(callee, argument.Index) {
+										changed = add(frame, setter{key: key, param: param}) || changed
+									}
 								}
-							}
+							})
 						}
 						literal := prog.Function(fn.Package, from.Value)
 						if !api[fn.Package.Path] || from.Kind != program.ReadFunc || literal == nil || literal.Function.Name != "" || literal.Declaring != fn || !runsCaptured(literal, held) {
@@ -635,6 +656,37 @@ func keyWriters(prog *program.Program, pkgs []*program.Package, api, read map[st
 		}
 	}
 	return writers
+}
+
+func eachVariadicSetter(prog *program.Program, frame *program.Func, from program.Read, yield func(*program.Func, int)) {
+	switch from.Kind {
+	case program.ReadParam:
+		yield(frame, from.Value)
+		return
+	case program.ReadVariadic:
+		if frame.Function.Variadic > 0 && from.Value == frame.Function.Variadic-1 {
+			yield(frame, from.Value)
+			return
+		}
+	case program.ReadNil, program.ReadInert, program.ReadFunc:
+		return
+	case program.ReadEither:
+		for _, origin := range from.Of {
+			eachVariadicSetter(prog, frame, origin, yield)
+		}
+		return
+	case program.ReadCapture:
+		if captured := prog.Function(frame.Package, from.Value); captured != nil && len(from.Of) > 0 {
+			for _, origin := range from.Of {
+				eachVariadicSetter(prog, captured, origin, yield)
+			}
+			return
+		}
+	}
+	for frame.Function.Name == "" && frame.Within != nil {
+		frame = frame.Within
+	}
+	yield(frame, -1)
 }
 
 func walkRoots(prog *program.Program, table *routes.Table) []*program.Func {

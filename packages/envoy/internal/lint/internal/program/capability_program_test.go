@@ -228,11 +228,11 @@ var joined = "'" + strings.Join(Kinds(), "', '") + "'"
 		}
 	}
 	slices.Sort(declarations)
-	if got := slices.Compact(declarations); !slices.Equal(got, []string{"firstKind", "relations", "values"}) {
-		t.Errorf("the string collection keeps declarations %q, want its arrays and their constant", got)
+	if got := slices.Compact(declarations); !slices.Equal(got, []string{"filled", "firstKind", "relations", "values"}) {
+		t.Errorf("the string collection keeps declarations %q, want its arrays, their constant and the array the alias view slices", got)
 	}
-	if !slices.Equal(calls, []string{"Kinds", "Kinds"}) {
-		t.Errorf("the joined string collections keep calls %q, want both direct and local Kinds suppliers", calls)
+	if !slices.Equal(calls, []string{"Kinds", "Kinds", "Parts"}) {
+		t.Errorf("the joined string collections keep calls %q, want the direct and local Kinds suppliers and the refused tuple's Parts supplier", calls)
 	}
 	if !slices.Contains(pkg.AssignedVars, path+".filled") {
 		t.Errorf("initializer copy leaves its package collection out of AssignedVars: %q", pkg.AssignedVars)
