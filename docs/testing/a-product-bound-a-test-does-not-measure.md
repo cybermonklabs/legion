@@ -20,6 +20,11 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   `New` has no wait-arm option either: build with `NewKeys` and `NewWithKeys`.
   The `NewIAPVerifier` constructors inherit their key source's arm from `NewKeysAt`.
 
+- A test that reads its own issuer through the listener's binary builds it with `-X main.identityGiveUpBuild=none`: `armedListenerBinary` in `packages/envoy/cmd/listener`, and the armed builds of `infra/gcp` and `loadtest`, each of which `cmd/listener/BUILD.bazel` declares for Bazel.
+  Both of the binary's verifiers then wait on the issuer with no end of their own, in place of each read's 10 s and `identityBudget`, so the test's request, made on `testwait.Context(t)`, is what gives up.
+  The listener's 10 s write deadline still cuts off an answer written later than that, so an issuer delay a test forces stays under it.
+  A listener that must answer an unreachable issuer's token 503 at `identityBudget` stays on an unarmed build, as does `TestTheListenerServesWhileItsIssuersCannotBeDiscovered`, whose answers the write deadline decides.
+
 - The broker's Kubernetes identity provider reads its clusters' issuers itself, through an `oidc.NewIssuerSet` of its own, and never reads through the key source its boot hands it.
   Give the test's arm to `kubernetes.Config.WaitArm` where a test builds the provider with `kubernetes.New`, and to `boot.Settings.WithWaitArm` on the settings `boot.Load` answered where it builds the provider through `boot.Open`.
   The arm then reaches each discovery attempt, key-set read and `IssuerSet.Boot` try of those issuers.
@@ -56,6 +61,10 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   A broker test that does not measure those IO bounds gives it to the API server as `api.Deps.Clock` too, which replaces every `WithTimeout` on that clock, not only the route bounds.
   The identity keys deadline is the request's deadline less a reserve, so it follows the armed route bound.
   The exchange's keys deadline is 3 s on the wall clock, which an armed request deadline does not extend, so such a test also sets `oauth.ExchangeConfig.KeysWaitArm` to the test's arm.
+  A test of the exchange keys deadline or of a Dispatch read that must not wait the 3 s keeps the arm unset and shortens the bound itself with `oauth.ExchangeConfig.KeysReadLimit`, `oauth.ExchangeConfig.DispatchReadLimit` or, for the hold's ask before the read, `hold.Config.AskTimeout`: only tests set these fields, and the shortened bound still ends on the wall clock.
+
+- The in-process legacy CI-polling fixture also sets `boot.CIReconcilePassDeadline` to `clock.DeadlineAt(testwait.GiveUpAt(t))`: its record writes inherit the pass context, so a writer clock cannot extend the pass's deadline.
+  The loop keeps its polling interval and mode-read retry spacing; production keeps its interval-bound pass.
 
 - A test that publishes the events a process consumes, as the listener publishes them, does not measure the bus's publish bound either.
   `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`publishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.

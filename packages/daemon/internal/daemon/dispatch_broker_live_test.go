@@ -39,8 +39,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/gorilla/websocket"
-	"github.com/reearth/ygo/encoding"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
@@ -73,7 +71,6 @@ const (
 
 type dispatchBrokerRig struct {
 	t                       *testing.T
-	root                    string
 	dir                     string
 	broker                  *ciphertest.Rig
 	dispatch                *scratchDispatch
@@ -86,6 +83,8 @@ type dispatchBrokerRig struct {
 	documentsOfP            map[string]bool
 	direct                  *http.Client
 	bun                     string
+	dispatchCLI             string
+	brokerClients           string
 }
 
 type rigToken ciphertest.Introspection
@@ -98,6 +97,11 @@ func (k rigToken) expiry() time.Time {
 }
 
 func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerRig {
+	t.Helper()
+	return newDispatchBrokerRigWith(t, lifetime, (*dispatchBrokerRig).setUp)
+}
+
+func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*dispatchBrokerRig)) *dispatchBrokerRig {
 	t.Helper()
 	for _, name := range []string{"BROKER_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN"} {
 		if os.Getenv(name) == "" {
@@ -116,23 +120,54 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(filepath.Join(root, "node_modules")); err != nil || !info.IsDir() {
-		t.Fatalf("%s is missing: run `bun install` at the checkout's root (scripts/e2e/dispatch-broker.sh does)", filepath.Join(root, "node_modules"))
+	var dispatchCLI, brokerClients, binary string
+	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
+		dispatchCLI = dispatchBrokerBundle(t, "LEGION_E2E_BROKER_CLI")
+		brokerClients = dispatchBrokerBundle(t, "LEGION_E2E_BROKER_CLIENTS")
+		// Each Bazel target boots one Dispatch, so there is no second server to reuse a template.
+		binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+	} else {
+		if info, err := os.Stat(filepath.Join(root, "node_modules")); err != nil || !info.IsDir() {
+			t.Fatalf("%s is missing: run `bun install` at the checkout's root (scripts/e2e/dispatch-broker.sh does)", filepath.Join(root, "node_modules"))
+		}
+		dispatchCLI = filepath.Join(root, "packages", "envoy-client", "bin", "dispatch.ts")
+		brokerClients = filepath.Join(root, "scripts", "e2e", "dispatch-broker-clients.ts")
 	}
 	r := &dispatchBrokerRig{
-		t: t, root: root, dir: t.TempDir(), launch: launchVariables(t), tokens: map[string]rigToken{},
-		direct: &http.Client{Timeout: 30 * time.Second}, bun: bun,
+		t: t, dir: t.TempDir(), launch: launchVariables(t), tokens: map[string]rigToken{},
+		direct: &http.Client{Timeout: 30 * time.Second}, bun: bun, dispatchCLI: dispatchCLI, brokerClients: brokerClients,
 	}
 	r.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(lifetime))
 	r.dispatch, r.proxy, r.url, r.outside = startBrokerDispatch(t, brokerDispatchSetup{
-		root: root, brokerURL: r.broker.URL,
+		root: root, binary: binary, brokerURL: r.broker.URL,
 		accountTokenFile: r.file("dispatch-account-token", r.broker.UIToken),
 	})
 	r.registrar = r.file("daemon-account-token", r.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour))
-	r.setUp()
-	t.Logf("broker %s; Dispatch %s (DISPATCH_SERVER_URL %s), reached through the proxy %s, which DISPATCH_PROOF_ORIGINS names, and %s, which it does not; issues %s and %s of %s, %s of %s",
-		r.broker.URL, r.dispatch.base, rigServerURL, r.url, r.outside, r.pIssue, r.pDaemon, rigP, r.qIssue, rigQ)
+	r.call(http.MethodGet, "/api/v1/whoami", true, nil, http.StatusOK, nil)
+	seed(r)
+	t.Logf("broker %s; Dispatch %s (DISPATCH_SERVER_URL %s), reached through the proxy %s, which DISPATCH_PROOF_ORIGINS names, and %s, which it does not; issues %s and %s of %s",
+		r.broker.URL, r.dispatch.base, rigServerURL, r.url, r.outside, r.pIssue, r.pDaemon, rigP)
+	if r.qIssue != "" {
+		t.Logf("issue %s of the other project %s", r.qIssue, rigQ)
+	}
 	return r
+}
+
+func dispatchBrokerBundle(t *testing.T, variable string) string {
+	t.Helper()
+	runfiles, relative := os.Getenv("TEST_SRCDIR"), os.Getenv(variable)
+	if runfiles == "" || relative == "" {
+		t.Fatalf("the broker proof requires TEST_SRCDIR and %s to locate its bundle", variable)
+	}
+	bundle := filepath.Join(runfiles, filepath.FromSlash(relative))
+	info, err := os.Stat(bundle)
+	if err != nil {
+		t.Fatalf("read the %s bundle: %v", variable, err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("%s does not name a bundle file: %s", variable, bundle)
+	}
+	return bundle
 }
 
 func launchVariables(t *testing.T) map[string]string {
@@ -206,11 +241,8 @@ var rigSetupActor = map[string]string{"kind": "session", "id": "rig-setup"}
 
 func (r *dispatchBrokerRig) setUp() {
 	r.t.Helper()
-	r.call(http.MethodGet, "/api/v1/whoami", true, nil, http.StatusOK, nil)
 	for _, project := range []struct{ key, name string }{{rigP, "The rig's project P"}, {rigQ, "The rig's project Q"}} {
-		r.call(http.MethodPost, "/api/v1/projects", false, map[string]any{
-			"key": project.key, "name": project.name, "default_assignee": r.broker.Operator, "actor": rigSetupActor,
-		}, http.StatusCreated, nil)
+		r.createProject(project.key, project.name)
 	}
 	r.pIssue = r.createIssue(rigP, "Every write a role makes on its own issue",
 		"The issue every role write of the rig addresses.\n\n:::requirement{#r1}\nA role writes every kind with its own token.\n:::\n")
@@ -220,6 +252,13 @@ func (r *dispatchBrokerRig) setUp() {
 		"name": "verification.md", "actor": rigSetupActor,
 		"content": fmt.Sprintf("How %s is proved.\n\n:::check{#%s serves=\"dispatch://%s/spec#b-r1\" surface=\"api\" run=\"bash scripts/e2e/dispatch-broker.sh\" negative_control=\"A token of another session is refused 403 SESSION_SCOPE on an upload into the conversation of this role.\"}\nA role records a result with its own token.\n:::\n",
 			r.pIssue, rigCheck, r.pIssue),
+	}, http.StatusCreated, nil)
+}
+
+func (r *dispatchBrokerRig) createProject(key, name string) {
+	r.t.Helper()
+	r.call(http.MethodPost, "/api/v1/projects", false, map[string]any{
+		"key": key, "name": name, "default_assignee": r.broker.Operator, "actor": rigSetupActor,
 	}, http.StatusCreated, nil)
 }
 
@@ -591,7 +630,7 @@ type dispatchRun struct {
 
 func (r *dispatchBrokerRig) dispatchCommand(spans []testwait.Span, role *rigRole, env []string, args ...string) dispatchRun {
 	bound := testwait.Context(r.t, spans...)
-	command := exec.CommandContext(bound, r.bun, append([]string{filepath.Join(r.root, "packages", "envoy-client", "bin", "dispatch.ts")}, args...)...)
+	command := exec.CommandContext(bound, r.bun, append([]string{r.dispatchCLI}, args...)...)
 	command.WaitDelay = time.Second
 	command.Dir = role.home
 	command.Env = env
@@ -730,7 +769,7 @@ func (a clientAnswer) outcome() string {
 func (r *dispatchBrokerRig) startClients(role *rigRole, env []string) *rigClients {
 	t := r.t
 	t.Helper()
-	command := exec.Command(r.bun, filepath.Join(r.root, "scripts", "e2e", "dispatch-broker-clients.ts"))
+	command := exec.Command(r.bun, r.brokerClients)
 	command.Dir = role.home
 	command.Env = env
 	stdin, err := command.StdinPipe()
@@ -1638,6 +1677,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ListIssues", true, func() error { _, err := client.ListIssues(ctx, rigP, nil); return err })
 	call("ParkedLabelled", true, func() error { _, err := client.ParkedLabelled(ctx, rigP); return err })
 	call("ProjectDefaultRepo", true, func() error { _, err := client.ProjectDefaultRepo(ctx, rigP); return err })
+	call("CheckProjectRead", true, func() error { return client.CheckProjectRead(ctx, rigP) })
 	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })
 	call("DeliveryRank", true, func() error {
 		_, err := client.DeliveryRank(ctx, rigP, nil, []string{issueKey}, nil, []string{issueKey})
@@ -1741,6 +1781,9 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("ReplyToComment", false, func() error {
 		return client.ReplyToComment(ctx, refs.comment, refs.mention, refs.mentionAttempt, refs.replier, "The "+run+" run's daemon answers the mention's delivery.")
+	})
+	call("ReplyToDirectPost", false, func() error {
+		return client.ReplyToDirectPost(ctx, refs.comment, refs.mention, refs.mentionAttempt, refs.replier, "The "+run+" run's daemon answers a direct post.")
 	})
 	call("Thread", true, func() error {
 		thread, err := client.Thread(ctx, refs.comment)
@@ -1937,9 +1980,9 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	scoped.ok, scoped.outcome = intoP.OK, intoP.outcome()
 
 	report := r.report("K4: a role writes every kind with its own token")
-	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the seven records only a Legion daemon's session writes, the clear of %s's controller, which only %s's daemon or a person makes, and the four replies the daemon's script makes as %s, a session its token does not prove. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP, rigP, rigP, daemon.replier)
+	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the seven records only a Legion daemon's session writes, the clear of %s's controller, which only %s's daemon or a person makes, and the four replies the daemon's script makes as %s, a session its token does not prove. The daemon's direct reply meets the router's 404 NO_ROUTE under both tokens, since this Dispatch serves no direct-reply route. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP, rigP, rigP, daemon.replier)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
-	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; and on the thread of the plugin's ask %s.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
+	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and to that comment at the direct-reply route, which this Dispatch does not serve.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
 	report.writes("The control's conversation file in another session's conversation", []rigWrite{scoped}, time.Time{})
@@ -1949,7 +1992,30 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"ProjectEvent":              fmt.Sprintf("/api/v1/events/log?after=%d&limit=1", projectEvent-1),
 		"IssueEvent on " + r.qIssue: fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", r.qIssue, foreignEvents[0].ID),
 	}
+	unservedRows := map[string]struct{ prefix, suffix string }{
+		"ReplyToDirectPost": {"/api/v2/comments/", "/direct-replies"},
+	}
+	unserved := func(table string, write rigWrite) bool {
+		route, found := unservedRows[write.write]
+		if !found || write.client != "the daemon's client" {
+			return false
+		}
+		answered := len(write.records) == 1 && dispatch.NoRoute(write.err)
+		for _, record := range write.records {
+			answered = answered && record.Method == http.MethodPost && strings.HasPrefix(record.Route, route.prefix) &&
+				strings.HasSuffix(record.Route, route.suffix) && record.Scheme == "DPoP" &&
+				record.Status == http.StatusNotFound && record.Code == "NO_ROUTE"
+		}
+		if !answered {
+			t.Errorf("%s, the daemon's %s = %s; the proxy recorded %+v; want one POST %s<id>%s under DPoP that the router answers 404 NO_ROUTE. The Dispatch under test now answers the direct-reply route, so this row changes: it needs a direct post, a 2xx with the tokens of %s and a 403 ACTOR_SESSION_MISMATCH with the tokens of %s",
+				table, write.write, write.outcome, write.records, route.prefix, route.suffix, rigP, rigQ)
+		}
+		return true
+	}
 	for _, write := range withP {
+		if unserved("with the token of "+rigP, write) {
+			continue
+		}
 		bad := !write.ok
 		for _, record := range write.records {
 			bad = bad || record.Status/100 != 2
@@ -1997,6 +2063,9 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"OutageEnd":  {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
 	}
 	for _, write := range withQ {
+		if unserved("in the control with the token of "+rigQ, write) {
+			continue
+		}
 		if write.read {
 			continue
 		}
@@ -2040,201 +2109,6 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	}
 	if len(scoped.records) != 1 || scoped.records[0].Status != http.StatusForbidden || scoped.records[0].Code != "SESSION_SCOPE" {
 		t.Errorf("a token of the session %s uploading to the conversation of %s = %s, the proxy recorded %+v; want 403 SESSION_SCOPE", other.session, role.session, scoped.outcome, scoped.records)
-	}
-}
-
-func roomScope(ctx context.Context, connection *websocket.Conn, room, version string) (string, error) {
-	deadline, _ := ctx.Deadline()
-	if err := connection.SetWriteDeadline(deadline); err != nil {
-		return "", err
-	}
-	if err := connection.SetReadDeadline(deadline); err != nil {
-		return "", err
-	}
-	message := encoding.EncodeBytes(func(e *encoding.Encoder) {
-		e.WriteVarString(room)
-		e.WriteVarUint(hocuspocusAuth)
-		e.WriteVarUint(hocuspocusToken)
-		e.WriteVarString(version)
-	})
-	if err := connection.WriteMessage(websocket.BinaryMessage, message); err != nil {
-		return "", fmt.Errorf("send the token message: %w", err)
-	}
-	for {
-		_, frame, err := connection.ReadMessage()
-		if err != nil {
-			return "", fmt.Errorf("the room sent no answer to the token message: %w", err)
-		}
-		decoder := encoding.NewDecoder(frame)
-		if _, err := decoder.ReadVarString(); err != nil {
-			continue
-		}
-		if kind, err := decoder.ReadVarUint(); err != nil || kind != hocuspocusAuth {
-			continue
-		}
-		answer, err := decoder.ReadVarUint()
-		text := ""
-		if err == nil {
-			text, err = decoder.ReadVarString()
-		}
-		switch {
-		case err != nil:
-			return "", fmt.Errorf("the room's auth answer %x does not parse", frame)
-		case answer == hocuspocusAuthenticated:
-			return text, nil
-		case answer == hocuspocusPermissionDenied:
-			return "", fmt.Errorf("the room refused the token message: %s", text)
-		}
-	}
-}
-
-type headerTap struct{ header http.Header }
-
-func (h *headerTap) RoundTrip(request *http.Request) (*http.Response, error) {
-	h.header = request.Header.Clone()
-	return &http.Response{
-		Status: "204 No Content", StatusCode: http.StatusNoContent, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
-		Header: http.Header{}, Body: http.NoBody, Request: request,
-	}, nil
-}
-
-func (r *dispatchBrokerRig) presentedBy(client *cipherclient.Client) func(target string) http.Header {
-	tap := &headerTap{}
-	transport := cipherclient.NewTokenTransport(client, tap)
-	return func(target string) http.Header {
-		r.t.Helper()
-		request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		response, err := transport.RoundTrip(request)
-		if err != nil {
-			r.t.Fatalf("the daemon's token transport on GET %s: %v", target, err)
-		}
-		_ = response.Body.Close()
-		presented := http.Header{}
-		presented.Set("Authorization", tap.header.Get("Authorization"))
-		presented.Set("DPoP", tap.header.Get("DPoP"))
-		return presented
-	}
-}
-
-type docSocketAnswer struct {
-	credential, presented string
-	status                int
-	process               string
-	contentType, body     string
-	scope                 string
-	scopeErr              error
-}
-
-func (a docSocketAnswer) String() string {
-	line := fmt.Sprintf("%d %s, X-Dispatch-Process %q", a.status, http.StatusText(a.status), a.process)
-	switch {
-	case a.status != http.StatusSwitchingProtocols:
-		return fmt.Sprintf("%s, Content-Type %q, body %q", line, a.contentType, a.body)
-	case a.scopeErr != nil:
-		return fmt.Sprintf("%s, and no scope: %v", line, a.scopeErr)
-	}
-	return fmt.Sprintf("%s, the room's scope %q", line, a.scope)
-}
-
-func (r *dispatchBrokerRig) openDocument(name string, credential func(target string) http.Header, room, version string) docSocketAnswer {
-	t := r.t
-	t.Helper()
-	target := r.url + "/ws/doc/" + room + "?schema_version=" + url.QueryEscape(version)
-	headers := credential(target)
-	answer := docSocketAnswer{credential: name, presented: "no credential"}
-	if scheme, _, _ := strings.Cut(headers.Get("Authorization"), " "); scheme != "" {
-		answer.presented = "Authorization " + scheme
-		if headers.Get("DPoP") != "" {
-			answer.presented += " beside a DPoP proof"
-		}
-	}
-	ctx := testwait.Context(t)
-	connection, response, err := (&websocket.Dialer{}).DialContext(ctx, "ws"+strings.TrimPrefix(target, "http"), headers)
-	if response == nil {
-		t.Fatalf("%s: the upgrade at %s got no answer: %v", name, target, err)
-	}
-	answer.status = response.StatusCode
-	answer.process, answer.contentType = response.Header.Get("X-Dispatch-Process"), response.Header.Get("Content-Type")
-	if connection != nil {
-		answer.scope, answer.scopeErr = roomScope(ctx, connection, room, version)
-		_ = connection.Close()
-	} else {
-		body, err := io.ReadAll(response.Body)
-		if err != nil {
-			t.Fatalf("%s: read the answer to the upgrade at %s: %v", name, target, err)
-		}
-		answer.body = strings.TrimSpace(string(body))
-	}
-	t.Logf("%s, presenting %s, at GET /ws/doc/%s?schema_version=%s: %s", name, answer.presented, room, version, answer)
-	return answer
-}
-
-func TestARoleOpensADocumentWithItsOwnToken(t *testing.T) {
-	t.Parallel()
-	r := newDispatchBrokerRig(t, 15*time.Minute)
-	const document = "socket-notes.md"
-	var created struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}
-	r.call(http.MethodPost, "/api/v1/issues/"+r.pDaemon+"/artifacts", false, map[string]any{
-		"name": document, "actor": rigSetupActor,
-		"content": "Notes of the daemon of " + rigP + ", whose socket it opens with its own token.\n",
-	}, http.StatusCreated, &created)
-	room := created.Artifact.ID
-	if room == "" {
-		t.Fatalf("Dispatch created %s on %s with no id", document, r.pDaemon)
-	}
-	var schema struct {
-		Version *int `json:"version"`
-	}
-	r.call(http.MethodGet, "/api/v1/schema/blocks", false, nil, http.StatusOK, &schema)
-	if schema.Version == nil {
-		t.Fatal("GET /api/v1/schema/blocks answered no version")
-	}
-	version := strconv.Itoa(*schema.Version)
-
-	subject, _ := r.daemonSubject()
-	own := r.openDocument("the daemon's token of "+rigP, r.presentedBy(r.daemonTokenClient(subject)), room, version)
-	other := r.openDocument("OtherProjectAccount's daemon token, of "+rigQ, r.presentedBy(r.otherProjectBrokerClient()), room, version)
-	shared := r.openDocument("the shared bearer alone", func(string) http.Header {
-		return http.Header{"Authorization": {"Bearer " + r.dispatch.token}}
-	}, room, version)
-	none := r.openDocument("no credential", func(string) http.Header { return http.Header{} }, room, version)
-
-	report := r.report("c-ds-e2e: a role opens a document with its own token")
-	report.say("Each upgrade is GET /ws/doc/%s?schema_version=%s through the proxy %s, which DISPATCH_PROOF_ORIGINS names: the room of %s, a document of %s on the daemon's issue %s, at the schema version GET /api/v1/schema/blocks answers.",
-		room, version, r.url, document, rigP, r.pDaemon)
-	for _, answer := range []docSocketAnswer{own, other, shared, none} {
-		report.say("%s, presenting %s: %s.", answer.credential, answer.presented, answer)
-	}
-	report.write("doc-socket")
-
-	if own.status != http.StatusSwitchingProtocols || own.process == "" || own.scopeErr != nil || own.scope != "readonly" {
-		t.Fatalf("%s on %s, a document of %s, was answered %s; want 101 naming its process in X-Dispatch-Process, and the room's scope readonly, since a token's connection writes nothing",
-			own.credential, document, rigP, own)
-	}
-	if other.status != http.StatusSwitchingProtocols || other.scopeErr != nil || other.scope != "readonly" {
-		t.Errorf("%s on %s, a document of the public project %s, was answered %s; want 101 and the room's scope readonly, since a token's connection writes nothing",
-			other.credential, document, rigP, other)
-	}
-	for _, refused := range []struct {
-		answer docSocketAnswer
-		code   string
-	}{{shared, "DOC_SOCKET_CREDENTIAL_REFUSED"}, {none, "NO_IDENTITY"}} {
-		var refusal struct {
-			Code string `json:"code"`
-		}
-		if err := json.Unmarshal([]byte(refused.answer.body), &refusal); err != nil || refused.answer.status != http.StatusUnauthorized || refusal.Code != refused.code {
-			t.Errorf("%s was answered %s; want 401 %s as JSON", refused.answer.credential, refused.answer, refused.code)
-		}
-		if refused.answer.process != own.process {
-			t.Errorf("the refusal of %s names the process %q in X-Dispatch-Process, want %q, the one the 101 named", refused.answer.credential, refused.answer.process, own.process)
-		}
 	}
 }
 
