@@ -1,0 +1,13 @@
+x_calm HOLDS, whole (depth 23), 211563 distinct states found
+x_outage HOLDS, whole (depth 26), 798266 distinct states found
+x_db HOLDS, whole (depth 25), 3086127 distinct states found
+x_stream HOLDS, whole (depth 25), 3357945 distinct states found
+x_both HOLDS, whole (depth 25), 17858235 distinct states found
+f_marker_calm FAILS in 6 states, 309 distinct states found
+f_fence_outage FAILS in 9 states, 5291 distinct states found
+f_inWindow_outage FAILS in 8 states, 3540 distinct states found
+f_newId_calm FAILS in 5 states, 131 distinct states found
+f_moveFirst_outage FAILS in 11 states, 36113 distinct states found
+f_settleAway_calm HOLDS, whole (depth 23), 211563 distinct states found
+f_restored_db FAILS in 6 states, 1110 distinct states found
+f_restored_stream FAILS in 7 states, 1697 distinct states found

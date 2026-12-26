@@ -161,8 +161,10 @@ module settle {
     env' = { ...env, restored: true }, now' = now, flight' = flight, note' = note, truth' = truth, keepBackups,
   }
 
+  /// Dispatch settles an open try as soon as it can, so no day passes while it still could.
+  val couldSettle = row.st == "open" and env.nats and (RULES.settleAway or env.up)
   action tick = all {
-    now < LAST, now' = now + 1, stream' = aged(stream, now + 1),
+    now < LAST, not(couldSettle), now' = now + 1, stream' = aged(stream, now + 1),
     row' = row, flight' = flight, note' = note, env' = env, truth' = truth, left' = left, keepBackups,
   }
   action done = all {
@@ -180,7 +182,9 @@ module settle {
   val heldIsTrue = row.st == "held" implies truth.shown == Set()
   /// "Unknown" needs a try that nobody could settle for the whole window, or a restore.
   val unknownIsRare = row.st == "unknown" implies (now >= row.at + WINDOW or env.restored)
-  val safe = shownOnce and neverAfterOpen and storedIsTrue and heldIsTrue and unknownIsRare
+  /// Without a restore, "unknown" needs an outage of Envoy: an agent that is away is not enough.
+  val unknownNeedsOutage = (row.st == "unknown" and not(env.restored)) implies left.get("outage") < BUDGET.get("outage")
+  val safe = unknownNeedsOutage and shownOnce and neverAfterOpen and storedIsTrue and heldIsTrue and unknownIsRare
 
   val resentWhole = truth.shown.exists(n => n > 1)
   val settledAway = row.st == "held" and row.try > 0 and not(env.up)
