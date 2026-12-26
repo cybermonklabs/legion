@@ -63,10 +63,10 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.seedPhase("FP-11", phase.Implementing)
 	p.board.place("FP-99", "in_progress", "", false)
 	p.move(11, "in_progress", 10, "FP-99")
-	testwait.Eventually(t, "FP-11 waits on FP-99, keeping its slot", func() bool {
+	testwait.Eventually(t, "FP-11 waits, keeping its slot, named with no blocker (R68)", func() bool {
 		state := p.state()
 		waits, listed := blockedOn(state, "FP-11")
-		return listed && slices.Equal(waits, []string{"FP-99"}) && holdsSlot(state, "FP-11")
+		return listed && len(waits) == 0 && holdsSlot(state, "FP-11")
 	})
 	p.wantInFlight("slot kept through a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot kept through a wait", initial...)
