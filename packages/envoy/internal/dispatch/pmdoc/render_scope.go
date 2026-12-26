@@ -83,26 +83,26 @@ func (r *renderer) inTightItemBelowQuotes() bool {
 	return item != nil && !listSpread(item).Value()
 }
 
-func (r *renderer) emptyCodeWrittenBare() bool {
+func (r *renderer) emptyCodeWrittenBare() (bare, blank bool) {
 	typed := false
 	for index := len(r.scopes) - 1; index >= 0; index-- {
 		switch r.scopes[index].node.Type {
 		case "blockquote":
-			return false
+			return false, false
 		case "footnote_definition":
-			return true
+			return true, false
 		case "list_item":
 			if !typed {
 				continue
 			}
 			if r.bareEmptyCode || !listSpread(r.scopes[index].node).Value() || !r.scopes[index].listReadsLoose {
-				return true
+				return true, false
 			}
 			r.wroteBlankEmptyCode = true
-			return false
+			return false, true
 		default:
 			typed = true
 		}
 	}
-	return false
+	return false, false
 }

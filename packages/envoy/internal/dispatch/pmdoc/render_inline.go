@@ -608,8 +608,14 @@ func codeLineOpensHTML(rest string) bool {
 	return htmlFlowKind(line, 0) == ast.HTMLBlockType7
 }
 
+// writeSyntax and writeText write value to the markdown. Past a bounded render's limit
+// (renderer.byteLimit) they panic with pastByteLimit. Each runs one counted statement on an
+// unbounded render, so the counted linearity tests (linear_test.go) see the same work they
+// recorded.
 func (r *renderer) writeSyntax(value string) {
-	r.b.WriteString(value)
+	if r.b.WriteString(value); r.byteLimit > 0 && r.b.Len()-r.blankSlack > r.byteLimit {
+		panic(pastByteLimit)
+	}
 }
 
 func (r *renderer) endsWith(char byte) bool {
@@ -618,7 +624,16 @@ func (r *renderer) endsWith(char byte) bool {
 }
 
 func (r *renderer) writeText(value string) {
-	r.b.WriteString(value)
+	if r.b.WriteString(value); r.byteLimit > 0 && r.b.Len()-r.blankSlack > r.byteLimit {
+		panic(pastByteLimit)
+	}
+}
+
+// checkByteLimit panics with pastByteLimit where the markdown is past a bounded render's limit.
+func (r *renderer) checkByteLimit() {
+	if r.byteLimit > 0 && r.b.Len()-r.blankSlack > r.byteLimit {
+		panic(pastByteLimit)
+	}
 }
 
 const leadingMarkReference = "&#xFEFF;"

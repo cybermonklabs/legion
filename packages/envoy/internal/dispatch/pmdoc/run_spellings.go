@@ -11,6 +11,14 @@ import (
 )
 
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
+	limit := r.byteLimit
+	r.byteLimit = 0
+	r.spellRun(nodes, prefix, context)
+	r.byteLimit = limit
+	r.checkByteLimit()
+}
+
+func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext) {
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(from))

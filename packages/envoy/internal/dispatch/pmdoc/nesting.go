@@ -220,14 +220,28 @@ var typedBlockBound = fmt.Sprintf("a document nests at most %d typed blocks", ma
 
 func renderedNesting(doc *Node, err error) error {
 	nesting := nestingError{}
-	switch {
-	case !errors.As(err, &nesting) || nesting.inline:
+	if !errors.As(err, &nesting) || nesting.inline {
 		return err
-	case nesting.typed:
-		return fmt.Errorf("%w: the result nests %d typed blocks inside one another; %s", ErrSchema, blockNesting(doc, true), typedBlockBound)
-	default:
-		return fmt.Errorf("%w: the result nests %d blocks inside one another; %s", ErrSchema, blockNesting(doc, false), blockBound)
 	}
+	return resultNestingRefusal(blockNesting(doc, nesting.typed), nesting.typed)
+}
+
+func treeNestingRefusal(doc *Node, typed bool) error {
+	bound := maxNesting
+	if typed {
+		bound = maxTypedNesting
+	}
+	if nesting := blockNesting(doc, typed); nesting > bound {
+		return resultNestingRefusal(nesting, typed)
+	}
+	return nil
+}
+
+func resultNestingRefusal(nesting int, typed bool) error {
+	if typed {
+		return fmt.Errorf("%w: the result nests %d typed blocks inside one another; %s", ErrSchema, nesting, typedBlockBound)
+	}
+	return fmt.Errorf("%w: the result nests %d blocks inside one another; %s", ErrSchema, nesting, blockBound)
 }
 
 func blockNesting(node *Node, typedOnly bool) int {

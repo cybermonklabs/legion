@@ -55,6 +55,7 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v2/artifacts/{id}/asks", "document", ASK],
   ["POST", "/api/v2/artifacts/{id}/comments", "document", COMMENT],
   ["PATCH", "/api/v2/asks/{id}", "text", ASK],
+  ["POST", "/api/v2/body-checks", "none", BODY],
   ["POST", "/api/v2/broadcasts", "none", BODY],
   ["PATCH", "/api/v2/comments/{id}", "text", BODY],
   ["PUT", "/api/v2/comments/{id}/body", "text", BODY],
