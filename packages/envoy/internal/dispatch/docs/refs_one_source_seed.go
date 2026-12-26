@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // oneSourceTickBudget is the time one tick of the forms duty may spend on the one source rule's
@@ -36,36 +37,35 @@ const (
 	oneSourceSeedBatchMost   = 5000
 )
 
-// oneSourceSeeder is the forms duty's state of the one source seed, the pass that owes
-// refs_one_source_seed_owed each stored text the rule can change (refs.SeedOneSourceBatch): the
-// size of its next batch, which every process starts at one source, as each kind does
-// (store.NextTimedBatch), and whether the seed is finished, which a process learns from the cursor
-// at its first batch. The cursor, not this, is what the seed has read: a process that starts later
-// takes it up where the last committed batch left it.
+type oneSourceBatchFunc func(context.Context, refs.Pool, int, text.Origins, clock.Clock) (refs.OneSourceSeedBatch, error)
+
 // kept for one release: one-source-ref-repair
 type oneSourceSeeder struct {
-	size int
-	done bool
+	size        int
+	done        bool
+	batch       oneSourceBatchFunc
+	finishedLog string
 	// held replaces a batch's measured duration in tests that plant a cost per source.
-	held func(refs.OneSourceSeedBatch) time.Duration
-	// seeded is how many rows the seed has owed in this process, which its last line logs.
+	held   func(refs.OneSourceSeedBatch) time.Duration
 	seeded int64
 }
 
 func newOneSourceSeeder() *oneSourceSeeder {
-	return &oneSourceSeeder{size: 1}
+	return &oneSourceSeeder{
+		size:        1,
+		batch:       refs.SeedOneSourceBatch,
+		finishedLog: "dispatch: refs forms seed of the one source queue finished",
+	}
 }
 
-// seedOneSource runs batches of the one source seed until they have held budget, timed batch by
-// batch, or the seed is finished, and answers the time they held. A zero budget runs the seed to
-// its end. Each batch is one transaction of its own (refs.SeedOneSourceBatch), sized by the time the
-// one before it held (store.NextTimedBatch), so no batch holds much past oneSourceSeedBatchTarget
-// and the pass ends at most one batch past its budget.
-//
-// Why the duty seeds rather than a migration, and why before its drain. See refs.SeedOneSourceBatch
-// for the first. The bootstrap queue holds nothing but what the seed owes, so its drain finishes
-// only once the seed has: the pass seeds first, and drains with what the seed left of its budget
-// (oneSourcePass).
+func newOneSourceAskCatchUp() *oneSourceSeeder {
+	return &oneSourceSeeder{
+		size:        1,
+		batch:       refs.CatchUpOneSourceAsksBatch,
+		finishedLog: "dispatch: refs forms catch-up of the one source asks finished",
+	}
+}
+
 // kept for one release: one-source-ref-repair
 func (s *Service) seedOneSource(ctx context.Context, seeder *oneSourceSeeder, budget time.Duration) (time.Duration, error) {
 	var spent time.Duration
@@ -73,7 +73,7 @@ func (s *Service) seedOneSource(ctx context.Context, seeder *oneSourceSeeder, bu
 		if err := ctx.Err(); err != nil {
 			return spent, err
 		}
-		batch, err := refs.SeedOneSourceBatch(ctx, s.store.Pool, seeder.size, s.origins, clock.Real())
+		batch, err := seeder.batch(ctx, s.store.Pool, seeder.size, s.origins, clock.Real())
 		if err != nil {
 			// Retry the uncommitted cursor position with the smallest batch.
 			seeder.size = 1
@@ -87,7 +87,7 @@ func (s *Service) seedOneSource(ctx context.Context, seeder *oneSourceSeeder, bu
 		seeder.seeded += batch.Owed
 		if batch.Done {
 			seeder.done = true
-			s.log().Info("dispatch: refs forms seed of the one source queue finished", "owed", seeder.seeded)
+			s.log().Info(seeder.finishedLog, "owed", seeder.seeded)
 			break
 		}
 		seeder.size = store.NextTimedBatch(seeder.size, oneSourceSeedBatchMost, held, oneSourceSeedBatchTarget, batch.NewKind)

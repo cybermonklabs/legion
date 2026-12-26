@@ -143,7 +143,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		child := &children[i]
 		child.Needs = slices.DeleteFunc(child.Needs, func(key string) bool { return !allowed[key] })
 		child.Blockers = slices.DeleteFunc(child.Blockers, func(b model.IssueBlocker) bool { return !allowed[b.Key] })
-		shown := issueChildReads([]model.IssueChild{*child}, nil)
+		shown := issueChildReads([]model.IssueChild{*child})
 		node := displaymodel.IssueTreeNode{Kind: "issue", ID: child.Key, Supertag: "issue", Role: "tree", Text: child.Title, State: "live", Visibility: "project", Attributes: map[string]string{}, Author: []model.Actor{}, Child: &shown[0], ChildCount: counts[child.Key], Parent: &displaymodel.IssueTreeParent{Kind: "issue", Supertag: "issue", ID: branch}}
 		if node.ChildCount > 0 {
 			node.ChildrenCursor = (treeCursor{Issue: key, Branch: child.Key, Kind: asked.kind, Reader: asked.reader}).encode(nil)

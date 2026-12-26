@@ -84,6 +84,17 @@ The three share one module, which pins their dependency versions, and one image;
   Footnote stand-ins use checked exact escaped input length before construction, separately from the final emitted tree's allowance.
   That temporary bound includes the indexed revision's actual labels, including legacy readable documents, rather than the current write-growth limit.
 
+- Ordinary v1 and v2 issue detail streams each child title tree and blocker title tree as its field is written, then releases it.
+  A strong ETag is computed by a first bounded pass over the content-coded bytes, then the same frozen answer is written again.
+  A historical v1 detail fixes its omissions before the status, so the reader does not hold the whole answer.
+
+- Compact issue-tree cursors (`SourceArtifact` and `BranchDigest` in `internal/dispatch/api/issue_tree_branch.go`) follow a reader-first rollout: a release that reads compact checkpoints deploys to every serving process before a later release mints them, so a token handed across two builds during a roll neither replays from an empty order key nor fails branch verification.
+  A cursor binds no membership snapshot across builds: a continuation served by a preceding build uses its listing and can omit ordinary documents newly included by a later build.
+  Each build preserves its own complete membership, ordering and same-build continuation.
+
+- A historical ask catch-up owes the live one-source queue in timed primary-key batches, separate from the earlier seed's cursor.
+  Its cursor completes only after every ask in the newly admitted class is parsed by the same Markdown scanner as live indexing.
+
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`).
   Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
   The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.

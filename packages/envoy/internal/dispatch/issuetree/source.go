@@ -40,22 +40,19 @@ func (s *StoreSource) ArtifactOrderID(order string) (string, bool) {
 
 // Visibility or retirement may change after a page, but its checkpoint must keep its place.
 func (s *StoreSource) ResolveArtifactOrder(ctx context.Context, artifactID string) (string, bool, error) {
-	if uuid.Validate(artifactID) != nil {
+	id, err := uuid.Parse(artifactID)
+	if err != nil {
 		return "", false, nil
 	}
 	var order string
-	err := s.q.QueryRow(ctx, `select '3' || a.created_at::text || '/' || a.ref_key
-		from artifacts a where a.id=$1::uuid and a.issue_key=$2 and a.kind='doc'`, artifactID, s.issue).Scan(&order)
+	err = s.q.QueryRow(ctx, `select '3' || a.created_at::text || '/' || a.ref_key
+		from artifacts a where a.id=$1::uuid and a.issue_key=$2 and a.kind='doc'`, id.String(), s.issue).Scan(&order)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, fmt.Errorf("read the document checkpoint: %w", err)
 	}
-	if s.artifactOrders == nil {
-		s.artifactOrders = make(map[string]string)
-	}
-	s.artifactOrders[order] = artifactID
 	return order, true, nil
 }
 

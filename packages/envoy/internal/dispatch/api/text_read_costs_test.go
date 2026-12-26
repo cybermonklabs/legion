@@ -41,30 +41,26 @@ type scopedReadCount struct {
 	RoundTrips int `json:"round_trips"`
 }
 
-// TestEachTextReadKeepsItsStatementsAndRoundTrips: each read of the inventory
-// (text_read_inventory_test.go) and of scopedCostOnlyReads, with and without `Dispatch-Trees: 1`,
-// sends the statements and the wire round trips the budget holds, exactly: on a cold physical
-// connection, on the same connection warm, from the answer the server keeps where it keeps one,
-// and as the 304 of a validator where it gives one. The handlers are the server's own, on a real
-// Postgres store whose every connection records what it sends and what the server answers
-// (storetest.SentStore), the counted reader signed in with a session cookie whose lookup is on
-// the same store, as a page's is.
-//
-// Every pass starts with no write of the servers on the database running, reads the counters, runs
-// the read, waits until the work the read started has ended, and reads them again; the counted
-// pools refuse to share the interval with any statement of another caller (scopedCostGuard).
-// Connection startup is outside it: the cold pass dials its connection before the read, and an
-// exchange of the startup kind is no round trip of the read's. The counted server's document
-// service runs no compaction queue (testServerOptions' noCompactionQueue), whose check of a
-// document would come minutes after the load that noted it, on the counted store's compaction
-// pool, in whichever pass runs then. The seed's server is another server on the same database,
-// whose rooms are closed before the first count.
-//
-// The budget (scopedReadCostsGolden) holds the count of each read, and every run compares with it
-// exactly: a change that intends to move a count writes it again with -update-text-read-costs and
-// gives the reason in its pull request, and every other change must match it.
-func TestEachTextReadKeepsItsStatementsAndRoundTrips(t *testing.T) {
+func TestEachTextReadKeepsItsStatementsAndRoundTripsInTheFirstThird(t *testing.T) {
+	costs := scopedCostsToKeep(t)
 	t.Parallel()
+	keepScopedReadCosts(t, 0, costs)
+}
+
+func TestEachTextReadKeepsItsStatementsAndRoundTripsInTheSecondThird(t *testing.T) {
+	costs := scopedCostsToKeep(t)
+	t.Parallel()
+	keepScopedReadCosts(t, 1, costs)
+}
+
+func TestEachTextReadKeepsItsStatementsAndRoundTripsInTheLastThird(t *testing.T) {
+	costs := scopedCostsToKeep(t)
+	t.Parallel()
+	keepScopedReadCosts(t, 2, costs)
+}
+
+func keepScopedReadCosts(t *testing.T, third int, costs map[string]map[string]scopedReadCount) {
+	t.Helper()
 	inventory := scopedReadInventory()
 	requireScopedReadCoverage(t, inventory)
 	reads := slices.Concat(inventory, scopedCostOnlyReads())
@@ -79,10 +75,9 @@ func TestEachTextReadKeepsItsStatementsAndRoundTrips(t *testing.T) {
 		t.Fatalf("close the seed's document rooms: %v", err)
 	}
 	rig := newScopedCostRig(t, database)
-	costs := map[string]map[string]scopedReadCount{}
 	var report strings.Builder
 	report.WriteString("| read | pass | statements | round trips |\n| --- | --- | ---: | ---: |\n")
-	for _, read := range reads {
+	for _, read := range scopedCostReadsOfThird(reads, third) {
 		for _, trees := range []bool{false, true} {
 			name := scopedReadVariant(read, trees)
 			t.Run(name, func(t *testing.T) {
@@ -97,7 +92,59 @@ func TestEachTextReadKeepsItsStatementsAndRoundTrips(t *testing.T) {
 		}
 	}
 	t.Logf("statements and round trips of each text read:\n%s", report.String())
-	compareScopedReadCosts(t, reads, costs)
+	if *updateTextReadCosts {
+		return
+	}
+	golden := compareScopedReadCosts(t, costs)
+	requireScopedReadBudgetHoldsOnlyTheInventory(t, reads, golden)
+}
+
+func scopedCostReadsOfThird(reads []scopedRead, third int) []scopedRead {
+	owners := map[string]int{}
+	var owned []scopedRead
+	for index, read := range reads {
+		owner, found := owners[read.key()]
+		if !found {
+			owner = index * 3 / len(reads)
+			owners[read.key()] = owner
+		}
+		if owner == third {
+			owned = append(owned, read)
+		}
+	}
+	return owned
+}
+
+var scopedCostUpdate struct {
+	sync.Mutex
+	thirds int
+	failed bool
+	costs  map[string]map[string]scopedReadCount
+}
+
+func scopedCostsToKeep(t *testing.T) map[string]map[string]scopedReadCount {
+	t.Helper()
+	costs := map[string]map[string]scopedReadCount{}
+	if !*updateTextReadCosts {
+		return costs
+	}
+	scopedCostUpdate.Lock()
+	if scopedCostUpdate.thirds == 0 {
+		scopedCostUpdate.failed, scopedCostUpdate.costs = false, map[string]map[string]scopedReadCount{}
+	}
+	scopedCostUpdate.thirds++
+	scopedCostUpdate.Unlock()
+	t.Cleanup(func() {
+		scopedCostUpdate.Lock()
+		defer scopedCostUpdate.Unlock()
+		maps.Copy(scopedCostUpdate.costs, costs)
+		scopedCostUpdate.failed = scopedCostUpdate.failed || t.Failed()
+		scopedCostUpdate.thirds--
+		if scopedCostUpdate.thirds == 0 {
+			writeScopedReadCosts(t, scopedCostUpdate.failed, scopedCostUpdate.costs)
+		}
+	})
+	return costs
 }
 
 func scopedCostOnlyReads() []scopedRead {
@@ -334,44 +381,8 @@ func (g *scopedCostGuard) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, d
 
 func (*scopedCostGuard) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
 
-func compareScopedReadCosts(t *testing.T, reads []scopedRead, costs map[string]map[string]scopedReadCount) {
+func compareScopedReadCosts(t *testing.T, costs map[string]map[string]scopedReadCount) map[string]map[string]scopedReadCount {
 	t.Helper()
-	inventory := make(map[string]bool, 2*len(reads))
-	for _, read := range reads {
-		for _, trees := range []bool{false, true} {
-			inventory[scopedReadVariant(read, trees)] = true
-		}
-	}
-	if *updateTextReadCosts {
-		if t.Failed() {
-			t.Fatalf("not writing %s: a read of this run failed", scopedReadCostsGolden)
-		}
-		var unmeasured []string
-		for _, name := range slices.Sorted(maps.Keys(inventory)) {
-			_, cold := costs[name]["cold"]
-			_, warm := costs[name]["warm"]
-			if !cold || !warm {
-				unmeasured = append(unmeasured, name)
-			}
-		}
-		if len(unmeasured) != 0 {
-			t.Fatalf("not writing %s: this run measured no cold and warm pass of %d reads of the inventory, the budget must hold "+
-				"every read (run the whole test, with no -run narrowing it): %s", scopedReadCostsGolden, len(unmeasured),
-				strings.Join(unmeasured, "; "))
-		}
-		encoded, err := json.MarshalIndent(costs, "", "  ")
-		if err != nil {
-			t.Fatalf("encode the budget: %v", err)
-		}
-		if err := os.MkdirAll(filepath.Dir(scopedReadCostsGolden), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(scopedReadCostsGolden, append(encoded, '\n'), 0o644); err != nil {
-			t.Fatalf("write %s: %v", scopedReadCostsGolden, err)
-		}
-		t.Logf("wrote %s", scopedReadCostsGolden)
-		return
-	}
 	data, err := os.ReadFile(scopedReadCostsGolden)
 	if errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("no budget at %s: it holds the count of each read; write it with -update-text-read-costs and commit "+
@@ -409,9 +420,62 @@ func compareScopedReadCosts(t *testing.T, reads []scopedRead, costs map[string]m
 			}
 		}
 	}
+	return golden
+}
+
+func requireScopedReadBudgetHoldsOnlyTheInventory(t *testing.T, reads []scopedRead, golden map[string]map[string]scopedReadCount) {
+	t.Helper()
+	inventory := scopedCostVariants(reads)
 	for _, name := range slices.Sorted(maps.Keys(golden)) {
 		if !inventory[name] {
 			t.Errorf("the budget holds %s, which is no read of the inventory", name)
 		}
 	}
+}
+
+func writeScopedReadCosts(t *testing.T, failed bool, costs map[string]map[string]scopedReadCount) {
+	t.Helper()
+	if failed {
+		t.Errorf("not writing %s: a read of this run failed", scopedReadCostsGolden)
+		return
+	}
+	var unmeasured []string
+	inventory := scopedCostVariants(slices.Concat(scopedReadInventory(), scopedCostOnlyReads()))
+	for _, name := range slices.Sorted(maps.Keys(inventory)) {
+		_, cold := costs[name]["cold"]
+		_, warm := costs[name]["warm"]
+		if !cold || !warm {
+			unmeasured = append(unmeasured, name)
+		}
+	}
+	if len(unmeasured) != 0 {
+		t.Errorf("not writing %s: this run measured no cold and warm pass of %d reads of the inventory, the budget must hold "+
+			"every read (run the three TestEachTextReadKeepsItsStatementsAndRoundTrips tests whole, with no -run narrowing "+
+			"their reads): %s", scopedReadCostsGolden, len(unmeasured), strings.Join(unmeasured, "; "))
+		return
+	}
+	encoded, err := json.MarshalIndent(costs, "", "  ")
+	if err != nil {
+		t.Errorf("encode the budget: %v", err)
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(scopedReadCostsGolden), 0o755); err != nil {
+		t.Error(err)
+		return
+	}
+	if err := os.WriteFile(scopedReadCostsGolden, append(encoded, '\n'), 0o644); err != nil {
+		t.Errorf("write %s: %v", scopedReadCostsGolden, err)
+		return
+	}
+	t.Logf("wrote %s", scopedReadCostsGolden)
+}
+
+func scopedCostVariants(reads []scopedRead) map[string]bool {
+	variants := make(map[string]bool, 2*len(reads))
+	for _, read := range reads {
+		for _, trees := range []bool{false, true} {
+			variants[scopedReadVariant(read, trees)] = true
+		}
+	}
+	return variants
 }

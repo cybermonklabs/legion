@@ -37,7 +37,7 @@ select 'message',
   from messages tablesample system (1)
 union all
 select 'ask',
-       count(*) filter (where block_id is not null or ((question ~ '`|(^|\n)\ufeff?([ \t>*+.)0-9-]|\[\^[^]\n]*\]:)*( {4}|\t|~~~)' or (coalesce(options::text, '') || coalesce(answer::text, '')) ~ '`|("|\\n)\ufeff?([ >*+.)0-9-]|\\t|\[\^[^]"]*\]:)*( {4}|\\t|~~~)') and (question || (coalesce(options::text, '') || coalesce(answer::text, ''))) ~ '[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*|#[A-Za-z0-9_-]')),
+       count(*) filter (where block_id is not null or ((question ~ '`|(^|\n)\ufeff?([ \t>*+.)0-9-]|\[\^[^]\n]*\]:)*( {4}|\t|~~~)' or (coalesce(options::text, '') || coalesce(answer::text, '')) ~ '`|("|\\n)\ufeff?([ >*+.)0-9-]|\\t|\[\^([^]"\\]|\\.)*\]:)*( {4}|\\t|~~~)') and (question || (coalesce(options::text, '') || coalesce(answer::text, ''))) ~ '[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*|#[A-Za-z0-9_-]')),
        count(*),
        null
   from asks tablesample system (1)

@@ -18,18 +18,32 @@ func TestIssueTreePlacesAnOrdinaryDocumentsCheckUnderOneRequirement(t *testing.T
 	issue := createAtCutIssue(t, handler, "TRCK", "One check parent", map[string]any{
 		"spec": ":::requirement{#need}\nKeep the check once.\n:::\n",
 	})
-	document := createIssueDocument(t, handler, issue, "notes.md", checkServing("proof", "dispatch://"+issue+"/spec#b-need"))
-	check := qmArtifactRefKey(t, database, document.ID) + "#proof"
+	var body strings.Builder
+	var checks []string
+	for n := range 51 {
+		block := fmt.Sprintf("proof-%02d", n)
+		body.WriteString(checkServing(block, "dispatch://"+issue+"/spec#b-need"))
+		checks = append(checks, block)
+	}
+	document := createIssueDocument(t, handler, issue, "notes.md", body.String())
+	documentRef := qmArtifactRefKey(t, database, document.ID)
+	for n := range checks {
+		checks[n] = documentRef + "#" + checks[n]
+	}
 	for _, trees := range []bool{false, true} {
 		t.Run(fmt.Sprintf("trees=%t", trees), func(t *testing.T) {
-			response := treesRequest(t, handler, "/api/v2/issues/"+issue+"/tree", trees)
-			answer := decodeBody[displaymodel.IssueTreeRead](t, response)
-			count := 0
-			for _, node := range answer.Nodes {
-				if node.ID != check {
-					continue
+			root := "/api/v2/issues/" + issue + "/tree"
+			answer := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root, trees))
+			seen := make(map[string]bool)
+			var continuation *string
+			inspect := func(node displaymodel.IssueTreeNode) {
+				if node.Kind != "block" || !strings.HasPrefix(node.ID, documentRef+"#proof-") {
+					return
 				}
-				count++
+				if seen[node.ID] {
+					t.Errorf("tree repeats check %s", node.ID)
+				}
+				seen[node.ID] = true
 				if node.Parent == nil || node.Parent.Kind != "block" || node.Parent.ID != issue+"/spec#need" {
 					t.Errorf("check parent = %+v, want the served requirement", node.Parent)
 				}
@@ -37,8 +51,38 @@ func TestIssueTreePlacesAnOrdinaryDocumentsCheckUnderOneRequirement(t *testing.T
 					t.Errorf("trees=%t: check tree = %s", trees, node.TextTree)
 				}
 			}
-			if count != 1 {
-				t.Errorf("tree places the check %d times, want once", count)
+			for _, node := range answer.Nodes {
+				inspect(node)
+				switch node.ID {
+				case issue:
+					if node.ChildCount != 2 {
+						t.Errorf("root has %d children, want its requirement and ordinary document", node.ChildCount)
+					}
+				case documentRef:
+					if node.ChildCount != 0 || node.ChildrenCursor != nil {
+						t.Errorf("document counts checks owned by the requirement: %+v", node)
+					}
+				case issue + "/spec#need":
+					if node.ChildCount != len(checks) || node.ChildrenCursor == nil {
+						t.Fatalf("requirement child count=%d cursor=%v, want %d checks and continuation",
+							node.ChildCount, node.ChildrenCursor, len(checks))
+					}
+					continuation = node.ChildrenCursor
+				}
+			}
+			if len(seen) != 50 || continuation == nil {
+				t.Fatalf("first page placed %d checks with cursor=%v, want 50 and continuation", len(seen), continuation)
+			}
+			params := url.Values{"branch": {issue + "/spec#need"}, "cursor": {*continuation}}
+			last := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root+"?"+params.Encode(), trees))
+			if len(last.Nodes) != 1 || last.Cursor != nil || last.Remaining != nil {
+				t.Fatalf("check continuation returns %+v, want one final check", last)
+			}
+			inspect(last.Nodes[0])
+			for _, check := range checks {
+				if !seen[check] {
+					t.Errorf("tree omits check %s", check)
+				}
 			}
 		})
 	}

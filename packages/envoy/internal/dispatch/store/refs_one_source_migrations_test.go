@@ -109,6 +109,10 @@ func TestTheRefsOneSourceMigrationsOweNothingAndStartTheSeedsCursor(t *testing.T
 		insert into asks (issue_key, author, question, block_id, block_artifact_id)
 		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which way for CORE-1?', 'q1', $1)
 		returning id::text`, document)
+	insertReturningID(t, store, `
+		insert into asks (issue_key, author, question, options)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text)))
+		returning id::text`, `[^a\"b]:     CORE-1`)
 
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -135,6 +139,15 @@ func TestTheRefsOneSourceMigrationsOweNothingAndStartTheSeedsCursor(t *testing.T
 	if !slices.Equal(cursor, want) {
 		t.Fatalf("the seed's cursor is %v, want %v", cursor, want)
 	}
+	var catchUpRow string
+	if err := store.Pool.QueryRow(ctx, `
+		select singleton::text || ' ' || coalesce(after_id::text, 'start') || ' ' || coalesce(done_at::text, 'open')
+		from refs_one_source_ask_catchup_cursor`).Scan(&catchUpRow); err != nil {
+		t.Fatalf("read the ask catch-up cursor: %v", err)
+	}
+	if catchUpRow != "true start open" {
+		t.Fatalf("the ask catch-up cursor is %q, want %q", catchUpRow, "true start open")
+	}
 }
 
 // The drain's reads of both queues, exactly as refs.ListOwedAfter runs them, go through each
@@ -145,5 +158,53 @@ func TestTheRefsOneSourceDrainsReadTheirIndexesInOrder(t *testing.T) {
 	store := openMigratedTestStore(t, latestVersion)
 	for _, queue := range []string{"refs_one_source_owed", "refs_one_source_seed_owed"} {
 		requireOwedReadFollowsItsIndex(t, store, queue)
+	}
+}
+
+func TestTheAskCatchUpMigrationLeavesCompletedSeedCursorUntouched(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, 20261225111033)
+	seedCoreWithADefaultAssignee(t, store)
+	seedBlockIndexIssue(t, store)
+	insertReturningID(t, store, `
+		insert into asks (issue_key, author, question, answer, state)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?',
+		        jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', $1::text, 'at', '2026-12-26T00:00:00Z'),
+		        'answered')
+		returning id::text`, `[^a""b]:     CORE-1`)
+	if _, err := store.Pool.Exec(ctx, `
+		update refs_one_source_seed_cursor
+		   set after_id = 'ffffffff-ffff-4fff-bfff-ffffffffffff', done_at = '2026-12-25T00:00:00Z'`); err != nil {
+		t.Fatalf("mark seed cursor done before catch-up migration: %v", err)
+	}
+	var before string
+	if err := store.Pool.QueryRow(ctx, `
+		select jsonb_agg(to_jsonb(c) order by position)::text from refs_one_source_seed_cursor c`).Scan(&before); err != nil {
+		t.Fatalf("read seed cursor before migration: %v", err)
+	}
+
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate catch-up cursor: %v", err)
+	}
+
+	var after string
+	if err := store.Pool.QueryRow(ctx, `
+		select jsonb_agg(to_jsonb(c) order by position)::text from refs_one_source_seed_cursor c`).Scan(&after); err != nil {
+		t.Fatalf("read seed cursor after migration: %v", err)
+	}
+	if after != before {
+		t.Fatalf("catch-up migration altered refs_one_source_seed_cursor from %s to %s", before, after)
+	}
+	assertOwedIn(t, store, "refs_one_source_seed_owed")
+	assertOwedIn(t, store, "refs_one_source_owed")
+	var catchUpRow string
+	if err := store.Pool.QueryRow(ctx, `
+		select singleton::text || ' ' || coalesce(after_id::text, 'start') || ' ' || coalesce(done_at::text, 'open')
+		from refs_one_source_ask_catchup_cursor`).Scan(&catchUpRow); err != nil {
+		t.Fatalf("read ask catch-up cursor: %v", err)
+	}
+	if catchUpRow != "true start open" {
+		t.Fatalf("the ask catch-up cursor is %q, want %q", catchUpRow, "true start open")
 	}
 }

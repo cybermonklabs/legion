@@ -650,7 +650,8 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r) && (wants("children") || parts.issue.Components.Mode == "none"))
+	trees := wantsDisplayTrees(r)
+	reader := s.readDisplayTrees(r.Context(), trees && parts.issue.Components.Mode == "none")
 	answer := issueReadV2{Issue: parts.issue}
 	if readsArtifacts {
 		if answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, parts.heads, artifactV2Include{}); err != nil {
@@ -668,7 +669,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Progress = &parts.progress
 	}
 	if wants("children") {
-		children := issueChildReads(parts.children, reader)
+		children := issueChildReads(parts.children)
 		answer.Children = &children
 	}
 	if wants("design_gates") {
@@ -715,7 +716,12 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		reader.textOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
 	}
 	reader.resolve()
-	WriteJSON(w, http.StatusOK, answer)
+	stream, err := newIssueDetailV2Stream(answer, trees)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.writeIssueDetail(w, r, stream)
 }
 
 func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]askV2, error) {

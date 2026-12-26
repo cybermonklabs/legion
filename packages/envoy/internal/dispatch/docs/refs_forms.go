@@ -62,14 +62,10 @@ type formsDuty struct {
 	one *oneSourceWork
 }
 
-// oneSourceWork is the one source rule's work in the forms duty: the drain of its live queue,
-// refs_one_source_owed, the seed that owes its bootstrap queue every text stored before this
-// release (oneSourceSeeder), and that queue's drain. One pass of the three holds one budget
-// between them (oneSourcePass, oneSourceTickBudget).
 // kept for one release: one-source-ref-repair
 type oneSourceWork struct {
-	live, bootstrap *formsDrain
-	seeder          *oneSourceSeeder
+	live, bootstrap    *formsDrain
+	seeder, askCatchUp *oneSourceSeeder
 }
 
 // newFormsDuty is the forms duty's state at a process's start: the drains of the queues a tick
@@ -99,9 +95,10 @@ func newFormsDuty() *formsDuty {
 		},
 		// kept for one release: one-source-ref-repair
 		one: &oneSourceWork{
-			live:      newFormsDrain(refs.RefsOneSourceOwed),
-			bootstrap: bootstrap,
-			seeder:    newOneSourceSeeder(),
+			live:       newFormsDrain(refs.RefsOneSourceOwed),
+			bootstrap:  bootstrap,
+			seeder:     newOneSourceSeeder(),
+			askCatchUp: newOneSourceAskCatchUp(),
 		},
 	}
 }
@@ -126,9 +123,6 @@ func (s *Service) refsFormsTick(ctx context.Context, duties *formsDuty) time.Dur
 	return wait
 }
 
-// oneSourcePass shares budget, timed on clk, among the live drain, the seed and the bootstrap
-// drain: the live drain first, then the seed with what it left, then the bootstrap drain, once the
-// seed is finished, with what is left after that.
 // kept for one release: one-source-ref-repair
 func (s *Service) oneSourcePass(ctx context.Context, w *oneSourceWork, budget time.Duration, clk clock.Clock) bool {
 	more, spent := s.formsDrainPass(ctx, w.live, budget, clk)
@@ -153,6 +147,26 @@ func (s *Service) oneSourcePass(ctx context.Context, w *oneSourceWork, budget ti
 			return true
 		}
 		if left -= seeded; left <= 0 {
+			return true
+		}
+	}
+	if !w.askCatchUp.done {
+		before := w.askCatchUp.seeded
+		caughtUp, err := s.seedOneSource(ctx, w.askCatchUp, left)
+		if ctx.Err() != nil {
+			return false
+		}
+		if err != nil {
+			s.log().Error("dispatch: refs forms seed", "queue", w.live.queue.Table(), "error", err)
+			return more
+		}
+		if w.askCatchUp.seeded > before {
+			more = true
+		}
+		if !w.askCatchUp.done {
+			return true
+		}
+		if left -= caughtUp; left <= 0 {
 			return true
 		}
 	}

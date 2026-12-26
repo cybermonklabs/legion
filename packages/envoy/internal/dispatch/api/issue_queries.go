@@ -1591,7 +1591,12 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		read.IssueRouteReach = roster.reach(read.Route)
 		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
 	}
-	WriteJSON(w, http.StatusOK, read)
+	stream, err := newIssueDetailV1Stream(read, trees)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.writeIssueDetail(w, r, stream)
 }
 
 func singleReadForm(values []string, key, value string) (bool, error) {
@@ -1687,7 +1692,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		read.ArtifactCount = &parts.artifactCount
 	}
 	reader := s.readDisplayTrees(ctx, trees)
-	read.Children = issueChildReads(parts.children, reader)
+	read.Children = issueChildReads(parts.children)
 	registerApprovalGateTrees(reader, read.ApprovalGate)
 	read.Artifacts = artifactReadsWithVersionCounts(parts.artifacts, parts.versionCounts, reader)
 	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)

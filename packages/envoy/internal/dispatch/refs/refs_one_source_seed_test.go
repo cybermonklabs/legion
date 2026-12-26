@@ -101,6 +101,20 @@ func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	codeOption := id("code option", `
 		insert into asks (issue_key, author, question, options)
 		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which?', jsonb_build_array(jsonb_build_object('label', E'Go\n\n\tCORE-1'))) returning id::text`)
+	escapedOption := id("escaped footnote option", `
+		insert into asks (issue_key, author, question, options)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
+		`[^a\"b]:     CORE-1`)
+	escapedAnswer := id("escaped footnote free-text answer", `
+		insert into asks (issue_key, author, question, answer, state)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?',
+		        jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', $1::text, 'at', '2026-12-26T00:00:00Z'),
+		        'answered') returning id::text`,
+		`[^a""b]:     CORE-1`)
+	footnoteProse := id("footnote prose option", `
+		insert into asks (issue_key, author, question, options)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
+		`[^a"b]:    CORE-1`)
 	id("plain ask", `insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which way for CORE-1?') returning id::text`)
 	fenced := comment("~~~\nCORE-1\n~~~\n")
 	tabbed := comment("Prose.\n\n\tCORE-1\n")
@@ -114,12 +128,12 @@ func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	id("direct message", `insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, 'session:s1') returning id::text`, "See `CORE-1`.")
 	want = []string{
 		"artifact " + answered, "artifact " + spanned, "artifact " + quoted,
-		"ask " + held, "ask " + codeQuestion, "ask " + codeOption,
+		"ask " + held, "ask " + codeQuestion, "ask " + codeOption, "ask " + escapedOption, "ask " + escapedAnswer,
 		"comment " + fenced, "comment " + tabbed, "comment " + indented,
 		"message " + spannedMessage,
 	}
 	slices.Sort(want)
-	parsedOnly = []string{"ask " + left, "ask " + proseAsk, "comment " + proseBeside}
+	parsedOnly = []string{"ask " + left, "ask " + proseAsk, "ask " + footnoteProse, "comment " + proseBeside}
 	slices.Sort(parsedOnly)
 	onlyOld = []string{"comment " + codeNoKey, "comment " + midLine}
 	slices.Sort(onlyOld)
@@ -356,4 +370,240 @@ func sqlBody(sql string) string {
 		lines = lines[1:]
 	}
 	return strings.Join(lines, "\n")
+}
+
+func TestTheAskCatchUpPassOwesExactlyNewlyAdmittedMovedAsks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	exec := func(what, statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	insertID := func(what, statement string, args ...any) string {
+		t.Helper()
+		var id string
+		if err := database.Pool.QueryRow(ctx, statement, args...).Scan(&id); err != nil {
+			t.Fatalf("write %s: %v", what, err)
+		}
+		return id
+	}
+	exec("seed project and issue", `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U')`)
+	doc := insertID("document", `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('CORE-1', 'CORE', 'spec', 'spec.md', 'doc', '{"kind":"user","id":"alice"}') returning id::text`)
+	exec("index ask block", `
+		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+		values ($1::uuid, 'q1', $1::text || '#q1', 'ask', '', 'Held?', 1, now())`, doc)
+
+	escapedOption := insertID("escaped option", `
+		insert into asks (issue_key, author, question, options)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
+		`[^a\"b]:     CORE-1`)
+	escapedAnswer := insertID("escaped free-text answer", `
+		insert into asks (issue_key, author, question, answer, state)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?',
+		        jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', $1::text, 'at', '2026-12-26T00:00:00Z'),
+		        'answered') returning id::text`,
+		`[^a""b]:     CORE-1`)
+	escapedControl := insertID("escaped control option", `
+		insert into asks (issue_key, author, question, options)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
+		"[^a\b\"b]:     CORE-1")
+	insertID("footnote prose option", `
+		insert into asks (issue_key, author, question, options)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
+		`[^a"b]:    CORE-1`)
+	insertID("footnote address answer", `
+		insert into asks (issue_key, author, question, answer, state)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?',
+		        jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', $1::text, 'at', '2026-12-26T00:00:00Z'),
+		        'answered') returning id::text`,
+		`[^a"b]:     dispatch://CORE-1`)
+	insertID("already admitted option", `
+		insert into asks (issue_key, author, question, options)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', E'Go\n\n\tCORE-1'))) returning id::text`)
+	insertID("document-held ask", `
+		insert into asks (issue_key, author, question, options, block_id, block_artifact_id)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Held?', jsonb_build_array(jsonb_build_object('label', $1::text)), 'q1', $2::uuid) returning id::text`,
+		`[^a"b]:     CORE-1`, doc)
+	insertID("question already has code", `
+		insert into asks (issue_key, author, question, options)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Run `+"`CORE-1`"+`?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
+		`[^a"b]:     CORE-1`)
+	insertID("plain ask", `
+		insert into asks (issue_key, author, question)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Plain CORE-1?') returning id::text`)
+	const totalAsks = 9
+	want := []string{"ask " + escapedOption, "ask " + escapedAnswer, "ask " + escapedControl}
+	slices.Sort(want)
+
+	seedCursorJSON := func() string {
+		t.Helper()
+		var out string
+		if err := database.Pool.QueryRow(ctx, `select jsonb_agg(to_jsonb(c) order by position)::text from refs_one_source_seed_cursor c`).Scan(&out); err != nil {
+			t.Fatalf("read seed cursor: %v", err)
+		}
+		return out
+	}
+	catchUpCursor := func() (after *string, done bool) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select after_id::text, done_at is not null from refs_one_source_ask_catchup_cursor`).Scan(&after, &done); err != nil {
+			t.Fatalf("read catch-up cursor: %v", err)
+		}
+		return after, done
+	}
+	liveQueued := func() []string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `select kind || ' ' || id::text from refs_one_source_owed order by kind, id`)
+		if err != nil {
+			t.Fatalf("read refs_one_source_owed: %v", err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var row string
+			if err := rows.Scan(&row); err != nil {
+				t.Fatalf("scan refs_one_source_owed: %v", err)
+			}
+			out = append(out, row)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read refs_one_source_owed: %v", err)
+		}
+		return out
+	}
+
+	exec("mark old seed cursor finished", `
+		update refs_one_source_seed_cursor
+		set after_id = 'ffffffff-ffff-4fff-bfff-ffffffffffff', done_at = '2026-12-25T00:00:00Z'`)
+	beforeSeed := seedCursorJSON()
+
+	for _, limit := range []int{1, 2, 3, 1000} {
+		t.Run(fmt.Sprintf("batches of %d", limit), func(t *testing.T) {
+			exec("reset catch-up and queues", `
+				delete from refs_one_source_owed;
+				delete from refs_one_source_seed_owed;
+				update refs_one_source_ask_catchup_cursor set after_id = null, done_at = null`)
+			var read, candidates int
+			var owedCount int64
+			var done bool
+			for range 100 {
+				batch, err := CatchUpOneSourceAsksBatch(ctx, database.Pool, limit, testOrigins, steppingClock(5*time.Millisecond))
+				if err != nil {
+					t.Fatalf("catch-up batch (%d): %v", limit, err)
+				}
+				if batch.Held != 5*time.Millisecond {
+					t.Fatalf("batch held %v, want 5ms", batch.Held)
+				}
+				if batch.Read > limit {
+					t.Fatalf("batch read %d, past limit %d", batch.Read, limit)
+				}
+				read += batch.Read
+				candidates += batch.Candidates
+				owedCount += batch.Owed
+				if batch.Done {
+					done = true
+					break
+				}
+			}
+			if !done || read != totalAsks || candidates != len(want)+2 || owedCount != int64(len(want)) {
+				t.Fatalf("batches of %d: done=%t read=%d candidates=%d owed=%d, want done=true read=%d candidates=%d owed=%d",
+					limit, done, read, candidates, owedCount, totalAsks, len(want)+2, len(want))
+			}
+			if got := liveQueued(); !slices.Equal(got, want) {
+				t.Fatalf("live queue holds %v, want %v", got, want)
+			}
+			var seedQueueCount int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from refs_one_source_seed_owed`).Scan(&seedQueueCount); err != nil || seedQueueCount != 0 {
+				t.Fatalf("bootstrap queue holds %d rows (%v), want 0", seedQueueCount, err)
+			}
+			if got := seedCursorJSON(); got != beforeSeed {
+				t.Fatalf("catch-up altered refs_one_source_seed_cursor to %s, want %s", got, beforeSeed)
+			}
+			after, err := CatchUpOneSourceAsksBatch(ctx, database.Pool, limit, testOrigins, steppingClock(time.Millisecond))
+			if err != nil || !after.Done || after.Kind != "" || after.Read != 0 {
+				t.Fatalf("batch after done returned %+v (%v), want empty done batch", after, err)
+			}
+		})
+	}
+
+	t.Run("preserves existing live timestamp on conflict", func(t *testing.T) {
+		earlier := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+		exec("empty the live queue", `delete from refs_one_source_owed`)
+		exec("seed pre-existing live row", `
+			insert into refs_one_source_owed (kind, id, enqueued_at) values ('ask', $1::uuid, $2)`, escapedOption, earlier)
+		exec("reset catch-up", `update refs_one_source_ask_catchup_cursor set after_id = null, done_at = null`)
+		batch, err := CatchUpOneSourceAsksBatch(ctx, database.Pool, 1000, testOrigins, steppingClock(time.Millisecond))
+		if err != nil || !batch.Done || batch.Owed != int64(len(want)-1) {
+			t.Fatalf("catch-up with existing row returned %+v (%v), want done and owed=%d", batch, err, len(want)-1)
+		}
+		var gotAt time.Time
+		if err := database.Pool.QueryRow(ctx, `select enqueued_at from refs_one_source_owed where kind = 'ask' and id = $1::uuid`, escapedOption).Scan(&gotAt); err != nil {
+			t.Fatalf("read preserved enqueued_at: %v", err)
+		}
+		if !gotAt.Equal(earlier) {
+			t.Fatalf("conflict moved enqueued_at to %v, want %v", gotAt, earlier)
+		}
+	})
+
+	t.Run("rolls back enqueue and cursor atomically then resumes on retry", func(t *testing.T) {
+		exec("reset catch-up and live queue", `
+			delete from refs_one_source_owed;
+			update refs_one_source_ask_catchup_cursor set after_id = null, done_at = null`)
+		first, err := CatchUpOneSourceAsksBatch(ctx, database.Pool, 1, testOrigins, steppingClock(time.Millisecond))
+		if err != nil || first.Done || first.Read != 1 {
+			t.Fatalf("first batch returned %+v (%v), want 1 read and not done", first, err)
+		}
+		afterFirst, doneFirst := catchUpCursor()
+		if afterFirst == nil || doneFirst {
+			t.Fatalf("cursor after first batch is (%v, done=%t), want non-null after_id and open", afterFirst, doneFirst)
+		}
+		queuedAfterFirst := liveQueued()
+		exec("plant live-queue insert failure", `
+			create function refuse_one_source_catchup_insert() returns trigger language plpgsql as $$
+			begin
+				raise exception 'planted catch-up enqueue failure' using errcode = '57014';
+			end $$;
+			create trigger refuse_one_source_catchup_insert before insert on refs_one_source_owed
+				for each statement execute function refuse_one_source_catchup_insert()`)
+		if _, err := CatchUpOneSourceAsksBatch(ctx, database.Pool, 1000, testOrigins, steppingClock(time.Millisecond)); err == nil || !strings.Contains(err.Error(), "57014") {
+			t.Fatalf("failing batch returned %v, want planted 57014", err)
+		}
+		afterFail, doneFail := catchUpCursor()
+		if afterFail == nil || *afterFail != *afterFirst || doneFail {
+			t.Fatalf("failed batch moved cursor to (%v, done=%t), want (%s, false)", afterFail, doneFail, *afterFirst)
+		}
+		if got := liveQueued(); !slices.Equal(got, queuedAfterFirst) {
+			t.Fatalf("failed batch changed live queue to %v, want %v", got, queuedAfterFirst)
+		}
+		exec("remove planted failure", `
+			drop trigger refuse_one_source_catchup_insert on refs_one_source_owed;
+			drop function refuse_one_source_catchup_insert()`)
+		resumedRead := first.Read
+		for range 100 {
+			batch, err := CatchUpOneSourceAsksBatch(ctx, database.Pool, 1, testOrigins, steppingClock(time.Millisecond))
+			if err != nil {
+				t.Fatalf("resumed batch failed: %v", err)
+			}
+			resumedRead += batch.Read
+			if batch.Done {
+				break
+			}
+		}
+		if resumedRead != totalAsks {
+			t.Fatalf("resumed catch-up read %d asks total, want %d with no skipped or repeated ask", resumedRead, totalAsks)
+		}
+		if got := liveQueued(); !slices.Equal(got, want) {
+			t.Fatalf("after resume live queue holds %v, want %v", got, want)
+		}
+		if _, done := catchUpCursor(); !done {
+			t.Fatal("catch-up cursor is still open after resume finished")
+		}
+	})
 }

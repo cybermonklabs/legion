@@ -397,3 +397,151 @@ func TestTheSeedRetriesATimedOutBatchWithOneSource(t *testing.T) {
 		t.Fatalf("the retry seeded %d sources, done %t, want one source and more work", seeder.seeded, seeder.done)
 	}
 }
+
+func storeCatchUpAsks(t *testing.T, database *store.Store, count int) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into asks (issue_key, author, question, options, created_at)
+		select 'CORE-1', '{"kind":"user","id":"alice"}', 'Which ' || n || '?',
+		       jsonb_build_array(jsonb_build_object('label', $2::text)), $3
+		from generate_series(1, $1::int) n
+	`, count, `[^a\"b]:     CORE-1`, refsGrammarWritten); err != nil {
+		t.Fatalf("write %d catch-up asks: %v", count, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update refs_one_source_seed_cursor set done_at = now()`); err != nil {
+		t.Fatalf("record the preceding seed as finished: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update refs_one_source_ask_catchup_cursor set after_id = null, done_at = null`); err != nil {
+		t.Fatalf("put the ask catch-up cursor back at its start: %v", err)
+	}
+}
+
+func TestOneSourceWorkSharesOneBudgetWithAskCatchUpWhenBootstrapIsDone(t *testing.T) {
+	t.Parallel()
+	t.Run("live drain spends the whole tick budget before catch-up", func(t *testing.T) {
+		t.Parallel()
+		database, service := blockIndexService(t)
+		ctx := context.Background()
+		storeCatchUpAsks(t, database, codeComments)
+		oweLiveComments(t, database, 12)
+		work := newFormsDuty().one
+		work.seeder.done = true
+		work.bootstrap.done = true
+		var helds []time.Duration
+		work.askCatchUp.held = plantedSeeder(&helds).held
+		if !service.oneSourcePass(ctx, work, oneSourceTickBudget, steppingClock(100*time.Millisecond)) {
+			t.Fatal("one-source pass did not report pending work")
+		}
+		if work.live.logged.Texts != 5 || len(helds) != 0 {
+			t.Fatalf("live indexed %d and ask catch-up ran %d batches, want 5 and 0", work.live.logged.Texts, len(helds))
+		}
+	})
+
+	t.Run("catch-up takes only what the live drain left", func(t *testing.T) {
+		t.Parallel()
+		const liveSpent = 300 * time.Millisecond
+		bound := oneSourceTickBudget - liveSpent + oneSourceSeedBatchTarget
+		database, service := blockIndexService(t)
+		ctx := context.Background()
+		storeCatchUpAsks(t, database, codeComments)
+		oweLiveComments(t, database, 3)
+		work := newFormsDuty().one
+		work.seeder.done = true
+		work.bootstrap.done = true
+		var helds []time.Duration
+		work.askCatchUp.held = plantedSeeder(&helds).held
+		if !service.oneSourcePass(ctx, work, oneSourceTickBudget, steppingClock(100*time.Millisecond)) {
+			t.Fatal("one-source pass reported nothing waiting while catch-up remained open")
+		}
+		if work.live.logged.Texts != 3 || len(helds) == 0 {
+			t.Fatalf("live indexed %d and catch-up ran %d batches, want 3 and at least one", work.live.logged.Texts, len(helds))
+		}
+		if spent := sumHeld(helds); spent > bound {
+			t.Fatalf("catch-up held %v in %d batches after %v live drain, want at most %v", spent, len(helds), liveSpent, bound)
+		}
+	})
+
+	t.Run("cancelled catch-up logs no error and failing catch-up logs an error", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name   string
+			cancel bool
+		}{
+			{"cancelled", true},
+			{"control with failing catch-up", false},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				database := storetest.Open(t)
+				blockIndexServiceOn(t, database)
+				var logs logtest.Buffer
+				service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour,
+					Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
+				testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+				storeCatchUpAsks(t, database, 4)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				work := newFormsDuty().one
+				work.seeder.done = true
+				work.bootstrap.done = true
+				work.askCatchUp.held = func(refs.OneSourceSeedBatch) time.Duration {
+					cancel()
+					return time.Millisecond
+				}
+				if !row.cancel {
+					if _, err := database.Pool.Exec(context.Background(), `drop table refs_one_source_ask_catchup_cursor`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				service.oneSourcePass(ctx, work, oneSourceTickBudget, steppingClock(0))
+				logged := logs.Lines("dispatch: refs forms seed")
+				if row.cancel && logged != "" {
+					t.Fatalf("cancelled catch-up logged %q, want no line", logged)
+				}
+				if !row.cancel && !strings.Contains(logged, `"level":"ERROR"`) {
+					t.Fatalf("failed catch-up logged %q, want an error line", logged)
+				}
+			})
+		}
+	})
+
+	t.Run("timed-out catch-up batch rolls back and retries with one ask", func(t *testing.T) {
+		t.Parallel()
+		database, service := blockIndexService(t)
+		storeCatchUpAsks(t, database, 8)
+		ctx := context.Background()
+		if _, err := database.Pool.Exec(ctx, `
+			create function refuse_large_one_source_catchup_batch() returns trigger language plpgsql as $$
+			begin
+				if (select count(*) from added) > 1 then
+					raise exception 'planted statement timeout on a catch-up batch' using errcode = '57014';
+				end if;
+				return null;
+			end $$;
+			create trigger refuse_large_one_source_catchup_batch after insert on refs_one_source_owed
+				referencing new table as added for each statement execute function refuse_large_one_source_catchup_batch();
+		`); err != nil {
+			t.Fatal(err)
+		}
+		catchUp := newOneSourceAskCatchUp()
+		catchUp.size = 8
+		catchUp.held = func(refs.OneSourceSeedBatch) time.Duration { return time.Millisecond }
+		if _, err := service.seedOneSource(ctx, catchUp, time.Millisecond); err == nil || !strings.Contains(err.Error(), "57014") {
+			t.Fatalf("oversized catch-up batch returned %v, want planted 57014", err)
+		}
+		var afterFail *string
+		if err := database.Pool.QueryRow(ctx, `select after_id::text from refs_one_source_ask_catchup_cursor`).Scan(&afterFail); err != nil {
+			t.Fatalf("read catch-up cursor after timeout: %v", err)
+		}
+		if afterFail != nil || catchUp.size != 1 {
+			t.Fatalf("after timeout after_id=%v size=%d, want nil and 1", afterFail, catchUp.size)
+		}
+		if _, err := service.seedOneSource(ctx, catchUp, time.Millisecond); err != nil {
+			t.Fatalf("retry with one ask failed: %v", err)
+		}
+		if catchUp.seeded != 1 || catchUp.done {
+			t.Fatalf("retry owed %d asks, done=%t, want 1 and false", catchUp.seeded, catchUp.done)
+		}
+	})
+}

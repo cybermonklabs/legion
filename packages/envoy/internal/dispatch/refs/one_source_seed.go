@@ -45,8 +45,9 @@ import (
 //     here: one the resolver finds today may have been written when it named none, and the reverse.
 //   - OneSourceJSONCodeMarker and OneSourceJSONBareToken: the same of an ask's text, read as its
 //     question followed by the JSON text of its options and answer, where each part's text starts
-//     after a `"`, a line feed is written `\n` and a tab `\t`, and a candidate may follow an
-//     escape, so the token stands anywhere.
+//     after a `"`, a line feed is written `\n` and a tab `\t`, a footnote label may carry JSON
+//     escapes such as `\"` or `\\`, and a candidate may follow an escape, so the token stands
+//     anywhere.
 //   - OneSourceAskOpener: a document's markdown that can hold an old ask opener's answer, the two
 //     tests DocumentIndexed makes before it scans any block. Any reference written in an opener's
 //     answer moves, an address included, so it is not narrowed by a token.
@@ -57,9 +58,10 @@ import (
 // its code can move its edges, and it is parsed as any other ask is.
 // kept for one release: one-source-ref-repair
 const (
-	OneSourceCodeMarker     = "'`|(^|\\n)\\ufeff?([ \\t>*+.)0-9-]|\\[\\^[^]\\n]*\\]:)*( {4}|\\t|~~~)'"
-	OneSourceJSONCodeMarker = "'`|(\"|\\\\n)\\ufeff?([ >*+.)0-9-]|\\\\t|\\[\\^[^]\"]*\\]:)*( {4}|\\\\t|~~~)'"
-	OneSourceAskOpener      = "strpos(%[1]s, ':::') > 0 and (strpos(%[1]s, 'selected=') > 0 or strpos(%[1]s, 'answer=') > 0)"
+	OneSourceCodeMarker             = "'`|(^|\\n)\\ufeff?([ \\t>*+.)0-9-]|\\[\\^[^]\\n]*\\]:)*( {4}|\\t|~~~)'"
+	OneSourceJSONCodeMarker         = "'`|(\"|\\\\n)\\ufeff?([ >*+.)0-9-]|\\\\t|\\[\\^([^]\"\\\\]|\\\\.)*\\]:)*( {4}|\\\\t|~~~)'"
+	previousOneSourceJSONCodeMarker = "'`|(\"|\\\\n)\\ufeff?([ >*+.)0-9-]|\\\\t|\\[\\^[^]\"]*\\]:)*( {4}|\\\\t|~~~)'"
+	OneSourceAskOpener              = "strpos(%[1]s, ':::') > 0 and (strpos(%[1]s, 'selected=') > 0 or strpos(%[1]s, 'answer=') > 0)"
 )
 
 const (
@@ -81,6 +83,11 @@ const oneSourceAskJSON = "(coalesce(options::text, '') || coalesce(answer::text,
 const OneSourceAskOwed = "block_id is not null or ((question ~ " + OneSourceCodeMarker + " or " +
 	oneSourceAskJSON + " ~ " + OneSourceJSONCodeMarker + ") and (question || " + oneSourceAskJSON +
 	") ~ " + OneSourceJSONBareToken + ")"
+
+const oneSourceAskCatchUpOwed = "block_id is null and not coalesce(question ~ " + OneSourceCodeMarker + ", false) and " +
+	oneSourceAskJSON + " ~ " + OneSourceJSONCodeMarker + " and not (" +
+	oneSourceAskJSON + " ~ " + previousOneSourceJSONCodeMarker + ") and (coalesce(question, '') || " +
+	oneSourceAskJSON + ") ~ " + OneSourceJSONBareToken
 
 // oneSourceSeedKind is how the seed reads one kind of source: its batch statement from the kind's
 // start, and past a key.
@@ -143,9 +150,20 @@ var oneSourceSeedKinds = map[string]oneSourceSeedKind{
 			fmt.Sprintf(OneSourceAskOpener, "b.markdown")+`, false)`),
 }
 
+var oneSourceAskCatchUpRead = oneSourceSeedRead(
+	`select id, block_id, block_artifact_id, question, options, answer from asks %s order by id limit $1`,
+	oneSourceAskCatchUpOwed,
+	`case when c.candidate then b.question end, case when c.candidate then coalesce(b.options, '[]'::jsonb) end,
+	 case when c.candidate then b.answer end, false`)
+
 // oweOneSourceQuery inserts into RefsOneSourceSeedOwed the sources of kind $1 whose ids $2 holds.
 const oweOneSourceQuery = `
 	insert into refs_one_source_seed_owed (kind, id)
+	select $1, unnest($2::uuid[])
+	on conflict (kind, id) do nothing`
+
+const oweOneSourceLiveQuery = `
+	insert into refs_one_source_owed (kind, id)
 	select $1, unnest($2::uuid[])
 	on conflict (kind, id) do nothing`
 
@@ -261,6 +279,14 @@ const moveOneSourceSeedCursorQuery = `
 // oneSourceSeedLeftQuery answers whether any kind is left to seed after this batch's move.
 const oneSourceSeedLeftQuery = `select exists (select 1 from refs_one_source_seed_cursor where done_at is null)`
 
+const oneSourceAskCatchUpCursorQuery = `
+	select after_id::text from refs_one_source_ask_catchup_cursor
+	where done_at is null limit 1 for update`
+
+const moveOneSourceAskCatchUpCursorQuery = `
+	update refs_one_source_ask_catchup_cursor
+	   set after_id = coalesce($1::uuid, after_id), done_at = case when $2 then now() end`
+
 // OneSourceSeedBatch is what one batch of the one source seed did (SeedOneSourceBatch).
 type OneSourceSeedBatch struct {
 	// Kind is the kind the batch read, empty where every kind was seeded before it began.
@@ -375,6 +401,73 @@ func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, origins text.
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return OneSourceSeedBatch{}, fmt.Errorf("commit a one source seed batch: %w", err)
+	}
+	batch.Held = clk.Now().Sub(began)
+	return batch, nil
+}
+
+// CatchUpOneSourceAsksBatch runs one bounded transaction of the ask catch-up pass: it locks
+// refs_one_source_ask_catchup_cursor, reads up to limit asks past its cursor in primary key order
+// before filtering to the class newly admitted by OneSourceJSONCodeMarker, parses each candidate
+// with oneSourceMoves before acquiring any live-queue row lock, inserts exact moved asks into
+// RefsOneSourceOwed preserving existing timestamps, and commits the owed rows with the cursor move.
+// kept for one release: one-source-ref-repair
+func CatchUpOneSourceAsksBatch(ctx context.Context, pool Pool, limit int, origins text.Origins, clk clock.Clock) (OneSourceSeedBatch, error) {
+	if limit < 1 {
+		limit = 1
+	}
+	began := clk.Now()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return OneSourceSeedBatch{}, fmt.Errorf("begin a one source ask catch-up batch: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	var batch OneSourceSeedBatch
+	var after *string
+	switch err := tx.QueryRow(ctx, oneSourceAskCatchUpCursorQuery).Scan(&after); {
+	case errors.Is(err, pgx.ErrNoRows):
+		batch.Kind, batch.Done = "", true
+		if err := tx.Commit(ctx); err != nil {
+			return OneSourceSeedBatch{}, fmt.Errorf("commit a one source ask catch-up batch: %w", err)
+		}
+		batch.Held = clk.Now().Sub(began)
+		return batch, nil
+	case err != nil:
+		return OneSourceSeedBatch{}, fmt.Errorf("take the one source ask catch-up cursor: %w", err)
+	}
+	batch.Kind = "ask"
+	statement, args := oneSourceAskCatchUpRead.first, []any{limit}
+	if after != nil {
+		statement, args = oneSourceAskCatchUpRead.after, []any{limit, *after}
+	}
+	candidates, last, err := readOneSourceBatch(ctx, tx, statement, args, &batch)
+	if err != nil {
+		return OneSourceSeedBatch{}, fmt.Errorf("read a batch of asks the one source catch-up owes: %w", err)
+	}
+	var owed []string
+	for _, candidate := range candidates {
+		moved, err := oneSourceMoves(origins, "ask", candidate)
+		if err != nil {
+			return OneSourceSeedBatch{}, fmt.Errorf("parse ask %s for the one source catch-up: %w", candidate.id, err)
+		}
+		if moved {
+			owed = append(owed, candidate.id)
+		}
+	}
+	if len(owed) > 0 {
+		tag, err := tx.Exec(ctx, oweOneSourceLiveQuery, "ask", owed)
+		if err != nil {
+			return OneSourceSeedBatch{}, fmt.Errorf("owe %d asks the one source index: %w", len(owed), err)
+		}
+		batch.Owed = tag.RowsAffected()
+	}
+	batch.Done = batch.Read < limit
+	batch.NewKind = batch.Done
+	if _, err := tx.Exec(ctx, moveOneSourceAskCatchUpCursorQuery, last, batch.Done); err != nil {
+		return OneSourceSeedBatch{}, fmt.Errorf("move the one source ask catch-up cursor: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return OneSourceSeedBatch{}, fmt.Errorf("commit a one source ask catch-up batch: %w", err)
 	}
 	batch.Held = clk.Now().Sub(began)
 	return batch, nil

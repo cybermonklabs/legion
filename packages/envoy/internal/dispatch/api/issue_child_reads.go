@@ -3,10 +3,9 @@ package api
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func issueChildReads(children []model.IssueChild, reader *displayTreeReader) []displaymodel.IssueChild {
+func issueChildReads(children []model.IssueChild) []displaymodel.IssueChild {
 	if children == nil {
 		return nil
 	}
@@ -26,19 +25,6 @@ func issueChildReads(children []model.IssueChild, reader *displayTreeReader) []d
 				read.Blockers[at] = displaymodel.IssueBlocker{Key: blocker.Key, Title: blocker.Title, Status: blocker.Status}
 			}
 		}
-		registerIssueChildTrees(reader, read)
 	}
 	return reads
-}
-
-func registerIssueChildTrees(reader *displayTreeReader, child *displaymodel.IssueChild) {
-	if reader == nil {
-		return
-	}
-	mode := texttrees.ModeOfKind("issue")
-	reader.textIn(mode, &child.TitleTree, child.Title)
-	for index := range child.Blockers {
-		blocker := &child.Blockers[index]
-		reader.textIn(mode, &blocker.TitleTree, blocker.Title)
-	}
 }

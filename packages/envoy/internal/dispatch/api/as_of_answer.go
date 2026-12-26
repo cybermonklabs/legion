@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -45,11 +46,16 @@ func (a *pastAnswer) serve(r *http.Request, next http.HandlerFunc) {
 }
 
 func leaveOut(ctx context.Context, members ...string) {
-	answer, _ := ctx.Value(pastAnswerKey{}).(*pastAnswer)
+	answer := pastAnswerIn(ctx)
 	if answer == nil {
 		return
 	}
 	answer.leave(members)
+}
+
+func pastAnswerIn(ctx context.Context) *pastAnswer {
+	answer, _ := ctx.Value(pastAnswerKey{}).(*pastAnswer)
+	return answer
 }
 
 func (a *pastAnswer) leave(members []string) {
@@ -64,6 +70,36 @@ func (a *pastAnswer) leave(members []string) {
 	if decided {
 		a.misnamed(a.route, "it leaves out "+strings.Join(members, ", ")+" after it wrote the answer's status")
 	}
+}
+
+func (a *pastAnswer) leftOut() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.members)
+}
+
+func (a *pastAnswer) prepareStream(members []string) bool {
+	a.mu.Lock()
+	a.decided = true
+	frozen := slices.Equal(a.members, members)
+	a.mu.Unlock()
+	if !frozen {
+		a.refuseStream("it leaves out a member after it prepared the answer's body, which leaves out " + strings.Join(members, ", "))
+		return false
+	}
+	if err := asof.WriteHeaders(a.Header(), a.route, a.cut, members); err != nil {
+		a.refuseStream(err.Error())
+		return false
+	}
+	return true
+}
+
+func (a *pastAnswer) refuseStream(problem string) {
+	a.mu.Lock()
+	a.decided = true
+	a.mu.Unlock()
+	a.misnamed(a.route, problem)
+	a.refuse()
 }
 
 func misnamedAbsent(route, problem string) {

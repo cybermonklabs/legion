@@ -10,13 +10,18 @@ body: |-
   Issue-tree reads, including `view=plan`, include each node's display tree, known prose attribute
   trees and nested parent, child and blocker title trees only with `Dispatch-Trees: 1`, using one
   indexed document revision for block text and rendering context.
-  Ordinary issue detail also returns child and blocker title trees under that header.
+  Ordinary issue detail also returns child and blocker title trees under that header, writing each
+  title tree as it reaches its field. Tagged and historical issue details keep their ETag and
+  omission contracts without holding the whole answer.
   A check appears under one reachable parent, permanently unprojectable block addresses do not
   cause endless index retries, and generated status comments conceal private-child details.
   Every serialized tree occurrence and continuation cursor counts inside each page's byte limit.
   Pages prepare candidates only as they reach admission, stop after the first nonfit and refuse
   oversized display output before constructing its full expanded JSON.
   Long document names no longer make the server return an unusable continuation.
+  Compact checkpoint readers normalize accepted artifact UUID spellings before database lookup.
+  Continuations use the answering build's listing during a rolling release, not a shared
+  cross-build membership snapshot.
   Current reference reads retain their container context while a rebuild is pending.
   Document-owned reasoning branches resume their emitted cursors through the same visible-owner
   rules as the forward tree walk, without exposing descendants of hidden or removed owners.

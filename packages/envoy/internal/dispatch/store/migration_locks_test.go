@@ -168,7 +168,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		// The seed's cursor: one new table and its four rows. It reads no source table; the forms
 		// duty seeds in batches of its own (refs.SeedOneSourceBatch).
-		"20261224033130_refs_one_source_seed_cursor": {},
+		"20261224033130_refs_one_source_seed_cursor":        {},
+		"20261226192602_refs_one_source_ask_catchup_cursor": {},
 		// The ask block trigger: create trigger on document_blocks, three times.
 		"20261224033131_document_blocks_asks_refs_forms_trigger": {
 			"document_blocks": {"ShareRowExclusiveLock"},

@@ -366,3 +366,383 @@ func TestTheFormsDutyStopsReadingTheOneSourceBootstrapQueueOnceItIsEmpty(t *test
 	t.Parallel()
 	requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty(t, refs.RefsOneSourceSeedOwed)
 }
+
+func TestTheFormsDutyCatchesAnEscapedFootnoteAnswerAfterTheSeedFinished(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	ctx := context.Background()
+	exec := func(what, statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	exec("create the answer's prose and address targets", `
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('CORE-3', 'CORE', 3, 'Three', '{"kind":"user","id":"alice"}', 'W'),
+			('CORE-4', 'CORE', 4, 'Four', '{"kind":"user","id":"alice"}', 'X'),
+			('CORE-5', 'CORE', 5, 'Five', '{"kind":"user","id":"alice"}', 'Y')`)
+	body := `[^a\"b]:     CORE-2` + "\n\nProse CORE-3.\n\n" +
+		`[^a""b]:     dispatch://CORE-4` + "\n\n" +
+		`[^a"b]:     https://dispatch.example/issues/CORE-5` + "\n"
+	var ask string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into asks (issue_key, author, question, options, answer, state, created_at)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which way for CORE-3?', '[]'::jsonb,
+		        jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', $1::text, 'at', '2026-12-26T00:00:00Z'),
+		        'answered', $2)
+		returning id::text
+	`, body, refsGrammarWritten).Scan(&ask); err != nil {
+		t.Fatalf("store the standalone free-text answer: %v", err)
+	}
+	if _, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, newFormsLiveAhead()); err != nil {
+		t.Fatalf("index the fresh ask: %v", err)
+	}
+	parts := func() []string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `
+			select b.type || ' ' || r.to_kind || ' ' || r.to_id
+			from ask_block_refs r join ask_blocks b using (ask_id, block_id)
+			where r.ask_id = $1::uuid order by 1
+		`, ask)
+		if err != nil {
+			t.Fatalf("read the ask's part links: %v", err)
+		}
+		defer rows.Close()
+		var got []string
+		for rows.Next() {
+			var part string
+			if err := rows.Scan(&part); err != nil {
+				t.Fatalf("scan an ask part's link: %v", err)
+			}
+			got = append(got, part)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the ask's part links: %v", err)
+		}
+		return got
+	}
+	want := []string{"answer issue CORE-3", "answer issue CORE-4", "answer issue CORE-5", "question issue CORE-3"}
+	if got := parts(); !slices.Equal(got, want) {
+		t.Fatalf("the fresh ask's part links are %v, want %v", got, want)
+	}
+	requireFormsQueuesEmpty(t, database, "after the fresh write")
+	exec("record the preceding seed as finished", `
+		update refs_one_source_seed_cursor
+		set after_id = 'ffffffff-ffff-4fff-bfff-ffffffffffff', done_at = '2026-12-25T00:00:00Z'`)
+	cursor := func() string {
+		t.Helper()
+		var value string
+		if err := database.Pool.QueryRow(ctx, `
+			select jsonb_agg(to_jsonb(c) order by position)::text from refs_one_source_seed_cursor c
+		`).Scan(&value); err != nil {
+			t.Fatalf("read the preceding seed's cursor: %v", err)
+		}
+		return value
+	}
+	before := cursor()
+	exec("restore the historical bare code edge in the answer part", `
+		insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id)
+		select ask_id, block_id, node_id, 'issue', 'CORE-2' from ask_blocks
+		where ask_id = $1::uuid and type = 'answer' and position is not null
+	`, ask)
+	if got := issueBacklinks(t, database, "CORE-2"); got["CORE-2"] != 1 {
+		t.Fatalf("the historical answer counts %v backlinks, want one for the bare code key", got)
+	}
+	requireFormsQueuesEmpty(t, database, "after restoring the historical edge")
+	duties := newFormsDuty()
+	duties.one.seeder.done = true
+	duties.one.bootstrap.done = true
+	for tick := 0; ; tick++ {
+		wait := service.refsFormsTick(ctx, duties)
+		if wait == BlockIndexReconcileInterval {
+			break
+		}
+		if tick == 15 {
+			t.Fatal("the forms duty still has work after sixteen ticks")
+		}
+	}
+	if got := parts(); !slices.Equal(got, want) {
+		t.Fatalf("the normal forms duty left the historical ask's part links %v, want %v after the preceding seed and bootstrap finished", got, want)
+	}
+	if got := cursor(); got != before {
+		t.Fatalf("the catch-up changed the preceding seed's cursor to %s, want %s", got, before)
+	}
+	if got := issueBacklinks(t, database, "CORE-2", "CORE-3", "CORE-4", "CORE-5"); got["CORE-2"] != 0 || got["CORE-3"] != 2 || got["CORE-4"] != 1 || got["CORE-5"] != 1 {
+		t.Fatalf("after the forms duty the backlinks are %v, want CORE-2=0, CORE-3=2, CORE-4=1, CORE-5=1", got)
+	}
+	if !citesIssue(t, database, "ask", ask, "CORE-3") || citesIssue(t, database, "ask", ask, "CORE-2") {
+		t.Fatalf("the ask's own question links are %v, want only CORE-3", refsFrom(t, database, "ask", ask))
+	}
+	requireFormsQueuesEmpty(t, database, "after the catch-up and drain")
+	if _, err := refs.RebuildAll(ctx, database.Pool, service.origins); err != nil {
+		t.Fatalf("rebuild the same ask: %v", err)
+	}
+	for tick := 0; ; tick++ {
+		reconciled := reconcileBlockIndex(t, service, "")
+		if reconciled.Documents+reconciled.Items+reconciled.ItemBlocks+reconciled.OwedDocuments+reconciled.OwedItems+reconciled.OwedItemBlocks == 0 {
+			break
+		}
+		if tick == 15 {
+			t.Fatalf("the rebuilt ask still owes blocks after sixteen ticks: %+v", reconciled)
+		}
+	}
+	if got := parts(); !slices.Equal(got, want) {
+		t.Fatalf("the rebuilt ask's part links are %v, want the same links as the fresh write and normal duty, %v", got, want)
+	}
+}
+
+func TestTheAskCatchUpConvergesOptionsAndAnswersAcrossSeedStatesAndBuilds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T, ctx context.Context, database *store.Store, service *Service, optionAsk, answerAsk string)
+		want []string
+	}{
+		{
+			name: "old seed passed asks while incomplete and old seeder coexists",
+			run: func(t *testing.T, ctx context.Context, database *store.Store, service *Service, optionAsk, answerAsk string) {
+				if _, err := database.Pool.Exec(ctx, `
+					update refs_one_source_seed_cursor set after_id = null, done_at = null;
+					update refs_one_source_seed_cursor
+					   set after_id = 'ffffffff-ffff-4fff-bfff-ffffffffffff', done_at = '2026-12-25T00:00:00Z'
+					 where kind = 'ask'`); err != nil {
+					t.Fatalf("set passed ask seed cursor: %v", err)
+				}
+				oldSeeder := newOneSourceSeeder()
+				if _, err := service.seedOneSource(ctx, oldSeeder, 0); err != nil || !oldSeeder.done {
+					t.Fatalf("finish old seeder: done=%t err=%v", oldSeeder.done, err)
+				}
+				var catchUpAfter *string
+				var catchUpDone bool
+				if err := database.Pool.QueryRow(ctx, `select after_id::text, done_at is not null from refs_one_source_ask_catchup_cursor`).Scan(&catchUpAfter, &catchUpDone); err != nil {
+					t.Fatalf("read catch-up cursor after old seeder: %v", err)
+				}
+				if catchUpAfter != nil || catchUpDone {
+					t.Fatalf("old seeder altered catch-up cursor to (%v, done=%t), want (nil, false)", catchUpAfter, catchUpDone)
+				}
+				duties := newFormsDuty()
+				for tick := 0; ; tick++ {
+					if service.refsFormsTick(ctx, duties) == BlockIndexReconcileInterval {
+						break
+					}
+					if tick == 15 {
+						t.Fatal("forms duty still had work after sixteen ticks")
+					}
+				}
+				requireFormsQueuesEmpty(t, database, "after coexistence catch-up")
+			},
+			want: nil,
+		},
+		{
+			name: "restarted worker resumes mid-catch-up with finished bootstrap",
+			run: func(t *testing.T, ctx context.Context, database *store.Store, service *Service, optionAsk, answerAsk string) {
+				if _, err := database.Pool.Exec(ctx, `
+					update refs_one_source_seed_cursor
+					   set after_id = 'ffffffff-ffff-4fff-bfff-ffffffffffff', done_at = '2026-12-25T00:00:00Z'`); err != nil {
+					t.Fatalf("mark old seed done: %v", err)
+				}
+				first, err := refs.CatchUpOneSourceAsksBatch(ctx, database.Pool, 1, service.origins, clock.Real())
+				if err != nil || first.Done || first.Read != 1 {
+					t.Fatalf("first catch-up page returned %+v (%v), want 1 read and open", first, err)
+				}
+				fresh := newFormsDuty()
+				fresh.one.seeder.done = true
+				fresh.one.bootstrap.done = true
+				for tick := 0; ; tick++ {
+					if service.refsFormsTick(ctx, fresh) == BlockIndexReconcileInterval {
+						break
+					}
+					if tick == 15 {
+						t.Fatal("restarted forms duty still had work after sixteen ticks")
+					}
+				}
+				requireFormsQueuesEmpty(t, database, "after restart catch-up")
+			},
+			want: nil,
+		},
+		{
+			name: "preceding one-source build drains catch-up debt from live queue",
+			run: func(t *testing.T, ctx context.Context, database *store.Store, service *Service, optionAsk, answerAsk string) {
+				if _, err := database.Pool.Exec(ctx, `
+					update refs_one_source_seed_cursor
+					   set after_id = 'ffffffff-ffff-4fff-bfff-ffffffffffff', done_at = '2026-12-25T00:00:00Z'`); err != nil {
+					t.Fatalf("mark old seed done: %v", err)
+				}
+				catchUp := newOneSourceAskCatchUp()
+				if _, err := service.seedOneSource(ctx, catchUp, 0); err != nil || !catchUp.done {
+					t.Fatalf("run catch-up: done=%t err=%v", catchUp.done, err)
+				}
+				if owed := oneSourceOwedRows(t, database); len(owed) != 2 {
+					t.Fatalf("live queue holds %v after catch-up, want both asks", owed)
+				}
+				liveOnly := newFormsDrain(refs.RefsOneSourceOwed)
+				if more, _ := service.formsDrainPass(ctx, liveOnly, 0, clock.Real()); more {
+					t.Fatal("live-only drain reported more work on two asks")
+				}
+				requireFormsQueuesEmpty(t, database, "after live-only drain")
+			},
+			want: nil,
+		},
+		{
+			name: "control without catch-up leaves historical edges",
+			run: func(t *testing.T, ctx context.Context, database *store.Store, service *Service, optionAsk, answerAsk string) {
+				if _, err := database.Pool.Exec(ctx, `
+					update refs_one_source_seed_cursor set done_at = now();
+					update refs_one_source_ask_catchup_cursor set done_at = now()`); err != nil {
+					t.Fatalf("disable seed and catch-up: %v", err)
+				}
+				duties := newFormsDuty()
+				duties.one.seeder.done = true
+				duties.one.bootstrap.done = true
+				service.refsFormsTick(ctx, duties)
+			},
+			want: []string{"option_core2", "answer_core2"},
+		},
+		{
+			name: "control without live drain leaves debt and historical edges",
+			run: func(t *testing.T, ctx context.Context, database *store.Store, service *Service, optionAsk, answerAsk string) {
+				if _, err := database.Pool.Exec(ctx, `update refs_one_source_seed_cursor set done_at = now()`); err != nil {
+					t.Fatalf("mark old seed done: %v", err)
+				}
+				catchUp := newOneSourceAskCatchUp()
+				if _, err := service.seedOneSource(ctx, catchUp, 0); err != nil || !catchUp.done {
+					t.Fatalf("run catch-up: done=%t err=%v", catchUp.done, err)
+				}
+				owed := oneSourceOwedRows(t, database)
+				if _, ok := owed["ask "+optionAsk]; !ok {
+					t.Fatalf("live queue holds %v, want option ask %s owed", owed, optionAsk)
+				}
+				if _, ok := owed["ask "+answerAsk]; !ok {
+					t.Fatalf("live queue holds %v, want answer ask %s owed", owed, answerAsk)
+				}
+			},
+			want: []string{"option_core2", "answer_core2"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database, service := blockIndexService(t)
+			ctx := context.Background()
+			exec := func(what, statement string, args ...any) {
+				t.Helper()
+				if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
+					t.Fatalf("%s: %v", what, err)
+				}
+			}
+			exec("create targets", `
+				insert into issues (key, project_key, number, title, created_by, rank) values
+					('CORE-3', 'CORE', 3, 'Three', '{"kind":"user","id":"alice"}', 'W'),
+					('CORE-4', 'CORE', 4, 'Four', '{"kind":"user","id":"alice"}', 'X'),
+					('CORE-5', 'CORE', 5, 'Five', '{"kind":"user","id":"alice"}', 'Y'),
+					('CORE-6', 'CORE', 6, 'Six', '{"kind":"user","id":"alice"}', 'Z')`)
+			var optionAsk, answerAsk string
+			if err := database.Pool.QueryRow(ctx, `
+				insert into asks (issue_key, author, question, options, created_at)
+				values ('CORE-1', '{"kind":"user","id":"alice"}', 'Option prose CORE-3?',
+				        jsonb_build_array(
+				            jsonb_build_object('label', $1::text),
+				            jsonb_build_object('label', $2::text),
+				            jsonb_build_object('label', $3::text)
+				        ), $4)
+				returning id::text
+			`, `[^a\"b]:     CORE-2`, `[^a"b]:    CORE-6`, `[^a""b]:     dispatch://CORE-4`, refsGrammarWritten).Scan(&optionAsk); err != nil {
+				t.Fatalf("insert option ask: %v", err)
+			}
+			answerText := `[^a\\\"b]:     CORE-2` + "\n\n" + `[^a"b]:     https://dispatch.example/issues/CORE-5` + "\n"
+			if err := database.Pool.QueryRow(ctx, `
+				insert into asks (issue_key, author, question, options, answer, state, created_at)
+				values ('CORE-1', '{"kind":"user","id":"alice"}', 'Answer prose CORE-3?', '[]'::jsonb,
+				        jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', $1::text, 'at', '2026-12-26T00:00:00Z'),
+				        'answered', $2)
+				returning id::text
+			`, answerText, refsGrammarWritten).Scan(&answerAsk); err != nil {
+				t.Fatalf("insert answer ask: %v", err)
+			}
+			if _, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, newFormsLiveAhead()); err != nil {
+				t.Fatalf("index fresh asks: %v", err)
+			}
+			partLinks := func(askID string) []string {
+				t.Helper()
+				rows, err := database.Pool.Query(ctx, `
+					select b.type || ' ' || r.to_kind || ' ' || r.to_id
+					from ask_block_refs r join ask_blocks b using (ask_id, block_id)
+					where r.ask_id = $1::uuid order by 1
+				`, askID)
+				if err != nil {
+					t.Fatalf("read part links of %s: %v", askID, err)
+				}
+				defer rows.Close()
+				var got []string
+				for rows.Next() {
+					var link string
+					if err := rows.Scan(&link); err != nil {
+						t.Fatalf("scan part link: %v", err)
+					}
+					got = append(got, link)
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatalf("read part links of %s: %v", askID, err)
+				}
+				return got
+			}
+			wantOption := []string{"option issue CORE-4", "option issue CORE-6", "question issue CORE-3"}
+			wantAnswer := []string{"answer issue CORE-5", "question issue CORE-3"}
+			if got := partLinks(optionAsk); !slices.Equal(got, wantOption) {
+				t.Fatalf("fresh option ask links = %v, want %v", got, wantOption)
+			}
+			if got := partLinks(answerAsk); !slices.Equal(got, wantAnswer) {
+				t.Fatalf("fresh answer ask links = %v, want %v", got, wantAnswer)
+			}
+			requireFormsQueuesEmpty(t, database, "after fresh indexing")
+			exec("restore the option's historical bare code edge", `
+				insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id)
+				select ask_id, block_id, node_id, 'issue', 'CORE-2'
+				from ask_blocks
+				where ask_id = $1::uuid and type = 'option' and position = 1`, optionAsk)
+			exec("restore the answer's historical bare code edge", `
+				insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id)
+				select ask_id, block_id, node_id, 'issue', 'CORE-2'
+				from ask_blocks
+				where ask_id = $1::uuid and type = 'answer' and position is not null`, answerAsk)
+			if got := issueBacklinks(t, database, "CORE-2"); got["CORE-2"] != 2 {
+				t.Fatalf("historical backlinks = %v, want CORE-2=2", got)
+			}
+			row.run(t, ctx, database, service, optionAsk, answerAsk)
+
+			expectedOption := slices.Clone(wantOption)
+			expectedAnswer := slices.Clone(wantAnswer)
+			wantCORE2 := 0
+			if slices.Contains(row.want, "option_core2") {
+				expectedOption = append(expectedOption, "option issue CORE-2")
+				slices.Sort(expectedOption)
+				wantCORE2++
+			}
+			if slices.Contains(row.want, "answer_core2") {
+				expectedAnswer = append(expectedAnswer, "answer issue CORE-2")
+				slices.Sort(expectedAnswer)
+				wantCORE2++
+			}
+			if got := partLinks(optionAsk); !slices.Equal(got, expectedOption) {
+				t.Fatalf("option ask part links = %v, want %v", got, expectedOption)
+			}
+			if got := partLinks(answerAsk); !slices.Equal(got, expectedAnswer) {
+				t.Fatalf("answer ask part links = %v, want %v", got, expectedAnswer)
+			}
+			counts := issueBacklinks(t, database, "CORE-2", "CORE-3", "CORE-4", "CORE-5", "CORE-6")
+			if counts["CORE-2"] != wantCORE2 || counts["CORE-3"] != 2 || counts["CORE-4"] != 1 || counts["CORE-5"] != 1 || counts["CORE-6"] != 1 {
+				t.Fatalf("backlinks = %v, want CORE-2=%d CORE-3=2 CORE-4=1 CORE-5=1 CORE-6=1", counts, wantCORE2)
+			}
+			if !citesIssue(t, database, "ask", optionAsk, "CORE-3") || !citesIssue(t, database, "ask", answerAsk, "CORE-3") {
+				t.Fatalf("question refs missing CORE-3: option=%v answer=%v", refsFrom(t, database, "ask", optionAsk), refsFrom(t, database, "ask", answerAsk))
+			}
+			var catchUpDone bool
+			if err := database.Pool.QueryRow(ctx, `select done_at is not null from refs_one_source_ask_catchup_cursor`).Scan(&catchUpDone); err != nil {
+				t.Fatalf("read catch-up completion: %v", err)
+			}
+			if !catchUpDone {
+				t.Fatal("catch-up cursor did not record completion")
+			}
+		})
+	}
+}

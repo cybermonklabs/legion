@@ -431,8 +431,10 @@ var Exemptions = map[string]map[string][]exemption{
 			{"and d.sent_at is null for no key update of s", rowLockReadsItsAnswer},
 			{"select generation from user_sessions where login = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/refs/one_source_seed.go": {
-		"oneSourceSeedCursorQuery": {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},
-		"SeedOneSourceBatch":       {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}}},
+		"CatchUpOneSourceAsksBatch":      {{"select after_id::text from refs_one_source_ask_catchup_cursor where done_at is null limit 1 for update", rowLockReadsItsAnswer}},
+		"SeedOneSourceBatch":             {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},
+		"oneSourceAskCatchUpCursorQuery": {{"select after_id::text from refs_one_source_ask_catchup_cursor where done_at is null limit 1 for update", rowLockReadsItsAnswer}},
+		"oneSourceSeedCursorQuery":       {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/cursor_fill.go": {
 		"cursorQuery": {{"select cursor, done from for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/document_search_fill.go": {

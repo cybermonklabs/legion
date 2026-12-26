@@ -802,10 +802,10 @@ func TestTreeLongDocumentCheckpointResumesThroughRoute(t *testing.T) {
 				$1,'TRSO','equal-'||lpad(n::text,2,'0'),'Equal '||n,'doc',
 				'{"kind":"user","id":"alice"}','2026-01-01'::timestamptz
 			from generate_series(0,50) n`, issue)
-		var oldSource string
+		var oldSource, checkpointID string
 		if err := database.Pool.QueryRow(t.Context(), `
-			select '3'||created_at::text||'/'||ref_key from artifacts
-			where issue_key=$1 and slug='equal-49'`, issue).Scan(&oldSource); err != nil {
+			select '3'||created_at::text||'/'||ref_key, id::text from artifacts
+			where issue_key=$1 and slug='equal-49'`, issue).Scan(&oldSource, &checkpointID); err != nil {
 			t.Fatal(err)
 		}
 		type oldWireCursor struct {
@@ -857,10 +857,28 @@ func TestTreeLongDocumentCheckpointResumesThroughRoute(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, continuation := range []struct{ name, cursor string }{
+				continuations := []struct{ name, cursor string }{
 					{name: "old-wire", cursor: base64.RawURLEncoding.EncodeToString(legacy)},
 					{name: "emitted", cursor: *first.Cursor},
+				}
+				delete(fields, "Source")
+				for _, form := range []struct{ name, id string }{
+					{name: "compact-canonical", id: checkpointID},
+					{name: "compact-urn", id: "urn:uuid:" + checkpointID},
 				} {
+					fields["SourceArtifact"], err = json.Marshal(form.id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					compact, err := json.Marshal(fields)
+					if err != nil {
+						t.Fatal(err)
+					}
+					continuations = append(continuations, struct{ name, cursor string }{
+						name: form.name, cursor: base64.RawURLEncoding.EncodeToString(compact),
+					})
+				}
+				for _, continuation := range continuations {
 					t.Run(continuation.name, func(t *testing.T) {
 						params := url.Values{"cursor": {continuation.cursor}}
 						last := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root+"?"+params.Encode(), trees))
