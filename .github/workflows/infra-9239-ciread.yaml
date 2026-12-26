@@ -1,0 +1,214 @@
+name: INFRA-9239 scoped CI-read proof at 92ee8f83
+'on':
+  push:
+    branches:
+    - legion/INFRA-9239-tester-ciread-h15
+permissions:
+  contents: read
+cache-mode: read
+env:
+  HEAD_SHA: 92ee8f835cbd006bfe66f1243733a6130bdefb47
+  BASE_SHA: 2cf93e2bb4f30aba2e1f23568f782f1d2bcf3195
+jobs:
+  labels:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - name: merge-window OCI build
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: build
+          labels: //packages/envoy:merge_window_image
+        - name: x86_64 CI-read labels
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          labels: //packages/envoy:squawk_migrations //packages/daemon/internal/daemon:daemon_nats_grant_servers_test //packages/daemon/internal/launcher:launcher_test //packages/claude-envoy:bun_test //packages/pi-envoy:bun_test //packages/envoy-client:bun_test //packages/daemon/internal/leakguard:leakguard_prepush_step_test //packages/dispatch:e2e_chromium_alone //packages/daemon/internal/launcher:launcher_test_shard_2 //packages/daemon/internal/launcher:launcher_test_shard_3 //packages/daemon/internal/launcher:launcher_test_shard_4 //packages/daemon/internal/launcher:launcher_test_shard_5 //packages/daemon/internal/launcher:launcher_test_shard_6 //packages/daemon/internal/launcher:launcher_test_shard_7 //packages/daemon/internal/launcher:launcher_test_shard_8
+          operation: test
+        - name: amd64 image outside the sandbox
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          unset_ci: true
+          labels: //packages/envoy:intake_receiver_image_amd64
+          operation: test
+        - name: x86_64 labels a builds Job cannot run
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+          operation: test
+        - name: arm64 labels
+          runner: ubuntu-24.04-arm
+          part: fixed
+          parts: 1
+          unset_ci: true
+          labels: //packages/envoy:intake_receiver_image_arm64
+          operation: test
+        - name: browser 1 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_firefox_alone //packages/dispatch:e2e_full_shard_1016 //packages/dispatch:e2e_full_shard_1032 //packages/dispatch:e2e_full_shard_1048 //packages/dispatch:e2e_full_shard_1064 //packages/dispatch:e2e_full_shard_1080 //packages/dispatch:e2e_full_shard_2013 //packages/dispatch:e2e_full_shard_2050 //packages/dispatch:e2e_full_shard_2066 //packages/dispatch:e2e_full_shard_2082 //packages/dispatch:e2e_full_shard_2098 //packages/dispatch:e2e_full_shard_2142 //packages/dispatch:e2e_full_shard_2158 //packages/dispatch:e2e_full_shard_2175 //packages/dispatch:e2e_full_shard_2191 //packages/dispatch:e2e_layout_shard_17 //packages/dispatch:e2e_layout_shard_8
+        - name: browser 2 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1001 //packages/dispatch:e2e_full_shard_1017 //packages/dispatch:e2e_full_shard_1033 //packages/dispatch:e2e_full_shard_1049 //packages/dispatch:e2e_full_shard_1065 //packages/dispatch:e2e_full_shard_1081 //packages/dispatch:e2e_full_shard_2014 //packages/dispatch:e2e_full_shard_2051 //packages/dispatch:e2e_full_shard_2067 //packages/dispatch:e2e_full_shard_2083 //packages/dispatch:e2e_full_shard_2099 //packages/dispatch:e2e_full_shard_2143 //packages/dispatch:e2e_full_shard_2159 //packages/dispatch:e2e_full_shard_2176 //packages/dispatch:e2e_full_shard_2192 //packages/dispatch:e2e_layout_shard_18 //packages/dispatch:e2e_layout_shard_9
+        - name: browser 3 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1002 //packages/dispatch:e2e_full_shard_1018 //packages/dispatch:e2e_full_shard_1034 //packages/dispatch:e2e_full_shard_1050 //packages/dispatch:e2e_full_shard_1066 //packages/dispatch:e2e_full_shard_1082 //packages/dispatch:e2e_full_shard_2015 //packages/dispatch:e2e_full_shard_2052 //packages/dispatch:e2e_full_shard_2068 //packages/dispatch:e2e_full_shard_2084 //packages/dispatch:e2e_full_shard_2100 //packages/dispatch:e2e_full_shard_2144 //packages/dispatch:e2e_full_shard_2160 //packages/dispatch:e2e_full_shard_2177 //packages/dispatch:e2e_full_shard_2193 //packages/dispatch:e2e_layout_shard_19 //packages/dispatch:e2e_stub_firefox
+        - name: browser 4 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1003 //packages/dispatch:e2e_full_shard_1019 //packages/dispatch:e2e_full_shard_1035 //packages/dispatch:e2e_full_shard_1051 //packages/dispatch:e2e_full_shard_1067 //packages/dispatch:e2e_full_shard_1083 //packages/dispatch:e2e_full_shard_2016 //packages/dispatch:e2e_full_shard_2053 //packages/dispatch:e2e_full_shard_2069 //packages/dispatch:e2e_full_shard_2085 //packages/dispatch:e2e_full_shard_2101 //packages/dispatch:e2e_full_shard_2145 //packages/dispatch:e2e_full_shard_2161 //packages/dispatch:e2e_full_shard_2178 //packages/dispatch:e2e_full_shard_2194 //packages/dispatch:e2e_layout_shard_2 //packages/dispatch:e2e_stub_webkit
+        - name: browser 5 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1004 //packages/dispatch:e2e_full_shard_1020 //packages/dispatch:e2e_full_shard_1036 //packages/dispatch:e2e_full_shard_1052 //packages/dispatch:e2e_full_shard_1068 //packages/dispatch:e2e_full_shard_2001 //packages/dispatch:e2e_full_shard_2017 //packages/dispatch:e2e_full_shard_2054 //packages/dispatch:e2e_full_shard_2070 //packages/dispatch:e2e_full_shard_2086 //packages/dispatch:e2e_full_shard_2128 //packages/dispatch:e2e_full_shard_2146 //packages/dispatch:e2e_full_shard_2162 //packages/dispatch:e2e_full_shard_2179 //packages/dispatch:e2e_full_shard_3001 //packages/dispatch:e2e_layout_shard_20 //packages/dispatch:e2e_stub_webkit_iphone
+        - name: browser 6 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1005 //packages/dispatch:e2e_full_shard_1021 //packages/dispatch:e2e_full_shard_1037 //packages/dispatch:e2e_full_shard_1053 //packages/dispatch:e2e_full_shard_1069 //packages/dispatch:e2e_full_shard_2002 //packages/dispatch:e2e_full_shard_2018 //packages/dispatch:e2e_full_shard_2055 //packages/dispatch:e2e_full_shard_2071 //packages/dispatch:e2e_full_shard_2087 //packages/dispatch:e2e_full_shard_2129 //packages/dispatch:e2e_full_shard_2147 //packages/dispatch:e2e_full_shard_2163 //packages/dispatch:e2e_full_shard_2180 //packages/dispatch:e2e_full_shard_3002 //packages/dispatch:e2e_layout_shard_21 //packages/dispatch:e2e_webkit_alone
+        - name: browser 7 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1006 //packages/dispatch:e2e_full_shard_1022 //packages/dispatch:e2e_full_shard_1038 //packages/dispatch:e2e_full_shard_1054 //packages/dispatch:e2e_full_shard_1070 //packages/dispatch:e2e_full_shard_2003 //packages/dispatch:e2e_full_shard_2019 //packages/dispatch:e2e_full_shard_2056 //packages/dispatch:e2e_full_shard_2072 //packages/dispatch:e2e_full_shard_2088 //packages/dispatch:e2e_full_shard_2130 //packages/dispatch:e2e_full_shard_2148 //packages/dispatch:e2e_full_shard_2164 //packages/dispatch:e2e_full_shard_2181 //packages/dispatch:e2e_full_shard_3003 //packages/dispatch:e2e_layout_shard_22
+        - name: browser 8 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1007 //packages/dispatch:e2e_full_shard_1023 //packages/dispatch:e2e_full_shard_1039 //packages/dispatch:e2e_full_shard_1055 //packages/dispatch:e2e_full_shard_1071 //packages/dispatch:e2e_full_shard_2004 //packages/dispatch:e2e_full_shard_2020 //packages/dispatch:e2e_full_shard_2057 //packages/dispatch:e2e_full_shard_2073 //packages/dispatch:e2e_full_shard_2089 //packages/dispatch:e2e_full_shard_2133 //packages/dispatch:e2e_full_shard_2149 //packages/dispatch:e2e_full_shard_2165 //packages/dispatch:e2e_full_shard_2182 //packages/dispatch:e2e_full_shard_3004 //packages/dispatch:e2e_layout_shard_23
+        - name: browser 9 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1008 //packages/dispatch:e2e_full_shard_1024 //packages/dispatch:e2e_full_shard_1040 //packages/dispatch:e2e_full_shard_1056 //packages/dispatch:e2e_full_shard_1072 //packages/dispatch:e2e_full_shard_2005 //packages/dispatch:e2e_full_shard_2042 //packages/dispatch:e2e_full_shard_2058 //packages/dispatch:e2e_full_shard_2074 //packages/dispatch:e2e_full_shard_2090 //packages/dispatch:e2e_full_shard_2134 //packages/dispatch:e2e_full_shard_2150 //packages/dispatch:e2e_full_shard_2166 //packages/dispatch:e2e_full_shard_2183 //packages/dispatch:e2e_layout_shard_1 //packages/dispatch:e2e_layout_shard_24
+        - name: browser 10 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1009 //packages/dispatch:e2e_full_shard_1025 //packages/dispatch:e2e_full_shard_1041 //packages/dispatch:e2e_full_shard_1057 //packages/dispatch:e2e_full_shard_1073 //packages/dispatch:e2e_full_shard_2006 //packages/dispatch:e2e_full_shard_2043 //packages/dispatch:e2e_full_shard_2059 //packages/dispatch:e2e_full_shard_2075 //packages/dispatch:e2e_full_shard_2091 //packages/dispatch:e2e_full_shard_2135 //packages/dispatch:e2e_full_shard_2151 //packages/dispatch:e2e_full_shard_2167 //packages/dispatch:e2e_full_shard_2184 //packages/dispatch:e2e_layout_shard_10 //packages/dispatch:e2e_layout_shard_25
+        - name: browser 11 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1010 //packages/dispatch:e2e_full_shard_1026 //packages/dispatch:e2e_full_shard_1042 //packages/dispatch:e2e_full_shard_1058 //packages/dispatch:e2e_full_shard_1074 //packages/dispatch:e2e_full_shard_2007 //packages/dispatch:e2e_full_shard_2044 //packages/dispatch:e2e_full_shard_2060 //packages/dispatch:e2e_full_shard_2076 //packages/dispatch:e2e_full_shard_2092 //packages/dispatch:e2e_full_shard_2136 //packages/dispatch:e2e_full_shard_2152 //packages/dispatch:e2e_full_shard_2168 //packages/dispatch:e2e_full_shard_2185 //packages/dispatch:e2e_layout_shard_11 //packages/dispatch:e2e_layout_shard_26
+        - name: browser 12 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1011 //packages/dispatch:e2e_full_shard_1027 //packages/dispatch:e2e_full_shard_1043 //packages/dispatch:e2e_full_shard_1059 //packages/dispatch:e2e_full_shard_1075 //packages/dispatch:e2e_full_shard_2008 //packages/dispatch:e2e_full_shard_2045 //packages/dispatch:e2e_full_shard_2061 //packages/dispatch:e2e_full_shard_2077 //packages/dispatch:e2e_full_shard_2093 //packages/dispatch:e2e_full_shard_2137 //packages/dispatch:e2e_full_shard_2153 //packages/dispatch:e2e_full_shard_2170 //packages/dispatch:e2e_full_shard_2186 //packages/dispatch:e2e_layout_shard_12 //packages/dispatch:e2e_layout_shard_3
+        - name: browser 13 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1012 //packages/dispatch:e2e_full_shard_1028 //packages/dispatch:e2e_full_shard_1044 //packages/dispatch:e2e_full_shard_1060 //packages/dispatch:e2e_full_shard_1076 //packages/dispatch:e2e_full_shard_2009 //packages/dispatch:e2e_full_shard_2046 //packages/dispatch:e2e_full_shard_2062 //packages/dispatch:e2e_full_shard_2078 //packages/dispatch:e2e_full_shard_2094 //packages/dispatch:e2e_full_shard_2138 //packages/dispatch:e2e_full_shard_2154 //packages/dispatch:e2e_full_shard_2171 //packages/dispatch:e2e_full_shard_2187 //packages/dispatch:e2e_layout_shard_13 //packages/dispatch:e2e_layout_shard_4
+        - name: browser 14 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1013 //packages/dispatch:e2e_full_shard_1029 //packages/dispatch:e2e_full_shard_1045 //packages/dispatch:e2e_full_shard_1061 //packages/dispatch:e2e_full_shard_1077 //packages/dispatch:e2e_full_shard_2010 //packages/dispatch:e2e_full_shard_2047 //packages/dispatch:e2e_full_shard_2063 //packages/dispatch:e2e_full_shard_2079 //packages/dispatch:e2e_full_shard_2095 //packages/dispatch:e2e_full_shard_2139 //packages/dispatch:e2e_full_shard_2155 //packages/dispatch:e2e_full_shard_2172 //packages/dispatch:e2e_full_shard_2188 //packages/dispatch:e2e_layout_shard_14 //packages/dispatch:e2e_layout_shard_5
+        - name: browser 15 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1014 //packages/dispatch:e2e_full_shard_1030 //packages/dispatch:e2e_full_shard_1046 //packages/dispatch:e2e_full_shard_1062 //packages/dispatch:e2e_full_shard_1078 //packages/dispatch:e2e_full_shard_2011 //packages/dispatch:e2e_full_shard_2048 //packages/dispatch:e2e_full_shard_2064 //packages/dispatch:e2e_full_shard_2080 //packages/dispatch:e2e_full_shard_2096 //packages/dispatch:e2e_full_shard_2140 //packages/dispatch:e2e_full_shard_2156 //packages/dispatch:e2e_full_shard_2173 //packages/dispatch:e2e_full_shard_2189 //packages/dispatch:e2e_layout_shard_15 //packages/dispatch:e2e_layout_shard_6
+        - name: browser 16 of 16
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          operation: test
+          labels: //packages/dispatch:e2e_full_shard_1015 //packages/dispatch:e2e_full_shard_1031 //packages/dispatch:e2e_full_shard_1047 //packages/dispatch:e2e_full_shard_1063 //packages/dispatch:e2e_full_shard_1079 //packages/dispatch:e2e_full_shard_2012 //packages/dispatch:e2e_full_shard_2049 //packages/dispatch:e2e_full_shard_2065 //packages/dispatch:e2e_full_shard_2081 //packages/dispatch:e2e_full_shard_2097 //packages/dispatch:e2e_full_shard_2141 //packages/dispatch:e2e_full_shard_2157 //packages/dispatch:e2e_full_shard_2174 //packages/dispatch:e2e_full_shard_2190 //packages/dispatch:e2e_layout_shard_16 //packages/dispatch:e2e_layout_shard_7
+    steps:
+    - name: Free disk space
+      run: "df -h /\nsudo rm -rf -- \\\n  /usr/share/dotnet \\\n  /usr/local/lib/android \\\n  /opt/ghc \\\n  /usr/local/.ghcup \\\n  /opt/hostedtoolcache/CodeQL\ndf -h /\n"
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.HEAD_SHA }}
+        fetch-depth: 0
+        filter: blob:none
+        persist-credentials: false
+    - name: Name the head and its comparison base
+      run: "set -euo pipefail\nhead=$(git rev-parse HEAD)\n[[ \"$head\" == \"$HEAD_SHA\" ]] || { echo \"::error::checked out $head, want $HEAD_SHA\"; exit 1; }\ngit merge-base --is-ancestor \"$BASE_SHA\" \"$head\" || { echo \"::error::$BASE_SHA is not an ancestor of $head\"; exit 1; }\nprintf 'Testing %s against %s\\n' \"$head\" \"$BASE_SHA\"\n{\n  printf 'LEGION_BASE_SHA=%s\\n' \"$BASE_SHA\"\n  printf 'LEGION_BASE_KIND=pull-request\\n'\n  printf 'REGISTRY_MODE=head\\n'\n  printf 'REGISTRY_BASE_SHA=%s\\n' \"$BASE_SHA\"\n  printf 'REGISTRY_HEAD_SHA=%s\\n' \"$head\"\n  printf 'BEP_DIR=%s/bazel-bep\\n' \"$RUNNER_TEMP\"\n  printf 'TESTED_SHA=%s\\n' \"$head\"\n} >> \"$GITHUB_ENV\"\nmkdir -p \"$RUNNER_TEMP/bazel-bep\"\ngit diff --exit-code\nprintf '%s\\n' \"$head\" > \"$RUNNER_TEMP/bazel-bep/tested-head.txt\"\nprintf '%s\\n' \"$BASE_SHA\" > \"$RUNNER_TEMP/bazel-bep/comparison-base.txt\"\n"
+    - uses: ./.github/actions/setup-bazel
+      with:
+        bazel-diff: 'false'
+        host-go: 'true'
+        export-go-env: 'true'
+        require-remote-cache: 'true'
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+    - name: Stage the base files used by sandboxed tests
+      run: 'set -euo pipefail
+
+        snapshots="$RUNNER_TEMP/change-base"
+
+        python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+
+        printf ''LEGION_BASE_SNAPSHOTS=%s\n'' "$snapshots" >> "$GITHUB_ENV"
+
+        '
+    - name: Write this job's labels
+      env:
+        LABELS: ${{ matrix.labels }}
+        OPERATION: ${{ matrix.operation }}
+      run: "set -euo pipefail\nlist=\"$RUNNER_TEMP/labels.txt\"\nprintf '%s\\n' \"$LABELS\" | tr ' ' '\\n' | LC_ALL=C sort -u > \"$list\"\n[[ -s \"$list\" ]]\ncp \"$list\" \"$BEP_DIR/expected-labels.txt\"\nexpr=\"set($(paste -sd ' ' \"$list\"))\"\nif [[ \"$OPERATION\" == test ]]; then\n  expr=\"kind(\\\"(_test|test_suite) rule\\\", $expr)\"\nfi\nquery_status=0\nbazel query --keep_going --lockfile_mode=error --output=label \"$expr\" \\\n  > \"$RUNNER_TEMP/exist-unsorted.txt\" 2> \"$BEP_DIR/label-query.stderr\" || query_status=$?\nLC_ALL=C sort -u \"$RUNNER_TEMP/exist-unsorted.txt\" > \"$RUNNER_TEMP/exist.txt\"\ncat \"$BEP_DIR/label-query.stderr\"\ncomm -3 \"$list\" \"$RUNNER_TEMP/exist.txt\" > \"$BEP_DIR/label-difference.txt\"\nif (( query_status != 0 )) || [[ -s \"$BEP_DIR/label-difference.txt\" ]]; then\n  cat \"$BEP_DIR/label-difference.txt\"\n  echo '::error::A planned label is absent, is not a test for a test row, or the graph could not load.'\n  exit 1\nfi\ngit diff --exit-code\ncat \"$list\"\n"
+    - name: Locate Bazel test reports
+      run: bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+    - name: Start isolated test Docker
+      id: test-docker
+      if: runner.arch == 'X64'
+      run: "set -euo pipefail\nsettings=$(bash bazel/tools/test-docker.sh start)\nif [[ -z \"$settings\" ]]; then\n  echo '::error::The GitHub runner did not start the isolated test Docker.' >&2\n  exit 1\nfi\nprintf '%s\\n' \"$settings\" >> \"$GITHUB_ENV\"\n# with-tools.sh moves each requires-docker test into this cgroup to close its network,\n# and linux-sandbox mounts /sys read-only, so the test may write this one directory.\nnet=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< \"$settings\")\necho \"build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}\" >> \"$HOME/.bazelrc\"\n"
+    - name: Build and test
+      timeout-minutes: 280
+      env:
+        UNSET_CI: ${{ matrix.unset_ci }}
+        OPERATION: ${{ matrix.operation }}
+      run: "set -euo pipefail\nmkdir -p \"$BEP_DIR\"\n.github/scripts/ci-oom-kills.sh > \"$RUNNER_TEMP/oom-kills-before\"\nbazel_flags=(--config=ci --remote_download_minimal --jobs=64\n  \"--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA\"\n  \"--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND\"\n  \"--repo_env=REGISTRY_MODE=$REGISTRY_MODE\"\n  \"--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA\"\n  \"--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA\"\n  \"--build_metadata=COMMIT_SHA=$TESTED_SHA\"\n  --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)\nrun=()\nextra=()\nif [[ \"${UNSET_CI:-}\" == true ]]; then\n  run=(env -u CI)\n  extra=(--strategy=TestRunner=local)\n  sudo chmod 666 /var/run/docker.sock\nfi\ncase \"$OPERATION\" in\n  build)\n    \"${run[@]}\" bazel build \"${bazel_flags[@]}\" \"${extra[@]}\" \\\n      --target_pattern_file=\"$RUNNER_TEMP/labels.txt\" \\\n      --build_event_json_file=\"$BEP_DIR/build.json\" \\\n      --execution_log_compact_file=\"$BEP_DIR/build-exec.binpb.zst\"\n    ;;\n  test)\n    \"${run[@]}\" bazel test \"${bazel_flags[@]}\" \"${extra[@]}\" \\\n      --target_pattern_file=\"$RUNNER_TEMP/labels.txt\" --build_tests_only \\\n      --test_timeout=60,300,900,4200 \\\n      --build_event_json_file=\"$BEP_DIR/bep.json\" \\\n      --execution_log_compact_file=\"$BEP_DIR/test-exec.binpb.zst\"\n    ;;\n  *) echo \"::error::Unknown operation $OPERATION\"; exit 2 ;;\nesac\n"
+    - name: Stop isolated test Docker
+      if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+      run: bash bazel/tools/test-docker.sh stop
+    - name: Collect test reports
+      if: always()
+      timeout-minutes: 4
+      run: "set -euo pipefail\ncapture_cache_access() {\n  [[ \"$GITHUB_JOB\" == ci ]] || return 0\n  bash \"$GITHUB_WORKSPACE/.github/actions/setup-bazel/remote-cache.sh\" capture ||\n    printf '%s\\n' '::warning::Could not record the Bazel cache access trace.'\n}\ntrap capture_cache_access EXIT\nexport BEP_DIR=\"$RUNNER_TEMP/bazel-bep\"\n# Run after a failure or step timeout as well as after a successful Bazel exit.\nif [[ -s \"$RUNNER_TEMP/oom-kills-before\" ]]; then\n  \"$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh\" \"$RUNNER_TEMP/oom-kills-before\" > \"$BEP_DIR/oom-kills.json\"\nfi\nif [[ ! -f \"$BEP_DIR/bep.json\" && -f \"$BEP_DIR/build.json\" ]]; then\n  cp \"$BEP_DIR/build.json\" \"$BEP_DIR/bep.json\"\nfi\n[[ -f \"$BEP_DIR/bep.json\" ]] || exit 0\n[[ -s \"$RUNNER_TEMP/testlogs-path\" ]] || exit 0\nTESTLOGS=$(<\"$RUNNER_TEMP/testlogs-path\")\nexport TESTLOGS\npython3 -I - <<'PY'\nimport hashlib\nimport http.client\nimport json\nimport os\nimport re\nimport shutil\nfrom pathlib import Path\nfrom concurrent.futures import ThreadPoolExecutor\nfrom urllib.parse import unquote, urlsplit\n\ndest = Path(os.environ['BEP_DIR'])\ntestlogs = Path(os.environ['TESTLOGS']).resolve()\nreports = {'test.log', 'test.xml'}\ncache_uri = re.compile(r'bytestream://127\\.0\\.0\\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')\n\ndef copy_cached_report(uri, report):\n    match = cache_uri.fullmatch(uri)\n    if not match:\n        return False\n    digest, size = match.groups()\n    cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)\n    report.parent.mkdir(parents=True, exist_ok=True)\n    partial = report.with_suffix('.part')\n    try:\n        cache.request('GET', f'/cas/{digest}')\n        with cache.getresponse() as response:\n            if response.status != 200:\n                print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')\n                return False\n            with partial.open('wb') as output:\n                shutil.copyfileobj(response, output)\n        with partial.open('rb') as output:\n            actual = hashlib.file_digest(output, 'sha256').hexdigest()\n        if partial.stat().st_size != int(size) or actual != digest:\n            raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')\n        partial.replace(report)\n        return True\n    finally:\n        cache.close()\n        partial.unlink(missing_ok=True)\n\ndef report_key(identity):\n    return (identity['label'], *(identity.get(key, 1) for key in ('run', 'shard', 'attempt')))\n\nfailed = set()\nattempts = []\nreport_keys = set()\nrepeated_keys = set()\nwith (dest / 'bep.json').open() as events:\n    for line in events:\n        try:\n            event = json.loads(line)\n        except json.JSONDecodeError:\n            if line.endswith('\\n'):\n                raise\n            print('::warning::Bazel stopped before it wrote the last build event.')\n            break\n        summary = event.get('testSummary')\n        if summary and summary.get('overallStatus') != 'PASSED':\n            failed.add(event['id']['testSummary']['label'])\n        result = event.get('testResult')\n        if result:\n            identity = event['id']['testResult']\n            key = report_key(identity)\n            if key in report_keys:\n                repeated_keys.add(key)\n            report_keys.add(key)\n            attempts.append((identity, result))\n\ndef collect(entry):\n    identity, result = entry\n    label = identity['label']\n    package, sep, target = label.removeprefix('//').partition(':')\n    relative = Path(package) / target\n    if (not label.startswith('//') or not sep or not target\n        or relative.is_absolute() or '..' in relative.parts):\n        return\n    logs = (testlogs / relative).resolve()\n    if not logs.is_relative_to(testlogs):\n        return\n    failed_attempt = label in failed or result.get('status') != 'PASSED'\n    root = dest / ('failed-tests' if failed_attempt else 'test-reports')\n    run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))\n    if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):\n        return\n    # Only the first unsharded attempt uses the historical unsuffixed path.\n    suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()\n    if report_key(identity) in repeated_keys:\n        suffix /= hashlib.sha256(identity.get('configuration', {}).get('id', '').encode()).hexdigest()\n    xml = None\n    for output in result.get('testActionOutput', []):\n        name = output.get('name')\n        if name not in reports or (name == 'test.log' and not failed_attempt):\n            continue\n        uri = output.get('uri', '')\n        report = root / relative / suffix / name\n        parsed = urlsplit(uri)\n        copied = False\n        if parsed.scheme == 'file' and not parsed.netloc:\n            source = Path(unquote(parsed.path)).resolve()\n            if source.is_relative_to(logs) and source.is_file():\n                report.parent.mkdir(parents=True, exist_ok=True)\n                shutil.copyfile(source, report)\n                copied = True\n        if not copied and not copy_cached_report(uri, report):\n            print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')\n            continue\n        if name == 'test.xml':\n            xml = (uri, report.relative_to(dest).as_posix())\n    return xml\n\n# Fetch independent XML blobs concurrently without downloading passing logs.\nwith ThreadPoolExecutor(max_workers=12) as workers:\n    xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)\n(dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\\n')\nPY\n"
+    - name: Check for runner out-of-memory kills
+      if: always()
+      run: "set -euo pipefail\n[[ -s \"$RUNNER_TEMP/oom-kills-before\" ]] || exit 0\nif ! jq -e 'all(.vmstat, .cgroup; type == \"object\" and has(\"before\") and has(\"after\")\n  and all(.before, .after; . == null or (type == \"number\" and . >= 0))\n  and (.before == null or .after == null or .after <= .before))' \\\n  \"$RUNNER_TEMP/bazel-bep/oom-kills.json\" >/dev/null; then\n  echo '::error::The runner recorded more out-of-memory kills, or its recorded counts could not be read.'\n  exit 1\nfi\n"
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: bazel-bep-${{ strategy.job-index }}
+        path: ${{ runner.temp }}/bazel-bep/
+        retention-days: 14
+        if-no-files-found: warn
+    cache-mode: read
