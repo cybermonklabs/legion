@@ -1,0 +1,22 @@
+Repair one proof script of cedar-spec under Lean 4.37.0.
+
+This project pins Lean 4.37.0, Perennial's toolchain, so that Cedar's semantics and the Goose
+translation of Cipher's Go are checked in one project. cedar-spec pins 4.36.0, and under 4.37.0 the
+`unfold` in this proof already reduces the goal to `Except.ok uid = Except.ok uid`, so `split` has
+no `if` or `match` left to split and the tactic fails. `rfl` closes that goal.
+
+The statement of `asEntityUID_of_uid` is untouched, and no other declaration in the file changes.
+The control for this patch is the unpatched file under the toolchain cedar-spec pins, 4.36.0.
+
+--- a/Cedar/Thm/Authorization/Authorizer.lean
++++ b/Cedar/Thm/Authorization/Authorizer.lean
+@@ -244,8 +244,7 @@
+   Value.asEntityUID (.prim (.entityUID uid)) = .ok uid
+ := by
+   unfold Value.asEntityUID
+-  split <;> simp
+-  case h_1 uid' h => simp at h; simp [h]
++  rfl
+ 
+ theorem mapM_asEntityUID_of_uid (uids : List EntityUID) :
+   List.mapM Value.asEntityUID (uids.map (Value.prim ∘ Prim.entityUID)) = .ok uids

@@ -1,0 +1,12 @@
+name = "CipherProof"
+defaultTargets = ["CipherProof"]
+
+[[require]]
+name = "Cedar"
+git = "https://github.com/cedar-policy/cedar-spec"
+rev = "031ba9512ee863f709a3497b19133da7186c64ab"
+subDir = "cedar-lean"
+
+[[lean_lib]]
+name = "CipherProof"
+globs = ["CipherProof.Statements.+", "CipherProof.Proof.+", "CipherProof.Check"]
