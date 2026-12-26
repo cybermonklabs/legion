@@ -1,3 +1,5 @@
 kind: Changed
-body: Split Dispatch server dependencies, boot settings and API test options into module-owned files.
+body: |
+  Split Dispatch server dependencies, boot settings and API test options into module-owned files.
+  Run historical-search reader scenarios independently while retaining their coverage and per-case time limit.
 time: 2026-12-26T03:20:00Z

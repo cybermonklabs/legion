@@ -244,14 +244,12 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // another project with one ask on it (cutReadsEventlessIssue), and each takes its cut at the
 // database's now after its own writes, all of it once, in a template of the scenario's own
 // (cutScenarioFilled). Each runs the cases of cutReadsEachCase: no item, one in twenty and one in
-// two changed after the cut, each for every reader and for a reader who may see few. The cases of
-// a scenario run one after another, each in a copy of the scenario's template of its own, in which
-// it makes every write cutReadsEachCase makes in its one database before that case, in the same
-// order (cutReadsCaseChanges), and no case writes into another's. A case's copy, its pools and its
-// servers go when the case ends, so each scenario holds one case's database and connections at a
-// time: a PostgreSQL backend keeps the memory its largest statement took until its connection
-// closes, and the twelve cases set up beside each other held 84 backends of up to 285 MiB each,
-// past the 3 GiB a test server may have.
+// two changed after the cut, each for every reader and for a reader who may see few. Each case
+// runs in a copy of the scenario's template of its own, in which it makes every write
+// cutReadsEachCase makes in its one database before that case, in the same order
+// (cutReadsCaseChanges), and no case writes into another's. A case's copy, its pools and its
+// servers go when the case ends: a PostgreSQL backend keeps the memory its largest statement took
+// until its connection closes.
 //
 // In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
@@ -295,45 +293,73 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
 // lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
 // If this test fails because it is brittle, delete it.
-func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChangesForAllReaders(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 0)
+	holdCutScenario(t, false, cutReadsCase{every: 0, few: false})
 }
 
-func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChangesForFewReaders(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 20)
+	holdCutScenario(t, false, cutReadsCase{every: 0, few: true})
 }
 
-func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges(t *testing.T) {
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChangesForAllReaders(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 2)
+	holdCutScenario(t, false, cutReadsCase{every: 20, few: false})
 }
 
-func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *testing.T) {
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChangesForFewReaders(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 0)
+	holdCutScenario(t, false, cutReadsCase{every: 20, few: true})
 }
 
-func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges(t *testing.T) {
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChangesForAllReaders(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 20)
+	holdCutScenario(t, false, cutReadsCase{every: 2, few: false})
 }
 
-func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges(t *testing.T) {
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChangesForFewReaders(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 2)
+	holdCutScenario(t, false, cutReadsCase{every: 2, few: true})
 }
 
-func holdCutScenario(t *testing.T, crossing bool, every int) {
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapForAllReaders(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, cutReadsCase{every: 0, few: false})
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapForFewReaders(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, cutReadsCase{every: 0, few: true})
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChangesForAllReaders(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, cutReadsCase{every: 20, few: false})
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChangesForFewReaders(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, cutReadsCase{every: 20, few: true})
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChangesForAllReaders(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, cutReadsCase{every: 2, few: false})
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChangesForFewReaders(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, cutReadsCase{every: 2, few: true})
+}
+
+func holdCutScenario(t *testing.T, crossing bool, c cutReadsCase) {
 	t.Helper()
 	t.Run(cutScenarioName(crossing), func(t *testing.T) {
 		rawByProject := make(map[string]map[string]map[string]int, 2)
-		for _, c := range cutReadsCasesOf(every) {
-			t.Run(c.name(), func(t *testing.T) {
-				holdCutCase(t, crossing, c, rawByProject)
-			})
-		}
+		t.Run(c.name(), func(t *testing.T) {
+			holdCutCase(t, crossing, c, rawByProject)
+		})
 	})
 }
 
