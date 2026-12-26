@@ -187,10 +187,16 @@ type serviceGoogle struct {
 }
 
 func (g serviceGoogle) Read() (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), googleReadTimeout)
+	return ReadServiceGoogle(context.Background(), g.audience, g.setting)
+}
+
+// ReadServiceGoogle reads this machine's Google service identity token within ctx.
+func ReadServiceGoogle(ctx context.Context, audience, setting string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, googleReadTimeout)
 	defer cancel()
-	token, err := googleidentity.Token(ctx, g.audience)
+	token, err := googleidentity.Token(ctx, audience)
 	if err != nil {
+		g := serviceGoogle{audience: audience, setting: setting}
 		return "", fmt.Errorf("natscred: read %s: %w", g.describe(), err)
 	}
 	return token, nil

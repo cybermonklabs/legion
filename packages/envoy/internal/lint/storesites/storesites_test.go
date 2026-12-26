@@ -189,3 +189,219 @@ func TestARegisterHelperMakesItsCallsSites(t *testing.T) {
 	linttest.Expect(t, diagnostics(t, list),
 		`cmd/listener: cmd/listener/main.go:22: storesites: `+testListener+` main calls `+opened+` on KV_envoy_o [INFO], which internal/storesites/sites.json does not list`)
 }
+
+func TestEveryObjectStoreStreamCallIsReported(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/objectcalls"
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(register.List{}, []string{root}), root)
+}
+
+func TestObjectStoreHelpersHiddenByInterfacesAreReported(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/objecthidden"
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(register.List{}, []string{root}), root)
+}
+
+func TestListedObjectStoreCallsResolveTheirNames(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/objectlisted"
+	legacyManager := "(github.com/nats-io/nats.go.ObjectStoreManager)."
+	modernManager := "(github.com/nats-io/nats.go/jetstream.ObjectStoreManager)."
+	legacyHandle := "(github.com/nats-io/nats.go.ObjectStore)."
+	modernHandle := "(github.com/nats-io/nats.go/jetstream.ObjectStore)."
+	hidden := "(" + root + "."
+	list := register.List{
+		Sites: []register.Site{
+			site(root, "legacy", legacyManager+"ObjectStore", "OBJ_legacy", 0, register.VerbInfo),
+			site(root, "legacy", legacyManager+"CreateObjectStore", "OBJ_created", 0, register.VerbCreate),
+			site(root, "legacy", legacyHandle+"Status", "OBJ_legacy", 0, register.VerbInfo),
+			site(root, "legacy", legacyHandle+"Seal", "OBJ_created", 0, register.VerbInfo, register.VerbUpdate),
+			site(root, "legacy", legacyHandle+"GetInfo", "OBJ_legacy", 0, register.VerbMsgGet),
+			site(root, "modern", modernManager+"ObjectStore", "OBJ_modern", 0, register.VerbInfo),
+			site(root, "modern", modernManager+"CreateObjectStore", "OBJ_created", 0, register.VerbCreate),
+			site(root, "modern", modernManager+"UpdateObjectStore", "OBJ_updated", 0, register.VerbUpdate),
+			site(root, "modern", modernManager+"CreateOrUpdateObjectStore", "OBJ_upserted", 0, register.VerbCreate, register.VerbUpdate),
+			site(root, "modern", modernHandle+"Status", "OBJ_modern", 0, register.VerbInfo),
+			site(root, "modern", modernHandle+"Seal", "OBJ_created", 0, register.VerbInfo, register.VerbUpdate),
+			site(root, "modern", modernHandle+"GetInfo", "OBJ_updated", 0, register.VerbMsgGet),
+			site(root, "modern", modernHandle+"Delete", "OBJ_upserted", 0, register.VerbMsgGet, register.VerbPurge),
+			site(root, "modern", modernHandle+"List", "OBJ_modern", 0, register.VerbMsgGet),
+			site(root, "helpers", testBus+".OpenLegacyObject", "OBJ_helper_old", 0, register.VerbInfo),
+			site(root, "helpers", testBus+".CreateLegacyObject", "OBJ_helper_created_old", 0, register.VerbCreate),
+			site(root, "helpers", testBus+".OpenModernObject", "OBJ_helper_new", 0, register.VerbInfo),
+			site(root, "helpers", testBus+".CreateModernObject", "OBJ_helper_created_new", 0, register.VerbCreate),
+			site(root, "helpers", legacyManager+"ObjectStore", "OBJ_handle_old", 0, register.VerbInfo),
+			site(root, "helpers", testBus+".ReadLegacyObject", "OBJ_handle_old", 0, register.VerbInfo),
+			site(root, "helpers", modernManager+"ObjectStore", "OBJ_handle_new", 0, register.VerbInfo),
+			site(root, "helpers", testBus+".ReadModernObject", "OBJ_handle_new", 0, register.VerbMsgGet),
+			site(root, "hidden", hidden+"legacyOpener).OpenLegacy", "OBJ_hidden_old", 0, register.VerbInfo),
+			site(root, "hidden", hidden+"legacyCreator).CreateLegacy", "OBJ_hidden_created_old", 0, register.VerbCreate),
+			site(root, "hidden", hidden+"modernOpener).OpenModern", "OBJ_hidden_new", 0, register.VerbInfo),
+			site(root, "hidden", hidden+"modernCreator).CreateModern", "OBJ_hidden_created_new", 0, register.VerbCreate),
+		},
+		Helpers: []register.Helper{
+			{Call: hidden + "legacyOpener).OpenLegacy", Param: 0, Names: register.Form("object"), Verbs: []register.Verb{register.VerbInfo}},
+			{Call: hidden + "legacyCreator).CreateLegacy", Param: 0, Names: register.Form("object-config"), Verbs: []register.Verb{register.VerbCreate}},
+			{Call: hidden + "modernOpener).OpenModern", Param: 1, Names: register.Form("object"), Verbs: []register.Verb{register.VerbInfo}},
+			{Call: hidden + "modernCreator).CreateModern", Param: 1, Names: register.Form("object-config"), Verbs: []register.Verb{register.VerbCreate}},
+		},
+	}
+	for index := range list.Sites {
+		list.Sites[index].Mode = register.ModeNotReached
+	}
+	data, err := list.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err = register.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(list, []string{root}), root)
+}
+
+func TestObjectStoreGetRequiresLinkedStoreNames(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/objectlinks"
+	list := register.List{
+		Sites: []register.Site{
+			site(root, "legacy", "(github.com/nats-io/nats.go.ObjectStoreManager).ObjectStore", "OBJ_source", 0, register.VerbInfo),
+			site(root, "modern", "(github.com/nats-io/nats.go/jetstream.ObjectStoreManager).ObjectStore", "OBJ_source", 0, register.VerbInfo),
+		},
+	}
+	for _, api := range []struct{ function, pkg string }{
+		{"legacy", "github.com/nats-io/nats.go"},
+		{"modern", "github.com/nats-io/nats.go/jetstream"},
+	} {
+		for _, method := range []string{"Get", "GetBytes", "GetString", "GetFile"} {
+			list.Sites = append(list.Sites, site(root, api.function, "("+api.pkg+".ObjectStore)."+method, "OBJ_source", 0, register.VerbMsgGet))
+		}
+	}
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(list, []string{root}), root)
+}
+
+func TestListedObjectStoreLinkTargetsAreNotReported(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/objectlinklisted"
+	list := register.List{
+		Sites: []register.Site{
+			site(root, "legacy", "(github.com/nats-io/nats.go.ObjectStoreManager).ObjectStore", "OBJ_source", 0, register.VerbInfo),
+			site(root, "modern", "(github.com/nats-io/nats.go/jetstream.ObjectStoreManager).ObjectStore", "OBJ_source", 0, register.VerbInfo),
+		},
+	}
+	for _, api := range []struct{ function, pkg string }{
+		{"legacy", "github.com/nats-io/nats.go"},
+		{"modern", "github.com/nats-io/nats.go/jetstream"},
+	} {
+		for _, method := range []string{"Get", "GetBytes", "GetString", "GetFile"} {
+			call := "(" + api.pkg + ".ObjectStore)." + method
+			list.Sites = append(list.Sites,
+				site(root, api.function, call, "OBJ_source", 0, register.VerbMsgGet),
+				site(root, api.function, call, "OBJ_target", 0, register.VerbInfo, register.VerbMsgGet),
+			)
+		}
+	}
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(list, []string{root}), root)
+}
+
+func TestADependencyInvertedInterfaceHelperIsReported(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/invertedhidden"
+	call := "(github.com/sjawhar/envoy/internal/contract.Opener).Open"
+	through := "(github.com/sjawhar/envoy/internal/adapter.Opener).Open"
+	every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
+	got := linttest.Reported(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(register.List{}, []string{root}), every, root)
+	linttest.Expect(t, got,
+		`cmd/invertedhidden: internal/contract/contract.go:4: storesites: `+call+` reaches `+through+`, which takes its store from its parameter 0, and the rule follows no call through it: list {"call":"`+call+`","param":0,"names":"bucket","verbs":["INFO"]} among the helpers of internal/storesites/sites.json`)
+}
+
+func TestARegisteredDependencyInvertedInterfaceHelperTracksItsCalls(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/invertedhidden"
+	call := "(github.com/sjawhar/envoy/internal/contract.Opener).Open"
+	helper := register.Helper{Call: call, Param: 0, Names: register.FormBucket, Verbs: []register.Verb{register.VerbInfo}}
+	every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
+	run := func(list register.List) []string {
+		return linttest.Reported(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(list, []string{root}), every, root)
+	}
+
+	linttest.Expect(t, run(register.List{Helpers: []register.Helper{helper}}),
+		`cmd/invertedhidden: cmd/invertedhidden/main.go:13: storesites: `+root+` main calls `+call+` on KV_envoy_b [INFO], which internal/storesites/sites.json does not list`)
+	linttest.Expect(t, run(register.List{
+		Sites:   []register.Site{site(root, "main", call, "KV_envoy_b", 0, register.VerbCreate)},
+		Helpers: []register.Helper{helper},
+	}),
+		`cmd/invertedhidden: cmd/invertedhidden/main.go:13: storesites: `+root+` main calls `+call+` on KV_envoy_b, which sends [INFO], and internal/storesites/sites.json lists [CREATE] for `+root+` main `+call+` KV_envoy_b #0: write the call's verbs`)
+	linttest.Expect(t, run(register.List{
+		Sites:   []register.Site{site(root, "main", call, "KV_envoy_b", 0, register.VerbInfo)},
+		Helpers: []register.Helper{helper},
+	}))
+}
+
+func TestAnInstantiatedGenericInterfaceHelperIsReported(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/invertedgeneric"
+	call := "(github.com/sjawhar/envoy/internal/contract.Opener).Open"
+	through := "(github.com/sjawhar/envoy/internal/genericadapter.Opener[T]).Open"
+	every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
+	got := linttest.Reported(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(register.List{}, []string{root}), every, root)
+	linttest.Expect(t, got,
+		`cmd/invertedgeneric: internal/contract/contract.go:4: storesites: `+call+` reaches `+through+`, which takes its store from its parameter 0, and the rule follows no call through it: list {"call":"`+call+`","param":0,"names":"bucket","verbs":["INFO"]} among the helpers of internal/storesites/sites.json`)
+}
+
+func TestAnUnexportedDependencyInvertedInterfaceHelperIsReported(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/invertedprivate"
+	call := "(github.com/sjawhar/envoy/internal/privateconsumer.opener).Open"
+	through := "(github.com/sjawhar/envoy/internal/adapter.Opener).Open"
+	every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
+	got := linttest.Reported(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(register.List{}, []string{root}), every, root)
+	linttest.Expect(t, got,
+		`cmd/invertedprivate: internal/privateconsumer/consumer.go:4: storesites: `+call+` reaches `+through+`, which takes its store from its parameter 0, and the rule follows no call through it: list {"call":"`+call+`","param":0,"names":"bucket","verbs":["INFO"]} among the helpers of internal/storesites/sites.json`)
+}
+
+func TestARegisteredUnexportedInterfaceHelperTracksItsCalls(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/invertedprivate"
+	consumer := "github.com/sjawhar/envoy/internal/privateconsumer"
+	call := "(" + consumer + ".opener).Open"
+	helper := register.Helper{Call: call, Param: 0, Names: register.FormBucket, Verbs: []register.Verb{register.VerbInfo}}
+	every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
+	run := func(list register.List) []string {
+		return linttest.Reported(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(list, []string{root}), every, root)
+	}
+
+	linttest.Expect(t, run(register.List{Helpers: []register.Helper{helper}}),
+		`cmd/invertedprivate: internal/privateconsumer/consumer.go:8: storesites: `+consumer+` Run calls `+call+` on KV_envoy_private [INFO], which internal/storesites/sites.json does not list`)
+	linttest.Expect(t, run(register.List{
+		Sites:   []register.Site{site(consumer, "Run", call, "KV_envoy_private", 0, register.VerbInfo)},
+		Helpers: []register.Helper{helper},
+	}))
+}
+
+func TestAHelperBoundThroughAConstraintOrARangeIsReported(t *testing.T) {
+	t.Parallel()
+	constrained := "(github.com/sjawhar/envoy/internal/constrainedconsumer.opener).Open"
+	contract := "(github.com/sjawhar/envoy/internal/contract.Opener).Open"
+	through := "(github.com/sjawhar/envoy/internal/adapter.Opener).Open"
+	for _, test := range []struct{ name, root, at, call string }{
+		{"inferred type argument", "cmd/constraintinferred", "internal/constrainedconsumer/consumer.go:4", constrained},
+		{"explicit type argument", "cmd/constraintexplicit", "internal/constrainedconsumer/consumer.go:4", constrained},
+		{"range assignment", "cmd/rangeinterface", "internal/contract/contract.go:4", contract},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			root := "github.com/sjawhar/envoy/" + test.root
+			every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
+			got := linttest.Reported(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(register.List{}, []string{root}), every, root)
+			linttest.Expect(t, got,
+				test.root+`: `+test.at+`: storesites: `+test.call+` reaches `+through+`, which takes its store from its parameter 0, and the rule follows no call through it: list {"call":"`+test.call+`","param":0,"names":"bucket","verbs":["INFO"]} among the helpers of internal/storesites/sites.json`)
+		})
+	}
+}
+
+func TestAnUnrelatedInterfaceIsNotReported(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/unrelatedinterface"
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(register.List{}, []string{root}), root)
+}

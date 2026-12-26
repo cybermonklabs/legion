@@ -11,4 +11,5 @@ type StreamManager interface {
 
 type JetStream interface {
 	StreamManager
+	ObjectStoreManager
 }

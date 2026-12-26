@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "find.go",
         "fold.go",
+        "interfaces.go",
         "storesites.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/storesites",

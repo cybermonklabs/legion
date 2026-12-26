@@ -9,8 +9,10 @@
 //
 //   - a call of a method of storesites.Methods, resolved by its types (a call through
 //     nats.JetStreamContext names the interface that declares the method), on the store its
-//     argument names, or for a handle's method (a bucket's Status, a stream's Info) the store the
-//     handle was opened on, where the rule follows it to its open in the same function;
+//     argument names, or for a handle's method (a bucket's Status, a stream's Info, an object
+//     store's Put) the store the handle was opened on, where the rule follows it to its open in the
+//     same function. An object store's Get also follows an object's link into a bucket the server
+//     names, a second site whose store folds to no constant;
 //   - any other call, but one of the standard library's and of the recorder's (package
 //     internal/siterecord), with an argument, a string or a nats.Msg, whose subject folds to a
 //     string that starts $JS.API.STREAM.: a module interface's method and a nats.go request
@@ -32,6 +34,12 @@
 // Bucket(), the handle a table's method opens, and the result of a module function whose fact
 // says what it returns over its parameters (bus.jsAPI). A site whose store folds to no constant,
 // in a function no helper, is listed once for each store it can take.
+//
+// Interface declarations are checked against local implementations and direct imports. Typed
+// assignments, ranges, arguments, type-parameter instantiations, returns and container elements
+// also pair an interface with the actual implementation where they are wired, including
+// instantiated generic types. Package facts carry interface method locations, even for unexported
+// consumer interfaces, so a wiring package can name the helper without either side importing the other.
 //
 // A pass sees one package, so what each package holds is carried as facts, as eventtypes carries
 // its census: the facts analyzer (storesitecalls) exports, for each package of the module, the
@@ -136,10 +144,11 @@ func (*census) AFact() {}
 
 // Package is what one package's judged files hold.
 type Package struct {
-	Path         string
-	Sites        []Site
-	Hidden       []Hidden
-	Unclassified []Unclassified
+	Path             string
+	Sites            []Site
+	Hidden           []Hidden
+	Unclassified     []Unclassified
+	InterfaceMethods []methodSite
 	// Unseen is each function a file the run leaves out declares, where a build with no tag
 	// selects the file.
 	Unseen []string
@@ -188,7 +197,8 @@ func summarise(pass *analysis.Pass, list register.List) *census {
 	if pass.Pkg.Path() != recorder {
 		f := newFinder(pass, list, files)
 		own.Sites, own.Unclassified = f.sites(files)
-		own.Hidden = f.hidden(files)
+		own.InterfaceMethods = interfaceMethods(pass, files)
+		own.Hidden = f.hidden(files, closure)
 		f.exportFacts()
 	}
 	closure[own.Path] = own
@@ -279,12 +289,7 @@ func (f *finder) exportFacts() {
 	}
 }
 
-// hidden is each helper of the closure the package's own code hides from the rule: a method of an
-// interface the package declares that a type in its scope, or in its imports', implements with a
-// method of register.Methods or a helper that names its store by a parameter. A helper that takes
-// a whole subject is no such helper: a call through the interface passes the subject, which the
-// rule folds there.
-func (f *finder) hidden(files []*ast.File) []Hidden {
+func (f *finder) hidden(files []*ast.File, closure map[string]Package) []Hidden {
 	var out []Hidden
 	candidates := namedTypes(f.pass.Pkg)
 	scope := f.pass.Pkg.Scope()
@@ -308,7 +313,7 @@ func (f *finder) hidden(files []*ast.File) []Hidden {
 			}
 		}
 	}
-	return out
+	return f.hiddenUses(files, closure, out)
 }
 
 func (f *finder) declaredIn(files []*ast.File, pos token.Pos) bool {
@@ -330,20 +335,27 @@ func (f *finder) implementedByHelper(named types.Type, iface *types.Interface, m
 			if !types.Implements(t, iface) {
 				continue
 			}
-			object, _, _ := types.LookupFieldOrMethod(t, true, method.Pkg(), method.Name())
-			implementation, ok := object.(*types.Func)
-			if !ok {
-				continue
-			}
-			implementation = implementation.Origin()
-			name := implementation.FullName()
-			if m, ok := f.methods[name]; ok {
-				return name, helperOfMethod(method.FullName(), m), true
-			}
-			if entries := f.entriesOf(implementation); storeHelper(entries) {
-				return name, helperOfEntries(method.FullName(), entries), true
+			if through, helper, ok := f.helperThrough(method, t); ok {
+				return through, helper, true
 			}
 		}
+	}
+	return "", nil, false
+}
+
+func (f *finder) helperThrough(method *types.Func, implementationType types.Type) (string, *register.Helper, bool) {
+	object, _, _ := types.LookupFieldOrMethod(implementationType, true, method.Pkg(), method.Name())
+	implementation, ok := object.(*types.Func)
+	if !ok {
+		return "", nil, false
+	}
+	implementation = implementation.Origin()
+	name := implementation.FullName()
+	if m, ok := f.methods[name]; ok {
+		return name, helperOfMethod(method.FullName(), m), true
+	}
+	if entries := f.entriesOf(implementation); storeHelper(entries) {
+		return name, helperOfEntries(method.FullName(), entries), true
 	}
 	return "", nil, false
 }
@@ -393,10 +405,14 @@ func helperOfEntries(call string, entries []Entry) *register.Helper {
 			names = register.FormStream
 		case prefix == "KV_" && t[0].Path == "":
 			names = register.FormBucket
+		case prefix == "OBJ_" && t[0].Path == "":
+			names = register.FormObject
 		case prefix == "" && t[0].Path == "Name":
 			names = register.FormStreamConfig
 		case prefix == "KV_" && t[0].Path == "Bucket":
 			names = register.FormBucketConfig
+		case prefix == "OBJ_" && t[0].Path == "Bucket":
+			names = register.FormObjectConfig
 		default:
 			continue
 		}
@@ -461,6 +477,7 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 			if helpers[hidden.Call] {
 				continue
 			}
+			helpers[hidden.Call] = true
 			if hidden.Helper == nil {
 				reportSite(pass, hidden.At, "%s reaches %s, which sends a $JS.API.STREAM. request, and the rule follows no call through it: name the method's parameter that gives its store among the helpers of %s",
 					hidden.Call, hidden.Through, sitesFile)

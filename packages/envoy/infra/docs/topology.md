@@ -110,6 +110,10 @@ A member that knows no leader answers a create or an update `temporarily unavail
 
 `--admit-wait <duration>` defaults to `0`.
 It is one bound, counted from the command's start, that covers the wait for admission and `apply`'s wait for a refused grant together.
+After a refusal, each retry uses the remaining bound for credential acquisition and connection.
+At the bound the command stops waiting and discards late acquisition results, even if the operating system cannot interrupt the underlying file operation.
+An acquisition that ends at or after the bound cannot start an apply.
+The first acquisition before any refusal and the requests of an admitted connection gain no deadline from this flag.
 On an authorization refusal, the command logs the refusal and its time.
 With a positive wait, it retries every 10 seconds until admission or the bound.
 At the bound it exits with the last refusal.
@@ -120,7 +124,8 @@ When the hub refuses a request or a subscription of `apply` that the grant lacks
 With a positive wait, it connects again 10 seconds later, which takes the grant the auth service answers then, and applies again from the first row, until a run is taken or the bound passes.
 At the bound it exits 1 with `grant wait of <bound> ended; last refused subject: <subject>`, and prints each change the attempts made, once.
 If admission refusals consume the remaining bound after a grant refusal, the final error includes both the admission refusal and that last refused subject.
-Cancellation, credential-read failures and other connection errors retain their own errors instead.
+If the shared bound cancels retry acquisition, the final error names the last refusal and, after a grant refusal, the last refused subject.
+Other cancellation, credential-read failures and connection errors retain their own errors instead.
 With `0`, `apply` exits 1 at the first refused request or subscription, and `check` does so whatever the bound.
 
 `--placement-wait <duration>` bounds `apply`'s wait on those answers, from its first such answer, and defaults to `0`, no bound of its own, unlike `--admit-wait`'s `0`.

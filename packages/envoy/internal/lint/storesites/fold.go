@@ -333,7 +333,7 @@ func (s *scope) foldCall(call *ast.CallExpr) []template {
 	fn = fn.Origin()
 	if fn.Name() == "Bucket" && len(call.Args) == 0 {
 		if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-			if kv, ok := handleType(s.info().TypeOf(selector.X)); ok && kv {
+			if prefix, ok := handleType(s.info().TypeOf(selector.X)); ok && prefix == "KV_" {
 				return s.handleName(selector.X)
 			}
 		}
@@ -571,37 +571,40 @@ func (s *scope) named(form register.Form, arg int, call *ast.CallExpr) []templat
 		return unknownValue
 	}
 	switch form {
-	case register.FormStream, register.FormBucket:
+	case register.FormStream, register.FormBucket, register.FormObject:
 		return s.fold(call.Args[arg])
 	case register.FormStreamConfig:
 		return orUnknown(s.foldPath(call.Args[arg], []string{"Name"}))
-	case register.FormBucketConfig:
+	case register.FormBucketConfig, register.FormObjectConfig:
 		return orUnknown(s.foldPath(call.Args[arg], []string{"Bucket"}))
 	}
 	return unknownValue
 }
 
-// stores is each store a call names in form, through its argument arg, or its receiver for a
-// handle's method: a bucket's as KV_<bucket>.
 func (s *scope) stores(form register.Form, arg int, call *ast.CallExpr) []template {
 	switch form {
 	case register.FormBucket, register.FormBucketConfig:
 		return prefixed("KV_", s.named(form, arg, call))
-	case register.FormHandle:
+	case register.FormObject, register.FormObjectConfig:
+		return prefixed("OBJ_", s.named(form, arg, call))
+	case register.FormHandle, register.FormObjectGet:
 		selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 		if !ok {
 			return unknownValue
 		}
-		kv, _ := handleType(s.info().TypeOf(selector.X))
-		names := s.handleName(selector.X)
-		if kv {
-			return prefixed("KV_", names)
-		}
-		return names
+		return s.handleStores(selector.X)
 	case register.FormNone, register.FormSubscribe:
 		return lit("")
 	}
 	return s.named(form, arg, call)
+}
+
+func (s *scope) handleStores(receiver ast.Expr) []template {
+	names := s.handleName(receiver)
+	if prefix, _ := handleType(s.info().TypeOf(receiver)); prefix != "" {
+		return prefixed(prefix, names)
+	}
+	return names
 }
 
 // instantiate is each value t, a template over the parameters of fn, takes at call.
@@ -676,20 +679,20 @@ func firstResult(fn *types.Func) types.Type {
 	return results.At(0).Type()
 }
 
-// handleType is whether t is a handle of the table's methods on their receiver, and whether it is
-// a bucket's (KV_<bucket>) or a stream's.
-func handleType(t types.Type) (kv, ok bool) {
+func handleType(t types.Type) (prefix string, ok bool) {
 	named, isNamed := types.Unalias(t).(*types.Named)
 	if !isNamed || named.Obj().Pkg() == nil {
-		return false, false
+		return "", false
 	}
 	switch path, name := named.Obj().Pkg().Path(), named.Obj().Name(); {
 	case (path == natsGo || path == jetStream) && name == "KeyValue":
-		return true, true
+		return "KV_", true
+	case (path == natsGo || path == jetStream) && name == "ObjectStore":
+		return "OBJ_", true
 	case path == jetStream && name == "Stream":
-		return false, true
+		return "", true
 	}
-	return false, false
+	return "", false
 }
 
 func msgType(t types.Type) bool {

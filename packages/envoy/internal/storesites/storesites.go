@@ -294,8 +294,8 @@ type Probe struct {
 
 // Helper is a module function, by its full name, whose store parameter the code rule cannot
 // follow through facts, such as an interface method: a call of it is a site whose store is its
-// argument Param, which names its store as Names says (FormStream, FormBucket, FormStreamConfig,
-// FormBucketConfig), with Verbs.
+// argument Param, which names its store as Names says (FormStream, FormBucket, FormObject,
+// FormStreamConfig, FormBucketConfig, FormObjectConfig), with Verbs.
 type Helper struct {
 	Call  string `json:"call"`
 	Param int    `json:"param"`
@@ -406,8 +406,8 @@ func (l List) check() error {
 		}
 	}
 	for _, helper := range l.Helpers {
-		if !slices.Contains([]Form{FormStream, FormBucket, FormStreamConfig, FormBucketConfig}, helper.Names) {
-			errs = append(errs, fmt.Errorf("helper %s: names %q is none of stream, bucket, stream-config and bucket-config", helper.Call, helper.Names))
+		if !slices.Contains([]Form{FormStream, FormBucket, FormObject, FormStreamConfig, FormBucketConfig, FormObjectConfig}, helper.Names) {
+			errs = append(errs, fmt.Errorf("helper %s: names %q is none of stream, bucket, object, stream-config, bucket-config and object-config", helper.Call, helper.Names))
 		}
 		for _, verb := range helper.Verbs {
 			if !slices.Contains(Verbs, verb) {
@@ -667,12 +667,19 @@ const (
 	FormStream Form = "stream"
 	// FormBucket: the argument is the bucket's name, its stream KV_<bucket>.
 	FormBucket Form = "bucket"
+	// FormObject: the argument is the object store's bucket, its stream OBJ_<bucket>.
+	FormObject Form = "object"
 	// FormStreamConfig: the argument is a stream's configuration, its Name the stream's.
 	FormStreamConfig Form = "stream-config"
 	// FormBucketConfig: the argument is a bucket's configuration, its Bucket the bucket's.
 	FormBucketConfig Form = "bucket-config"
-	// FormHandle: the store is the receiver's own, a bucket's or a stream's handle.
+	// FormObjectConfig: the argument is an object store's configuration, its Bucket the bucket's.
+	FormObjectConfig Form = "object-config"
+	// FormHandle: the store is the receiver's own, a key-value, object-store or stream handle.
 	FormHandle Form = "handle"
+	// FormObjectGet: MSG.GET reads the receiver's object store; linked stores come from server
+	// metadata, so their INFO and MSG.GET requests name no constant.
+	FormObjectGet Form = "object-get"
 	// FormNone: the call names no store (STREAM.NAMES, STREAM.LIST).
 	FormNone Form = "none"
 	// FormSubscribe: a subscribe that looks its stream up by subject (STREAM.NAMES) unless it is
@@ -690,8 +697,8 @@ type Method struct {
 	Name string
 	// Verbs is each verb the method can send, sorted.
 	Verbs []Verb
-	// Arg is the index of the argument that names the store, -1 for FormHandle, FormNone and
-	// FormSubscribe.
+	// Arg is the index of the argument that names the store, -1 for FormHandle, FormObjectGet,
+	// FormNone and FormSubscribe.
 	Arg  int
 	Form Form
 }
@@ -704,10 +711,10 @@ const (
 	jetStream = "github.com/nats-io/nats.go/jetstream"
 )
 
-// Methods is each nats.go method that sends a $JS.API.STREAM. request, read at NATSGoVersion. A
-// key-value handle's reads and writes (Get, Put, Create, Update, Delete, Purge of a key) go to
-// $JS.API.DIRECT.GET and $KV., and a consumer's calls to $JS.API.CONSUMER., so none is here; nor
-// is an object store's, which no package of the two binaries opens.
+// Methods is each nats.go method that can send a $JS.API.STREAM. request, read at NATSGoVersion.
+// A key-value handle's reads and writes (Get, Put, Create, Update, Delete, Purge of a key) go to
+// $JS.API.DIRECT.GET and $KV., and a consumer's calls to $JS.API.CONSUMER., so none is here.
+// Object-store metadata reads can use STREAM.MSG.GET even when a modern handle permits DIRECT.GET.
 var Methods = []Method{
 	{natsGo, "JetStreamManager", "AddStream", []Verb{VerbCreate}, 0, FormStreamConfig},
 	{natsGo, "JetStreamManager", "UpdateStream", []Verb{VerbUpdate}, 0, FormStreamConfig},
@@ -732,6 +739,28 @@ var Methods = []Method{
 	{natsGo, "KeyValueManager", "KeyValueStores", []Verb{VerbList}, -1, FormNone},
 	{natsGo, "KeyValue", "Status", []Verb{VerbInfo}, -1, FormHandle},
 	{natsGo, "KeyValue", "PurgeDeletes", []Verb{VerbPurge}, -1, FormHandle},
+	{natsGo, "ObjectStoreManager", "ObjectStore", []Verb{VerbInfo}, 0, FormObject},
+	{natsGo, "ObjectStoreManager", "CreateObjectStore", []Verb{VerbCreate}, 0, FormObjectConfig},
+	{natsGo, "ObjectStoreManager", "DeleteObjectStore", []Verb{VerbDelete}, 0, FormObject},
+	{natsGo, "ObjectStoreManager", "ObjectStoreNames", []Verb{VerbList}, -1, FormNone},
+	{natsGo, "ObjectStoreManager", "ObjectStores", []Verb{VerbList}, -1, FormNone},
+	{natsGo, "ObjectStore", "Put", []Verb{VerbMsgGet, VerbPurge}, -1, FormHandle},
+	{natsGo, "ObjectStore", "PutBytes", []Verb{VerbMsgGet, VerbPurge}, -1, FormHandle},
+	{natsGo, "ObjectStore", "PutString", []Verb{VerbMsgGet, VerbPurge}, -1, FormHandle},
+	{natsGo, "ObjectStore", "PutFile", []Verb{VerbMsgGet, VerbPurge}, -1, FormHandle},
+	{natsGo, "ObjectStore", "Get", []Verb{VerbInfo, VerbMsgGet}, -1, FormObjectGet},
+	{natsGo, "ObjectStore", "GetBytes", []Verb{VerbInfo, VerbMsgGet}, -1, FormObjectGet},
+	{natsGo, "ObjectStore", "GetString", []Verb{VerbInfo, VerbMsgGet}, -1, FormObjectGet},
+	{natsGo, "ObjectStore", "GetFile", []Verb{VerbInfo, VerbMsgGet}, -1, FormObjectGet},
+	{natsGo, "ObjectStore", "GetInfo", []Verb{VerbMsgGet}, -1, FormHandle},
+	{natsGo, "ObjectStore", "UpdateMeta", []Verb{VerbMsgGet, VerbPurge}, -1, FormHandle},
+	{natsGo, "ObjectStore", "Delete", []Verb{VerbMsgGet, VerbPurge}, -1, FormHandle},
+	{natsGo, "ObjectStore", "AddLink", []Verb{VerbMsgGet}, -1, FormHandle},
+	{natsGo, "ObjectStore", "AddBucketLink", []Verb{VerbMsgGet}, -1, FormHandle},
+	{natsGo, "ObjectStore", "Seal", []Verb{VerbInfo, VerbUpdate}, -1, FormHandle},
+	{natsGo, "ObjectStore", "Watch", []Verb{VerbMsgGet}, -1, FormHandle},
+	{natsGo, "ObjectStore", "List", []Verb{VerbMsgGet}, -1, FormHandle},
+	{natsGo, "ObjectStore", "Status", []Verb{VerbInfo}, -1, FormHandle},
 	{natsGo, "JetStream", "Subscribe", []Verb{VerbNames}, -1, FormSubscribe},
 	{natsGo, "JetStream", "SubscribeSync", []Verb{VerbNames}, -1, FormSubscribe},
 	{natsGo, "JetStream", "ChanSubscribe", []Verb{VerbNames}, -1, FormSubscribe},
@@ -754,6 +783,30 @@ var Methods = []Method{
 	{jetStream, "KeyValueManager", "DeleteKeyValue", []Verb{VerbDelete}, 1, FormBucket},
 	{jetStream, "KeyValueManager", "KeyValueStoreNames", []Verb{VerbNames}, -1, FormNone},
 	{jetStream, "KeyValueManager", "KeyValueStores", []Verb{VerbList}, -1, FormNone},
+	{jetStream, "ObjectStoreManager", "ObjectStore", []Verb{VerbInfo}, 1, FormObject},
+	{jetStream, "ObjectStoreManager", "CreateObjectStore", []Verb{VerbCreate}, 1, FormObjectConfig},
+	{jetStream, "ObjectStoreManager", "UpdateObjectStore", []Verb{VerbUpdate}, 1, FormObjectConfig},
+	{jetStream, "ObjectStoreManager", "CreateOrUpdateObjectStore", []Verb{VerbCreate, VerbUpdate}, 1, FormObjectConfig},
+	{jetStream, "ObjectStoreManager", "DeleteObjectStore", []Verb{VerbDelete}, 1, FormObject},
+	{jetStream, "ObjectStoreManager", "ObjectStoreNames", []Verb{VerbNames}, -1, FormNone},
+	{jetStream, "ObjectStoreManager", "ObjectStores", []Verb{VerbList}, -1, FormNone},
+	{jetStream, "ObjectStore", "Put", []Verb{VerbMsgGet, VerbPurge}, -1, FormHandle},
+	{jetStream, "ObjectStore", "PutBytes", []Verb{VerbMsgGet, VerbPurge}, -1, FormHandle},
+	{jetStream, "ObjectStore", "PutString", []Verb{VerbMsgGet, VerbPurge}, -1, FormHandle},
+	{jetStream, "ObjectStore", "PutFile", []Verb{VerbMsgGet, VerbPurge}, -1, FormHandle},
+	{jetStream, "ObjectStore", "Get", []Verb{VerbInfo, VerbMsgGet}, -1, FormObjectGet},
+	{jetStream, "ObjectStore", "GetBytes", []Verb{VerbInfo, VerbMsgGet}, -1, FormObjectGet},
+	{jetStream, "ObjectStore", "GetString", []Verb{VerbInfo, VerbMsgGet}, -1, FormObjectGet},
+	{jetStream, "ObjectStore", "GetFile", []Verb{VerbInfo, VerbMsgGet}, -1, FormObjectGet},
+	{jetStream, "ObjectStore", "GetInfo", []Verb{VerbMsgGet}, -1, FormHandle},
+	{jetStream, "ObjectStore", "UpdateMeta", []Verb{VerbMsgGet, VerbPurge}, -1, FormHandle},
+	{jetStream, "ObjectStore", "Delete", []Verb{VerbMsgGet, VerbPurge}, -1, FormHandle},
+	{jetStream, "ObjectStore", "AddLink", []Verb{VerbMsgGet}, -1, FormHandle},
+	{jetStream, "ObjectStore", "AddBucketLink", []Verb{VerbMsgGet}, -1, FormHandle},
+	{jetStream, "ObjectStore", "Seal", []Verb{VerbInfo, VerbUpdate}, -1, FormHandle},
+	{jetStream, "ObjectStore", "Watch", []Verb{VerbMsgGet}, -1, FormHandle},
+	{jetStream, "ObjectStore", "List", []Verb{VerbMsgGet}, -1, FormHandle},
+	{jetStream, "ObjectStore", "Status", []Verb{VerbInfo}, -1, FormHandle},
 	{jetStream, "Stream", "Info", []Verb{VerbInfo}, -1, FormHandle},
 	{jetStream, "Stream", "Purge", []Verb{VerbPurge}, -1, FormHandle},
 	{jetStream, "Stream", "GetMsg", []Verb{VerbMsgGet}, -1, FormHandle},

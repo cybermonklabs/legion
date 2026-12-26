@@ -301,16 +301,11 @@ func (s *scope) valueRequests(id *ast.Ident, selector *ast.SelectorExpr) (string
 	if method, ok := s.f.methods[callee]; ok {
 		switch {
 		case method.Form == register.FormNone || method.Form == register.FormSubscribe:
-			return callee, s.storeRequests(lit(""), method.Verbs)
-		case method.Form == register.FormHandle && selector != nil:
-			kv, _ := handleType(s.info().TypeOf(selector.X))
-			names := s.handleName(selector.X)
-			if kv {
-				names = prefixed("KV_", names)
-			}
-			return callee, s.storeRequests(names, method.Verbs)
+			return callee, s.methodRequests(lit(""), method)
+		case (method.Form == register.FormHandle || method.Form == register.FormObjectGet) && selector != nil:
+			return callee, s.methodRequests(s.handleStores(selector.X), method)
 		}
-		return callee, s.storeRequests(unknownValue, method.Verbs)
+		return callee, s.methodRequests(unknownValue, method)
 	}
 	if helper, ok := s.f.helpers[callee]; ok {
 		return callee, s.storeRequests(unknownValue, helper.Verbs)
@@ -423,7 +418,7 @@ func (s *scope) requests(call *ast.CallExpr) (string, []request) {
 			if method.Form == register.FormSubscribe && bound(info, call) {
 				return callee, nil
 			}
-			return callee, s.storeRequests(s.stores(method.Form, method.Arg, call), method.Verbs)
+			return callee, s.methodRequests(s.stores(method.Form, method.Arg, call), method)
 		}
 		if helper, ok := s.f.helpers[callee]; ok {
 			return callee, s.storeRequests(s.stores(helper.Names, helper.Param, call), helper.Verbs)
@@ -455,6 +450,20 @@ func (s *scope) requests(call *ast.CallExpr) (string, []request) {
 		}
 	}
 	return callee, out
+}
+
+var objectGetReceiverVerbs = []register.Verb{register.VerbMsgGet}
+
+func (s *scope) methodRequests(stores []template, method register.Method) []request {
+	if method.Form == register.FormObjectGet {
+		out := make([]request, len(stores)+1)
+		for index, store := range stores {
+			out[index] = request{t: store, verbs: objectGetReceiverVerbs}
+		}
+		out[len(stores)] = request{t: unknownValue[0], verbs: method.Verbs}
+		return out
+	}
+	return s.storeRequests(stores, method.Verbs)
 }
 
 func (s *scope) storeRequests(stores []template, verbs []register.Verb) []request {

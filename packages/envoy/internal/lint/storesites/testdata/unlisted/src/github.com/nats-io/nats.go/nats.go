@@ -55,4 +55,5 @@ type JetStreamContext interface {
 	JetStream
 	JetStreamManager
 	KeyValueManager
+	ObjectStoreManager
 }
