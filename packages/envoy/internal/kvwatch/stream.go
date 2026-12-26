@@ -113,7 +113,7 @@ func (w *Watcher) unread(generation uint64, sent time.Time) bool {
 	}
 	w.stopFollowing()
 	if w.rereadTimer == nil {
-		w.armReread(generation, w.rereadWait, unconfirmedCause)
+		w.armReread(generation, w.rereadDelay(false), unconfirmedCause)
 	}
 	return true
 }

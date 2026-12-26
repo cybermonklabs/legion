@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
@@ -25,8 +26,8 @@ type checkStatesIssue struct {
 }
 
 type checkStatesProgress struct {
-	after, failed, saved int64
-	done                 bool
+	after, failed, saved, passedSerial int64
+	done                               bool
 }
 
 func (p checkStatesProgress) cursor() int64 {
@@ -88,6 +89,8 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 			unread = append(unread, issue.key)
 		}
 	}
+	var expired error
+	var expiredOnce sync.Once
 	group, reading := errgroup.WithContext(ctx)
 	group.SetLimit(checkStatesReaders)
 	for _, key := range unread {
@@ -96,7 +99,13 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 			if err := reading.Err(); err != nil {
 				return err
 			}
-			if err := w.catchUpIssueStates(pg.Worker(reading, pg.ClassBoot), key, progress); err != nil {
+			err := w.catchUpIssueStates(pg.Worker(reading, pg.ClassBoot), key, progress)
+			var transient *dispatch.TransientError
+			if err != nil && reading.Err() == nil && errors.As(err, &transient) && errors.Is(err, context.DeadlineExceeded) {
+				expiredOnce.Do(func() { expired = err })
+				return nil
+			}
+			if err != nil {
 				return err
 			}
 			progress.done = true
@@ -105,6 +114,9 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 	}
 	if err := group.Wait(); err != nil {
 		return err
+	}
+	if expired != nil {
+		return expired
 	}
 	w.listedSeqs = nil
 	return nil
@@ -129,6 +141,7 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 	if err != nil {
 		return false, fmt.Errorf("read the events of %s after %d: %w", key, progress.after, err)
 	}
+	var held *record.HeldCheckStateSeqs
 	for _, event := range page.Events {
 		var header struct {
 			Seq  int64  `json:"seq"`
@@ -138,7 +151,14 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 			return false, fmt.Errorf("read the events of %s: %w", key, err)
 		}
 		if header.Type == "check.state_changed" {
-			cursor, err := w.catchUpStateEvent(ctx, key, header.Seq, event, progress)
+			if held == nil {
+				seqs, err := w.heldCheckStateSeqs(ctx, key)
+				if err != nil {
+					return false, err
+				}
+				held = &seqs
+			}
+			cursor, err := w.catchUpStateEvent(ctx, key, header.Seq, event, *held, progress)
 			if err != nil {
 				return false, err
 			}
@@ -151,7 +171,7 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 	end := checkStatesProgress{after: page.Last, failed: progress.failed}
 	if cursor := end.cursor(); cursor > progress.saved {
 		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-			return w.records.SetCheckStatesSeq(ctx, tx, key, cursor)
+			return w.records.SetCheckStatesSeq(ctx, tx, key, cursor, progress.passedSerial)
 		}); err != nil {
 			return false, err
 		}
@@ -161,7 +181,19 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 	return page.More, nil
 }
 
-func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq int64, event json.RawMessage, progress *checkStatesProgress) (int64, error) {
+func (w *workflowRuntime) heldCheckStateSeqs(ctx context.Context, key string) (record.HeldCheckStateSeqs, error) {
+	var held record.HeldCheckStateSeqs
+	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		held, err = w.records.HeldCheckStateSeqs(ctx, tx, key)
+		return err
+	})
+	return held, err
+}
+
+func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq int64, event json.RawMessage, held record.HeldCheckStateSeqs,
+	progress *checkStatesProgress,
+) (int64, error) {
 	fact, unread, err := intake.DecodeDispatchEvent(w.dispatchProject, key, event)
 	if err != nil {
 		w.log.Warn("boot catch-up passed over a state event it could not read", "issue", key, "seq", seq, "error", err)
@@ -171,7 +203,17 @@ func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq
 		w.log.Warn("boot catch-up read a state event with fields it took as unknown", "issue", key, "seq", seq, "unread", unread)
 	}
 	raised := checkStatesProgress{after: seq, failed: progress.failed}
-	if err := w.applyCheckStateCatchUp(ctx, key, seq, raised.cursor(), fact); err != nil {
+	var serial int64
+	if state, ok := fact.(intake.DispatchCheckState); ok {
+		if progress.failed == 0 {
+			serial = state.Serial
+		}
+		if held.Carries(state.Repo, state.Head, state.Check, seq) {
+			progress.passedSerial = max(progress.passedSerial, serial)
+			return 0, nil
+		}
+	}
+	if err := w.applyCheckStateCatchUp(ctx, key, seq, raised.cursor(), serial, fact); err != nil {
 		if ctx.Err() != nil {
 			return 0, err
 		}
@@ -184,9 +226,9 @@ func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq
 	return raised.cursor(), nil
 }
 
-func (w *workflowRuntime) applyCheckStateCatchUp(ctx context.Context, issue string, seq, cursor int64, fact intake.Fact) error {
+func (w *workflowRuntime) applyCheckStateCatchUp(ctx context.Context, issue string, seq, cursor, serial int64, fact intake.Fact) error {
 	id := fmt.Sprintf("check-states-catch-up:%s:%d:%s", issue, seq, w.bootID)
-	handlers := append(w.handlers[:len(w.handlers):len(w.handlers)], checkStatesCursor{records: w.records, issue: issue, seq: cursor})
+	handlers := append(w.handlers[:len(w.handlers):len(w.handlers)], checkStatesCursor{records: w.records, issue: issue, seq: cursor, serial: serial})
 	if _, err := intake.ApplyFact(ctx, w.pool, catchUpSource, id, fact, handlers...); err != nil {
 		return fmt.Errorf("apply %s: %w", id, err)
 	}
@@ -194,11 +236,11 @@ func (w *workflowRuntime) applyCheckStateCatchUp(ctx context.Context, issue stri
 }
 
 type checkStatesCursor struct {
-	records record.Store
-	issue   string
-	seq     int64
+	records     record.Store
+	issue       string
+	seq, serial int64
 }
 
 func (c checkStatesCursor) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
-	return intake.Result{}, c.records.SetCheckStatesSeq(ctx, tx, c.issue, c.seq)
+	return intake.Result{}, c.records.SetCheckStatesSeq(ctx, tx, c.issue, c.seq, c.serial)
 }

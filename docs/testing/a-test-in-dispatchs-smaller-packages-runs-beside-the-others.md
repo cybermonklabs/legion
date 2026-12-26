@@ -43,6 +43,9 @@ The wall-clock and transaction-ID checks run in `dispatch_alone_test`, `dispatch
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`connection_budget_test.go`) stays serial and reserves all `testlimits.MaxProcessesAtOnce` slots before its shared `cmdtest.Build`, so no start sets `requireRunsAlone`'s environment marker and every start's memo lookup sees the environment of that build.
 The held-lines stop tests of `log_exit_test.go` stay serial, each in a part of its own (`dispatch_signalled_stop_test`, `dispatch_failed_serve_stop_test`), since their ordered stop must end before the Log's drain deadline, which another Dispatch's work beside them can push it past.
+Their held-lines builds pass a full, unread pipe onto actual standard error before the event Log starts.
+The event Log keeps its normal handler and pipe-write path; only these builds send synchronous legacy diagnostics to standard output, so startup and deferred cleanup can finish while event output remains blocked.
+The signalled-stop test observes the return from `runDispatch`, after its deferred cleanup and before the final Log drain, and requires that endpoint to leave at least half a second of its unchanged grace.
 
 `TestAnOlderBuildServesOverANewerStoreSchema` builds an overlaid Dispatch binary under `go test`.
 Under Bazel, `dispatch_checkout_builds_test` gives it the overlaid binary one cached action built (`packages/envoy/cmd/dispatch/checkout_builds.bzl`, named by `DISPATCH_CHECKOUT_BUILDS`), and gives `TestLegionObservationsProcess` the binary that action stamped and the commit it stamped it with, so neither test runs a go command there.

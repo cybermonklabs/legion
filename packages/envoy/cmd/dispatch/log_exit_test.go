@@ -1,25 +1,25 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A boot that ends after the process's Log started stops the Log on its way out (startupState.exit),
-// so the process exits with what the Log queued written: with the pprof port taken, startPprof
-// refuses the start right after the Log's start, and the process exits 1 with the Log's first mark
-// written. GOMAXPROCS=1 gives the Log's writer no processor beside the boot's, so an exit that
-// skipped the stop would end the process before the writer wrote the mark.
+// TestABootThatEndsAfterTheLogStartedWritesWhatTheLogQueued checks the first mark on a refused boot.
 func TestABootThatEndsAfterTheLogStartedWritesWhatTheLogQueued(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -72,26 +72,31 @@ func heldStopLinesCommand() cmdtest.Command {
 
 const heldStopTakes = 2 * time.Second
 
-// A stop that SIGTERM begins exits within its budget of the signal however long standard error
-// takes nothing: the Log's drain (eventline.StopWindow.StopLog) gives up half a second before the
-// kill the signal's time fixes, however long the ordered stop took before it. The test build holds
-// the Log's writer, as a standard error that takes nothing would, so the drain runs to that
-// deadline, and a rename waiting on a lock the test holds keeps the ordered stop going for
-// heldStopTakes after the signal.
+// TestASignalledStopExitsByItsBudgetWithStandardErrorHeld measures the complete stop before the
+// final Log drain, with standard error blocked from the first mark and legacy diagnostics writable.
 //
 //nolint:paralleltest // it holds a step to a wall-clock bound load could break: the rename it releases at heldStopTakes, and the ordered stop after it, must end before the drain's deadline half a second before heldLinesGrace.
 func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 	database := storetest.Open(t)
-	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Binary: cmdtest.BuildCommand(t, heldLinesCommand())})
+	p, stderr := startDispatchWithHeldStandardError(t, databaseURLOf(t, database), heldLinesCommand())
 	p.waitHealthy(t)
 	answered, release := holdRename(t, p, database)
 	signalled := p.Terminate(t)
 	testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(signalled.Add(heldStopTakes)),
 		"the ordered stop waits for the rename, which only the release of the lock below ends")
 	release()
-	testwait.Receive(t, "Dispatch to exit after SIGTERM with its Log's writer held", p.Exited)
+	testwait.Receive(t, "Dispatch to exit after SIGTERM with standard error held", p.Exited)
 	exited := time.Since(signalled)
-	t.Logf("Dispatch exited %s after SIGTERM, its own stop held for %s of it", exited, heldStopTakes)
+	stopped := p.loggedAt(t, `msg="`+stopEndedLine+`"`).Sub(signalled)
+	t.Logf("Dispatch's ordered stop and deferred cleanup ended %s after SIGTERM; Dispatch exited after %s", stopped, exited)
+	if stopped < heldStopTakes {
+		t.Fatalf("Dispatch's whole stop ended %s after SIGTERM, before the rename's hold of %s:\n%s",
+			stopped, heldStopTakes, p.Output.String())
+	}
+	if stopped > heldLinesGrace-500*time.Millisecond {
+		t.Fatalf("Dispatch's whole stop ended %s after SIGTERM, want at least half a second before its grace of %s:\n%s",
+			stopped, heldLinesGrace, p.Output.String())
+	}
 	if got := testwait.Receive(t, "the rename's answer", answered); got.err != nil || got.status != http.StatusOK {
 		t.Fatalf("the rename the ordered stop waited for answered %d (%v), want 200:\n%s", got.status, got.err, p.Output.String())
 	}
@@ -99,30 +104,20 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 		t.Fatalf("Dispatch exited %d after SIGTERM, want 0 from its ordered stop:\n%s", code, p.Output.String())
 	}
 	if exited < heldLinesGrace-500*time.Millisecond {
-		t.Fatalf("Dispatch exited %s after SIGTERM, before the last half second of its grace of %s: its Log's drain did not wait on the held writer:\n%s",
+		t.Fatalf("Dispatch exited %s after SIGTERM, before the last half second of its grace of %s: its Log's drain did not wait on held standard error:\n%s",
 			exited, heldLinesGrace, p.Output.String())
 	}
 	if exited >= heldLinesGrace {
 		t.Fatalf("Dispatch exited %s after SIGTERM, want within its grace of %s from the signal: its Log's drain ran past the kill:\n%s",
 			exited, heldLinesGrace, p.Output.String())
 	}
+	requireStandardErrorStayedHeld(t, stderr)
 }
 
 const failedStopWrite = 5 * time.Second
 
-// A stop that a Serve failure began writes what the Log holds queued until failedStopWrite after the
-// failure at the latest, and a SIGTERM a second into its ordered stop can only bring that end
-// sooner, to half a second before the kill the signal fixes. Under the runtime's own grace the
-// write ends failedStopWrite after the failure, not in the signal's window; under the held-lines
-// build's shorter grace it ends half a second before that kill, before failedStopWrite has passed.
-// The build's SIGUSR2 closes the socket the server is served on, which ends Serve with an error; a
-// rename waiting on a lock the test holds keeps the ordered stop going until heldStopTakes after the
-// failure, past the signal; and the Log's writer is held, so the write runs to its end.
-// The stop opens its window before it cancels the process's context, so a SIGTERM that comes once
-// the stop has begun finds the failure's end in the window: in the held-stop build the stop holds
-// between the two until a signal comes, the test sends SIGTERM there, and under the runtime's grace
-// the write still ends failedStopWrite after the failure, where a stop that cancelled first would
-// take the signal's later end.
+// TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld checks that a Serve
+// failure keeps its original drain deadline when SIGTERM arrives during the held rename request.
 //
 //nolint:paralleltest // it holds a step to a wall-clock bound load could break, as TestASignalledStopExitsByItsBudgetWithStandardErrorHeld does: its rows run beside each other and no other test.
 func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t *testing.T) {
@@ -139,7 +134,7 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Binary: cmdtest.BuildCommand(t, row.command)})
+			p, stderr := startDispatchWithHeldStandardError(t, databaseURLOf(t, database), row.command)
 			p.waitHealthy(t)
 			answered, release := holdRename(t, p, database)
 			sent := time.Now()
@@ -155,7 +150,7 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 			signalled := p.Terminate(t)
 			testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(sent.Add(heldStopTakes)), stopping)
 			release()
-			testwait.Receive(t, "Dispatch to exit after its Serve failure and SIGTERM with its Log's writer held", p.Exited)
+			testwait.Receive(t, "Dispatch to exit after its Serve failure and SIGTERM with standard error held", p.Exited)
 			exited := time.Now()
 			out := p.Output.String()
 			if got := testwait.Receive(t, "the rename's answer", answered); got.err != nil || got.status != http.StatusOK {
@@ -171,14 +166,47 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 				end = kill
 			}
 			if exited.Before(end) {
-				t.Fatalf("Dispatch exited %s after its Serve failure, before the end its stop's causes set, %s after it: its Log's drain did not wait on the held writer:\n%s",
+				t.Fatalf("Dispatch exited %s after its Serve failure, before the end its stop's causes set, %s after it: its Log's drain did not wait on held standard error:\n%s",
 					exited.Sub(failed), end.Sub(failed), out)
 			}
 			if !exited.Before(end.Add(500 * time.Millisecond)) {
 				t.Fatalf("Dispatch exited %s after its Serve failure, want within half a second of the end its stop's causes set, %s after it: its Log's write ran past that end:\n%s",
 					exited.Sub(failed), end.Sub(failed), out)
 			}
+			requireStandardErrorStayedHeld(t, stderr)
 		})
+	}
+}
+
+func startDispatchWithHeldStandardError(t *testing.T, databaseURL string, command cmdtest.Command) (*dispatchProcess, *os.File) {
+	t.Helper()
+	read, write, err := eventlinetest.FullPipe()
+	t.Cleanup(func() {
+		if read != nil {
+			_ = read.Close()
+		}
+		if write != nil {
+			_ = write.Close()
+		}
+	})
+	if err != nil {
+		t.Fatalf("fill Dispatch's standard-error pipe: %v", err)
+	}
+	p := startDispatchProcessWith(t, databaseURL, dispatchOptions{
+		Binary:     cmdtest.BuildCommand(t, command),
+		HeldStderr: write,
+	})
+	return p, read
+}
+
+func requireStandardErrorStayedHeld(t *testing.T, read *os.File) {
+	t.Helper()
+	written, err := io.ReadAll(read)
+	if err != nil {
+		t.Fatalf("read Dispatch's standard-error pipe after exit: %v", err)
+	}
+	if len(written) == 0 || len(bytes.Trim(written, "\x00")) != 0 {
+		t.Fatalf("Dispatch's full standard-error pipe changed before exit, want only its original fill bytes: %q", written)
 	}
 }
 

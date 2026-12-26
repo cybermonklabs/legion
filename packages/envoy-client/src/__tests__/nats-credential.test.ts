@@ -506,8 +506,16 @@ describe.skipIf(!envoyStackEnabled)(
           expect(opened.isClosed()).toBe(false);
           outage.resolve();
           const warnedBy = rowDeadline - reconnectMs;
-          if (!(await until(() => warnings.length > 0, warnedBy)))
-            throw failed(`the keeper had not warned by ${into(warnedBy)}`);
+          if (
+            !(await until(
+              () =>
+                warnings.some(
+                  (text) => text.includes("could not be renewed") && text.includes("HTTP 503")
+                ),
+              warnedBy
+            ))
+          )
+            throw failed(`the keeper had not reported the renewal's HTTP 503 by ${into(warnedBy)}`);
           for (const one of broker.state.minted) {
             expect(warnings.join("\n")).not.toContain(one.value);
           }

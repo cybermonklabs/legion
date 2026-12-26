@@ -509,16 +509,24 @@ func (r *eventLinesRun) checkStamp(lines []keptLine) []string {
 	if len(lines) == 0 {
 		return []string{"Dispatch wrote no line"}
 	}
-	lifetime := lines[0].fields["lifetime_id"]
+	lifetime, _ := lines[0].fields["lifetime_id"].(string)
+	start, _ := lines[0].fields["lifetime_start"].(string)
+	if _, err := time.Parse(time.RFC3339, start); lifetime == "" || err != nil {
+		failures = append(failures, "Dispatch's lifetime has no id or valid start: "+lines[0].raw)
+	}
 	var numbers []int
 	var last float64
 	for _, line := range lines {
 		f := line.fields
-		if f["program"] != "dispatch" || f["replica"] != r.replica || f["lifetime_id"] != lifetime || f["severity"] != "INFO" || f["message"] != f["event"] {
+		if f["program"] != "dispatch" || f["replica"] != r.replica || f["lifetime_id"] != lifetime || f["lifetime_start"] != start || f["severity"] != "INFO" || f["message"] != f["event"] {
 			failures = append(failures, "a line without Dispatch's stamp of one lifetime and replica "+r.replica+": "+line.raw)
 		}
 		numbers = append(numbers, int(number(f["line"])))
-		if f["event"] != "envoy.mark" {
+		if f["event"] == "envoy.mark" {
+			if frontier, ok := f["last_line"].(float64); !ok || frontier != number(f["line"])-1 {
+				failures = append(failures, "a mark does not name the line immediately before it: "+line.raw)
+			}
+		} else {
 			last = max(last, number(f["line"]))
 		}
 	}
@@ -556,6 +564,9 @@ func (r *eventLinesRun) checkAnswers(lines []keptLine) []string {
 		if fact.outcome == "give_up" {
 			if acks := countAnswers(lines, ackFact{durable: fact.durable, seq: fact.seq, outcome: "ack"}); acks != 0 {
 				failures = append(failures, acksBesideGiveUp(fact, acks))
+			}
+			if terms := countAnswers(lines, ackFact{durable: fact.durable, seq: fact.seq, outcome: "term"}); terms != 0 {
+				failures = append(failures, fmt.Sprintf("%s's message at %d, given up, has %d term lines beside its give_up line", fact.durable, fact.seq, terms))
 			}
 		}
 	}

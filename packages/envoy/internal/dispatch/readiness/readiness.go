@@ -16,6 +16,7 @@ const (
 	PassDocumentSearchFill = "document-search-fill"
 	PassSessionTitlesFill  = "session-titles-fill"
 	PassVersionCountsFill  = "version-counts-fill"
+	PassTaskRunStartsFill  = "task-run-starts-fill"
 	PassIssueSessionsFill  = "issue-sessions-fill"
 	PassDecisionsPhase1    = "decisions-phase-1"
 	PassParentStatusRepair = "parent-status-repair"
@@ -127,6 +128,9 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		{name: PassVersionCountsFill, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassVersionCountsFill, build.ReleaseBuild}},
+		{name: PassTaskRunStartsFill, table: "release_pass_receipts",
+			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			args:  []any{PassTaskRunStartsFill, build.ReleaseBuild}},
 		{name: PassIssueSessionsFill, table: "issue_sessions_fill",
 			query: `select not exists (select 1 from public.issue_sessions_fill)`},
 		{name: PassDecisionsPhase1, table: "release_pass_receipts",

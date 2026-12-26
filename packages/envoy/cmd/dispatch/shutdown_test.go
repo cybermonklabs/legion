@@ -1541,6 +1541,7 @@ type dispatchOptions struct {
 	WebDist         string
 	OwnProcessGroup bool
 	Without         []string
+	HeldStderr      *os.File
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -1627,6 +1628,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	cmd.Env = make([]string, 0, len(environment)+1)
 	for name, value := range environment {
 		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	if options.HeldStderr != nil {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, options.HeldStderr)
 	}
 	if held != nil {
 		held.Pass(cmd, "DISPATCH_LISTEN_FD")
