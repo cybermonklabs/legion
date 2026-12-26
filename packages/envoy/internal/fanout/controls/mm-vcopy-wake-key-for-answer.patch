@@ -1,18 +1,18 @@
-Control mm-vcopy-wake-key-for-answer of marks-v-copy (12): a fan-out that creates wake-key to key
-an answer where wake-key does not read, rather than keying it by the process key.
-It must fail TestAnAnswerWithNoWakeKeyUsesTheProcessKey:
+Control mm-vcopy-wake-key-for-answer of marks-v-copy (12): a fan-out creates wake-key from the
+selected refusal key before answering refused: off, including with the marks setting off.
+It must fail TestAnAnswerWithNoWakeKeyUsesTheProcessKey, then TestMarksVCopy12's setting-off row:
   go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestAnAnswerWithNoWakeKeyUsesTheProcessKey$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_apply.go
 +++ b/packages/envoy/internal/fanout/scan/marks_apply.go
-@@ -158,6 +158,10 @@
+@@ -191,6 +191,10 @@
+ 	if off.Reason == offUndeclared {
+ 		key = l.answerKey(ctx)
  	}
- 	key, err := l.wakeKey(ctx, s)
- 	if err != nil {
-+		var v native.WakeKeyValue
-+		copy(v.Key[:], processKey())
-+		value, _ := native.EncodeWakeKeyValue(v)
-+		_, _ = l.p.owner.WriteOwnKey(ctx, native.WakeKeyKey, value, 0)
- 		return processKey()
- 	}
- 	return key
++	var v native.WakeKeyValue
++	copy(v.Key[:], key)
++	value, _ := native.EncodeWakeKeyValue(v)
++	_, _ = l.p.owner.WriteOwnKey(ctx, native.WakeKeyKey, value, 0)
+ 	l.answer(ctx, job, key, native.MarkAnswer{Refused: &native.MarkRefused{Reason: native.MarkRefusalOff}})
+ }
+ 
