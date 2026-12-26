@@ -42,6 +42,7 @@ func commit(tx pgx.Tx, err error) {
 func (s *server) ensureSearchTermStats() {
 	s.refreshStats(s.lifetime)
 	s.refreshTerms(s.lifetime)
+	regressionAllowedOrigin[func(regressionContextCarrier)](s, context.Background())
 }
 
 // refreshStats is handed a context made in an allowed function and one made in another.

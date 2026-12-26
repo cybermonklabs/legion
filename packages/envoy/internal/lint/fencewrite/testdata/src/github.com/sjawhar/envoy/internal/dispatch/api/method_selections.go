@@ -479,3 +479,30 @@ func regressionUnknownOrdinary[F interface {
 	var run F = regressionUnknownFuncContext
 	run(pool, derived{context.Background(), "nothing"})
 }
+
+func regressionAllowedOrigin[F interface {
+	func(regressionContextCarrier) | func()
+	func(regressionContextCarrier)
+}](s *server, ctx context.Context) {
+	var mixed F = s.regressionMixedAllowed
+	mixed(ctx)
+	var only F = s.regressionOnlyAllowed
+	only(ctx)
+}
+
+func (s *server) regressionMixedAllowed(ctx regressionContextCarrier) {
+	ctx = context.Background()
+	commit(s.pool.Begin(ctx))
+}
+
+func (s *server) regressionOnlyAllowed(ctx regressionContextCarrier) {
+	commit(s.pool.Begin(ctx))
+}
+
+func (s *server) postMixedAllowed(w http.ResponseWriter, r *http.Request) {
+	s.regressionMixedAllowed(r.Context())
+}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/mixed-allowed", Handler: s.postMixedAllowed, Scope: scopeProject, Versions: onlyV2}
+})

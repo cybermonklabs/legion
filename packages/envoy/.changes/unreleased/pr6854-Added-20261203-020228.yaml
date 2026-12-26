@@ -80,6 +80,8 @@ body: |-
   provenance unknown.
   Unknown bindings retain possible callback targets, returned callables and adverse context
   origins at both method layouts rather than dropping their obligations.
+  An exempt context origin cannot hide an independent non-exempt origin; exempt-only origins
+  retain their existing treatment.
   Every SQL-carrier parameter is checked at its actual invocation, so a later SELECT cannot hide
   an earlier write and handing a callback over is not mistaken for calling it.
   Unresolvable interface-valued route callbacks are reported as unreadable; `fencewriter` reports

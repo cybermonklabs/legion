@@ -153,13 +153,22 @@ func (c *contexts) targets(site *program.CallSite) []*program.Func {
 	return targets
 }
 
+func (c *contexts) prefer(picked, made *root) *root {
+	if picked == nil || made != nil && c.guard.Allowed(picked.in) && !c.guard.Allowed(made.in) {
+		return made
+	}
+	return picked
+}
+
 func (c *contexts) origin(pkg *program.Package, origins []program.Origin, env map[param]*root, depth int) *root {
+	var picked *root
 	for _, o := range origins {
-		if made := c.one(pkg, o, env, depth); made != nil {
-			return made
+		picked = c.prefer(picked, c.one(pkg, o, env, depth))
+		if picked != nil && !c.guard.Allowed(picked.in) {
+			return picked
 		}
 	}
-	return nil
+	return picked
 }
 
 func (c *contexts) one(pkg *program.Package, o program.Origin, env map[param]*root, depth int) *root {
@@ -186,17 +195,22 @@ func (c *contexts) one(pkg *program.Package, o program.Origin, env map[param]*ro
 		return nil
 	case program.FromField:
 		reached := 0
+		var picked *root
 		for _, written := range c.fields[pkg.Strings[o.Var]] {
 			if !c.guard.Reaches(written.fn) {
 				continue
 			}
 			reached++
-			if made := c.origin(written.fn.Package, written.origins, nil, depth+1); made != nil {
-				return &root{c.place(pkg, o.At, "the field "+o.What) + ", filled from " + made.what, made.in}
+			picked = c.prefer(picked, c.origin(written.fn.Package, written.origins, nil, depth+1))
+			if picked != nil && !c.guard.Allowed(picked.in) {
+				break
 			}
 		}
 		if reached == 0 {
 			return c.at(pkg, o, "the field "+o.What+", which no reached function fills")
+		}
+		if picked != nil {
+			return &root{c.place(pkg, o.At, "the field "+o.What) + ", filled from " + picked.what, picked.in}
 		}
 		return nil
 	case program.FromCall:
@@ -207,19 +221,24 @@ func (c *contexts) one(pkg *program.Package, o program.Origin, env map[param]*ro
 			}
 			return c.at(pkg, o, c.p.Callee(pkg, o.Callee)+"(), which takes no context")
 		}
+		var picked *root
 		for _, body := range bodies {
+			var made *root
 			if len(body.Function.ContextResults) == 0 {
-				return c.at(pkg, o, body.Name+"(), whose context its returns do not show")
+				made = c.at(pkg, o, body.Name+"(), whose context its returns do not show")
+			} else {
+				inner := map[param]*root{}
+				for _, argument := range o.Args {
+					inner[param{body, argument.Index}] = c.origin(pkg, argument.Origins, env, depth+1)
+				}
+				made = c.origin(body.Package, body.Function.ContextResults, inner, depth+1)
 			}
-			inner := map[param]*root{}
-			for _, argument := range o.Args {
-				inner[param{body, argument.Index}] = c.origin(pkg, argument.Origins, env, depth+1)
-			}
-			if made := c.origin(body.Package, body.Function.ContextResults, inner, depth+1); made != nil {
-				return made
+			picked = c.prefer(picked, made)
+			if picked != nil && !c.guard.Allowed(picked.in) {
+				return picked
 			}
 		}
-		return nil
+		return picked
 	case program.FromStep:
 		if c.origin(pkg, o.Of, env, depth+1) != nil {
 			return c.at(pkg, o, "store.WithFenceStep with a step that is not the request's")
