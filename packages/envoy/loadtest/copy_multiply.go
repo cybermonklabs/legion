@@ -100,6 +100,9 @@ func saveOwedQueues(ctx context.Context, pool *store.Pool, progress copyProgress
 			return fmt.Errorf("save the owed queue %s: %w", table, err)
 		}
 	}
+	if err := saveSearchUpkeep(ctx, tx); err != nil {
+		return err
+	}
 	if err := progress.mark(ctx, tx, copyStepOwed, "", 0, nil); err != nil {
 		return err
 	}
@@ -130,6 +133,247 @@ func restoreOwedQueues(ctx context.Context, tx pgx.Tx, multiple int, shift float
 	}
 	if _, err := tx.Exec(ctx, `drop schema if exists `+copyOwedSchema+` cascade`); err != nil {
 		return fmt.Errorf("drop schema %s: %w", copyOwedSchema, err)
+	}
+	return nil
+}
+
+func saveSearchUpkeep(ctx context.Context, tx pgx.Tx) error {
+	for _, table := range []string{"search_upkeep_state", "search_upkeep_mark_texts", "search_upkeep_titles", "search_upkeep_items"} {
+		if _, err := tx.Exec(ctx, `drop table if exists `+copyOwedSchema+"."+quoteIdent(table)); err != nil {
+			return fmt.Errorf("clear saved %s: %w", table, err)
+		}
+	}
+	statements := []string{
+		`create table ` + copyOwedSchema + `.search_upkeep_state as
+			select marking, activated_at, ages_filled_at from search_upkeep_state where id`,
+		`create table ` + copyOwedSchema + `.search_upkeep_mark_texts as
+			select mark_id from search_upkeep_mark_texts`,
+		`create table ` + copyOwedSchema + `.search_upkeep_titles as
+			select m.id from search_upkeep_marks m join issues i on i.key=m.key
+			where m.source='issue_text' and m.title=i.title`,
+		`create table ` + copyOwedSchema + `.search_upkeep_items as
+			select coalesce(q.kind,e.kind) as kind, coalesce(q.id,e.id) as id,
+				coalesce(q.text_snapshot=src.body,false) as queued_current,
+				coalesce(e.text_snapshot=src.body,false) as stored_current,
+				coalesce(q.content_hash=e.content_hash,false) as same_text,
+				coalesce(e.embedded_hash=e.content_hash,false) as stored_matched,
+				coalesce(q.content_hash=e.embedded_hash,false) as queued_matched,
+				q.pending_since as queued_since
+			from embedding_queue q full join embeddings e using(kind,id)
+			left join issues i on coalesce(q.kind,e.kind)='issue' and i.key=coalesce(q.id,e.id)
+			cross join lateral (select case when i.key is not null
+				then issue_embedding_text(i.title,issue_embedding_spec(i.key)) end as body) src
+			where q.id is not null or e.kind='issue'`,
+		`alter table ` + copyOwedSchema + `.search_upkeep_items add primary key (kind,id)`,
+		`update search_upkeep_state set marking=false, holder=null where id`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("save source search upkeep: %w", err)
+		}
+	}
+	return nil
+}
+
+func finishScrubbedSearchUpkeep(ctx context.Context, pool *store.Pool) error {
+	var saved bool
+	if err := pool.QueryRow(ctx, `select to_regclass($1) is not null`,
+		copyOwedSchema+".search_upkeep_state").Scan(&saved); err != nil || !saved {
+		return err
+	}
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		statements := []string{
+			`delete from search_upkeep_mark_texts t where not exists (
+				select from ` + copyOwedSchema + `.search_upkeep_mark_texts s where s.mark_id=t.mark_id)`,
+			`update search_upkeep_marks m set title=i.title from issues i, ` + copyOwedSchema + `.search_upkeep_titles s
+				where s.id=m.id and i.key=m.key and m.title is distinct from i.title`,
+			`update embeddings e set text_snapshot=issue_embedding_text(i.title,issue_embedding_spec(i.key))
+				from ` + copyOwedSchema + `.search_upkeep_items s, issues i
+				where s.stored_current and e.kind=s.kind and e.id=s.id and e.kind='issue' and i.key=e.id
+					and e.text_snapshot is distinct from issue_embedding_text(i.title,issue_embedding_spec(i.key))`,
+			`update embedding_queue q set text_snapshot=issue_embedding_text(i.title,issue_embedding_spec(i.key))
+				from ` + copyOwedSchema + `.search_upkeep_items s, issues i
+				where s.queued_current and q.kind=s.kind and q.id=s.id and q.kind='issue' and i.key=q.id
+					and q.text_snapshot is distinct from issue_embedding_text(i.title,issue_embedding_spec(i.key))`,
+			`update embedding_queue q set text_snapshot=e.text_snapshot
+				from ` + copyOwedSchema + `.search_upkeep_items s, embeddings e
+				where s.same_text and not s.queued_current and (q.kind,q.id)=(s.kind,s.id)
+				and (e.kind,e.id)=(s.kind,s.id) and q.text_snapshot is distinct from e.text_snapshot`,
+			`update embeddings e set content_hash=encode(sha256(convert_to(e.text_snapshot,'UTF8')),'hex')
+				from ` + copyOwedSchema + `.search_upkeep_items s where (e.kind,e.id)=(s.kind,s.id)
+					and e.content_hash is distinct from encode(sha256(convert_to(e.text_snapshot,'UTF8')),'hex')`,
+			`update embedding_queue q set content_hash=encode(sha256(convert_to(q.text_snapshot,'UTF8')),'hex')
+				from ` + copyOwedSchema + `.search_upkeep_items s where (q.kind,q.id)=(s.kind,s.id)
+					and q.content_hash is distinct from encode(sha256(convert_to(q.text_snapshot,'UTF8')),'hex')`,
+			`update embeddings e set embedded_hash=case when s.stored_matched then e.content_hash
+				when s.queued_matched then q.content_hash else null end
+				from ` + copyOwedSchema + `.search_upkeep_items s
+				left join embedding_queue q on (q.kind,q.id)=(s.kind,s.id)
+				where (e.kind,e.id)=(s.kind,s.id)
+					and (s.stored_matched or s.queued_matched or e.embedded_hash=e.content_hash)
+					and e.embedded_hash is distinct from case when s.stored_matched then e.content_hash
+						when s.queued_matched then q.content_hash else null end`,
+			`update search_upkeep_enqueues a set content_hash=q.content_hash
+				from ` + copyOwedSchema + `.search_upkeep_items s join embedding_queue q using(kind,id)
+				where (a.kind,a.id,a.written_at)=(s.kind,s.id,s.queued_since)`,
+		}
+		for _, statement := range statements {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("keep scrubbed search upkeep text identities: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+func saveCopiedSearchUpkeep(ctx context.Context, tx pgx.Tx) error {
+	for _, table := range []string{"embedding_queue", "search_upkeep_marks", "search_upkeep_mark_texts", "search_upkeep_enqueues"} {
+		if _, err := tx.Exec(ctx, `create table loadtest_copy.`+quoteIdent("upkeep_"+table)+
+			` as select * from `+quoteIdent(table)); err != nil {
+			return fmt.Errorf("save scrubbed %s: %w", table, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `alter table loadtest_copy.upkeep_embedding_queue add primary key (kind,id);
+		alter table loadtest_copy.upkeep_search_upkeep_marks add primary key (id);
+		alter table loadtest_copy.upkeep_search_upkeep_mark_texts add primary key (mark_id)`); err != nil {
+		return fmt.Errorf("index saved search upkeep identities: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `select setval(pg_get_serial_sequence('public.search_upkeep_marks','id'),
+		greatest(coalesce((select max(id) from search_upkeep_marks),1),
+			(select last_value from public.search_upkeep_marks_id_seq)),true)`); err != nil {
+		return fmt.Errorf("advance the source mark sequence: %w", err)
+	}
+	return nil
+}
+
+func restoreCopiedSearchUpkeep(ctx context.Context, tx pgx.Tx, multiple int, shift float64) error {
+	if shift < 1 && shift > -1 {
+		shift = 0
+	}
+	statements := []string{
+		`delete from embedding_queue`,
+		`insert into embedding_queue (kind,id,text_snapshot,content_hash,covers,project_key,
+			attempt_count,confirmed_failures,next_attempt_at,dead,dead_model,pending_since)
+			select q.kind,case when r=0 then q.id else loadtest_copy.ids(q.id,r) end,
+				case when r=0 then q.text_snapshot else loadtest_copy.ids(q.text_snapshot,r) end,
+				q.content_hash,case when r=0 then q.covers else loadtest_copy.idsa(q.covers,r) end,
+				q.project_key,q.attempt_count,q.confirmed_failures,
+				q.next_attempt_at+make_interval(secs=>$2),q.dead,q.dead_model,
+				q.pending_since+make_interval(secs=>$2)
+			from loadtest_copy.upkeep_embedding_queue q cross join generate_series(0,$1::int-1) r
+			where true on conflict (kind,id) do nothing`,
+		`update embedding_queue q set text_snapshot=issue_embedding_text(i.title,issue_embedding_spec(i.key))
+			from loadtest_copy.upkeep_embedding_queue s
+			join ` + copyOwedSchema + `.search_upkeep_items b on (b.kind,b.id)=(s.kind,s.id),
+			generate_series(0,$1::int-1) r,issues i
+			where b.queued_current and q.kind='issue' and i.key=q.id
+				and q.id=case when r=0 then s.id else loadtest_copy.ids(s.id,r) end`,
+		`update embeddings e set text_snapshot=issue_embedding_text(i.title,issue_embedding_spec(i.key))
+			from ` + copyOwedSchema + `.search_upkeep_items s,generate_series(0,$1::int-1) r,issues i
+			where s.stored_current and e.kind='issue' and i.key=e.id
+				and e.id=case when r=0 then s.id else loadtest_copy.ids(s.id,r) end
+				and e.text_snapshot is distinct from issue_embedding_text(i.title,issue_embedding_spec(i.key))`,
+		`update embedding_queue q set text_snapshot=e.text_snapshot
+			from ` + copyOwedSchema + `.search_upkeep_items s,generate_series(0,$1::int-1) r,embeddings e
+			where s.same_text and not s.queued_current and q.kind=s.kind
+				and q.id=case when r=0 then s.id else loadtest_copy.ids(s.id,r) end
+				and (e.kind,e.id)=(q.kind,q.id) and q.text_snapshot is distinct from e.text_snapshot`,
+		`update embeddings e set content_hash=encode(sha256(convert_to(e.text_snapshot,'UTF8')),'hex')
+			from ` + copyOwedSchema + `.search_upkeep_items s,generate_series(0,$1::int-1) r
+			where e.kind=s.kind and e.id=case when r=0 then s.id else loadtest_copy.ids(s.id,r) end
+				and e.content_hash is distinct from encode(sha256(convert_to(e.text_snapshot,'UTF8')),'hex')`,
+		`update embedding_queue set content_hash=encode(sha256(convert_to(text_snapshot,'UTF8')),'hex')
+			where content_hash is distinct from encode(sha256(convert_to(text_snapshot,'UTF8')),'hex')`,
+		`update embeddings e set embedded_hash=case when s.stored_matched then e.content_hash
+			when s.queued_matched then q.content_hash else null end
+			from ` + copyOwedSchema + `.search_upkeep_items s cross join generate_series(0,$1::int-1) r
+			left join embedding_queue q on q.kind=s.kind
+				and q.id=case when r=0 then s.id else loadtest_copy.ids(s.id,r) end
+			where e.kind=s.kind and e.id=case when r=0 then s.id else loadtest_copy.ids(s.id,r) end
+				and (s.stored_matched or s.queued_matched or e.embedded_hash=e.content_hash)
+				and e.embedded_hash is distinct from case when s.stored_matched then e.content_hash
+					when s.queued_matched then q.content_hash else null end`,
+		`delete from search_upkeep_mark_texts`,
+		`delete from search_upkeep_marks`,
+		`create temp table loadtest_upkeep_mark_map on commit drop as
+			select old_id,r,case when r=0 then old_id else nextval(pg_get_serial_sequence(
+				'public.search_upkeep_marks','id')) end as new_id from (
+				select m.id as old_id,r from loadtest_copy.upkeep_search_upkeep_marks m
+				cross join generate_series(0,$1::int-1) r
+				where r=0 or m.source not in ('count','window') or
+					(m.source='count' and m.kind in ('document_version','result','handoff')) or m.source='window'
+				order by r,m.id offset 0) ordered`,
+		`insert into search_upkeep_marks (id,xid,written_at,source,kind,key,items,title,spec_version,version_id)
+			overriding system value
+			select x.new_id,m.xid,m.written_at+make_interval(secs=>$2),m.source,m.kind,
+				case when x.r=0 or m.source='window' then m.key else loadtest_copy.ids(m.key,x.r) end,
+				m.items,case when x.r=0 then m.title else loadtest_copy.ids(m.title,x.r) end,m.spec_version,
+				case when x.r=0 then m.version_id else loadtest_copy.uid(m.version_id,x.r) end
+			from loadtest_copy.upkeep_search_upkeep_marks m join loadtest_upkeep_mark_map x on x.old_id=m.id`,
+		`insert into search_upkeep_mark_texts (mark_id,markdown)
+			select x.new_id,case when x.r=0 then t.markdown else loadtest_copy.ids(t.markdown,x.r) end
+			from loadtest_copy.upkeep_search_upkeep_mark_texts t join loadtest_upkeep_mark_map x on x.old_id=t.mark_id`,
+		`delete from search_upkeep_enqueues`,
+		`insert into search_upkeep_enqueues (write_xid,written_at,kind,id,content_hash,outcome)
+			select a.write_xid,a.written_at+make_interval(secs=>$2),a.kind,
+				case when r=0 then a.id else loadtest_copy.ids(a.id,r) end,
+				coalesce(q.content_hash,a.content_hash),a.outcome
+			from loadtest_copy.upkeep_search_upkeep_enqueues a cross join generate_series(0,$1::int-1) r
+			left join loadtest_copy.upkeep_embedding_queue s
+				on (s.kind,s.id,s.content_hash)=(a.kind,a.id,a.content_hash)
+			left join embedding_queue q on q.kind=s.kind and q.id=case when r=0 then s.id else loadtest_copy.ids(s.id,r) end`,
+		`delete from search_upkeep_issues`,
+		`insert into search_upkeep_issues select * from search_upkeep_issue_classes(null)`,
+		`delete from search_upkeep_counts`,
+		`insert into search_upkeep_counts (kind,model,matched,dead,items)
+			select kind,model,matched,dead,sum(items)::bigint from (
+				select 'issue' as kind,model,matched,dead,count(*) as items from search_upkeep_issues
+					where has_text group by model,matched,dead
+				union all
+				select coalesce(q.kind,e.kind),case when coalesce(e.embedding is not null
+					and e.embedded_hash=coalesce(q.content_hash,e.content_hash),false) then coalesce(e.model,'') else '' end,
+					coalesce(e.embedding is not null and e.embedded_hash=coalesce(q.content_hash,e.content_hash),false),
+					coalesce(q.dead,false),count(*)
+				from embeddings e full join embedding_queue q using(kind,id)
+				where coalesce(q.kind,e.kind) in ('document_block','comment_block','message_block','ask_part')
+					and coalesce(q.text_snapshot,e.text_snapshot) ~ '[^[:space:]]' group by 1,2,3,4
+				union all select 'document_version','',false,false,count(*) from artifact_versions
+				union all select 'result','',false,false,count(*) from check_results
+				union all select 'handoff','',false,false,count(*) from handoffs
+				union all select 'component','',false,false,count(*) from components
+				union all select kind,case when source='window' then key::jsonb->>0 else '' end,
+					case when source='window' then (key::jsonb->>1)::bool else false end,
+					case when source='window' then (key::jsonb->>2)::bool else false end,-sum(items)::bigint
+					from search_upkeep_marks where source in ('count','window') group by source,kind,key
+			) c group by kind,model,matched,dead`,
+		`delete from search_upkeep_window_ages`,
+		`update search_upkeep_marks m set title=i.title
+			from loadtest_upkeep_mark_map x join ` + copyOwedSchema + `.search_upkeep_titles s on s.id=x.old_id,issues i
+			where m.id=x.new_id and i.key=m.key`,
+		`insert into search_upkeep_window_ages (kind,id,model,written_at)
+			select e.kind,e.id,e.model,e.pending_since from embeddings e
+			where e.kind in ('document_block','comment_block','message_block','ask_part')
+				and e.embedding is not null and e.embedded_hash=e.content_hash and e.text_snapshot ~ '[^[:space:]]'
+				and not exists(select from embedding_queue q where (q.kind,q.id)=(e.kind,e.id))`,
+		`update search_upkeep_state set marking=s.marking,
+			activated_at=s.activated_at+make_interval(secs=>$2),holder=null,older_seen_at=null,
+			ages_filled_at=case when s.activated_at is not null then coalesce(s.ages_filled_at+make_interval(secs=>$2),now())
+				else s.ages_filled_at+make_interval(secs=>$2) end,ages_cursor=null
+			from ` + copyOwedSchema + `.search_upkeep_state s where search_upkeep_state.id`,
+	}
+	for _, statement := range statements {
+		args := []any{multiple, shift}
+		if !strings.Contains(statement, "$1") && !strings.Contains(statement, "$2") {
+			args = nil
+		} else if !strings.Contains(statement, "$2") {
+			args = args[:1]
+		} else if !strings.Contains(statement, "$1") {
+			statement = strings.ReplaceAll(statement, "$2", "$1")
+			args = []any{shift}
+		}
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
+			return fmt.Errorf("restore copied search upkeep (%s): %w", firstLine(statement), err)
+		}
 	}
 	return nil
 }
@@ -746,6 +990,9 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 		}
 		if _, err := tx.Exec(ctx, copyEventPayloadFunctionsSQL()); err != nil {
 			return fmt.Errorf("copy functions over events' payloads: %w", err)
+		}
+		if err := saveCopiedSearchUpkeep(ctx, tx); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -1365,6 +1612,9 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	}
 	if _, err := tx.Exec(ctx, `insert into task_progress_owed (issue_key) select i.key from issues i where `+docs.TaskProgressDrift); err != nil {
 		return fmt.Errorf("owe the issues whose task count is drift: %w", err)
+	}
+	if err := restoreCopiedSearchUpkeep(ctx, tx, mp.rec.Multiple, mp.rec.TimeShiftSeconds); err != nil {
+		return err
 	}
 	if err := restoreOwedQueues(ctx, tx, mp.rec.Multiple, mp.rec.TimeShiftSeconds); err != nil {
 		return err
