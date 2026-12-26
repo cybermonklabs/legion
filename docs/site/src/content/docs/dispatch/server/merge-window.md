@@ -38,6 +38,19 @@ A lost event that leaves no other evidence, a dismissal or request for changes, 
 
 The open pull request list the reconcile reads is GitHub's own record of open pull requests and their reviews, unlike the search index, which can trail an approval and omit an approved pull request.
 
+GitHub's `updatedAt` can change for a review or comment without a body edit.
+`lastEditedAt` names the body's last edit.
+
+The listener can cut a pull request's visible body without cutting its carried attribution inputs.
+Carried inputs require the same parser version in the listener and Dispatch, so the two processes do not combine different readings of a body.
+GitHub names a deleted fork's head repository as null, so a complete attribution can credit nobody.
+
+GitHub's numbered commit list names no base and can change while its pages are read.
+It cannot by itself prove that stored attribution inputs belong to a head/base pair.
+A read whose only missing input is a permanently refused commit list creates no new window read debt, because another read of that head would add nothing.
+A transient failure can leave a read owed.
+An intake must leave time to write its head row when GitHub holds a commit read, rather than redeliver the envelope for the same read.
+
 The approval check's read filters check suites by the App alone: GitHub's suite filter by name (`CheckSuiteFilter.checkName`) selects a suite by its own name, not by a run's, and on 2026-12-07 it answered no suite at a head of cybermonklabs/legion where the runs' filter by that name (`CheckRunFilter.checkName`) found three runs.
 An App has one check suite at a commit unless it creates more, and the runs' filter answers one run in a suite, so the read asks for two suites and two runs in each (`windowApprovalCheckPage`).
 
@@ -66,6 +79,12 @@ A review GitHub dismissed counts for nothing, and a writer's request for changes
 A pull request that is not in the merge queue waits while its merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until that entry leaves the queue, and the check names that entry as the holder: the queue lands the entry first, so the pull request could not merge before it, and GitHub would only take it out of the queue later for the conflict.
 
 A layer of a stack enters the queue only after every layer below it, and GitHub queues a layer with the layers below it, so under a queue cap a layer is freed only where each layer below it in its landing run is queued or freed in the same pass: a lower layer takes its place before any layer above it, and a stack whose bottom is not ready while its top is takes places only after every ready pull request.
+
+A passing check at a shared head could let every pull request at that head enter GitHub's queue.
+A member keeps its own verdict if its stack is stale, or if strict head checks leave its readiness dependent on an unread queue place.
+The merge bot must not admit that member on a sibling's verdict.
+A queue cap reserves no place for a shared head whose check it cannot free.
+A confirmed queued member still keeps the shared check successful during its stay, and the window's give-way rule still applies.
 
 An evaluator must run and reach its database and GitHub to replace an existing failure with a success.
 While all Dispatch processes are down, the existing check stays.

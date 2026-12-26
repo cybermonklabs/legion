@@ -3,8 +3,7 @@
 // between the five-minute reconcile's passes.
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
 // redelivery does not duplicate a write. If retries cannot store a merge or deploy run, intake
-// keeps the accepted envelope for reconcile to retry by its pull request or run ID. The head
-// pass itself reads only the rows a write left unread (ListStalePullRequestHeads). A head row
+// keeps the accepted envelope for reconcile to retry by its pull request or run ID. A head row
 // write that did not land is handed back to NATS for a bounded number of redeliveries
 // (ErrHeadNotStored, headWriteMaxDeliveries), and so is the record of a merge group event of a
 // repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
@@ -53,8 +52,6 @@ import (
 
 var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 
-var issueKeyCandidate = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
-
 // IntakeCaller is the caller kind of every call to GitHub the two intakes make for a webhook
 // event (githubrate.WithCaller), which the rate reading counts the process's own calls by: the
 // GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run).
@@ -70,7 +67,6 @@ type Intake struct {
 	pushes            PushImports
 	settings          *SettingsCache
 	attributor        *Attributor
-	headCommits       headCommitMessages
 	ciResults         *CIResults
 	records           heldRecordWatch
 	mergedHeadRecords CIRecords
@@ -595,15 +591,22 @@ type pullRequestWriter struct {
 	events            *events.Broker
 	attributor        *Attributor
 	clock             pageClock
+	deadlines         deadlineClock
 	log               *slog.Logger
-	headCommits       *headCommitMessages
 	mergedHeadRecords CIRecords
+}
+
+// deadlineClock is the clock a writer's contexts end by, which bounds its commit read
+// (pullRequestWriter.boundCommitRead).
+type deadlineClock interface {
+	Now() time.Time
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 func (in *Intake) pullRequestWriter() pullRequestWriter {
 	return pullRequestWriter{
 		pool: in.pool, github: in.github, events: in.events, attributor: in.attributor,
-		clock: in.clock, log: in.tuning.log, headCommits: &in.headCommits, mergedHeadRecords: in.mergedHeadRecords,
+		clock: in.clock, deadlines: in.clock, log: in.tuning.log, mergedHeadRecords: in.mergedHeadRecords,
 	}
 }
 
@@ -785,41 +788,87 @@ const commitPageLimit = 16 << 20
 
 func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) ([]string, error) {
 	token := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
-	messages, _, err := fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number)
-	return messages, err
+	list, err := fetchCommitList(ctx, waits, client, token, owner, repo, number)
+	return list.Messages, err
 }
 
-func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) ([]string, int, error) {
-	return client.PullRequestCommitMessages(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
+func fetchCommitList(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
+	return client.PullRequestCommits(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
+}
+
+// commitHead is the head a commit read is filed under: its commit, its base branch, whether the
+// pull request is merged, and where the base came from. A commit list names no base, so a head
+// whose base came from neither GitHub's answer of the same read (baseRead) nor the event that
+// carries it (baseEvent) files no keys at all.
+type commitHead struct {
+	sha, base string
+	merged    bool
+	baseRead  bool
+	baseEvent bool
+}
+
+var errCommitsOfNoHead = errors.New("the commit list names no head to file it under")
+
+// proves reports whether list, GitHub's list of a pull request's commits (PullRequestCommits), is
+// the list of the commits at: a merged pull request's list is its final head's, since GitHub moves
+// no merged head, and any other list is at's only when it came in one page whose last commit is
+// at's commit. A list of several pages may join pages GitHub answered at different heads, and a
+// list that names no last commit, one of no commits included, names no head: GitHub answers the
+// commits of the head the pull request stands at when it reads them, which a head or base move
+// can change under the read. Where the list proves nothing, the head's own commits are read
+// through GitHub's comparison of the base and the head (readAt), which names both.
+//
+// The list names no base either. The reconcile's refresh and the results read-through take the
+// base from GitHub's answer of the same read (baseRead, payloadCommitHead), so their pair is one
+// read's and their keys are filed under it. An intake takes the base from its envelope
+// (baseEvent): GitHub may have retargeted the pull request between the event and this read, so
+// the list can be of another base. It decides that event's own issue, as every read before the
+// stored keys did, and the write files no keys from it (readCommitKeys), so no later event is
+// attributed from a pair no read named.
+func (at commitHead) proves(list githubapp.CommitList) bool {
+	return at.merged || at.sha != "" && (at.baseRead || at.baseEvent) &&
+		list.Pages == 1 && list.Last == at.sha
 }
 
 // CommitMessageReads is a memo of the commit-message reads attributions make (attributeHead):
-// what each read of a pull request's commits answered, its messages or its error, by the
+// what each read of a pull request's commit list answered, its commits or its error, by the
 // repository, lowercased, and the pull request's number. Two commits of one results read
 // whose pull requests GitHub names as the same pull request attribute it twice, and the second
-// attribution takes the first's answer, whether it read the messages or failed, rather than paging
+// attribution takes the first's answer, whether it read the list or failed, rather than paging
 // the pull request's commits again: one read fetches each key from GitHub once. A results read
 // attributes side by side in its speculative reads (api/results_comparison.go,
 // comparisonReader.prefetchCommitPulls), so a caller of a key whose read is under way waits for
 // that read's answer, and its merge-time refresh reads through the same memo (api/results_merge.go,
 // refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
 // makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
-// Nil holds nothing and reads every time.
+// Nil holds nothing and reads every time, which every other caller of the attribution passes: the
+// record-time read-through, the reconcile and the intakes. An intake reads no commit list for a
+// head and base whose commits' keys a write stored (storedCommitKeys).
+//
+// Each attribution files the messages only under the head the list proves (commitHead.proves);
+// where the list proves another head or none, readAt reads the head's own commits through GitHub's
+// comparison of its base and its commit (CompareCommits), which the memo holds under that pair, so
+// two pull requests of one read whose commits are of one head and base compare once.
 type CommitMessageReads struct {
-	mu    sync.Mutex
-	reads map[pullRequestKey]*commitMessageRead
+	mu       sync.Mutex
+	reads    map[pullRequestKey]*commitMessageRead
+	compares map[comparedCommits]*commitMessageRead
+}
+
+type comparedCommits struct {
+	repo       string
+	base, head string
 }
 
 type commitMessageRead struct {
-	done     chan struct{}
-	messages []string
-	err      error
+	done chan struct{}
+	list githubapp.CommitList
+	err  error
 }
 
-func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) ([]string, error) {
+func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
 	if m == nil {
-		messages, _, err := fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number)
-		return messages, err
+		return fetchCommitList(ctx, waits, client, token, owner, repo, number)
 	}
 	key := pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}
 	m.mu.Lock()
@@ -836,13 +885,66 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 		select {
 		case <-held.done:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return githubapp.CommitList{}, ctx.Err()
 		}
 	} else {
-		held.messages, _, held.err = fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number)
+		held.list, held.err = fetchCommitList(ctx, waits, client, token, owner, repo, number)
 		close(held.done)
 	}
-	return slices.Clip(held.messages), held.err
+	list := held.list
+	list.Messages = slices.Clip(list.Messages)
+	return list, held.err
+}
+
+func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) ([]string, error) {
+	list, err := m.read(ctx, waits, client, token, owner, repo, number)
+	if err != nil {
+		return nil, err
+	}
+	if at.proves(list) {
+		return list.Messages, nil
+	}
+	if at.sha == "" || at.base == "" {
+		return nil, errCommitsOfNoHead
+	}
+	compared, err := m.compare(ctx, waits, client, token, owner, repo, at.base, at.sha)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{}, compared.Messages...), nil
+}
+
+func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo, base, head string) (githubapp.CommitList, error) {
+	fetch := func() (githubapp.CommitList, error) {
+		return client.CompareCommits(ctx, owner, repo, base, head, maxCommitPages, commitPageLimit, token, pageRetry(waits))
+	}
+	if m == nil {
+		return fetch()
+	}
+	key := comparedCommits{repo: strings.ToLower(owner + "/" + repo), base: base, head: head}
+	m.mu.Lock()
+	held, found := m.compares[key]
+	if !found {
+		if m.compares == nil {
+			m.compares = map[comparedCommits]*commitMessageRead{}
+		}
+		held = &commitMessageRead{done: make(chan struct{})}
+		m.compares[key] = held
+	}
+	m.mu.Unlock()
+	if found {
+		select {
+		case <-held.done:
+		case <-ctx.Done():
+			return githubapp.CommitList{}, ctx.Err()
+		}
+	} else {
+		held.list, held.err = fetch()
+		close(held.done)
+	}
+	list := held.list
+	list.Messages = slices.Clip(list.Messages)
+	return list, held.err
 }
 
 func sessionTrailers(messages []string) []string {
