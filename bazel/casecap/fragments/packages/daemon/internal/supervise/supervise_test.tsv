@@ -36,7 +36,6 @@
 ["TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession"]	300
 ["TestAClaudeCodeRelaunchOnAnotherRoleProfileStartsAFreshSession"]	300
 ["TestAClaudeCodeRelaunchOnTheSameRoleProfileResumesItsSession"]	300
-["TestAClaudeCodeRolesClaimInAPodIsSentItsTaskOnAnEarlierContract"]	300
 ["TestAClaudeCodeSessionWithAnUnknownLatestLaunchUsesItsOwnProfile"]	300
 ["TestAClaudeLaunchIsHeldToItsClaim"]	300
 ["TestACleanReportMarkedPromptedEndsTheRunWithNoPromptResultOfItsOwn"]	300
@@ -76,13 +75,6 @@
 ["TestAControllersSessionChangeIsRefusedAndItIsRelaunchedOnItsRecordedSession"]	300
 ["TestACostCapClimbsTheLadderAndIsNamed"]	300
 ["TestACredentialInAToolStepsArgumentsIsInNoColumnAndNoLogLine"]	300
-["TestACreditItsMachineNoLongerHoldsIsTakenBackAtTheSecondCorrection"]	300
-["TestACreditReleasedTwiceComesBackOnce"]	300
-["TestACreditStillInItsPostIsKeptByEveryCorrection"]	300
-["TestACreditWhoseTurnIsRunningIsCountedByACorrectionMadeDuringTheTurn"]	300
-["TestACreditWhoseTurnIsRunningStaysCountedThroughACorrection"]	300
-["TestACreditedRefreshPostAClaimIgnoresGivesItsCreditBack"]	300
-["TestACurrentRegistrationClearsPluginRelaunchFor"]	300
 ["TestACyberPolicyRefusalEndsOnlyItsTurnOnEitherPath"]	300
 ["TestADaemonDecisionWhoseRecordIsOwedActsAndTheRepairWritesIt"]	300
 ["TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing"]	300
@@ -142,7 +134,6 @@
 ["TestAGivenUpPromptsRefusalLeavesTheSendInFlightToItsOwnAnswer"]	300
 ["TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnEndFromOutside"]	300
 ["TestAHeldPhasePromptWhoseAgentIsStreamingAtNoTurnGoesAgainUnasked"]	300
-["TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep"]	300
 ["TestAHeldStepTaskIsSentWithTheTextOfItsTaskAtTheSend"]	300
 ["TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack"]	300
 ["TestAHeldTaskWithNewsTakesALaterTextOnlyWithItsRender"]	300
@@ -261,12 +252,7 @@
 ["TestAReconnectWhoseEnrollmentFailedIsPaced"]	300
 ["TestARecordedDeathWhoseReportCameFirstTakesNoSecondWake"]	300
 ["TestARecordedNameNoHoldCoversIsTakenByNoClaim"]	300
-["TestARefreshAdmittedWhileIdleIsRelaunchedAtItsWakeAndGivesItsCreditBackThere"]	300
-["TestARefreshOverAClaimWithNoProcessToReplaceGivesItsCreditBack"]	300
-["TestARefreshTheLaunchPathRefusesGivesItsCreditBack"]	300
-["TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndIsAdmittedAgainWhenIdle"]	300
 ["TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing"]	300
-["TestARefreshWhoseWakeIsLetGoWithTheClaimsProcessGivesItsCreditBack"]	300
 ["TestARefusalAfterTheBoundStillTakesTheTaskBackUnread"]	300
 ["TestARefusalLandingWhileTheClaimRelaunchesClearsTheMark"]	300
 ["TestARefusalOfATaskRetiredUnderItHasNothingToDo"]	300
@@ -283,7 +269,6 @@
 ["TestARefusedPromptLeavesTheAbandonedSessionStillToBeTold"]	300
 ["TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing"]	300
 ["TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing"]	300
-["TestARefusedRelaunchOnTheChargedPathKeepsTheMarkOfTheRelaunchThatRan"]	300
 ["TestARefusedRetryOfAProcesslessClaimKeepsItsPluginMark"]	300
 ["TestARefusedSessionIsNeverEnrolled"]	300
 ["TestARefusedSessionIsNeverRegistered"]	300
@@ -501,14 +486,10 @@
 ["TestAStaleAddressReportRestoresAnUnendedCompactionAFalseDeathDroppedAndHoldsItsTaskForTheRelaunch"]	300
 ["TestAStaleAddressWhileLaunchingRelaunchesAgainChargingNothing"]	300
 ["TestAStaleAddressWhoseRelaunchIsRefusedChargesThatLaunchFailure"]	300
-["TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContract"]	300
-["TestAStaleClaimOnADaemonThatCanRelaunchOntoNoPluginIsSentItsTask"]	300
-["TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing"]	300
 ["TestAStaleGenerationIsFenced"]	300
 ["TestAStalePluginAlreadyCurrentDoesNothing"]	300
 ["TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess"]	300
 ["TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds"]	300
-["TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunches"]	300
 ["TestAStalePluginIsIgnoredWhileLaunchingOrGone"]	300
 ["TestAStalePluginRefusedByTheLaunchPathChangesNothing"]	300
 ["TestAStalePluginRelaunchRefusedAtItsTurnLeavesNoMarkBehind"]	300
@@ -517,12 +498,6 @@
 ["TestAStalePluginRelaunchThatRunsMarksTheClaim"]	300
 ["TestAStalePluginRelaunchesTheClaimChargingNothing"]	300
 ["TestAStaleRefusalLeavesARunningTurnsRun"]	300
-["TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract"]	300
-["TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed"]	300
-["TestAStaleRegistrationTheReleaseHoldsIsRefusedStaleAndRelaunchesNothing"]	300
-["TestAStaleRegistrationWithNoDeclaredContractNamesIt"]	300
-["TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten"]	300
-["TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind"]	300
 ["TestAStaleRoleProfileHeldForATurnIsDroppedWithItsProcess"]	300
 ["TestAStaleRoleProfileMidTurnRelaunchesOnlyAfterTheTurnEnds"]	300
 ["TestAStaleRoleProfileOutsideATurnRelaunchesAtOnce"]	300
@@ -559,9 +534,6 @@
 ["TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath"]	300
 ["TestASweepReportThatFindsTheProcessRunningKeepsALaunchNoDeathRaised"]	300
 ["TestATakeBackClearsAStoredResult"]	300
-["TestATakeBackTheStoreRefusesAtTheRefreshsTurnGivesTheCreditBack"]	300
-["TestATakeBackTheStoreRefusesAtTheRelaunchsOwnDecisionGivesTheCreditBack"]	300
-["TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind"]	300
 ["TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask"]	300
 ["TestATakenBackConfirmationIsTakenFromTheHandshake"]	300
 ["TestATakenEventOfAnOlderIncarnationRecordsNothing"]	300
@@ -619,7 +591,6 @@
 ["TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed"]	300
 ["TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine"]	300
 ["TestAWakeWhoseTreeCleanupWasReservedWhileItWaitedLaunchesNothing"]	300
-["TestAWaveOfStalePluginsRelaunchesAtThePacedSpacing"]	300
 ["TestAWorkerClaimsExitReleasesItAndRecordsWhy"]	300
 ["TestAWorkerExitWhoseReleaseFailsStillRetiresIt"]	300
 ["TestAWorkerInNoTurnIsSentAtOnce"]	300
@@ -695,7 +666,6 @@
 ["TestAnOperatorsDeliveryOverAParkedLaunchArmsTheNextProcessesTimers"]	300
 ["TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow"]	300
 ["TestAnOperatorsDeliveryOverAParkedRelaunchNeverReachesTheDeadProcess"]	300
-["TestAnOperatorsDeliveryOverTheRefreshsParkedRelaunchRunsItNow"]	300
 ["TestAnOperatorsDeliveryReplacingTheLaddersTaskRunsTheParkedLaunchNow"]	300
 ["TestAnOperatorsDeliveryTheClaimRefusesRunsNoParkedRelaunch"]	300
 ["TestAnOperatorsRetryLetsOutATryThePauseMetAfterItsWrite"]	300
@@ -723,7 +693,6 @@
 ["TestAnUnconfirmedRetirementBelowTheGivenEntryLowersNothing"]	300
 ["TestAnUnconfirmedRetirementMakesTheGivenEntryOwedAgain"]	300
 ["TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne"]	300
-["TestAnUncreditedRelaunchAsksTheGateAndRelaunchesNothingWhenItIsFull"]	300
 ["TestAnUnknownActivityReportCannotPreserveCompletedWork"]	300
 ["TestAnUnmarkedNonbindingWriteStoppedBeforePersistenceFallsBackSafelyOnRestart"]	300
 ["TestAnUnpairedEndAndACallIdlessStartRecordWhatTheDaemonKnows"]	300
@@ -771,7 +740,6 @@
 ["TestEveryLoggedJoinThatNeverRunsWritesOneDropLine"]	300
 ["TestEveryNamedIgnoreChangesNothingAndRefusesARequest"]	300
 ["TestEveryOtherStartKeepsItsQueueAndThePace"]	300
-["TestEveryRefreshThatRaisesNoRelaunchGivesItsCreditBack"]	300
 ["TestEveryRegistrationAndNothingElseIsToldToRegistered"]	300
 ["TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing"]	300
 ["TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy"]	300
@@ -833,9 +801,6 @@
 ["TestPodUpdateRecordsNoLeftRoundWhereNoRoundWasLeft"]	300
 ["TestPodUpdateRecordsTheRoundAClaimLeavesAndWhetherItHadAnswered"]	300
 ["TestPodUpdateRecordsTheRoundOnAClaimWithNoAgent"]	300
-["TestPodUpdateRelaunchesAStalePluginAtOnce"]	300
-["TestPodUpdateRelaunchesAStaleRegistrationAtOnce"]	300
-["TestPodUpdateRelaunchesTheControllersStalePluginAtOnce"]	300
 ["TestPodUpdateSignalIsFenced"]	300
 ["TestPodUpdateTheEndOfTheTurnOfAnOlderDaemonsAskIsNoAnswer"]	300
 ["TestPodUpdateTheRoundsEndClearsTheRoundTheClaimLeft"]	300
@@ -848,12 +813,6 @@
 ["TestReadProcessAsksNothingOfAClaimWithNoProcessOrADeadProcessAParkedLaunchReplaces"]	300
 ["TestReadyEndsTheBootWatch"]	300
 ["TestReadyResetsTheLaunchBudget"]	300
-["TestRefreshBoundACorrectionKeepsTheCreditOfALaunchThatWaitsOutsideThePacing"]	300
-["TestRefreshBoundAHiddenWakeCannotLiftTheLaneOverTheRate"]	300
-["TestRefreshBoundARetryEntersThePacingAtItsTimer"]	300
-["TestRefreshBoundEachHeldCreditComesBack"]	300
-["TestRefreshBoundEachPathKeepsTheLaneWithinTheRate"]	300
-["TestRefreshBoundEveryRoadIntoThePacingHoldsACredit"]	300
 ["TestRegisterRecordsTheAgentBeforeItReturns"]	300
 ["TestRepairKeepsALaterUnwrittenBackgroundInvalidation"]	300
 ["TestRepeatOutboxDeliveryDoesNotQueueTheTaskTwice"]	300
@@ -907,7 +866,6 @@
 ["TestTheBootsStartsOfTheClaimsAProjectReleaseStoppedGoAsNoRequestRaisedThem"]	300
 ["TestTheCausesAndTheReadyTimeSurviveARestart"]	300
 ["TestTheControllersClaimLaunchesAtOnce"]	300
-["TestTheControllersStalePluginIsRelaunchedWhereItIsFound"]	300
 ["TestTheDeathBudgetChargesWhatTheOutcomePolicySays"]	300
 ["TestTheDeliveryOfARelaunchsRecordIsNeverPutToTaskText"]	300
 ["TestTheEnrollmentIsResentToAReconnectedShim"]	300
@@ -939,9 +897,6 @@
 ["TestThePromptRetryLadderStopsGrowingAtTenMinutes"]	300
 ["TestTheRebuildGivesBackWhatItHeldOfTheSharedGates"]	300
 ["TestTheRecordedSessionMayRegisterAgain"]	300
-["TestTheRefreshGateCorrectsTheHeldCountFromTheWakesWaiting"]	300
-["TestTheRefreshGateGivesItsWholeShareBackAtTheNextSweep"]	300
-["TestTheRefreshGateGrantsTheRateAndNoMoreUntilACreditComesBack"]	300
 ["TestTheRefreshLanesRelaunchWaitsUnderTheLanesOwnWakeKind"]	300
 ["TestTheRefusedRunCarriesAcrossAGenerationThatResumesTheSameSession"]	300
 ["TestTheRefusedRunIsTheSameWhateverOrderTheReportsArriveIn"]	300
@@ -953,7 +908,6 @@
 ["TestTheRegistrationDeadlineRevokesAnUnregisteredPodsEnrollment"]	300
 ["TestTheRegistrationDeadlineWaitsOutProvisioningThenStillRetires"]	300
 ["TestTheRegistrationDeadlineWithADeadProcessCountsOneFailureWithoutASuspension"]	300
-["TestTheRelaunchHeldForATurnAsksTheGateAtThatTurnsEnd"]	300
 ["TestTheReportsSurviveARestartAndTheRunGoesOnFromThem"]	300
 ["TestTheResendLineRecordsTheBoundsDecision"]	300
 ["TestTheResentPromptNamesTheStatusAndNoProviderText"]	300
@@ -989,7 +943,6 @@
 ["TestThreeDeathsInTurnsFailTheClaimAndANormalTurnBetweenThemClearsTheCount"]	300
 ["TestTreeCloseReleasesALiveRoot"]	300
 ["TestTwoConcurrentToolStepsOfOneToolWithIdenticalArgumentsAreToldApart"]	300
-["TestTwoCorrectionsInOneWindowKeepTheCreditsOutAsTheFloor"]	300
 ["TestUnavailableFailureRecordDoesNotBlockNextLaunch"]	300
 ["TestUncertainIsNeitherAliveNorGone"]	300
 ["TestUnpromptedRefusalsAfterACleanTurnCountWhateverOrderTheyArriveIn"]	300
@@ -999,6 +952,5 @@
 ["TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer"]	300
 ["TestWhatTheRuntimeLastReportedOfTheKeptProcessGoesWithEveryPathThatChangesIt"]	300
 ["TestWhenTheRepairFailsAgainTheDecisionStillGoesOn"]	300
-["TestWithNoPacingTheRefreshGateGrantsEveryRefresh"]	300
 ["TestWithoutABrokerNothingIsEnrolledOrRevoked"]	300
 ["TestWorkAdvanceAppliesOnlyTheUncommittedSuffix"]	300
