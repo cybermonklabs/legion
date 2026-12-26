@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -30,10 +31,14 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
+const eventColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
+
+const eventFrom = `
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
+
+const eventSelect = eventColumns + eventFrom
 
 const publicEventCondition = ` and e.type <> '` + model.ControllerFeedEventType + `'`
 
@@ -49,28 +54,34 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	key := r.PathValue("key")
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	_, limited := restrictedPersonViewer(r.Context())
-	var key listAnswerKey
+	var kept listAnswerKey
 	issueHeld := false
 	if !atCut && !limited {
-		lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), r.PathValue("key"))
+		page, arguments, err := eventPage(r.Context(), issueOwner(key), options)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		key = listAnswerKeyFor(r, eventFeedRoute, r.PathValue("key"), "")
-		key.etag = s.eventFeedETag(lastSeq, createdAt, options, key.sight, trees)
-		if answerNotModified(w, r, key.etag) {
+		basis, err := s.issueEventBasis(r.Context(), page, arguments)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
-		if s.listAnswers.answer(w, key) {
+		kept = listAnswerKeyFor(r, eventFeedRoute, key, "")
+		kept.etag = s.eventFeedETag(who, basis, options, kept.sight, trees)
+		if answerNotModified(w, r, kept.etag) {
 			return
 		}
-		issueHeld = held
+		if s.listAnswers.answer(w, kept) {
+			return
+		}
+		issueHeld = basis.held
 	}
-	events, err := s.readEvents(r.Context(), who, issueOwner(r.PathValue("key")), options)
+	events, err := s.readEvents(r.Context(), who, issueOwner(key), options)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -84,10 +95,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	reader.resolve()
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
-		WriteJSON(w, http.StatusOK, events)
+		WriteJSON(w, http.StatusOK, scopedEvents(events))
 		return
 	}
-	encoded, err := encodeListAnswer(events)
+	encoded, err := encodeListAnswer(scopedEvents(events))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -96,13 +107,13 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
-	s.writeListAnswer(w, key, encoded, issueHeld)
+	s.writeListAnswer(w, kept, encoded, issueHeld)
 }
 
-func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, sight string, trees bool) string {
+func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options eventListOptions, sight string, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
-		createdAt.UnixMicro(), lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)
+		basis.createdAt.UnixMicro(), basis.lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)
 	if sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
 	}
@@ -112,22 +123,40 @@ func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventLi
 	for _, kind := range options.excludeTypes {
 		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
 	}
+	writeReaderScopes(hash, who, basis.scopes)
 	return s.listETag(hash, trees)
 }
 
-func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.Time, bool, error) {
-	var lastSeq int
-	var createdAt time.Time
-	err := s.deps.Store.Pool.QueryRow(ctx,
-		`select last_seq, created_at from issues where key = $1`, key).Scan(&lastSeq, &createdAt)
+type eventFeedBasis struct {
+	lastSeq   int
+	createdAt time.Time
+	scopes    string
+	held      bool
+}
+
+func (s *server) issueEventBasis(ctx context.Context, page string, arguments []any) (eventFeedBasis, error) {
+	query := issueEventBasisNoPage
+	if page != "" {
+		query = issueEventBasisHead + page + issueEventBasisTail
+	}
+	var basis eventFeedBasis
+	err := s.deps.Store.Pool.QueryRow(ctx, query, arguments...).Scan(&basis.lastSeq, &basis.createdAt, &basis.scopes)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, time.Time{}, false, nil
+		return eventFeedBasis{}, nil
 	}
 	if err != nil {
-		return 0, time.Time{}, false, fmt.Errorf("read the issue's event sequence: %w", err)
+		return eventFeedBasis{}, fmt.Errorf("read the issue's event sequence: %w", err)
 	}
-	return lastSeq, createdAt, true, nil
+	basis.held = true
+	return basis, nil
 }
+
+var (
+	issueEventBasisHead = `select i.last_seq, i.created_at, coalesce((select md5(string_agg(` + eventScopeEvidence("p") + `, ',' order by p.seq))
+			from (select e.seq, e.type, e.payload from events e`
+	issueEventBasisTail   = `) p), '') from issues i where i.key = $1`
+	issueEventBasisNoPage = `select i.last_seq, i.created_at, ''::text from issues i where i.key = $1`
+)
 
 func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
@@ -251,7 +280,7 @@ func childEventVisibility(ctx context.Context, arguments []any) (string, []any) 
 		access.ProjectClause(childProject, "$"+strconv.Itoa(len(arguments))) + `)`, arguments
 }
 
-func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, options eventListOptions) ([]model.Event, error) {
+func eventPage(ctx context.Context, owner owner, options eventListOptions) (string, []any, error) {
 	var predicate, ownerValue string
 	switch {
 	case owner.IssueKey != nil:
@@ -259,7 +288,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	case owner.ArtifactID != nil:
 		predicate, ownerValue = "e.artifact_id = $1", *owner.ArtifactID
 	default:
-		return nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+		return "", nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
 	conditions := func(arguments ...any) (string, []any) {
 		exclude, arguments := options.excludeTypesCondition(arguments...)
@@ -271,30 +300,39 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	}
 	if len(options.ids) > 0 {
 		exclude, arguments := conditions(ownerValue, options.ids)
-		return s.readEventRows(ctx, who, eventSelect+`
-			where `+predicate+` and e.id = any($2)`+exclude+`
+		return `
+			where ` + predicate + ` and e.id = any($2)` + exclude + `
 			order by e.seq asc
-		`, arguments...)
+		`, arguments, nil
 	}
 	if options.descending {
 		if options.hasBefore {
 			exclude, arguments := conditions(ownerValue, options.before, options.limit)
-			return s.readEventRows(ctx, who, eventSelect+`
-				where `+predicate+` and e.seq < $2`+exclude+`
+			return `
+				where ` + predicate + ` and e.seq < $2` + exclude + `
 				order by e.seq desc limit $3
-			`, arguments...)
+			`, arguments, nil
 		}
 		exclude, arguments := conditions(ownerValue, options.limit)
-		return s.readEventRows(ctx, who, eventSelect+`
-			where `+predicate+exclude+`
+		return `
+			where ` + predicate + exclude + `
 			order by e.seq desc limit $2
-		`, arguments...)
+		`, arguments, nil
 	}
 	exclude, arguments := conditions(ownerValue, options.after, options.limit)
-	return s.readEventRows(ctx, who, eventSelect+`
-		where `+predicate+` and e.seq > $2`+exclude+`
+	return `
+		where ` + predicate + ` and e.seq > $2` + exclude + `
 		order by e.seq asc limit $3
-	`, arguments...)
+	`, arguments, nil
+}
+
+func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, options eventListOptions) ([]model.Event, error) {
+	page, arguments, err := eventPage(ctx, owner, options)
+	if err != nil {
+		return nil, err
+	}
+	arguments = append(arguments, refs.VisibilityArg(who))
+	return s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...)
 }
 
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
@@ -353,6 +391,10 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 }
 
 func (s *server) readEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
+	return s.readEventPage(ctx, who, false, query, arguments...)
+}
+
+func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
@@ -360,24 +402,37 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	defer rows.Close()
 	events := []model.Event{}
 	actors := [][]byte{}
+	var event model.Event
+	var actor, payload []byte
+	var scope, askScope *string
+	var quotesAsk bool
+	destinations := []any{
+		&event.ID,
+		&event.IssueKey,
+		&event.ArtifactID,
+		&event.Project,
+		&event.Seq,
+		&event.Type,
+		&actor,
+		&event.Notify,
+		&event.CreatedAt,
+		&payload,
+	}
+	if scoped {
+		destinations = append(destinations, &scope, &quotesAsk, &askScope)
+	}
 	for rows.Next() {
-		var event model.Event
-		var actor, payload []byte
-		if err := rows.Scan(
-			&event.ID,
-			&event.IssueKey,
-			&event.ArtifactID,
-			&event.Project,
-			&event.Seq,
-			&event.Type,
-			&actor,
-			&event.Notify,
-			&event.CreatedAt,
-			&payload,
-		); err != nil {
+		event = model.Event{}
+		if err := rows.Scan(destinations...); err != nil {
 			return nil, err
 		}
 		event.Payload = json.RawMessage(payload)
+		if _, ofPost := eventSourceKinds[event.Type]; scoped && ofPost {
+			event.Scope = model.ScopeNamed(scope)
+		}
+		if quotesAsk {
+			event.QuotedAskScope = model.ScopeNamed(askScope)
+		}
 		events = append(events, event)
 		actors = append(actors, actor)
 	}
@@ -407,6 +462,76 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 		}
 	}
 	return events, nil
+}
+
+type scopedEvent struct {
+	model.Event
+	model.NamedDocument
+	AskQuestionDocument model.TextScope `json:"ask_question_document,omitzero"`
+}
+
+func scopedEvents(events []model.Event) []scopedEvent {
+	reads := make([]scopedEvent, len(events))
+	for index := range events {
+		reads[index] = scopedEvent{
+			Event:               events[index],
+			NamedDocument:       model.NamedDocumentOf(events[index].Scope),
+			AskQuestionDocument: events[index].QuotedAskScope,
+		}
+	}
+	return reads
+}
+
+func scopedEventPage(events page[model.Event]) page[scopedEvent] {
+	return page[scopedEvent]{Items: scopedEvents(events.Items), Total: events.Total, Limit: events.Limit, Offset: events.Offset}
+}
+
+var eventSourceKinds = func() map[string]string {
+	kinds := map[string]string{
+		"ask.rewriting":      string(refs.ItemAsk),
+		"ask.rewrite_failed": string(refs.ItemAsk),
+	}
+	for kind := range askEventKinds {
+		kinds[kind] = string(refs.ItemAsk)
+	}
+	for kind, item := range refs.EventPostKinds {
+		kinds[kind] = string(item)
+	}
+	return kinds
+}()
+
+func eventSourceKind(alias string) string {
+	var arms strings.Builder
+	for _, kind := range slices.Sorted(maps.Keys(eventSourceKinds)) {
+		arms.WriteString(` when '` + kind + `' then '` + eventSourceKinds[kind] + `'`)
+	}
+	return `(case ` + alias + `.type` + arms.String() + ` end)`
+}
+
+func eventScopeColumns(alias, param string) string {
+	quotesAsk := eventQuotesAsk(alias)
+	return refs.ScopeColumnByKind(eventSourceKind(alias), store.CastableUUID(alias+`.payload->>'id'`), param) +
+		`, ` + quotesAsk +
+		`, case when ` + quotesAsk + ` then ` + refs.ScopeColumn("ask", store.CastableUUID(alias+`.payload->>'ask_id'`), param) + ` end`
+}
+
+var eventScopedSelect = newReaderSQL(func(param string) string {
+	return eventColumns + `, ` + eventScopeColumns("e", param) + eventFrom
+})
+
+func eventQuotesAsk(alias string) string {
+	var types []string
+	for _, kind := range slices.Sorted(maps.Keys(eventSourceKinds)) {
+		if eventSourceKinds[kind] == string(refs.ItemComment) {
+			types = append(types, `'`+kind+`'`)
+		}
+	}
+	return `(` + alias + `.type in (` + strings.Join(types, ", ") + `) and coalesce(` + alias + `.payload->>'ask_question', '') <> '')`
+}
+
+func eventScopeEvidence(alias string) string {
+	return `concat_ws('|', ` + refs.ScopeEvidenceByKind(eventSourceKind(alias), store.CastableUUID(alias+`.payload->>'id'`)) +
+		`, case when ` + eventQuotesAsk(alias) + ` then ` + refs.ScopeEvidence("ask", store.CastableUUID(alias+`.payload->>'ask_id'`)) + ` end)`
 }
 
 var askEventKinds = func() map[string]bool {
