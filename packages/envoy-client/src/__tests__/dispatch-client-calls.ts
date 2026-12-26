@@ -12,11 +12,19 @@ export type ClientMethod = Exclude<
 const actor = { kind: "session" as const, id: "session-1" };
 const file = { name: "notes.md", file: new Blob(["# Notes"], { type: "text/markdown" }), actor };
 const inline = { name: "notes.md", content: "# Notes", actor };
+const carry = {
+  actor,
+  check: "k1",
+  commit: "1".repeat(40),
+  carried_from: "2".repeat(40),
+  reason: "Only an unrelated guide changed.",
+};
 
 const AT = { asOf: "2026-11-10T12:00:00Z" };
 
 export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unknown>> = {
   issue: (client) => client.issue({ project: "DSP", title: "A title", actor }),
+  issuePlanPage: (client) => client.issuePlanPage("DSP-1", "next-page"),
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),
   listIssuePage: (client) => client.listIssuePage({}, { limit: 1, offset: 0 }, AT),
   listAllIssues: (client) => client.listAllIssues({}, AT),
@@ -98,6 +106,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
       verdict: "pass",
       body: "{}",
     }),
+  carryResult: (client) => client.carryResult("DSP-1", carry),
+  dryRunCarryResult: (client) => client.dryRunCarryResult("DSP-1", carry),
   issueResults: (client) => client.issueResults("DSP-1", undefined, AT),
   retractResult: (client) =>
     client.retractResult("result-1", { reason: "The run read a stale build.", actor }),

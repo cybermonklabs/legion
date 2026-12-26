@@ -37,6 +37,7 @@ export const issueFieldWrites = ({
   [
     {
       name: "dispatch_issue",
+      order: 100,
       example: { project: "DSP", title: "Native workspace" },
       description:
         "Create a native Dispatch issue for newly tracked work. Search first with dispatch search; if potentially duplicate issues exist, this returns 409 POSSIBLE_DUPLICATE unless --force is set after reading them, or, when the refusal cannot be recorded, creates the issue and names the near copy to read in the result. " +
@@ -141,6 +142,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_issue_update",
+      order: 200,
       example: {
         issue: "DSP-1",
         priority: 1,
@@ -182,6 +184,18 @@ export const issueFieldWrites = ({
         "with status done. Closing an issue withdraws every open ask " +
         "it holds (resolution kind withdrawn, naming the closer), and reopening it brings exactly " +
         "those asks back. " +
+        "A close of an issue with a merged pull request is refused with " +
+        "409 ISSUE_CHECKS_NOT_PASSING while any check of its Verification document, including after_merge checks, " +
+        "does not pass at the head where dispatch results --issue <KEY> compares it. If every check that does not pass " +
+        "could not be read (read_failed), Dispatch returns 503 ISSUE_CHECKS_UNREADABLE and asks the caller to retry. " +
+        "Both refusals leave the issue open, name the first ten checks that do not pass and the number of any more, " +
+        "and give the command that shows them all. Close the issue once every check passes, or remove checks that no " +
+        "longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
+        "closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
+        "issues it would close before changing any status. Document versions settled before a recheck are saved even " +
+        "if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. " +
+        "409 ISSUE_CLOSE_BASIS_CHANGED means the close also changes the pull requests that decide its checks; " +
+        "save the links, repository, or parent first, then retry. " +
         "Dispatch puts the statuses in three groups: not started (triage, icebox, backlog), in work " +
         "(todo, in_progress, testing, needs_review, retro) and done. A closed issue has no open " +
         "issue below it. Where Dispatch keeps this rule for a project, it refuses with 409 " +
@@ -357,6 +371,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_issue_blocker_add",
+      order: 300,
       example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
       description:
         "Add the named blocked-by links to an issue; it changes only those links, and every other " +
@@ -382,6 +397,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_issue_blocker_remove",
+      order: 400,
       example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
       description:
         "Remove the named blocked-by links from an issue; it changes only those links, and every " +
@@ -405,6 +421,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_claim",
+      order: 500,
       example: { issue: "DSP-1" },
       description:
         "Claim the issue before you start implementing it. Release the claim when you stop. " +
@@ -455,6 +472,7 @@ export const askFollowerWrites = ({
   [
     {
       name: "dispatch_follow",
+      order: 1200,
       example: { ask: "01234567-0000-4000-8000-000000000001" },
       description:
         "Follow an ask or a comment thread, so what is written in it reaches this session directly. " +
@@ -471,6 +489,7 @@ export const askFollowerWrites = ({
     },
     {
       name: "dispatch_unfollow",
+      order: 1300,
       example: { comment: "01234567-0000-4000-8000-000000000001" },
       description:
         "Unfollow an ask, or leave a comment thread. " +

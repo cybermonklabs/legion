@@ -215,8 +215,7 @@ func (m *Machine) OwedPauseStops() []PauseStop {
 
 func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
 	if c.Pending != nil {
-		pending := *c.Pending
-		pending.ShimRecord = m.shimRecord(pending)
+		pending := m.forStore(*c.Pending)
 		c.Pending = &pending
 	}
 	stop.LaunchOwed = stop.LaunchOwed || m.holdsTask()

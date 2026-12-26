@@ -31,6 +31,7 @@ import {
 } from "@legion/contracts/dispatch-tools";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
@@ -3594,6 +3595,56 @@ describe("executeDispatchTool", () => {
         { key: "ACME-3", route_status_reason: null },
       ],
     });
+  });
+
+  test("dispatch read --view plan follows Plan cursors and keeps each task's owning issue", async () => {
+    const requests: string[] = [];
+    const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(String(input));
+      if (
+        url.pathname !== "/api/v2/issues/DSP-42/tree" ||
+        url.searchParams.get("view") !== "plan"
+      ) {
+        throw new Error(`unexpected Plan request: ${url.pathname}${url.search}`);
+      }
+      const cursor = url.searchParams.get("cursor");
+      requests.push(cursor ?? "first");
+      if (cursor !== null && cursor !== "second-page") throw new Error("wrong Plan cursor");
+      const child = cursor === null;
+      return response({
+        issue: "DSP-42",
+        view: "plan",
+        cursor: child ? "second-page" : null,
+        nodes: [
+          {
+            id: child ? "DSP-43/plan-md#same" : "DSP-42/plan-md#same",
+            issue: child ? "DSP-43" : "DSP-42",
+            kind: "block",
+            plan_position: child ? 2 : 4,
+            supertag: "plan_task",
+            block_id: "same",
+            text: child ? "Child task first." : "Root task follows.",
+          },
+        ],
+        tuples: [],
+      });
+    };
+    const result = await executeDispatchTool({
+      tool: "dispatch_read",
+      args: { issue: "DSP-42", view: "plan" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(requests).toEqual(["first", "second-page"]);
+    expect(result.text.indexOf("DSP-43")).toBeGreaterThanOrEqual(0);
+    expect(result.text).toContain("DSP-42");
+    expect(result.text).toMatch(
+      /DSP-43.*same[\s\S]+Child task first\.[\s\S]+DSP-42.*same[\s\S]+Root task follows\./
+    );
   });
 
   // If this test fails because it is brittle, delete it.
@@ -8854,7 +8905,7 @@ describe("executeDispatchTool", () => {
     });
 
     try {
-      await documentRequested.promise;
+      await settled("dispatch_doc_read to request the document", documentRequested.promise);
       expect(started).toEqual(["document", "asks", "comments"]);
     } finally {
       document.resolve(response({ markdown: "# Notes", version: 1, token: "sha256:notes" }));
@@ -19738,9 +19789,12 @@ describe("executeDispatchTool", () => {
     );
 
     try {
-      await issueRequested.promise;
+      await settled("dispatch_read to request the issue", issueRequested.promise);
       expect(referencesRequested).toBe(true);
-      await referenceResponseRead.promise;
+      await settled(
+        "dispatch_read to read the 404 reference response",
+        referenceResponseRead.promise
+      );
       issue.resolve(issueResponse);
 
       const { error } = await outcome;

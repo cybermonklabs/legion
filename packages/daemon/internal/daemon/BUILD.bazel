@@ -163,6 +163,8 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
+    "//packages/daemon/internal/notify:testdata/publish/200-holder.json",  # keep
+    "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
@@ -244,6 +246,7 @@ go_test(
         "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/notify/publishfixture",
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
@@ -282,6 +285,7 @@ go_test(
         "//packages/daemon/internal/testenvoy",
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testkernel",
+        "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testnkeys",
@@ -303,10 +307,12 @@ go_test(
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cievidence",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/contractshape",
@@ -333,7 +339,6 @@ go_test(
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
-        "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -413,6 +418,13 @@ filegroup(
         "approved_version_news_seed_live_test.go",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "launch_adapter_frames",
+    srcs = glob(["testdata/launch-adapter/*.json"]),
+    visibility = ["//packages/daemon/internal/runtime/sandbox:__pkg__"],
 )
 
 # keep

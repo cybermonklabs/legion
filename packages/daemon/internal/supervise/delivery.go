@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -109,6 +112,9 @@ type Delivery struct {
 	SendFailures            int
 	LastSendFailureAt       time.Time
 	LastSendError           string
+	AnsweredFailures        int
+	AnsweredTold            bool
+	IssuedSends             []IssuedSend
 	Kept                    []byte
 	Resume                  []byte
 	News                    []byte
@@ -121,6 +127,18 @@ type Delivery struct {
 	RoundNamed              bool
 	Agent                   plan.AgentID
 	StartAt                 StartAt
+}
+
+// IssuedSend is a send of its delivery this daemon issued, kept with the delivery so that a daemon
+// started after it counts the send's first answer and no repeat of it. The machine sets a
+// delivery's IssuedSends, at most maxIssuedSends of them, each time it writes the delivery, and
+// reads them back when it is built from the row. A send is written before its prompt goes out,
+// and its Answered mark only in the write that carries its answer's count and the end of the
+// silent run.
+type IssuedSend struct {
+	Request    string
+	Generation uint64
+	Answered   bool
 }
 
 type StartAt struct {
@@ -208,7 +226,7 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
 		text += reviewround.RoundSentence("")
 	}
-	if reviewround.IsHead(c.ReviewLaunchHead) {
+	if commitid.Valid(c.ReviewLaunchHead) {
 		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 		if relaunch {
 			text += recorded
@@ -467,6 +485,11 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	if m.staleRefusesClaim() {
+		if m.staleHeldDelivery != p.ID {
+			m.staleHeldDelivery = p.ID
+			m.log.Info("supervise: the process speaks another plugin contract, so this daemon refuses its every legion call; the task waits for the process the refresh lane's relaunch starts",
+				"delivery", p.ID, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+		}
 		return nil
 	}
 	reviews, err := m.reviewsRecordedHead(ctx)
@@ -1106,18 +1129,30 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 	return state.IsStreaming, true
 }
 
+var sendUnstored = storeFailureLines{
+	failed:  "supervise: the daemon's store did not record the send before its prompt; the prompt was not sent and the delivery waits",
+	stopped: "supervise: the daemon's stop cut short the record of the send before its prompt; the prompt was not sent and the delivery waits",
+}
+
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
 	}
 	d := *m.claim.Pending
 	token, generation := m.claim.Token, m.claim.Generation
+	prompted := runtime.NewSend(d.ID)
+	live := m.issued
+	m.issued = m.issuedWith(d.ID, prompted.ID, generation)
+	if err := m.putPending(ctx); err != nil {
+		m.issued = live
+		m.logStoreFailure(ctx, err, slog.LevelWarn, sendUnstored, "delivery", d.ID, "send", prompted.ID)
+		return nil
+	}
 	prompt := m.composePrompt(d)
 	if m.deps.ReportTaskText != nil {
 		prompt += m.deps.ReportTaskText(ctx, m.claim, d)
 	}
 	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
-	prompted := runtime.NewSend(d.ID)
 	var workerEvent workerevent.Event
 	if recordsPrompt {
 		m.rememberSend(recordedSend{id: prompted.ID, session: m.claim.Session})
@@ -1387,6 +1422,25 @@ func (m *Machine) promptFailed(ctx context.Context, o runtime.Outcome, read bool
 		return err
 	}
 	return m.chargePrompt(ctx, o)
+}
+
+func (m *Machine) promptAnswered(ctx context.Context, read bool, why string, a taskAnswer) error {
+	p := m.claim.Pending
+	p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(why))
+	err := m.takeBackPending(ctx, read)
+	m.disownTurn()
+	return errors.Join(err, m.settleAnswer(ctx, a))
+}
+
+func (m *Machine) promptAnsweredBusy(ctx context.Context, a taskAnswer) error {
+	err := m.takeBackPending(ctx, taskUnread)
+	m.disownTurn()
+	return errors.Join(err, m.recordBusyTurn(ctx), m.settleAnswer(ctx, a))
+}
+
+func (d *Delivery) failedSend(at time.Time, kept string) {
+	d.SendFailures++
+	d.LastSendFailureAt, d.LastSendError = at, kept
 }
 
 func interruptedTask(cause string) string {

@@ -92,7 +92,7 @@ func appliedFactKinds(t *testing.T) []string {
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
 			ReparentRead RestartPhase RetroBoundEnded RetroReport SessionLost
-			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews`,
+			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue GoalCheckDue WaitNews`,
 		"admit.go": `
 			ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
 			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
@@ -470,6 +470,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.DefectReport{}, intake.DefectWithdrawal{},
 		intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},
 		intake.WaitDeclared{}, intake.WaitNews{Issue: planning, ID: "no-such-wait"}, intake.WaitDue{Issue: planning, ID: "no-such-wait"},
+		intake.GoalCheckDue{Issue: planning, Opening: "no-such-goal"},
 	} {
 		if name := factName(fact); name == kind {
 			return fact

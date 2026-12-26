@@ -1,38 +1,26 @@
-# delivery-rank.sh
+# Delivery rank proof
 
 ```sh
-LEGION_TEST_PG_DSN='<loopback PostgreSQL with pgvector>' bash scripts/e2e/delivery-rank.sh [--base-commit <rev>]
+bazel test //scripts:delivery_rank_test
 ```
 
-This proof drives Dispatch and the whole daemon through real API calls and JetStream events.
-It holds the `api` checks of this change's Verification document: Dispatch ranks every issue by one board order across all projects — board rank compared as bytes, then creation time, then key — with no priority term and no project setting, an unfinished start prerequisite inherits the rank of each issue it blocks, the daemon's waiting line is one band, the work that came back first and oldest first, then the new starts in Dispatch's order, and the merge window holds a ready pull request for a conflicting one of higher rank alone, a lower layer of a stack at the rank of each ready upper layer that needs it, and frees nothing on a rank it cannot read.
-Its `c-no-setting` steps hold that no project read, write or event carries a setting, and that the one rule starts at the cutover, which the branch makes once every live Dispatch process serves its stamped build: the daemons of the reader release apply it with no restart, and from then on a process of the release before answers no decision and its merge window posts nothing, through a roll, a lapsed process, new and old projects, answers and window passes in flight, and a rollback.
-It also keeps the checks of the reader release that still hold on the one order: what the daemon does with an answer in flight when its inputs change and when they do not, refused and missing reads, the pre-reader daemon and Dispatch beside this build, scoped and hidden inputs, and `legion rank-readers`.
-Each step starts a Dispatch of its own from the checkout, on a database of its own, with fresh projects and one daemon, on a database of its own, for each project the step names.
-In every case with a private project's daemon, the browser owner uses Dispatch's access route to grant the person behind that daemon's token access before the project becomes private.
-The daemon runs with a fake claim runtime, or with the OMP stand-in when the proof starts the archived `legion` executable.
-The archived `legion` executable starts on an empty database of its own, which its boot migrates to its release's schema, since every daemon of one database moves to a release together.
-A step that starts the current build on that database after the archived one stops upgrades it, as a deployment's roll does.
-The compatibility steps start a local Envoy listener so Dispatch receives the actual state messages on JetStream.
-No agent, Docker, live GitHub App or deployed Dispatch is required.
+The suite runs three independent parts against real Dispatch, with test-owned PostgreSQL and NATS JetStream.
+It builds the daemon test driver, Dispatch, Legion's command-line interface and the Bun bundles before the tests that use them.
+It needs no agent, live GitHub App, deployed Dispatch, archived builds or installed Bun workspace at test time.
 
-Run it on Linux with Go, git, jj, tmux, jq, awk, tar, Python 3 and libpq.
-The `c-rank-readers` steps and `c-clients` also need bun and this checkout's root dependencies (`bun install --frozen-lockfile`).
-`c-clients` builds the Codex plugin's bundles, which refuses a Bun other than the one `.bun-version` pins.
-Bun is also required when a `c-no-setting` step or `c-scope-expiry` builds the earlier Dispatch (below).
-The PostgreSQL role must be able to create and drop databases.
-The harness starts its own `nats-server` with JetStream.
-Set `LEGION_E2E_NATS_BIN` to use an existing server instead of building the pinned version.
+| Target under `//scripts` | Step | What it checks |
+| --- | --- | --- |
+| `delivery_rank_admission_test` | `c-one-order-admission` | With one full slot, a lower-priority issue above its rival on the board is first in `legion state` text and JSON, with no priority band. When the slot frees, the issue appears in `admission.active` and Dispatch reports it `in_progress`. |
+| `delivery_rank_cross_project_test` | `c-dependencies-other-project` | One project's daemon holds its issue on a prerequisite in another project. When the other project's slot frees, its daemon admits the prerequisite ahead of its independent issue, which remains waiting. |
+| `delivery_rank_clients_test` | `c-clients` | The actual Codex server's `dispatch` tool and a session's own `dispatch` command each send `next-issue`, project `delivery-rank`, and keys-only `delivery-rank`. All six sends exit zero, report no error, and return the order that Dispatch gives across projects. |
 
-`--base-commit` selects a commit before the reader release.
-It defaults to the merge base with `origin/main`.
-The proof fetches main without blobs if the checkout is shallow or lacks `origin/main`.
-If the merge base already contains the reader, the proof uses the newest first-parent commit of main without it.
-`c-event-legacy-during-read` archives and builds main at `7a913c8d36643612665aa5bfd7969b87892a30bb` (#8570), the last main whose Dispatch writes no rank revision, as the base is built, and runs that Dispatch beside the branch's on the step's database, with the same signing key.
-The base and that release each build once per run that selects a step needing it, in the background from the proof's start: a release's `legion` and Dispatch build at the same time as each other, as the other release's and as the current build's `legion`.
-Their builds are `-trimpath`, so a run whose Go build cache holds a previous run's compiles nothing of either release again; a run with an empty cache pays the whole build, plus the disk space for each extracted tree.
+The fixtures place issues through Dispatch's board moves and read their rank, creation time and key back before checking the consumers.
+The admission cases use a fake claim runtime, not a fake Dispatch or rank answer.
+The client case takes `dist/envoy-channel.js` and `dist/dispatch.js` from `//packages/claude-envoy:built` and the session command from `//packages/envoy-client:dispatch_cli_bundle`.
+The two clients have separate homes and state directories.
+The Codex tool tests run separately in `//packages/claude-envoy:bun_test_codex`.
 
-The `c-no-setting` steps run the releases before this change beside the branch (`internal/daemon/delivery_rank_fleet_live_test.go`), each built once per run, on the first step that needs it:
+## Direct shell invocation
 
 - The daemon of the reader release's merge (`47a8e01774cf45e16632cd7156c2213f4b5af4bb`), archived and its `legion` built, and run with the OMP stand-in; the steps read its line with its own `legion state`.
 
@@ -225,17 +213,55 @@ Run `bash <copy>/scripts/e2e/delivery-rank.sh` with `DELIVERY_RANK_STEPS` set to
 Dispatch and the driver are built from that copy, with no fault switch in production code.
 
 The three permanent migration-control tests can also run on their own from `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming the loopback PostgreSQL:
+Outside Bazel, give the script a loopback PostgreSQL with pgvector and permission to create and drop databases.
+It starts a NATS server with JetStream; set `LEGION_E2E_NATS_BIN` to use an existing binary.
+The admission cases need Go, Git, Jujutsu and tmux.
 
 ```sh
-go test -tags twobuild -count=1 -timeout 15m -v ./cmd/dispatch -run '^(TestTheDeliveryRankMigrationRunnerControlNamesTheProjectsLock|TestTheDeliveryRankForwardReadFindsAConditionalProjectsWrite|TestTheDeliveryRankForwardReadFindsAZeroRowForeignKeyWrite)$'
+DELIVERY_RANK_STEPS=c-one-order-admission,c-dependencies-other-project \
+  LEGION_TEST_PG_DSN='<loopback PostgreSQL DSN>' bash scripts/e2e/delivery-rank.sh
 ```
 
-Each test passes only when its control is detected by the intended measurement.
-To run each control against the whole step, append just that control's SQL to either delivery-rank `.up.sql` in the patched copy, then run:
+To run `c-clients` outside Bazel, put Bun on `PATH` and provide absolute paths in `DELIVERY_RANK_CLIENT_DRIVER` and `DELIVERY_RANK_CLI` to the JavaScript outputs of `//packages/claude-envoy:delivery_rank_clients_bundle` and `//packages/envoy-client:dispatch_cli_bundle`.
+Set `DELIVERY_RANK_CODEX_ROOT` to a directory with `dist/envoy-channel.js` and `dist/dispatch.js` extracted from `claude-envoy-built.tar` of `//packages/claude-envoy:built`.
+The test never builds or downloads the clients.
+If `DELIVERY_RANK_STEPS` is unset, the script runs all three live steps.
+For a direct invocation, set `DELIVERY_RANK_EVIDENCE_DIR` to retain the transcript and logs at a named path; otherwise the script prints their temporary directory.
+The Bazel targets save their logs under `TEST_UNDECLARED_OUTPUTS_DIR`.
+
+## Manual rollback and release checks
 
 ```sh
-DELIVERY_RANK_STEPS=c-no-setting-two-builds LEGION_TEST_PG_DSN='<loopback PostgreSQL with pgvector>' bash scripts/e2e/delivery-rank.sh
+DELIVERY_RANK_STEPS=c-no-setting-two-builds \
+  LEGION_TEST_PG_DSN='<loopback PostgreSQL DSN>' bash scripts/e2e/delivery-rank.sh --rollback
 ```
 
-Use `ALTER TABLE projects ADD COLUMN delivery_rank_lock_control boolean;` for the runner control, the conditional DO block from `TestTheDeliveryRankForwardReadFindsAConditionalProjectsWrite` for the first file-read control, and the zero-row insert above for the second.
-Each patched run must fail `c-no-setting-two-builds`: the ALTER at the runner's typed projects lock timeout, the other two at the forward-file read.
+`--rollback` selects the manual group instead of the live group.
+Within either group, `DELIVERY_RANK_STEPS` selects comma-separated step names or prefixes ending at a hyphen boundary; an unset filter runs the selected group in full.
+The manual group is not in the Bazel suite: it builds archived releases and needs a checkout with their history, Go, Git, Jujutsu, tmux, jq, tar, Python 3, libpq, and the Bun version pinned by each archived checkout.
+The earlier Dispatch build installs its own Bun dependencies.
+Each step owns its Dispatch and daemon databases; the archived daemon first boots on its own empty database.
+
+| Steps | What the manual group exercises |
+| --- | --- |
+| `c-no-setting-reader` | Reader-release daemon on the one board order without relying on the stored setting. |
+| `c-no-setting-upgrade`, `c-no-setting-rolling`, `c-no-setting-no-legion-setting`, `c-no-setting-early-read`, `c-no-setting-commit-read`, `c-no-setting-lapse` | The earlier Dispatch and reader daemon across a cutover, including a live older process, a project without a Legion setting, and rank reads held before or during the cutover commit. |
+| `c-no-setting-new-project-earlier`, `c-no-setting-new-project-of-this-change`, `c-no-setting-old-project` | Rows of `project_rank_orders` and the earlier Dispatch's refusal to rank a project after the cutover. |
+| `c-no-setting-window-stand-down`, `c-no-setting-window-in-flight` | The earlier Dispatch's merge window stops posting after the cutover; it may finish the verdicts computed before it. The current window reconciles and posts the new order. These cases can wait for the next five-minute reconcile period. |
+| `c-no-setting-two-builds` | The pending forward migrations finish with another session holding the `projects` lock. The two-build cutover and the real down migration leave the earlier Dispatch serving board rank alone, with no reader restart. The step also runs the migration runner and forward-SQL controls. |
+| `c-event-upgrade`, `c-event-legacy-during-read` | The daemon reuses a pre-reader durable; an event written by Dispatch without a rank revision invalidates a held decision by its sequence. |
+| `c-compat-mixed`, `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear`, `c-release-read-no-list` | The pre-reader and current daemons side by side, plus `legion rank-readers` verdicts against live stored admission blocks. |
+| `c-scope-expiry` | The current daemon rereads an earlier server's `hidden_inputs` answer after 55–75 seconds and does not reread the comparison answer without hidden inputs. |
+
+`--base-commit <rev>` implies `--rollback` and selects the pre-reader release for the mixed, durable-upgrade and release-read cases.
+By default the driver takes the merge base with `origin/main`, or the newest first-parent ancestor of main without the reader if that merge base already has it.
+The separate Dispatch before rank revisions is pinned to `7a913c8d36643612665aa5bfd7969b87892a30bb`, and the reader daemon to `47a8e01774cf45e16632cd7156c2213f4b5af4bb`.
+`DELIVERY_RANK_EARLIER_DISPATCH_COMMIT` defaults to `18d523222b3c71b95ad8f762eb41b08d54f19fa0`.
+It must be an ancestor with the per-project rank route, the `project_rank_orders` table and the merge window's stand-down rule, at or above the release tag `legion-envoy-v30.11.0`.
+Use `DELIVERY_RANK_EARLIER_DISPATCH_BUILD` to reuse the matching output of `packages/envoy/scripts/build-dispatch-build.sh --commit <rev>`.
+
+The manual driver has a 45-minute deadline including the archived builds.
+To run a negative control, use a separate checkout of the exact revision, apply only the fault the control needs, then run the same step.
+For the migration control, add `ALTER TABLE projects ADD COLUMN delivery_rank_lock_control boolean;` to a delivery-rank `.up.sql` file.
+For the forward-file controls, use the conditional write or zero-row foreign-key write in `TestTheDeliveryRankForwardReadFindsAConditionalProjectsWrite` and `TestTheDeliveryRankForwardReadFindsAZeroRowForeignKeyWrite`.
+The modified two-build step must fail at the typed projects lock timeout or at the forward-file check, respectively.

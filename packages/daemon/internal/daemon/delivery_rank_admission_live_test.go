@@ -4,10 +4,10 @@ package daemon
 
 import (
 	"slices"
+	"sync"
+	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 func (p *deliveryRankProof) oneOrderAdmission() {
@@ -118,10 +118,19 @@ func (p *deliveryRankProof) chain() {
 }
 
 func (p *deliveryRankProof) prerequisiteInOtherProject() {
-	board := p.board()
+	board := prepareDaemonTemplateAlongside(p.t, p.board)
 	pp, q := board.project("P", 1), board.project("Q", 1)
-	pp.boot()
-	q.boot()
+	var boots sync.WaitGroup
+	var started [2]bool
+	for i, r := range []*rankProject{pp, q} {
+		boots.Go(func() {
+			started[i] = p.t.Run("boot-"+r.cfg.Project, func(t *testing.T) { r.bootFor(t) })
+		})
+	}
+	boots.Wait()
+	if !started[0] || !started[1] {
+		p.t.FailNow()
+	}
 	holder := q.putHolder("Q's only slot holder")
 	b2 := q.file("B2: Q's prerequisite of D2", 2, nil)
 	x2 := q.file("X2: Q's independent start", 2, nil)
@@ -138,27 +147,4 @@ func (p *deliveryRankProof) prerequisiteInOtherProject() {
 	if !slices.Contains(state.Admission.Waiting, x2.Key) {
 		p.t.Fatalf("%s did not stay in Q's line: waiting %v", x2.Key, state.Admission.Waiting)
 	}
-}
-
-func (p *deliveryRankProof) p0() {
-	board := p.board()
-	r := board.project("A", 1)
-	r.boot()
-	holder := r.putHolder("Ordinary slot owner")
-	b := r.file("B: prerequisite of a P0 issue", 2, nil)
-	q := r.file("Q: P0 issue blocked by B", 0, map[string]any{"blocked_by": []string{b.Key}})
-	q2 := r.file("Q2: unblocked P0 issue", 0, nil)
-	r.before(q.Key, b.Key)
-	r.before(q2.Key, b.Key)
-	board.places(q, q2, b)
-	r.todo(q, b, q2)
-	r.newWinner(q2, holder.Key)
-	s := r.line(q, b)
-	if line := s.Issues[b.Key].WaitingLine; line == nil || line.Priority != nil || s.Issues[b.Key].Slot != nil ||
-		!slices.Equal(holders(s), slices.Sorted(slices.Values([]string{holder.Key, q2.Key}))) {
-		p.t.Fatalf("%s took a slot outside the cap or stands in a priority band: slot %+v, waiting line %+v, active %v", b.Key, s.Issues[b.Key].Slot, line, s.Admission.Active)
-	}
-	p.note("%s waits with no slot: %q", b.Key, s.Issues[b.Key].WaitingLine.Reason)
-	r.free(holder, "backlog")
-	r.newWinner(b, q2.Key)
 }

@@ -515,6 +515,51 @@ func fifthWaitsForItsChecks(r *doneByChecksRig, third string) string {
 		status, err := r.dispatchStatus(fifth)
 		return err == nil && status == "testing"
 	})
+	toldOn := func(key string) int {
+		count := 0
+		for _, notice := range r.architectNotices(key, "close-waits") {
+			if strings.Contains(notice.Payload, fifth) {
+				count++
+			}
+		}
+		return count
+	}
+	before := toldOn(third)
+	architect := r.worker(claim.RoleArchitect)
+	r.awaitHolds(architect)
+	statusCode, body := r.agent(http.MethodPatch, "/api/v1/issues/"+fifth, map[string]any{
+		"status": record.DoneStatus, "actor": map[string]string{"kind": "session", "id": architect.session},
+	})
+	var refusal api.Failure
+	if statusCode != http.StatusConflict || json.Unmarshal(body, &refusal) != nil ||
+		refusal.Code != "ISSUE_CHECKS_NOT_PASSING" || !strings.Contains(refusal.Error, doneByChecksCheck+" (no, no_result)") {
+		t.Fatalf("%s's done on %s without a pass = %d %s, want 409 ISSUE_CHECKS_NOT_PASSING naming %s with no result",
+			architect.token, fifth, statusCode, body, doneByChecksCheck)
+	}
+	r.on(fifth)
+	pass := r.recordCheck("dispatch://"+fifth+"/artifact/verification-md#b-"+doneByChecksCheck, "pass", doneByChecksGearsMerge)
+	r.awaitCloseReadApplied(fifth, "the Verification pass", r.awaitResultFact(pass), eachPasses(doneByChecksCheck))
+	r.awaitIssue(fifth, "the Verification pass without a production report", func(issue api.Issue) error {
+		if err := inVerifying(issue); err != nil {
+			return err
+		}
+		if productionOf(issue) == nil {
+			return fmt.Errorf("the child has no open production check to hold its close")
+		}
+		return nil
+	})
+	r.on(third)
+	seq := r.sessionStatus(fifth, architect, record.DoneStatus)
+	r.awaitApplied("the owning architect's done on "+fifth, fifth, func(event doneByChecksEvent) bool { return event.Seq == seq })
+	r.awaitIssue(fifth, "the architect's done", inVerifying)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the architect of "+third+", which wrote the done, told why "+fifth+" stays open",
+		func() bool { return toldOn(third) > before })
+	var status string
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+fifth+" set back to testing", func() bool {
+		var err error
+		status, err = r.dispatchStatus(fifth)
+		return err == nil && status == "testing"
+	})
 	return fifth
 }
 
@@ -1109,7 +1154,9 @@ func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testin
 		{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
 	}})
 	key := r.key
-	first := closedByAPersonAfterItsMerge(r, key)
+	first, firstPass := closedByAPersonAfterItsMerge(r, key)
+	r.person(http.MethodPost, "/api/v1/results/"+firstPass+"/retract",
+		map[string]string{"reason": "The original observation does not stand for the fresh assessment."}, http.StatusCreated, nil)
 	gates := r.forgetMerge(key)
 	sent := r.controllerRequest(key)
 	requestTaken(r, key, gates, sent)
@@ -1118,7 +1165,16 @@ func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testin
 	closesOnTheNewAssessment(r, key, first)
 }
 
-func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.ProductionCheck {
+func newPersonClosedMergeRig(t *testing.T) *doneByChecksRig {
+	t.Helper()
+	return newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
+		issues: []doneByChecksIssueSpec{
+			{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
+		},
+	})
+}
+
+func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) (record.ProductionCheck, string) {
 	t := r.t
 	t.Helper()
 	r.walkToMergingPassingBefore(doneByChecksPull, stepRecordsHead)
@@ -1146,11 +1202,14 @@ func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.Produ
 	if check.Open() || check.Outcome != record.CheckRecorded || check.Generation != 1 || check.Number != doneByChecksPull || check.MergeSHA != doneByChecksMergeCommit {
 		t.Fatalf("%s's production check after its pass is %+v, want generation 1's closed recorded at #%d and %s", issue, check, doneByChecksPull, doneByChecksMergeCommit)
 	}
+	r.heldOutbox.hold(issue, record.OutboxKindCloseRead)
+	pass := r.recordCheck(doneByChecksCheck, "pass", doneByChecksMergeCommit)
 	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, nil)
 	r.awaitIssue(issue, "a person's done", inPhase(phase.Done))
+	r.heldOutbox.releaseKind(issue, record.OutboxKindCloseRead)
 	r.awaitCloseMessage(issue)
 	r.awaitNoRoleHolders(issue)
-	return check
+	return check, pass
 }
 
 func (r *doneByChecksRig) awaitCloseMessage(issue string) {
@@ -1498,10 +1557,7 @@ func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.Pro
 
 func TestANextChangesStartLeavesLaterBranchCommitsAlone(t *testing.T) {
 	t.Parallel()
-	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
-		issues: []doneByChecksIssueSpec{
-			{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
-		}})
+	r := newPersonClosedMergeRig(t)
 	key := r.key
 	branch := claim.IssueBranch(key)
 	closedByAPersonAfterItsMerge(r, key)

@@ -139,11 +139,38 @@ func (d *keyCommittedClose) SetAcceptanceStatus(ctx context.Context, write dispa
 	if len(d.sent) != 1 || !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
 		return written, err
 	}
-	if d.kept, d.lostErr = readScratchKey(ctx, d.database, write.Key); d.lostErr != nil {
-		return written, err
+	marked, markErr := updateScratchKey(ctx, d.database, `update request_keys set committed_at = coalesce(committed_at, now())
+		where login = $1 and idempotency_key = $2 and status = 409`, write.Key)
+	if markErr != nil {
+		d.lostErr = markErr
+		return written, markErr
 	}
-	if d.lost, d.lostErr = updateScratchKey(ctx, d.database, loseScratchAnswer, write.Key); d.lostErr != nil || d.lost != 1 {
-		return written, err
+	if marked != 1 {
+		d.lostErr = fmt.Errorf("mark the close's key committed: %d rows, want exactly its one saved 409", marked)
+		return written, d.lostErr
+	}
+	if d.kept, d.lostErr = readScratchKey(ctx, d.database, write.Key); d.lostErr != nil {
+		return written, d.lostErr
+	}
+	if d.kept.status != http.StatusConflict || !d.kept.committed || d.kept.expired {
+		d.lostErr = fmt.Errorf("the close's key before losing its answer = %+v, want a committed, unexpired key with its saved 409", d.kept)
+		return written, d.lostErr
+	}
+	shown, readErr := d.Client.IssueRow(ctx, write.Issue)
+	if readErr != nil {
+		d.lostErr = readErr
+		return written, readErr
+	}
+	if shown.Status != "in_progress" || shown.LastSeq <= write.Sequence {
+		d.lostErr = fmt.Errorf("the issue before losing the close's answer = %+v, want in_progress past %d by the settlement alone", shown, write.Sequence)
+		return written, d.lostErr
+	}
+	if d.lost, d.lostErr = updateScratchKey(ctx, d.database, loseScratchAnswer, write.Key); d.lostErr != nil {
+		return written, d.lostErr
+	}
+	if d.lost != 1 {
+		d.lostErr = fmt.Errorf("lose the close's saved answer: %d rows, want exactly its one committed key", d.lost)
+		return written, d.lostErr
 	}
 	return dispatch.Issue{}, errCloseAnswerLost
 }
@@ -448,6 +475,10 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 
 	answer := closeRoot()
 	sent, kept, lost, lostErr := remote.outcome()
+	if lostErr != nil || lost != 1 || kept.status != http.StatusConflict || !kept.committed || kept.expired {
+		t.Fatalf("the first request's key row = %+v, lost %d rows, %v; want the saved 409 explicitly marked committed by the fixture, then its answer lost",
+			kept, lost, lostErr)
+	}
 	if answer.Code != http.StatusBadGateway || failureOf(t, answer).Code != "DISPATCH_FAILED" {
 		t.Fatalf("the close whose key Dispatch answered KEY_COMMITTED = %d %s after the requests %+v; want 502 DISPATCH_FAILED: its status uncertain",
 			answer.Code, answer.Body, sent)
@@ -463,10 +494,6 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 	var refusal *dispatch.Error
 	if !errors.As(first.err, &refusal) || refusal.Code != "ISSUE_CHANGED" || !refusal.Echoed || refusal.Replayed {
 		t.Fatalf("Dispatch's first answer to the close = %v, want its fresh ISSUE_CHANGED", first.err)
-	}
-	if lostErr != nil || lost != 1 || kept.status != http.StatusConflict || !kept.committed || kept.expired {
-		t.Fatalf("the first request's key row = %+v, lost %d rows, %v; want the 409 kept beside the commit its own settlement marked, then its answer lost",
-			kept, lost, lostErr)
 	}
 	var committed *dispatch.Error
 	if !errors.As(retried.err, &committed) || committed.Code != dispatch.IdempotencyKeyCommitted || !committed.Echoed ||

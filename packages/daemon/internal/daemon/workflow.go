@@ -329,6 +329,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.keptFactsConfig(&engineCfg)
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
+	engineCfg.FinalWriteStarted = w.finalWriteStarted
 	if pacer != nil {
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}

@@ -88,7 +88,7 @@ func (p *completionWork) applyReport(ctx context.Context, launch record.ReportLa
 	}
 	req := requestOfReport(receipt)
 	entry := position.run.Entry.Entry
-	proof, unread, problem := p.completionEvidence(ctx, position, req, role, entry, key, true)
+	proof, unread, problem := p.completionEvidence(ctx, position, req, role, entry, key, true, nil)
 	if problem != nil {
 		if problem.tryAgain {
 			return reportDecision{}, problem
