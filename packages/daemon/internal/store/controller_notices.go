@@ -16,6 +16,14 @@ type PublishedNotice struct {
 	Payload []byte
 }
 
+func ExpirePublishedControllerNotices(ctx context.Context, pool TxPool, project string, now time.Time) error {
+	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from published_controller_notices where project = $1 and published_at < $2`,
+			project, now.Add(-PublishedControllerNoticeRetention))
+		return err
+	})
+}
+
 func PublishedControllerNotice(ctx context.Context, pool TxPool, project string, id int64, key string, now time.Time) (PublishedNotice, bool, error) {
 	type found struct {
 		notice PublishedNotice

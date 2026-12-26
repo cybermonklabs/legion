@@ -178,6 +178,7 @@ The daemon is one pipeline, and each stage has one home:
   None of these notices goes to the controller.
   The outbox settles historical automatic controller copies before decoding their payload.
   It still delivers explicitly addressed messages.
+  The reconciliation pass removes this project's historical controller notices after the read-back retention window.
 
 - When a root architect fails while the daemon runs its tree, the daemon queues a start in the transaction that records the failure.
   The outbox runs that start as any start of a failed claim, and retries it on its backoff until a launch takes.

@@ -17,16 +17,15 @@ func TestTheKindsWhoseWordsTheSenderKeepsAreRetiredKinds(t *testing.T) {
 	slices.Sort(kinds)
 	var retired, kept []NoticeKind
 	for _, kind := range kinds {
-		if RetiredControllerNoticeKind(kind) {
+		if !RetiredControllerNoticeKind(kind) {
+			t.Errorf("classified controller notice kind %q is not retired", kind)
+		} else {
 			retired = append(retired, kind)
 		}
 		if !RetiredNoticeHasNoOtherReader(kind) {
 			continue
 		}
 		kept = append(kept, kind)
-		if !RetiredControllerNoticeKind(kind) {
-			t.Errorf("the sender keeps the words of %q, a kind it does not retire: a kind whose words it keeps is one whose row it takes", kind)
-		}
 	}
 	if len(kinds) == 0 || len(retired) == 0 {
 		t.Fatalf("this release retires %d of the %d kinds of the controller notice table; with none, this test reads an empty set and shows nothing", len(retired), len(kinds))

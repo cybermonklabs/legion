@@ -9,9 +9,7 @@ package api
 // controller grant alone (`403 CONTROLLER_REQUIRED`) and an outbox key (`400 INVALID_KEY`); a key
 // under which this daemon's project published no notice to its controller within 72 hours
 // (store.PublishedControllerNoticeRetention, Envoy's stream retention) is `404 NOTICE_NOT_FOUND`,
-// another project's row in a shared store included. The outbox records each controller notice
-// before each publish (store.RetainControllerNotice), since its row is
-// gone once published. Why: the listener stamps every publish that names no source session
+// another project's row in a shared store included. The listener stamps a publish with no source session
 // `agent`, so a delivery that looks like the daemon's proves nothing, and the controller's plugin
 // shows its session only the notice this route answers. The answer arrived whole with its route,
 // so no contract below this entry records it, and shapeAnswer serves it as written

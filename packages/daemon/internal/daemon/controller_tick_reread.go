@@ -28,6 +28,9 @@ func (w *workflowRuntime) applyReconcileTick(ctx context.Context, at time.Time) 
 	if w.reconcileCapabilities != nil {
 		w.reconcileCapabilities()
 	}
+	if err := store.ExpirePublishedControllerNotices(ctx, w.pool, w.dispatchProject, at); err != nil {
+		w.log.Warn("expire historical controller notices failed", "project", w.dispatchProject, "error", err)
+	}
 }
 
 func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.ReconcileTick {
