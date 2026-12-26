@@ -25,7 +25,7 @@ go_library(
 
 go_test(
     name = "keys_test",
-    size = "small",  # keep
+    size = "large",  # keep
     srcs = [
         "keys_test.go",
         "stored_test.go",

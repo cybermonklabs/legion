@@ -815,6 +815,100 @@ func TestMethod(t *testing.T) {
 	}
 }
 
+func TestCodeThatRegistersWithoutANameIsInTheKeysOfTheNamesBesideIt(t *testing.T) {
+	c := newCheckout(t, map[string]string{
+		"subs/subs.go": "package subs\n\nfunc ok() bool { return true }\n",
+		"subs/subs_test.go": `package subs
+
+import "testing"
+
+type direct struct{}
+
+func (direct) Reg(t *testing.T) { t.Run("reg", func(t *testing.T) { t.Log("expression") }) }
+
+type behind struct{}
+
+func (behind) Reg(t *testing.T) { t.Run("reg", func(t *testing.T) { t.Log("interface") }) }
+
+type registrar interface{ Reg(t *testing.T) }
+
+func declared(t *testing.T) { t.Run("reg", func(t *testing.T) { t.Log("closure") }) }
+
+func one(t *testing.T) { t.Run("one", func(t *testing.T) { t.Log("looped") }) }
+
+func TestFunctionValue(t *testing.T) {
+	reg := func(t *testing.T) { t.Run("reg", func(t *testing.T) { t.Log("value") }) }
+	reg(t)
+	t.Run("own", func(t *testing.T) {})
+}
+
+func TestMethodExpression(t *testing.T) {
+	direct.Reg(direct{}, t)
+	t.Run("own", func(t *testing.T) {})
+}
+
+func TestInterface(t *testing.T) {
+	var r registrar = behind{}
+	r.Reg(t)
+	t.Run("own", func(t *testing.T) {})
+}
+
+func TestInClosure(t *testing.T) {
+	func() { declared(t) }()
+	t.Run("own", func(t *testing.T) {})
+}
+
+func TestLoopReads(t *testing.T) {
+	for range 2 {
+		if t.Failed() {
+			return
+		}
+		one(t)
+	}
+	t.Run("own", func(t *testing.T) {})
+}
+
+func TestLoopReadsAfter(t *testing.T) {
+	t.Run("a", func(t *testing.T) { t.Log("after") })
+	for range 1 {
+		if t.Failed() {
+			return
+		}
+	}
+	t.Run("own", func(t *testing.T) {})
+}
+`,
+	})
+	c.pkg = "./subs"
+	keyed := []string{"TestFunctionValue", "TestFunctionValue/own", "TestInClosure", "TestInClosure/own",
+		"TestInterface", "TestInterface/own", "TestLoopReads", "TestLoopReads/one", "TestLoopReads/own",
+		"TestLoopReadsAfter", "TestLoopReadsAfter/a", "TestLoopReadsAfter/own",
+		"TestMethodExpression", "TestMethodExpression/own"}
+	var unnamed []string
+	for _, name := range slices.Compact(ranNames(t, c)) {
+		if !slices.Contains(keyed, name) {
+			unnamed = append(unnamed, name)
+		}
+	}
+	if want := []string{"TestFunctionValue/reg", "TestInClosure/reg", "TestInterface/reg", "TestLoopReads/one#01",
+		"TestMethodExpression/reg"}; !slices.Equal(unnamed, want) {
+		t.Errorf("a run reports %v beside the names with a key, want %v", unnamed, want)
+	}
+	fails := func(word string) func() {
+		return func() { c.edit("subs/subs_test.go", `t.Log("`+word+`")`, `t.Error("`+word+`")`) }
+	}
+	c.steps(keyed, []step{
+		{"what a function value registers", fails("value"), []string{"TestFunctionValue", "TestFunctionValue/own"}},
+		{"what a method expression registers", fails("expression"), []string{"TestMethodExpression", "TestMethodExpression/own"}},
+		{"what an interface method registers", fails("interface"), []string{"TestInterface", "TestInterface/own"}},
+		{"what a helper called in a closure registers", fails("closure"), []string{"TestInClosure", "TestInClosure/own"}},
+		{"a subtest whose outcome a loop reads before the next one", fails("looped"),
+			[]string{"TestLoopReads", "TestLoopReads/one", "TestLoopReads/own"}},
+		{"a subtest whose outcome a loop after it reads", fails("after"),
+			[]string{"TestLoopReadsAfter", "TestLoopReadsAfter/a", "TestLoopReadsAfter/own"}},
+	})
+}
+
 func TestTheCodeAfterASubtestCanReadHowItWent(t *testing.T) {
 	c := newCheckout(t, map[string]string{
 		"subs/subs.go": "package subs\n\nfunc ok() bool { return true }\n",

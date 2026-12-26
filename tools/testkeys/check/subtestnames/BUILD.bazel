@@ -17,4 +17,5 @@ go_test(
     name = "subtestnames_test",
     srcs = ["main_test.go"],
     embed = [":subtestnames_lib"],
+    tools = ["go_sdk"],  # keep
 )
