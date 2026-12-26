@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -91,7 +90,7 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}...), more...)
 }
 
-func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, input *resultWrite) (*string, error) {
+func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, input *resultWrite) (*string, error) {
 	if docs.CarriesCICheck(check.Attributes) {
 		return nil, errorf(apicode.CheckProvedByCI, "check %s names CI job %q, so its pass does not carry; obtain a new result at %s", check.BlockID, check.Attributes.CICheck, input.Commit)
 	}
@@ -99,7 +98,7 @@ func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, inp
 		return nil, errorf(apicode.CheckCannotBeCarried, "check %s reads a live system; run it again and record a new result", check.BlockID)
 	}
 	from := *input.CarriedFrom
-	repo, err := delivery.SharedPullRequestHeadRepo(ctx, q, check.IssueKey, from, input.Commit)
+	repo, err := s.deps.Attributor.SharedPullRequestHeadRepo(ctx, q, check.IssueKey, from, input.Commit)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +138,7 @@ func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, inp
 	if err := words.annotate(ctx, q, &atSource); err != nil {
 		return nil, err
 	}
-	state := subjectState(atSource, model.CheckBasis{Commit: from}, passAndFailCommits(atSource), nil)
+	state := subjectState(atSource, model.CheckBasis{Commit: from}, repo, false, passAndFailCommits(atSource), nil)
 	if state.Answer != model.PassStandsYes {
 		return nil, errorf(apicode.CarrySourceHasNoPass,
 			"check %s has no standing pass at %s for its current revision (state %s: %s)", check.BlockID, from, state.Answer, state.Reason)
