@@ -2757,12 +2757,12 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "projects", project, "plans"], undefined, query);
   }
 
-  async getIssueReferences(issue: string): Promise<IssueReferencesAnswer> {
+  async getIssueReferences(issue: string, includeGraph = false): Promise<IssueReferencesAnswer> {
     return this.#json(
       "GET",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "references"],
       undefined,
-      { versions: "latest" }
+      { versions: "latest", ...(includeGraph ? { graph: true } : {}) }
     );
   }
 

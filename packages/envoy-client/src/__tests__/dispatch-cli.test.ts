@@ -1401,6 +1401,53 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  test.each(
+    [
+      ["--issue", "DSP-1", "--limit", "1"],
+      ["--issue", "DSP-1", "--view", "plan", "--offset", "0"],
+      ["--issue", "DSP-1", "--view", "backlinks", "--limit", "0"],
+      ["--issue", "DSP-1", "--view", "backlinks", "--limit", "101"],
+      ["--issue", "DSP-1", "--view", "backlinks", "--limit", "1.5"],
+      ["--issue", "DSP-1", "--view", "backlinks", "--offset", "-1"],
+      ["--issue", "DSP-1", "--view", "backlinks", "--offset", "1.5"],
+      ["--issue", "DSP-1", "--view", "backlinks", "--events", "1"],
+      ["--issue", "DSP-1", "--view", "backlinks", "--all-events"],
+      ["--issue", "DSP-1", "--view", "backlinks", "--no-all-events"],
+      ["--issue", "DSP-1", "--view", "backlinks", "--history"],
+      ["--issue", "DSP-1", "--view", "backlinks", "--as-of", "2026-10-25T00:00:00Z"],
+      ["--issue", "DSP-1", "--artifact", "spec", "--view", "backlinks"],
+      ["--ref", "dispatch://DSP-1/spec#b-check@v2", "--view", "backlinks"],
+      ["--ref", "dispatch://DSP-1/comments", "--view", "backlinks"],
+      ["--project", "DSP", "--view", "backlinks"],
+      ["--message", "aaaaaaaa-0000-4000-8000-000000000001", "--view", "backlinks"],
+    ].map((flags) => [flags.join(" "), flags] as const)
+  )("refuses incompatible read flags before sending a request (%s)", async (_label, flags) => {
+    const result = await run(["read", ...flags], omp);
+    expect(result.code, result.stdout).toBe(2);
+    expect(requests).toEqual([]);
+  });
+
+  test("refuses a backlink page with a time-cut token before reading the issue or graph", async () => {
+    const paths: string[] = [];
+    const fetchImpl = (async (input, init) => {
+      const { pathname } = new URL(new Request(input, init).url);
+      paths.push(pathname);
+      if (asksWhoami(pathname)) {
+        return Response.json({ ...WHOAMI_NO_CUT, cut: "2026-10-25T00:00:00Z" });
+      }
+      return Response.json(
+        { error: "This fixture only serves the token identity" },
+        { status: 500 }
+      );
+    }) as typeof fetch;
+    const result = await run(["read", "--issue", "DSP-1", "--view", "backlinks"], omp, "", {
+      fetchImpl,
+    });
+    expect(result.code, result.stdout).toBe(2);
+    expect(result.stdout).toContain("reference graph");
+    expect(paths).toEqual(["/api/v1/whoami"]);
+  });
+
   test("--dry-run prints the arguments and sends nothing", async () => {
     const { code, stdout } = await run(
       ["message", "--dry-run", "--issue", "DSP-1", "--body-file", "-"],
@@ -3204,6 +3251,85 @@ describe("the dispatch CLI", () => {
     const written = `${text}\n${pictureLine}`;
     expect(marker?.[1]).toBe(String(written.length));
     expect(readFileSync(marker?.[2] ?? "", "utf-8")).toBe(written);
+  });
+
+  test("a large issue summary shows its backlink continuation before the host's output cut", async () => {
+    const question = "Long open question. ".repeat(45);
+    const lastQuestion = `${question}End of final question.`;
+    const openAsks = Array.from({ length: 32 }, (_, i) => ({
+      id: `ask-${i}`,
+      question: i === 31 ? lastQuestion : `${question}Question ${i + 1}.`,
+      created_at: "2026-10-25T00:00:00Z",
+    }));
+    const fetchImpl = (async (input, init) => {
+      const url = new URL(new Request(input, init).url);
+      if (url.pathname === "/api/v1/issues/DSP-1") {
+        return Response.json({
+          ...beforeDueDatesIssue,
+          ...issue,
+          due_date: null,
+          last_seq: 1,
+          open_asks: openAsks,
+        });
+      }
+      if (url.pathname === "/api/v1/issues/DSP-1/events") {
+        return Response.json([
+          {
+            id: "event-1",
+            issue_key: "DSP-1",
+            seq: 1,
+            type: "message.created",
+            actor: human,
+            payload: { body: "A recent message." },
+            created_at: "2026-10-25T00:00:00Z",
+          },
+        ]);
+      }
+      if (url.pathname === "/api/v1/issues/DSP-1/references") {
+        expect(url.searchParams.get("graph")).toBe("true");
+        return Response.json({
+          members: [],
+          truncated: false,
+          links: [],
+          linked_from: Array.from({ length: 11 }, (_, i) => ({
+            node: { kind: "issue", id: `DSP-${i + 20}`, ref: `dispatch://DSP-${i + 20}` },
+            name: `Issue ${i + 20}`,
+            kinds: ["mentions"],
+            via: { kind: "issue", id: "DSP-1" },
+          })),
+          graph: { node: { kind: "issue", id: "DSP-1" }, incoming: [], outgoing: [] },
+        });
+      }
+      if (url.pathname === "/api/v1/references") {
+        throw new Error("An issue read used the raw reference graph");
+      }
+      return fetch(input, init);
+    }) as typeof fetch;
+    const read = ["read", "--issue", "DSP-1"];
+    const full = await run(read, omp, "", { fetchImpl });
+    expect(full.code, full.stdout).toBe(0);
+    expect(full.stdout).toContain(lastQuestion);
+    expect(full.stdout).toContain("A recent message.");
+    expect(full.stdout).not.toContain("dispatch://DSP-30");
+    for (const host of [
+      { DISPATCH_HOST: "claude", CLAUDE_CODE_SESSION_ID: "ses-long-issue" },
+      { DISPATCH_HOST: "codex", CODEX_THREAD_ID: "ses-long-issue" },
+    ]) {
+      const preview = await run(read, host, "", { fetchImpl });
+      expect(preview.code, preview.stdout).toBe(0);
+      expect(preview.stdout).not.toContain("End of final question.");
+      const continuation = preview.stdout.match(
+        /dispatch read --issue DSP-1 --view backlinks --limit 10 --offset 10/
+      )?.[0];
+      expect(continuation).toBeDefined();
+      const marker = /\(the full result, \d+ characters: (.+)\)$/m.exec(preview.stdout);
+      expect(marker?.[1]).toBeDefined();
+      expect(readFileSync(marker?.[1] ?? "", "utf-8")).toBe(full.stdout.trimEnd());
+      const page = await run(continuation?.split(" ").slice(1) ?? [], host, "", { fetchImpl });
+      expect(page.code).toBe(0);
+      expect(page.stdout).toContain("dispatch://DSP-30");
+      expect(page.stdout).not.toContain("Open asks:");
+    }
   });
 
   test("a state write that fails after a cut result still leaves Claude Code's output under the limit", async () => {

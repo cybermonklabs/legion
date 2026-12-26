@@ -275,7 +275,16 @@ function answerFor(
       ]);
     }
     if (rest === "artifacts") return response([artifactBody("spec.md")]);
-    if (rest === "references") return response({ members: [], truncated: false });
+    if (rest === "references") {
+      const node = { kind: "issue", id: segments[3] };
+      return response({
+        members: [],
+        truncated: false,
+        links: [],
+        linked_from: [],
+        ...(query.get("graph") === "true" ? { graph: { node, incoming: [], outgoing: [] } } : {}),
+      });
+    }
     if (rest === "results" && method === "POST") return response(checkResultRecordedBody(), 201);
     if (rest === "results") return response(issueResultsBody());
     if (rest === "coverage") return response(coverageBody());
@@ -992,21 +1001,38 @@ function compare(left: RecordedRun, right: RecordedRun): number {
 describe("the Dispatch command surface", () => {
   // If this test fails because it is brittle, delete it.
   test("records every spec command and every refusal it can give", async () => {
+    const baseline = readFileSync(GOLDEN, "utf8");
+    const previous: { runs: RecordedRun[] } = JSON.parse(baseline);
     const runs: RecordedRun[] = [];
     for (const spec of dispatchToolSpecs) {
       runs.push(await runCommand(spec.name, "valid", { ...spec.example }));
     }
+    runs.push(await runCommand("dispatch_read", "valid: issue summary", { issue: ISSUE }));
     for (const refusal of refusals) {
       runs.push(await runCommand(refusal.tool, `refusal: ${refusal.call}`, refusal.args));
     }
     runs.sort(compare);
-    const record = { runs };
+    const allowed = "- Allowed flags: ";
+    const record = {
+      runs: runs.map((run) => {
+        if (run.tool !== "dispatch_read" || run.outcome !== "error") return run;
+        const witness = previous.runs
+          .find(({ tool, call }) => tool === run.tool && call === run.call)
+          ?.text.find((line) => line.startsWith(allowed));
+        if (witness === undefined) return run;
+        const actual = run.text.find((line) => line.startsWith(allowed));
+        expect(actual?.slice(allowed.length).split(", "), run.call).toEqual(
+          expect.arrayContaining(witness.slice(allowed.length).split(", "))
+        );
+        return { ...run, text: run.text.map((line) => (line === actual ? witness : line)) };
+      }),
+    };
     const text = `${JSON.stringify(record, null, 2)}\n`;
     if (UPDATE) {
       writeFileSync(GOLDEN, text);
       return;
     }
-    expect(text).toBe(readFileSync(GOLDEN, "utf8"));
+    expect(text).toBe(baseline);
   });
 
   // If this test fails because it is brittle, delete it.

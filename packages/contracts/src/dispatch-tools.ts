@@ -22,6 +22,7 @@ import {
   ASK_URGENCIES,
   COMMIT_ID_PATTERN,
   COMMIT_ID_RULE_WORDS,
+  DEFAULT_ISSUE_BACKLINKS_LIMIT,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   ISSUE_COMPONENTS_MODES,
@@ -638,9 +639,11 @@ const READ_MESSAGE_RULE =
   "message stands alone: it names the conversation, so name no issue, project, artifact, or ref with it.";
 const READ_HISTORY_RULE =
   "history reads each body an edit or the delete of one post replaced, so it needs a ref naming one comment or one issue message: message stands alone and names a whole conversation, which keeps no history of its own.";
-const READ_VIEWS = ["plan"] as const;
+const READ_VIEWS = ["plan", "backlinks"] as const;
+const MAX_ISSUE_BACKLINKS_LIMIT = 100;
 const READ_VIEW_RULE =
-  "view reads one issue's Plan, so name it with issue alone: no project, artifact, ref, message, history, events, all_events or as_of.";
+  "--view needs a live issue named with --issue. Drop --project, --artifact, --ref, --message, --history, --events, --all-events and --as-of.";
+const READ_BACKLINK_PAGE_RULE = "--limit and --offset need --view backlinks.";
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
@@ -658,6 +661,8 @@ function readProblem(value: unknown): string | undefined {
     readonly ref?: unknown;
     readonly history?: unknown;
     readonly view?: unknown;
+    readonly limit?: unknown;
+    readonly offset?: unknown;
     readonly events?: unknown;
     readonly all_events?: unknown;
     readonly as_of?: unknown;
@@ -674,11 +679,14 @@ function readProblem(value: unknown): string | undefined {
       input.events === undefined &&
       input.all_events === undefined &&
       input.as_of === undefined);
+  const pageKept =
+    input.view === "backlinks" || (input.limit === undefined && input.offset === undefined);
   if (typeof input.message !== "string") {
     return brokenParts([
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
       [viewKept, READ_VIEW_RULE],
+      [pageKept, READ_BACKLINK_PAGE_RULE],
     ]);
   }
   const alone =
@@ -690,15 +698,16 @@ function readProblem(value: unknown): string | undefined {
     [alone, READ_MESSAGE_RULE],
     [historyKept, READ_HISTORY_RULE],
     [viewKept, READ_VIEW_RULE],
+    [pageKept, READ_BACKLINK_PAGE_RULE],
   ]);
 }
 
 const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => readProblem(value) === undefined,
-  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`,
+  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE} ${READ_BACKLINK_PAGE_RULE}`,
   refusal: (value) =>
     readProblem(value) ??
-    `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`,
+    `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE} ${READ_BACKLINK_PAGE_RULE}`,
 };
 
 const COMPONENTS_RULE = "components mode explicit names ids, and mode none names a reason.";
@@ -3109,7 +3118,7 @@ export const dispatchToolSpecs = byOrderThenName([
   {
     name: "dispatch_read",
     order: 4200,
-    example: { issue: "DSP-1" },
+    example: { issue: "DSP-1", view: "backlinks", offset: 0 },
     description:
       "Read an issue or document summary, targeted ask, or targeted comment reply chain, or the conversation " +
       "a message belongs to. Do not use it for document contents; use dispatch doc-read instead. Supply ref, issue, " +
@@ -3138,8 +3147,8 @@ export const dispatchToolSpecs = byOrderThenName([
       "A comment reply chain names the comment each nested reply answers as `Answers: <comment id>`. " +
       "An edited post reads with the time of its edit, and a deleted one with who deleted it and when, in place of its body; " +
       "--history, with a ref naming that comment or message, lists the post's history newest first: each body an edit or the delete replaced, with the actor and the time, and of a deleted post each entry's actor and time with no body. " +
-      "Every read ends with `Referenced by:` (what cites or hangs off this node, each with its dispatch:// address, " +
-      "an excerpt, and when) and `Links:` (what it cites), so tracing provenance is one call. " +
+      "A node summary shows `Referenced by:` (what cites or hangs off it) and `Links:` (what it cites). " +
+      `An issue summary shows at most ${DEFAULT_ISSUE_BACKLINKS_LIMIT} rows under Referenced by. When the graph read succeeds and more rows are available, the summary gives the number omitted and a command to continue. ` +
       "A block read prints `Block:`, `Type:` for a block of a document, `Document:`, every attribute a typed block carries " +
       "(a `check`'s serves, surface, run, when, negative_control, ci_check, subject, program, ci_repo and branches; " +
       'a `plan_task`\'s serves, needs, attests, steps, parent, owner, merges, size, skills, docs, issue, pull_request and workspace; an empty one prints `(empty)`; each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, "##[", or a control, format or line-separator character prints as one JSON string), `Changed in version:` ' +
@@ -3154,6 +3163,8 @@ export const dispatchToolSpecs = byOrderThenName([
       "(every request carries the session's history, and the provider refuses one over 32 MB); dispatch doc-read shows it again. " +
       "--view plan, with issue alone, reads every page of the issue's Plan in place of the issue: one line for each plan task, its issue, block and words, " +
       "after the tasks it needs, and one line for each issue's start and done positions. " +
+      "--view backlinks, with --issue, reads only a page of the issue's Referenced by rows. Each page reads the current graph with the caller's credentials. " +
+      "If the graph or your access changes between pages, rows can move across offsets and appear twice or be missed. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -3208,8 +3219,19 @@ export const dispatchToolSpecs = byOrderThenName([
       view: z
         .enum(READ_VIEWS)
         .describe(
-          "plan: read the Plan of the issue and of every issue under it in place of the issue: each plan task once, with its issue, in an order where a task follows the tasks it needs; each issue's start and done positions; the tasks of a cycle together and named as a cycle; and unscheduled tasks without a position. Name it with issue alone."
+          "plan: read the Plan of the issue and of every issue under it in place of the issue: each plan task once, with its issue, in an order where a task follows the tasks it needs; each issue's start and done positions; the tasks of a cycle together and named as a cycle; and unscheduled tasks without a position. " +
+            "backlinks: read only a page of the issue's Referenced by rows. Both views take a live issue named with --issue."
         )
+        .optional(),
+      limit: z
+        .number({ int: true, min: 1, max: MAX_ISSUE_BACKLINKS_LIMIT })
+        .describe(
+          `With --view backlinks, the maximum rows on this page, 1–${MAX_ISSUE_BACKLINKS_LIMIT}. Default ${DEFAULT_ISSUE_BACKLINKS_LIMIT}.`
+        )
+        .optional(),
+      offset: z
+        .number({ int: true, min: 0 })
+        .describe("With --view backlinks, the number of rows to skip. Default 0.")
         .optional(),
       as_of: asOfArgument(
         z,
