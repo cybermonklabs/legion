@@ -144,3 +144,110 @@ for (const newPage of [false, true]) {
     expect.soft(gets.some((url) => url.pathname === `/api/v1/issues/${later.key}`)).toBe(false);
   });
 }
+
+for (const newPage of [false, true]) {
+  const pageName = newPage ? "new" : "current";
+  // SLOW(>=2s): opens live branches and settles the reads after both reparenting writes.
+  test(`Children refreshes only the two affected branches after reparenting on the ${pageName} page @phone`, async ({
+    page,
+  }, testInfo) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const root = await createIssue({ project: "CORE", title: "Root issue" });
+    const source = await createIssue({ project: "CORE", parent: root.key, title: "Source branch" });
+    const unrelated = await createIssue({
+      project: "CORE",
+      parent: root.key,
+      title: "Unrelated branch",
+    });
+    const moved = await createIssue({ project: "CORE", parent: source.key, title: "Moved issue" });
+    await createIssue({
+      project: "CORE",
+      parent: source.key,
+      title: "Source branch keeps a child",
+    });
+    const leaf = await createIssue({
+      project: "CORE",
+      parent: unrelated.key,
+      title: "Unrelated leaf",
+    });
+
+    if (newPage) {
+      await page.goto("/settings");
+      await page
+        .getByRole("region", { name: "Preview" })
+        .getByRole("checkbox", { name: "New issue page", exact: true })
+        .check();
+    }
+    const traffic = await watchLoad(page);
+    const address = (key: string) => `a[href="/issues/${key}"]`;
+    const linkedRow = (key: string) => `li:has(> div > ${address(key)})`;
+    const rootRow = (key: string) =>
+      page.locator(
+        newPage
+          ? `[data-node-row][data-node-id="${key}"]`
+          : `#issue-children-panel > ul > ${linkedRow(key)}`
+      );
+    const treePath = `/api/v2/issues/${root.key}/tree`;
+    const reads = () =>
+      traffic.requests
+        .filter(({ method }) => method === "GET")
+        .map(({ path }) => new URL(path, "http://dispatch.local"))
+        .filter((url) => url.pathname === treePath && url.searchParams.get("kind") === "issue")
+        .map((url) => ({
+          branch: url.searchParams.get("branch") ?? root.key,
+          cursor: url.searchParams.get("cursor"),
+        }))
+        .sort((left, right) => left.branch.localeCompare(right.branch));
+
+    await page.goto(`/issues/${root.key}/children`);
+    await rootRow(source.key)
+      .getByRole("button", { name: `Show the children of ${source.key}`, exact: true })
+      .click();
+    const nested = rootRow(source.key).locator(linkedRow(moved.key));
+    await expectNothingLater(page, traffic, () =>
+      expect(nested.locator(address(moved.key))).toBeVisible()
+    );
+    const unrelatedLeaf = rootRow(unrelated.key).locator(address(leaf.key));
+    await expect(unrelatedLeaf).toHaveCount(0);
+    traffic.reset();
+    await rootRow(unrelated.key)
+      .getByRole("button", { name: `Show the children of ${unrelated.key}`, exact: true })
+      .click();
+    await expectNothingLater(page, traffic, () => expect(unrelatedLeaf).toBeVisible());
+    expect(reads(), "opening the unrelated branch reads its first page").toEqual([
+      { branch: unrelated.key, cursor: null },
+    ]);
+    console.log(
+      `W16 unrelated branch ${testInfo.project.name} ${pageName} opened ${unrelated.key}`
+    );
+
+    const documentRoot = page.locator("html");
+    await documentRoot.evaluate((element) =>
+      element.setAttribute("data-outline-move", "same-document")
+    );
+    for (const destination of [root.key, source.key]) {
+      traffic.reset();
+      await patchIssue(moved.key, { parent: destination });
+      const atRoot = destination === root.key;
+      const next = atRoot ? rootRow(moved.key) : nested;
+      const previous = atRoot ? nested : rootRow(moved.key);
+      await expectNothingLater(page, traffic, async () => {
+        await expect(next.locator(address(moved.key))).toBeVisible();
+        await expect(previous).toHaveCount(0);
+      });
+      await expect(page.locator(address(moved.key))).toHaveCount(1);
+      await expect(documentRoot).toHaveAttribute("data-outline-move", "same-document");
+      await expect(unrelatedLeaf).toBeVisible();
+      const actual = reads();
+      console.log(
+        `W16 unrelated branch ${testInfo.project.name} ${pageName} moved to ${destination}: ${JSON.stringify(actual)}`
+      );
+      expect
+        .soft(actual, `moving to ${destination} refreshes only ${root.key} and ${source.key}`)
+        .toEqual([
+          { branch: root.key, cursor: null },
+          { branch: source.key, cursor: null },
+        ]);
+    }
+  });
+}
