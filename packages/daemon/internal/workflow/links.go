@@ -25,7 +25,7 @@ func sameLink(link record.PullRequestLink) func(record.PullRequestLink) bool {
 	}
 }
 
-func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, links []intake.PullRequestLink, queueReads bool) (bool, error) {
+func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, links []intake.PullRequestLink, queueReads, closingFold bool) (bool, error) {
 	before, err := e.store.PullRequestLinksOf(ctx, tx, issue.Key)
 	if err != nil {
 		return false, err
@@ -88,9 +88,14 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		}
 		name := prName(link.Repo, link.Number)
 		e.logOnCommit(ctx, "workflow: a link of an issue to a pull request moved to another issue", "from", holder.Key, "to", issue.Key, "pullRequest", name)
-		if _, err := e.judgeMergeWait(ctx, tx, holder.Key, nil, fmt.Sprintf("its link of %s moved to %s", name, issue.Key)); err != nil {
-			return false, err
+		if !closingFold {
+			if _, err := e.judgeMergeWait(ctx, tx, holder.Key, nil, fmt.Sprintf("its link of %s moved to %s", name, issue.Key)); err != nil {
+				return false, err
+			}
 		}
+	}
+	if closingFold {
+		return false, nil
 	}
 	for _, link := range added {
 		if err := e.linkAdded(ctx, tx, issue, link, queueReads); err != nil {

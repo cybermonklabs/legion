@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -40,11 +41,15 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, l
 	return true
 }
 
+func canReadFold(recorded record.Issue, issue intake.DispatchIssue) bool {
+	return issue.Status == record.DoneStatus && !claim.IsTreeRoot(recorded.Key, recorded.Tree)
+}
+
 func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, decides bool) (*intake.StatusChange, error) {
 	if !recorded.Behind(listed.Seq) {
 		return nil, nil
 	}
-	if !record.InWorkflow(recorded) && !decides {
+	if !record.InWorkflow(recorded) && !decides && !canReadFold(recorded, listed) {
 		if listed.Status == recorded.Status {
 			return nil, nil
 		}

@@ -161,7 +161,7 @@ export const issueFieldWrites = ({
         "include_children or unlink_children, the status change route checks it again at each " +
         "step, so another writer's event on the issue between steps stops the call at the next " +
         "step with 409 ISSUE_CHANGED, and the steps that committed before it stay, which the " +
-        "refusal names. expected_sequence never goes with reason or status done. " +
+        "refusal names. An ordinary close cannot use expected_sequence. A fold records its reason in the close and can use a sequence. " +
         "Change blocked-by links with dispatch issue blocker add and dispatch issue blocker remove. Status is one of " +
         `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
         "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
@@ -242,7 +242,13 @@ export const issueFieldWrites = ({
         reason: z
           .string()
           .describe(
-            `Required with status done, and only with it: why the issue is closing. Posted on the issue as a message before it closes. ${BODY_BLOCK_RULE}`
+            `Required with status done, and only with it: why the issue is closing. A fold records the reason on the close event. An ordinary close posts it as a message first. ${BODY_BLOCK_RULE}`
+          )
+          .optional(),
+        folded_into: z
+          .string()
+          .describe(
+            "The issue that carries the work of a cancelled child. With status done and reason, its current parent's proven architect records the fold without passing the child's checks."
           )
           .optional(),
         include_children: z

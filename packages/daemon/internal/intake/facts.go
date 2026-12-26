@@ -96,6 +96,8 @@ type DispatchIssue struct {
 
 	StatusChanged bool
 
+	FoldedCloseSeq int64
+
 	LabelSetter string
 
 	OutdatedBy int64

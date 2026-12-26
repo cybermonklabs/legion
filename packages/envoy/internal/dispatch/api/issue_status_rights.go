@@ -109,6 +109,9 @@ func readChildStatusScope(ctx context.Context, q queryer, key string, parent *st
 }
 
 func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, provenSessions bool, labels *[]string, attribute bool) (statusAuthorization, error) {
+	if step.fold {
+		return authorizeChildFold(ctx, q, writer, step)
+	}
 	changesStatus, changesParent := step.changesStatus(), step.changesParent()
 	listed := changesStatus && s.deps.ParentStatusRule.holds(step.project)
 	proven := provenSessions && (changesStatus || changesParent)

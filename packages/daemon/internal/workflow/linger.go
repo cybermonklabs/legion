@@ -27,25 +27,51 @@ func (e *Engine) leaveCutting(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return e.dropUnreadRows(ctx, tx, issue.Key, status)
 }
 
-func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
-	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
-	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != "done" {
-		if err := e.store.EndTreeFlowRuns(ctx, tx, issue, e.now(), status); err != nil {
+func (e *Engine) leaveFoldedChild(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	const status = record.DoneStatus
+	left, err := e.observedIssue(ctx, tx, issue, fact)
+	if err != nil {
+		return err
+	}
+	if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
+		return err
+	}
+	if err := e.endIssueWork(ctx, tx, &left, status); err != nil {
+		return err
+	}
+	stored, err := storedWaitOf(left)
+	if err != nil {
+		return err
+	}
+	now := e.now()
+	stored.Closed, stored.ClosedAtSeq = &now, fact.FoldedCloseSeq
+	if err := putStoredWait(&left, stored); err != nil {
+		return err
+	}
+	left.Status, left.NextChange = status, 0
+	if err := e.endTaskWithLeave(ctx, tx, &left, "cancelled"); err != nil {
+		return err
+	}
+	if err := e.everyClaim(ctx, tx, issue, "issue_close", true, fmt.Sprintf("%s was folded into another issue", issue.Key)); err != nil {
+		return err
+	}
+	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	if err != nil {
+		return err
+	}
+	if root != nil {
+		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{
+			Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun(),
+		}); err != nil {
 			return err
 		}
-	} else if err := e.store.EndFlowRun(ctx, tx, issue, e.now(), status); err != nil {
-		return err
 	}
-	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
-		return err
-	}
-	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
-		return fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
-	}
-	if err := e.untellUnresumedChanges(ctx, tx, issue); err != nil {
-		return err
-	}
-	if err := e.clearForwardReads(ctx, tx, issue.Key, nil); err != nil {
+	return e.dropUnreadRows(ctx, tx, issue.Key, status)
+}
+
+func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
+	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
+	if err := e.endIssueWork(ctx, tx, &issue, status); err != nil {
 		return err
 	}
 	if err := e.closeCheckOfARunThatLeft(ctx, tx, issue, status); err != nil {
@@ -255,6 +281,26 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	return e.openChecksIfMerged(ctx, tx, issue, merges, lingers)
+}
+
+func (e *Engine) endIssueWork(ctx context.Context, tx pgx.Tx, issue *record.Issue, status string) error {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != record.DoneStatus {
+		if err := e.store.EndTreeFlowRuns(ctx, tx, *issue, e.now(), status); err != nil {
+			return err
+		}
+	} else if err := e.store.EndFlowRun(ctx, tx, *issue, e.now(), status); err != nil {
+		return err
+	}
+	if err := e.endSlotBinding(ctx, tx, issue); err != nil {
+		return err
+	}
+	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
+		return fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
+	}
+	if err := e.untellUnresumedChanges(ctx, tx, *issue); err != nil {
+		return err
+	}
+	return e.clearForwardReads(ctx, tx, issue.Key, nil)
 }
 
 func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status string) error {

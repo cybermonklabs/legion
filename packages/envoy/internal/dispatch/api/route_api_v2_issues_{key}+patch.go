@@ -35,6 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"or an empty artifact_id, and refuse_open_foreign_children beside any other status, are "+
 			"400 INVALID_ISSUE. "+
 			limitedAssigneeDescription+
+			issueFoldDescription+
 			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
 			"non-null needs or blocked_by, and a key in both, or a write that would leave the issue more than %d links, is 400 "+

@@ -1,0 +1,5 @@
+kind: Added
+body: Use `dispatch issue-update --status done --folded-into <carrier> --reason '<why>'` to cancel a child whose remaining work moved. Dispatch records the fold and reason in the same write.
+time: 2026-12-26T04:16:06Z
+custom:
+    Issue: INFRA-3570

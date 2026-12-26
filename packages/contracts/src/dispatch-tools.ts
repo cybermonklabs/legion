@@ -498,6 +498,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "priority",
   "assignee",
   "external_links",
+  "folded_into",
   "remove_external_link",
   "route",
   "parent",
@@ -559,6 +560,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
   const input = value as {
     readonly status?: unknown;
     readonly reason?: unknown;
+    readonly folded_into?: unknown;
     readonly expected_sequence?: unknown;
     readonly title?: unknown;
     readonly labels?: unknown;
@@ -581,7 +583,12 @@ function issueUpdateProblem(value: unknown): string | undefined {
   const broken = brokenParts([
     [reasonProblem === undefined, reasonProblem ?? ""],
     [
+      input.folded_into === undefined || input.status === "done",
+      "folded_into goes only with status done.",
+    ],
+    [
       input.expected_sequence === undefined ||
+        input.folded_into !== undefined ||
         (input.reason === undefined && input.status !== "done"),
       ISSUE_UPDATE_FENCE_REFUSAL,
     ],

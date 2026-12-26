@@ -2541,14 +2541,17 @@ type OpeningGitHubReference struct {
 }
 
 const (
-	IssueCloseVerified = "verified"
-	IssueCloseOrdinary = "ordinary"
+	IssueCloseVerified  = "verified"
+	IssueCloseOrdinary  = "ordinary"
+	IssueCloseCancelled = "cancelled"
 )
 
 type IssueCloseMark struct {
 	Disposition string  `json:"disposition"`
 	RequestID   *string `json:"request_id"`
 	Actor       Actor   `json:"actor"`
+	FoldedInto  string  `json:"folded_into,omitempty"`
+	Reason      string  `json:"reason,omitempty"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between

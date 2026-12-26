@@ -65,12 +65,15 @@ type issueCloseBlocker struct {
 }
 
 type issueCloseState struct {
-	Issue       string              `json:"issue"`
-	Revision    int64               `json:"revision" minimum:"0"`
-	State       string              `json:"state" enum:"open,closed"`
-	Blockers    []issueCloseBlocker `json:"blockers" nullable:"false"`
-	Disposition *string             `json:"disposition" enum:"verified,ordinary"`
-	Request     *issueCloseRecord   `json:"request"`
+	Issue         string              `json:"issue"`
+	Revision      int64               `json:"revision" minimum:"0"`
+	State         string              `json:"state" enum:"open,closed"`
+	Blockers      []issueCloseBlocker `json:"blockers" nullable:"false"`
+	Disposition   *string             `json:"disposition" enum:"verified,ordinary,cancelled"`
+	CloseSequence int64               `json:"close_sequence,omitempty" minimum:"1"`
+	FoldedInto    string              `json:"folded_into,omitempty"`
+	Reason        string              `json:"reason,omitempty"`
+	Request       *issueCloseRecord   `json:"request"`
 }
 
 var (

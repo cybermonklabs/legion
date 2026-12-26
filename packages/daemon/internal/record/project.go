@@ -42,15 +42,14 @@ func LeftWorkflowForGood(status string) bool {
 	return status == DoneStatus || status == "triage" || status == "icebox"
 }
 
-const EndChildRule = "End a child with your own status write in Dispatch. " +
-	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
-	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
-	"For a fold, name the carrier in the reason: the issue that carries the work. " +
-	"Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+const EndChildRule = "The child's managing architect records a fold in Dispatch. " +
+	"From the current parent's proven session, run dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>'. " +
+	"The carrier is the issue that takes over the work. The fold leaves the child's check results and open defects as recorded. " +
+	"Before the fold, move each issue that is blocked_by the child onto the carrier: " +
 	"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
 	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
 	"Before done on a running child, have its worker push the work that the carrier needs. " +
-	"Done stops workers the close does not keep. " +
+	"A fold ends the child's remaining work. An ordinary close can keep workers. " +
 	"It keeps the agent and session of a retro it starts or finds open. " +
 	"A merged child's production-check worker is also kept. " +
 	"The pod stays while an agent it keeps still needs it. " +

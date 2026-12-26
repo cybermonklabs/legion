@@ -6014,6 +6014,7 @@ describe("executeDispatchTool", () => {
           title: "x",
           status: closedAt === null ? "retro" : "done",
           closed_at: closedAt,
+          last_seq: 31,
           labels: [],
           route: null,
           external_links: [],
@@ -6032,10 +6033,15 @@ describe("executeDispatchTool", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-  const closeCall = (fetchImpl: typeof fetch) =>
+  const closeCall = (fetchImpl: typeof fetch, folded_into?: string) =>
     executeDispatchTool({
       tool: "dispatch_issue_update",
-      args: { issue: "ACME-175", status: "done", reason: "Shipped in owner/repo#7." },
+      args: {
+        issue: "ACME-175",
+        status: "done",
+        reason: "Shipped in owner/repo#7.",
+        ...(folded_into === undefined ? {} : { folded_into }),
+      },
       cwd: "/workspace",
       host: "omp",
       sessionId: "session-42",
@@ -6045,6 +6051,28 @@ describe("executeDispatchTool", () => {
       fetchImpl,
       writeRetry,
     });
+
+  test("a fold retry sends the target and reason in the same PATCH", async () => {
+    const server = closingServer(
+      {
+        message: () => {
+          throw new Error("a fold posted a separate reason message");
+        },
+        patch: () =>
+          response({ key: "ACME-175", title: "x", status: "done", labels: [], route: null }),
+      },
+      "2026-12-26T00:00:00Z"
+    );
+    const result = await closeCall(server.fetchImpl, "ACME-176");
+    expect(server.requests.map(({ method }) => method)).toEqual(["GET", "PATCH"]);
+    expect(server.requests[1]?.body).toMatchObject({
+      status: "done",
+      folded_into: "ACME-176",
+      fold_reason: "Shipped in owner/repo#7.",
+      expected_sequence: 31,
+    });
+    expect(result.text).toContain("folded into dispatch://ACME-176");
+  });
 
   test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {
     const server = closingServer({

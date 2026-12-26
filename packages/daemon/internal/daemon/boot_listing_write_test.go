@@ -770,3 +770,211 @@ func TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary(t *testing.T) 
 		}
 	})
 }
+
+func committedFoldEvent() json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"id":3,"issue_key":%q,"seq":3,"type":"issue.closed","notify":true,`+
+		`"actor":{"kind":"session","id":"former-parent-architect","proven":true},`+
+		`"payload":{"key":%q,"status":"done","title":%q,"parent":%q,"rank":"B","resolved_repo":"acme/widgets",`+
+		`"close":{"disposition":"cancelled","folded_into":%q,"reason":"The parent carries the remaining work.",`+
+		`"actor":{"kind":"session","id":"former-parent-architect","proven":true},"request_id":null}}}`,
+		writeChild, writeChild, writeChild, writeRoot, writeRoot))
+}
+
+func TestBootProjectsARecordedFoldWithoutAnotherCloseReceipt(t *testing.T) {
+	t.Parallel()
+	fold := committedFoldEvent()
+	withheld := json.RawMessage(strings.Replace(string(fold),
+		fmt.Sprintf(`"folded_into":%q,"reason":"The parent carries the remaining work.",`, writeRoot), "", 1))
+	if string(withheld) == string(fold) {
+		t.Fatal("the restricted reader's event still has the receiving issue and reason")
+	}
+	for _, fixture := range []struct {
+		name   string
+		status string
+		event  json.RawMessage
+	}{
+		{"recorded in progress", "in_progress", fold},
+		{"done status already observed", record.DoneStatus, fold},
+		{"receiving issue hidden from the daemon", record.DoneStatus, withheld},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			events := []json.RawMessage{commentEvent(2), fixture.event, editEvent(4, "person", record.DoneStatus)}
+			w, client, _ := writeBoard(t, record.DoneStatus, 4, events, nil)
+			check, task, defect := seedChildAwaitingFold(t, w, fixture.status)
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatalf("reconcile folded close: %v", err)
+			}
+			if client.logReads[writeChild] != 1 {
+				t.Fatalf("listing read %d child event logs, want one", client.logReads[writeChild])
+			}
+			requireFoldedChild(t, w, 4, check, task, defect)
+		})
+	}
+}
+
+func TestLiveProjectsARecordedFoldAfterTheActorLeaves(t *testing.T) {
+	t.Parallel()
+	w, _, _ := writeBoard(t, record.DoneStatus, 4, nil, nil)
+	check, task, defect := seedChildAwaitingFold(t, w, record.DoneStatus)
+	for i, raw := range []json.RawMessage{
+		committedFoldEvent(), liveChildStatusEvent(4, "person", record.DoneStatus, "title"), committedFoldEvent(),
+	} {
+		fact, _, err := intake.DecodeDispatchEvent("CAPTURE", writeChild, raw)
+		if err != nil {
+			t.Fatalf("decode event: %v", err)
+		}
+		if _, err := intake.ApplyFact(t.Context(), w.pool, "dispatch", fmt.Sprintf("fold-%d", i), fact, w.handlers...); err != nil {
+			t.Fatalf("apply event: %v", err)
+		}
+	}
+	requireFoldedChild(t, w, 4, check, task, defect)
+}
+
+func TestALaterEditProjectsTheFoldBeforeItsNotificationArrives(t *testing.T) {
+	t.Parallel()
+	edit := liveChildStatusEvent(4, "person", record.DoneStatus, "external_links")
+	events := []json.RawMessage{commentEvent(2), committedFoldEvent(), edit}
+	w, client, _ := writeBoard(t, record.DoneStatus, 4, events, nil)
+	check, task, defect := seedChildAwaitingFold(t, w, "in_progress")
+	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.ReplacePullRequestLinks(ctx, tx, writeChild,
+			[]record.PullRequestLink{{Issue: writeChild, Repo: "acme/widgets", Number: 41}}); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, record.PullRequest{
+			Issue: writeChild, Repo: "acme/widgets", Number: 41, Branch: "off-task-branch", HeadSHA: "head-41",
+			State: record.PullRequestOpen,
+		})
+	})
+	for i, raw := range []json.RawMessage{edit, committedFoldEvent()} {
+		fact, _, err := intake.DecodeDispatchEvent("CAPTURE", writeChild, raw)
+		if err != nil {
+			t.Fatalf("decode event: %v", err)
+		}
+		prepared, err := w.prepareRepository(t.Context(), fact.(intake.DispatchIssue))
+		if err != nil {
+			t.Fatalf("prepare event: %v", err)
+		}
+		if _, err := intake.ApplyFact(t.Context(), w.pool, "dispatch", fmt.Sprintf("reordered-fold-%d", i), prepared, w.handlers...); err != nil {
+			t.Fatalf("apply event: %v", err)
+		}
+	}
+	if client.logReads[writeChild] != 1 {
+		t.Fatalf("a later edit triggered %d child event reads, want one", client.logReads[writeChild])
+	}
+	requireFoldedChild(t, w, 4, check, task, defect)
+	if err := store.Transact(t.Context(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		links, err := w.records.PullRequestLinksOf(ctx, tx, writeChild)
+		if err == nil && len(links) != 0 {
+			return fmt.Errorf("the fold lost the later edit removing the child's links: %+v", links)
+		}
+		if err != nil {
+			return err
+		}
+		pr, err := w.records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 41)
+		if err == nil && pr != nil {
+			return fmt.Errorf("the unlinked off-task pull request is still attributed to %s", pr.Issue)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedChildAwaitingFold(t *testing.T, w *workflowRuntime, status string) (record.WaitCheck, record.PlanTask, int64) {
+	t.Helper()
+	child := readIssue(t, w.pool, writeChild)
+	if child == nil || child.Phase != phase.Planning || child.NextChange == 0 {
+		t.Fatalf("expected a running child before the fold: %+v", child)
+	}
+	check := record.WaitCheck{ID: "remaining-check", When: "after_merge", Answer: "no", Reason: "no_result"}
+	wait, err := json.Marshal(record.StoredWait{Entered: catchUpClock(), Checks: []record.WaitCheck{check}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child.CloseWait, child.Status = wait, status
+	if status == record.DoneStatus {
+		child.DispatchStatus = status
+	}
+	putOutboxIssue(t, w.pool, w.records, *child)
+	var task record.PlanTask
+	var defect int64
+	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		plan, err := records.Plan(ctx, tx, child.Key, child.Generation)
+		if err != nil {
+			return err
+		}
+		if plan == nil || len(plan.Tasks) != 1 || plan.Tasks[0].State != record.TaskRunning {
+			return fmt.Errorf("want one running child task, got %+v", plan)
+		}
+		task = plan.Tasks[0]
+		defect, err = records.PutDefect(ctx, tx, record.Defect{
+			Issue: child.Key, Generation: child.Generation, Kind: record.DefectKindCheck,
+			Check: check.ID, Result: "failed-result", Text: "A previous result failed this check.", ReportedAt: catchUpClock(),
+		})
+		return err
+	})
+	return check, task, defect
+}
+
+func requireFoldedChild(t *testing.T, w *workflowRuntime, seq int64, check record.WaitCheck, before record.PlanTask, defect int64) {
+	t.Helper()
+	ctx := t.Context()
+	child := readIssue(t, w.pool, writeChild)
+	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.DispatchStatus != record.DoneStatus ||
+		child.LastDispatchSeq != seq || child.NextChange != 0 || child.ClosedOnChecksAt != nil {
+		t.Fatalf("projected child = %+v, want done at %d without a check-based close or open change", child, seq)
+	}
+	var saved record.StoredWait
+	if err := json.Unmarshal(child.CloseWait, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Closed == nil || saved.ClosedAtSeq != 3 || len(saved.Checks) != 1 || saved.Checks[0] != check {
+		t.Fatalf("the folded child's final wait is %+v, want ended at the close sequence 3 with the unfinished check intact", saved)
+	}
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		plan, err := w.records.Plan(ctx, tx, child.Key, child.Generation)
+		if err != nil {
+			return err
+		}
+		if plan == nil {
+			return fmt.Errorf("the folded child lost its plan")
+		}
+		task, ok := plan.TaskOf(before.Task)
+		if !ok || task.State != record.TaskLeft || task.Place != before.Place || task.Branch != before.Branch {
+			return fmt.Errorf("folded task = %+v, want %s left at %+v with branch %q", task, before.Task, before.Place, before.Branch)
+		}
+		defects, err := w.records.OpenDefects(ctx, tx, child.Key)
+		if err != nil {
+			return err
+		}
+		if len(defects) != 1 || defects[0].ID != defect {
+			return fmt.Errorf("open defects = %+v, want original defect %d", defects, defect)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	parent := readIssue(t, w.pool, writeRoot)
+	var holdsSlot bool
+	if err := w.pool.QueryRow(ctx, `select exists (select from slots where issue = $1)`, writeRoot).Scan(&holdsSlot); err != nil {
+		t.Fatal(err)
+	}
+	if parent == nil || parent.Phase != phase.Implementing || parent.Status != "in_progress" || !holdsSlot {
+		t.Fatalf("parent = %+v, holds slot = %t, want the existing implementing run and slot", parent, holdsSlot)
+	}
+	var statusWrites, receipts, launches int
+	if err := w.pool.QueryRow(ctx, `select
+		count(*) filter (where kind = $2),
+		count(*) filter (where (kind = $3 and payload->>'body' like '%before the checks of its goal closed it%')
+			or (kind = $4 and payload->>'kind' = 'child-closed')),
+		count(*) filter (where kind in ($5, $6) or (kind = $7 and payload->>'op' = 'start'))
+		from outbox where issue = $1`, writeChild, string(record.OutboxKindDispatchStatus),
+		string(record.OutboxKindDispatchMessage), string(record.OutboxKindNotice), string(record.OutboxKindCheckLook),
+		string(record.OutboxKindRetroBound), string(record.OutboxKindSupervise)).Scan(&statusWrites, &receipts, &launches); err != nil {
+		t.Fatal(err)
+	}
+	if statusWrites != 0 || receipts != 0 || launches != 0 {
+		t.Fatalf("fold queued %d status writes, %d ordinary close receipts and %d follow-up launches, want zero of each", statusWrites, receipts, launches)
+	}
+}

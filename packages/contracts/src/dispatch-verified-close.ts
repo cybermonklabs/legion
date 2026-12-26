@@ -67,18 +67,23 @@ export const VerifiedCloseStateSchema = z.object({
   revision,
   state: z.enum(["open", "closed"]),
   blockers: z.array(blocker),
-  disposition: z.enum(["verified", "ordinary"]).nullable(),
+  disposition: z.enum(["verified", "ordinary", "cancelled"]).nullable(),
+  close_sequence: revision.optional(),
+  folded_into: key.optional(),
+  reason: z.string().optional(),
   request: VerifiedCloseRecordSchema.nullable(),
 });
 
 /**
  * The `close` member of an `issue.closed` event: `verified` for a close Dispatch's verified close
- * committed, named by its request, and `ordinary` for any other done write.
+ * committed, `cancelled` for a reasoned child fold, and `ordinary` for other done writes.
  */
 export const IssueClosedDispositionSchema = z.object({
-  disposition: z.enum(["verified", "ordinary"]),
+  disposition: z.enum(["verified", "ordinary", "cancelled"]),
   request_id: z.uuid().nullable(),
   actor,
+  folded_into: key.optional(),
+  reason: z.string().optional(),
 });
 
 /**

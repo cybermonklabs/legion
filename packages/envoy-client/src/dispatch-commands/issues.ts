@@ -95,7 +95,7 @@ function linksWithout<Link extends { readonly url: string }>(
   return remaining;
 }
 
-function removalFence(issueKey: string, before: IssueDetails): number {
+function issueRevisionFence(issueKey: string, before: IssueDetails): number {
   if (Number.isSafeInteger(before.last_seq) && before.last_seq >= 1) return before.last_seq;
   throw new Error(
     `Dispatch read ${issueKey} without a valid last_seq. Nothing was sent. Upgrade the server or use ${fieldFlag("dispatch_issue_update", "expected_sequence")} from your own read.`
@@ -261,6 +261,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const issueKey = issue();
   const status = optionalString(args, "status");
   const reason = optionalString(args, "reason");
+  const foldedInto = optionalString(args, "folded_into");
   const title = optionalString(args, "title");
   const route = optionalString(args, "route");
   const parent = optionalNullableString(args, "parent");
@@ -295,14 +296,15 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ? undefined
       : linksWithout(issueKey, existingLinks, removeExternalLink);
   const fence =
-    removeExternalLink === undefined
-      ? expectedSequence
-      : (expectedSequence ?? removalFence(issueKey, before));
+    expectedSequence ??
+    (foldedInto !== undefined || removeExternalLink !== undefined
+      ? issueRevisionFence(issueKey, before)
+      : undefined);
   const advancesWrite =
     advances === undefined
       ? undefined
       : { advances, ...defined("advances_revision", advancesRevision) };
-  if (status === "done" && typeof before.closed_at === "string") {
+  if (status === "done" && foldedInto === undefined && typeof before.closed_at === "string") {
     throw refusalWithCode(
       new DispatchServiceError("ISSUE_CLOSED", 409, "issue is closed"),
       `${issueKey} closed at ${before.closed_at}, so the reason was not posted and the close was not sent`
@@ -312,7 +314,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
   if (issuesBefore !== undefined && reason !== undefined) await checkStatusChange(context, options);
   let closingNote: ClosingNote | undefined;
-  if (reason !== undefined) {
+  if (reason !== undefined && foldedInto === undefined) {
     try {
       const message = await client.message(issueKey, { body: reason, actor });
       closingNote = {
@@ -358,6 +360,8 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   try {
     after = await client.updateIssue(issueKey, {
       ...(status === undefined ? {} : { status }),
+      ...defined("folded_into", foldedInto),
+      ...defined("fold_reason", foldedInto === undefined ? undefined : reason),
       ...(title === undefined ? {} : { title }),
       ...(labels === undefined ? {} : { labels }),
       ...(labelsAdd === undefined ? {} : { labels_add: labelsAdd }),
@@ -409,6 +413,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ? []
       : [`reason posted as message ${closingNote.id} (${closingNote.ref})`]),
     ...(status === undefined ? [] : [`status ${before.status} -> ${after.status}`]),
+    ...(foldedInto === undefined ? [] : [`folded into dispatch://${foldedInto}`]),
     ...(title === undefined ? [] : [`title "${after.title}"`]),
     ...(labels === undefined && labelsAdd === undefined
       ? []

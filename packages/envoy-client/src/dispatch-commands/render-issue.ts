@@ -492,8 +492,14 @@ function eventHead(event: DispatchEvent): string | undefined {
         : `${head} · forced past ${forced.past.join(", ")}`;
     }
     case "issue.updated":
-    case "issue.closed":
       return `status ${event.payload.status}`;
+    case "issue.closed": {
+      const close = event.payload.close;
+      if (close?.disposition === "cancelled" && close.folded_into !== undefined) {
+        return `status ${event.payload.status} · folded into dispatch://${close.folded_into}`;
+      }
+      return `status ${event.payload.status}`;
+    }
     case "issue.pull_request_attribution_changed": {
       const { repo, number, from, to, source, reason } = event.payload;
       return `Pull request ${repo}#${number} moved from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;
