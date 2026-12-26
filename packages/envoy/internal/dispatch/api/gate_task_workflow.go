@@ -43,11 +43,11 @@ func taskMergeProducer(w *workflowstore.TaskWorkflow, repo string, number int) *
 			continue
 		}
 		selected := w.Plan.TaskByKey(a.TaskKey)
-		if selected == nil {
+		if selected == nil || !a.Definition.ProducesWork() && (selected.Merges == nil || !*selected.Merges) {
 			continue
 		}
 		merges := w.SeparatelyMerges(*selected)
-		if !merges && (!a.Definition.ProducesWork() || a.Report.PullRequest == nil) {
+		if !merges && a.Report.PullRequest == nil {
 			continue
 		}
 		if producer != nil {
@@ -302,7 +302,7 @@ func hasJoinedMerge(w *workflowstore.TaskWorkflow) bool {
 	}
 	return slices.ContainsFunc(w.Plan.Tasks, func(task workflowstore.PlanTask) bool {
 		source := w.TaskResultAttempt(w.Slot(task.TaskKey()))
-		return source != nil && source.Definition.ProducesWork() && w.SeparatelyMerges(source.Definition) &&
+		return source != nil && source.Definition.ProducesWork() && w.SeparatelyMerges(task) &&
 			!source.Delivered && len(w.MergeContributors(source)) > 1
 	})
 }

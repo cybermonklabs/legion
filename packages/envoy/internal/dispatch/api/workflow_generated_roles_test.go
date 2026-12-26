@@ -724,10 +724,15 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 		":::plan_task{#join}\nJoin the work.\n:::\n\n:::plan_task{#review}\nReview the work.\n:::\n\n"+
 			":::plan_task{#other}\nPrepare the other work.\n:::\n")
 	planID := uuid.NewString()
+	reviewToProducer := false
 	selectPlan := func(version int, reviewMerges bool) {
 		t.Helper()
 		reviewTask := reviewOfJoin("review")
 		reviewTask["merges"] = reviewMerges
+		if reviewToProducer {
+			reviewTask["role"] = "implementer"
+			delete(reviewTask, "merges")
+		}
 		wantStatus(t, "select the owner plan", f.call(t, http.MethodPut, "/plans/"+planID, f.daemon, map[string]any{
 			"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": version,
 			"tasks": []map[string]any{joinedTask(), reviewTask, {"id": "other", "role": "implementer", "merges": false}},
@@ -791,6 +796,10 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 	if standing := taskAttemptIn(t, f.workflow(t), review); !standing.PassStands || standing.Report == nil || standing.Report.ID != originalReview.ID {
 		t.Fatalf("reselection replaced the original exact review: %+v", standing)
 	}
+	editToVersion(t, f.handler, doc.ID, 4, map[string]any{"op": "replace", "find": "Review the work.", "with": "Keep the original independent result."})
+	reviewToProducer = true
+	selectPlan(4, false)
+	requireGatePass("after relabeling the original review with no authored output")
 
 	other := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), "other"))
 	otherWorker := f.worker(t, "session-other-producer")

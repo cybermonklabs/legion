@@ -49,6 +49,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 		advanceBase   bool
 		pendingTester bool
 		stalePlan     bool
+		promotedMerge bool
 		directOnly    bool
 		headChange    string
 		wantFailing   []string
@@ -58,6 +59,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "complete_join", joinRunner: true, wantCarries: 5},
+		{name: "completed_join_promoted_to_merge", joinRunner: true, promotedMerge: true, wantCarries: 5},
 		{name: "pending_runner_tester", joinRunner: true, pendingTester: true, wantCarries: 5},
 		{name: "stale_plan_version", joinRunner: true, stalePlan: true, directOnly: true},
 		{name: "retargeted_base_ref", joinRunner: true, directOnly: true},
@@ -71,7 +73,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 		{name: "forward_merge_with_replaced_runner_input", joinRunner: true, directOnly: true, wantCarries: 5},
 	}
 	for _, tc := range cases {
-		if tc.pendingTester && !settleWithoutBot || tc.directOnly && settleWithoutBot {
+		if (tc.pendingTester || tc.promotedMerge) && !settleWithoutBot || tc.directOnly && settleWithoutBot {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
@@ -194,6 +196,9 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				reviewOfJoin("final-review"),
 				{"id": "accept", "role": "acceptance", "needs": []string{"final-review"}},
 			}
+			if tc.promotedMerge {
+				tasks[4]["merges"] = false
+			}
 			const extraReview = "new-review"
 			var planMarkdown, planID, planArtifact string
 			selectPlan := func(version int, selectedTasks []map[string]any) model.PlanRecord {
@@ -210,7 +215,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				return selected
 			}
 			var firstPlan model.PlanRecord
-			if tc.stalePlan {
+			if tc.stalePlan || tc.promotedMerge {
 				for _, definition := range tasks {
 					id := definition["id"].(string)
 					planMarkdown += fmt.Sprintf(":::plan_task{#%s}\nComplete %s.\n:::\n\n", id, id)
@@ -362,9 +367,22 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				clearMarks("before owner acceptance")
 			}
 			accept := run("accept", owner, joinHead, joinPull, "")
+			if tc.promotedMerge {
+				before := taskAttemptIn(t, f.workflow(t), join.Run)
+				if before.Definition.Merges == nil || *before.Definition.Merges || before.Report == nil || before.Report.ID != join.ID ||
+					!before.PassStands {
+					t.Fatalf("first plan did not keep the original nonmerging completed join: %+v", before)
+				}
+				editToVersion(t, f.handler, planArtifact, 2, map[string]any{"op": "replace", "find": "Complete join.", "with": "Deliver the completed join."})
+				tasks[4] = withFields(tasks[4], map[string]any{"merges": true})
+				selected := selectPlan(2, tasks)
+				if selected.Tasks[4].BlockID != firstPlan.Tasks[4].BlockID || selected.Tasks[4].Merges == nil || !*selected.Tasks[4].Merges {
+					t.Fatalf("the newly merging plan task must retain its original block: %+v", selected.Tasks[4])
+				}
+			}
 			if settleWithoutBot {
 				if marks := dueMarks(); len(marks) == 0 {
-					t.Fatal("the owner receipt did not wake the existing check settler")
+					t.Fatal("neither owner acceptance nor selection of the newly merging task woke the check settler")
 				}
 			}
 			if tc.advanceBase {
@@ -1036,6 +1054,9 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 			}
 			assertCarries("after replay", joinHead, tc.wantCarries, wantReceipts)
 			assertMergers("after replay", 1)
+			if tc.promotedMerge {
+				return
+			}
 
 			if settleWithoutBot {
 				clearMarks("before advancing main")
