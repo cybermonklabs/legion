@@ -117,8 +117,12 @@ func (r releasedRun) step(t *testing.T, name string) releasedStep {
 }
 
 // deniedComplaints names everything that is not a retired route's refusal in what the released
-// client saw. An empty answer means the daemon turned the released client away at that route,
-// through the client's own typed error, and the client's own routeNotServed() agreed.
+// client saw. An empty answer means the daemon turned the released client away at that route with
+// the 410 INFRA-3570's owner ruled on, carrying the replacement its operator is to use instead.
+//
+// This asserted the unknown route's bare 404 until the owner chose the 410: a released binary
+// nobody can upgrade is exactly who the guidance is for, so the text reaching this client is the
+// promise, not the status alone.
 func deniedComplaints(step releasedStep, path string) []string {
 	var complaints []string
 	if step.OK {
@@ -127,17 +131,20 @@ func deniedComplaints(step releasedStep, path string) []string {
 	if step.Error != "LegionDaemonApiError" {
 		complaints = append(complaints, fmt.Sprintf("the client threw %s, want its own LegionDaemonApiError", step.Error))
 	}
-	if step.Status == nil || *step.Status != http.StatusNotFound {
-		complaints = append(complaints, fmt.Sprintf("status %s, want 404", shownValue(step.Status)))
+	if step.Status == nil || *step.Status != http.StatusGone {
+		complaints = append(complaints, fmt.Sprintf("status %s, want 410", shownValue(step.Status)))
 	}
-	if step.Code != nil {
-		complaints = append(complaints, fmt.Sprintf("the refusal carries code %q, want the unknown route's bare refusal", *step.Code))
+	if step.Code == nil || *step.Code != "ROUTE_REMOVED" {
+		complaints = append(complaints, fmt.Sprintf("the refusal carries code %s, want ROUTE_REMOVED", shownValue(step.Code)))
+	}
+	if !strings.Contains(step.Message, "dispatch ") && !strings.Contains(step.Message, "escalate") {
+		complaints = append(complaints, fmt.Sprintf("the refusal this client read, %q, names neither a dispatch command nor escalate, so its operator is told nothing to do instead", step.Message))
 	}
 	if step.RefusalShape == nil || !*step.RefusalShape {
 		complaints = append(complaints, fmt.Sprintf("refusalShape %s, want the daemon's refusal shape, which the client could read", shownValue(step.RefusalShape)))
 	}
-	if !step.RouteNotServed {
-		complaints = append(complaints, "the client's own routeNotServed() said this was not a retired route")
+	if step.RouteNotServed {
+		complaints = append(complaints, "the client's own routeNotServed() read this as an unserved route, which is what would swallow the guidance before an operator saw it")
 	}
 	if step.Sent == nil {
 		complaints = append(complaints, "the driver recorded no request for this call")
@@ -291,12 +298,21 @@ func TestTheReleasedV3522ClientMeetsTheRetiredRoutes(t *testing.T) {
 			t.Fatal("the candidate's route table is empty, so this check compared nothing")
 		}
 		gone, kept := unservedRoutes(named, served)
-		if !slices.Equal(gone, retiredFromTheReleasedClient) {
-			t.Errorf("of the %d routes the released client names, the candidate no longer serves %v; the retirement takes away %v and nothing else",
-				len(named), gone, retiredFromTheReleasedClient)
+		// The retirement leaves all three routes IN the table, answering 410 with their
+		// replacement, so a census of the table finds nothing missing: what the change takes away
+		// is the answer, not the registration. This asserted the three as absent while they were
+		// unregistered, which is the contract the owner replaced.
+		if len(gone) != 0 {
+			t.Errorf("of the %d routes the released client names, the candidate serves none of %v; the retirement changes an answer to 410 and takes no route out of the table",
+				len(named), gone)
 		}
-		t.Logf("the released client names %d routes of its own; the candidate serves %d of them, and the %d it does not are %v",
-			len(named), len(kept), len(gone), gone)
+		for _, path := range retiredFromTheReleasedClient {
+			if !served[path] {
+				t.Errorf("the candidate's table does not carry %s; the retirement registers it to answer 410 rather than dropping it, which is what carries the guidance to a client nobody can upgrade", path)
+			}
+		}
+		t.Logf("the released client names %d routes of its own; the candidate serves %d of them, with the %d retired ones answering 410 rather than leaving the table",
+			len(named), len(kept), len(retiredFromTheReleasedClient))
 
 		struck := maps.Clone(served)
 		delete(struck, kept[0])
