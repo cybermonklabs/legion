@@ -31,11 +31,14 @@ The three share one module, which pins their dependency versions, and one image;
   Before that minute, in the minute in which a reader dies and while no process runs, a span shows only as missing heartbeats, and a route lost between two servers of the hub shows in no line.
   Its lines are an interface under a schema name, which a deployment's alert policies and checks match: `cmd/audit-reader/README.md` is their one description, and a change of a key changes the name.
   A coverage heartbeat accounts the messages that preceded a PONG of the current connection, asked for after the minute, and those of a connection that a handover retired; an independent close before retirement writes its genuine gap instead, before the heartbeat where that gap starts before the minute ends.
+  Confirmed subscriptions waiting for adoption also contribute available events and drops before a minute is decided or they are closed; their lack of a coverage-proof obligation does not exempt accounting.
   A failed terminal fence leaves each minute unproved through final event and drop accounting and connection close, including a minute entered while that work waits.
+  Its diagnostics name only minutes that intersect that connection's actual current interval.
   This fence establishes the connection's preceding message prefix, not global publication or route completeness, and does not assume synchronized server and reader clocks.
   Duplicate protection for a completed overlap ends only after each surviving connection accounts its own proved or closed prefix; it collects no later unique IDs.
   Only a live, settled event with a readable answer qualifies a connection for reading; its delivery ID still contributes to overlap comparison when its answer cannot be read.
   Earned reading intervals survive a later independent close or terminal drain, even when output blocks before reconciliation.
+  Renewal uses the observed admission interval and JWT expiry precision to schedule conservatively early, and applies a limiting-token condition to the credential actually presented.
   A failed fence clears readiness and can leave both healthy-hub replicas unready, with the stop alert reporting unestablished coverage and a rollout unable to complete.
   `internal/jsaudit` says which audit events answer a write of a stream, for any reader of those events.
   Its harness links nats-server and stays out of the image.

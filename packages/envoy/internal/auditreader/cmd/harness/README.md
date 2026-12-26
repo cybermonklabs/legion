@@ -79,6 +79,7 @@ So a write line and its request agree on `client.user` and `identity`, on `verb`
 The harness asks again after an error or no answer to a snapshot or a restore, and after no answer to any other request, with a step for each time.
 An unsuccessful restore is followed by a cleanup delete before another attempt.
 Snapshot and restore failures after initial admission remain `error`, with their transfer phase and cause in `error`, not `none`.
-Initial and final API refusals retain their supplied error code.
+Initial, restore data-chunk and final API refusals retain their supplied error code.
+Failed snapshot terminal statuses remain admitted errors with their status and description, without an invented API error code.
 The test hub explicitly refuses session credentials; it admits only its configured services and static users.
 Each operation and readiness wait has a deadline; a failure names the request or reader that did not finish.

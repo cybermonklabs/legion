@@ -227,6 +227,79 @@ func requireFenceDiagnostic(t *testing.T, log *bytes.Buffer, connection *link, e
 
 func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 	t.Parallel()
+	t.Run("pending subscriptions account losses before adoption", func(t *testing.T) {
+		for _, mode := range []string{"drop", "no drop", "cancel pending"} {
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				d := drive(t)
+				d.config.Servers, d.config.Token, d.buffer = []string{d.url}, tokenText("test-token"), 1
+				d.dialled = make(chan dialled, 1)
+				before := d.link(t, "0s")
+				require.NoError(t, before.sub.Unsubscribe())
+				before.events = make(chan *nats.Msg, 1)
+				var err error
+				before.sub, err = before.conn.ChanSubscribe("$JS.EVENT.ADVISORY.API", before.events)
+				require.NoError(t, err)
+				require.NoError(t, before.flush())
+				d.current = before
+				d.reads(before, "3s", "INITIAL")
+				d.ledger.heartbeatFrom = noon
+				d.at, d.dialNext, before.lameDuck = at("55s"), time.Time{}, true
+				d.tend()
+				made := testwait.Receive(t, "the confirmed pending subscription", d.dialled)
+				require.NoError(t, made.err)
+				d.dialled <- made
+				after := made.link
+				t.Cleanup(after.close)
+				after.started, after.confirmed, after.checked = at("55s"), at("55s"), at("55s")
+				require.NoError(t, before.conn.Publish("$JS.EVENT.ADVISORY.API", audited("W", "$JS.API.STREAM.DELETE.W").Data))
+				require.NoError(t, after.flush())
+				first := testwait.Receive(t, "W on the current subscription", before.events)
+				d.ledger.out = advancingOutput{written: d.out, before: func() {
+					d.at = at("59s")
+					if mode != "no drop" {
+						require.NoError(t, before.conn.Publish("$JS.EVENT.ADVISORY.API", audited("V", "$JS.API.STREAM.DELETE.V").Data))
+						require.NoError(t, before.flush())
+						require.NoError(t, after.flush())
+						dropped, err := after.sub.Dropped()
+						require.NoError(t, err)
+						require.Equal(t, 1, dropped)
+						require.Len(t, before.events, 1)
+					}
+					d.at = at("61s")
+				}}
+				d.at = at("56s")
+				d.read(before, first)
+				d.ledger.out = d.out
+				if mode == "cancel pending" {
+					require.NoError(t, d.stop())
+					require.True(t, after.conn.IsClosed())
+					require.True(t, after.qualified.IsZero(), "disposal cannot qualify a pending link")
+				} else {
+					d.resume()
+				}
+				beats := d.out.lines(t, "heartbeat")
+				require.Len(t, beats, 1)
+				if mode == "no drop" {
+					require.Equal(t, float64(0), beats[0]["events_dropped"])
+					require.Empty(t, d.out.gaps(t))
+				} else {
+					require.Positive(t, beats[0]["events_dropped"])
+					gaps := d.out.lines(t, "gap")
+					require.NotEmpty(t, gaps)
+					require.Equal(t, at("55s").Format(time.RFC3339Nano), gaps[0]["start"])
+					require.Equal(t, at("60s").Format(time.RFC3339Nano), gaps[0]["end"])
+					for _, gap := range gaps {
+						require.Equal(t, causeDrop, gap["cause"])
+					}
+					require.Error(t, d.ledger.ready(d.at))
+				}
+				if mode != "no drop" {
+					require.Equal(t, 1, after.taken, "account W from the confirmed pending subscription")
+				}
+			})
+		}
+	})
 	t.Run("an unreadable answer cannot qualify before a readable successor", func(t *testing.T) {
 		for _, start := range []string{"startup", "reconnect"} {
 			t.Run(start, func(t *testing.T) {
@@ -339,7 +412,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 			peer.replies = [][]string{{row.id}}
 			peer.mu.Unlock()
 			d.at = at(row.clock)
-			d.tend(t.Context())
+			d.tend()
 			require.False(t, d.current.qualified.IsZero())
 			require.True(t, d.ledger.isReading())
 			if row.clock != "180.1s" {
@@ -371,7 +444,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 					d.read(d.current, testwait.Receive(t, "the first qualifying write", d.current.events))
 					d.resume()
 				} else {
-					d.tend(t.Context())
+					d.tend()
 				}
 				d.ledger.out = d.out
 				assert.Equal(t, qualified, d.ledger.readingSince)
@@ -379,7 +452,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 				assert.Error(t, d.ledger.ready(d.at))
 				d.receives(t, peer, "130s", "LATER_POSITIVE_MINUTE")
 				d.at = at("180s")
-				d.tend(t.Context())
+				d.tend()
 				want := []string{"12:02:00 to 12:03:00 read 1 dropped 0"}
 				if mode == "ordinary write" {
 					want = append([]string{"12:01:00 to 12:02:00 read 0 dropped 0"}, want...)
@@ -716,7 +789,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		d.read(replacement, testwait.Receive(t, "the replacement's blocked qualifying write", replacement.events))
 		d.ledger.out = d.out
 		d.current.closed <- closure{at: at("55s"), err: io.EOF}
-		d.tend(t.Context())
+		d.tend()
 		assert.Same(t, replacement, d.current)
 		assert.Equal(t, at("121s"), d.ledger.readingSince)
 		assert.Equal(t, []string{
@@ -727,11 +800,11 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		assert.Error(t, d.ledger.ready(d.at))
 		d.receives(t, nextPeer, "130s", "PARTIAL_MINUTE")
 		d.at = at("180s")
-		d.tend(t.Context())
+		d.tend()
 		assert.Error(t, d.ledger.ready(d.at))
 		d.receives(t, nextPeer, "190s", "WHOLE_MINUTE")
 		d.at = at("240s")
-		d.tend(t.Context())
+		d.tend()
 		assert.NoError(t, d.ledger.ready(d.at))
 		assert.Equal(t, []string{
 			"12:00:00 to 12:01:00 read 2 dropped 0",
@@ -760,10 +833,10 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		assert.Equal(t, []string{"disconnect 12:00:10 to 12:00:30"}, d.out.gaps(t))
 		assert.Error(t, d.ledger.ready(d.at))
 		d.at = at("60s")
-		d.tend(t.Context())
+		d.tend()
 		d.receives(t, nextPeer, "70s", "LATER_WHOLE_MINUTE")
 		d.at = at("120s")
-		d.tend(t.Context())
+		d.tend()
 		assert.Equal(t, []string{
 			"12:00:00 to 12:01:00 read 2 dropped 0",
 			"12:01:00 to 12:02:00 read 1 dropped 0",
@@ -789,15 +862,15 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		d.at = at("55s")
 		closed.at = d.at
 		d.lose(closed)
-		d.tend(t.Context())
+		d.tend()
 		require.Same(t, replacement, d.current)
 		require.Equal(t, []string{"disconnect 12:00:03 to 12:00:55"}, d.out.gaps(t))
 		require.Error(t, d.ledger.ready(d.at))
 		d.at = at("60s")
-		d.tend(t.Context())
+		d.tend()
 		d.receives(t, nextPeer, "61s", "LATER_MINUTE")
 		d.at = at("120s")
-		d.tend(t.Context())
+		d.tend()
 		require.Equal(t, []string{
 			"12:00:00 to 12:01:00 read 2 dropped 0",
 			"12:01:00 to 12:02:00 read 1 dropped 0",
@@ -1156,6 +1229,48 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 
 func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 	t.Parallel()
+	t.Run("terminal diagnostics start within the promoted current interval", func(t *testing.T) {
+		for _, promoted := range []string{"58s", "61s"} {
+			t.Run(promoted, func(t *testing.T) {
+				t.Parallel()
+				d, peer, log := fenceDriven(t)
+				d.receives(t, peer, "10s", "INITIAL")
+				replacement, nextPeer := newFenceLink(t, 8)
+				d.adopt(dialled{link: replacement})
+				old := d.current
+				peer.send("QUEUED")
+				require.NoError(t, old.flush())
+				peer.mu.Lock()
+				peer.closeAt = at("56s")
+				err := peer.conn.Close()
+				peer.mu.Unlock()
+				require.NoError(t, err)
+				closed := testwait.Receive(t, "A's independent close", old.closed)
+				old.closed <- closed
+				nextPeer.block()
+				d.ledger.out = advancingOutput{written: d.out, before: func() { d.at = at(promoted) }}
+				d.now = func() time.Time {
+					if replacement.conn.IsClosed() {
+						return at("63s")
+					}
+					return d.at
+				}
+				d.at = at("59s")
+				if promoted == "58s" {
+					d.at = at("57s")
+				}
+				require.NoError(t, d.stop())
+				require.Equal(t, at(promoted), replacement.currentSince)
+				ends := []time.Time{at("120s")}
+				if promoted == "58s" {
+					ends = append([]time.Time{at("60s")}, ends...)
+				}
+				requireFenceDiagnostic(t, log, replacement, ends, "terminal", "timeout")
+				require.Empty(t, d.out.heartbeats(t))
+				require.Error(t, d.ledger.ready(d.now()))
+			})
+		}
+	})
 	t.Run("an unreadable comparison keeps delivery progress separate from qualification", func(t *testing.T) {
 		for _, mode := range []string{"only unreadable answers", "old first readable answer is terminal"} {
 			t.Run(mode, func(t *testing.T) {
@@ -1181,7 +1296,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 				assert.True(t, old.earned.IsZero())
 				assert.True(t, replacement.qualified.IsZero())
 				d.at = at("32s")
-				d.tend(t.Context())
+				d.tend()
 				require.Same(t, old, d.current, "an unreadable comparison cannot retire the old connection")
 				require.Same(t, replacement, d.next)
 				require.False(t, old.conn.IsClosed())
@@ -1190,7 +1305,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 				wantHeartbeats, wantWrites := []string{"12:02:00 to 12:03:00 read 1 dropped 0"}, 2
 				if mode == "only unreadable answers" {
 					d.at = at("60s")
-					d.tend(t.Context())
+					d.tend()
 					require.Same(t, old, d.current)
 					require.Same(t, replacement, d.next)
 					assert.False(t, d.ledger.isReading())
@@ -1198,7 +1313,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 					d.at = at("70s")
 					nextPeer.send("NEXT_READABLE")
 					d.read(replacement, testwait.Receive(t, "the replacement's first readable answer", replacement.events))
-					d.tend(t.Context())
+					d.tend()
 					assert.True(t, old.earned.IsZero())
 					assert.Equal(t, at("70s"), replacement.earned)
 					assert.Equal(t, at("70s"), d.ledger.readingSince)
@@ -1223,7 +1338,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 						d.at = at("61s")
 					}}
 					d.at = at("59s")
-					d.tend(t.Context())
+					d.tend()
 					d.ledger.out = d.out
 					assert.True(t, terminalWriteBeforeClose)
 					assert.Equal(t, at("59s"), old.qualified)
@@ -1429,14 +1544,14 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 				require.Equal(t, start.Add(-2*time.Second), d.next.comparing)
 				old := d.current
 				d.at = start.Add(-time.Nanosecond)
-				d.tend(t.Context())
+				d.tend()
 				require.Same(t, old, d.current)
 				peer.mu.Lock()
 				peer.terminal, peer.blocked = []string{"OLD_FINAL"}, true
 				peer.mu.Unlock()
 				began := time.Now()
 				d.now = func() time.Time { return start.Add(time.Since(began)) }
-				d.tend(t.Context())
+				d.tend()
 				ended := d.now()
 				require.Less(t, time.Since(began), 4*time.Second)
 				require.Equal(t, row.start == "59s", ended.After(at("60s")))
@@ -1489,7 +1604,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		d.receives(t, peer, "57s", "SHARED")
 		old := d.current
 		d.at = at("59s").Add(-time.Nanosecond)
-		d.tend(t.Context())
+		d.tend()
 		require.Same(t, old, d.current)
 		peer.mu.Lock()
 		peer.terminal, peer.blocked = []string{"OLD_QUEUED"}, true
@@ -1507,7 +1622,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 			d.at = at("61s")
 		}}
 		d.at = at("59s")
-		d.tend(t.Context())
+		d.tend()
 		d.ledger.out = d.out
 		require.Equal(t, 1, writes)
 		require.Equal(t, at("61s"), d.at)

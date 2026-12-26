@@ -57,6 +57,10 @@ func SnapshotStream(ctx context.Context, conn *natsgo.Conn, stream string) (Stre
 			return StreamSnapshot{}, fmt.Errorf("snapshot %s: chunk %d: %w", stream, len(snap.chunks), err)
 		}
 		if len(chunk.Data) == 0 {
+			status := chunk.Header.Get("Status")
+			if status != "" && status != "204" {
+				return StreamSnapshot{}, fmt.Errorf("snapshot %s: chunk %d: status %s %s", stream, len(snap.chunks), status, chunk.Header.Get("Description"))
+			}
 			return snap, nil
 		}
 		snap.chunks = append(snap.chunks, append([]byte(nil), chunk.Data...))
@@ -91,8 +95,17 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 		return fmt.Errorf("restore %s: request: %w", stream, started.Error)
 	}
 	for i, chunk := range snap.chunks {
-		if _, err := requestOnceTaken(ctx, conn, started.DeliverSubject, chunk); err != nil {
+		answer, err := requestOnceTaken(ctx, conn, started.DeliverSubject, chunk)
+		if err != nil {
 			return fmt.Errorf("restore %s: chunk %d: %w", stream, i, err)
+		}
+		if len(answer.Data) != 0 {
+			var ack struct {
+				Error *natsgo.APIError `json:"error"`
+			}
+			if json.Unmarshal(answer.Data, &ack) == nil && ack.Error != nil {
+				return fmt.Errorf("restore %s: chunk %d: %w", stream, i, ack.Error)
+			}
 		}
 	}
 	end, err := requestOnceTaken(ctx, conn, started.DeliverSubject, nil)

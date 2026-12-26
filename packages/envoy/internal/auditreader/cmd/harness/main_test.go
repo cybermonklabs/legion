@@ -183,6 +183,10 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 	}
 	drills := []string{"audit-drill/" + worker, "audit-drill-control/" + worker}
 	requests := of("request")
+	clientNames := map[string]bool{}
+	for _, connection := range of("connect") {
+		clientNames[connection.ClientName] = true
+	}
 	succeeded := map[operation]int{}
 	transportError := func(text string) bool {
 		return slices.ContainsFunc([]string{nats.ErrNoResponders.Error(), nats.ErrTimeout.Error(), context.DeadlineExceeded.Error(), context.Canceled.Error()}, func(cause string) bool {
@@ -331,6 +335,7 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 					require.NotEmpty(t, one.Client.Host)
 					require.Equal(t, "audit-harness "+request.Identity, one.Client.Name)
 					require.NotNil(t, one.Client.Start)
+					require.True(t, clientNames[one.Client.Name], "the outage writer has a recorded connect step")
 					require.False(t, one.EventTime.Before(stops[0].At))
 					if request.Answer != "none" {
 						require.Equal(t, request.Answer, one.Answer)
@@ -356,6 +361,7 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 				require.Equal(t, event.Client.User, one.Client.User)
 				require.Equal(t, event.Client.Host, one.Client.Host)
 				require.Equal(t, event.Client.Name, one.Client.Name)
+				require.True(t, clientNames[one.Client.Name], "the audited writer has a recorded connect step")
 				require.Equal(t, slices.Contains(makers, event.Client.User), one.Maker)
 				require.NotEmpty(t, one.Client.Host)
 				require.NotEmpty(t, event.Client.Server)
@@ -477,8 +483,11 @@ func TestTheHarnessTakesADeploymentsServices(t *testing.T) {
 func TestTransfersKeepTheirRequestOutcome(t *testing.T) {
 	t.Parallel()
 	for _, verb := range []string{"snapshot", "restore"} {
-		for _, outcome := range []string{"unanswered", "refused", "after admission", "final refusal"} {
+		for _, outcome := range []string{"unanswered", "refused", "after admission", "final refusal", "terminal 408", "terminal 500", "terminal 204", "terminal headerless", "chunk refusal", "chunk empty ack", "chunk ordinary ack"} {
 			if verb == "snapshot" && outcome == "final refusal" {
+				continue
+			}
+			if (verb == "restore" && strings.HasPrefix(outcome, "terminal ")) || (verb == "snapshot" && strings.HasPrefix(outcome, "chunk ")) {
 				continue
 			}
 			t.Run(verb+"/"+outcome, func(t *testing.T) {
@@ -493,8 +502,32 @@ func TestTransfersKeepTheirRequestOutcome(t *testing.T) {
 				requests, err := server.SubscribeSync("$JS.API.STREAM." + strings.ToUpper(verb) + ".ONE")
 				require.NoError(t, err)
 				require.NoError(t, server.Flush())
-				ctx, cancel := context.WithCancel(testwait.Context(t))
+				ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
 				defer cancel()
+				var snapshot testnats.StreamSnapshot
+				if strings.HasPrefix(outcome, "chunk ") {
+					prepares, err := server.SubscribeSync("$JS.API.STREAM.SNAPSHOT.PREPARE")
+					require.NoError(t, err)
+					require.NoError(t, server.Flush())
+					prepared := make(chan testnats.StreamSnapshot, 1)
+					prepareErr := make(chan error, 1)
+					go func() {
+						snap, err := testnats.SnapshotStream(ctx, client, "PREPARE")
+						prepared <- snap
+						prepareErr <- err
+					}()
+					request, err := prepares.NextMsgWithContext(ctx)
+					require.NoError(t, err)
+					var to struct {
+						Subject string `json:"deliver_subject"`
+					}
+					require.NoError(t, json.Unmarshal(request.Data, &to))
+					require.NoError(t, request.Respond([]byte(`{"config":{},"state":{}}`)))
+					require.NoError(t, server.Publish(to.Subject, []byte("snapshot data")))
+					require.NoError(t, server.Publish(to.Subject, nil))
+					snapshot = testwait.Receive(t, "the controlled nonempty snapshot", prepared)
+					require.NoError(t, testwait.Receive(t, "the controlled snapshot result", prepareErr))
+				}
 				var encoded bytes.Buffer
 				r := &run{limit: time.Second, steps: &stepLog{out: &encoded}}
 				finished := make(chan error, 1)
@@ -505,7 +538,7 @@ func TestTransfersKeepTheirRequestOutcome(t *testing.T) {
 							_, err := testnats.SnapshotStream(once, client, "ONE")
 							return err
 						}
-						return testnats.RestoreStream(once, client, "ONE", testnats.StreamSnapshot{})
+						return testnats.RestoreStream(once, client, "ONE", snapshot)
 					}, nil)
 				}()
 				request, err := requests.NextMsgWithContext(ctx)
@@ -529,7 +562,16 @@ func TestTransfersKeepTheirRequestOutcome(t *testing.T) {
 						require.NoError(t, server.PublishRequest(to.Subject, acks.Subject, []byte("chunk")))
 						_, err = acks.NextMsgWithContext(ctx)
 						require.NoError(t, err)
-						cancel()
+						if strings.HasPrefix(outcome, "terminal ") {
+							terminal := nats.NewMsg(to.Subject)
+							if outcome != "terminal headerless" {
+								terminal.Header.Set("Status", strings.TrimPrefix(outcome, "terminal "))
+								terminal.Header.Set("Description", "controlled terminal outcome")
+							}
+							require.NoError(t, server.PublishMsg(terminal))
+						} else {
+							cancel()
+						}
 					} else {
 						chunks, err := server.SubscribeSync(nats.NewInbox())
 						require.NoError(t, err)
@@ -537,27 +579,61 @@ func TestTransfersKeepTheirRequestOutcome(t *testing.T) {
 						require.NoError(t, request.Respond([]byte(`{"deliver_subject":"`+chunks.Subject+`"}`)))
 						end, err := chunks.NextMsgWithContext(ctx)
 						require.NoError(t, err)
-						require.Empty(t, end.Data)
-						if outcome == "final refusal" {
+						if strings.HasPrefix(outcome, "chunk ") {
+							require.Equal(t, "snapshot data", string(end.Data))
+							if outcome == "chunk refusal" {
+								require.NoError(t, end.Respond([]byte(refusal)))
+								require.NoError(t, chunks.Unsubscribe())
+							} else {
+								ack := []byte(nil)
+								if outcome == "chunk ordinary ack" {
+									ack = []byte(`{"success":true}`)
+								}
+								require.NoError(t, end.Respond(ack))
+								end, err = chunks.NextMsgWithContext(ctx)
+								require.NoError(t, err)
+								require.Empty(t, end.Data)
+								require.NoError(t, end.Respond([]byte(`{"success":true}`)))
+							}
+						} else if outcome == "final refusal" {
+							require.Empty(t, end.Data)
 							require.NoError(t, end.Respond([]byte(refusal)))
 						} else {
 							cancel()
 						}
 					}
 				}
-				require.Error(t, testwait.Receive(t, "the bounded transfer", finished))
+				result := testwait.Receive(t, "the bounded transfer", finished)
+				success := outcome == "terminal 204" || outcome == "terminal headerless" || outcome == "chunk empty ack" || outcome == "chunk ordinary ack"
+				if success {
+					require.NoError(t, result)
+				} else {
+					require.Error(t, result)
+				}
 				var record step
 				require.NoError(t, json.Unmarshal(bytes.TrimSpace(encoded.Bytes()), &record))
 				want := "error"
 				if outcome == "unanswered" {
 					want = "none"
 				}
+				if success {
+					want = "success"
+				}
 				require.Equal(t, want, record.Answer)
-				if outcome == "refused" || outcome == "final refusal" {
+				if outcome == "refused" || outcome == "final refusal" || outcome == "chunk refusal" {
 					require.Equal(t, 10130, record.ErrorCode)
 					require.Contains(t, record.Error, "synthetic API refusal")
+					if outcome == "chunk refusal" {
+						require.Contains(t, record.Error, "chunk 0")
+					}
 				} else {
 					require.Zero(t, record.ErrorCode)
+					if strings.HasPrefix(outcome, "terminal ") && !success {
+						require.Contains(t, record.Error, strings.TrimPrefix(outcome, "terminal "))
+						require.Contains(t, record.Error, "controlled terminal outcome")
+						var unanswered *testnats.UnansweredRequest
+						require.False(t, errors.As(result, &unanswered))
+					}
 				}
 				if outcome == "after admission" {
 					phase := "chunk 1"

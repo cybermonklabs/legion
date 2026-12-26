@@ -102,12 +102,13 @@ Delivery comparison uses the time the reader consumed each old-link event, inclu
 An independent close or a terminal drain after live consumption preserves the reading interval already earned; an event first consumed from a closed connection earns none.
 
 The reader reads its buffer's count of drops several times a second.
+This includes a confirmed subscription waiting for adoption: its available events and drops are accounted before a minute is decided or the subscription is closed.
 Where it could not, as while its output takes no line, it cannot tell which of the minutes since its last look lost the events.
 Then it shares them out over those minutes, at least one to each, so none of them counts as read.
 
 Before closing a minute, the reader accounts for each connection that was current during it, also one that delivered no event.
 For the connection that is still current, it sends a new PING after the minute's end and waits at most 2 seconds for the matching PONG, then reads the finite snapshot of queued events and the cumulative drop count.
-A replacement that is not yet current has no coverage obligation, so a failed or rejected replacement withholds nothing.
+A replacement that is not yet current has no coverage-proof obligation, but its available events and drops still contribute to accounting.
 A connection that the reader retires stops its subscription, waits at most 2 seconds for a matching PONG, and accounts its queued events and drops.
 If the terminal proof fails, it closes local delivery and accounts the residual queue and final drops before disposing of the connection.
 A terminal flush that times out or loses its connection before that matching PONG fails, whoever closed the connection; the failure stands for each minute until the reader has accounted the connection's events and closed it, and retirement writes no disconnect gap.
@@ -125,6 +126,7 @@ Failed fences and later overlaps do not release that protection, and later uniqu
 If the fence fails, a zero-read or dropped-event heartbeat still reports its actual counts.
 Only a heartbeat that would claim positive, zero-drop coverage is withheld.
 The reader logs the affected minute, connection and failed fence on stderr and clears readiness.
+A terminal diagnostic names no minute that ended before its connection became current.
 Quiet traffic alone creates neither a disconnect nor a dropped event.
 Readiness returns after a subsequent whole reading minute has successful fence evidence, actual events and no drops.
 
@@ -160,8 +162,10 @@ An already-known backdated loss still precedes its affected heartbeat when the c
 So lines of the cause `disconnect` in which one's `end` is the next one's `start` are one gap, and a reader that is killed in a gap has already shown the minutes that it closed.
 
 A connection that the reader replaces before its user ends, or because its server shuts down for an update, gives no gap.
-Expiry-based renewal uses the earlier of the admitted user's end and its token's expiry.
-When the token ends first, renewal requires a later token in the file even after the nominal user-renewal boundary.
+The reader bounds admission between its pre-dial sample and successful CONNECT completion; neither endpoint is the callout's exact admission time.
+It schedules renewal from the earliest feasible user end, rounded down to JWT whole-second expiry precision, or the token's earlier expiry.
+A token that can end before the latest feasible user end requires a later token in the file, even past the nominal user-renewal boundary.
+The credential selected by that check is the one presented to CONNECT.
 Lame-duck renewal does not wait for a later file token.
 
 Shutdown takes its cutoff before accounting for closed connections.

@@ -45,7 +45,7 @@ func (d *driven) link(t *testing.T, confirmed string) *link {
 	require.NoError(t, conn.FlushTimeout(2*time.Second))
 	return &link{
 		conn: conn, sub: sub, events: events, closed: make(chan closure, 1), lame: make(chan struct{}, 1),
-		started: at(confirmed), confirmed: at(confirmed), checked: at(confirmed), ids: map[string]struct{}{}, missing: map[string]struct{}{},
+		started: at(confirmed), connected: at(confirmed), confirmed: at(confirmed), checked: at(confirmed), ids: map[string]struct{}{}, missing: map[string]struct{}{},
 	}
 }
 
@@ -77,7 +77,7 @@ func (d *driven) reads(l *link, clock string, ids ...string) {
 func (d *driven) tends(t *testing.T, clock string) {
 	t.Helper()
 	d.runs(clock)
-	d.tend(t.Context())
+	d.tend()
 }
 
 func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
@@ -117,7 +117,7 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 				d.current = before
 				d.reads(before, "3s", "INITIAL")
 				d.at, d.dialNext, before.lameDuck = at("57.5s"), time.Time{}, true
-				d.tend(t.Context())
+				d.tend()
 				made := testwait.Receive(t, "the confirmed dial awaiting adoption", d.dialled)
 				require.NoError(t, made.err)
 				t.Cleanup(made.link.close)
@@ -166,14 +166,14 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 		closed := testwait.Receive(t, "the replacement's independent close", after.closed)
 		after.closed <- closed
 		d.at = at("31s")
-		d.tend(t.Context())
+		d.tend()
 		require.Same(t, before, d.current)
 		require.Nil(t, d.next)
 		require.False(t, before.conn.IsClosed())
 		require.Len(t, d.out.lines(t, "write"), 3, "discarding the replacement keeps its final event")
 		d.receives(t, peer, "59s", "STILL_READING")
 		d.at = at("60s")
-		d.tend(t.Context())
+		d.tend()
 		require.Equal(t, []string{"12:00:00 to 12:01:00 read 4 dropped 0"}, d.out.heartbeats(t))
 		require.NoError(t, d.ledger.ready(d.at))
 		require.Empty(t, d.out.gaps(t))
@@ -201,13 +201,13 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 					d.handOver()
 					d.ledger.out = advancingOutput{written: d.out, before: func() { d.at = at("130s") }}
 					d.at = at("121s")
-					d.tend(t.Context())
+					d.tend()
 					d.ledger.out = d.out
 				} else {
 					d.at = at("60s")
-					d.tend(t.Context())
+					d.tend()
 					d.at = at("121s")
-					d.tend(t.Context())
+					d.tend()
 				}
 				if d.dialling {
 					d.dialling = false
@@ -223,7 +223,7 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 				}
 				d.receives(t, nextPeer, "130s", "LATER")
 				d.at = at("180s")
-				d.tend(t.Context())
+				d.tend()
 				require.Equal(t, []string{
 					"12:00:00 to 12:01:00 read 1 dropped 0",
 					"12:01:00 to 12:02:00 read 0 dropped 0",
@@ -232,7 +232,7 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 				require.Len(t, d.out.lines(t, "write"), 2)
 				require.NoError(t, d.ledger.ready(d.at))
 				d.at = at("240s")
-				d.tend(t.Context())
+				d.tend()
 				require.False(t, d.ledger.has("DUPLICATE"), "deduplication ends after the overlap's IDs age out")
 				require.Empty(t, d.out.gaps(t))
 				require.NotContains(t, log.String(), `"minute_end"`)
@@ -321,7 +321,7 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 			rejected.missing["NEVER_SHARED"] = struct{}{}
 			rejected.comparing = at("116s")
 			d.at = at("123s")
-			d.tend(t.Context())
+			d.tend()
 			require.Nil(t, d.next)
 			require.Same(t, survivor, d.current)
 			require.True(t, rejected.conn.IsClosed())
@@ -361,13 +361,13 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 			old := d.current
 			d.lose(closure{at: d.at, err: io.EOF})
 			old.close()
-			d.tend(t.Context())
+			d.tend()
 			made := testwait.Receive(t, "the nonoverlapping reconnect", d.dialled)
 			require.NoError(t, made.err)
 			t.Cleanup(made.link.close)
 			made.link.started, made.link.confirmed, made.link.checked = noon.Add(boundary+time.Second), noon.Add(boundary+time.Second), noon.Add(boundary+time.Second)
 			d.at = noon.Add(boundary)
-			d.tend(t.Context())
+			d.tend()
 			d.at = noon.Add(boundary + time.Second)
 			d.dialling = false
 			d.adopt(made)
@@ -390,7 +390,7 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 		d.at = at("58s")
 		d.dialNext = time.Time{}
 		d.current.lameDuck = true
-		d.tend(t.Context())
+		d.tend()
 		made := testwait.Receive(t, "the subscribed renewal awaiting adoption", d.dialled)
 		require.NoError(t, made.err)
 		t.Cleanup(made.link.close)
@@ -403,7 +403,7 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 		old.close()
 		for _, clock := range []string{"60s", "120s"} {
 			d.at = at(clock)
-			d.tend(t.Context())
+			d.tend()
 		}
 		require.True(t, d.dialling, "the real subscribed renewal is still awaiting adoption")
 		require.True(t, d.dialOverlap)
@@ -418,14 +418,14 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 		d.at = at("130s")
 		d.read(d.current, audited("AFTER_PROMOTION", "$JS.API.STREAM.DELETE.LATER"))
 		d.at = at("180s")
-		d.tend(t.Context())
+		d.tend()
 		require.Equal(t, []string{
 			"12:01:00 to 12:02:00 read 0 dropped 0",
 			"12:02:00 to 12:03:00 read 1 dropped 0",
 		}, d.out.heartbeats(t))
 		require.Len(t, d.out.lines(t, "write"), 2)
 		d.at = at("240s")
-		d.tend(t.Context())
+		d.tend()
 		require.False(t, d.ledger.has("DELAYED_RENEWAL"))
 	})
 }
@@ -534,7 +534,7 @@ func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			for held, want := range row.held {
 				r := New(Config{Out: &written{}, Token: token(held), Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
-				r.current = &link{started: at("0s"), confirmed: at("0s"), tokenExpiry: at(row.current)}
+				r.current = &link{started: at("0s"), connected: at("0s"), confirmed: at("0s"), tokenExpiry: at(row.current)}
 				require.False(t, r.wantsConnection(at(row.before)))
 				require.Equal(t, want, r.wantsConnection(at(row.due)), "the file holds a token that ends at %s", held)
 			}
@@ -542,12 +542,64 @@ func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 	}
 	t.Run("user life and lame duck do not require a later token", func(t *testing.T) {
 		r := New(Config{Out: &written{}, Token: token("960s"), Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
-		r.current = &link{started: at("0s"), tokenExpiry: at("960s")}
+		r.current = &link{started: at("0s"), connected: at("0s"), tokenExpiry: at("960s")}
 		require.False(t, r.wantsConnection(at("599s")))
 		require.True(t, r.wantsConnection(at("600s")))
 		r.current.tokenExpiry, r.current.lameDuck = at("840s"), true
 		require.True(t, r.wantsConnection(at("100s")))
 	})
+	t.Run("admission interval keeps an ambiguous token limiting", func(t *testing.T) {
+		r := New(Config{Out: &written{}, Token: token("902s"), Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
+		r.current = &link{started: at("0s"), connected: at("4s"), confirmed: at("4s"), tokenExpiry: at("902s")}
+		require.False(t, r.wantsConnection(at("598s")))
+		require.False(t, r.wantsConnection(at("600s")), "902 can limit a user admitted within 0..4")
+		r.config.Token = token("903s")
+		require.True(t, r.wantsConnection(at("600s")))
+	})
+	t.Run("whole-second expiry schedules no later than the earliest feasible end", func(t *testing.T) {
+		r := New(Config{Out: &written{}, Token: token("960s"), Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
+		r.current = &link{started: at("0.9s"), connected: at("4s"), confirmed: at("4s"), tokenExpiry: at("960s")}
+		require.False(t, r.wantsConnection(at("599.9s")))
+		require.True(t, r.wantsConnection(at("600s")))
+	})
+	t.Run("the presented credential satisfies the limiting-token condition", func(t *testing.T) {
+		d := drive(t)
+		d.config.Servers = []string{d.url}
+		d.current = d.link(t, "0s")
+		d.current.tokenExpiry = at("840s")
+		d.config.Token = &sequenceToken{values: []string{string(token("841s")), string(token("800s"))}}
+		d.at, d.dialNext = at("540s"), time.Time{}
+		d.tend()
+		made := testwait.Receive(t, "the conditional rollback dial", d.dialled)
+		require.NoError(t, made.err)
+		t.Cleanup(made.link.close)
+		require.True(t, at("841s").Equal(made.link.tokenExpiry), "CONNECT must use the credential the gate selected")
+		require.Len(t, d.config.Token.(*sequenceToken).values, 1, "the independent rollback read must remain unused")
+	})
+	t.Run("a failed token read holds only token-limited renewal", func(t *testing.T) {
+		r := New(Config{Out: &written{}, Token: &sequenceToken{err: io.ErrUnexpectedEOF}, Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
+		r.current = &link{started: at("0s"), connected: at("4s"), confirmed: at("4s"), tokenExpiry: at("840s")}
+		require.False(t, r.wantsConnection(at("540s")))
+		require.Equal(t, at("545s"), r.dialNext)
+		r.current.lameDuck = true
+		require.True(t, r.wantsConnection(at("540s")))
+		r.current = nil
+		require.True(t, r.wantsConnection(at("540s")))
+	})
+}
+
+type sequenceToken struct {
+	values []string
+	err    error
+}
+
+func (s *sequenceToken) Read() (string, error) {
+	if s.err != nil {
+		return "", s.err
+	}
+	value := s.values[0]
+	s.values = s.values[1:]
+	return value, nil
 }
 
 type advancingOutput struct {

@@ -25,6 +25,7 @@ type link struct {
 
 	server      string
 	started     time.Time
+	connected   time.Time
 	confirmed   time.Time
 	tokenExpiry time.Time
 
@@ -56,10 +57,23 @@ const (
 	fenceTimeout   = 2 * time.Second
 )
 
-func (r *Reader) dial() (*link, error) {
-	token, err := r.token()
-	if err != nil {
-		return nil, err
+func (r *Reader) dial(token string, published chan<- dialled) (made *link, err error) {
+	locked := false
+	if published != nil {
+		defer func() {
+			if !locked {
+				r.dialMu.Lock()
+			}
+			if !r.dialStopped {
+				published <- dialled{link: made, err: err}
+			}
+			r.dialMu.Unlock()
+		}()
+	}
+	if token == "" {
+		if token, err = r.token(); err != nil {
+			return nil, err
+		}
 	}
 	l := &link{
 		events: make(chan *nats.Msg, r.buffer), closed: make(chan closure, 1), lame: make(chan struct{}, 1),
@@ -83,6 +97,15 @@ func (r *Reader) dial() (*link, error) {
 		return nil, err
 	}
 	l.server = l.conn.ConnectedServerName()
+	l.connected = time.Now()
+	if published != nil {
+		r.dialMu.Lock()
+		locked = true
+		if r.dialStopped {
+			l.close()
+			return nil, context.Canceled
+		}
+	}
 	if l.sub, err = l.conn.ChanSubscribe(natsgrant.AuditSubject, l.events); err == nil {
 		err = l.conn.FlushTimeout(connectTimeout)
 	}

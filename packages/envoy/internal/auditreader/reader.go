@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -63,6 +64,9 @@ type Reader struct {
 
 	current, next *link
 	dialled       chan dialled
+	dialMu        sync.Mutex
+	dialStopped   bool
+	dialToken     string
 	dialling      bool
 	dialOverlap   bool
 	dialPrefixes  []*idPrefix
@@ -90,7 +94,7 @@ func New(config Config) *Reader {
 	r := &Reader{
 		config:  config,
 		ledger:  ledger{out: config.Out, replica: config.Replica, makers: config.Makers, minute: config.Timing.Minute},
-		dialled: make(chan dialled),
+		dialled: make(chan dialled, 1),
 		asks:    make(chan chan error),
 		buffer:  eventBuffer,
 		now:     time.Now,
@@ -108,16 +112,15 @@ const (
 // Run reads until ctx ends, and then writes the gap the reader is in, if it is in one. The error is
 // that of a line that could not be written.
 func (r *Reader) Run(ctx context.Context) error {
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
 	beats := time.NewTicker(beat)
 	defer beats.Stop()
 	defer func() {
+		r.endDial().close()
 		r.current.close()
 		r.next.close()
 	}()
 	for r.ledger.err == nil {
-		r.tend(ctx)
+		r.tend()
 		select {
 		case <-ctx.Done():
 			return r.stop()
@@ -135,7 +138,6 @@ func (r *Reader) Run(ctx context.Context) error {
 		case <-r.next.lameDucks():
 			r.next.lameDuck = true
 		case made := <-r.dialled:
-			r.dialling = false
 			r.adopt(made)
 		case ask := <-r.asks:
 			r.ledger.roll(r.now())
@@ -151,6 +153,10 @@ func (r *Reader) Run(ctx context.Context) error {
 func (r *Reader) stop() error {
 	at := r.now()
 	r.ledger.stopAt = at
+	if pending := r.endDial(); pending != nil {
+		pending.ended = true
+		r.retire(pending)
+	}
 	for r.loseClosed() {
 	}
 	r.ledger.roll(at)
@@ -177,7 +183,8 @@ func (r *Reader) Ready(ctx context.Context) error {
 	}
 }
 
-func (r *Reader) tend(ctx context.Context) {
+func (r *Reader) tend() {
+	r.takeDial()
 	r.ledger.roll(r.now())
 	now := r.now()
 	r.readDrops(now)
@@ -209,27 +216,26 @@ func (r *Reader) tend(ctx context.Context) {
 		r.ledger.startOverlap()
 	}
 	r.dialNext = now.Add(r.config.Timing.Retry)
-	go func() {
-		made, err := r.dial()
-		select {
-		case r.dialled <- dialled{link: made, err: err}:
-		case <-ctx.Done():
-			made.close()
-		}
-	}()
+	token := r.dialToken
+	r.dialToken = ""
+	go func() { _, _ = r.dial(token, r.dialled) }()
 }
 
 func (r *Reader) wantsConnection(now time.Time) bool {
+	r.dialToken = ""
 	l, timing := r.current, r.config.Timing
 	if l == nil || l.lameDuck {
 		return true
 	}
-	userEnd := l.started.Add(timing.UserLife)
-	if l.tokenExpiry.IsZero() || !l.tokenExpiry.Before(userEnd) {
-		return !now.Before(userEnd.Add(-timing.RenewBefore))
+	due := userEnd(l.started, timing)
+	if !l.tokenExpiry.IsZero() && l.tokenExpiry.Before(due) {
+		due = l.tokenExpiry
 	}
-	if now.Before(l.tokenExpiry.Add(-timing.RenewBefore)) {
+	if now.Before(due.Add(-timing.RenewBefore)) {
 		return false
+	}
+	if l.tokenExpiry.IsZero() || !l.tokenExpiry.Before(userEnd(l.connected, timing)) {
+		return true
 	}
 	r.dialNext = now.Add(timing.Retry)
 	token, err := r.token()
@@ -237,7 +243,15 @@ func (r *Reader) wantsConnection(now time.Time) bool {
 		r.complain("the audit reader keeps its connection", err)
 		return false
 	}
-	return tokenEnd(token).After(l.tokenExpiry)
+	if !tokenEnd(token).After(l.tokenExpiry) {
+		return false
+	}
+	r.dialToken = token
+	return true
+}
+
+func userEnd(admitted time.Time, timing Timing) time.Time {
+	return admitted.Add(timing.UserLife).Truncate(time.Second)
 }
 
 var errNoToken = errors.New("the token could not be read")
@@ -250,7 +264,35 @@ func (r *Reader) token() (string, error) {
 	return token, nil
 }
 
+func (r *Reader) takeDial() {
+	r.dialMu.Lock()
+	var made dialled
+	ready := false
+	select {
+	case made = <-r.dialled:
+		ready = true
+	default:
+	}
+	r.dialMu.Unlock()
+	if ready {
+		r.adopt(made)
+	}
+}
+
+func (r *Reader) endDial() *link {
+	r.dialMu.Lock()
+	defer r.dialMu.Unlock()
+	r.dialStopped = true
+	select {
+	case made := <-r.dialled:
+		return made.link
+	default:
+		return nil
+	}
+}
+
 func (r *Reader) adopt(made dialled) {
+	r.dialling = false
 	reads := r.dialReads
 	r.dialReads = nil
 	if made.err != nil {
@@ -504,6 +546,9 @@ func (r *Reader) retire(l *link) {
 	if err != nil && l == r.current {
 		until := r.ledger.unfenced(r.now())
 		for end := r.ledger.counting.Add(r.ledger.minute); !end.After(until); end = end.Add(r.ledger.minute) {
+			if !l.currentSince.Before(end) {
+				continue
+			}
 			r.unfenced(l, end, "terminal", err)
 		}
 	}
@@ -535,6 +580,7 @@ func (r *Reader) countDrops(l *link, now time.Time) {
 }
 
 func (r *Reader) fence(end time.Time) bool {
+	r.takeDial()
 	fenced := true
 	for r.current != nil {
 		if r.loseClosed() {
