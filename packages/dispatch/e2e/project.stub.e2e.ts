@@ -92,6 +92,12 @@ referencesTest(
   "an issue's Artifacts tab lists its reference closure and a document page lists its referrers",
   async ({ page, scene }) => {
     await page.goto(`/issues/${scene.issue}/artifacts`);
+    const tablist = page.getByRole("tablist", { name: "Issue detail" });
+    await expect(tablist.getByRole("tab")).toHaveCount(10);
+    await expect(tablist.getByRole("tab", { exact: true, name: "Artifacts 2" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
     await page.getByText("References (1)", { exact: true }).click();
     const references = page.getByRole("region", { name: "References" });
     await expect(references.getByRole("listitem")).toHaveCount(1);
