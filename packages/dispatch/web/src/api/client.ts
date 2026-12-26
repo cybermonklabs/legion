@@ -2267,30 +2267,13 @@ export class DispatchApiClient {
   listConversationNodes(
     key: string,
     query: { after: string; kind?: "requirement" | "check"; ancestors?: boolean },
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    login?: string
   ): Promise<ConversationNodesPage> {
-    return this.read("/api/v2/issues/{key}/conversation-nodes", { key }, query, { signal });
-  }
-
-  writeConversationNodes(
-    key: string,
-    body: Body<"/api/v2/issues/{key}/node-operations", "post">,
-    bounds: WriteBounds
-  ) {
-    return this.post("/api/v2/issues/{key}/node-operations", { key }, body, bounds);
-  }
-
-  settleConversationNode(key: string, id: string, revision: string, bounds: WriteBounds) {
-    return this.post("/api/v1/issues/{key}/nodes/{id}/settle", { key, id }, { revision }, bounds);
-  }
-
-  reopenConversationNode(key: string, id: string, revision: string, bounds: WriteBounds) {
-    return this.post(
-      "/api/v1/issues/{key}/nodes/{id}/state",
-      { key, id },
-      { state: "proposed", revision },
-      bounds
-    );
+    return this.read("/api/v2/issues/{key}/conversation-nodes", { key }, query, {
+      signal,
+      headers: login === undefined ? undefined : { [DISPATCH_LOGIN_HEADER]: login },
+    });
   }
 
   getReferences(reference: string, options: { kind?: string; view?: "node" } = {}) {

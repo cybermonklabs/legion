@@ -41,15 +41,17 @@ func (s *server) inJITOffRead(ctx context.Context, tag string, read func(tx pgx.
 	if err != nil {
 		return err
 	}
-	defer func() {
-		rollback, cancelRollback := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
-		defer cancelRollback()
-		_ = tx.Rollback(rollback)
-	}()
+	defer rollbackReferenceRead(ctx, tx)
 	if _, err := tx.Exec(ctx, tag+"set local jit = off"); err != nil {
 		return err
 	}
 	return read(tx)
+}
+
+func rollbackReferenceRead(ctx context.Context, tx pgx.Tx) {
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
+	defer cancel()
+	_ = tx.Rollback(rollback)
 }
 
 type closureBudget struct {

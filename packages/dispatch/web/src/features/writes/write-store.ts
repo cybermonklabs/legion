@@ -221,6 +221,7 @@ interface WriteSpecBase<D, K> {
   readonly target?: string;
   readonly issue?: string;
   readonly key?: string;
+  readonly login?: string;
   readonly file?: File;
   readonly endsWithSession?: boolean;
   readonly keyed?: false;
@@ -473,7 +474,7 @@ export class Writes {
       );
     }
     const press = Promise.withResolvers<unknown>();
-    const login = signedInLogin(this.#client);
+    const login = spec.login ?? signedInLogin(this.#client);
     const key = spec.key ?? newSendKey();
     const replaces = spec.takesPlaceOf === undefined ? [] : this.#handOver(spec.takesPlaceOf, key);
     if (spec.endsWithSession === true && login !== undefined) {
