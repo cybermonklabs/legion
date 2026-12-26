@@ -214,6 +214,13 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 				t.Fatalf("%s: asked under %s/%s, the record holds %s, webhook %t, %d statuses, several keys %t; want %s, webhook %t, %d statuses, several keys %t",
 					row.name, asked[0], asked[1], got, st.Webhook, len(st.Statuses), st.MultiKey, row.want, row.webhook, row.statuses, row.multiKey)
 			}
+			wantKeys := 1
+			if row.multiKey {
+				wantKeys++
+			}
+			if len(st.HeadRecords) != wantKeys {
+				t.Errorf("%s: pre-fold listener records = %d, want %d", row.name, len(st.HeadRecords), wantKeys)
+			}
 		}
 	}
 	for _, asked := range []readerHead{{"acme", "widgets", "71"}, {"acme", "example.repo", "77"}, {"acme", ".github", "78"}} {

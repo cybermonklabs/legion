@@ -135,6 +135,13 @@ body: |-
 
   Search-at-a-cut proofs exercise retained and changed crowd owners deterministically, preserve
   exact cumulative mutation and visibility counts, and reuse equivalent prepared templates.
+
+  Search-scenario cases run serially within their shards with fixture work still counted against
+  their existing case caps. Warm-list cache proofs account for the mandatory viewer resolution
+  before checking the single basis read.
+
+  The search-order oracle reuses unchanged BM25 inputs within each fixture while executing every
+  page, whole-answer query and reference comparison.
 time: 2026-12-23T19:12:28Z
 custom:
     Issue: INFRA-9586
