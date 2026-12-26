@@ -1,4 +1,4 @@
-import { type RefObject, useEffect } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 
 import { quoteWaiting } from "../threads/quote-reply";
 import { type Draft, prefillMentions, replyPrefill, type SeededMention } from "./composer-draft";
@@ -38,18 +38,20 @@ export function useReplyPrefill({
   standing,
 }: ReplyPrefillInput): void {
   const replyFocus = useReplyFocusKeeper();
+  const composer = useRef<symbol>(undefined);
+  composer.current ??= Symbol("reply composer");
+  const composerId = composer.current;
   const replyId = replyTo?.id;
   useEffect(() => {
     if (replyId === undefined) return;
-    replyFocus.onReply(replyId);
-    return () => replyFocus.leaveReply(replyId);
-  }, [replyFocus, replyId]);
+    replyFocus.enterReply(replyId, composerId);
+    return () => replyFocus.leaveReply(replyId, composerId);
+  }, [composerId, replyFocus, replyId]);
   useEffect(() => {
     const tookHeldDraft = mountedHeldRef.current;
     mountedHeldRef.current = false;
     if (replyTo === null) {
       previousReplyRef.current = undefined;
-      replyFocus.keepReply(undefined);
       return;
     }
     if (previousReplyRef.current === replyTo.id) return;
@@ -57,8 +59,8 @@ export function useReplyPrefill({
     previousReplyRef.current = replyTo.id;
     const takeFocus = () => {
       if (standing || replyKept) return;
-      if (movedFrom === undefined && replyFocus.onReply(replyTo.id)) return;
-      replyFocus.keepReply(replyTo.id);
+      if (movedFrom === undefined && replyFocus.onReply(replyTo.id, composerId)) return;
+      replyFocus.keepReply(replyTo.id, composerId);
       field.current?.textarea()?.focus();
     };
     if (
@@ -93,6 +95,7 @@ export function useReplyPrefill({
     previousBody,
     previousReplyRef,
     replaceDraft,
+    composerId,
     replyFocus,
     replyKept,
     replySeedsRef,
