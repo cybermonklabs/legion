@@ -10,8 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
@@ -799,7 +802,7 @@ func (r *leftRig) seedFailedWaitRetryClaim(token claim.Token, role claim.Role, s
 	if role == claim.RoleImplementer {
 		failed.GivenEntry, failed.ServedEntry = 1, 1
 	}
-	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, failed, "")
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, failed)
 	if err != nil {
 		r.t.Fatalf("seed failed claim %s: %v", token, err)
 	}
@@ -841,5 +844,168 @@ func (r *leftRig) dispatchWaitRetryRow(rowID int64) {
 	r.settle()
 	if rows := r.outboxRows(`select id, kind, issue, payload from outbox where id = $1`, rowID); len(rows) != 0 {
 		r.t.Fatalf("retry row %d remains queued after dispatch: %+v", rowID, rows)
+	}
+}
+
+func TestWaitSettlementThroughDaemonEntryPoints(t *testing.T) {
+	t.Parallel()
+	t.Run("boot reconciliation", func(t *testing.T) {
+		parent := startedParent
+		client := &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, listing: []dispatch.IssueSummary{
+			{Key: filedChild, Parent: &parent, Status: "triage", LastSeq: 1},
+		}}
+		pool, w := catchUpRig(t, client, 1)
+		w.consumers = bootClaimConsumers(t, pool)
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		seedStartedParent(t, pool, parent)
+		run := seedDaemonSettlementWait(t, pool, parent, "boot-wait", "boot-session")
+		assertDaemonSettlementWait(t, pool, run, "boot-wait", "")
+
+		if err := w.reconcile(t.Context()); err != nil {
+			t.Fatalf("reconcile the boot listing: %v", err)
+		}
+		assertDaemonSettlementParentHeld(t, pool, parent, filedChild)
+		assertDaemonSettlementWait(t, pool, run, "boot-wait", "run ended")
+	})
+
+	t.Run("outbox handover drop", func(t *testing.T) {
+		pool, w := catchUpRig(t, nil, 1)
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		seedStartedParent(t, pool, startedParent)
+		run := seedDaemonSettlementWait(t, pool, startedParent, "outbox-wait", "old-session")
+		const root, member = "CAPTURE-70", "CAPTURE-71"
+		linger := catchUpClock().Add(time.Hour)
+		closed := bootRecord(root, "done", phase.Done)
+		closed.LingerUntil = &linger
+		seedTickIssue(t, pool, *closed)
+		child := bootRecord(member, "in_progress", phase.Admitted)
+		child.Tree, child.Parent = root, new(string(root))
+		seedTickIssue(t, pool, *child)
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			return records.PutHandover(ctx, tx, record.Handover{Issue: member, Tree: root, Generation: 1})
+		})
+		applyFact(t, pool, "test", "outbox-wait-control", intake.ControllerTick{}, workflow.WaitReconciler{Engine: w.engine})
+		assertDaemonSettlementWait(t, pool, run, "outbox-wait", "")
+		tag, err := pool.Exec(t.Context(), "update claims set session = 'new-session' where token = $1", string(run.Claim))
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("change the claim's session outside intake: %s, %v", tag, err)
+		}
+		assertDaemonSettlementWait(t, pool, run, "outbox-wait", "")
+
+		runner := &outbox{pool: pool, records: w.records, handlers: w.handlers}
+		if err := runner.dropHandover(t.Context(), member, record.HandOverStatusWrite("todo", "in_progress", root, 1)); err != nil {
+			t.Fatalf("drop the handover through outbox settlement: %v", err)
+		}
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			kept, err := records.Handover(ctx, tx, member)
+			if err == nil && kept != nil {
+				t.Fatalf("the outbox left the handover in place: %+v", kept)
+			}
+			return err
+		})
+		assertDaemonSettlementWait(t, pool, run, "outbox-wait", "fresh session")
+	})
+
+	t.Run("child issue fact", func(t *testing.T) {
+		pool, w := catchUpRig(t, nil, 1)
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		seedStartedParent(t, pool, startedParent)
+		child := bootRecord(filedChild, "todo", phase.Admitted)
+		child.Tree, child.Parent, child.LastDispatchSeq = startedParent, new("CAPTURE-62"), 1
+		seedTickIssue(t, pool, *child)
+		run := seedDaemonSettlementWait(t, pool, startedParent, "parent-wait", "parent-session")
+		assertDaemonSettlementWait(t, pool, run, "parent-wait", "")
+
+		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-moved-under-parent", intake.DispatchIssue{
+			Key: filedChild, Parent: startedParent, Seq: 2, Type: "issue.updated", Status: "todo",
+			Title: filedChild, Rank: "B", ResolvedRepo: "acme/widgets", Blockers: []string{"CAPTURE-63"},
+		}, w.handlers...)
+		if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
+			t.Fatalf("apply the child fact: result %+v, error %v", result, err)
+		}
+		if parent := copied(t, pool, filedChild).parent; parent != startedParent {
+			t.Fatalf("the child fact copied parent %q, want %s", parent, startedParent)
+		}
+		assertDaemonSettlementParentHeld(t, pool, startedParent, filedChild)
+		assertDaemonSettlementWait(t, pool, run, "parent-wait", "run ended")
+	})
+
+	t.Run("root of another project", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		seedStartedParent(t, pool, startedParent)
+		const foreignRoot, member = "OTHER-70", "CAPTURE-71"
+		root := bootRecord(foreignRoot, "in_progress", phase.Admitted)
+		root.Project = "OTHER"
+		seedTickIssue(t, pool, *root)
+		child := bootRecord(member, "in_progress", phase.Implementing)
+		child.Tree, child.Parent = foreignRoot, new(string(foreignRoot))
+		seedTickIssue(t, pool, *child)
+		foreign := seedDaemonSettlementWait(t, pool, member, "foreign-root-wait", "foreign-root-session")
+		local := seedDaemonSettlementWait(t, pool, startedParent, "local-root-wait", "local-root-session")
+		assertDaemonSettlementWait(t, pool, foreign, "foreign-root-wait", "")
+		assertDaemonSettlementWait(t, pool, local, "local-root-wait", "")
+
+		engine := workflow.New(ProjectRecords("CAPTURE"), workflow.Config{
+			Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(),
+		}, quietLogger(), workflowtest.Core)
+		applyFact(t, pool, "test", "foreign-root-waits", intake.ControllerTick{}, workflow.WaitReconciler{Engine: engine})
+		assertDaemonSettlementWait(t, pool, foreign, "foreign-root-wait", "tree closed or lingers")
+		assertDaemonSettlementWait(t, pool, local, "local-root-wait", "")
+	})
+}
+
+func seedDaemonSettlementWait(t *testing.T, pool *store.Pool, issue, id, session string) record.Run {
+	t.Helper()
+	at := catchUpClock().Add(-time.Second)
+	var run record.Run
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		var found bool
+		var err error
+		run, found, err = records.LatestRun(ctx, tx, issue, record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 2})
+		if err != nil {
+			return err
+		}
+		if !found || run.Mark != record.RunOpen || run.Role != claim.RoleImplementer {
+			t.Fatalf("seed %s: expected an open implementer run, got %+v", issue, run)
+		}
+		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			select $1, 'capture', tree, key, 'implementer', generation, $2, $3, 'ready', 0, 0, 0, 0
+			from issues where key = $4`, string(run.Claim), session, "/sessions/"+session+".jsonl", issue); err != nil {
+			return err
+		}
+		return records.PutRunWait(ctx, tx, run.Ref, run.Claim, record.RunWait{
+			ID: id, WaitingOn: "the remote check", Session: session, DeclaredAt: at,
+			WakeAt: at.Add(time.Hour), TakenEntry: run.Entry.Entry,
+		})
+	})
+	return run
+}
+
+func assertDaemonSettlementWait(t *testing.T, pool *store.Pool, run record.Run, id, cause string) {
+	t.Helper()
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		read, found, err := records.Run(ctx, tx, run.Ref)
+		if err != nil {
+			return err
+		}
+		if !found || read.Wait == nil || read.Wait.ID != id {
+			t.Fatalf("run of %s lost its wait %s: found=%t, wait=%+v", run.Ref.Issue(), id, found, read.Wait)
+		}
+		if open := read.Wait.EndedAt == nil; open != (cause == "") || read.Wait.EndCause != cause {
+			t.Fatalf("wait %s: open=%t, cause=%q; want open=%t, cause=%q", id, open, read.Wait.EndCause, cause == "", cause)
+		}
+		if read.Wait.EndedAt != nil && read.Wait.EndedAt.Before(read.Wait.DeclaredAt) {
+			t.Fatalf("wait %s ended at %s before it was declared at %s", id, read.Wait.EndedAt, read.Wait.DeclaredAt)
+		}
+		return nil
+	})
+}
+
+func assertDaemonSettlementParentHeld(t *testing.T, pool *store.Pool, parent, child string) {
+	t.Helper()
+	read := recordOf(t, pool, record.NewStore(), parent)
+	if read.Phase != phase.AwaitingChildren || read.ChildrenWait == nil || !slices.Equal(read.ChildrenWait.Children, []string{child}) {
+		t.Fatalf("%s stands at %s with wait %+v, want awaiting_children for %s", parent, read.Phase, read.ChildrenWait, child)
 	}
 }

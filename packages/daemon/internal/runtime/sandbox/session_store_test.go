@@ -121,7 +121,11 @@ func TestASessionDatabaseIsWhereEveryRoleKeepsItsSession(t *testing.T) {
 						}
 					case ompsessions.StoreCloudSQLIAM:
 						mount := mountHolding(podLauncher, held)
-						if mount == nil || mount.Name != roleVolume(claim.SlotVolumePrivate, spec.Role) || mount.ReadOnly {
+						volume := roleRuntimeVolume
+						if spec.Role == claim.RoleController {
+							volume = roleVolume(claim.SlotVolumePrivate, spec.Role)
+						}
+						if mount == nil || mount.Name != volume || mount.ReadOnly {
 							t.Errorf("%s is held by %+v, want the role's writable private volume: its launcher writes the URL there", held, mount)
 						}
 					}
