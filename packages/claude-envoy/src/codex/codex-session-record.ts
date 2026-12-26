@@ -5,6 +5,8 @@ import { basename, dirname, join } from "node:path"
 import {
   CODEX_RESUMED_THREAD_FILE,
   type CodexLaunch,
+  codexLaunchForPid,
+  codexResumeEndedFile,
   readCodexResumedThread,
 } from "@legion/envoy-client/codex-dispatch"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
@@ -102,7 +104,7 @@ export async function seedSharedCodexResume({
       const existing = await readCodexSessionRecord(file)
       if (
         (existing === undefined || !recordOfProcess(existing, started)) &&
-        !(await sharedCodexThreadEnded(file, launch.marker))
+        !(await sharedCodexThreadEnded(file, launch.marker, launch))
       ) {
         await writeCodexSessionRecord(file, {
           session_id: resumed.thread,
@@ -133,14 +135,23 @@ export async function markSharedCodexThreadEnded(file: string, generation: strin
   }
 }
 
-export async function sharedCodexThreadEnded(file: string, generation: string): Promise<boolean> {
+export async function sharedCodexThreadEnded(
+  file: string,
+  generation: string,
+  launch?: CodexLaunch | null,
+): Promise<boolean> {
   try {
     await access(sharedCodexEndedFile(file, generation))
     return true
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT")) throw error
-    return false
   }
+  const activeLaunch =
+    launch === undefined ? codexLaunchForPid(Number(basename(dirname(file))), process.env) : launch
+  return (
+    activeLaunch?.marker === generation &&
+    existsSync(codexResumeEndedFile(activeLaunch.directory, basename(file, ".json"), generation))
+  )
 }
 
 export async function sharedCodexRecordActive(file: string, generation: string): Promise<boolean> {
@@ -242,10 +253,14 @@ export async function readSharedCodexState(
   pid: number,
   started: string,
   readRecord = readCodexSessionRecord,
-  readEnded = sharedCodexThreadEnded,
+  readEnded?: typeof sharedCodexThreadEnded,
 ): Promise<SharedCodexState> {
   const directory = sharedCodexRecordsDirectory(stateDirectory, pid)
   const names = await sharedNames(directory)
+  const launch = readEnded === undefined ? (codexLaunchForPid(pid, process.env) ?? null) : null
+  const endedFor =
+    readEnded ??
+    ((file: string, generation: string) => sharedCodexThreadEnded(file, generation, launch))
   const live: SharedCodexState["live"] = new Map()
   const ended = new Map<string, CodexSessionRecord & { generation: string }>()
   const staleRecords: CodexSessionRecord[] = []
@@ -263,7 +278,7 @@ export async function readSharedCodexState(
     }
     if (generation === undefined) continue
     generations.set(thread, generation)
-    if (await readEnded(file, generation)) ended.set(thread, { ...record, generation })
+    if (await endedFor(file, generation)) ended.set(thread, { ...record, generation })
     else live.set(thread, { ...record, generation })
   }
   const liveRegistrations = registrationsOf(directory, names, live)

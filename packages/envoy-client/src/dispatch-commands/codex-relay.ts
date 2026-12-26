@@ -12,6 +12,7 @@ import {
   type CodexRpc,
   codexConfigurationAdmitted,
   codexObject,
+  codexResumeEndedFile,
   setCodexThreadAdmission,
 } from "../codex-dispatch";
 
@@ -68,6 +69,7 @@ interface CodexRelayOptions {
   readonly backend: string;
   readonly directory: string;
   readonly catalog: string;
+  readonly marker: string;
   readonly cwd: string;
   readonly resumeThread?: string | undefined;
 }
@@ -85,7 +87,7 @@ export async function codexRelay(options: CodexRelayOptions) {
   const inboxes = new Map<string, string>();
   const flushing = new Map<string, Promise<void>>();
   const resumedRecord = join(options.directory, CODEX_RESUMED_THREAD_FILE);
-  let publishedResume = false;
+  let mayPublishResume = true;
   let terminal: Bun.ServerWebSocket<undefined> | undefined;
   let initialising: Promise<CodexObject> | undefined;
   let next = 0;
@@ -238,6 +240,13 @@ export async function codexRelay(options: CodexRelayOptions) {
       }
     }
     if (typeof id !== "string") return;
+    if (packet.method === "thread/closed" && id === options.resumeThread) {
+      writeFileSync(codexResumeEndedFile(options.directory, id, options.marker), "", {
+        mode: 0o600,
+      });
+      rmSync(resumedRecord, { force: true });
+      mayPublishResume = false;
+    }
     const thread = threads.get(id);
     if (thread === undefined) return;
     if (packet.method === "item/started") {
@@ -251,7 +260,6 @@ export async function codexRelay(options: CodexRelayOptions) {
     } else if (packet.method === "thread/closed") {
       thread.status = "notLoaded";
       thread.attached = false;
-      if (id === options.resumeThread) rmSync(resumedRecord, { force: true });
     } else if (packet.method === "turn/started") {
       thread.status = "active";
     } else if (packet.method === "item/completed") {
@@ -366,7 +374,7 @@ export async function codexRelay(options: CodexRelayOptions) {
         const after = await codexConfigurationAdmitted(call, actual, options.catalog);
         reportThread(thread, before && after && actual === cwd, actual);
         if (
-          !publishedResume &&
+          mayPublishResume &&
           method === "thread/resume" &&
           source !== undefined &&
           source === options.resumeThread &&
@@ -383,7 +391,7 @@ export async function codexRelay(options: CodexRelayOptions) {
             { mode: 0o600 }
           );
           renameSync(staged, resumedRecord);
-          publishedResume = true;
+          mayPublishResume = false;
         }
       } else if (source !== undefined && known?.admitted && !refused.has(source)) {
         setCodexThreadAdmission(options.directory, source, true);

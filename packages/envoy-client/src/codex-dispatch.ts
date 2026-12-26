@@ -248,6 +248,10 @@ export function readCodexResumedThread(launch: CodexLaunch) {
   }
 }
 
+export function codexResumeEndedFile(directory: string, thread: string, generation: string) {
+  return join(directory, `${thread}.${generation}.ended`);
+}
+
 export function setCodexThreadAdmission(directory: string, thread: string, admitted: boolean) {
   if (!CODEX_THREAD_ID.test(thread)) throw new Error("Codex returned an invalid thread ID");
   writeFileSync(join(directory, thread), admitted ? "admitted" : "refused", { mode: 0o600 });

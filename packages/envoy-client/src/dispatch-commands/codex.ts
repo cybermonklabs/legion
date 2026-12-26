@@ -126,6 +126,7 @@ export async function launchDispatchCodex(
       directory,
       catalog: catalogFile,
       cwd: io.cwd,
+      marker,
       resumeThread: verb === "resume" ? thread : undefined,
     });
     closeRelay = relay.close;
