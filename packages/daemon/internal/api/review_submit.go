@@ -232,17 +232,17 @@ func (s *server) recordedReview(ctx context.Context, submitted record.SubmittedR
 	if submitted.ReviewID != 0 {
 		return ReviewSubmitResponse{ReviewID: submitted.ReviewID, Head: submitted.Head}, nil, nil
 	}
-	github, author, err := s.reviewClient(ctx, submitted)
+	read, write, author, err := s.reviewClients(ctx, submitted, stopped)
 	if err != nil {
 		logged := fmt.Errorf("api: prepare to post a review"+": %w", err)
 		return fail(http.StatusBadGateway, "GITHUB_WRITE_FAILED", "could not prepare the review App's GitHub client; nothing was posted", logged)
 	}
-	listed, err := githubrest.GetPages[githubReview](ctx, github, fmt.Sprintf("/pulls/%d/reviews", submitted.Number))
+	listed, err := githubrest.GetPages[githubReview](ctx, read, fmt.Sprintf("/pulls/%d/reviews", submitted.Number))
 	if err != nil {
 		logged := fmt.Errorf("api: list the reviews before a submission"+": %w", err)
 		return fail(http.StatusBadGateway, "GITHUB_WRITE_FAILED", "could not list the pull request's reviews; nothing was posted by this call", logged)
 	}
-	review, err := s.postReview(ctx, &submitted, req, github, author, listed)
+	review, err := s.postReview(ctx, &submitted, req, read, write, author, listed)
 	if err != nil {
 		logged := fmt.Errorf("api: post a review as the review App"+": %w", err)
 		if errors.Is(err, errAmbiguousReview) {
@@ -381,28 +381,59 @@ func worksLinks(position completionPosition) bool {
 	return position.task == merging
 }
 
-func (s *server) reviewClient(ctx context.Context, submitted record.SubmittedReview) (githubrest.Client, string, error) {
+// reviewClients answers the clients a review submission posts with. A live submission reads and
+// writes with the review App's owner-wide lease, as it always has. A stopped reviewer's approval
+// writes with a lease narrowed to the claim's own repository and reads with the App's read-only
+// lease, so its write reaches no other repository. There is no owner-wide fallback: where no
+// repository-scoped credential is configured, the stopped path is refused.
+func (s *server) reviewClients(ctx context.Context, submitted record.SubmittedReview, stopped bool) (read, write githubrest.Client, author string, err error) {
 	recorded, err := ghrepo.Parse("the repository of "+submitted.Issue+"'s reviewed pull request", submitted.Repo)
 	if err != nil {
-		return githubrest.Client{}, "", err
+		return read, write, "", err
 	}
 	repository := s.serving(recorded)
-	lease, err := s.tokens.Token(ctx, appauth.Review, repository.Owner())
-	if err != nil {
-		return githubrest.Client{}, "", fmt.Errorf("mint the review App token for %s: %w", repository, err)
+	api := githubrest.RepositoryAPI(s.githubAPI, repository)
+	var lease appauth.Lease
+	if stopped {
+		scoped, ok := s.tokens.(appauth.RepositoryWriteTokens)
+		if !ok {
+			return read, write, "", errors.New("no repository-scoped GitHub write credential is configured")
+		}
+		if lease, err = scoped.RepositoryWriteToken(ctx, appauth.Review, repository); err != nil {
+			return read, write, "", fmt.Errorf("get the claim's repository-scoped GitHub write credential: %w", err)
+		}
+		if lease.Token == "" {
+			return read, write, "", errors.New("the claim's repository-scoped GitHub write credential is empty")
+		}
+		readLease, readErr := s.tokens.ReadToken(ctx, appauth.Review, repository.Owner())
+		if readErr != nil {
+			return read, write, "", fmt.Errorf("get the review App's read-only GitHub credential: %w", readErr)
+		}
+		if readLease.Token == "" {
+			return read, write, "", errors.New("the review App's read-only GitHub credential is empty")
+		}
+		read = githubrest.Client{Token: readLease.Token, API: api}
+	} else {
+		if lease, err = s.tokens.Token(ctx, appauth.Review, repository.Owner()); err != nil {
+			return read, write, "", fmt.Errorf("mint the review App token for %s: %w", repository, err)
+		}
+		read = githubrest.Client{Token: lease.Token, API: api}
 	}
 	if lease.Identity.Name == "" {
-		return githubrest.Client{}, "", fmt.Errorf("the review App token for %s carries no bot identity", repository)
+		return read, write, "", fmt.Errorf("the review App token for %s carries no bot identity", repository)
 	}
-	return githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repository)}, lease.Identity.Name, nil
+	return read, githubrest.Client{Token: lease.Token, API: api}, lease.Identity.Name, nil
 }
 
 var errAmbiguousReview = errors.New("ambiguous review submission")
 
 const reviewRetryWait = 2 * time.Minute
 
+// postReview reads with read and creates with write. A live submission passes the same client for
+// both; a stopped reviewer's approval reads with the App's read-only lease and creates with a
+// lease narrowed to the claim's repository.
 func (s *server) postReview(ctx context.Context, submitted *record.SubmittedReview, req ReviewSubmitRequest,
-	github githubrest.Client, author string, listed []githubReview,
+	read, write githubrest.Client, author string, listed []githubReview,
 ) (githubReview, error) {
 	if submitted.AttemptedAt != nil && submitted.Before == nil {
 		return githubReview{}, fmt.Errorf("%w: the submission has no pre-create review list", errAmbiguousReview)
@@ -428,7 +459,7 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 		if other != nil {
 			continue
 		}
-		comments, err := githubrest.GetPages[ReviewComment](ctx, github, fmt.Sprintf("%s/%d/comments", path, review.ID))
+		comments, err := githubrest.GetPages[ReviewComment](ctx, read, fmt.Sprintf("%s/%d/comments", path, review.ID))
 		if err != nil {
 			return githubReview{}, fmt.Errorf("read the inline findings of review %d: %w", review.ID, err)
 		}
@@ -458,7 +489,7 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 		return githubReview{}, err
 	}
 	var review githubReview
-	if err := github.Post(ctx, path, githubReviewCreate{CommitID: submitted.Head, Event: githubReviewEvents[submitted.Event], Body: req.Body,
+	if err := write.Post(ctx, path, githubReviewCreate{CommitID: submitted.Head, Event: githubReviewEvents[submitted.Event], Body: req.Body,
 		Comments: req.Comments}, &review); err != nil {
 		var answer *githubrest.Answer
 		if errors.As(err, &answer) && answer.Status >= 400 && answer.Status < 500 {

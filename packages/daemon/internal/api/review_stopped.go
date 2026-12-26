@@ -1,0 +1,150 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/githubrate"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+// StoppedApprovalSubmitter is used only in process by the answer tool, after its head and leak
+// checks. The issue, claim and session come from the recorded conversation, not the tool
+// arguments, so a stopped agent approves only what its own claim is the reviewer of.
+type StoppedApprovalSubmitter interface {
+	SubmitStoppedApproval(context.Context, string, claim.Token, string, ReviewSubmitRequest) (ReviewSubmitResponse, error)
+	LookupStoppedApproval(context.Context, string, claim.Token, string, ReviewSubmitRequest, time.Time) (ReviewSubmitResponse, error)
+}
+
+func (s *server) SubmitStoppedApproval(ctx context.Context, issue string, token claim.Token, session string, req ReviewSubmitRequest) (ReviewSubmitResponse, error) {
+	return s.submitStoppedApproval(ctx, issue, token, session, req)
+}
+
+// LookupStoppedApproval is read-only. The answer loop calls it before taking its write gate, so a
+// replay of an answer whose approval is already recorded submits nothing a second time. A GitHub
+// review that the daemon has not committed is not a positive result.
+func (s *server) LookupStoppedApproval(ctx context.Context, issue string, token claim.Token, session string,
+	req ReviewSubmitRequest, started time.Time,
+) (ReviewSubmitResponse, error) {
+	if s.pool == nil || s.records == nil {
+		return ReviewSubmitResponse{}, errors.New("the daemon's review submission record is unavailable")
+	}
+	if started.IsZero() || req.Event != record.ReviewApprove || req.Head == "" || req.PullRequest == nil {
+		return ReviewSubmitResponse{}, nil
+	}
+	var c supervise.Claim
+	position, err := s.handoffPosition(ctx, issue, claim.RoleReviewer, token, nil, &c, false)
+	if err != nil {
+		return ReviewSubmitResponse{}, fmt.Errorf("read the stopped reviewer's round: %w", err)
+	}
+	if !s.isStoppedReviewer(position, c, issue, token, session) ||
+		position.run.StartedAt.IsZero() || position.run.StartedAt.After(started) {
+		return ReviewSubmitResponse{}, nil
+	}
+	return s.committedStoppedApproval(ctx, c, position.run, req)
+}
+
+func (s *server) submitStoppedApproval(ctx context.Context, issue string, token claim.Token, session string,
+	req ReviewSubmitRequest,
+) (ReviewSubmitResponse, error) {
+	if s.pool == nil || s.records == nil || s.tokens == nil {
+		return ReviewSubmitResponse{}, errors.New("the daemon's review submission service is unavailable")
+	}
+	if issue == "" || token == "" || session == "" || req.Event != record.ReviewApprove || req.Head == "" || req.PullRequest == nil {
+		return ReviewSubmitResponse{}, errors.New("a stopped approval requires a recorded reviewer, a pull request and the full head reviewed")
+	}
+	if refusal := reviewRequestRefusal(req); refusal != nil {
+		return ReviewSubmitResponse{}, errors.New(refusal.Message)
+	}
+	ctx = githubrate.WithCaller(ctx, ReviewSubmitCaller)
+	var c supervise.Claim
+	position, err := s.handoffPosition(ctx, issue, claim.RoleReviewer, token, nil, &c, false)
+	if err != nil {
+		return ReviewSubmitResponse{}, fmt.Errorf("read the stopped reviewer's round: %w", err)
+	}
+	if !s.isStoppedReviewer(position, c, issue, token, session) {
+		return ReviewSubmitResponse{}, errors.New("the recorded conversation is not the stopped session of this claim")
+	}
+	round := position.roleEntry(claim.RoleReviewer)
+	if position.standsAt() != phase.Reviewing || position.run.Role != claim.RoleReviewer || position.stepClaim != token ||
+		round.Entry.Entry == 0 || position.run.Entry.Entry != round.Entry.Entry {
+		if answer, err := s.committedStoppedApproval(ctx, c, position.run, req); err != nil || answer.ReviewID != 0 {
+			return answer, err
+		}
+		return ReviewSubmitResponse{}, errors.New("the stopped claim is not the reviewer of the current round")
+	}
+	target, refusal, err := s.reviewTarget(ctx, position, claim.RoleReviewer, req.PullRequest)
+	if err != nil {
+		return ReviewSubmitResponse{}, fmt.Errorf("read the stopped reviewer's pull request: %w", err)
+	}
+	if refusal != nil {
+		return ReviewSubmitResponse{}, errors.New(refusal.Message)
+	}
+	if target.Number != req.PullRequest.Number || !s.sameReviewRepository(target.Repo, req.PullRequest.Repo) ||
+		!s.sameReviewRepository(target.Repo, position.issue.Repo) {
+		return ReviewSubmitResponse{}, errors.New("a stopped approval may only review the claim's own issue repository and pull request")
+	}
+	if row := position.roleRow(claim.RoleReviewer); row.HandoffCommit != req.Head || target.HeadSHA != req.Head {
+		return ReviewSubmitResponse{}, errors.New("the head the stopped reviewer read is not the recorded pull request head; nothing was posted")
+	}
+	submitted := record.SubmittedReview{Issue: issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
+		Claim: c.Token, Session: c.Session, Entry: round.Entry.Entry, RecordedAt: s.now().UTC()}
+	answer, refusal, err := s.recordedReview(ctx, submitted, req, true, target.assignment)
+	if err != nil {
+		s.log.ErrorContext(ctx, "api: submit a stopped reviewer's approval", "issue", issue, "error", err)
+	}
+	if refusal != nil {
+		return ReviewSubmitResponse{}, errors.New(refusal.Message)
+	}
+	return answer, nil
+}
+
+// isStoppedReviewer is the stopped session's authority: the conversation that asks must be this
+// claim's own recorded session, in this project and issue, and the claim must be gone and not
+// suspended. A running session's answer, another claim's session, or another project's is none.
+func (s *server) isStoppedReviewer(position completionPosition, c supervise.Claim, issue string, token claim.Token, session string) bool {
+	return position.issue != nil && session != "" && c.Token == token && c.Project == s.project && c.Issue == issue &&
+		c.Session == session && c.Gone() && !c.StepSuspended
+}
+
+// committedStoppedApproval answers the review this claim's session already had committed for the
+// same round, head, pull request and request key, so a replay returns it and submits nothing.
+func (s *server) committedStoppedApproval(ctx context.Context, c supervise.Claim, run record.Run, req ReviewSubmitRequest) (ReviewSubmitResponse, error) {
+	if run.Role != claim.RoleReviewer || run.Claim != c.Token || run.Entry.Entry == 0 {
+		return ReviewSubmitResponse{}, nil
+	}
+	var answer ReviewSubmitResponse
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := s.records.SubmittedReviewsOf(ctx, tx, []string{c.Issue})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows[c.Issue] {
+			if row.Claim == c.Token && row.Session == c.Session && row.Entry == run.Entry.Entry &&
+				row.Event == req.Event && row.Head == req.Head && row.Number == req.PullRequest.Number &&
+				s.sameReviewRepository(row.Repo, req.PullRequest.Repo) && row.Request == reviewRequestKey(row, req, true) {
+				answer = ReviewSubmitResponse{ReviewID: row.ReviewID, Head: row.Head}
+				break
+			}
+		}
+		return nil
+	})
+	return answer, err
+}
+
+func (s *server) sameReviewRepository(left, right string) bool {
+	a, aErr := ghrepo.Parse("review repository", left)
+	b, bErr := ghrepo.Parse("review repository", right)
+	return aErr == nil && bErr == nil && strings.EqualFold(s.serving(a).String(), s.serving(b).String())
+}
