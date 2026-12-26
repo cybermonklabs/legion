@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -563,247 +562,228 @@ func unreadableConversationRetractions(t *testing.T, rig *e2eRig, servers [2]*e2
 		}
 		t.Logf("conversation-retractions: %d required cases, %d offered cases, %d selected cases, %d terminal identities", len(required), len(plan), len(selected), len(observed))
 	})
-	var members []string
-	for _, entry := range plan {
-		if !slices.Contains(members, entry.member) {
-			members = append(members, entry.member)
-		}
-	}
 	registered := make(map[unreadableCaseID]int, len(plan))
-	for _, member := range members {
-		for _, entry := range plan {
-			if entry.member == member {
-				registered[entry.id]++
+	for _, entry := range plan {
+		id, member, block := entry.id, entry.member, entry.block
+		registered[id]++
+		t.Run(member+"/"+id.rowKind, func(t *testing.T) {
+			selected = append(selected, id)
+			if servers[0].process.databaseURL == servers[1].process.databaseURL || hooks.databaseURL != servers[0].process.databaseURL {
+				t.Fatal("conversation retractions require distinct head/base databases and the head's actual read hook")
 			}
-		}
+			var databases [2]*pgx.Conn
+			const grantsSQL = `select coalesce(jsonb_agg(to_jsonb(g) order by project_key), '[]'::jsonb)::text
+				from project_access g where principal_kind = 'person' and principal = $1`
+			for index, server := range servers {
+				conn, err := pgx.Connect(t.Context(), server.process.databaseURL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				databases[index] = conn
+				var originalMember, originalGrants string
+				var private int
+				if err := conn.QueryRow(t.Context(), `select member_kind,
+					(select count(*) from projects where visibility = 'private') from people where email = $1`,
+					e2ePerson).Scan(&originalMember, &private); err != nil {
+					conn.Close(context.Background())
+					t.Fatal(err)
+				}
+				if err := conn.QueryRow(t.Context(), grantsSQL, e2ePerson).Scan(&originalGrants); err != nil {
+					conn.Close(context.Background())
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					defer conn.Close(context.Background())
+					if _, err := conn.Exec(context.Background(), `update people set member_kind = $2 where email = $1`, e2ePerson, originalMember); err != nil {
+						t.Errorf("restore conversation member kind on side %d: %v", index, err)
+					}
+					var grants string
+					if err := conn.QueryRow(context.Background(), grantsSQL, e2ePerson).Scan(&grants); err != nil {
+						t.Errorf("read conversation grants on side %d: %v", index, err)
+					} else if grants != originalGrants {
+						t.Errorf("conversation retractions changed unrelated grants on side %d: before=%s after=%s", index, originalGrants, grants)
+					}
+				})
+				if private < 1 {
+					t.Fatalf("conversation retractions side %d requires private projects, got %d", index, private)
+				}
+				t.Logf("conversation-retractions precondition side=%d private_projects=%d original_member_kind=%s actual_project_grants=%s", index, private, originalMember, originalGrants)
+			}
+			token := "unreadable-rows-conversation-retractions-" + e2eRandom(t)
+			rig.broker.Says(token, ciphertoken.Introspection{
+				Active: true, Session: unreadablePersonSession, Person: e2ePerson,
+				ProjectScope: ciphertoken.ProjectScopePerson, Scope: "dispatch.write",
+				ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
+				ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
+			})
+			caller := unreadableCaller{name: "person-broker", headers: func(t *testing.T, method, path string) http.Header {
+				return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
+			}}
+			proofs := [2]*unreadableProof{{client: client, server: servers[0]}, {client: client, server: servers[1]}}
+			hook := &unreadableProof{client: client, server: &e2eServer{process: hooks}}
+			route := unreadableRouteNamed(t, "v1-ask-retract")
+			body := route.bodyFor(t, caller)
+			author := `{"kind":"session","id":"` + unreadableOwnerSession + `"}`
+			var files [2]string
+			for index, proof := range proofs {
+				conn := databases[index]
+				if _, err := conn.Exec(t.Context(), `update people set member_kind = $2 where email = $1`, e2ePerson, member); err != nil {
+					t.Fatal(err)
+				}
+				identity := proof.send(t, caller, http.MethodGet, "/api/v2/me", nil, "")
+				identity.require(t, http.StatusOK, "")
+				me := openAPILiveJSON[struct {
+					Kind         string   `json:"kind"`
+					Person       string   `json:"person"`
+					Session      *string  `json:"session"`
+					Project      *string  `json:"project"`
+					ProjectScope *string  `json:"project_scope"`
+					Member       string   `json:"member_kind"`
+					Scopes       []string `json:"scopes"`
+				}](t, identity)
+				t.Logf("conversation-retractions identity side=%d member_kind=%s body=%s", index, member, identity.body)
+				if me.Kind != "agent" || me.Person != e2ePerson || me.Session == nil || *me.Session != unreadablePersonSession ||
+					me.Project != nil || me.ProjectScope == nil || *me.ProjectScope != ciphertoken.ProjectScopePerson ||
+					me.Member != member || len(me.Scopes) != 1 || me.Scopes[0] != "person" {
+					t.Fatalf("side %d did not resolve the original person-broker credential class: %s", index, identity.body)
+				}
+				name := "conversation-retraction-" + member + "-" + e2eRandom(t) + ".txt"
+				var form bytes.Buffer
+				writer := multipart.NewWriter(&form)
+				part, err := writer.CreateFormFile("file", name)
+				if err == nil {
+					_, err = part.Write([]byte("A file of the unreadable rows check.\n"))
+				}
+				if err == nil {
+					err = writer.WriteField("name", name)
+				}
+				if err == nil {
+					err = writer.Close()
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := "/api/v1/agents/" + unreadablePersonSession + "/artifacts"
+				header := caller.headers(t, http.MethodPost, path)
+				header.Set("Content-Type", writer.FormDataContentType())
+				upload := proof.server.send(t, proof.server.caller, http.MethodPost, e2eCanonical+path, header, form.String())
+				var uploaded struct {
+					Artifact struct{ ID string } `json:"artifact"`
+				}
+				if upload.status != http.StatusCreated || json.Unmarshal(upload.body, &uploaded) != nil || uploaded.Artifact.ID == "" {
+					t.Fatalf("side %d upload the member's own conversation file: %s", index, upload)
+				}
+				files[index] = uploaded.Artifact.ID
+				var fileState string
+				var owned bool
+				if err := conn.QueryRow(t.Context(), `select to_jsonb(a)::text,
+					a.session_id = $2 and a.issue_key is null and a.project_key is null
+					and a.created_by->>'kind' = 'session' and a.created_by->>'id' = $2
+					from artifacts a where a.id = $1::uuid`, files[index], unreadablePersonSession).Scan(&fileState, &owned); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("conversation-retractions uploaded-file side=%d member_kind=%s status=%d owned=%t row=%s", index, member, upload.status, owned, fileState)
+				if !owned {
+					t.Fatalf("side %d upload is not the credential's own projectless conversation file", index)
+				}
+			}
+			if files[0] == files[1] {
+				t.Fatal("head and base must upload separate conversation files")
+			}
+			var rows, before, after [2]string
+			prestate := "open"
+			if block {
+				prestate = "resolved"
+			}
+			for index, proof := range proofs {
+				raw := e2eRandom(t)
+				rows[index] = raw[:8] + "-" + raw[8:12] + "-4" + raw[13:16] + "-8" + raw[17:20] + "-" + raw[20:]
+				if err := unreadableTryExec(t, proof.server,
+					unreadableStatement{`insert into asks (id, artifact_id, author, question, options, block_artifact_id, block_id, state, resolution)
+						values ($1::uuid, $2::uuid, $3::jsonb, 'Which conversation-file proof?', '[{"label":"Yes"},{"label":"No"}]'::jsonb,
+						case when $4 then $2::uuid end, case when $4 then $1::text end,
+						case when $4 then 'resolved' else 'open' end,
+						case when $4 then '{"kind":"resolved","reason":"Settled before the prefix proof."}'::jsonb end)`,
+						[]any{rows[index], files[index], author, block}},
+					unreadableStatement{`insert into events (artifact_id, seq, type, actor, payload, notify)
+						select $2::uuid, coalesce(max(seq), 0) + 1, 'ask.opened', $3::jsonb, jsonb_build_object('id', $1::text), false
+						from events where artifact_id = $2::uuid`, []any{rows[index], files[index], author}},
+				); err != nil {
+					t.Fatal(err)
+				}
+				var valid bool
+				if err := databases[index].QueryRow(t.Context(), `select to_jsonb(q)::text,
+					q.issue_key is null and q.artifact_id = $2::uuid and q.author = $3::jsonb
+					and q.state = $5 and q.answer is null
+					and q.resolution is not distinct from case when $4 then '{"kind":"resolved","reason":"Settled before the prefix proof."}'::jsonb end
+					and case when $4 then q.block_artifact_id = $2::uuid and q.block_id = $1::text
+						else q.block_artifact_id is null and q.block_id is null end
+					and a.session_id = $6 and a.issue_key is null and a.project_key is null
+					from asks q join artifacts a on a.id = coalesce(q.artifact_id, q.block_artifact_id)
+					where q.id = $1::uuid`, rows[index], files[index], author, block, prestate, unreadablePersonSession).Scan(&before[index], &valid); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("conversation-retractions seeded case_id=%s side=%d member_kind=%s prestate=%s valid=%t row=%s", id.String(), index, member, prestate, valid, before[index])
+				if !valid {
+					t.Fatalf("side %d does not have the legacy own-session %s prestate", index, id.rowKind)
+				}
+			}
+			for _, read := range []struct {
+				id   string
+				want bool
+			}{{rows[0], true}, {unreadableMissingID, false}} {
+				path := "/api/v2/_test/read-check/ask/" + read.id
+				answer := hook.send(t, caller, http.MethodGet, path, nil, "")
+				answer.require(t, http.StatusOK, "")
+				admission := openAPILiveJSON[struct {
+					Admitted *bool `json:"admitted"`
+				}](t, answer)
+				t.Logf("conversation-retractions admission case_id=%s row=%s body=%s", id.String(), read.id, answer.body)
+				if admission.Admitted == nil || *admission.Admitted != read.want {
+					t.Fatalf("actual head hook must admit the conversation ask and refuse a missing full UUID: %s", answer.body)
+				}
+			}
+			var answers [2]serviceDescReply
+			var codes, compared [2]string
+			for index, proof := range proofs {
+				answers[index] = proof.send(t, caller, route.method, route.path(rows[index]), nil, body)
+				answer := answers[index]
+				if err := databases[index].QueryRow(t.Context(), `select to_jsonb(q)::text from asks q where id = $1::uuid`, rows[index]).Scan(&after[index]); err != nil {
+					t.Fatal(err)
+				}
+				codes[index] = errorCodeOf(string(answer.body))
+				compared[index] = strings.ReplaceAll(string(answer.body), rows[index], "{id}")
+				t.Logf("conversation-retractions response case_id=%s side=%d member_kind=%s admitted=true missing_admitted=false row_kind=%s prestate=%s row=%s status=%d code=%q body=%s state_before=%s state_after=%s",
+					id.String(), index, member, id.rowKind, prestate, rows[index], answer.status, codes[index], answer.body, before[index], after[index])
+				if answer.status < http.StatusOK || answer.status >= 600 || answer.status == http.StatusNotFound ||
+					codes[index] == "ID_AMBIGUOUS" || codes[index] == "NOT_FOUND" || strings.HasSuffix(codes[index], "_NOT_FOUND") {
+					t.Fatalf("side %d gave no admitted-row application answer: %d %s", index, answer.status, answer.body)
+				}
+				if answer.status >= http.StatusInternalServerError && (answer.status != http.StatusInternalServerError || codes[index] != "INTERNAL") {
+					t.Fatalf("side %d gave an unsupported server failure: %d %s", index, answer.status, answer.body)
+				}
+				if answer.status >= http.StatusBadRequest && before[index] != after[index] {
+					t.Fatalf("side %d refused the write but changed its stored ask", index)
+				}
+			}
+			if answers[0].status != answers[1].status || codes[0] != codes[1] || compared[0] != compared[1] {
+				t.Fatal("head/base conversation retraction answers differ under requested-ID-only substitution")
+			}
+			preservationOnly := answers[0].status == http.StatusInternalServerError
+			if preservationOnly {
+				t.Log("equal 500 INTERNAL preserves the unsupported baseline response only; neither mutation succeeded")
+			}
+			t.Logf("unreadable-native-terminal %s", unreadableJSON(t, map[string]any{
+				"case_id": id.String(), "comparison": id.comparison, "key": "unkeyed", "member_kind": member,
+				"admitted": true, "missing_admitted": false, "row_kind": id.rowKind, "prestate": prestate,
+				"equal_500_internal_preservation_only": preservationOnly,
+				"first":                                map[string]any{"row": rows[0], "status": answers[0].status, "code": codes[0], "body": string(answers[0].body), "state_before": before[0], "state_after": after[0]},
+				"second":                               map[string]any{"row": rows[1], "status": answers[1].status, "code": codes[1], "body": string(answers[1].body), "state_before": before[1], "state_after": after[1]},
+			}))
+			observed[id]++
+		})
 	}
 	if err := unreadableCasesComplete(required, registered); err != nil {
-		t.Fatalf("conversation-retractions registered plan: %v", err)
-	}
-	for _, member := range members {
-		t.Run(member, func(t *testing.T) {
-			for _, entry := range plan {
-				if entry.member != member {
-					continue
-				}
-				id, block := entry.id, entry.block
-				t.Run(id.rowKind, func(t *testing.T) {
-					selected = append(selected, id)
-					if servers[0].process.databaseURL == servers[1].process.databaseURL || hooks.databaseURL != servers[0].process.databaseURL {
-						t.Fatal("conversation retractions require distinct head/base databases and the head's actual read hook")
-					}
-					var databases [2]*pgx.Conn
-					const grantsSQL = `select coalesce(jsonb_agg(to_jsonb(g) order by project_key), '[]'::jsonb)::text
-						from project_access g where principal_kind = 'person' and principal = $1`
-					for index, server := range servers {
-						conn, err := pgx.Connect(t.Context(), server.process.databaseURL)
-						if err != nil {
-							t.Fatal(err)
-						}
-						databases[index] = conn
-						var originalMember, originalGrants string
-						var private int
-						if err := conn.QueryRow(t.Context(), `select member_kind,
-							(select count(*) from projects where visibility = 'private') from people where email = $1`,
-							e2ePerson).Scan(&originalMember, &private); err != nil {
-							conn.Close(context.Background())
-							t.Fatal(err)
-						}
-						if err := conn.QueryRow(t.Context(), grantsSQL, e2ePerson).Scan(&originalGrants); err != nil {
-							conn.Close(context.Background())
-							t.Fatal(err)
-						}
-						t.Cleanup(func() {
-							defer conn.Close(context.Background())
-							if _, err := conn.Exec(context.Background(), `update people set member_kind = $2 where email = $1`, e2ePerson, originalMember); err != nil {
-								t.Errorf("restore conversation member kind on side %d: %v", index, err)
-							}
-							var grants string
-							if err := conn.QueryRow(context.Background(), grantsSQL, e2ePerson).Scan(&grants); err != nil {
-								t.Errorf("read conversation grants on side %d: %v", index, err)
-							} else if grants != originalGrants {
-								t.Errorf("conversation retractions changed unrelated grants on side %d: before=%s after=%s", index, originalGrants, grants)
-							}
-						})
-						if private < 1 {
-							t.Fatalf("conversation retractions side %d requires private projects, got %d", index, private)
-						}
-						t.Logf("conversation-retractions precondition side=%d private_projects=%d original_member_kind=%s actual_project_grants=%s", index, private, originalMember, originalGrants)
-					}
-					token := "unreadable-rows-conversation-retractions-" + e2eRandom(t)
-					rig.broker.Says(token, ciphertoken.Introspection{
-						Active: true, Session: unreadablePersonSession, Person: e2ePerson,
-						ProjectScope: ciphertoken.ProjectScopePerson, Scope: "dispatch.write",
-						ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
-						ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
-					})
-					caller := unreadableCaller{name: "person-broker", headers: func(t *testing.T, method, path string) http.Header {
-						return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
-					}}
-					proofs := [2]*unreadableProof{{client: client, server: servers[0]}, {client: client, server: servers[1]}}
-					hook := &unreadableProof{client: client, server: &e2eServer{process: hooks}}
-					route := unreadableRouteNamed(t, "v1-ask-retract")
-					body := route.bodyFor(t, caller)
-					author := `{"kind":"session","id":"` + unreadableOwnerSession + `"}`
-					var files [2]string
-					for index, proof := range proofs {
-						conn := databases[index]
-						if _, err := conn.Exec(t.Context(), `update people set member_kind = $2 where email = $1`, e2ePerson, member); err != nil {
-							t.Fatal(err)
-						}
-						identity := proof.send(t, caller, http.MethodGet, "/api/v2/me", nil, "")
-						identity.require(t, http.StatusOK, "")
-						me := openAPILiveJSON[struct {
-							Kind         string   `json:"kind"`
-							Person       string   `json:"person"`
-							Session      *string  `json:"session"`
-							Project      *string  `json:"project"`
-							ProjectScope *string  `json:"project_scope"`
-							Member       string   `json:"member_kind"`
-							Scopes       []string `json:"scopes"`
-						}](t, identity)
-						t.Logf("conversation-retractions identity side=%d member_kind=%s body=%s", index, member, identity.body)
-						if me.Kind != "agent" || me.Person != e2ePerson || me.Session == nil || *me.Session != unreadablePersonSession ||
-							me.Project != nil || me.ProjectScope == nil || *me.ProjectScope != ciphertoken.ProjectScopePerson ||
-							me.Member != member || len(me.Scopes) != 1 || me.Scopes[0] != "person" {
-							t.Fatalf("side %d did not resolve the original person-broker credential class: %s", index, identity.body)
-						}
-						name := "conversation-retraction-" + member + "-" + e2eRandom(t) + ".txt"
-						var form bytes.Buffer
-						writer := multipart.NewWriter(&form)
-						part, err := writer.CreateFormFile("file", name)
-						if err == nil {
-							_, err = part.Write([]byte("A file of the unreadable rows check.\n"))
-						}
-						if err == nil {
-							err = writer.WriteField("name", name)
-						}
-						if err == nil {
-							err = writer.Close()
-						}
-						if err != nil {
-							t.Fatal(err)
-						}
-						path := "/api/v1/agents/" + unreadablePersonSession + "/artifacts"
-						header := caller.headers(t, http.MethodPost, path)
-						header.Set("Content-Type", writer.FormDataContentType())
-						upload := proof.server.send(t, proof.server.caller, http.MethodPost, e2eCanonical+path, header, form.String())
-						var uploaded struct {
-							Artifact struct{ ID string } `json:"artifact"`
-						}
-						if upload.status != http.StatusCreated || json.Unmarshal(upload.body, &uploaded) != nil || uploaded.Artifact.ID == "" {
-							t.Fatalf("side %d upload the member's own conversation file: %s", index, upload)
-						}
-						files[index] = uploaded.Artifact.ID
-						var fileState string
-						var owned bool
-						if err := conn.QueryRow(t.Context(), `select to_jsonb(a)::text,
-							a.session_id = $2 and a.issue_key is null and a.project_key is null
-							and a.created_by->>'kind' = 'session' and a.created_by->>'id' = $2
-							from artifacts a where a.id = $1::uuid`, files[index], unreadablePersonSession).Scan(&fileState, &owned); err != nil {
-							t.Fatal(err)
-						}
-						t.Logf("conversation-retractions uploaded-file side=%d member_kind=%s status=%d owned=%t row=%s", index, member, upload.status, owned, fileState)
-						if !owned {
-							t.Fatalf("side %d upload is not the credential's own projectless conversation file", index)
-						}
-					}
-					if files[0] == files[1] {
-						t.Fatal("head and base must upload separate conversation files")
-					}
-					var rows, before, after [2]string
-					prestate := "open"
-					if block {
-						prestate = "resolved"
-					}
-					for index, proof := range proofs {
-						raw := e2eRandom(t)
-						rows[index] = raw[:8] + "-" + raw[8:12] + "-4" + raw[13:16] + "-8" + raw[17:20] + "-" + raw[20:]
-						if err := unreadableTryExec(t, proof.server,
-							unreadableStatement{`insert into asks (id, artifact_id, author, question, options, block_artifact_id, block_id, state, resolution)
-								values ($1::uuid, $2::uuid, $3::jsonb, 'Which conversation-file proof?', '[{"label":"Yes"},{"label":"No"}]'::jsonb,
-								case when $4 then $2::uuid end, case when $4 then $1::text end,
-								case when $4 then 'resolved' else 'open' end,
-								case when $4 then '{"kind":"resolved","reason":"Settled before the prefix proof."}'::jsonb end)`,
-								[]any{rows[index], files[index], author, block}},
-							unreadableStatement{`insert into events (artifact_id, seq, type, actor, payload, notify)
-								select $2::uuid, coalesce(max(seq), 0) + 1, 'ask.opened', $3::jsonb, jsonb_build_object('id', $1::text), false
-								from events where artifact_id = $2::uuid`, []any{rows[index], files[index], author}},
-						); err != nil {
-							t.Fatal(err)
-						}
-						var valid bool
-						if err := databases[index].QueryRow(t.Context(), `select to_jsonb(q)::text,
-							q.issue_key is null and q.artifact_id = $2::uuid and q.author = $3::jsonb
-							and q.state = $5 and q.answer is null
-							and q.resolution is not distinct from case when $4 then '{"kind":"resolved","reason":"Settled before the prefix proof."}'::jsonb end
-							and case when $4 then q.block_artifact_id = $2::uuid and q.block_id = $1::text
-								else q.block_artifact_id is null and q.block_id is null end
-							and a.session_id = $6 and a.issue_key is null and a.project_key is null
-							from asks q join artifacts a on a.id = coalesce(q.artifact_id, q.block_artifact_id)
-							where q.id = $1::uuid`, rows[index], files[index], author, block, prestate, unreadablePersonSession).Scan(&before[index], &valid); err != nil {
-							t.Fatal(err)
-						}
-						t.Logf("conversation-retractions seeded case_id=%s side=%d member_kind=%s prestate=%s valid=%t row=%s", id.String(), index, member, prestate, valid, before[index])
-						if !valid {
-							t.Fatalf("side %d does not have the legacy own-session %s prestate", index, id.rowKind)
-						}
-					}
-					for _, read := range []struct {
-						id   string
-						want bool
-					}{{rows[0], true}, {unreadableMissingID, false}} {
-						path := "/api/v2/_test/read-check/ask/" + read.id
-						answer := hook.send(t, caller, http.MethodGet, path, nil, "")
-						answer.require(t, http.StatusOK, "")
-						admission := openAPILiveJSON[struct {
-							Admitted *bool `json:"admitted"`
-						}](t, answer)
-						t.Logf("conversation-retractions admission case_id=%s row=%s body=%s", id.String(), read.id, answer.body)
-						if admission.Admitted == nil || *admission.Admitted != read.want {
-							t.Fatalf("actual head hook must admit the conversation ask and refuse a missing full UUID: %s", answer.body)
-						}
-					}
-					var answers [2]serviceDescReply
-					var codes, compared [2]string
-					for index, proof := range proofs {
-						answers[index] = proof.send(t, caller, route.method, route.path(rows[index]), nil, body)
-						answer := answers[index]
-						if err := databases[index].QueryRow(t.Context(), `select to_jsonb(q)::text from asks q where id = $1::uuid`, rows[index]).Scan(&after[index]); err != nil {
-							t.Fatal(err)
-						}
-						codes[index] = errorCodeOf(string(answer.body))
-						compared[index] = strings.ReplaceAll(string(answer.body), rows[index], "{id}")
-						t.Logf("conversation-retractions response case_id=%s side=%d member_kind=%s admitted=true missing_admitted=false row_kind=%s prestate=%s row=%s status=%d code=%q body=%s state_before=%s state_after=%s",
-							id.String(), index, member, id.rowKind, prestate, rows[index], answer.status, codes[index], answer.body, before[index], after[index])
-						if answer.status < http.StatusOK || answer.status >= 600 || answer.status == http.StatusNotFound ||
-							codes[index] == "ID_AMBIGUOUS" || codes[index] == "NOT_FOUND" || strings.HasSuffix(codes[index], "_NOT_FOUND") {
-							t.Fatalf("side %d gave no admitted-row application answer: %d %s", index, answer.status, answer.body)
-						}
-						if answer.status >= http.StatusInternalServerError && (answer.status != http.StatusInternalServerError || codes[index] != "INTERNAL") {
-							t.Fatalf("side %d gave an unsupported server failure: %d %s", index, answer.status, answer.body)
-						}
-						if answer.status >= http.StatusBadRequest && before[index] != after[index] {
-							t.Fatalf("side %d refused the write but changed its stored ask", index)
-						}
-					}
-					if answers[0].status != answers[1].status || codes[0] != codes[1] || compared[0] != compared[1] {
-						t.Fatal("head/base conversation retraction answers differ under requested-ID-only substitution")
-					}
-					preservationOnly := answers[0].status == http.StatusInternalServerError
-					if preservationOnly {
-						t.Log("equal 500 INTERNAL preserves the unsupported baseline response only; neither mutation succeeded")
-					}
-					t.Logf("unreadable-native-terminal %s", unreadableJSON(t, map[string]any{
-						"case_id": id.String(), "comparison": id.comparison, "key": "unkeyed", "member_kind": member,
-						"admitted": true, "missing_admitted": false, "row_kind": id.rowKind, "prestate": prestate,
-						"equal_500_internal_preservation_only": preservationOnly,
-						"first":                                map[string]any{"row": rows[0], "status": answers[0].status, "code": codes[0], "body": string(answers[0].body), "state_before": before[0], "state_after": after[0]},
-						"second":                               map[string]any{"row": rows[1], "status": answers[1].status, "code": codes[1], "body": string(answers[1].body), "state_before": before[1], "state_after": after[1]},
-					}))
-					observed[id]++
-				})
-			}
-		})
+		t.Errorf("conversation-retractions registered cases: %v", err)
 	}
 }

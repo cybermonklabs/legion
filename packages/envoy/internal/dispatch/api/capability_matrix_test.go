@@ -86,11 +86,13 @@ var capabilityMatrixClasses = []string{
 type capabilityMatrixCase struct {
 	tool       string
 	state      string
+	route      string
 	targets    map[string]string
 	policy     map[string]any
 	added      map[string]any
 	withheld   map[string]any
 	lookup     map[string]string
+	gaps       []string
 	traced     bool
 	want       func(class credentialClass) matrixWant
 	pod        *matrixWant
@@ -391,15 +393,8 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 		return
 	}
 	answer := decodeBody[capabilityAnswerForTest](t, response)
-	statements := trace.read()
-	begun := checkBegins(statements)
-	for index, statement := range statements {
-		if (begun < 0 || index < begun) && callerResolutionWrite(statement.sql) {
-			continue
-		}
-		if lower := strings.ToLower(statement.sql); strings.Contains(lower, "pg_advisory") || strings.Contains(lower, "owner_lock") {
-			t.Errorf("%s: the check took a lock: %q", what, statement.sql)
-		}
+	if each.traced {
+		requireCapabilityReadOnlyTransaction(t, trace.read())
 	}
 	if want.gap != "" {
 		if len(answer.Steps) != 0 || !slices.ContainsFunc(answer.Gaps, func(gap capabilityGapForTest) bool { return gap.Reason == want.gap }) {
@@ -412,6 +407,26 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 		return
 	}
 	step := answer.Steps[0]
+	var gaps []string
+	for _, gap := range answer.Gaps {
+		if gap.Reason != "INPUT_NOT_DECLARED" {
+			t.Errorf("%s: the check names the gap %+v, want inputs no step reads alone", what, gap)
+		}
+		gaps = append(gaps, gap.Input)
+	}
+	decision := want.verdict
+	if decision == "allowed" && len(each.gaps) != 0 {
+		decision = "at-call"
+	}
+	if answer.Decision != decision || !slices.Equal(gaps, each.gaps) {
+		t.Errorf("%s: the check decided %s with the gaps %v, want %s with %v", what, answer.Decision, gaps, decision, each.gaps)
+	}
+	if each.route != "" && step.Method+" "+step.Route != each.route {
+		t.Errorf("%s: the step takes %s %s, want %s", what, step.Method, step.Route, each.route)
+	}
+	if want.reason == "RULE_AT_CALL" && step.Message == "" {
+		t.Errorf("%s: the at-call step names no rule: %+v", what, step)
+	}
 	arguments := callArguments(targets, each.policy)
 	delete(arguments, "actor")
 	maps.Copy(arguments, each.withheld)

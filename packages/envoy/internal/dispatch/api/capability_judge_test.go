@@ -460,3 +460,60 @@ func (row issuePatchRow) judged(t *testing.T, rig capabilityMatrixRig) capabilit
 	}
 	return verdict
 }
+
+func TestACommentDocumentPathInputIsDeclared(t *testing.T) {
+	t.Parallel()
+	matrix := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["comments"], "person-broker")
+	rig, writer := matrix.capabilityRig, matrix.class
+	var document string
+	if err := rig.check.database.Pool.QueryRow(t.Context(), matrixProjectDocumentID).Scan(&document); err != nil {
+		t.Fatalf("read the project document's id: %v", err)
+	}
+	issue := matrixCommentsIssue(matrixCommentedIssue)
+	for _, row := range []struct {
+		name, route, path, decision, gap string
+		targets                          map[string]string
+		policy                           map[string]any
+	}{
+		{name: "a document comment without a quote", route: "/api/v2/artifacts/{id}/comments",
+			path: "/api/v2/artifacts/" + document + "/comments", decision: "allowed",
+			targets: map[string]string{"artifact": document}},
+		{name: "a document reply without a quote", route: "/api/v2/artifacts/{id}/comments",
+			path: "/api/v2/artifacts/" + document + "/comments", decision: "allowed",
+			targets: map[string]string{"artifact": document}, policy: map[string]any{"reply_to": matrixDocumentComment}},
+		{name: "an issue comment with an unused document", route: "/api/v2/issues/{key}/comments",
+			path: "/api/v2/issues/" + issue + "/comments", decision: "at-call", gap: "artifact",
+			targets: map[string]string{"issue": issue, "artifact": document}},
+		{name: "a document comment with an unused occurrence", route: "/api/v2/artifacts/{id}/comments",
+			path: "/api/v2/artifacts/" + document + "/comments", decision: "at-call", gap: "occurrence",
+			targets: map[string]string{"artifact": document}, policy: map[string]any{"occurrence": 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answer := rig.ask(t, writer, "dispatch_comment", row.targets, row.policy).answer
+			step := oneStep(t, row.name, answer)
+			if step.Method != http.MethodPost || step.Route != row.route || step.Path != row.path || step.Verdict != "allowed" || answer.Decision != row.decision {
+				t.Errorf("the check answered %+v, want POST %s at %s allowed and command %s", answer, row.route, row.path, row.decision)
+			}
+			if row.gap == "" {
+				if len(answer.Gaps) != 0 {
+					t.Errorf("the document path input produced gaps %+v, want none", answer.Gaps)
+				}
+			} else if len(answer.Gaps) != 1 || answer.Gaps[0].Reason != "INPUT_NOT_DECLARED" || answer.Gaps[0].Input != row.gap {
+				t.Errorf("the check answered gaps %+v, want one INPUT_NOT_DECLARED naming %s", answer.Gaps, row.gap)
+			}
+			arguments := callArguments(row.targets, row.policy)
+			arguments["body"] = "A comment without a quote."
+			requirePairedWithCall(t, row.name, step, rig.makeCall(t, writer, "dispatch_comment", arguments, nil))
+		})
+	}
+	t.Run("a document path input of the wrong kind", func(t *testing.T) {
+		response := rig.send(t, writer, capabilityRequest(writer, "dispatch_comment", nil, map[string]any{"artifact": 1}), nil).response
+		body := decodeBody[map[string]any](t, response)
+		if response.Code != http.StatusBadRequest || body["code"] != "INVALID_BODY" {
+			t.Fatalf("the check answered %d %s, want 400 INVALID_BODY", response.Code, response.Body)
+		}
+		if _, sent := body["steps"]; sent {
+			t.Errorf("the refused input answered steps: %s", response.Body)
+		}
+	})
+}

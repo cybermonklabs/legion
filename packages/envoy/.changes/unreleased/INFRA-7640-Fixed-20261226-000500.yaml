@@ -4,6 +4,9 @@ body: |-
   predicates instead of reporting an undeclared route. The v2 command caller
   refuses evidence and verdict fields that the carry route does not accept,
   rather than dropping them before it sends the request.
+  Body-named checks retain the caller's original read visibility, and document
+  comment paths consume their document input without an undeclared-input gap.
+  The v2 read-first gates retain the UUID admission of their write handlers.
 time: 2026-12-26T00:05:00Z
 custom:
     Issue: INFRA-7640

@@ -71,7 +71,7 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 		return nil, err
 	}
 	key := step.path.PathValue("key")
-	check, err := s.resolveCheckRows(ctx, q, key, caller.project, input.Check)
+	check, err := s.resolveResultCheckForStep(ctx, q, caller, key, input.Check)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +124,7 @@ func (s *server) judgeResultCarry(ctx context.Context, q queryer, caller ruleCal
 		return nil, err
 	}
 	key := step.path.PathValue("key")
-	check, err := s.resolveCheckRows(ctx, q, key, caller.project, input.Check)
+	check, err := s.resolveResultCheckForStep(ctx, q, caller, key, input.Check)
 	if err != nil {
 		return nil, err
 	}
@@ -152,6 +152,30 @@ func (s *server) judgeResultCarry(ctx context.Context, q queryer, caller ruleCal
 		return nil, err
 	}
 	return nil, s.refuseResultScreenshots(ctx, q, key, check.IssueKey, input.Screenshots)
+}
+
+func (s *server) resolveResultCheckForStep(ctx context.Context, q queryer, caller ruleCaller, key, value string) (resolvedCheck, error) {
+	if caller.project == "" || viewerReads(caller.viewer, caller.project) {
+		return s.resolveCheckRows(ctx, q, key, caller.project, value)
+	}
+	read, readErr := s.resolveCheckRows(withHeldViewer(ctx, caller.viewer), q, key, caller.project, value)
+	var readRefusal *apiError
+	if readErr != nil && !errors.As(readErr, &readRefusal) {
+		return resolvedCheck{}, readErr
+	}
+	check, err := s.resolveCheckRows(ctx, q, key, caller.project, value)
+	if readErr == nil && err == nil && read.checkBlockRef == check.checkBlockRef {
+		return check, nil
+	}
+	var refusal *apiError
+	if errors.As(err, &refusal) && readRefusal != nil && *refusal == *readRefusal {
+		return resolvedCheck{}, readErr
+	}
+	var unreadable *unreadableCheckVersion
+	if err != nil && refusal == nil && !errors.As(err, &unreadable) {
+		return resolvedCheck{}, err
+	}
+	return resolvedCheck{}, errStepTargetUnreadable
 }
 
 func (s *server) judgeDeploy(context.Context, queryer, ruleCaller, ruleStep) (*ruleAtCall, error) {

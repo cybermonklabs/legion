@@ -3143,11 +3143,15 @@ func (s *server) actingResolvedPerson(w http.ResponseWriter, r *http.Request, ac
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	if goingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
-		person.Act = actor.Act
-	}
+	restoreGoingPersonAct(r.Context(), &person, actor.Act)
 	person.Credential = actor.Credential
 	return person, true
+}
+
+func restoreGoingPersonAct(ctx context.Context, person *model.Actor, act *model.ActorAct) {
+	if goingMutation(ctx) != nil && act != nil && act.Agent == model.ActAgentCommandBar {
+		person.Act = act
+	}
 }
 
 func actingPersonOf(actor model.Actor, sent string) (model.Actor, error) {

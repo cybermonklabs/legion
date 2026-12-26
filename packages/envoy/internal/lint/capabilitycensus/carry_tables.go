@@ -92,7 +92,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.server.authorizeChildStatus":                         "c1d9493fe4a17ff5",
 			"api.server.judgeIssueWrite":                              "e9913fb1a5536508",
 			"api.server.patchStatusRights":                            "03779f6207fd3af4",
-			"api.server.writeIssueAttempt":                            "ba9dfc5b58ed2afd",
+			"api.server.writeIssueAttempt":                            "657a60393fe0e46b",
 			"api.stringPointersEqual":                                 "472c0f4284304a57",
 			"api.unreadTargetQueryer.Query":                           "a60c9b1019b3125d",
 			"api.unreadTargetQueryer.QueryRow":                        "86c9225a9389683b",
@@ -173,6 +173,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.discardLedger":                                  "297d01dfe4fedb85",
 			"api.intPointersEqual":                               "fc410608b62c04cd",
 			"api.isPriorityZero":                                 "4d85c0a6ff9945d7",
+			"api.goingRouteMutation.prepareIssueWrite":           "8494affb22572199",
 			"api.issueStatus":                                    "db21828706a88d1d",
 			"api.issueWriteStep.changesParent":                   "d2295fe2f4b1064d",
 			"api.issueWriteStep.changesStatus":                   "cff37935fc35c21b",
@@ -198,7 +199,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.server.refuseUnauthorizedCloseBeforeSettlement": "0eb185fdeaa47093",
 			"api.server.settleIssueBeforeClose":                  "efd31b477a69d1c0",
 			"api.server.unauthorizedCloseRefusal":                "8d745be634a3d557",
-			"api.server.writeIssueAttempt":                       "ba9dfc5b58ed2afd",
+			"api.server.writeIssueAttempt":                       "657a60393fe0e46b",
 			"api.stringPointersEqual":                            "472c0f4284304a57",
 			"api.unreadTargetQueryer.QueryRow":                   "86c9225a9389683b",
 			"asof.Bind":                                          "4fc79d4865d1e764",
@@ -212,6 +213,9 @@ var carryTranslations = map[SiteKey]Translation{
 			"docs.Ledger.Discard":                                "d627b78a81f98893",
 			"docs.LoggedError":                                   "3d5b2b6bbcbefaa2",
 			"docs.Service.Join":                                  "8668e9e132cb631c",
+			"docs.Service.finishLiveWrite":                       "70d1a1784f57e28a",
+			"docs.Service.scheduleSettleAfterLocked":             "cd0b74a237da6cf8",
+			"docs.Service.scheduleSettleLocked":                  "7139b77bd34a2e1a",
 			"docs.withLedger":                                    "00cf7c921499231b",
 			"inbox.Record.Scan":                                  "0b8685037a107dd2",
 			"poolguard.Check":                                    "4991905434ae0223",
@@ -369,8 +373,8 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "pmdoc.parseMarkdownSource", Form: "pmdoc.convert", Ordinal: 1}:                                                        {Reason: "its error is returned (if err != nil); err is the named result the deferred literal sets where the parse panics", Code: "5b8cdff34c92c402"},
 	{Function: "pmdoc.newLineMachine", Form: "ast.Walk", Ordinal: 1}:                                                                  {Reason: "every return of the function the walk is given answers a nil error, so ast.Walk answers none", Code: "903381b6daf1ff2c"},
 	{Function: "refs.OwedBlockNode", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                               {Reason: "a document whose block index is not owed answers owed false, with nothing else; any other error is wrapped with %w and returned", Code: "93273495cc276b94"},
-	{Function: "refs.blockPrefixCandidates", Form: "store.Queryer.Query", Ordinal: 1}:                                                 {Reason: "the pinned-version branch queries only blocks visible to who in a document reads includes; either branch's query error is tested after both, wrapped with %w and returned", Code: "d90788b692b6b30f"},
-	{Function: "refs.blockPrefixCandidates", Form: "store.Queryer.Query", Ordinal: 2}:                                                 {Reason: "the current-version branch queries only blocks visible to who in a document reads includes; either branch's query error is tested after both, wrapped with %w and returned", Code: "d90788b692b6b30f"},
+	{Function: "refs.blockPrefixCandidates", Form: "store.Queryer.Query", Ordinal: 1}:                                                 {Reason: "the pinned-version branch queries only blocks visible to who in a document reads includes; either branch's query error is tested after both, wrapped with %w and returned", Code: "32894946b7339711"},
+	{Function: "refs.blockPrefixCandidates", Form: "store.Queryer.Query", Ordinal: 2}:                                                 {Reason: "the current-version branch queries only blocks visible to who in a document reads includes; either branch's query error is tested after both, wrapped with %w and returned", Code: "32894946b7339711"},
 	{Function: "refs.Reader.Issues", Form: "refs.resolveIssueTargets", Ordinal: 1}:                                                    {Reason: "a read that fails is logged and the text indexed as it is written (Reader.failed); a query that fails inside the write's own transaction aborts it, so the write fails at its next statement (the Reader's doc)", Code: "be1e7cd046d4e870"},
 	{Function: "refs.Reader.Questions", Form: "refs.Reader.scope", Ordinal: 1}:                                                        {Reason: "a read that fails is logged and the text indexed as it is written (Reader.failed); a query that fails inside the write's own transaction aborts it, so the write fails at its next statement (the Reader's doc)", Code: "4982ecf1ac583e7d"},
 	{Function: "refs.Reader.Questions", Form: "refs.questionMap", Ordinal: 1}:                                                         {Reason: "a read that fails is logged and the text indexed as it is written (Reader.failed); a query that fails inside the write's own transaction aborts it, so the write fails at its next statement (the Reader's doc)", Code: "4982ecf1ac583e7d"},
@@ -380,8 +384,8 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "pmdoc.nestingRefusal", Form: "pmdoc.inlineNesting", Ordinal: 1}:                                                       {Reason: "found says whether inlineNesting's refusal holds: it is returned where one does, and the function answers none otherwise", Code: "ee77cd0809c3825c"},
 	{Function: "pmdoc.unescapeTablePipes", Form: "ast.Walk", Ordinal: 1}:                                                              {Reason: "every return of the function the walk is given answers a nil error, so ast.Walk answers none", Code: "9de3a860a930ba2a"},
 	{Function: "the function literal #1 in pmdoc.unescapeTablePipes", Form: "ast.Walk", Ordinal: 1}:                                   {Reason: "every return of the function the walk is given answers a nil error, so ast.Walk answers none", Code: "2e424dd5d09bd016"},
-	{Function: "refs.scopeOf", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                     {Reason: "a source the read finds no row of has no scope (the zero ScopeMeta); any other error is wrapped with %w and returned", Code: "a3b3e17d2c4a8ff2"},
-	{Function: "refs.commentScope", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                {Reason: "a source the read finds no row of has no scope (the zero ScopeMeta); any other error is wrapped with %w and returned", Code: "211efb975be7ff81"},
+	{Function: "refs.scopeOf", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                     {Reason: "a source the read finds no row of has no scope (the zero ScopeMeta); any other error is wrapped with %w and returned", Code: "13ed4641c52aa396"},
+	{Function: "refs.commentScope", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                {Reason: "a source the read finds no row of has no scope (the zero ScopeMeta); any other error is wrapped with %w and returned", Code: "0fe8d4342f1cd8f4"},
 	{Function: "refs.PendingDocument.Scope", Form: "refs.pendingScope", Ordinal: 1}:                                                   {Reason: "the read's document and error are kept in d and answered on this call and on every later one (the method's doc)", Code: "e6b8fafefdaa7145"},
 	{Function: "pmdoc.inlineNesting", Form: "ast.Walk", Ordinal: 1}:                                                                   {Reason: "every return of the function the walk is given answers a nil error; the nesting refusal it finds is kept in refusal, which the function returns with found", Code: "4583dd67ee8a8783"},
 	{Function: "refs.backlinkCountSQL", Form: "refs.ItemKind.tables", Ordinal: 1}:                                                     {Reason: "item is one of itemKinds (slices.Contains tests it first), each of which tables knows, so it answers no error", Code: "8469486da92a28de"},
@@ -413,6 +417,17 @@ var carryTranslations = map[SiteKey]Translation{
 		"version above this build's (versions.Stored.Admit, pmdoc.AdmitDeclared) or holds an element this build does not know answers DOC_NEWER_CONTENT " +
 		"through newerContent, which wraps the parse's error; any other error it returns as it is, so the write and the judge, which reach it through the same " +
 		"reads, answer the same", Code: "7e5db08fc59f5c4b"},
+	{Function: "api.checkWordsMemo.recordedCheckText", Form: "api.storedCheckVersionTree", Ordinal: 1}: {Reason: "the judge and write reach the same " +
+		"fallback for a result's recorded text: an unreadableCheckVersion supplies no tree and no recovered evidence; any other read error is returned " +
+		"unchanged, and a tree that renders supplies text only where its digest equals the recorded digest"},
+	{Function: "api.checkWordsMemo.recordedCheckText", Form: "pmdoc.RenderWithBlockOffsets", Ordinal: 1}: {Reason: "a render that fails supplies no recovered " +
+		"check text; the judge and write both keep no evidence from it, and accept recovered text only where its digest equals the recorded digest"},
+	{Function: "api.server.resolveResultCheckForStep", Form: "api.server.resolveCheckRows", Ordinal: 2}: {Reason: "for a listed project the caller cannot " +
+		"read, the caller-view resolution's non-api error is returned unchanged; a refusal is kept for comparison with the write-view resolution and " +
+		"is returned only where both refuse identically, otherwise the helper answers errStepTargetUnreadable"},
+	{Function: "api.server.resolveResultCheckForStep", Form: "api.server.resolveCheckRows", Ordinal: 3}: {Reason: "for a listed project the caller cannot " +
+		"read, a write-view resolution is returned only where the caller-view resolution names the same check; identical refusals return the " +
+		"caller-view error, non-refusal read failures propagate, and every other mismatch answers errStepTargetUnreadable"},
 }
 
 var carryResults = map[SiteKey]ResultCarry{

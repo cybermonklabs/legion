@@ -4,11 +4,19 @@ var walkStops = map[string]WalkStop{
 	"api.checkGoingArguments": {Kind: Holds, Reason: "the tool schema judges a going call's arguments: the capability route refuses a step whose " +
 		"arguments it refuses 400 INVALID_BODY before any step, and a command-bar agent's candidate read (goingReadCandidates), a GET no step " +
 		"stands for, refuses them before it reads"},
-	"api.server.keyedWrites":        {Kind: Holds, Reason: "the keyed layer judges the request's Idempotency-Key, which no step sends"},
-	"api.server.refuseChangedLogin": {Kind: Holds, Reason: "it judges the request's Dispatch-Login header, which no step sends"},
-	"api.server.withinGoingRun":     {Kind: Holds, Reason: "a step is judged as the call made for no going run"},
-	"api.server.asOfGate":           {Kind: Holds, Reason: "it answers an as_of query, which the going call never sends"},
-	"api.server.optionalActor":      {Kind: Holds, Reason: "the caller's own resolution, which runs for the capability request itself"},
+	"api.server.keyedWrites":                   {Kind: Holds, Reason: "the keyed layer judges the request's Idempotency-Key, which no step sends"},
+	"api.server.refuseChangedLogin":            {Kind: Holds, Reason: "it judges the request's Dispatch-Login header, which no step sends"},
+	"api.server.withinGoingRun":                {Kind: Holds, Reason: "a step is judged as the call made for no going run"},
+	"api.goingRouteMutation.prepareIssueWrite": {Kind: Holds, Reason: noGoingMutationReason},
+	"api.goingRouteMutation.checkIssue":        {Kind: Holds, Reason: noGoingMutationReason},
+	"api.goingRouteMutation.guardDocument":     {Kind: Holds, Reason: noGoingMutationReason},
+	"api.goingRouteMutation.keepEffect":        {Kind: Holds, Reason: noGoingMutationReason},
+	"api.goingRouteMutation.keepIssue":         {Kind: Holds, Reason: noGoingMutationReason},
+	"api.goingRouteMutation.checkFollower":     {Kind: Holds, Reason: noGoingMutationReason},
+	"api.goingRouteMutation.keepFollower":      {Kind: Holds, Reason: noGoingMutationReason},
+	"api.server.goingIssueCommit":              {Kind: Holds, Reason: noGoingMutationReason},
+	"api.server.asOfGate":                      {Kind: Holds, Reason: "it answers an as_of query, which the going call never sends"},
+	"api.server.optionalActor":                 {Kind: Holds, Reason: "the caller's own resolution, which runs for the capability request itself"},
 	"api.server.queueIssueComment": {Kind: Holds, Reason: "the comment a write of this process leaves on an issue, at a visibility the code fixes: on a route a step can be " +
 		"planned for it is the system actor's comment of a status change, whose graph writes are over a node and words the server builds, which policy.actor reaches " +
 		"only as a code span cut to 64 runes; the outage route's join puts its body's kind, subject and last_error into the words (outageJoinComment), but no step " +
@@ -73,6 +81,9 @@ var walkStops = map[string]WalkStop{
 		"answer the handler began, whatever error that answer was made of: judgeStep holds a step's body to the same limit and refusal first " +
 		"(judgeBodyDrain, through bodyBoundOf), and an upload's step comes in a capability request held to a JSON body's limit, below an upload's"},
 }
+
+const noGoingMutationReason = "only serveGoingWrite installs goingMutationKey on its internal command-run request; a planned step stands for " +
+	"the ordinary call with no such value, so goingMutation returns nil and this helper returns before any command mutation check or callback"
 
 var siteStops = map[string]map[string]SiteStop{
 	"api.lockPatchOwnersAndParent": {
@@ -215,7 +226,7 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.createIssueAskV2":          {"": {Count: 1, Reason: unreadOriginsReason}},
 	"the function literal #1 in api.queueDeletedPostSettlement": {"DELETE_CONTENDED": {Count: 1, Code: "1532f9316f2d62f1",
 		Reason: "the settle's Query callback refuses a send another writer moved while the delete was written, which no read can judge"}},
-	"the function literal #2 in api.server.commentActionAs": {"ALREADY_ACTIONED": {Count: 1, Code: "438fcd34576d9f86", Reason: "the update's Exec callback " +
+	"the function literal #3 in api.server.commentActionAs": {"ALREADY_ACTIONED": {Count: 1, Code: "438fcd34576d9f86", Reason: "the update's Exec callback " +
 		"answers a race over its affected-row count; the inline check of a decided suggestion before it is the stored-row rule"}},
 	"the function literal #1 in api.server.refreshResultPin": {"UNKNOWN_CHECK": {Count: 1, Code: "1948a56ac462594c", Reason: "the pinned retry reads " +
 		"the check's document again by the id resolveCheck found it under: on this route refreshResultPin runs only where the write found the check's " +
@@ -402,6 +413,12 @@ var unreadOrigins = map[string]string{
 		"declares no Scan method: pgx's own scan and decode errors, and SQLSTATE XX001 wrapped in versions.ErrCorruptVersion, which " +
 		"writeHandlerError maps none of; pgx.ErrNoRows, a version no row holds, the origin pins hold under the stop of each holder, whose " +
 		"reason gives why the version it reads stands (docs.Service.ClosedIssueVersions)",
+	"row q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login)": "CurrentSessionGenerationOn reads one int64 from the " +
+		"caller's queryer and consumes pgx.ErrNoRows as found false; what remains is pgx's scan or database error, which writeHandlerError maps " +
+		"to no refusal",
+	"row q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email)": "MembershipOn " +
+		"reads the caller's membership into nullable strings, a duration and a string, consumes pgx.ErrNoRows as found false and drops seal.open's " +
+		"error after logging it; what remains is pgx's scan or database error, which writeHandlerError maps to no refusal",
 	"row the census cannot follow": "the Scan of a pgx.Rows of a Query, or of the pgx.CollectableRow pgx.CollectRows hands its callback, that each " +
 		"holder passes as the row: it answers pgx's own scan and decode errors and never pgx.ErrNoRows, into destinations of built-in and model " +
 		"types, of which the module declares no Scan method",
@@ -443,6 +460,10 @@ const jsontextReason = "the error of a jsontext.Decoder graphstore reads attribu
 var rowIndependent = map[string]string{
 	"api.requireUUIDPath":             "it refuses a path id that is no UUID, the request's shape",
 	"api.parseAskID":                  "it parses the path's ask id, the request's shape",
+	"api.missingCommentV2":            "it builds the missing-comment refusal from the supplied path id and reads no row",
+	"api.missingMessageV2":            "it builds the missing-message refusal from the supplied path id and reads no row",
+	"api.askNotFoundV2":               "it builds the missing-ask refusal from the supplied path id and reads no row",
+	"api.missingResultV2":             "it builds the missing-result refusal from the supplied path id and reads no row",
 	"api.decodeJSON":                  "it decodes the request's body, the request's shape",
 	"api.server.decodeOptionalJSON":   "it decodes the request's body where it has one, the request's shape",
 	"api.v2Body":                      "it answers the body the body layer decoded for the route, the request's shape",
@@ -666,13 +687,13 @@ var builtStops = map[string]map[string]string{
 	"access.RecordedViewer": {"64b0d89f84709b81": "its statement is access.Resolve's VisibleProjectsSQL: its FROM is one VALUES row cross " +
 		"joined to a lateral select whose WITH reads one viewer row from selects with no FROM, and whose select over viewer, left-joined to " +
 		"projects, groups by viewer's columns alone, so it answers one row"},
-	"api.server.openAsk": {"fc7fb0fd1d3ca254": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
+	"api.server.openAsk": {"fb2e75a262ba6ade": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
 		"so it answers one row"},
 	"api.deferredCarryViewer": {"056fb17abca92125": "carryContributorsSQL selects two array(…) subselects, the limited people among the carried " +
 		"version's authors and the actors its copy carries, and the projects every one of them sees, with no FROM at its top, so it answers one " +
 		"row; the read before it, of the carried version's authors in artifact_versions where the ledger has not queued that version " +
 		"(docs.QueuedVersionAuthors), answers pgx.ErrNoRows as no authors (errors.Is), never as an error"},
-	"docs.rewriteApprovalAsk": {"8ffb328f0fb0283b": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
+	"docs.rewriteApprovalAsk": {"d9a7d9382561d274": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
 	"events.ThreadLogins":     {"8eddf5fdcba7d22a": "its select list is coalesce(array_agg(…), '{}') with no GROUP BY, an aggregate, which answers one row"},
 	"refs.IssueAncestors":     {"34fdcfe0a413e4e5": "its select has no FROM, only IssueAncestorsTerm's scalar subselect of the ancestors, so it answers one row"},
 	"api.sameProjectAncestors": {"8f1694bac7b961ab": "its select has no FROM, only sameProjectAncestorsTerm's scalar subselect, " +
@@ -697,7 +718,7 @@ var sameReadStops = map[string]map[string]SameReadStop{
 		Reason: "it reads again, by its id, the path's comment, which the judge's correctedComment (loadComment) found, as readStepTargets did before it; " +
 			"the statement filters on nothing beyond the id, no write of this server deletes a comment (a delete marks it), and no foreign key cascades " +
 			"into comments"}},
-	"api.server.putResultStateV2": {"cedaadfa992e08de": {Earlier: map[string]string{"api.readRetractedResult": ""},
+	"api.server.putResultStateV2": {"a2042590f00c6fa0": {Earlier: map[string]string{"api.readRetractedResult": ""},
 		Reason: "it reads back, by its id, the result the judge's readRetractedResult found, as readStepTargets did before it; only a concurrent removal " +
 			"of the check's Verification artifact (artifact_removal.go), cascading through check_results.check_artifact_id (on delete cascade), deletes the " +
 			"row between the retraction's commit and this read, a race the check, which reads on one snapshot, cannot see; issue_key and check_issue_key " +

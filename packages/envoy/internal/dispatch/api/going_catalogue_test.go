@@ -353,6 +353,8 @@ func TestAGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T) {
 		if version == apiV1 {
 			want += "/retract"
 			method = http.MethodPost
+		} else {
+			want += "/state"
 		}
 		if len(doer.requests) != 1 || doer.requests[0].Method != method || doer.requests[0].URL.Path != want {
 			t.Fatalf("retract at v%d sent %v, want only %s %s", version, doer.requests, method, want)

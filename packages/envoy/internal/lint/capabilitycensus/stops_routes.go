@@ -15,7 +15,18 @@ var routeStops = map[string]map[string]RouteStop{
 		"api.server.ownerAddress": {Kind: Holds, Reason: "the owner of this route's comment is the path's issue (issueOwner), whose ArtifactID is nil, so " +
 			"ownerAddress answers the issue's key before its read of a document's address, which runs only for a document's comment"},
 	}),
-	"POST /api/v2/issues":                  issueCreateStops,
+	"POST /api/v2/issues": issueCreateStops,
+	"POST /api/v2/issues/{key}/results": {
+		"api.prepareCarryResult": {Kind: Holds, Reason: "recordIssueResultV2 builds resultWrite from checkResultInput with no CarriedFrom, " +
+			"which that body type does not declare; prepareCarryResult returns the existing linked repository without reading or refusing " +
+			"where CarriedFrom is nil, so only the separate result-carries route reaches its carry rules"},
+	},
+	"POST /api/v2/issues/{key}/result-carries": {
+		"api.server.readFreshResultRequest": {Kind: Holds, Reason: resultCarryBranchReason},
+		"api.prepareFreshResult":            {Kind: Holds, Reason: resultCarryBranchReason},
+		"api.refuseMissingNegativeControl": {Kind: Holds, Reason: "carryCheckResultInput.resultWrite sets CarriedFrom to its source commit; " +
+			"refuseMissingNegativeControl refuses only where CarriedFrom is nil, since prepareResultCarry copies the source pass's negative control"},
+	},
 	"POST /api/v2/artifacts/{id}/comments": withStops(commentNodeWrites, commentCreateStops),
 	"POST /api/v2/issues/{key}/asks":       askCreateStops,
 	"POST /api/v2/artifacts/{id}/asks":     askCreateStops,
@@ -245,15 +256,8 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": artifactVersionDeleters},
 			Callers:  map[string][]string{"api.artifactRemovalClears": {"api.server.removeArtifact"}},
 		}},
-	"docs.Ledger.Commit": {Kind: Holds, Reason: "the ledger's commit of the reopen's follow of stored versions (docs.Service.FollowClosedIssueVersions), graph writes over " +
-		"nodes and words the server builds from stored versions; of the close's and the reopen's writes of the issue's ask states into its documents " +
-		"(docs.Service.WriteIssueAskStates), whose refusals the judge answers at-call with this commit where the issue holds an ask to write, or " +
-		"where a close finds a document of the issue in doc_settlements_pending, whose settlement can open the issue's first ask " +
-		"(issueAskStatesAtCall), and which write nothing where neither holds, but for an edit that no stored row shows yet, which is outside " +
-		"the check; of the close's sweep of its asks' blocks, which runs once the close has " +
-		"committed and logs its failure, so it is never the call's answer (sweepClosedIssueAsks); of a status change's comment of Dispatch's system " +
-		"actor, which has no anchor and writes no document (statusChangeRun.finish, queueIssueComment); and " + newerContentReason + "; " +
-		ledgerPublishReason, Facts: ledgerPublishFacts},
+	"docs.Ledger.Commit":             issuePatchCommitStop,
+	"docs.Ledger.CommitReading":      issuePatchCommitStop,
 	"api.SpecForm.approvedSpecTexts": {Kind: Holds, Reason: reopenSpecFormReadsReason},
 	"api.specFormMarkdown":           {Kind: Holds, Reason: reopenSpecFormReadsReason},
 	"api.artifactMetadata": {Kind: Holds, Reason: "the read of each document a withdrawn approval request names, which a reopen's judgment of the request " +
@@ -281,7 +285,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"of WriteSeed); and no statement deletes an issue (Census.Undeleted), so each listed document has both until the write ends",
 		Facts: Facts{
 			Code: map[string]string{
-				"api.server.writeIssueAttempt":     "7ab5da0b54bdfd98",
+				"api.server.writeIssueAttempt":     "50c21e6d4c0df1cc",
 				"api.server.prepareRestoration":    "761b652900b187d0",
 				"api.server.planReopenAbove":       "66bd6a44d974a6ed",
 				"api.lockPatchOwnersAndParent":     "45fca9dfdd9d3c14",
@@ -292,7 +296,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"api.server.openArtifactWrite":     "e4c6af8ffefa18b9",
 				"api.artifactRemovalClears":        "57b4d8d22edc77c4",
 				"versions.DeleteVersionsOf":        "3003f11fa9f8d0c7",
-				"api.server.createIssueFrom":       "502ce87f07e6cfcf",
+				"api.server.createIssueFrom":       "72ecfb6746221b3f",
 				"docs.CreateDocument":              "2c6aa82d5283a955",
 				"api.server.storeArtifact":         "ffda4d7e17489f95",
 			},
@@ -341,11 +345,10 @@ const specFormParseReason = "its one error is the UnreadableError of a stored te
 	"the judgment and never returns (specFormJudge.read, SpecForm.approvedSpecTexts, definitionJoins), so no refusal of the parse is an answer"
 
 var issueCreateStops = map[string]RouteStop{
-	"graphstore.QueueNodes":  {Kind: Holds, Reason: issueCreateNodesReason + "; and " + documentNodesReason},
-	"graphstore.QueueCaused": {Kind: Holds, Reason: issueCreateNodesReason},
-	"docs.Ledger.Commit": {Kind: Holds, Reason: "it commits an empty document for a create whose body holds no spec, which it cannot refuse, and for one " +
-		"whose body holds a spec the spec's seed, whose refusals the judge answers at-call with this commit (judgeIssueCreateWrite, which names " +
-		"docs.Service.SeedText and docs.Ledger.Commit); and " + newerContentReason + "; " + ledgerPublishReason, Facts: ledgerPublishFacts},
+	"graphstore.QueueNodes":       {Kind: Holds, Reason: issueCreateNodesReason + "; and " + documentNodesReason},
+	"graphstore.QueueCaused":      {Kind: Holds, Reason: issueCreateNodesReason},
+	"docs.Ledger.Commit":          issueCreateCommitStop,
+	"docs.Ledger.CommitReading":   issueCreateCommitStop,
 	"api.requireIssueForAdvances": {Kind: Holds, Reason: "the create inserts the issue before it writes the priorities the issue advances, so the issue this reads always exists"},
 	"docs.documentOwner": {Kind: Holds, Reason: "the one document a create seeds is its spec, which the create registers pending " +
 		"(Ledger.RegisterPendingArtifact) before SeedText, so documentOwner answers its owner from the ledger and reads no row"},
@@ -358,6 +361,26 @@ var issueCreateStops = map[string]RouteStop{
 }
 
 const issueCreateNodesReason = "the issue's node and its spec's node, which the server builds from the key it numbers, the project the body names and the writer it resolves"
+
+const resultCarryBranchReason = "recordResultCarry calls carryCheckResultInput.resultWrite, which sets CarriedFrom to the source commit; " +
+	"this helper returns without reading or refusing where CarriedFrom is non-nil, so its fresh-result rules run only on the separate results route"
+
+var issuePatchCommitStop = RouteStop{Kind: Holds, Reason: "the ledger's commit of the reopen's follow of stored versions " +
+	"(docs.Service.FollowClosedIssueVersions), graph writes over nodes and words the server builds from stored versions; of the close's and " +
+	"the reopen's writes of the issue's ask states into its documents (docs.Service.WriteIssueAskStates), whose refusals the judge answers " +
+	"at-call with this commit where the issue holds an ask to write, or where a close finds a document of the issue in doc_settlements_pending, " +
+	"whose settlement can open the issue's first ask (issueAskStatesAtCall), and which write nothing where neither holds, but for an edit that " +
+	"no stored row shows yet, which is outside the check; of the close's sweep of its asks' blocks, which runs once the close has committed " +
+	"and logs its failure, so it is never the call's answer (sweepClosedIssueAsks); of a status change's comment of Dispatch's system actor, " +
+	"which has no anchor and writes no document (statusChangeRun.finish, queueIssueComment); CommitReading's callback is nil without a " +
+	"command-run mutation (goingIssueCommit), so an ordinary step adds no read there; and " + newerContentReason + "; " + ledgerPublishReason,
+	Facts: ledgerPublishFacts}
+
+var issueCreateCommitStop = RouteStop{Kind: Holds, Reason: "it commits an empty document for a create whose body holds no spec, which it " +
+	"cannot refuse, and for one whose body holds a spec the spec's seed, whose refusals the judge answers at-call with this commit " +
+	"(judgeIssueCreateWrite, which names docs.Service.SeedText and docs.Ledger.Commit); CommitReading's callback is nil without a command-run " +
+	"mutation (goingIssueCommit), so an ordinary step adds no read there; and " + newerContentReason + "; " + ledgerPublishReason,
+	Facts: ledgerPublishFacts}
 
 var commentNodeWrites = map[string]RouteStop{
 	"graphstore.QueueAuthored": {Kind: Holds, Reason: "the author node of a comment, over a node the server builds"},

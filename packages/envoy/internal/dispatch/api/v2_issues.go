@@ -1061,7 +1061,8 @@ func missingResultV2(id string) error {
 }
 
 func (s *server) requireReadResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireCallerReads(w, r, missingResultV2(id), projectPathResult)
+	missing := missingResultV2(id)
+	return s.requireCallerReads(w, r, missing, projectPathResult) && s.requireUUIDV2(w, r, id, missing)
 }
 
 func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {

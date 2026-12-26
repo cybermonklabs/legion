@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -21,6 +23,14 @@ func (s *server) requireCallerReads(w http.ResponseWriter, r *http.Request, miss
 		return false
 	}
 	markReadCheckPassed(r.Context())
+	return true
+}
+
+func (s *server) requireUUIDV2(w http.ResponseWriter, r *http.Request, id string, missing error) bool {
+	if _, err := uuid.Parse(id); err != nil {
+		s.writeHandlerError(w, r, missing)
+		return false
+	}
 	return true
 }
 

@@ -1303,7 +1303,7 @@ var (
 )
 
 func ownerAsksStatement(where string) string {
-	return `select ` + inboxsql.AskReadColumns + `, ` + askReaderScopeColumn(2) + ` ` + inboxsql.AskReadFrom + `
+	return `select ` + inboxsql.AskReadColumns + `, ` + refs.ScopeColumn("ask", "a.id", "$2") + ` ` + inboxsql.AskReadFrom + `
 		where ` + where + ` order by a.created_at, a.id`
 }
 

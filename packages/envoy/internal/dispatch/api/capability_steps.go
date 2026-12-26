@@ -145,7 +145,16 @@ func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, 
 	for _, name := range slices.Sorted(maps.Keys(called)) {
 		member := route.members[name]
 		if member.Unsent != "" || (member.Joins && !goingJoinStarted(body, member.To)) {
-			gaps = append(gaps, inputNotDeclaredGap(name))
+			inPath := false
+			for _, argument := range route.path {
+				if argument == name {
+					inPath = true
+					break
+				}
+			}
+			if !inPath {
+				gaps = append(gaps, inputNotDeclaredGap(name))
+			}
 		}
 	}
 	encoded, err := json.Marshal(body)

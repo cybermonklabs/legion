@@ -371,6 +371,78 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	})
 }
 
+func TestV2ReadChecksKeepUUIDAdmissionBeforeHandlerRules(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: matrixMessagesListener(t, nil).URL})
+	seeds := &unreadableRowSeeds{t: t, rig: rig}
+	place := seeds.place(brokerTestProject)
+	comment, etag := seeds.commentBody("A comment whose UUID spelling is checked.")(t, place)
+	message, _ := seeds.message("A message whose UUID spelling is checked.")(t, place)
+	ask, _ := seeds.question("Which UUID spelling names this ask?")(t, place)
+	result, _ := seeds.result(false)(t, place)
+	reader := unreadableRowCaller{name: "the author at a browser", request: func(t *testing.T, method, path string, body any) *http.Request {
+		return withPerson(brokerRequest(t, method, path, body, "", ""), brokerTestPerson)
+	}}
+	sender := &unreadableRowSender{rig: rig, missing: uuid.NewString()}
+	for _, test := range []struct {
+		method, path string
+		id, ifMatch  string
+		body         map[string]any
+		invalid      map[string]any
+		missing      string
+		invalidCode  string
+	}{
+		{method: http.MethodPatch, path: "/api/v2/comments/{id}", id: comment,
+			body: map[string]any{"body": "A replacement comment."}, invalid: map[string]any{"body": " "},
+			missing: "COMMENT_NOT_FOUND", invalidCode: "INVALID_COMMENT"},
+		{method: http.MethodPut, path: "/api/v2/comments/{id}/body", id: comment, ifMatch: etag,
+			body: map[string]any{"body": "A replacement comment."}, invalid: map[string]any{"body": " "},
+			missing: "COMMENT_NOT_FOUND", invalidCode: "INVALID_COMMENT"},
+		{method: http.MethodDelete, path: "/api/v2/comments/{id}", id: comment, missing: "COMMENT_NOT_FOUND"},
+		{method: http.MethodPut, path: "/api/v2/comments/{id}/state", id: comment,
+			body: map[string]any{"state": "resolved"}, missing: "COMMENT_NOT_FOUND"},
+		{method: http.MethodPatch, path: "/api/v2/messages/{id}", id: message,
+			body: map[string]any{"body": "A replacement message."}, invalid: map[string]any{"body": " "},
+			missing: "MESSAGE_NOT_FOUND", invalidCode: "INVALID_MESSAGE"},
+		{method: http.MethodDelete, path: "/api/v2/messages/{id}", id: message, missing: "MESSAGE_NOT_FOUND"},
+		{method: http.MethodPatch, path: "/api/v2/asks/{id}", id: ask,
+			body:    map[string]any{"question": "Which spelling now?"},
+			invalid: map[string]any{"question": "Which spelling now?", "asked_of": brokerTestPerson},
+			missing: "ASK_NOT_FOUND", invalidCode: "INVALID_ASK"},
+		{method: http.MethodPut, path: "/api/v2/asks/{id}/state", id: ask,
+			body: map[string]any{"state": "resolved", "reason": "The question is settled."}, missing: "ASK_NOT_FOUND"},
+		{method: http.MethodPut, path: "/api/v2/results/{id}/state", id: result,
+			body:    map[string]any{"state": "retracted", "reason": "The run named the wrong commit."},
+			invalid: map[string]any{"state": "retracted", "reason": " "},
+			missing: "RESULT_NOT_FOUND", invalidCode: "RETRACTION_INPUT"},
+	} {
+		t.Run(test.method+" "+test.path, func(t *testing.T) {
+			write := unreadableRowWrite{method: test.method, path: test.path}
+			if test.invalid != nil {
+				control := sender.send(t, reader, write, test.invalid, test.id, test.ifMatch)
+				if code, _ := unreadableRowRefusal(control); control.Code != http.StatusBadRequest || code != test.invalidCode {
+					t.Fatalf("canonical UUID with invalid handler input: %d %s, want 400 %s",
+						control.Code, control.Body.String(), test.invalidCode)
+				}
+			}
+			bodies := []map[string]any{test.body}
+			if test.invalid != nil {
+				bodies = append(bodies, test.invalid)
+			}
+			for _, body := range bodies {
+				for _, id := range []string{test.id, sender.missing} {
+					spelled := hyphenatedEveryFour(id)
+					answer := sender.send(t, reader, write, body, spelled, test.ifMatch)
+					if code, _ := unreadableRowRefusal(answer); answer.Code != http.StatusNotFound || code != test.missing {
+						t.Errorf("PostgreSQL-only UUID %s with body %v: %d %s, want 404 %s",
+							spelled, body, answer.Code, answer.Body.String(), test.missing)
+					}
+				}
+			}
+		})
+	}
+}
+
 type unreadableRowSender struct {
 	rig     *privateProjectRig
 	missing string

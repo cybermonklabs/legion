@@ -35,6 +35,13 @@ func goingMutation(ctx context.Context) *goingRouteMutation {
 	return m
 }
 
+func (m *goingRouteMutation) keepEffect(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
+	if m == nil {
+		return nil
+	}
+	return m.keep(ctx, tx, effect, status)
+}
+
 func (m *goingRouteMutation) prepareIssueWrite(ctx context.Context, tx pgx.Tx) error {
 	if m == nil || m.beforeIssue == nil {
 		return nil

@@ -572,6 +572,8 @@ var _ = capabilityMatrixStates{
 	"api.server.loadAskOwnerAndScope": {noFixture: "the path's ask is read first, on the pool before the follow's transaction opens " +
 		"(requireAskV2), which answers one no row holds 404 ASK_NOT_FOUND, and no statement of this server deletes an ask, so the " +
 		"ask it reads exists"},
+	"api.server.loadAskFor": {noFixture: "the path's ask is read first by the route's read check, which answers one no row holds " +
+		"404 ASK_NOT_FOUND, and no statement of this server deletes an ask, so the ask it reads exists"},
 	"PATCH /api/v2/asks/{id} docs.ScanAsk": {noFixture: "it reads the path's ask by its id (readAskForTransition, readTransitionAsk), " +
 		"which the handler read first (requireReadAskV2), answering one no row holds 404 ASK_NOT_FOUND, and no statement of this server " +
 		"deletes an ask, so its row exists"},

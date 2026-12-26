@@ -891,7 +891,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			mutation.answerBody = goingValue(struct {
 				ID string `json:"id"`
 			}{comment.ID})
-			return mutation.keep(ctx, tx, &goingplan.Effect{
+			return mutation.keepEffect(ctx, tx, &goingplan.Effect{
 				Kind: "suggestion", Item: *comment.IssueKey, Artifact: comment.Anchor.ArtifactID,
 				Comment: comment.ID, Fields: []string{"suggestion"},
 			}, http.StatusCreated)

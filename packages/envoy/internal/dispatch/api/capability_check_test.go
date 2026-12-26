@@ -293,7 +293,7 @@ var callerResolutionWrites = []resolutionWrite{
 	{table: "dpop_proofs", columns: []string{"expires_at", "htu", "jti"}},
 	{table: "agent_tokens", columns: []string{"last_used_at"}},
 	{table: "agent_read_tokens", columns: []string{"last_used_at"}},
-	{table: "people", columns: []string{"email"}},
+	{table: "people", columns: []string{"last_request_at"}},
 	{table: "people", columns: []string{"confirmed_at", "refresh_token"}},
 	{table: "user_sessions", columns: []string{"generation", "login"}},
 }
@@ -335,7 +335,7 @@ var (
 
 func callerResolutionWrite(sql string) bool {
 	normalized := normalizedStatement(sql)
-	if normalized == sessionTieStatement() {
+	if normalized == sessionTieStatement() || personRecordStatement.MatchString(sql) {
 		return true
 	}
 	var table string

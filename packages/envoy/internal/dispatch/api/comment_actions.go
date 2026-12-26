@@ -62,6 +62,9 @@ func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplie
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
+	if asPerson {
+		restoreGoingPersonAct(r.Context(), &actor, caller.Act)
+	}
 	if !asPerson && !human {
 		if !credentialProvesSession(caller) {
 			warnOfALoneCR(r, "actor.id", actor.ID)
@@ -578,7 +581,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
-			return mutation.keep(ctx, tx, nil, http.StatusOK)
+			return mutation.keepEffect(ctx, tx, nil, http.StatusOK)
 		}
 		if comment.DeletedAt != nil || comment.Resolved || comment.Suggestion == nil ||
 			comment.Suggestion.Accepted != nil || comment.Anchor == nil || comment.Anchor.Orphaned {

@@ -454,7 +454,8 @@ func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string)
 }
 
 func (s *server) requireReadAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireCallerReads(w, r, askNotFoundV2(id), projectPathAsk)
+	missing := askNotFoundV2(id)
+	return s.requireCallerReads(w, r, missing, projectPathAsk) && s.requireUUIDV2(w, r, id, missing)
 }
 
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {

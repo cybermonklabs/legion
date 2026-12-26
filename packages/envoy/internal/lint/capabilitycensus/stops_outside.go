@@ -329,6 +329,9 @@ var thirdParty = withThirdPartyLists(map[string]ThirdPartyRead{
 		Reason: "an in-process deduplication of calls: it runs the function it is handed, which the walk follows, and holds no state outside the process"},
 	"golang.org/x/sync/singleflight.Group.DoChan": {Module: syncModule, Version: syncVersion,
 		Reason: "an in-process deduplication of calls: it runs the function it is handed, which the walk follows, and holds no state outside the process"},
+	pgxModule + "/pgtype.NewMap": {Module: pgxModule, Version: pgxVersion,
+		Reason: "it initializes pgtype's default codec map once and allocates the new Map's type and plan maps and wrap-function slices " +
+			"(pgtype.go, pgtype_default.go); it opens no connection and calls no codec or callback supplied by the module"},
 	pgxModule + "/pgtype.NewCompositeBinaryScanner": {Module: pgxModule, Version: pgxVersion,
 		Reason: "it reads the field count of the binary composite it is handed into the scanner it answers (composite.go)"},
 	pgxModule + "/pgtype.CompositeBinaryScanner.FieldCount": {Module: pgxModule, Version: pgxVersion, Reason: pgtypeCompositeReason},
@@ -498,9 +501,9 @@ var noStatus = map[string]string{
 var notFoundReads = map[string]string{
 	"store.batchRow.Scan": "it answers pgx.ErrNoRows where the statement its caller queued with Queued.QueryRow returned no row " +
 		"(writebatch.go): the not-found of that read of one row, its own, as pgx's Row.Scan answers it for a QueryRow",
-	"api.server.loadAsk": "an ask its request's caller does not see, which the hidden-target row marks on ctx (hidesID), answers pgx.ErrNoRows " +
+	"api.server.loadAskFor": "an ask its request's caller does not see, which the hidden-target row marks on ctx (hidesID), answers pgx.ErrNoRows " +
 		"in place of its read of the ask by its id: the not-found that read answers for an id no ask has, which the census counts at the read; " +
-		"the judges read the ask through loadAsk on the context the row's judge marks the same way (judgeSeenTarget, seenStepTarget)",
+		"the judges read the ask through loadAsk and loadAskFor on the context the row's judge marks the same way (judgeSeenTarget, seenStepTarget)",
 	"api.server.loadAskOwnerForTransition": "an ask ctx marks hidden (hidesID) answers pgx.ErrNoRows in place of its read of the ask's owner " +
 		"by the ask's id (askOwnerForTransitionQuery): the not-found that read answers for an id no ask has, which the census counts at the read " +
 		"and its same-read stop holds; on PUT /api/v2/asks/{id}/state the handler reads the ask through loadAsk by the same id on the same " +

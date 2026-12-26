@@ -2008,7 +2008,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
 			mutation.answerBody = goingValue(responsePayload)
-			return mutation.keep(ctx, tx, nil, http.StatusOK)
+			return mutation.keepEffect(ctx, tx, nil, http.StatusOK)
 		}
 	}
 	if err := ledger.CommitReading(r.Context(), keep); err != nil {

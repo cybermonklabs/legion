@@ -247,11 +247,13 @@ func missingMessageV2(id string) error {
 }
 
 func (s *server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireCallerReads(w, r, missingMessageV2(id), projectPathMessage)
+	missing := missingMessageV2(id)
+	return s.requireCallerReads(w, r, missing, projectPathMessage) && s.requireUUIDV2(w, r, id, missing)
 }
 
 func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireCallerReads(w, r, missingCommentV2(id), projectPathComment)
+	missing := missingCommentV2(id)
+	return s.requireCallerReads(w, r, missing, projectPathComment) && s.requireUUIDV2(w, r, id, missing)
 }
 
 func (s *server) requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode.Code, message string) bool {

@@ -280,19 +280,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	if err := refuseUncoveredCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); err != nil {
 		return refused(err)
 	}
-	var checkRepo, linkedCommitRepo *string
-	if input.CarriedFrom == nil {
-		if err := refuseCheckProvedByCI(r.Context(), pool, check); err != nil {
-			return refused(err)
-		}
-		checkRepo = s.resultCheckRepository(r.Context(), pool, check.IssueKey)
-		linkedCommitRepo, err = s.refuseUnknownCommit(r.Context(), pool, check.IssueKey, checkRepo, input.Commit)
-		if err != nil {
-			if accessErr := refuseHiddenResultCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); accessErr != nil {
-				return refused(accessErr)
-			}
-			return refused(err)
-		}
+	checkRepo, linkedCommitRepo, err := s.readFreshResultRequest(r.Context(), pool, callerProject, check, input)
+	if err != nil {
+		return refused(err)
 	}
 
 	words, err := s.readLineWords(r.Context(), pool)
@@ -304,6 +294,38 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		repo: checkRepo, linkedCommitRepo: linkedCommitRepo, words: words,
 		waitedForIndex: waitedForIndex,
 	}, true
+}
+
+func (s *server) readFreshResultRequest(ctx context.Context, q queryer, callerProject string, check resolvedCheck, input resultWrite) (*string, *string, error) {
+	if input.CarriedFrom != nil {
+		return nil, nil, nil
+	}
+	if err := refuseCheckProvedByCI(ctx, q, check); err != nil {
+		return nil, nil, err
+	}
+	checkRepo := s.resultCheckRepository(ctx, q, check.IssueKey)
+	linkedCommitRepo, err := s.refuseUnknownCommit(ctx, q, check.IssueKey, checkRepo, input.Commit)
+	if err != nil {
+		if accessErr := refuseHiddenResultCheck(ctx, q, callerProject, check.IssueKey, input.Check); accessErr != nil {
+			return nil, nil, accessErr
+		}
+		return nil, nil, err
+	}
+	return checkRepo, linkedCommitRepo, nil
+}
+
+func prepareFreshResult(ctx context.Context, q queryer, check resolvedCheck, input resultWrite) error {
+	if input.CarriedFrom != nil {
+		return nil
+	}
+	return refuseCheckProvedByCI(ctx, q, check)
+}
+
+func prepareCarryResult(ctx context.Context, q queryer, check resolvedCheck, input *resultWrite, linkedCommitRepo *string) (*string, error) {
+	if input.CarriedFrom == nil {
+		return linkedCommitRepo, nil
+	}
+	return prepareResultCarry(ctx, q, check, input)
 }
 
 func (s *server) resultCheckRepository(ctx context.Context, q queryer, checkIssue string) *string {
@@ -507,11 +529,10 @@ func (s *server) recordResultUnderOwnerLocks(
 		return recordedCheckResult{}, errStaleResolution
 	}
 	current := resolvedCheck{checkBlockRef: check, checkResolution: resolved}
-	if input.CarriedFrom != nil {
-		linkedCommitRepo, err = prepareResultCarry(ctx, tx, current, &input)
-	} else {
-		err = refuseCheckProvedByCI(ctx, tx, current)
+	if err := prepareFreshResult(ctx, tx, current, input); err != nil {
+		return recordedCheckResult{}, err
 	}
+	linkedCommitRepo, err = prepareCarryResult(ctx, tx, current, &input, linkedCommitRepo)
 	if err != nil {
 		return recordedCheckResult{}, err
 	}

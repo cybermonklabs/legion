@@ -533,6 +533,9 @@ func requireCapabilityReadOnlyTransaction(t *testing.T, statements []capabilityS
 			t.Errorf("the check took a lock: %q", statement.sql)
 		}
 	}
+	if !ended {
+		t.Errorf("the check ended no transaction: %+v", statements)
+	}
 }
 
 type capabilityTraceKey struct{}

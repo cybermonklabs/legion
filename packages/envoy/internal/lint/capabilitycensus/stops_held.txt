@@ -21,11 +21,19 @@ atcall api.issuesOpenForResult	api.issuesOpenForResult 404 NOT_FOUND	2
 atcall api.lensKindNamed	api.lensKindNamed 400 INVALID_POINTER	1
 atcall api.nearCopyRefusal	api.nearCopyRefusal 409 POSSIBLE_DUPLICATE	1
 atcall api.parentStatusConflictOf	api.parentStatusConflictOf 409 PARENT_STATUS_CONFLICT	1
+atcall api.prepareResultCarry	api.prepareResultCarry 409 CARRY_SOURCE_HAS_NO_PASS	1
+atcall api.prepareResultCarry	api.prepareResultCarry 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST	1
+atcall api.prepareResultCarry	api.prepareResultCarry 409 CHECK_CANNOT_BE_CARRIED	1
+atcall api.prepareResultCarry	api.prepareResultCarry 409 CHECK_PROVED_BY_CI	1
+atcall api.prepareResultCarry	docs.newerContent 409 DOC_NEWER_CONTENT	1
+atcall api.prepareResultCarry	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+atcall api.prepareResultCarry	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 atcall api.refuseBoardRank	api.refuseBoardRank 400 RANK_INPUT	3
 atcall api.refuseBoardRank	api.refuseBoardRank 409 RANK_CONTENDED	1
 atcall api.refuseCheckProvedByCI	api.refuseCheckProvedByCI 409 CHECK_PROVED_BY_CI	1
 atcall api.refuseClosed	api.refuseClosed 409 ISSUE_CLOSED	1
 atcall api.refuseMissingNegativeControl	api.refuseMissingNegativeControl 400 NEGATIVE_CONTROL_REQUIRED	1
+atcall api.refuseResultOnClosedIssue	api.refuseResultOnClosedIssue 409 ISSUE_CLOSED	1
 atcall api.replierRefusal	api.replierRefusal 403 REPLY_FORBIDDEN	1
 atcall api.resultRetractionRefusal	api.resultRetractionRefusal 409 RESULT_RETRACTED	1
 atcall api.server.confirmCloseCheckRead	api.closeChecksRefusal 409 ISSUE_CHECKS_NOT_PASSING	1
@@ -35,6 +43,10 @@ atcall api.server.recordDeploy	api.server.recordDeploy 400 DEPLOY_COMMIT_UNKNOWN
 atcall api.server.recordDeploy	api.server.recordDeploy 400 DEPLOY_INPUT	5
 atcall api.server.recordDeploy	api.server.recordDeploy 409 DEPLOY_NOT_NEWEST	1
 atcall api.server.recordResultUnderOwnerLocks	api.issuesOpenForResult 404 NOT_FOUND	2
+atcall api.server.recordResultUnderOwnerLocks	api.prepareResultCarry 409 CARRY_SOURCE_HAS_NO_PASS	1
+atcall api.server.recordResultUnderOwnerLocks	api.prepareResultCarry 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST	1
+atcall api.server.recordResultUnderOwnerLocks	api.prepareResultCarry 409 CHECK_CANNOT_BE_CARRIED	1
+atcall api.server.recordResultUnderOwnerLocks	api.prepareResultCarry 409 CHECK_PROVED_BY_CI	1
 atcall api.server.recordResultUnderOwnerLocks	api.refuseCheckProvedByCI 409 CHECK_PROVED_BY_CI	1
 atcall api.server.recordResultUnderOwnerLocks	api.refuseHiddenResultCheck 400 UNKNOWN_CHECK	1
 atcall api.server.recordResultUnderOwnerLocks	api.refuseHiddenResultProject 400 UNKNOWN_CHECK	1
@@ -43,6 +55,9 @@ atcall api.server.recordResultUnderOwnerLocks	api.refuseResultOnClosedIssue 409 
 atcall api.server.recordResultUnderOwnerLocks	api.seesAnswerProject 404 (access.CredentialCovers)	1
 atcall api.server.recordResultUnderOwnerLocks	api.server.recordResultUnderOwnerLocks 400 UNKNOWN_CHECK	1
 atcall api.server.recordResultUnderOwnerLocks	api.server.refuseResultScreenshots 400 RESULT_INPUT	2
+atcall api.server.recordResultUnderOwnerLocks	docs.newerContent 409 DOC_NEWER_CONTENT	1
+atcall api.server.recordResultUnderOwnerLocks	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+atcall api.server.recordResultUnderOwnerLocks	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 atcall api.server.refuseResultScreenshots	api.server.refuseResultScreenshots 400 RESULT_INPUT	2
 atcall api.server.refuseUnknownCommit	api.server.refuseUnknownCommit 400 RESULT_COMMIT_UNKNOWN	1
 atcall api.specFormMarkdown	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
@@ -1253,6 +1268,7 @@ notfound api.findWrittenNode	refs.OwedBlockNode 404 NOT_FOUND	1
 notfound api.insertCheckResult	api.insertCheckResult 404 NOT_FOUND	1
 notfound api.lockIssueOwner	api.lockIssueOwner 404 NOT_FOUND	1
 notfound api.outageEndWrite.prepare	api.outageEndWrite.prepare 404 NOT_FOUND	1
+notfound api.prepareResultCarry	api.storedCheckVersionTree 404 NOT_FOUND	1
 notfound api.readCommentBody	api.readItemBlockRows 404 NOT_FOUND	1
 notfound api.resultRetractionRefusal	api.standingRetraction 404 NOT_FOUND	1
 notfound api.server.answerDefinitionFrame	api.server.answerDefinitionFrame 404 NOT_FOUND	3
@@ -1279,6 +1295,7 @@ notfound api.server.outageJoin	processes.ExcerptsOwedByRow 404 NOT_FOUND	1
 notfound api.server.outageJoin	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound api.server.outageJoin	refs.readBlockStand 404 NOT_FOUND	1
 notfound api.server.recordResultUnderOwnerLocks	api.insertCheckResult 404 NOT_FOUND	1
+notfound api.server.recordResultUnderOwnerLocks	api.storedCheckVersionTree 404 NOT_FOUND	1
 notfound api.server.settleIssueBeforeClose	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound api.server.settleIssueBeforeClose	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound api.server.settleIssueBeforeClose	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1

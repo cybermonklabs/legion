@@ -38,7 +38,7 @@ var depsReads = map[string]map[string]string{
 		"api.server.writeHandlerError":       "fa805812d9226049",
 		"api.server.writeRecipients":         "618112ca8faf22d7",
 		"api.shapeBuilt":                     "fd0ed2b19b28d184",
-		"api.writeAmbiguousID":               "3a9a496bfdc0fa07",
+		"api.writeAmbiguousID":               "f23ed7360e4920f1",
 		"api.writeAmbiguousTarget":           "713cc4950c370605",
 		"api.writeError":                     "bfc51e20bbd07a22",
 		"api.writeErrorAt":                   "4b1ecf462e0fcd57",
@@ -114,11 +114,11 @@ var depsFields = map[string]string{
 var mainHashes = map[string]string{
 	"agentloop.Endpoint.Token":               "bd828ca544440a4f",
 	"api.Deps.ResolveWriteDestinations":      "2b1210b590c250e2",
-	"api.Deps.BeforeDeliveryCommit":          "a658deea79e15478",
-	"api.DepsInput.ResultsGitHubTokenSource": "e6f586ae1de6550f",
+	"api.Deps.BeforeDeliveryCommit":          "d37a92f5e46c402c",
+	"api.DepsInput.ResultsGitHubTokenSource": "59fbefc13cc8e3b5",
 	"ciphertoken.Options.Address":            "4e3f4c835c789660",
 	"identity.CookieIdentity.RecordRequest":  "f5b62e0c3c1065f2",
-	"outbox.Deps.Listen":                     "7bbe302eda422f29",
+	"outbox.Deps.Listen":                     "fc64b887017ea875",
 	"pglisten.Hub.Dial":                      "2b1210b590c250e2",
 	"api.Deps.LiveSocketAge":                 "",
 	"api.Deps.ReferenceReadGate":             "",
@@ -271,6 +271,10 @@ var testSeams = map[string]string{
 	"refs.countStatementKey{}":                     "only WithCountStatement stores it, and only tests call that",
 	"agentloop.Tool.Run": "no production code builds an agentloop.Tool: only test files and package goingtest, which only tests " +
 		"import, store Run",
+	"agentloop.CallRequest.OnText": "only test files of agentloop set it; the server's going answerer sets Request.OnText, a different field, " +
+		"and no server production caller supplies CallRequest.OnText",
+	"agentloop.CallRequest.OnWait": "only test files of agentloop set it; the server's going answerer sets Request.OnWait, a different field, " +
+		"and no server production caller supplies CallRequest.OnWait",
 	"api.gitHubSnippetFiles.joined":                 "only test files of internal/dispatch/api set it",
 	"api.gitHubSnippetFiles.lost":                   "only test files of internal/dispatch/api set it",
 	"api.questionMapReadHooks.afterScope":           "only test files of internal/dispatch/api set it",
@@ -361,9 +365,9 @@ var unfollowedCalls = map[string]CarryEntry{
 	"cistore.ClientReader.bind": {Code: "e31155b8e809c514", Reason: "r.opts holds the options NewClientReader was handed: none, or the " +
 		"literal WithSettlerLookup returns (cmd/dispatch/cireconcile.go, delivery's ci_merged_heads.go), which sets the settler flag of " +
 		"the reader's options and runs no other function of the module; every walk enters that literal from WithSettlerLookup"},
-	"inbox.scanPage": {Code: "fc4f7cf797c03ead", Reason: "part.into is a literal ofAsk, ofReply or ofIndex returns (read.go): each looks " +
-		"the record's key up in a map of the page and hands the record to a literal scanPage declares, which sets a field of a row of the " +
-		"page; every walk enters each literal from the function that declares it"},
+	"inbox.scanPage": {Code: "332671d20111bed1", Reason: "part.into is a literal the local ofAsk or ofReply returns, or ofIndex returns " +
+		"(read.go): each looks the record's key up in a map of the page and hands the record to a literal scanPage declares, which sets a field " +
+		"of a row of the page; each is passed to the local each, and every walk enters those literals from the function that declares them"},
 	"inbox.template.bound": {Code: "b76f233cc5c4446e", Reason: "arg is each argument binder.bind stored in the template's args " +
 		"(statement.go): a literal of the statement's builder that answers a field of the Request it is handed, a fixed value (fixed), " +
 		"or what pmdoc.DisplayTreeVersionNow, refs.VisibilityArg or intervalOf answer, or the named waitingOf, which answers a field of the " +
@@ -416,7 +420,7 @@ var admission = Admission{
 		"api.server.gateV2Authorities":       "1257be0bdc2659e7",
 		"api.server.authorityRefusal":        "b575f08de2f05000",
 		"api.server.withControllerAdmission": "32ac92b6c0b0fa06",
-		"api.v1Route":                        "0af81dbb6defc179",
+		"api.v1Route":                        "3bc7d8b0fa81b20c",
 		"api.mountRow":                       "da10b5f755de9fdb",
 	},
 }
@@ -550,10 +554,10 @@ var builtReads = map[SiteKey]BuiltRead{
 		Leaves: []string{documentRoleAliasLeaf}},
 	{Function: "api.queryAskReads", Form: "Query", Ordinal: 1}: {Code: "f8272f79fc13eef5",
 		Reason: "it reads the asks of an issue, a document or a thread page: the select of inboxsql.AskReadColumns from inboxsql.AskReadFrom " +
-			"(inbox/inboxsql/asks.go) each listIssueAsksQuery and listArtifactAsksQuery variable (asks.go), the open and answered ones with " +
+			"(inbox/inboxsql/asks.go) each readerIssueAsksQuery and readerArtifactAsksQuery variable (asks.go), the open and answered ones with " +
 			"asks.NodeStateOf's state, queryDocumentIssueAsks's select of the issue's asks of one document, filtered by asks.NodeStateOf's state " +
-			"(asks.go), and askThreadRowsQuery (thread_pages.go) hold. asks.answerKindsList quotes each answer kind AnswerKinds " +
-			"names, a list of constants, so the text is a select whatever that leaf holds",
+			"(asks.go), and askThreadRowsQuery (thread_pages.go) hold. Their reader-scope column is refs.ScopeColumn's select expression; " +
+			"asks.answerKindsList quotes each answer kind AnswerKinds names, a list of constants, so the text is a select whatever that leaf holds",
 		Leaves: []string{"strings.Join of a slice that is no literal in " + dispatchPath + "/asks.answerKindsList"}},
 	{Function: "refs.QueueAskBacklinkCounts", Form: "Queue", Ordinal: 1}: {Code: "113ecc2554b22a1c",
 		Reason: "it counts the edges into each asked ask: a select of the count backlink_counts stores for each ask whose row is exact, and, behind a " +
@@ -690,8 +694,8 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeCommentDelete", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.RejectDeletedCommentSuggestion",
 		"docs.Service.SettleVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"}, specFormCarry...),
 	{Function: "api.server.judgeCommentState", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.AcceptSuggestion", "docs.Service.NamedVersion",
-		"graphstore.QueueCaused", "docs.Ledger.Commit", "docs.Service.SuggestionKind"}, specFormCarry...),
-	{Function: "api.server.judgeCommentState", Form: atCallForm, Ordinal: 2}: {"docs.Service.RejectSuggestion", "docs.Ledger.Commit", "docs.Service.SuggestionKind"},
+		"graphstore.QueueCaused", "docs.Ledger.Commit", "docs.Ledger.CommitReading", "docs.Service.SuggestionKind"}, specFormCarry...),
+	{Function: "api.server.judgeCommentState", Form: atCallForm, Ordinal: 2}: {"docs.Service.RejectSuggestion", "docs.Ledger.Commit", "docs.Ledger.CommitReading", "docs.Service.SuggestionKind"},
 	{Function: "api.projectMarkAtCall", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.ProjectMark", "docs.Ledger.Commit",
 		"docs.Ledger.CommitReading", "docs.Service.SuggestionKind"}, specFormCarry...),
 	{Function: "api.anchorDocumentAtCall", Form: atCallForm, Ordinal: 1}: {"api.commentAnchorDocument"},
@@ -702,12 +706,12 @@ var atCalls = map[SiteKey][]string{
 		"docs.Service.SnapshotVersion", "docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.Service.SuggestionKind"},
 		specFormCarry...),
 	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.ApplyOps",
-		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"}, specFormCarry...),
+		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused"}, specFormCarry...),
 	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 2}: append([]string{"docs.Service.ApplyOps",
-		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"}, specFormCarry...),
+		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused"}, specFormCarry...),
 	{Function: "api.parentWaitPathAtCall", Form: atCallForm, Ordinal: 1}: {"api.assertNoWaitPath"},
 	{Function: "api.closeMoveAtCall", Form: atCallForm, Ordinal: 1}:      {"api.refuseBoardRank"},
-	{Function: "api.issueAskStatesAtCall", Form: atCallForm, Ordinal: 1}: {"docs.Service.WriteIssueAskStates", "docs.Ledger.Commit",
+	{Function: "api.issueAskStatesAtCall", Form: atCallForm, Ordinal: 1}: {"docs.Service.WriteIssueAskStates", "docs.Ledger.Commit", "docs.Ledger.CommitReading",
 		"api.specFormResult.refusal", "api.specFormRefusal.heldFrom"},
 	{Function: "api.server.closeChecksAtCall", Form: atCallForm, Ordinal: 1}: {"api.closeChecksRefusal", "api.server.confirmCloseCheckRead",
 		"api.storedCheckVersionTree", "cievents.Serving", "docs.Service.Text", "docs.Service.TextWithBlocks", "docs.ReadStoredVersion",
@@ -715,7 +719,7 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.laterStepConflictAtCall", Form: atCallForm, Ordinal: 1}: {"api.parentStatusConflictOf"},
 	{Function: "api.server.judgeIssueCreate", Form: atCallForm, Ordinal: 1}: {"api.nearCopyRefusal"},
 	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 1}: append([]string{"docs.WriteDocumentText", "docs.Ledger.Commit",
-		"graphstore.QueueCaused"}, specFormCarry...),
+		"docs.Ledger.CommitReading", "graphstore.QueueCaused"}, specFormCarry...),
 	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 2}: {"api.assertNoWaitPath"},
 	{Function: "api.claimAtCall", Form: atCallForm, Ordinal: 1}:                  {"api.claimBlockedBy"},
 	{Function: "api.server.judgeMessageReply", Form: atCallForm, Ordinal: 1}:     {"api.replierRefusal"},

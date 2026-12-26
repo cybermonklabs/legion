@@ -696,8 +696,8 @@ var _ = capabilityMatrixStates{
 	"POST /api/v2/artifacts/{id}/comments docs.ScanArtifact": {noFixture: "the anchor's document is read by the path's id, the project " +
 		"document the handler reads first (documentOwnerOf), which answers 404 where no row holds it and refuses an issue's document and " +
 		"a conversation's file, and the one statement that deletes a document, its removal, never takes a project document, so its row exists"},
-	"POST /api/v2/issues/{key}/comments api.server.queryOwnerAsks":     {noFixture: "the owner is the path's issue, one owner"},
-	"POST /api/v2/artifacts/{id}/comments api.server.queryOwnerAsks":   {noFixture: "the owner is the path's document, one owner"},
+	"POST /api/v2/issues/{key}/comments api.server.readOwnerAsks":      {noFixture: "the owner is the path's issue, one owner"},
+	"POST /api/v2/artifacts/{id}/comments api.server.readOwnerAsks":    {noFixture: "the owner is the path's document, one owner"},
 	"POST /api/v2/issues/{key}/comments api.server.planReplyBlock":     {noInput: "dispatch_comment and dispatch_suggest declare no reply_to_block"},
 	"POST /api/v2/artifacts/{id}/comments api.server.planReplyBlock":   {noInput: "dispatch_comment and dispatch_suggest declare no reply_to_block"},
 	"POST /api/v2/issues/{key}/comments api.namedBlock.setQuote":       {noInput: "dispatch_comment and dispatch_suggest declare no reply_to_block"},
