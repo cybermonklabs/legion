@@ -1811,7 +1811,11 @@ func TestPrefetchHintFetchesMissingCommitsAndFallsBackWhenUnfetchable(t *testing
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer res.Body.Close()
+		t.Cleanup(func() {
+			if err := res.Body.Close(); err != nil {
+				t.Errorf("close conflict response: %v", err)
+			}
+		})
 		if res.StatusCode != http.StatusOK {
 			t.Fatalf("POST /v1/conflicts without prefetch = %s, want 200", res.Status)
 		}

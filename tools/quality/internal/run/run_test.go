@@ -749,6 +749,7 @@ func TestBaseFilesAreWrittenUnderTempWithoutABaseWorktree(t *testing.T) {
 }
 
 func TestExecuteCarriesCoverageAndPreservesFailure(t *testing.T) {
+	t.Parallel()
 	tool := &fakeTool{name: "golangci-lint", pin: "2.15.0"}
 	tool.plan = func(_ context.Context, env Env, _, _ []string, _ bool) (Plan, error) {
 		return Plan{
