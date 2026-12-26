@@ -171,9 +171,7 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 // written by publishHandover, role_handover.go), whose subject is one for every claim of the
 // role by the successor naming the previous session (bus.HandoverSubject). The
 // claim route writes it at each such claim (roleSetHandler reads previous_session_id and calls
-// claimHandover, which calls publishHandover), and a refusal is an
-// earlier claim's record whose passes go on (WriteHandoverRecord answers it nil): "a
-// session that claims its role again at every registration costs one record". The rig is row A1's,
+// claimHandover, which calls publishHandover). The rig is row A1's,
 // with the role's claim naming the successor, and the known-session store open on each listener
 // with both sessions last registered as one principal, as the handover rule requires
 // (handoverStands); the previous session has no registration, so no pass reads it live.
@@ -232,12 +230,10 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 			second := &lastseqfault.Contender{
 				SendDeadline: recordWindowGivesUp,
 				Name:         lastSeqSecondListener,
+				MayDecline:   !lastSeqPlanted(trial),
 				Write: func(ctx context.Context, _ func()) error {
 					return reclaim(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor)
 				},
-				// WriteHandoverRecord answers a refusal nil, as the record already there, so the
-				// second writer's value is a handover record of the claim standing: the first
-				// writer's own first write, a record at Next 0 that no pass moved, holds it too.
 				Owns: func(data []byte) bool {
 					record, ok := decodeLastSeqRecord(data)
 					return ok && (record.ClaimedAt == reclaimed.UnixMilli() ||
@@ -336,9 +332,7 @@ func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
 // publishHandover on the second listener, whose clock runs lsfInFlightSkew ahead, as two
 // deployments' clocks can, followed by that claim's own handover (claimAndHandOver), which the claim
 // route starts whatever the handover write answered (roleSetHandler). The harness still lands the
-// first write before the fault and the second after it. WriteHandoverRecord answers a refusal nil,
-// as the record already there, so the second writer's value is a handover
-// record of the claim standing, which the first writer's record holds too.
+// first write before the fault and the second after it.
 //
 // The sweeps after the fault, Skipped and Effects are row A2's, with no premise: no pass ran before
 // the second write. The planted change of both controls is row A1's in-flight one, which acts only

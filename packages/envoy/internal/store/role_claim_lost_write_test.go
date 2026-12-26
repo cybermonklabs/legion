@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing.T) {
@@ -62,6 +63,63 @@ func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing
 				t.Fatalf("the claim that stands is %+v, want %q's claim of process %q, exactly as the winner wrote it", stood, holder, tc.standing)
 			}
 			assertInterestTopicsForSession(t, reg, holder, contracts.RoleTopicPrefix+role)
+		})
+	}
+}
+
+func TestAClaimRecoversItsOwnGrantAfterTheAcknowledgementIsLost(t *testing.T) {
+	t.Parallel()
+	for _, conditional := range []bool{false, true} {
+		name := "nonconditional"
+		if conditional {
+			name = "conditional"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const role, claimant = "lost-ack-own-grant", "ses_lost_ack_own_grant"
+			reg, _, _, _ := clockedColdRegistry(t)
+			registerBeforeClaim(t, reg, claimant, "example-host")
+			const unrelated = "notifications.team.lost-ack"
+			if _, err := reg.Upsert(Interest{SessionID: claimant, MachineID: "example-host"}, []string{unrelated}); err != nil {
+				t.Fatal(err)
+			}
+			wrapped := &cleanupReadKeyValue{afterGetKeyValue: &afterGetKeyValue{KeyValue: reg.roleKV.Legacy(), leader: reg.roleKV}}
+			lostAck := errors.New("the stored grant's acknowledgement was lost")
+			var attempted RoleClaim
+			var storedRevision uint64
+			writes := 0
+			wrapped.update = func(key string, value []byte, revision uint64) (uint64, error) {
+				writes++
+				var err error
+				attempted, err = DecodeRoleClaim(value)
+				if err != nil {
+					return 0, err
+				}
+				storedRevision, err = wrapped.KeyValue.Update(key, value, revision)
+				if err != nil {
+					return 0, err
+				}
+				return 0, lostAck
+			}
+			reg.roleKV = withTwin(wrapped, reg.roleKV)
+			req := RoleClaimRequest{
+				SessionID: claimant, MachineID: "example-host", ClientInstanceID: roleClaimInstance,
+				Role: role, Soft: true,
+			}
+			if conditional {
+				req.IfClaimRevision = new(uint64)
+			}
+			_, granted, err := reg.SetRoleWithPrevious(testwait.Context(t), req)
+			if err != nil || writes != 1 || storedRevision == 0 || attempted.GrantID == "" ||
+				granted.GrantID != attempted.GrantID || granted.Revision != storedRevision {
+				t.Fatalf("the stored attempt %+v at %d after %d writes answered %+v, %v; want that exact grant recovered without another write",
+					attempted, storedRevision, writes, granted, err)
+			}
+			standing, err := reg.RoleClaimFromLeader(testwait.Context(t), role)
+			if err != nil || standing.GrantID != attempted.GrantID || standing.Revision != storedRevision {
+				t.Errorf("recovery changed the stored grant: %+v, %v; want grant %s at %d", standing, err, attempted.GrantID, storedRevision)
+			}
+			assertInterestTopicsForSession(t, reg, claimant, unrelated, contracts.RoleTopicPrefix+role)
 		})
 	}
 }

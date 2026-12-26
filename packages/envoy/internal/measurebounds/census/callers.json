@@ -1477,10 +1477,10 @@
   },
   {
     "Package": "internal/store",
-    "Function": "Registry.SetRoleWithPrevious",
+    "Function": "roleClaimAttempt.write",
     "Helper": "KeyValue.UpdateWithin",
     "Calls": 1,
-    "RecoversIn": "SetRoleWithPrevious.rollBackUnlessHeld; reads the claim back, succeeds for this process or rolls the topic back",
+    "RecoversIn": "SetRoleWithPrevious reads back after roleClaimAttempt.write; retains an unsettled attempt's topic until a newer different holder fences it, otherwise rollBackUnlessHeld compensates",
     "Kind": "write",
     "OnLoss": "reads-back",
     "Holds": "none",

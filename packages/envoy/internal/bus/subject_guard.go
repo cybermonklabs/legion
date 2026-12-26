@@ -41,6 +41,15 @@ var ErrNoLeaderAnswer = errors.New("the stream's leader did not answer within th
 // text alone, so IsCASConflict never reads it as another writer's win.
 var ErrWriteUnknown = errors.New("the stream refused the write, and the subject holds no value after it")
 
+// GuardedWriteNotAppliedError reports an attempt whose guard prevented its write or whose
+// write the stream explicitly refused. Cause is the guard's final read outcome.
+type GuardedWriteNotAppliedError struct {
+	Cause error
+}
+
+func (e *GuardedWriteNotAppliedError) Error() string { return e.Cause.Error() }
+func (e *GuardedWriteNotAppliedError) Unwrap() error { return e.Cause }
+
 func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 	if registry == nil {
 		return nil
@@ -216,16 +225,16 @@ func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subjec
 	var none A
 	read, err := ReadSubject(ctx, api, stream, subject, writer)
 	if err != nil {
-		return none, err
+		return none, &GuardedWriteNotAppliedError{Cause: err}
 	}
 	if read.Listed && !read.Marker {
-		return none, valueHeld(stream, subject, read.Seq)
+		return none, &GuardedWriteNotAppliedError{Cause: valueHeld(stream, subject, read.Seq)}
 	}
 	written, err := write(ctx, read.Seq)
 	if !isWrongLastSequence(err) {
 		return written, err
 	}
-	return none, readAfterRefusal(ctx, api, stream, subject, writer, err)
+	return none, &GuardedWriteNotAppliedError{Cause: readAfterRefusal(ctx, api, stream, subject, writer, err)}
 }
 
 func valueHeld(stream, subject string, seq uint64) error {

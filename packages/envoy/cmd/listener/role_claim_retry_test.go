@@ -305,20 +305,27 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 	t.Parallel()
 	const claimant, other, role = "ses_conditional_refused", "ses_conditional_intervening", "legion-conditional-refused"
 	for _, fault := range []struct {
-		name    string
-		err     error
-		refusal string
-		reads   int64
+		name       string
+		detail     string
+		refusal    string
+		reads      int64
+		unreadInfo bool
+		leaderless bool
 	}{
-		{"write unknown", bus.ErrWriteUnknown, `{"error":{"code":400,"err_code":10164,"description":"wrong last sequence"}}`, 2},
-		{"unreadable", bus.ErrUnreadableSubject, `{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 0"}}`, 2},
-		{"leaderless", bus.ErrNoLeaderAnswer, "", 4},
+		{name: "write unknown", detail: bus.ErrWriteUnknown.Error(), refusal: `{"error":{"code":400,"err_code":10164,"description":"wrong last sequence"}}`, reads: 2},
+		{name: "unreadable", detail: bus.ErrUnreadableSubject.Error(), refusal: `{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 0"}}`, reads: 2},
+		{name: "leaderless", detail: bus.ErrNoLeaderAnswer.Error(), reads: 4, leaderless: true},
+		{name: "initial guard API failure", detail: "guard unavailable", reads: 1, unreadInfo: true},
+		{name: "10164 followed by reread API failure", detail: "guard unavailable", refusal: `{"error":{"code":400,"err_code":10164,"description":"wrong last sequence"}}`, reads: 2, unreadInfo: true},
+		{name: "10071 above zero followed by reread API failure", detail: "guard unavailable", refusal: `{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 7"}}`, reads: 2, unreadInfo: true},
 	} {
 		t.Run(fault.name, func(t *testing.T) {
 			t.Parallel()
-			for _, holder := range []struct{ name, session string }{
-				{"same session and process", claimant},
-				{"different holder", other},
+			for _, holder := range []struct{ name, session, condition string }{
+				{"conditional same session and process", claimant, `,"if_claim_revision":0`},
+				{"conditional different holder", other, `,"if_claim_revision":0`},
+				{"plain soft same session and process", claimant, ""},
+				{"plain soft different holder", other, ""},
 			} {
 				t.Run(holder.name, func(t *testing.T) {
 					t.Parallel()
@@ -358,7 +365,8 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 						if err := json.Unmarshal(snapshot.Data, &page); err != nil || page.State.Subjects["$KV."+bus.RoleClaimBucket+"."+role] != 0 {
 							t.Errorf("the guard snapshot does not show an absent role: %s, %v", snapshot.Data, err)
 						}
-						if reads.Add(1) == fault.reads {
+						last := reads.Add(1) == fault.reads
+						if last {
 							_, winner, err := rig.outside.SetRoleWithPrevious(t.Context(), store.RoleClaimRequest{
 								SessionID: holder.session, MachineID: "test-machine", ClientInstanceID: "ci_conditional_refused", Role: role,
 							})
@@ -367,8 +375,10 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 							}
 							committed <- winner
 						}
-						if fault.err == bus.ErrNoLeaderAnswer {
+						if fault.leaderless {
 							snapshot.Data = []byte(`{"config":{"num_replicas":3},"state":{"messages":0},"cluster":{}}`)
+						} else if last && fault.unreadInfo {
+							snapshot.Data = []byte(`{"error":{"code":503,"err_code":10008,"description":"guard unavailable"}}`)
 						}
 						_ = msg.Respond(snapshot.Data)
 					}); err != nil {
@@ -384,7 +394,7 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 
 					recorder := httptest.NewRecorder()
 					request := httptest.NewRequest(http.MethodPost, "/v1/roles/set",
-						strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"if_claim_revision":0,"client_instance_id":"ci_conditional_refused"}`, claimant, role)))
+						strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true%s,"client_instance_id":"ci_conditional_refused"}`, claimant, role, holder.condition)))
 					request.Header.Set("Content-Type", "application/json")
 					rig.set.ServeHTTP(recorder, request)
 
@@ -414,9 +424,9 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 						t.Fatalf("decode the claim's answer: %v", err)
 					}
 					if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
-						answer.Code != listenerwire.CodeRoleClaimNotWritten || !strings.Contains(answer.Error, fault.err.Error()) {
-						t.Errorf("conditional claim answered status %d, Retry-After %q, %+v; want 503, Retry-After 1, code %q and %v",
-							recorder.Code, recorder.Header().Get("Retry-After"), answer, listenerwire.CodeRoleClaimNotWritten, fault.err)
+						answer.Code != listenerwire.CodeRoleClaimNotWritten || !strings.HasPrefix(answer.Error, busUnansweredPrefix) || !strings.Contains(answer.Error, fault.detail) {
+						t.Errorf("conditional claim answered status %d, Retry-After %q, %+v; want 503, Retry-After 1, code %q and %s",
+							recorder.Code, recorder.Header().Get("Retry-After"), answer, listenerwire.CodeRoleClaimNotWritten, fault.detail)
 					}
 					standing, err := rig.outside.RoleClaimFromLeader(t.Context(), role)
 					if err != nil || standing.HolderSessionID != holder.session || standing.ClientInstanceID != "ci_conditional_refused" ||

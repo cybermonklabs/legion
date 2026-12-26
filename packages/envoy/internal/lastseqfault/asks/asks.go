@@ -82,9 +82,6 @@ const (
 // Declared is every harm of Envoy's code that a fault case declares. A trial of Envoy's code that
 // shows harm passes only as one of these, against an answered record that names each harm's kind.
 var Declared = []Declaration{
-	// Row A4, a role's claim (INFRA-7052), before landing: the second claim's write lands over the
-	// first, and under the transient fault both sessions are told their claims landed, so both act
-	// as the holder until the first session's renewal finds its claim replaced.
 	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "leader-copy", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
 	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "every-copy", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
 	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "transient", Placement: "", Harms: []string{"two_holders", "lost"}, Ask: patchAsk},

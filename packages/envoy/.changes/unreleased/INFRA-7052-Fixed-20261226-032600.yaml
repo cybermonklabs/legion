@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Role-claim cleanup distinguishes a write that was not sent or was explicitly
+  refused from a sent write whose outcome is unknown. An unsettled claim retains
+  its role topic until a later claim revision excludes the delayed write.
+  Conditional claims preserve guard failures instead of adopting another
+  attempt's grant.
+
+  Cleanup reserves usable send time for both removal and compensation, checks
+  replacement interest records with the same leader-provenance rules, and fences
+  uncertain removals while preserving the current registration and unrelated
+  topics. The guarded handover fault fixture accepts an explicit refusal while
+  its planted controls still publish.
+time: 2026-12-26T03:26:00Z
+custom:
+  Issue: INFRA-7052

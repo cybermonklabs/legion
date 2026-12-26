@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -16,6 +17,40 @@ import (
 )
 
 var ErrRoleClaimContended = errors.New("the role's claim record changed under every try of this claim's write")
+
+type claimWriteDisposition uint32
+
+const (
+	claimNotSent claimWriteDisposition = iota
+	claimExplicitlyRefused
+	claimAcknowledged
+	claimSentUnsettled
+)
+
+type roleClaimAttempt struct {
+	state atomic.Uint32
+}
+
+func (a *roleClaimAttempt) disposition() claimWriteDisposition {
+	return claimWriteDisposition(a.state.Load())
+}
+
+func (a *roleClaimAttempt) write(ctx context.Context, roles bus.KeyValue, role string, data []byte, expected uint64) (uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	a.state.Store(uint32(claimSentUnsettled))
+	revision, err := roles.UpdateWithin(ctx, role, data, expected)
+	if err == nil {
+		a.state.Store(uint32(claimAcknowledged))
+	} else {
+		var refused *nats.APIError
+		if bus.IsCASConflict(err) || errors.Is(err, bus.ErrRefused) || errors.As(err, &refused) {
+			a.state.Store(uint32(claimExplicitlyRefused))
+		}
+	}
+	return revision, err
+}
 
 type RoleClaimRequest struct {
 	SessionID         string
@@ -131,11 +166,12 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		}
 		epoch = r.roleViewEpoch()
 		var answered bool
+		attempt := &roleClaimAttempt{}
 		revision, answered, err = bus.BoundedOn(tries, roles, func() (uint64, error) {
 			if writeRev == 0 {
-				return r.createRoleClaim(tries, roles, req.Role, data)
+				return r.createRoleClaim(tries, roles, req.Role, data, attempt)
 			}
-			return roles.UpdateWithin(tries, req.Role, data, writeRev)
+			return attempt.write(tries, roles, req.Role, data, writeRev)
 		})
 		if !answered {
 			err = fmt.Errorf("write role %s's claim: %w", req.Role, err)
@@ -144,7 +180,12 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			claim.Revision = revision
 			break
 		}
-		if answered && !req.Soft && req.IfClaimRevision == nil && bus.IsCASConflict(err) {
+		disposition := attempt.disposition()
+		conflicted := answered && bus.IsCASConflict(err)
+		if !answered && disposition == claimNotSent {
+			disposition = claimSentUnsettled
+		}
+		if conflicted && !req.Soft && req.IfClaimRevision == nil {
 			var readErr error
 			if tries.Err() == nil {
 				var (
@@ -171,23 +212,29 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			current   RoleClaim
 			holderErr error
 		)
-		if answered && bus.IsCASConflict(err) {
+		if conflicted {
 			var currentRevision uint64
 			current, currentRevision, _, holderErr = r.readRoleRecordPastFromLeader(cleanup, req.Role, writeRev)
 			current, holderErr = r.confirmClaimForCleanup(cleanup, req.Role, current, currentRevision, holderErr)
 		} else {
 			current, holderErr = r.readClaimForCleanup(cleanup, req.Role)
 		}
+		if holderErr == nil && disposition == claimSentUnsettled &&
+			(current.HolderSessionID == "" || current.HolderSessionID == req.SessionID || current.Revision <= writeRev) {
+			if current.HeldByClaimant(req.SessionID, req.ClientInstanceID) {
+				return item, current, nil
+			}
+			return Interest{}, RoleClaim{}, err
+		}
 		if rollbackErr := r.rollBackUnlessHeld(cleanup, cleanupEnd, req, roleTopic, current, holderErr); rollbackErr != nil {
 			return Interest{}, RoleClaim{}, errors.Join(err, rollbackErr)
 		}
-		if req.IfClaimRevision != nil &&
-			(errors.Is(err, bus.ErrWriteUnknown) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrNoLeaderAnswer)) {
+		if req.IfClaimRevision != nil && !conflicted && (disposition == claimNotSent || disposition == claimExplicitlyRefused) {
 			return Interest{}, RoleClaim{}, err
 		}
 		holder := current.HolderSessionID
 		heldByClaimant := current.HeldByClaimant(req.SessionID, req.ClientInstanceID)
-		conditionalLoss := req.IfClaimRevision != nil && bus.IsCASConflict(err)
+		conditionalLoss := req.IfClaimRevision != nil && conflicted
 		if heldByClaimant && !conditionalLoss {
 			return item, current, nil
 		}
@@ -261,9 +308,9 @@ func (r roleStreamRequests) RequestWithContext(ctx context.Context, subject stri
 	return bus.RequestConfirmedOnConn(ctx, r.registry.roles().Conn(), subject, data)
 }
 
-func (r *Registry) createRoleClaim(ctx context.Context, roles bus.KeyValue, role string, data []byte) (uint64, error) {
+func (r *Registry) createRoleClaim(ctx context.Context, roles bus.KeyValue, role string, data []byte, attempt *roleClaimAttempt) (uint64, error) {
 	revision, err := bus.CreateIfAbsentKeepingRead(ctx, r.subjectGuard, roleClaimStream(roles), "$KV."+roles.Bucket()+"."+role, roleClaimWriter, func(ctx context.Context) (uint64, error) {
-		return roles.UpdateWithin(ctx, role, data, 0)
+		return attempt.write(ctx, roles, role, data, 0)
 	})
 	if errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, bus.ErrChangedSinceRead) {
 		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
@@ -362,26 +409,27 @@ func (r *Registry) rollBackUnlessHeld(cleanup context.Context, cleanupEnd time.T
 		return nil
 	}
 	clk := r.timerClock()
-	reserve := min(claimCleanupWindow, cleanupEnd.Sub(clk.Now())/3)
-	if reserve <= 0 {
+	usable := cleanupEnd.Sub(clk.Now()) - 2*bus.NoStreamMargin
+	if usable <= 0 {
 		return fmt.Errorf("keep role %s's topic on %s: cleanup has no time reserved for compensation", req.Role, req.SessionID)
 	}
+	reserve := bus.NoStreamMargin + min(claimCleanupWindow, usable/3)
 	reread, cancelReread := clk.WithDeadline(cleanup, cleanupEnd.Add(-reserve))
 	defer cancelReread()
 	removeErr := r.removeInterestTopics(reread, req.SessionID, []string{roleTopic}, req.Sent)
-	r.restoreClaimTopic(cleanup, reread, req, roleTopic)
+	r.restoreClaimTopic(cleanup, reread, req, roleTopic, removeErr != nil && !errors.Is(removeErr, nats.ErrKeyNotFound))
 	if errors.Is(removeErr, nats.ErrKeyNotFound) {
 		return nil
 	}
 	return removeErr
 }
 
-func (r *Registry) restoreClaimTopic(ctx, reread context.Context, req RoleClaimRequest, roleTopic string) {
+func (r *Registry) restoreClaimTopic(ctx, reread context.Context, req RoleClaimRequest, roleTopic string, fence bool) {
 	current, err := r.readClaimForCleanup(reread, req.Role)
 	if err == nil && current.HolderSessionID != req.SessionID {
 		return
 	}
-	if err := r.restoreClaimInterestTopic(ctx, req.SessionID, roleTopic, req.Sent); err != nil {
+	if err := r.restoreClaimInterestTopic(ctx, req.SessionID, roleTopic, req.Sent, fence); err != nil {
 		r.logger().Warn("registry role claim rollback could not restore the possible holder's role topic",
 			slog.String("role", req.Role),
 			slog.String("session_id", req.SessionID),
@@ -389,18 +437,21 @@ func (r *Registry) restoreClaimTopic(ctx, reread context.Context, req RoleClaimR
 	}
 }
 
-func (r *Registry) restoreClaimInterestTopic(ctx context.Context, sessionID, roleTopic string, sent bus.Sent) error {
+func (r *Registry) restoreClaimInterestTopic(ctx context.Context, sessionID, roleTopic string, sent bus.Sent, fence bool) error {
 	for range interestWriteAttempts {
-		current, revision, err := r.getLatest(ctx, sessionID, readLeader)
+		current, revision, err := r.getLatest(ctx, sessionID, readCompensation)
 		if err != nil {
 			return err
 		}
-		if slices.Contains(current.Topics, roleTopic) {
+		present := slices.Contains(current.Topics, roleTopic)
+		if present && !fence {
 			return nil
 		}
 		row := current.Interest
-		row.Topics = append(slices.Clone(row.Topics), roleTopic)
-		slices.Sort(row.Topics)
+		if !present {
+			row.Topics = append(slices.Clone(row.Topics), roleTopic)
+			slices.Sort(row.Topics)
+		}
 		value, err := encodeInterest(row)
 		if err != nil {
 			return err

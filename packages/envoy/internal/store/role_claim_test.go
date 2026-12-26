@@ -11,6 +11,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -154,6 +155,8 @@ func TestAConditionalClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeClean
 	for _, fault := range []struct {
 		name    string
 		err     error
+		detail  string
+		refusal *natsgo.APIError
 		answers map[string][]string
 		reads   int
 		writes  int
@@ -170,6 +173,39 @@ func TestAConditionalClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeClean
 			name: "leaderless", err: bus.ErrNoLeaderAnswer, reads: 4,
 			answers: map[string][]string{
 				claimStreamInfo: {`{"config":{"num_replicas":3},"state":{"messages":0},"cluster":{}}`},
+			},
+		},
+		{
+			name: "initial guard API failure", detail: "initial guard unavailable", reads: 1,
+			answers: map[string][]string{
+				claimStreamInfo: {`{"error":{"code":503,"err_code":10008,"description":"initial guard unavailable"}}`},
+			},
+		},
+		{
+			name: "initial guard GET failure", detail: "initial guard value unavailable", reads: 2,
+			answers: map[string][]string{
+				claimStreamInfo: {claimLeaderInfo(t, stream, subject)},
+				claimMessageGet: {`{"error":{"code":503,"err_code":10008,"description":"initial guard value unavailable"}}`},
+			},
+		},
+		{
+			name: "10164 followed by reread API failure", detail: "guard reread unavailable", reads: 2, writes: 1,
+			answers: map[string][]string{
+				claimStreamInfo: {claimToServer, `{"error":{"code":503,"err_code":10008,"description":"guard reread unavailable"}}`},
+			},
+		},
+		{
+			name: "10071 above zero followed by reread API failure", detail: "guard reread unavailable", reads: 2, writes: 1,
+			refusal: &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 7"},
+			answers: map[string][]string{
+				claimStreamInfo: {claimToServer, `{"error":{"code":503,"err_code":10008,"description":"guard reread unavailable"}}`},
+			},
+		},
+		{
+			name: "10164 followed by reread GET failure", detail: "guard value reread unavailable", reads: 3, writes: 1,
+			answers: map[string][]string{
+				claimStreamInfo: {claimToServer, claimLeaderInfo(t, stream, subject)},
+				claimMessageGet: {`{"error":{"code":503,"err_code":10008,"description":"guard value reread unavailable"}}`},
 			},
 		},
 	} {
@@ -207,6 +243,9 @@ func TestAConditionalClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeClean
 						refused, err = DecodeRoleClaim(value)
 						if err != nil {
 							return 0, err
+						}
+						if fault.refusal != nil {
+							return 0, fault.refusal
 						}
 						return 0, &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequenceConstant, Description: "wrong last sequence"}
 					}
@@ -250,8 +289,13 @@ func TestAConditionalClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeClean
 					if attempt.conditional {
 						var held *ErrRoleHeld
 						var mismatch *ErrRoleClaimRevisionMismatch
-						if !errors.Is(err, fault.err) || errors.As(err, &held) || errors.As(err, &mismatch) || bus.IsCASConflict(err) {
-							t.Errorf("the conditional claim answered %v, want its guard refusal %v without a held-role or revision conflict", err, fault.err)
+						causeMatches := errors.Is(err, fault.err)
+						if fault.detail != "" {
+							var cause *jetstream.APIError
+							causeMatches = errors.As(err, &cause) && cause.Code == 503 && cause.Description == fault.detail
+						}
+						if !causeMatches || errors.As(err, &held) || errors.As(err, &mismatch) || bus.IsCASConflict(err) {
+							t.Errorf("the conditional claim answered %v, want its guard refusal %v (%s) without a held-role or revision conflict", err, fault.err, fault.detail)
 						}
 						if granted.HolderSessionID != "" || granted.GrantID != "" {
 							t.Errorf("the refused conditional claim returned another attempt's grant %+v", granted)
@@ -420,7 +464,7 @@ func TestARefusedClaimsCleanupRemovesOnlyAProvenNonholdersTopic(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					refusal := errors.New("the failed claim wrote nothing")
+					refusal := errors.Join(errors.New("the failed claim wrote nothing"), bus.ErrRefused)
 					var winner RoleClaim
 					var beforeCleanup uint64
 					wrapped := &cleanupReadKeyValue{afterGetKeyValue: &afterGetKeyValue{KeyValue: reg.roleKV.Legacy(), leader: reg.roleKV}}
@@ -772,7 +816,7 @@ func TestClaimCleanupRejectsAServerCopiedClaimAtTheGuardedSequence(t *testing.T)
 					storeRoleClaim(t, raw, source, value)
 					wrapped := &cleanupReadKeyValue{afterGetKeyValue: &afterGetKeyValue{KeyValue: raw, leader: reg.roleKV}}
 					reg.roleKV = withTwin(wrapped, reg.roleKV)
-					refusal := errors.New("the claim was refused without writing")
+					refusal := errors.Join(errors.New("the claim was refused without writing"), bus.ErrRefused)
 					wrapped.update = func(string, []byte, uint64) (uint64, error) {
 						return 0, refusal
 					}
@@ -831,6 +875,107 @@ func TestClaimCleanupRejectsAServerCopiedClaimAtTheGuardedSequence(t *testing.T)
 						t.Errorf("unknown ownership rewrote interests at revision %d, want unchanged pre-cleanup revision %d", revision, beforeCleanup)
 					}
 				})
+			}
+		})
+	}
+}
+
+type cleanupWindowKeyValue struct {
+	natsgo.KeyValue
+	now func() time.Time
+}
+
+func (kv cleanupWindowKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return cleanupWindowJS{KeyValue: inner, now: kv.now}
+}
+
+type cleanupWindowJS struct {
+	jetstream.KeyValue
+	now func() time.Time
+}
+
+func (j cleanupWindowJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	deadline, bounded := ctx.Deadline()
+	if !bounded {
+		return 0, errors.New("the cleanup interest write carried no deadline")
+	}
+	if !j.now().Before(deadline) {
+		return 0, context.DeadlineExceeded
+	}
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
+func TestClaimRollbackKeepsThePossibleHoldersTopicWithAShortPositiveReserve(t *testing.T) {
+	t.Parallel()
+	for _, window := range []struct {
+		name   string
+		left   time.Duration
+		remove bool
+	}{
+		{"control usable reserve", time.Second, true},
+		{"short positive reserve", 240 * time.Millisecond, true},
+		{"below two margins", 2*bus.NoStreamMargin - time.Millisecond, false},
+		{"at two margins", 2 * bus.NoStreamMargin, false},
+	} {
+		t.Run(window.name, func(t *testing.T) {
+			t.Parallel()
+			const role, claimant = "short-cleanup-reserve", "ses_short_cleanup_reserve"
+			reg, _, _, fake := clockedColdRegistry(t)
+			reg.timers = shownFakeClock{Fake: fake}
+			fake.Set(time.Now().UTC().Add(time.Hour))
+			registerBeforeClaim(t, reg, claimant, "test-machine")
+			if _, err := reg.UpsertWithin(t.Context(), Interest{SessionID: claimant, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role, "notifications.cleanup.unrelated"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			_, beforeRemoval, err := reg.RefreshAtLeader(testwait.Context(t), claimant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			base := reg.watcher.KV()
+			reg.watcher = kvwatch.New("interest registry", withTwin(cleanupWindowKeyValue{
+				KeyValue: base.Legacy(), now: fake.Now,
+			}, base), interestCache{reg})
+			wrapped := &cleanupReadKeyValue{afterGetKeyValue: &afterGetKeyValue{KeyValue: reg.roleKV.Legacy(), leader: reg.roleKV}}
+			reg.roleKV = withTwin(wrapped, reg.roleKV)
+			removed := false
+			sent := &beforeCleanupWrite{}
+			sent.before = func() {
+				removed = true
+				storeRoleClaim(t, wrapped.KeyValue, role, RoleClaim{
+					HolderSessionID: claimant, ClientInstanceID: roleClaimSecondInstance,
+					ClaimedAt: reg.now().UnixMilli(), RenewedAt: reg.now().UnixMilli(),
+				})
+				wrapped.read = func(ctx context.Context, _ string) (natsgo.KeyValueEntry, error) {
+					row, _, err := reg.RefreshAtLeader(testwait.Context(t), claimant)
+					if err != nil || slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) {
+						t.Errorf("the staged ownership read did not follow actual removal: %+v, %v", row, err)
+					}
+					readEnd, bounded := ctx.Deadline()
+					if !bounded {
+						return nil, errors.New("the post-removal ownership read carried no deadline")
+					}
+					fake.Set(readEnd)
+					return nil, ctx.Err()
+				}
+			}
+			end := fake.Now().Add(window.left)
+			ctx, cancel := reg.timerClock().WithDeadline(t.Context(), end)
+			defer cancel()
+			err = reg.rollBackUnlessHeld(ctx, end, RoleClaimRequest{SessionID: claimant, MachineID: "test-machine", Role: role, Sent: sent}, contracts.RoleTopicPrefix+role, RoleClaim{}, nil)
+			wrapped.read = nil
+			standing, readErr := wrapped.leader.ReadFromLeader(testwait.Context(t), role)
+			if removed != window.remove {
+				t.Fatalf("destructive removal sent %t with %s remaining, want %t (rollback %v)", removed, window.left, window.remove, err)
+			}
+			if window.remove && (readErr != nil || standing.Kind != bus.LeaderPut) {
+				t.Fatalf("the distinct winning claim is not stored: %+v, %v", standing, readErr)
+			}
+			row, revision, readErr := reg.RefreshAtLeader(testwait.Context(t), claimant)
+			if readErr != nil || !slices.Contains(row.Topics, "notifications.cleanup.unrelated") || !slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) {
+				t.Errorf("rollback lost the possible holder's topic: %+v, %v (rollback %v)", row, readErr, err)
+			}
+			if !window.remove && revision != beforeRemoval {
+				t.Errorf("cleanup without two send margins changed interest revision %d, want %d untouched", revision, beforeRemoval)
 			}
 		})
 	}
