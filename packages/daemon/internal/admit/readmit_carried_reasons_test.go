@@ -223,8 +223,12 @@ func TestACheckReasonAReadmissionLeftCarriedIsNoReasonAgain(t *testing.T) {
 	handover := mnwMove(rcChild, rcRoot, "todo", 10, "")
 	handover.DaemonActor = true
 	apply(t, pool, admission, "rc-child-handed-over", handover, admission.engine)
-	if got := issue(t, pool, rcChild); got.Tree != rcChild || got.Generation != 3 || got.NextChange != 0 {
-		t.Fatalf("%s after its hand-over = tree %s at generation %d with change %d open; want its own tree at generation 3 with no change",
+	// R36: the person's backlog of the root stops this member too, so the hand-over gives it a
+	// tree of its own and opens its own change, rather than carrying it clean. Only its own move
+	// ends the stop. What the reasons below pin is unchanged: a reason a readmission left carried
+	// is no reason again.
+	if got := issue(t, pool, rcChild); got.Tree != rcChild || got.Generation != 3 || got.NextChange != 3 {
+		t.Fatalf("%s after its hand-over = tree %s at generation %d with change %d open; want its own tree at generation 3 with its own change 3 open",
 			rcChild, got.Tree, got.Generation, got.NextChange)
 	}
 
@@ -232,11 +236,15 @@ func TestACheckReasonAReadmissionLeftCarriedIsNoReasonAgain(t *testing.T) {
 	rcMerge(t, pool, admission, rcChild, 32)
 	rcRead(t, pool, admission, rcChild, 3, 2*time.Second, rcCheck(rcChild, 32, "result-2"))
 
-	rcChanged(t, pool, rcChild, 4, 2)
+	rcChanged(t, pool, rcChild, 4, 3)
 	rows := rcReasons(t, pool, rcChild)
-	if len(rows) != 2 || rows[0].result != "result-1" || rows[0].carriedBy != 2 || !rows[0].open ||
-		rows[1].kind != record.DefectKindCheck || rows[1].generation != 3 || rows[1].result != "result-2" || rows[1].carriedBy != 4 {
-		t.Fatalf("the reasons of %s = %+v, want the old fail by result-1 still with change 2 and one new reason, by result-2, carried by the next change 4",
+	// The subject is unchanged: result-1 is still carried by change 2 and still open, and it is no
+	// reason again. Between it and the new check reason stands the request the hand-over under the
+	// stop opened, which is R36's own change and not a reason coming back.
+	if len(rows) != 3 || rows[0].kind != record.DefectKindCheck || rows[0].result != "result-1" || rows[0].carriedBy != 2 || !rows[0].open ||
+		rows[1].kind != record.DefectKindRequest || rows[1].carriedBy != 3 ||
+		rows[2].kind != record.DefectKindCheck || rows[2].generation != 3 || rows[2].result != "result-2" || rows[2].carriedBy != 4 {
+		t.Fatalf("the reasons of %s = %+v, want the old fail by result-1 still with change 2 and open, the hand-over's own request, and one new reason by result-2 carried by the next change 4",
 			rcChild, rows)
 	}
 }
