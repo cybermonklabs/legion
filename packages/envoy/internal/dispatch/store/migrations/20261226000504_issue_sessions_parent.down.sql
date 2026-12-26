@@ -20,7 +20,9 @@ end
 $$;
 revoke all on function public.issue_sessions_row_security_stamp() from public;
 create or replace trigger zz_row_security_stamp before insert or update on public.issue_sessions for each row execute function public.issue_sessions_row_security_stamp();
-create or replace function public.recompute_issue_session(p_issue_key text, p_session_id text) returns void language plpgsql as $$
+do $restore$
+begin
+  execute $function$create or replace function public.recompute_issue_session(p_issue_key text, p_session_id text) returns void language plpgsql as $$
 declare
   earliest timestamptz;
 begin
@@ -49,11 +51,14 @@ begin
        and s.session_id = p_session_id;
   end if;
 end;
-$$;
+$$;$function$;
+end $restore$;
 alter function public.recompute_issue_session(text, text) security definer;
 alter function public.recompute_issue_session(text, text) set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.recompute_issue_session(text, text) from public;
-create or replace function public.events_issue_sessions_inserted() returns trigger language plpgsql as $$
+do $restore$
+begin
+  execute $function$create or replace function public.events_issue_sessions_inserted() returns trigger language plpgsql as $$
 begin
   insert into public.issue_sessions (issue_key, session_id, first_at)
   values (new.issue_key, new.actor->>'id', new.created_at)
@@ -62,7 +67,8 @@ begin
    where excluded.first_at < public.issue_sessions.first_at;
   return null;
 end;
-$$;
+$$;$function$;
+end $restore$;
 alter function public.events_issue_sessions_inserted() security definer;
 alter function public.events_issue_sessions_inserted() set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.events_issue_sessions_inserted() from public;

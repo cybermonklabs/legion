@@ -301,7 +301,9 @@ func contentCutoverWorld(t, lifetime *testing.T, database *store.Store) (*driveW
 			}
 			writeSessionRecord(lifetime, w, string(encoded), strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var input struct { Target string `json:"target_session"` }
+			var input struct {
+				Target string `json:"target_session"`
+			}
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Target == "" {
 				http.Error(w, "target_session is required", http.StatusBadRequest)
 				return
@@ -325,12 +327,12 @@ func contentCutoverWorld(t, lifetime *testing.T, database *store.Store) (*driveW
 	handler, deps, served, stop := newStoppableTestServer(t, testServerOptions{
 		store: database, testHooks: true, searchItemsWorkerRuns: true, identityCache: identity.NewCache(entries),
 		app: &auth.AppConfig{ClientID: driveAppClientID, PEM: pemText}, githubAPIBase: githubServer.URL,
-		githubOAuth: githuboauth.New(driveAppClientID, driveAppClientSecret, githubServer.URL, githubServer.URL),
+		githubOAuth:  githuboauth.New(driveAppClientID, driveAppClientSecret, githubServer.URL, githubServer.URL),
 		brokerTokens: stubBrokerTokens(t, broker), envoyURL: listenerServer.URL, oidc: verifier,
 		accessAccounts: []ServiceSubject{{Subject: tourAccessAccount}}, privacyStores: privacyTestStores(),
 		exclusionRosterReaders: map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
-		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		ciStamps: stampedCIStamps{}, podView: &fakePodReader{},
+		rewriteDefine:          NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		ciStamps:               stampedCIStamps{}, podView: &fakePodReader{},
 	})
 	testcleanup.Add(t, stop)
 	rig := &brokerTokenRig{handler: handler, deps: deps, database: database, broker: broker, served: served}
@@ -339,7 +341,7 @@ func contentCutoverWorld(t, lifetime *testing.T, database *store.Store) (*driveW
 	world.mintTokens(t)
 	tour := &routeTour{handler: handler, database: database, served: served, listener: listener, github: tourGit,
 		brokerTokens: broker, serviceTokens: issuer, rewriteModel: stand,
-		personToken: personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
+		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"), routes: map[string]apiRoute{}, statements: &statementCounter{},
 	}
 	for _, route := range served.routes() {
@@ -360,7 +362,7 @@ func contentCutoverWorld(t, lifetime *testing.T, database *store.Store) (*driveW
 		"DISPATCH_OIDC_ISSUER": issuer.URL(), "DISPATCH_OIDC_AUDIENCE": serviceTokenAudience,
 		"DISPATCH_ACCESS_ACCOUNTS": tourAccessAccount, "DISPATCH_PRIVACY_STORES": "archive/" + privacyTestStoreSubject,
 		"DISPATCH_EXCLUSION_ROSTER_READERS": tourExclusionProject + "=" + tourExclusionService + " NOROSTER=" + tourExclusionService,
-		"DISPATCH_TEST_MODEL_URL": stand.URL, "DISPATCH_REWRITE_DEFINE_MODEL_KIND": "anthropic",
+		"DISPATCH_TEST_MODEL_URL":           stand.URL, "DISPATCH_REWRITE_DEFINE_MODEL_KIND": "anthropic",
 		"DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT": "stand-in", "DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE": "10000000",
 	}
 	return world, tour, environment, stop
@@ -413,11 +415,20 @@ func contentCutoverVolatile(route apiRoute) []string {
 		case reflect.Struct:
 			for index := range typ.NumField() {
 				field := typ.Field(index)
-				if field.PkgPath != "" { continue }
+				if field.PkgPath != "" {
+					continue
+				}
 				name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-				if name == "-" { continue }
-				if field.Anonymous && name == "" { visit(field.Type, path, depth+1); continue }
-				if name == "" { name = field.Name }
+				if name == "-" {
+					continue
+				}
+				if field.Anonymous && name == "" {
+					visit(field.Type, path, depth+1)
+					continue
+				}
+				if name == "" {
+					name = field.Name
+				}
 				visit(field.Type, contentCutoverJoin(path, name), depth+1)
 			}
 		}
@@ -428,16 +439,24 @@ func contentCutoverVolatile(route apiRoute) []string {
 }
 
 func contentCutoverJoin(parent, name string) string {
-	if parent == "" { return name }
+	if parent == "" {
+		return name
+	}
 	return parent + "." + name
 }
 
 func contentCutoverCaptures(route apiRoute, index int) map[string]string {
-	if route.Method != http.MethodPost { return nil }
+	if route.Method != http.MethodPost {
+		return nil
+	}
 	paths := map[string]string{}
 	typ := reflect.TypeOf(route.shape().Response)
-	for typ != nil && typ.Kind() == reflect.Pointer { typ = typ.Elem() }
-	if typ == nil || typ.Kind() != reflect.Struct { return nil }
+	for typ != nil && typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	if typ == nil || typ.Kind() != reflect.Struct {
+		return nil
+	}
 	for fieldIndex := range typ.NumField() {
 		field := typ.Field(fieldIndex)
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")

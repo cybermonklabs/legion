@@ -91,7 +91,6 @@ func (scope searchProjectScope) ofReadableBy(column, viewer string) string {
 	return scope.of(column) + " and " + searchPlanNeutral(access.ProjectClause(column, viewer))
 }
 
-
 type searchWindow int
 
 const (
@@ -505,7 +504,6 @@ func searchReadable(project string) string {
 func searchJoinedReadable(project string) string {
 	return searchPlanNeutral(access.ProjectClause(`(case when e.id is not null then `+project+` end)`, "q.viewer"))
 }
-
 
 func searchPlanNeutral(test string) string {
 	return searchAccessTestMarker + `(nullif(` + test + `, false) is not null)`
@@ -1068,7 +1066,6 @@ var (
 ),
 `
 )
-
 
 func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds) string {
 	return searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown, seen, kinds, searchRankedLegs)

@@ -520,7 +520,7 @@ func TestRestoredLegionMetadataRunsUnderActualRequestRowSecurity(t *testing.T) {
 		issue := rig.issue(t, project, project+" restored metadata marker", nil)
 		requireTaken(t, "name "+project+"'s daemon", rig.asPerson(t, http.MethodPut,
 			"/api/v1/projects/"+project+"/legion/daemon",
-			map[string]any{"state_url": "http://legion-"+strings.ToLower(project)+".internal:13370"}), http.StatusOK)
+			map[string]any{"state_url": "http://legion-" + strings.ToLower(project) + ".internal:13370"}), http.StatusOK)
 		seedLegionObservation(t, rig.database, project, "", legion.FieldSettings, `{"marker":"project-level observation"}`, at)
 		seedLegionObservation(t, rig.database, project, issue, legion.FieldPhase, `"implementing"`, at)
 		seedLegionRead(t, rig.database, project, at, "")
@@ -529,7 +529,7 @@ func TestRestoredLegionMetadataRunsUnderActualRequestRowSecurity(t *testing.T) {
 			values ($1, 1, 1, 'restored-run', 'restored-state', $2, 2, '[]')`, project, at)
 		requireTaken(t, "publish "+project+"'s design gates", rig.asPerson(t, http.MethodPut,
 			"/api/v1/issues/"+issue+"/design-gates", map[string]any{
-				"gates": []map[string]any{{"step": "spec", "artifact_id": project+"-gate-marker"}},
+				"gates": []map[string]any{{"step": "spec", "artifact_id": project + "-gate-marker"}},
 			}), http.StatusOK)
 		seedExec(t, rig.database, "record an outage item", `
 			insert into core_outage_items (project, item, assignee, dispatch_issue)
@@ -557,18 +557,18 @@ func TestRestoredLegionMetadataRunsUnderActualRequestRowSecurity(t *testing.T) {
 	} {
 		t.Run(table.name, func(t *testing.T) {
 			for _, reader := range []struct {
-				name string
+				name   string
 				viewer store.Viewer
-				want string
+				want   string
 			}{
 				{"visible project", store.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}, brokerTestProject},
-				{"both projects", store.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject, privateTestProject}}, brokerTestProject+","+privateTestProject},
+				{"both projects", store.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject, privateTestProject}}, brokerTestProject + "," + privateTestProject},
 				{"no viewer", store.Viewer{}, ""},
 			} {
 				ctx := store.WithViewer(t.Context(), reader.viewer)
 				var role, projects string
-				statement := `select current_user::text, coalesce(string_agg(distinct `+table.project+`, ',' order by `+table.project+`), '')
-					from `+table.name+` where `+table.project+` = any($1::text[])`
+				statement := `select current_user::text, coalesce(string_agg(distinct ` + table.project + `, ',' order by ` + table.project + `), '')
+					from ` + table.name + ` where ` + table.project + ` = any($1::text[])`
 				if err := rig.served.deps.Store.Pool.QueryRow(ctx, statement,
 					[]string{brokerTestProject, privateTestProject}).Scan(&role, &projects); err != nil {
 					t.Fatalf("%s raw read: %v", reader.name, err)
@@ -581,14 +581,14 @@ func TestRestoredLegionMetadataRunsUnderActualRequestRowSecurity(t *testing.T) {
 	}
 	for _, version := range []string{"v1", "v2"} {
 		for _, project := range []string{brokerTestProject, privateTestProject} {
-			path := "/api/"+version+"/projects/"+project+"/legion/daemon"
+			path := "/api/" + version + "/projects/" + project + "/legion/daemon"
 			inside := rig.asPerson(t, http.MethodGet, path, nil)
 			requireTaken(t, "authorized daemon read", inside, http.StatusOK)
 			if !strings.Contains(inside.Body.String(), "legion-"+strings.ToLower(project)+".internal") {
 				t.Errorf("authorized daemon read lacks its marker: %s", inside.Body)
 			}
 		}
-		path := "/api/"+version+"/projects/"+privateTestProject+"/legion/daemon"
+		path := "/api/" + version + "/projects/" + privateTestProject + "/legion/daemon"
 		hidden := rig.send(t, scopedToken, http.MethodGet, path, nil)
 		missing := rig.send(t, scopedToken, http.MethodGet,
 			"/api/"+version+"/projects/"+missingProject+"/legion/daemon", nil)

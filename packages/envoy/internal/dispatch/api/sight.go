@@ -416,7 +416,6 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		return s.holdOpenViewer(name+" is served to no restricted member", next)
 	case sightPath, sightProjectSettings:
 		if s.heldByTheHiddenTargetCheck(route) {
-			// The hidden-target check outside (withinSeenTarget) holds the row this path names to
 			return s.carryViewer(next)
 		}
 		read, addressed := s.sightOf(route.ProjectOf)
@@ -429,8 +428,10 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		bearerOnly := route.Auth == authBearer
 		return func(w http.ResponseWriter, r *http.Request) {
 			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
-				next(w, r)
-				return
+				if _, _, err := s.optionalActor(r); err != nil {
+					next(w, r)
+					return
+				}
 			}
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
@@ -532,28 +533,28 @@ func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Vie
 type sightResolver func(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (found, sees bool, err error)
 
 var (
-	sightIssueStatement    = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
-	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
-	sightArtifactStatement = `select true from artifacts a where a.id = $1 and $2::jsonb is not null`
-	sightAskStatement      = `select true from asks a where a.id = $1 and $2::jsonb is not null`
-	sightCommentStatement  = `select true from comments c where c.id = $1 and $2::jsonb is not null`
-	sightMessageStatement  = `select true from messages m where m.id = $1 and $2::jsonb is not null`
-	sightSessionStatement  = `select ` + access.SessionClause("$1", "$2")
-	sightResultStatement   = `select true from check_results c where c.id = $1 and $2::jsonb is not null`
-	sightHandoffStatement  = `select true from handoffs h where h.id = $1 and $2::jsonb is not null`
+	sightIssueStatement     = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
+	sightProjectStatement   = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
+	sightArtifactStatement  = `select true from artifacts a where a.id = $1 and $2::jsonb is not null`
+	sightAskStatement       = `select true from asks a where a.id = $1 and $2::jsonb is not null`
+	sightCommentStatement   = `select true from comments c where c.id = $1 and $2::jsonb is not null`
+	sightMessageStatement   = `select true from messages m where m.id = $1 and $2::jsonb is not null`
+	sightSessionStatement   = `select ` + access.SessionClause("$1", "$2")
+	sightResultStatement    = `select true from check_results c where c.id = $1 and $2::jsonb is not null`
+	sightHandoffStatement   = `select true from handoffs h where h.id = $1 and $2::jsonb is not null`
 	sightBroadcastStatement = `select true from broadcasts b where b.id = $1 and $2::jsonb is not null`
 )
 
 var sightStatements = map[projectPath]sightRow{
-	projectPathIssue:    {value: "key", code: apicode.IssueNotFound, noun: "issue", statement: sightIssueStatement},
-	projectPathProject:  {value: "key", code: apicode.ProjectNotFound, noun: "project", statement: sightProjectStatement},
-	projectPathArtifact: {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document", statement: sightArtifactStatement},
-	projectPathAsk:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask", statement: sightAskStatement},
-	projectPathComment:  {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment", statement: sightCommentStatement},
-	projectPathMessage:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message", statement: sightMessageStatement},
-	projectPathSession:  {value: "session_id", code: apicode.NotFound, noun: "session", statement: sightSessionStatement},
-	projectPathResult:   {value: "id", code: apicode.ResultNotFound, noun: "result", statement: sightResultStatement},
-	projectPathHandoff:  {value: "id", code: apicode.HandoffNotFound, noun: "handoff", statement: sightHandoffStatement},
+	projectPathIssue:     {value: "key", code: apicode.IssueNotFound, noun: "issue", statement: sightIssueStatement},
+	projectPathProject:   {value: "key", code: apicode.ProjectNotFound, noun: "project", statement: sightProjectStatement},
+	projectPathArtifact:  {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document", statement: sightArtifactStatement},
+	projectPathAsk:       {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask", statement: sightAskStatement},
+	projectPathComment:   {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment", statement: sightCommentStatement},
+	projectPathMessage:   {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message", statement: sightMessageStatement},
+	projectPathSession:   {value: "session_id", code: apicode.NotFound, noun: "session", statement: sightSessionStatement},
+	projectPathResult:    {value: "id", code: apicode.ResultNotFound, noun: "result", statement: sightResultStatement},
+	projectPathHandoff:   {value: "id", code: apicode.HandoffNotFound, noun: "handoff", statement: sightHandoffStatement},
 	projectPathBroadcast: {value: "id", code: apicode.BroadcastNotFound, noun: "broadcast", statement: sightBroadcastStatement},
 }
 

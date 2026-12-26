@@ -20,4 +20,3 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 			offset 0)
 		or (%[3]s.visibility = 'public' and %[2]s = 'full'))`, personExpr, memberExpr, projectAlias, schema)
 }
-

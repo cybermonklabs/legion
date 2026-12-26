@@ -21,7 +21,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -41,10 +45,19 @@ type compatibilityWorld struct {
 func newCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
 	t.Helper()
 	tour := newRouteTour(t)
-	pair := newAllPublicPairOn(t, tour.served.deps, tour.database)
-	served := pair.baseline
-	if requestPool {
-		served = pair.request
+	served := &rlsServer{handler: tour.handler, served: tour.served, database: tour.database}
+	if !requestPool {
+		deps := tour.served.deps
+		deps.Store, deps.System = storetest.RequestAsOwner(t, tour.database), tour.database
+		if deps.MergeBot != nil {
+			deps.MergeBot = mergebotstore.New(deps.Store.Pool)
+		}
+		mux := http.NewServeMux()
+		baseline := register(mux, t.Context(), deps)
+		baseline.readWorkers = &duty.Work{}
+		baseline.referencesBound = testReferencesClosureBound
+		testcleanup.Add(t, func() { waitBackgroundOf(t, baseline) })
+		served = &rlsServer{handler: mux, served: baseline, database: tour.database}
 	}
 	tour.handler, tour.served = served.handler, served.served
 	broker := newBrokerCaller(t)

@@ -203,7 +203,7 @@ func (s *server) visibleSessionTitles(ctx context.Context, ids []string) (map[st
 		return nil, nil
 	}
 	statement := `
-		select listed.id, stored.present, stored.title, `+access.SessionContentClause("listed.id", "$2")
+		select listed.id, stored.present, stored.title, ` + access.SessionContentClause("listed.id", "$2")
 	if copying {
 		statement += `, title_source.project_key, title_source.owner, title_source.parties,
 			held.project_key, held.owner, held.parties, held.target_project_keys,
@@ -327,7 +327,6 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 	}
 	return seen, nil
 }
-
 
 type agentStateRow struct {
 	SessionID    string   `json:"session_id"`

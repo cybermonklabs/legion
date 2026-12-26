@@ -12,6 +12,13 @@ var retainedDocumentRevisionTables = []string{
 	"question_owner_revisions",
 }
 
+var retainedDocumentRevisionMaintenanceFunctions = []string{
+	"asks_question_revisions",
+	"comments_question_revisions",
+	"messages_search_items_queue",
+	"messages_question_revisions",
+}
+
 func documentRevisionRemovalSource() string {
 	return "exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id)"
 }
@@ -53,6 +60,12 @@ create table public.question_document_removals (
   artifact_id uuid primary key,
   removed_xid xid8 not null default pg_current_xact_id()
 );
+do $$
+begin
+  if exists (select from pg_roles where rolname = 'dispatch_reader') then
+    grant select (artifact_id, removed_xid) on public.question_document_removals to dispatch_reader;
+  end if;
+end $$;
 revoke all on public.question_document_removals from public, dispatch_app;
 grant select on public.question_document_removals to dispatch_app;
 alter table public.question_document_removals enable row level security;
@@ -77,7 +90,10 @@ begin
   perform question_document_bump(old.id);
   if tg_op = 'DELETE' then
     if old.is_primary then
-      perform question_owner_bump(old.issue_key, null);
+      perform 1 from public.issues source where source.key = old.issue_key for key share;
+      if found then
+        perform question_owner_bump(old.issue_key, null);
+      end if;
     end if;
     return null;
   end if;
@@ -95,13 +111,34 @@ end $$;
 revoke all on function public.artifacts_question_revisions() from public;
 `
 
+const legacyMessageQuestionRevisionsSQL = `create or replace function messages_question_revisions() returns trigger language plpgsql as $$
+begin
+  perform question_owner_bump(old.issue_key, null);
+  if tg_op = 'UPDATE' then
+    perform question_owner_bump(new.issue_key, null);
+  end if;
+  return null;
+end $$;
+`
+
+func restoredFunctionSQL(source string) string {
+	return "do $restore$\nbegin\n  execute $function$" + strings.TrimSpace(source) + "$function$;\nend $restore$;\n"
+}
+
 func documentRevisionOriginalFunction(name string) (string, error) {
+	if name == "messages_question_revisions" {
+		return legacyMessageQuestionRevisionsSQL, nil
+	}
 	source, err := migrationFiles.ReadFile("migrations/20261203165018_question_map_revisions.up.sql")
 	if err != nil {
 		return "", err
 	}
 	declaration := "create function " + name + "("
 	start := strings.Index(string(source), declaration)
+	if start < 0 {
+		declaration = "create or replace function " + name + "("
+		start = strings.Index(string(source), declaration)
+	}
 	if start < 0 {
 		return "", fmt.Errorf("document revisions: original function %s is absent", name)
 	}
@@ -122,8 +159,46 @@ func documentRevisionBumpSQL(name string, locking bool) (string, error) {
 	case "question_document_bump", "question_version_bump":
 		source = strings.Replace(source, "  -- bump:probe", "  perform 1 from public.artifacts source where source.id = $1 for key share;\n  -- bump:probe", 1)
 	case "question_owner_bump":
-		source = strings.Replace(source, "    -- bump:issue-probe", "    perform 1 from public.issues source where source.key = $1 for key share;\n    -- bump:issue-probe", 1)
+		source = strings.Replace(source, "    -- bump:issue-probe", "    perform 1 from public.issues source where source.key = $1 for key share;\n    if not found then\n      raise exception 'the named parent of question_owner_revisions is missing' using errcode = 'foreign_key_violation';\n    end if;\n    -- bump:issue-probe", 1)
 		source = strings.Replace(source, "    -- bump:artifact-probe", "    perform 1 from public.artifacts source where source.id = $2 for key share;\n    -- bump:artifact-probe", 1)
+	}
+	return source, nil
+}
+
+func documentRevisionMaintenanceSQL(name string, retained bool) (string, error) {
+	source, err := documentRevisionOriginalFunction(name)
+	if err != nil {
+		return "", err
+	}
+	if retained {
+		indent, artifact := "    ", "old.artifact_id"
+		if name == "comments_question_revisions" || name == "messages_question_revisions" {
+			indent = "  "
+		}
+		if name == "messages_search_items_queue" || name == "messages_question_revisions" {
+			artifact = "null"
+		}
+		call := "perform question_owner_bump(old.issue_key, " + artifact + ");"
+		guarded := indent + "if tg_op <> 'DELETE' or old.issue_key is null then\n" +
+			indent + "  " + call + "\n" +
+			indent + "else\n" +
+			indent + "  perform 1 from public.issues source where source.key = old.issue_key for key share;\n" +
+			indent + "  if found then\n" +
+			indent + "    " + call + "\n" +
+			indent + "  end if;\n" +
+			indent + "end if;"
+		if !strings.Contains(source, indent+call) {
+			return "", fmt.Errorf("document revisions: %s has no old-owner maintenance call", name)
+		}
+		source = strings.Replace(source, indent+call, guarded, 1)
+	}
+	if retained || name == "messages_search_items_queue" {
+		source += fmt.Sprintf("alter function public.%s() security definer;\nalter function public.%s() set search_path = pg_catalog, public, pg_temp;\nrevoke all on function public.%s() from public;\n", name, name, name)
+	} else {
+		source += fmt.Sprintf("alter function public.%s() security invoker;\nalter function public.%s() reset all;\ngrant execute on function public.%s() to public;\n", name, name, name)
+	}
+	if name == "messages_question_revisions" {
+		source = "do $legacy$\nbegin\n  if to_regprocedure('public.messages_question_revisions()') is not null then\n    execute $function$" + source + "$function$;\n  end if;\nend $legacy$;\n"
 	}
 	return source, nil
 }
@@ -150,6 +225,13 @@ func RowSecurityDocumentRevisionsSQL() (string, error) {
 		sql.WriteString(bump)
 	}
 	sql.WriteString(retainedArtifactQuestionRevisionsSQL)
+	for _, name := range retainedDocumentRevisionMaintenanceFunctions {
+		maintenance, err := documentRevisionMaintenanceSQL(name, true)
+		if err != nil {
+			return "", err
+		}
+		sql.WriteString(maintenance)
+	}
 	return sql.String(), nil
 }
 
@@ -164,6 +246,13 @@ func RowSecurityDocumentRevisionsDownSQL() (string, error) {
 	}
 	sql.WriteString(original)
 	sql.WriteString("alter function public.artifacts_question_revisions() security invoker;\nalter function public.artifacts_question_revisions() reset all;\ngrant execute on function public.artifacts_question_revisions() to public;\n")
+	for _, name := range retainedDocumentRevisionMaintenanceFunctions {
+		maintenance, err := documentRevisionMaintenanceSQL(name, false)
+		if err != nil {
+			return "", err
+		}
+		sql.WriteString(maintenance)
+	}
 	for _, name := range retainedDocumentRevisionTables {
 		stamp, err := classes.stampSQL(name)
 		if err != nil {
@@ -176,7 +265,7 @@ func RowSecurityDocumentRevisionsDownSQL() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		sql.WriteString(bump)
+		sql.WriteString(restoredFunctionSQL(bump))
 	}
 	sql.WriteString("drop table public.question_document_removals;\n")
 	return sql.String(), nil

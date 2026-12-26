@@ -78,7 +78,7 @@ func TestLegionAdmissionBlocksFilterProjectsAndIssueReferences(t *testing.T) {
 	for _, project := range []string{brokerTestProject, privateTestProject} {
 		requireTaken(t, "name the admission daemon", rig.asPerson(t, http.MethodPut,
 			"/api/v1/projects/"+project+"/legion/daemon",
-			map[string]any{"state_url": "http://legion-"+strings.ToLower(project)+".internal:13370"}), http.StatusOK)
+			map[string]any{"state_url": "http://legion-" + strings.ToLower(project) + ".internal:13370"}), http.StatusOK)
 		seedLegionObservation(t, rig.database, project, legion.AdmissionKey, legion.FieldAdmission,
 			fmt.Sprintf(`{"cap":2,"active":[%[1]q],"waiting":[%[1]q,%[2]q],"rank":{"order":[%[1]q,%[2]q]}}`, hidden, visible),
 			time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC))

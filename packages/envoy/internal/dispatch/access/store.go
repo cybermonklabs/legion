@@ -19,17 +19,17 @@ import (
 // The refusals of the reads and writes below. Each is wrapped with what it names, so a caller
 // matches it with errors.Is and shows its text.
 var (
-	ErrProjectNotFound       = errors.New("no project has this key")
-	ErrGroupNotFound         = errors.New("no group has this name")
-	ErrOwnerNotAllowed       = errors.New("an owner is a full member who has signed in")
-	ErrPrincipalInput        = errors.New("a person is named by their email, and a group by its name")
-	ErrVisibilityInput       = errors.New("a project is public or private")
-	ErrListFull              = fmt.Errorf("an access list names at most %d people and groups", MaxPrincipals)
-	ErrGroupFull             = fmt.Errorf("a group holds at most %d members", MaxGroupMembers)
-	ErrSlackChannelInput     = errors.New("a Slack channel is named by its id, such as C0123456789")
-	ErrSlackChannelsFull     = fmt.Errorf("a project names at most %d Slack channels", MaxSlackChannels)
-	ErrGroupsPerOwnerFull    = fmt.Errorf("an owner holds at most %d groups", model.MaxGroupsPerOwner)
-	ErrSlackChannelShared    = errors.New("a Slack channel belongs to one private project")
+	ErrProjectNotFound    = errors.New("no project has this key")
+	ErrGroupNotFound      = errors.New("no group has this name")
+	ErrOwnerNotAllowed    = errors.New("an owner is a full member who has signed in")
+	ErrPrincipalInput     = errors.New("a person is named by their email, and a group by its name")
+	ErrVisibilityInput    = errors.New("a project is public or private")
+	ErrListFull           = fmt.Errorf("an access list names at most %d people and groups", MaxPrincipals)
+	ErrGroupFull          = fmt.Errorf("a group holds at most %d members", MaxGroupMembers)
+	ErrSlackChannelInput  = errors.New("a Slack channel is named by its id, such as C0123456789")
+	ErrSlackChannelsFull  = fmt.Errorf("a project names at most %d Slack channels", MaxSlackChannels)
+	ErrGroupsPerOwnerFull = fmt.Errorf("an owner holds at most %d groups", model.MaxGroupsPerOwner)
+	ErrSlackChannelShared = errors.New("a Slack channel belongs to one private project")
 )
 
 // The bounds of an access list and of a group.

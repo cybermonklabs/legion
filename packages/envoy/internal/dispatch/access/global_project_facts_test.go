@@ -18,13 +18,13 @@ func TestGlobalProjectFactsUseTheSuppliedViewerBeyondRequestRLS(t *testing.T) {
 	requests := storetest.Request(t, database)
 	allProjects := []string{"OTHER", "PRIV", "PUB"}
 	for _, c := range []struct {
-		name        string
-		ambient     store.Viewer
-		supplied    model.Viewer
-		rows        int
-		complete    bool
-		private     bool
-		other       bool
+		name     string
+		ambient  store.Viewer
+		supplied model.Viewer
+		rows     int
+		complete bool
+		private  bool
+		other    bool
 	}{
 		{"partial request", store.Viewer{Open: true, Sees: []string{"PUB"}}, model.Viewer{Sees: []string{"PUB"}}, 1, false, true, true},
 		{"all ambient projects do not widen supplied viewer", store.Viewer{Open: true, Sees: allProjects}, model.Viewer{Sees: []string{"PUB"}}, 3, false, true, true},

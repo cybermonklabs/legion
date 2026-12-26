@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"time"
 
@@ -203,7 +204,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 }
 
 func liveEventNeedsProjection(kind string) bool {
-	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
+	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed() || slices.Contains(model.RecordEventTypes, kind)
 }
 
 func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, error) {

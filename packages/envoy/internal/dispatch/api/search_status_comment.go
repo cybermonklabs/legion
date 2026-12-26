@@ -81,7 +81,6 @@ func searchStatusStoredAuthorSQL(id string) string {
 	return `(select c.author from public.comments c where c.id = ` + store.CanonicalUUID(id) + `)`
 }
 
-
 func searchBM25RankProjectedComments(projects searchProjectScope, p searchBM25Params, index string) string {
 	return `(select '` + searchListKeyword + `' as list, 'comment' as kind, candidate.id, candidate.written_at,
           ` + searchBM25TextScoreOf("normalized.text", index) + ` as first, null::float8 as second

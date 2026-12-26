@@ -91,7 +91,7 @@ type txRole struct{ asOwner bool }
 
 type requestTx struct {
 	pgx.Tx
-	role *txRole
+	role          *txRole
 	viewerContext context.Context
 }
 
@@ -223,12 +223,16 @@ func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) 
 
 type ownerSwitches struct{ to, back int }
 
-// QueueAsOwner queues the statements that queue puts on b to run as the tables' owner, in b's
-// order and in the transaction Send is given. Send refuses the whole batch where the route does not
-// declare rule. It is for the rows a write derives where its caller may not see: no statement
-// queued here answers the caller a row.
+// QueueAsOwner queues the statements that queue puts on b to run as the tables' owner, including
+// deferred QueueLast statements. Send refuses the whole batch where the route does not declare
+// rule. It is for the rows a write derives where its caller may not see: no statement queued here
+// answers the caller a row.
 func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 	b.ownerRules = append(b.ownerRules, rule)
+	queueAsOwner(b, queue)
+}
+
+func queueAsOwner(b *WriteBatch, queue func(*WriteBatch)) {
 	if b.asOwner {
 		queue(b)
 		return
@@ -238,6 +242,12 @@ func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 	b.asOwner = true
 	queue(b)
 	b.asOwner = false
+	if b.batch.Len() == switches.to+1 {
+		b.batch.QueuedQueries[switches.to] = nil
+		b.batch.QueuedQueries = b.batch.QueuedQueries[:switches.to]
+		b.builds = b.builds[:switches.to]
+		return
+	}
 	switches.back = b.batch.Len()
 	b.Queue("give the transaction back to "+RequestRole, switchBackSQL)
 	b.switches = append(b.switches, switches)

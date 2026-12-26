@@ -96,9 +96,9 @@ type RowSecurityTable struct {
 	// Surface identifies the work surface that owns the relation; it does not decide access.
 	Surface string
 	// Activated says the surface's migration installs this relation's row-security contract.
-	Activated bool
+	Activated       bool
 	RetainedComment bool
-	ParentGuard bool
+	ParentGuard     bool
 }
 
 // Keyed says whether the table's class requires a project or owner key on each row.
@@ -536,7 +536,7 @@ var RowSecurityClasses = RowSecurityList{
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, itemNamed("suggested_kind", "suggested_id")...), EachTarget: true},
 
 	"agent_tokens":                         {Class: RowSecurityServer, Holds: "the projects that a token is held to", Requests: true},
-	"question_document_removals":            {Class: RowSecurityServer, Holds: "actual removed artifact identities and their removal transactions", Surface: "content", Activated: true},
+	"question_document_removals":           {Class: RowSecurityServer, Holds: "actual removed artifact identities and their removal transactions", Surface: "content", Activated: true},
 	"backlink_count_epochs":                {Class: RowSecurityServer, Holds: "the epoch that a change to an ask's counts of any project advances", Requests: true},
 	"backlink_counts":                      {Class: RowSecurityServer, Holds: "the counts of references to an ask, and the projects and authors of what refers to it", Requests: true},
 	"backlink_marks":                       {Class: RowSecurityServer, Holds: "an ask whose counts changed", Requests: true},

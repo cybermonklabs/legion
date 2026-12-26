@@ -67,13 +67,13 @@ func TestContentRequestsKeepTheirServerCheckMaintenance(t *testing.T) {
 			seed: `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, position)
 			values ('30000000-0000-4000-8000-000000000001', 'c1', 'KEYCASE-1/verification-md#c1', 'check', repeat('1', 64), 'The command succeeds.', 1, now(), 1)`,
 			write: `delete from document_blocks where artifact_id = '30000000-0000-4000-8000-000000000001' and block_id = 'c1'`,
-			want: "KEYCASE-1",
+			want:  "KEYCASE-1",
 		},
 		{
 			name: "verification approval",
 			write: `insert into artifact_reviews (artifact_id, version, state, kind, actor, carries_version, event_seq)
 			values ('30000000-0000-4000-8000-000000000001', 1, 'approved', 'person', '{"kind":"user","id":"carol"}', null, 1)`,
-			want: "KEYCASE-1",
+			want:  "KEYCASE-1",
 			stamp: `select (basis_owed is not null)::text from check_state_serials where issue_key = 'KEYCASE-1'`,
 		},
 		{
@@ -81,14 +81,14 @@ func TestContentRequestsKeepTheirServerCheckMaintenance(t *testing.T) {
 			seed: `insert into issue_external_links (issue_key, url, kind)
 			values ('KEYCASE-1', 'https://github.com/example/one/pull/71', 'url')`,
 			write: `update projects set default_repo = 'example/two' where key = 'SEEDA'`,
-			want: "KEYCASE-1",
+			want:  "KEYCASE-1",
 		},
 		{
 			name: "project approval requirement includes a hidden publication",
 			seed: `insert into check_state_sets (issue_key, repo, head_sha, check_artifact_id, checks, event_seq)
 			values ('KEYCASE-1', 'example/one', repeat('a', 40), '30000000-0000-4000-8000-000000000002', '{c1}', 1)`,
 			write: `update projects set gated_steps = '{spec}' where key = 'SEEDA'`,
-			want: "KEYCASE-1",
+			want:  "KEYCASE-1",
 			stamp: `select (basis_owed is not null)::text from check_state_serials where issue_key = 'KEYCASE-1'`,
 		},
 	} {
@@ -152,6 +152,88 @@ func TestIssueControlRequestsKeepEveryAffectedCheckObligation(t *testing.T) {
 	}
 }
 
+func TestCIRequestWritesKeepHiddenCheckMaintenance(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, seed, write, changes string }{
+		{
+			name: "plan update",
+			seed: `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+				values ('plan', 'ci-maintenance-plan', 'plan', 'project', 'live',
+					'{"issue":"KEYCASE-1","generation":1}', now(), '{"kind":"user","id":"carol"}', 0)`,
+			write: `update workflow_nodes set attributes = attributes || '{"generation":2}'::jsonb
+				where kind = 'plan' and id = 'ci-maintenance-plan'`,
+			changes: "KEYCASE-1:result:ci-maintenance-plan,KEYCASE-2:result:ci-maintenance-plan",
+		},
+		{
+			name: "step update",
+			seed: `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+				values ('step', 'ci-maintenance-step', 'step', 'project', 'live',
+					'{"issue":"KEYCASE-1","generation":1,"task":"default","step":1,"kind":"agent","role":"tester","type":"testing","session":"previous-worker"}',
+					now(), '{"kind":"user","id":"carol"}', 0)`,
+			write: `update workflow_nodes set attributes = attributes || '{"session":"next-worker"}'::jsonb
+				where kind = 'step' and id = 'ci-maintenance-step'`,
+			changes: "KEYCASE-2:result:ci-maintenance-step",
+		},
+		{
+			name: "role holder insert",
+			write: `insert into issue_role_session_holders (issue_key, role, session, claim, works_step)
+				values ('KEYCASE-1', 'tester', 'ci-worker', 'next-claim', true)`,
+			changes: "KEYCASE-2:result:issue-role-holders",
+		},
+		{
+			name: "role holder update",
+			seed: `insert into issue_role_session_holders (issue_key, role, session, claim)
+				values ('KEYCASE-1', 'tester', 'ci-worker', 'previous-claim')`,
+			write: `update issue_role_session_holders set claim = 'next-claim', works_step = true
+				where issue_key = 'KEYCASE-1' and session = 'ci-worker'`,
+			changes: "KEYCASE-2:result:issue-role-holders",
+		},
+		{
+			name: "role holder delete",
+			seed: `insert into issue_role_session_holders (issue_key, role, session, claim)
+				values ('KEYCASE-1', 'tester', 'ci-worker', 'previous-claim')`,
+			write: `delete from issue_role_session_holders
+				where issue_key = 'KEYCASE-1' and session = 'ci-worker'`,
+			changes: "KEYCASE-2:result:issue-role-holders",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database := openTestStore(t)
+			seedContentCheckMaintenance(t, database)
+			contentExec(t, database, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ('example/one', 'main', repeat('a', 40), '{}', clock_timestamp())`)
+			contentExec(t, database, `insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id,
+				check_version, check_sha256, role, commit_sha, verdict, actor, ci_absent) values
+				('31000000-0000-4000-8000-000000000001', 'KEYCASE-1', 'KEYCASE-2',
+					'30000000-0000-4000-8000-000000000002', 'c1', 1, repeat('1', 64), 'tester', repeat('a', 40),
+					'pass', '{"kind":"user","id":"carol"}', true),
+				('31000000-0000-4000-8000-000000000002', 'KEYCASE-1', 'KEYCASE-1',
+					'30000000-0000-4000-8000-000000000001', 'c1', 1, repeat('1', 64), 'tester', repeat('a', 40),
+					'pass', '{"kind":"user","id":"carol"}', false)`)
+			if test.seed != "" {
+				contentExec(t, database, test.seed)
+			}
+			execFixture(t, t.Context(), database, "clear fixture obligations", `delete from check_states_owed`)
+			execFixture(t, t.Context(), database, "clear fixture merge-window changes", `delete from merge_window_dispatch_changes`)
+			if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
+				var visible, absent int
+				if err := tx.QueryRow(t.Context(), `select count(*), count(*) filter (where ci_absent) from check_results`).Scan(&visible, &absent); err != nil {
+					return err
+				}
+				if visible != 1 || absent != 0 {
+					return fmt.Errorf("request reads %d results, including %d absent-job results, want one non-absent result", visible, absent)
+				}
+				return writeContentCheckRequest(t, tx, test.write)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			contentWant(t, database, `select coalesce(string_agg(issue_key, ',' order by issue_key), '') from check_states_owed`, "KEYCASE-2")
+			contentWant(t, database, `select coalesce(string_agg(issue || ':' || kind || ':' || source_id, ',' order by issue, source_id), '')
+				from merge_window_dispatch_changes`, test.changes)
+		})
+	}
+}
+
 func TestCheckMaintenanceDoesNotGrantDirectRequestWorkAccess(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -159,6 +241,7 @@ func TestCheckMaintenanceDoesNotGrantDirectRequestWorkAccess(t *testing.T) {
 	for _, statement := range []string{
 		`insert into check_states_owed (issue_key) values ('KEYCASE-1')`,
 		`select public.check_states_owe('KEYCASE-1')`,
+		`select public.check_states_owe_ci_attesters(array['KEYCASE-1'])`,
 	} {
 		err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
 			_, err := tx.Exec(t.Context(), statement)
@@ -169,6 +252,24 @@ func TestCheckMaintenanceDoesNotGrantDirectRequestWorkAccess(t *testing.T) {
 		}
 	}
 	contentWant(t, database, `select count(*)::text from check_states_owed`, "0")
+	for _, function := range []string{
+		"check_states_owe_ci_attesters(text[])",
+		"merge_window_workflow_rows()",
+		"check_states_owe_ci_role_holders()",
+	} {
+		var definer, pinned, public, request bool
+		if err := database.Pool.QueryRow(t.Context(), `select p.prosecdef,
+				coalesce(p.proconfig, '{}') @> array['search_path=pg_catalog, public, pg_temp'],
+				exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) granted
+					where granted.grantee = 0 and granted.privilege_type = 'EXECUTE'),
+				has_function_privilege('dispatch_app', p.oid, 'EXECUTE')
+			from pg_proc p where p.oid = ('public.' || $1)::regprocedure`, function).Scan(&definer, &pinned, &public, &request); err != nil {
+			t.Fatalf("%s: %v", function, err)
+		}
+		if !definer || !pinned || public || request {
+			t.Errorf("%s definer=%t pinned path=%t public execute=%t request execute=%t, want private owner-run maintenance", function, definer, pinned, public, request)
+		}
+	}
 }
 
 func seedContentCheckMaintenance(t *testing.T, database *Store) {

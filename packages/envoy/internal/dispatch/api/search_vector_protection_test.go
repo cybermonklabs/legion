@@ -31,9 +31,9 @@ func requireVectorProtectionSearch(t *testing.T, f accessFixture, login string, 
 		answer := decodeBody[struct {
 			Results   []displaymodel.SearchResult `json:"results"`
 			Items     []displaymodel.SearchResult `json:"items"`
-			Total     int                        `json:"total"`
-			Reachable int                        `json:"reachable"`
-			Degraded  string                     `json:"degraded"`
+			Total     int                         `json:"total"`
+			Reachable int                         `json:"reachable"`
+			Degraded  string                      `json:"degraded"`
 		}](t, response)
 		got := make([]string, 0, len(answer.Results)+len(answer.Items))
 		for _, hit := range append(answer.Results, answer.Items...) {

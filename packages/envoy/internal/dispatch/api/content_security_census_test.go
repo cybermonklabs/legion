@@ -1,8 +1,10 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -38,6 +40,14 @@ var contentOwnState = []string{"state", "issues", "agents", "documents", "thread
 func contentRouteOwners(route apiRoute) []string {
 	path := strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2")
 	parts := strings.Split(strings.Trim(path, "/"), "/")
+	switch route.Method + " " + path {
+	case "GET /issues/resolve":
+		return []string{"issue-access-with-content-enrichment"}
+	case "GET /issues/{key}/summary":
+		return []string{"documents"}
+	case "POST /issues/{key}/status-change", "GET /references/questions":
+		return []string{"conversations"}
+	}
 	if strings.Contains(path, "~test") || strings.Contains(path, "/_test") {
 		return []string{"test-hooks"}
 	}
@@ -78,7 +88,7 @@ func contentRouteOwners(route apiRoute) []string {
 	}
 	if len(parts) >= 3 && parts[0] == "issues" {
 		switch parts[2] {
-		case "summary", "claim", "status-change", "status-writes", "parent-approvals":
+		case "claim", "status-writes", "parent-approvals":
 			return []string{"sibling-issue-access"}
 		case "attestations", "pull-request-attestations", "constraints", "coverage", "lenses", "nodes", "plans", "proposed", "pull-requests", "references", "risks", "step-tasks", "steps":
 			return []string{"sibling-repositories-graph-workflow"}
@@ -101,10 +111,6 @@ func contentRouteOwners(route apiRoute) []string {
 		return []string{"sibling-repositories-graph-workflow"}
 	case "", "openapi", "schema", "block-schema", "limits", "limit-set", "settings", "request-keys", "dashboard", "dashboard-builds", "server-processes", "source-maps", "health", "live", "ws", "markdown-file-round-trips", "markdown-round-trips", "markdown":
 		return []string{"deployment-or-live-transport"}
-	case "issues":
-		if path == "/issues/resolve" {
-			return []string{"sibling-issue-access"}
-		}
 	}
 	return nil
 }
@@ -125,6 +131,24 @@ func contentCensusSend(f *sightFixture, route apiRoute, call sightCall, login, b
 	f.rig.handler.ServeHTTP(response, request)
 	response.Header().Del(contracts.IdempotencyKeyHeader)
 	return response
+}
+
+func contentHeldMarkers(markers []string, route apiRoute, call sightCall, body string) []string {
+	if route.Method == http.MethodGet && strings.HasSuffix(route.Pattern, "/related-check-stats") {
+		target, err := url.Parse(call.target)
+		if err == nil {
+			var answer map[string]json.RawMessage
+			var projects []string
+			if json.Unmarshal([]byte(body), &answer) == nil && json.Unmarshal(answer["project"], &projects) == nil &&
+				slices.Equal(projects, target.Query()["project"]) {
+				delete(answer, "project")
+				if encoded, err := json.Marshal(answer); err == nil {
+					body = string(encoded)
+				}
+			}
+		}
+	}
+	return heldMarkers(markers, call, body)
 }
 
 func contentCensusSameAnswer(t *testing.T, route apiRoute, held, absent sightCall, hidden, missing *httptest.ResponseRecorder) {
@@ -148,15 +172,50 @@ func contentAuthorizedControl(t *testing.T, tour *routeTour, f *sightFixture, ro
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	if request, status, found := contentRouteFixture(t, tour, route); found {
+		if request.As.Cookie != nil {
+			restore := compatibilityCommandSignIn(tour)
+			defer restore()
+		}
 		response := tour.send(t, route, request, "")
 		if response.Code != status {
 			t.Errorf("authorized same-route control %s: %d %s, want %d", name, response.Code, response.Body, status)
 			return false
 		}
 		if status >= http.StatusOK && status < http.StatusBadRequest {
+			if route.Method == http.MethodGet {
+				path := strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2")
+				switch path {
+				case "/me/agreements", "/me/reviews":
+					var page struct {
+						Rows []json.RawMessage `json:"rows"`
+					}
+					if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || len(page.Rows) == 0 {
+						t.Errorf("authorized control %s has no seeded history row: %s", name, response.Body)
+						return false
+					}
+				case "/references/questions":
+					var questions referenceQuestions
+					if err := json.Unmarshal(response.Body.Bytes(), &questions); err != nil || questions.Document != request.Query.Get("id") || len(questions.Questions) == 0 {
+						t.Errorf("authorized control %s has no seeded question map: %s", name, response.Body)
+						return false
+					}
+				case "/related-check-stats":
+					var stats struct {
+						Total int `json:"total"`
+					}
+					if err := json.Unmarshal(response.Body.Bytes(), &stats); err != nil || stats.Total == 0 {
+						t.Errorf("authorized control %s has no seeded related check: %s", name, response.Body)
+						return false
+					}
+				}
+			}
 			return true
 		}
 		if route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/restores") && status == http.StatusConflict {
+			if gateRefusalOf(response).Code != "RESTORE_NOT_AVAILABLE" {
+				t.Errorf("restore control %s: %s, want RESTORE_NOT_AVAILABLE", name, response.Body)
+				return false
+			}
 			readRoute := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: strings.TrimSuffix(route.Pattern, "/restores")}}
 			read := tour.send(t, readRoute, tourRequest{Path: request.Path, As: request.As}, "")
 			if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), request.Path["id"]) {
@@ -176,7 +235,7 @@ func contentAuthorizedControl(t *testing.T, tour *routeTour, f *sightFixture, ro
 		if control.Code < http.StatusOK || control.Code >= http.StatusBadRequest {
 			continue
 		}
-		if len(heldMarkers(f.hiddenMarkers(), call, control.Body.String())) > 0 {
+		if len(contentHeldMarkers(f.hiddenMarkers(), route, call, control.Body.String())) > 0 {
 			return true
 		}
 		if len(call.sent) == 0 {
@@ -199,13 +258,26 @@ func contentAuthorizedControl(t *testing.T, tour *routeTour, f *sightFixture, ro
 func TestEveryContentRouteHasAnOwnerAndBehavioralCase(t *testing.T) {
 	tour := newRouteTour(t)
 	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
+	var nearCopy string
+	if err := tour.database.Pool.QueryRow(t.Context(), `
+		select id::text from near_copy_checks where project_key = $1 order by created_at, id limit 1`,
+		sightHidden).Scan(&nearCopy); err != nil {
+		t.Fatalf("read the hidden issue's near-copy check: %v", err)
+	}
+	f.walkMarkers = append(f.walkMarkers, nearCopy)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		f.walkValues["GET "+version+"/near-copy-checks/{id} {id}"] = nearCopy
+	}
 	f.empty = seedEmptyProject(t, f.rig)
 	awaitBackgroundWrites(t, f.rig.served)
 	var owned []apiRoute
 	surfaceHits := map[string]int{}
 	for _, route := range f.rig.served.routes() {
-		if route.Version == apiV1 && route.Successor.Pattern != "" && contentSecurityRoute(apiRoute{routeRow: routeRow{Pattern: "/api/v2" + route.Successor.Pattern}}) && !contentSecurityRoute(route) {
-			t.Errorf("%s is assigned outside content but its mounted successor consumes allocated content", route.Method+" "+route.Pattern)
+		if route.Version == apiV1 && route.Successor.Pattern != "" {
+			successor := apiRoute{routeRow: routeRow{Method: route.Successor.Method, Pattern: "/api/v2" + route.Successor.Pattern}}
+			if contentSecurityRoute(successor) && !contentSecurityRoute(route) {
+				t.Errorf("%s is assigned outside content but its mounted successor consumes allocated content", route.Method+" "+route.Pattern)
+			}
 		}
 		name := route.Method + " " + route.Pattern
 		owners := contentRouteOwners(route)
@@ -221,6 +293,12 @@ func TestEveryContentRouteHasAnOwnerAndBehavioralCase(t *testing.T) {
 	for _, expected := range []string{"conversations", "documents", "sessions", "events", "search", "going", "checks", "architecture", "project-metadata", "legion", "design-gates", "user-issue-thread-state"} {
 		if surfaceHits[expected] == 0 {
 			t.Errorf("fixed content allocation %s matched no mounted route", expected)
+		}
+	}
+	for _, login := range []string{sightOutsider, sightControl, sightRestricted} {
+		response := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/me", nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("warm the content census identity %s: %d %s", login, response.Code, response.Body)
 		}
 	}
 	awaitBackgroundWrites(t, f.rig.served)
@@ -248,7 +326,7 @@ func TestEveryContentRouteHasAnOwnerAndBehavioralCase(t *testing.T) {
 				for _, body := range []string{routeProbeBody(route), "", "{"} {
 					hidden := contentCensusSend(f, route, call, sightOutsider, body)
 					missing := contentCensusSend(f, route, absent, sightOutsider, body)
-					for _, marker := range heldMarkers(f.hiddenMarkers(), call, hidden.Body.String()) {
+					for _, marker := range contentHeldMarkers(f.hiddenMarkers(), route, call, hidden.Body.String()) {
 						t.Errorf("%s exposes hidden marker %q: %d %s", name, marker, hidden.Code, hidden.Body)
 					}
 					contentCensusSameAnswer(t, route, call, absent, hidden, missing)
@@ -270,7 +348,7 @@ func TestEveryContentRouteHasAnOwnerAndBehavioralCase(t *testing.T) {
 			if route.Method == http.MethodGet {
 				for _, call := range f.calls(route, f.hidden) {
 					hidden := contentCensusSend(f, route, call, sightOutsider, "")
-					for _, marker := range heldMarkers(f.hiddenMarkers(), call, hidden.Body.String()) {
+					for _, marker := range contentHeldMarkers(f.hiddenMarkers(), route, call, hidden.Body.String()) {
 						t.Errorf("%s exposes hidden marker %q: %d %s", name, marker, hidden.Code, hidden.Body)
 					}
 					if contentPathHeld(route, call) {

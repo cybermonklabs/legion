@@ -15,12 +15,15 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var held []byte
 	if *updateContentRowSecurity {
 		if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		held, err = os.ReadFile(path)
+	} else {
+		held, err = migrationFiles.ReadFile(path)
 	}
-	held, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +35,12 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	const searchPath = "migrations/20261225192310_search_records_row_security.up.sql"
-	search, err := os.ReadFile(searchPath)
+	var search []byte
+	if *updateContentRowSecurity {
+		search, err = os.ReadFile(searchPath)
+	} else {
+		search, err = migrationFiles.ReadFile(searchPath)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

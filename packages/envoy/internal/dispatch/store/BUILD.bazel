@@ -8,6 +8,30 @@ ISOLATED = {
 }
 
 # keep
+ISSUE_POLICY = [
+    "TestAStatementUnderAViewerCostsOneRoundTrip",
+    "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
+    "TestEveryViewReadsAsItsCaller",
+    "TestIndependentTransactionViewersAndImportedSnapshots",
+    "TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects",
+    "TestIssuePolicyEnforcesUnfilteredReadsAndWrites",
+    "TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking",
+    "TestNoOwnerRunFunctionIsOpenToTheReadLogin",
+    "TestOwnerReadProviderPreservesTransactionDecorator",
+    "TestRequestPoolKeepsUTCAndCancellation",
+    "TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed",
+    "TestRequestPriorityWritesKeepHiddenMemberships",
+    "TestRequestViewerObserverReadsActualDatabaseState",
+    "TestRequestWritesResolveHiddenAncestorsAndDescendants",
+    "TestTheRequestRolesApplyAsALoginThatMakesNoRole",
+    "TestTheRolesHoldWhatTheMigrationGives",
+    "TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold",
+    "TestTheViewerFunctionsReadTheViewerAndFailClosed",
+    "TestTransactionViewerFailureRollsBackBeforeReturning",
+    "TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext",
+]
+
+# keep
 ROW_KEYS = [
     "TestACopiedKeyReachesARowThatAnotherTransactionWasKeying",
     "TestABlockWalkKeepsItsPlaceWhenCommitFails",
@@ -70,7 +94,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + ROW_KEYS),
+        anchored(ISOLATED.values() + ISSUE_POLICY + ROW_KEYS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -90,6 +114,7 @@ go_test(
     tools = [
         "jq",
         "postgresql",
+        "postgresql_server",
     ],  # keep
     deps = [
         "//packages/envoy/clock",
@@ -97,6 +122,7 @@ go_test(
         "//packages/envoy/commitid",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -149,6 +175,7 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
@@ -187,6 +214,21 @@ go_test(
     )
     for name, test in ISOLATED.items()
 ]
+
+# keep
+go_test_part(
+    name = "store_issue_policy_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(ISSUE_POLICY),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["postgresql"],
+)
 
 # keep
 go_test_part(

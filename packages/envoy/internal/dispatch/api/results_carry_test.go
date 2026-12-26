@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -348,7 +349,7 @@ func newCarryProtectionRig(t *testing.T) (*privateProjectRig, string, string, st
 
 func carryProtectionBody(checkIssue, from string) map[string]any {
 	return map[string]any{
-		"check": "dispatch://" + checkIssue + "/artifact/verification-md#b-k1",
+		"check":  "dispatch://" + checkIssue + "/artifact/verification-md#b-k1",
 		"commit": formerB, "carried_from": from, "reason": carryReason,
 	}
 }
@@ -401,7 +402,7 @@ func TestACarriedPassKeepsItsSourceProjectAfterTheSourceMoves(t *testing.T) {
 				t.Fatalf("authorized carried result = %d: %v", count, err)
 			}
 			seedExec(t, rig.database, "move the recording issue without changing the copied words",
-				`update issues set project_key=$2 where key=$1`, sourceIssue, brokerTestProject)
+				`update issues set project_key=$2, number=3 where key=$1`, sourceIssue, brokerTestProject)
 			rig.makePrivate(t)
 			after := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: []string{brokerTestProject}, Open: true})
 			var sourceCount int
@@ -411,19 +412,34 @@ func TestACarriedPassKeepsItsSourceProjectAfterTheSourceMoves(t *testing.T) {
 			`, sourceID, carryID).Scan(&sourceCount, &count); err != nil || sourceCount != 1 || count != 0 {
 				t.Fatalf("after source move: source=%d carry=%d error=%v, want source=1 carry=0", sourceCount, count, err)
 			}
-			read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+"/issues/"+checkIssue+"/results?at="+formerB, nil, "bob")
+			readPath := "/api/v1/issues/" + checkIssue + "/results?at=" + formerB
+			if version == "v2" {
+				readPath = "/api/v2/issues/" + checkIssue + "/checks?at=" + formerB
+			}
+			checksOf := func(response *httptest.ResponseRecorder) []displaymodel.CheckBlock {
+				if version == "v1" {
+					return decodeBody[issueResults](t, response).Checks
+				}
+				read := decodeBody[issueChecksV2](t, response)
+				checks := make([]displaymodel.CheckBlock, len(read.Items))
+				for index, check := range read.Items {
+					checks[index] = check.CheckBlock
+				}
+				return checks
+			}
+			read := dispatchRequest(t, rig.handler, http.MethodGet, readPath, nil, "bob")
 			requireTaken(t, "read results without the copied source project", read, http.StatusOK)
-			for _, check := range decodeBody[issueResults](t, read).Checks {
+			for _, check := range checksOf(read) {
 				for _, result := range check.Results {
 					if result.ID == carryID {
 						t.Fatalf("results returned the historical copy after its source moved: %+v", result)
 					}
 				}
 			}
-			control := rig.asPerson(t, http.MethodGet, "/api/"+version+"/issues/"+checkIssue+"/results?at="+formerB, nil)
+			control := rig.asPerson(t, http.MethodGet, readPath, nil)
 			requireTaken(t, "read the historical carry with source access", control, http.StatusOK)
 			found := false
-			for _, check := range decodeBody[issueResults](t, control).Checks {
+			for _, check := range checksOf(control) {
 				for _, result := range check.Results {
 					found = found || result.ID == carryID
 				}

@@ -19,3 +19,6 @@ paths:
   - packages/envoy/dispatchwire/checks
   - packages/envoy/dispatchwire/events/checks.go
 ---
+
+A carried result keeps the selected source result's project and party restrictions with its copied run, surface and negative control.
+Check-obligation triggers read all affected evidence as their owner without granting requests direct access to server work.

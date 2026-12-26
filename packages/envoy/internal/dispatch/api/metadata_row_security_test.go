@@ -301,7 +301,7 @@ func TestSpecResultsAndRunReadsKeepTheirProjectPrivacy(t *testing.T) {
 	rig := newSpecResultsRig(t)
 	result := stored201(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)))
 	_, err := specresults.RefuseRead(t.Context(), rig.database.Pool, specresults.RunRead{
-		RunKey: specresults.RunKey{Repository: specResultsRepository, RunID: 700, Attempt: 1},
+		RunKey:  specresults.RunKey{Repository: specResultsRepository, RunID: 700, Attempt: 1},
 		Project: specResultsProject, WorkflowPath: specResultsWorkflowPath, Event: "push", HeadSHA: specResultsCommit,
 	}, "PRIVATE_READ", "private-run-read-canary")
 	if err != nil {
@@ -444,7 +444,7 @@ func TestCheckStatesKeepTheirIssuePrivacyUnderTheRequestRole(t *testing.T) {
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
-	settleOwed(t, rig)
+	settleOwedBy(t, rig.database, rig.settlerOf(t, rig.served.deps.systemWork(), "check states privacy", checkStatesHooks{}))
 	takeProjectFromTheReader(t, rig.database, rig.served.deps.Events, ciJobProject)
 	for table, want := range map[string]int{"check_states": 2, "check_state_sets": 1, "check_state_serials": 1} {
 		for _, viewer := range []struct {

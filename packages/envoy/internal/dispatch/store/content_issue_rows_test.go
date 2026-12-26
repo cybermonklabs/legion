@@ -12,7 +12,7 @@ import (
 func contentIssueChildrenKeyCase() rowSecurityKeyCase {
 	tables := []string{"issue_external_links", "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules"}
 	return rowSecurityKeyCase{
-		Name: "issue-links-roles-and-task-stamps",
+		Name:   "issue-links-roles-and-task-stamps",
 		Tables: tables,
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
@@ -65,7 +65,7 @@ func contentIssueChildrenKeyCase() rowSecurityKeyCase {
 
 func contentIssueTargetsKeyCase() rowSecurityKeyCase {
 	return rowSecurityKeyCase{
-		Name: "filing-fact-and-dependency-targets",
+		Name:   "filing-fact-and-dependency-targets",
 		Tables: []string{"issue_facts", "issue_filings", "issue_links"},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
@@ -106,7 +106,7 @@ func TestFilingsKeepTheirFilerProjectAndProtectEveryNamedIssue(t *testing.T) {
 	fixture.Seed(t, database)
 	for _, row := range []struct {
 		projects string
-		want int
+		want     int
 	}{
 		{"ALPHA,BETA,GAMMA,SEEDA", 1},
 		{"BETA,GAMMA,SEEDA", 0},
@@ -213,7 +213,7 @@ func TestIssueLinksRequireBothEndpointsAndReplaceTheirTargetProtection(t *testin
 	contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('KEYCASE-1', 'blocked_by', 'KEYCASE-2')`)
 	for _, row := range []struct {
 		projects string
-		want []string
+		want     []string
 	}{
 		{"SEEDA,SEEDB", []string{"KEYCASE-2"}},
 		{"SEEDA", []string{}},

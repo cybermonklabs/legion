@@ -109,12 +109,20 @@ func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request, handle
 			return visible
 		}
 	}
+	statement := `select exists (select 1 from ` +
+		pgx.Identifier{relation}.Sanitize() + ` where ` + pgx.Identifier{keyedSourceColumn(relation)}.Sanitize() + `::text = $1)`
 	var visible bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from `+
-		pgx.Identifier{relation}.Sanitize()+` where `+pgx.Identifier{keyedSourceColumn(relation)}.Sanitize()+`::text = $1)`,
-		id).Scan(&visible); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), statement, id).Scan(&visible); err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
+	}
+	if !visible && admittedIssueWriteProject(r.Context()) != "" {
+		if err := pgx.BeginFunc(r.Context(), s.deps.Store.Pool, func(tx pgx.Tx) error {
+			return tx.QueryRow(r.Context(), statement, id).Scan(&visible)
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
 	}
 	if !visible {
 		var err error

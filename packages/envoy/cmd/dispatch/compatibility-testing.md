@@ -93,6 +93,8 @@ The API fixture's route helpers remain untagged because the ordinary content cen
 `//packages/envoy/internal/dispatch/api:api_request_role_timing_inner` is a standalone measurement executable built with `requestroletiming`.
 Timing-only files use that tag; `TestRequestRoleTimingInputs` remains in the ordinary test sources.
 The measurement caller supplies the verified ranking, seed provenance, isolated corpus and full `DISPATCH_BENCH_*` inputs; building the executable alone is not measurement evidence.
+Content-policy mode runs the canonical `Store.FillKeys` driver before readiness checks and either measured arm.
+Its fill log and setup duration are retained separately from handler samples; a failed or incomplete fill refuses measurement.
 From `packages/envoy`, the native measurement command selects the timing tag explicitly:
 
 ```bash
@@ -130,12 +132,17 @@ An empty path, an unusable parent or a nonregular output fails the test.
 A successful transition atomically writes JSON with all four input commits and digests, the actual checkout commit, migrations, surviving data, auth refusals and cumulative publication counts.
 Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this checkout's `git rev-parse HEAD`.
 
-`//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument`. Bazel builds the pinned `BASE_COMMIT` and the runner links it at `$TMPDIR/base-dispatch`. The test writes data through that release, then cold-boots this tree's stamped candidate over the upgraded database. It runs the held-step checks against this tree's HTTP routes without starting two more candidate processes.
+`//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument`.
+Bazel builds the pinned `BASE_COMMIT` and the runner links it at `$TMPDIR/base-dispatch`.
+The test writes data through that release, then cold-boots this tree's stamped candidate over the upgraded database.
+It runs the held-step checks against this tree's HTTP routes without starting two more candidate processes.
 Other `basebuild` proofs run only through explicitly named targets or native commands.
 
 `TestTwoBuildsPassMessagesBothWays` observes complete `delivery-events` binding decisions in each restarted process's own output rather than treating a quiet interval as an attempt.
 For the restarted current build, it checks ownership after the first decision and again after the same intake hold's recorded expiry advances by a whole hold length (`intakeHoldTTL` in the [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)) and a fresh decision follows.
-When both binaries come from this tree, the test uses the short-hold setting in both processes. It still waits a full configured lease lifetime. The pinned previous-release comparison uses the production hold length.
+When both binaries come from this tree, the test uses the short-hold setting in both processes.
+It still waits a full configured lease lifetime.
+The pinned previous-release comparison uses the production hold length.
 A forbidden bind or changed consumer binding ends the wait for the original ownership assertion to reject.
 After each hand-over, the test drains the durable through its consumer and stream acknowledgement floors.
 It requires no eligible partial pull-request rows before publication, after the first drain, and before counting the final handlings.

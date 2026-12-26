@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +41,22 @@ func requestRoleContentFixture(t *testing.T, database *store.Store, mode, projec
 	if !store.RowSecuritySurfaceActive("content") {
 		t.Fatal("content timing requires the canonical content policies in this build")
 	}
+	fillLog := requestRoleCreate(t, output, "content-key-fill.jsonl")
+	fillStarted := time.Now()
+	fillErr := database.FillKeys(t.Context(), slog.New(slog.NewJSONHandler(fillLog, nil)))
+	fillFinished := time.Now()
+	fillSetup := map[string]any{
+		"driver": "store.FillKeys", "started_at": fillStarted.UTC(), "finished_at": fillFinished.UTC(),
+		"duration_ns": fillFinished.Sub(fillStarted).Nanoseconds(), "completed": fillErr == nil,
+		"log": "content-key-fill.jsonl", "included_in_handler_timings": false,
+	}
+	if fillErr != nil {
+		fillSetup["error"] = fillErr.Error()
+	}
+	requestRoleJSON(t, output, "content-key-fill-setup.json", fillSetup)
+	if fillErr != nil {
+		t.Fatalf("complete the canonical content key fill before measurement: %v", fillErr)
+	}
 	if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
 		t.Fatalf("content timing requires the completed canonical FillKeys pass before measurement: done=%t error=%v", done, err)
 	}
@@ -58,18 +75,16 @@ func requestRoleContentFixture(t *testing.T, database *store.Store, mode, projec
 		if entry.View || entry.PartitionOf != "" {
 			continue
 		}
-		var protected bool
-		if err := database.Pool.QueryRow(t.Context(), `select c.relrowsecurity and exists (
-			select 1 from pg_policy p where p.polrelid = c.oid and p.polname = $2)
-			from pg_class c where c.oid = to_regclass($1)`, "public."+name, store.RowSecurityPolicyName).Scan(&protected); err != nil || !protected {
-			t.Fatalf("%s has no enabled canonical row policy: protected=%t error=%v", name, protected, err)
+		metadata, err := store.RowSecurityMetadataFor(store.RowSecurityClasses, name)
+		if err != nil || len(metadata.Policies) == 0 {
+			t.Fatalf("%s has no canonical row policies: policies=%d error=%v", name, len(metadata.Policies), err)
 		}
+		requestRoleRequireCanonicalPolicies(t, database, name, metadata.Policies)
 		if !entry.Keyed() {
 			continue
 		}
-		metadata, err := store.RowSecurityMetadataFor(store.RowSecurityClasses, name)
-		if err != nil || metadata.Complete == "" {
-			t.Fatalf("%s has no canonical completeness predicate: %v", name, err)
+		if metadata.Complete == "" {
+			t.Fatalf("%s has no canonical completeness predicate", name)
 		}
 		var incomplete int64
 		if err := database.Pool.QueryRow(t.Context(), "select count(*) from "+pgx.Identifier{"public", name}.Sanitize()+" t where ("+metadata.Complete+") is distinct from true").Scan(&incomplete); err != nil || incomplete != 0 {
@@ -120,9 +135,88 @@ func requestRoleContentFixture(t *testing.T, database *store.Store, mode, projec
 	}
 	fixture := map[string]any{"project": project, "grant_person": requestRolePerson, "grant_kind": "person", "before": before, "after": after,
 		"setup": "one existing project's visibility changes from public to private; one project_access person grant is inserted, attributed to that project's existing owner; no content is removed or replaced",
-		"keys": "canonical KeyFillsDone and every installed content relation's completeness predicate checked before either measured arm"}
+		"keys":  "canonical KeyFillsDone and every installed content relation's completeness predicate checked before either measured arm"}
 	requestRoleJSON(t, output, "private-fixture.json", fixture)
 	return fixture
+}
+
+func requestRoleRequireCanonicalPolicies(t *testing.T, database *store.Store, name string, policies []store.RowSecurityPolicy) {
+	t.Helper()
+	relation := pgx.Identifier{"public", name}.Sanitize()
+	var enabled, forced bool
+	if err := database.Pool.QueryRow(t.Context(), `select relrowsecurity, relforcerowsecurity from pg_class where oid = $1::regclass`,
+		relation).Scan(&enabled, &forced); err != nil || !enabled || forced {
+		t.Fatalf("%s RLS enabled=%t forced=%t error=%v, want enabled and not forced", name, enabled, forced, err)
+	}
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		normalized := pgx.Identifier{"pg_temp", name}.Sanitize()
+		if _, err := tx.Exec(t.Context(), "create temporary table "+normalized+" (like "+relation+") on commit drop"); err != nil {
+			return err
+		}
+		for _, policy := range policies {
+			switch policy.Command {
+			case "ALL", "SELECT", "INSERT", "UPDATE", "DELETE":
+			default:
+				return fmt.Errorf("%s policy %s has invalid canonical command %q", name, policy.Name, policy.Command)
+			}
+			roles := make([]string, len(policy.Roles))
+			for index, role := range policy.Roles {
+				if role == "public" {
+					roles[index] = "public"
+				} else {
+					roles[index] = pgx.Identifier{role}.Sanitize()
+				}
+			}
+			mode := "restrictive"
+			if policy.Permissive {
+				mode = "permissive"
+			}
+			statement := "create policy " + pgx.Identifier{policy.Name}.Sanitize() + " on " + normalized +
+				" as " + mode + " for " + policy.Command + " to " + strings.Join(roles, ", ")
+			if policy.Using != "" {
+				statement += " using (" + policy.Using + ")"
+			}
+			if policy.WithCheck != "" {
+				statement += " with check (" + policy.WithCheck + ")"
+			}
+			if _, err := tx.Exec(t.Context(), statement); err != nil {
+				return fmt.Errorf("normalize canonical %s policy %s: %w", name, policy.Name, err)
+			}
+		}
+		want, err := requestRoleReadPolicies(t.Context(), tx, normalized)
+		if err != nil {
+			return err
+		}
+		held, err := requestRoleReadPolicies(t.Context(), tx, relation)
+		if err != nil {
+			return err
+		}
+		equal := func(first, second store.RowSecurityPolicy) bool {
+			return first.Name == second.Name && first.Command == second.Command && first.Permissive == second.Permissive &&
+				slices.Equal(first.Roles, second.Roles) && first.Using == second.Using && first.WithCheck == second.WithCheck
+		}
+		if !slices.EqualFunc(held, want, equal) {
+			return fmt.Errorf("%s installed policies differ from canonical metadata\ninstalled: %+v\ncanonical: %+v", name, held, want)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("verify canonical policies for %s: %v", name, err)
+	}
+}
+
+func requestRoleReadPolicies(ctx context.Context, tx pgx.Tx, relation string) ([]store.RowSecurityPolicy, error) {
+	rows, err := tx.Query(ctx, `select p.polname::text,
+		case p.polcmd when '*' then 'ALL' when 'r' then 'SELECT' when 'a' then 'INSERT' when 'w' then 'UPDATE' when 'd' then 'DELETE' end,
+		p.polpermissive,
+		array(select case when role = 0 then 'public' else pg_get_userbyid(role)::text end
+			from unnest(p.polroles) role order by 1),
+		coalesce(pg_get_expr(p.polqual, p.polrelid), ''),
+		coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '')
+		from pg_policy p where p.polrelid = $1::regclass order by p.polname`, relation)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[store.RowSecurityPolicy])
 }
 
 func requestRoleProjectState(t *testing.T, database *store.Store) []map[string]string {

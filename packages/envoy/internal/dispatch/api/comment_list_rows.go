@@ -97,7 +97,7 @@ var commentListStorageSQL = store.StorageIdentity{
 		"comment_list_mark_document(uuid, text)",
 		"comment_quoted_item(text)",
 	},
-	Parts: []string{"select " + store.RowSecurityRetainedCommentStorage().SQL()},
+	Parts: []string{"select nullif(" + store.RowSecurityRetainedCommentStorage().SQL() + ", '')"},
 }.SQL()
 
 func (s *commentListStamp) settle() {

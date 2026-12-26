@@ -48,7 +48,7 @@ func TestAnExternalImportCollisionRollsBackWithoutNamingItsHiddenOwner(t *testin
 			read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/resolve?ref="+url.QueryEscape(reference), nil, "bob")
 			requireTaken(t, "hidden external reference", read, http.StatusNotFound)
 			created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/issues", map[string]any{
-				"project": brokerTestProject, "external": "example/private-import#"+map[string]string{"v1": "72", "v2": "73"}[version], "force": true,
+				"project": brokerTestProject, "external": "example/private-import#" + map[string]string{"v1": "72", "v2": "73"}[version], "force": true,
 			}, "bob")
 			requireTaken(t, "unused external reference", created, http.StatusCreated)
 		})
@@ -57,6 +57,7 @@ func TestAnExternalImportCollisionRollsBackWithoutNamingItsHiddenOwner(t *testin
 
 func TestAHiddenExternalLinkCollisionKeepsThePatchedIssuesPreviousLinks(t *testing.T) {
 	t.Parallel()
+	const reader = "bob@example.com"
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	hidden := rig.issue(t, privateTestProject, "Hidden URL owner", nil)
 	visible := rig.issue(t, brokerTestProject, "Visible URL owner", nil)
@@ -64,11 +65,11 @@ func TestAHiddenExternalLinkCollisionKeepsThePatchedIssuesPreviousLinks(t *testi
 	const kept = "https://example.test/visible-link"
 	seedExec(t, rig.database, "seed hidden and visible URL owners", `insert into issue_external_links (issue_key, url, kind) values ($1, $3, 'url'), ($2, $4, 'url')`, hidden, visible, taken, kept)
 	rig.makePrivate(t)
-	seedMember(t, rig.database, rig.deps, "bob", "restricted", brokerTestProject)
+	seedMember(t, rig.database, rig.deps, reader, "restricted", brokerTestProject)
 	for _, version := range []string{"v1", "v2"} {
 		response := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/"+version+"/issues/"+visible, map[string]any{
 			"external_links": []map[string]string{{"url": taken}},
-		}, "bob")
+		}, reader)
 		requireTaken(t, "hidden external URL collision", response, http.StatusConflict)
 		if responseCode(t, response) != "EXTERNAL_LINK_TAKEN" || !strings.Contains(response.Body.String(), taken+" is already linked from another issue") {
 			t.Fatalf("collision body=%s, want generic EXTERNAL_LINK_TAKEN", response.Body.String())
@@ -85,14 +86,15 @@ func TestAHiddenExternalLinkCollisionKeepsThePatchedIssuesPreviousLinks(t *testi
 
 func TestIncrementalDependencyWritesKeepHiddenLinksAndWalkTheirCycles(t *testing.T) {
 	t.Parallel()
+	const reader = "bob@example.com"
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	visible := rig.issue(t, brokerTestProject, "Visible end of hidden path", nil)
 	hidden := rig.issue(t, privateTestProject, "Hidden middle of wait path", map[string]any{"blocked_by": []string{visible}})
 	subject := rig.issue(t, brokerTestProject, "Visible dependent", map[string]any{"blocked_by": []string{hidden}})
 	added := rig.issue(t, brokerTestProject, "Additional visible blocker", nil)
 	rig.makePrivate(t)
-	seedMember(t, rig.database, rig.deps, "bob", "restricted", brokerTestProject)
-	add := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+subject, map[string]any{"needs_add": []string{added}}, "bob")
+	seedMember(t, rig.database, rig.deps, reader, "restricted", brokerTestProject)
+	add := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+subject, map[string]any{"needs_add": []string{added}}, reader)
 	requireTaken(t, "incremental add beside hidden blocker", add, http.StatusOK)
 	if strings.Contains(add.Body.String(), hidden) || strings.Contains(add.Body.String(), "Hidden middle of wait path") {
 		t.Fatalf("incremental add discloses hidden blocker: %s", add.Body.String())
@@ -101,16 +103,16 @@ func TestIncrementalDependencyWritesKeepHiddenLinksAndWalkTheirCycles(t *testing
 	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from issue_links where issue_key = $1 and target_key = any($2::text[])`, subject, []string{hidden, added}).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("incremental add kept %d expected links (%v), want 2", count, err)
 	}
-	cycle := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+visible, map[string]any{"needs_add": []string{subject}}, "bob")
+	cycle := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+visible, map[string]any{"needs_add": []string{subject}}, reader)
 	requireTaken(t, "cycle through hidden blocker", cycle, http.StatusConflict)
 	if responseCode(t, cycle) != "DEPENDENCY_CYCLE" {
 		t.Fatalf("cycle body=%s, want DEPENDENCY_CYCLE", cycle.Body.String())
 	}
-	unlink := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+subject, map[string]any{"needs_remove": []string{hidden}}, "bob")
+	unlink := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+subject, map[string]any{"needs_remove": []string{hidden}}, reader)
 	requireTaken(t, "owner unlink of hidden blocker", unlink, http.StatusOK)
 	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from issue_links where issue_key = $1 and target_key = $2`, subject, hidden).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("unlink retained %d hidden links (%v), want none", count, err)
 	}
-	allowed := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+visible, map[string]any{"needs_add": []string{subject}}, "bob")
+	allowed := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+visible, map[string]any{"needs_add": []string{subject}}, reader)
 	requireTaken(t, "same dependency after removing the cycle", allowed, http.StatusOK)
 }

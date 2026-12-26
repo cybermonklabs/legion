@@ -68,7 +68,7 @@ type contentSnapshotCall struct {
 func contentSnapshotCalls(rig *brokerTokenRig, visible projectFixture, handoff, goingRequest string) []contentSnapshotCall {
 	var calls []contentSnapshotCall
 	add := func(pattern, target string) {
-		calls = append(calls, contentSnapshotCall{name: http.MethodGet+" "+pattern, method: http.MethodGet, pattern: pattern, target: target})
+		calls = append(calls, contentSnapshotCall{name: http.MethodGet + " " + pattern, method: http.MethodGet, pattern: pattern, target: target})
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		add(version+"/projects/{key}/controller", version+"/projects/"+visible.key+"/controller")
@@ -102,10 +102,10 @@ func contentSnapshotCalls(rig *brokerTokenRig, visible projectFixture, handoff, 
 	add("/api/v2/issues/{key}/artifacts", "/api/v2/issues/"+visible.issue+"/artifacts?include=text,blocks")
 	add("/api/v2/going-requests/{id}/stream", "/api/v2/going-requests/"+goingRequest+"/stream")
 	calls = append(calls,
-		contentSnapshotCall{name: "POST /api/v2/projects/{key}/related-searches", method: http.MethodPost, pattern: "/api/v2/projects/{key}/related-searches", target: "/api/v2/projects/"+visible.key+"/related-searches", body: map[string]any{"title": "Snapshotmarker", "text": "Snapshotmarker project work", "keywords_only": true}},
+		contentSnapshotCall{name: "POST /api/v2/projects/{key}/related-searches", method: http.MethodPost, pattern: "/api/v2/projects/{key}/related-searches", target: "/api/v2/projects/" + visible.key + "/related-searches", body: map[string]any{"title": "Snapshotmarker", "text": "Snapshotmarker project work", "keywords_only": true}},
 		contentSnapshotCall{name: "POST /api/v2/delivery-rank", method: http.MethodPost, pattern: "/api/v2/delivery-rank", target: "/api/v2/delivery-rank", body: deliveryRankOrderRequest{Issues: []string{visible.issue}}},
-		contentSnapshotCall{name: "POST /api/v2/projects/{key}/delivery-rank", method: http.MethodPost, pattern: "/api/v2/projects/{key}/delivery-rank", target: "/api/v2/projects/"+visible.key+"/delivery-rank", body: deliveryRankRequest{Returned: []string{}, Starting: []string{visible.issue}}},
-		contentSnapshotCall{name: "GET /api/v1/issues/{key}/comments warm", method: http.MethodGet, pattern: "/api/v1/issues/{key}/comments", target: "/api/v1/issues/"+visible.issue+"/comments", beforeSend: func(t *testing.T) {
+		contentSnapshotCall{name: "POST /api/v2/projects/{key}/delivery-rank", method: http.MethodPost, pattern: "/api/v2/projects/{key}/delivery-rank", target: "/api/v2/projects/" + visible.key + "/delivery-rank", body: deliveryRankRequest{Returned: []string{}, Starting: []string{visible.issue}}},
+		contentSnapshotCall{name: "GET /api/v1/issues/{key}/comments warm", method: http.MethodGet, pattern: "/api/v1/issues/{key}/comments", target: "/api/v1/issues/" + visible.issue + "/comments", beforeSend: func(t *testing.T) {
 			t.Helper()
 			warm := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+visible.issue+"/comments", nil, snapshotReader)
 			requireTaken(t, "warm snapshot comment list", warm, http.StatusOK)
@@ -114,9 +114,9 @@ func contentSnapshotCalls(rig *brokerTokenRig, visible projectFixture, handoff, 
 		}},
 	)
 	for _, suffix := range []string{"/role-holder-set", "/role-holder-session-set"} {
-		path := "/api/v2/issues/"+visible.issue+suffix
+		path := "/api/v2/issues/" + visible.issue + suffix
 		body := map[string]any{"holders": []map[string]string{{"role": "implementer", "session": "snapshot-role-holder"}}, "actor": map[string]string{"kind": "session", "id": legionDaemonSessionOf(visible.issue)}}
-		calls = append(calls, contentSnapshotCall{name: "PUT /api/v2/issues/{key}"+suffix+" unchanged", method: http.MethodPut, pattern: "/api/v2/issues/{key}"+suffix, target: path, body: body, agent: true, beforeSend: func(t *testing.T) {
+		calls = append(calls, contentSnapshotCall{name: "PUT /api/v2/issues/{key}" + suffix + " unchanged", method: http.MethodPut, pattern: "/api/v2/issues/{key}" + suffix, target: path, body: body, agent: true, beforeSend: func(t *testing.T) {
 			t.Helper()
 			request := brokerRequest(t, http.MethodPut, path, body, "Bearer agent-token", "")
 			requireTaken(t, "publish snapshot role holder control", rig.serve(request), http.StatusOK)
@@ -236,7 +236,7 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 			if route.Method != http.MethodGet || !contentSecurityRoute(route) {
 				continue
 			}
-			name := route.Method+" "+route.Pattern
+			name := route.Method + " " + route.Pattern
 			drive, held := readRowDrives[name]
 			if !held {
 				drive, held = getWriteDrives[name]
@@ -273,7 +273,7 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 		})
 	}
 	for _, call := range contentSnapshotCalls(rig, visible, handoff, goingReq.ID) {
-		name := call.method+" "+call.pattern
+		name := call.method + " " + call.pattern
 		route, exists := mounted[name]
 		if !exists {
 			t.Errorf("fixed snapshot case %s is not mounted", name)
@@ -358,7 +358,7 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 			if strings.Contains(response.Body.String(), revoked.key) || strings.Contains(response.Body.String(), revoked.issue) {
 				t.Errorf("mounted response exposes revoked marker: %s", response.Body)
 			}
-			if count := boundaries.Load()-beforeBoundaries; count == 0 || hook.reads.Load()-before != 1+count {
+			if count := boundaries.Load() - beforeBoundaries; count == 0 || hook.reads.Load()-before != 1+count {
 				t.Errorf("revoked request resolves %d times across %d snapshots, want one ordinary + independent snapshots", hook.reads.Load()-before, count)
 			}
 		})

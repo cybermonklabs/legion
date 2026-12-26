@@ -18,8 +18,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -43,9 +43,28 @@ func TestAKeyedReplayUsesCurrentVisibilityWithoutRepeatingTheWrite(t *testing.T)
 			if !found {
 				t.Fatalf("mounted keyed content route has no positive replay fixture: %s %s", route.Method, route.Pattern)
 			}
-			request := step.Setup(t, tour)
+			request := compatibilityStepSetup(t, step)(t, tour)
+			if request.As.Cookie != nil {
+				restoreIdentity := compatibilityCommandSignIn(tour)
+				defer restoreIdentity()
+			}
 			request = keyedReplayLegacyRequest(t, tour, route, request)
 			key := "visibility-" + uuid.NewString()
+			var missingPlan *httptest.ResponseRecorder
+			if route.Pattern == "/api/v2/going-runs/{id}/plan-review" {
+				created := tour.send(t, tour.requireMounted(t, http.MethodPost, "/going-runs"),
+					tourRequest{Body: goingRunInput{Words: "A run without a proposed plan"}, As: request.As}, "")
+				if created.Code != http.StatusCreated {
+					t.Fatalf("create the owned run without a plan: %d %s", created.Code, created.Body)
+				}
+				missing := request
+				missing.Path = map[string]string{"id": decodeBody[struct{ ID string }](t, created).ID}
+				missingPlan = tour.send(t, route, missing, key+"-missing-plan")
+				if code, _ := refusalOf(t, missingPlan); missingPlan.Code != http.StatusNotFound || code != "GOING_PLAN_NOT_FOUND" {
+					t.Fatalf("review the owned run without a plan: %d %s", missingPlan.Code, missingPlan.Body)
+				}
+				missingPlan.Header().Set(contracts.IdempotencyKeyHeader, key)
+			}
 			first := tour.send(t, route, request, key)
 			if first.Code != step.Status {
 				t.Fatalf("initial keyed write: %d %s, want %d", first.Code, first.Body, step.Status)
@@ -74,7 +93,7 @@ func TestAKeyedReplayUsesCurrentVisibilityWithoutRepeatingTheWrite(t *testing.T)
 				}
 				keyedReplayVisibleAnswer(t, tour, route, request, first, hidden)
 			} else {
-				keyedReplayNoPrivateAnswer(t, first, hidden, keyedReplayMissingTwin(t, tour, route, request, key, hidden))
+				keyedReplayNoPrivateAnswer(t, first, hidden, keyedReplayMissingTwin(t, tour, route, request, key, missingPlan, hidden))
 			}
 			keyedReplaySameCounts(t, tour, before)
 			if hidden.Code == http.StatusNotFound && (route.ProjectOf != projectPathNone || route.Pattern == "/api/v2/me/marks/{kind}/{id}") {
@@ -111,7 +130,7 @@ func TestAKeyedReplayUsesCurrentVisibilityWithoutRepeatingTheWrite(t *testing.T)
 					if recoveredHidden.Code != http.StatusNotFound {
 						t.Fatalf("lost-answer recovery disclosed a revoked write: %d %s", recoveredHidden.Code, recoveredHidden.Body)
 					}
-					keyedReplayNoPrivateAnswer(t, first, recoveredHidden, keyedReplayMissingTwin(t, tour, route, request, key, recoveredHidden))
+					keyedReplayNoPrivateAnswer(t, first, recoveredHidden, keyedReplayMissingTwin(t, tour, route, request, key, missingPlan, recoveredHidden))
 				}
 				keyedReplaySameCounts(t, tour, beforeRecovery)
 				restoreRecovery()
@@ -204,10 +223,14 @@ func keyedReplayCurrentAnswer(t *testing.T, tour *routeTour, route apiRoute, fir
 	keyedReplaySameAnswer(t, first, replay, volatile)
 }
 
-func keyedReplayMissingTwin(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, key string, refused *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+func keyedReplayMissingTwin(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, key string, prepared, refused *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	if refused.Code != http.StatusNotFound {
 		return nil
+	}
+	if prepared != nil {
+		keyedReplaySameMissingAnswer(t, refused, prepared)
+		return prepared
 	}
 	twin := request
 	twin.Path = maps.Clone(request.Path)
@@ -249,12 +272,17 @@ func keyedReplayMissingTwin(t *testing.T, tour *routeTour, route apiRoute, reque
 		}
 	}
 	_, _ = normalized.Body.WriteString(strings.ReplaceAll(answer.Body.String(), missing, original))
-	if normalized.Code != refused.Code || normalized.Body.String() != refused.Body.String() ||
-		!reflect.DeepEqual(keyedReplayHeaders(normalized.Header()), keyedReplayHeaders(refused.Header())) {
-		t.Errorf("hidden replay differs from its genuinely missing path twin: replay=%d headers=%v body=%s missing=%d headers=%v body=%s",
-			refused.Code, refused.Header(), refused.Body, normalized.Code, normalized.Header(), normalized.Body)
-	}
+	keyedReplaySameMissingAnswer(t, refused, normalized)
 	return normalized
+}
+
+func keyedReplaySameMissingAnswer(t *testing.T, refused, missing *httptest.ResponseRecorder) {
+	t.Helper()
+	if missing.Code != refused.Code || missing.Body.String() != refused.Body.String() ||
+		!reflect.DeepEqual(keyedReplayHeaders(missing.Header()), keyedReplayHeaders(refused.Header())) {
+		t.Errorf("hidden replay differs from its genuinely missing target twin: replay=%d headers=%v body=%s missing=%d headers=%v body=%s",
+			refused.Code, refused.Header(), refused.Body, missing.Code, missing.Header(), missing.Body)
+	}
 }
 
 func keyedReplayHeaders(headers http.Header) http.Header {
@@ -291,10 +319,13 @@ func keyedReplayNoPrivateAnswer(t *testing.T, first, refused, missing *httptest.
 			t.Errorf("withheld answer retained its %s header", header)
 		}
 	}
+	var answer, absent map[string]json.RawMessage
+	_ = json.Unmarshal(refused.Body.Bytes(), &answer)
+	if missing != nil {
+		_ = json.Unmarshal(missing.Body.Bytes(), &absent)
+	}
 	for _, name := range []string{"recovery", "changed", "pointChanged", "pointMoved", "write_recipients"} {
-		var answer map[string]json.RawMessage
-		_ = json.Unmarshal(refused.Body.Bytes(), &answer)
-		if _, found := answer[name]; found {
+		if value, found := answer[name]; found && !bytes.Equal(value, absent[name]) {
 			t.Errorf("withheld answer returned stored %s: %s", name, refused.Body)
 		}
 	}
@@ -369,6 +400,8 @@ func keyedReplayStep(route apiRoute, steps []tourStep) (tourStep, bool) {
 		method, target = route.Successor.Method, route.Successor.Pattern
 	}
 	switch {
+	case route.Version == apiV1 && path == "/issues/{key}/status-change":
+		return tourStep{Status: route.Shape.Status, Setup: compatibilityExtraSetup(route)}, true
 	case strings.HasPrefix(path, "/me/inbox/"), path == "/artifacts/{id}/blocks/{block_id}/keep" || strings.HasSuffix(path, "/premortem-convert"):
 		return keyedReplayExtraStep(route)
 	case path == "/projects/{key}/artifacts/{slug}/edits" || path == "/projects/{key}/artifacts/{slug}/versions":

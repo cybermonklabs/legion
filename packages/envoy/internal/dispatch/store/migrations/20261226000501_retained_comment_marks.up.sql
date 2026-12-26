@@ -13,6 +13,15 @@ create table public.comment_list_mark_sources (
   target_parties text[],
   reader_person text
 );
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (issue_key, artifact_id, comment_id, project_key, owner, parties,
+      target_project_keys, target_owner_required, target_parties, reader_person)
+      on public.comment_list_mark_sources to dispatch_reader;
+  end if;
+end
+$$;
 create unique index comment_list_mark_sources_issue_comment on public.comment_list_mark_sources (issue_key, comment_id) where issue_key is not null;
 create unique index comment_list_mark_sources_artifact_comment on public.comment_list_mark_sources (artifact_id, comment_id) where artifact_id is not null;
 alter table public.comment_list_mark_sources enable row level security;
@@ -26,6 +35,14 @@ create table public.comment_list_mark_scopes (
   owner text,
   parties text[]
 );
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (issue_key, artifact_id, project_key, owner, parties)
+      on public.comment_list_mark_scopes to dispatch_reader;
+  end if;
+end
+$$;
 create unique index comment_list_mark_scopes_issue on public.comment_list_mark_scopes (issue_key) where issue_key is not null;
 create unique index comment_list_mark_scopes_artifact on public.comment_list_mark_scopes (artifact_id) where artifact_id is not null;
 alter table public.comment_list_mark_scopes enable row level security;

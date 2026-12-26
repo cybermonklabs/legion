@@ -62,8 +62,8 @@ type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKe
 type keyedRoute struct {
 	replay  keyedReplay
 	resumes bool
-	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread keyedReread
+	refuse  func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread  keyedReread
 	// authorizeStoredSuccess may refuse release of a kept 2xx before any replay
 	// headers are sent. It checks the saved body without running the write.
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
@@ -1128,12 +1128,12 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	if !s.authorizeKeyedAnswer(w, r, held) {
 		return
 	}
-	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	if held.kept && !ended {
 		if route.authorizeStoredSuccess != nil && *held.status >= 200 && *held.status < 300 &&
 			!route.authorizeStoredSuccess(w, r, held.response) {
 			return
 		}
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
 		if err != nil {
 			s.writeHandlerError(w, r, err)

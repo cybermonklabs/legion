@@ -29,7 +29,7 @@ func TestAnAuthorizedDocumentWriteKeepsItsWorkMarkersServerOwned(t *testing.T) {
 		t.Fatalf("record settlement work: %v", err)
 	}
 	if err := (writeStatement{
-		sql: `insert into doc_compaction_owed (artifact_id) values ($1::uuid) on conflict do nothing`,
+		sql:  `insert into doc_compaction_owed (artifact_id) values ($1::uuid) on conflict do nothing`,
 		args: []any{artifactID}, what: "owe the document a compaction", ownerRule: store.OwnerMaintainsDocumentWork,
 	}).write(ctx, tx); err != nil {
 		t.Fatalf("record compaction work: %v", err)
@@ -44,6 +44,10 @@ func TestAnAuthorizedDocumentWriteKeepsItsWorkMarkersServerOwned(t *testing.T) {
 	owed, last, err := readOwedSettlement(ctx, tx, artifactID)
 	if err != nil || !owed || last == nil || !last.SameAs(actor) {
 		t.Fatalf("maintenance reads owed=%t writer=%+v error=%v", owed, last, err)
+	}
+	recorded, kept, err := readSettlementEditSource(ctx, tx, artifactID)
+	if err != nil || recorded == nil || !recorded.SameAs(actor) || kept {
+		t.Fatalf("maintenance reads edit source=%+v kept=%t error=%v", recorded, kept, err)
 	}
 	if err := clearSettlementPending(ctx, tx, artifactID, nil); err != nil {
 		t.Fatal(err)

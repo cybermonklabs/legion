@@ -63,7 +63,9 @@ func TestPersonalContentReadsAndMarksUseCurrentSourceProtection(t *testing.T) {
 		requireTaken(t, "hidden and missing thread reads are no-ops", read, http.StatusNoContent)
 		dismissed := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/me/inbox/dismiss", map[string]any{"threads": []string{"reply:" + thread}, "seen_replies": map[string]any{"reply:" + thread: map[string]any{"version": 0}}}, "bob")
 		requireTaken(t, "hidden and missing thread dismissals are no-ops", dismissed, http.StatusOK)
-		if got := decodeBody[struct{ Dismissed int `json:"dismissed"` }](t, dismissed).Dismissed; got != 0 {
+		if got := decodeBody[struct {
+			Dismissed int `json:"dismissed"`
+		}](t, dismissed).Dismissed; got != 0 {
 			t.Fatalf("dismissed %d hidden or missing threads", got)
 		}
 	}
@@ -72,7 +74,10 @@ func TestPersonalContentReadsAndMarksUseCurrentSourceProtection(t *testing.T) {
 	if _, unread := threadMark(t, rig.database, "bob", visible.thread); unread {
 		t.Fatal("the visible thread stayed unread")
 	}
-	for _, route := range []struct{ path, field string; typed bool }{
+	for _, route := range []struct {
+		path, field string
+		typed       bool
+	}{
 		{"/api/v1/me/inbox/read", "read_through", false},
 		{"/api/v1/me/inbox/read-by-type", "read_through", true},
 		{"/api/v1/me/inbox/dismiss", "dismiss_through", false},

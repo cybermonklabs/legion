@@ -493,11 +493,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"handed_back_reply_id": "null", "artifact_id": "null", "issue_key": "(select max(key) from issues)"},
 		},
 	},
-	"block_grammar_owed.kind":        {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
-	"check_results.commit_sha":       {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
-	"check_results.role":             {meets: "check_results_role_check", literal: "'tester'"},
-	"check_results.verdict":          {meets: "check_results_verdict_check", literal: "'pass'"},
-	"check_run_verdicts.conclusion":  {meets: "check_run_verdicts_conclusion_check", literal: "'success'"},
+	"block_grammar_owed.kind":       {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
+	"check_results.commit_sha":      {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
+	"check_results.role":            {meets: "check_results_role_check", literal: "'tester'"},
+	"check_results.verdict":         {meets: "check_results_verdict_check", literal: "'pass'"},
+	"check_run_verdicts.conclusion": {meets: "check_run_verdicts_conclusion_check", literal: "'success'"},
 	"check_state_sets": {
 		meets: "the stamp requires each named Verification document to exist, while a set without one keeps its null pointer",
 		rows:  []map[string]string{{"check_artifact_id": "(select id from artifacts order by id limit 1)"}, {}},
@@ -565,11 +565,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "delivery_settings_singleton_check, one row; delivery_settings_production_job_names_check, at least one job",
 		rows:  []map[string]string{{"production_job_names": "'{deploy}'"}},
 	},
-	"deploys.commit_sha":            {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
-	"deploys.image_digest":          {meets: "deploys_image_digest_check", literal: "'sha256:' || repeat('0', 64)"},
-	"deploys.program":               {meets: "deploys_program_check", literal: "'dispatch'"},
-	"deploys.source":                {meets: "deploys_source_check", literal: "'route'"},
-	"design_gates.step":             {meets: "design_gates_step_check", literal: "'spec'"},
+	"deploys.commit_sha":   {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
+	"deploys.image_digest": {meets: "deploys_image_digest_check", literal: "'sha256:' || repeat('0', 64)"},
+	"deploys.program":      {meets: "deploys_program_check", literal: "'dispatch'"},
+	"deploys.source":       {meets: "deploys_source_check", literal: "'route'"},
+	"design_gates.step":    {meets: "design_gates_step_check", literal: "'spec'"},
 	"document_search": {
 		meets: "the stamp requires a present document without a foreign key",
 		rows: []map[string]string{
@@ -619,10 +619,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"going_plans.state": {meets: "going_plans_state_check", literal: "'waiting'"},
 	"going_request_posts": {
-		meets: "going_request_posts_one_post, a comment's post and a message's",
+		meets: "going_request_posts_one_post, a comment's post and a message's, each naming an existing source required by the stamp",
 		rows: []map[string]string{
-			{"message_id": "null"},
-			{"message_id": "'00000000-0000-4000-8000-000000000002'"},
+			{"comment_id": "(select id from comments order by id limit 1)", "message_id": "null"},
+			{"comment_id": "null", "message_id": "(select id from messages order by id limit 1)"},
 		},
 	},
 	"going_run_grants.kind": {meets: "going_run_grants_kind_check", literal: "'header'"},
@@ -647,7 +647,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"issue_key": "(select max(key) from issues)"},
 		},
 	},
-	"issue_filings.class":   {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
+	"issue_filings.class": {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
 	"issue_links": {
 		meets: "issue_links_check, an issue blocked by another",
 		rows: []map[string]string{
@@ -657,6 +657,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
 	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issue_sessions": {
+		meets: "the stamp requires a present issue without a foreign key",
+		rows: []map[string]string{
+			{"issue_key": "(select min(key) from issues)"},
+			{"issue_key": "(select max(key) from issues)"},
+		},
+	},
 	"issue_task_progress_rules.issue_key": {
 		meets:   "the stamp requires a present issue without a foreign key",
 		literal: "(select min(key) from issues)",
@@ -844,13 +851,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "route_roster_id_check, one row; route_roster_session_projects_sync reads its sessions as an array",
 		rows:  []map[string]string{{"sessions": "'[]'"}},
 	},
-	"search_items.kind":                     {meets: "search_items_kind_check", literal: "'issue'"},
-	"search_records.fallback_reason":        {meets: "search_records_fallback_reason_check", literal: "'no_embedder'"},
-	"search_records.source":                 {meets: "search_records_source_check", literal: "'/api/v1/search'"},
-	"search_records.status":                 {meets: "search_records_status_check", literal: "'ok'"},
-	"search_term_totals.snapshot":           {meets: "the type pg_snapshot, which the seed has no rule for", literal: "pg_current_snapshot()"},
-	"search_text_versions.body_from":        {meets: "search_text_versions_body_from_check", literal: "'row'"},
-	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},
+	"search_items.kind":              {meets: "search_items_kind_check", literal: "'issue'"},
+	"search_records.fallback_reason": {meets: "search_records_fallback_reason_check", literal: "'no_embedder'"},
+	"search_records.source":          {meets: "search_records_source_check", literal: "'/api/v1/search'"},
+	"search_records.status":          {meets: "search_records_status_check", literal: "'ok'"},
+	"search_term_totals.snapshot":    {meets: "the type pg_snapshot, which the seed has no rule for", literal: "pg_current_snapshot()"},
+	"search_text_versions.body_from": {meets: "search_text_versions_body_from_check", literal: "'row'"},
+	"search_text_versions.kind":      {meets: "search_text_versions_kind_check", literal: "'issue'"},
 	"search_text_versions_spec": {
 		meets: "the stamp requires the exact retained issue history identity and sequence, not a current issue",
 		rows: []map[string]string{
@@ -883,7 +890,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"message_id": "(select id from messages order by id desc limit 1)"},
 		},
 	},
-	"user_threads.kind":         {meets: "user_threads_kind_check", literal: "'comment'"},
+	"user_threads.kind": {meets: "user_threads_kind_check", literal: "'comment'"},
 	"word_questions": {
 		meets: "word_questions_source_check, word_questions_verdict_check, word_questions_event and word_questions_verdict, a done event record and a pending Define record",
 		rows: []map[string]string{
@@ -892,10 +899,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"write_suggestions": {
-		meets: "write_suggestions_check, an issue's suggestion with no artifact; write_suggestions_check1, an issue's with no ask; write_suggestions_check2, the second row's issue",
+		meets: "write_suggestions_check, an issue's suggestion with no artifact; write_suggestions_check1, an issue's with no ask; " +
+			"write_suggestions_check2, the second row's issue; the stamp requires each named suggested issue to exist",
 		rows: []map[string]string{
-			{"source_artifact_id": "null", "source_ask_id": "null"},
-			{"source_issue_key": "(select max(key) from issues)"},
+			{"source_artifact_id": "null", "source_ask_id": "null", "suggested_kind": "'issue'",
+				"suggested_id": "(select min(key) from issues)", "suggested_issue_key": "(select min(key) from issues)",
+				"suggested_project_key": "(select project_key from issues order by key limit 1)"},
+			{"source_issue_key": "(select max(key) from issues)", "suggested_kind": "'issue'", "suggested_id": "(select max(key) from issues)"},
 		},
 	},
 	"write_suggestions.role":        {meets: "write_suggestions_role_check", literal: "'related'"},

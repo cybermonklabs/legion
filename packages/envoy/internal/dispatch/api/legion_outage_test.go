@@ -393,7 +393,7 @@ func TestOutageRowsStayWithinTheirProjectUnderTheRequestRole(t *testing.T) {
 	for _, table := range []string{"core_outage_items", "core_outage_effects"} {
 		for _, reader := range []struct {
 			viewer store.Viewer
-			want int
+			want   int
 		}{
 			{store.Viewer{Open: true, Person: snapshotReader}, 0},
 			{store.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}, 1},

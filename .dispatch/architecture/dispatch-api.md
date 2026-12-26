@@ -7,3 +7,6 @@ paths: [packages/envoy/internal/dispatch/api, packages/envoy/internal/dispatch/d
 
 Credential resolution records a proven or writer-named session's first project and the people who use it before the request can write content.
 That bookkeeping never changes the session-owner ties used to address deliveries.
+
+Signed-in callers of bearer-only routes still pass path visibility checks before decoding; the route retains its existing authentication refusal when sign-in fails.
+Ownerless plan and step events remain observable, but their issue references and daemon identities are projected for each reader without changing stored history.

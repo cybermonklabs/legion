@@ -970,12 +970,12 @@ content_cutover_builds(
 content_cutover_test(
     name = "dispatch_content_cutover_test",
     builds = ":content_cutover_builds",
-    fixture = "//packages/envoy/internal/dispatch/api:api_content_cutover_fixture_inner",
-    inner = ":dispatch_basebuild_inner",
     data = [
         ":content_cutover_basebuild_test.go",
         "//packages/envoy/internal/dispatch/api:content_cutover_fixture_test.go",
     ],
+    fixture = "//packages/envoy/internal/dispatch/api:api_content_cutover_fixture_inner",
+    inner = ":dispatch_basebuild_inner",
 )
 
 _CURRENT_COMMIT = "1111111111111111111111111111111111111111"

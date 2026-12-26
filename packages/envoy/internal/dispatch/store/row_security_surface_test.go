@@ -20,7 +20,7 @@ type rowSecurityKeyCase struct {
 
 	MoveNotApplicable     string
 	WriteOldNotApplicable string
-	MoveUnchanged map[string]string
+	MoveUnchanged         map[string]string
 }
 
 var rowSecurityKeyCaseProviders = map[string]func(*testing.T, *Store) []rowSecurityKeyCase{}
@@ -245,7 +245,7 @@ func rowSecurityMetadataOf(t *testing.T, table string) RowSecurityMetadata {
 func requireRowSecurityExpectedKeys(t *testing.T, database *Store, tables []string) {
 	t.Helper()
 	type keyCounts struct {
-		table             string
+		table               string
 		differs, incomplete int
 	}
 	counts := make([]keyCounts, len(tables))
@@ -260,8 +260,8 @@ func requireRowSecurityExpectedKeys(t *testing.T, database *Store, tables []stri
 		}
 		differs := "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
 		counts[index].table = table
-		batch.Queue("select count(*) filter (where "+differs+"), count(*) filter (where ("+metadata.Complete+") is not true) from "+
-			pgx.Identifier{"public", table}.Sanitize()+" t").QueryRow(func(row pgx.Row) error {
+		batch.Queue("select count(*) filter (where " + differs + "), count(*) filter (where (" + metadata.Complete + ") is not true) from " +
+			pgx.Identifier{"public", table}.Sanitize() + " t").QueryRow(func(row pgx.Row) error {
 			if err := row.Scan(&counts[index].differs, &counts[index].incomplete); err != nil {
 				return fmt.Errorf("check the keys of %s: %w", table, err)
 			}

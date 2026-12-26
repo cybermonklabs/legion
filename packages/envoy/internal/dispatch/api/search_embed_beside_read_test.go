@@ -23,9 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-
 func isBM25ReadSQL(sql string) bool { return strings.HasSuffix(sql, searchBM25ReadOrder) }
-
 
 func isBM25CountSQL(sql string) bool { return sql == (searchParameters{}).statements().bm25Count }
 

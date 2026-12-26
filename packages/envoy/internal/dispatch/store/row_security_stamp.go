@@ -29,12 +29,12 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	}
 	var body strings.Builder
 	fmt.Fprintf(&body, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$\ndeclare t public.%s; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;\nbegin\n", name, name)
-	unfilled := "old."+table.KeyColumn()+" is null"
+	unfilled := "old." + table.KeyColumn() + " is null"
 	if l.HoldsOwner(name) {
 		unfilled += " and old.owner is null"
 	}
 	if table.HasTargets() {
-		unfilled = "("+unfilled+") or old."+table.TargetColumn()+" is null"
+		unfilled = "(" + unfilled + ") or old." + table.TargetColumn() + " is null"
 	}
 	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", sourceChanged(name), changedColumns(table.CopyChanges), unfilled)
 	if table.Writer {
@@ -98,7 +98,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 			replacement = "replacing"
 		}
 		fmt.Fprintf(&body, "if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (%s) then\n  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all %s) copied where project is not null and project <> '' order by project);\n  if not (%s) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;\nend if;\n", replacement, copied, l.copiedSourcesReady(name))
-		ownerRows := owners+" union all select new.copied_parties as parties where new.copied_owner_required"
+		ownerRows := owners + " union all select new.copied_parties as parties where new.copied_owner_required"
 		fmt.Fprintf(&body, "if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (%s) then\n  new.copied_parties := %s;\n  new.copied_owner_required := exists (select from (%s) copied);\nend if;\nt := new;\n", replacement, ownerIntersection(ownerRows), ownerRows)
 	}
 	if name == "message_deliveries" || name == "comment_deliveries" {
@@ -136,49 +136,49 @@ func changedColumns(columns []string) string {
 	}
 	changes := make([]string, len(columns))
 	for i, column := range columns {
-		changes[i] = "new."+column+" is distinct from old."+column
+		changes[i] = "new." + column + " is distinct from old." + column
 	}
-	return "("+strings.Join(changes, " or ")+")"
+	return "(" + strings.Join(changes, " or ") + ")"
 }
 
 func sourceChanged(name string) string {
 	fields := map[string][]string{
-		"messages": {"author", "body", "issue_key", "target", "in_reply_to", "replies_to_quote", "replies_to_block"},
-		"comments": {"author", "body", "issue_key", "artifact_id", "answers", "reply_to", "ask_id", "replies_to_quote", "replies_to_block"},
-		"asks": {"author", "question", "options", "issue_key", "artifact_id"},
-		"events": {"actor", "payload", "type", "issue_key", "artifact_id", "project_key"},
-		"artifact_versions": {"authors", "markdown", "content", "artifact_id", "number"},
-		"artifacts": {"created_by", "name", "session_id", "project_key", "issue_key"},
-		"session_titles": {"title", "titled_at", "writer_actor"},
-		"broadcasts": {"author", "body"},
-		"message_deliveries": {"message_id"},
-		"comment_deliveries": {"comment_id"},
-		"delivery_intents": {"post_kind", "post_id"},
-		"graph_tuples": {"from_kind", "from_id", "to_kind", "to_id", "who"},
-		"post_body_history": {"comment_id", "message_id", "body"},
-		"going_runs": {"context", "issues", "words"},
-		"going_requests": {"author", "project", "words"},
-		"going_plan_landings": {"run_id", "plan", "row"},
-		"going_request_sources": {"request_id"},
-		"request_keys": {"recovery", "source_relation", "source_id"},
-		"check_states": {"issue_key", "check_artifact_id"},
-		"check_state_sets": {"issue_key", "check_artifact_id"},
-		"comment_fallback_copies": {"comment_id"},
-		"document_search": {"artifact_id"},
-		"embedding_issue_sources": {"key"},
-		"event_write_ids": {"issue_key"},
-		"issue_facts": {"issue_key", "root_key"},
-		"issue_filings": {"issue_key", "filer_issue", "root_key"},
-		"message_send_request_keys": {"message_id"},
+		"messages":                    {"author", "body", "issue_key", "target", "in_reply_to", "replies_to_quote", "replies_to_block"},
+		"comments":                    {"author", "body", "issue_key", "artifact_id", "answers", "reply_to", "ask_id", "replies_to_quote", "replies_to_block"},
+		"asks":                        {"author", "question", "options", "issue_key", "artifact_id"},
+		"events":                      {"actor", "payload", "type", "issue_key", "artifact_id", "project_key"},
+		"artifact_versions":           {"authors", "markdown", "content", "artifact_id", "number"},
+		"artifacts":                   {"created_by", "name", "session_id", "project_key", "issue_key"},
+		"session_titles":              {"title", "titled_at", "writer_actor"},
+		"broadcasts":                  {"author", "body"},
+		"message_deliveries":          {"message_id"},
+		"comment_deliveries":          {"comment_id"},
+		"delivery_intents":            {"post_kind", "post_id"},
+		"graph_tuples":                {"from_kind", "from_id", "to_kind", "to_id", "who"},
+		"post_body_history":           {"comment_id", "message_id", "body"},
+		"going_runs":                  {"context", "issues", "words"},
+		"going_requests":              {"author", "project", "words"},
+		"going_plan_landings":         {"run_id", "plan", "row"},
+		"going_request_sources":       {"request_id"},
+		"request_keys":                {"recovery", "source_relation", "source_id"},
+		"check_states":                {"issue_key", "check_artifact_id"},
+		"check_state_sets":            {"issue_key", "check_artifact_id"},
+		"comment_fallback_copies":     {"comment_id"},
+		"document_search":             {"artifact_id"},
+		"embedding_issue_sources":     {"key"},
+		"event_write_ids":             {"issue_key"},
+		"issue_facts":                 {"issue_key", "root_key"},
+		"issue_filings":               {"issue_key", "filer_issue", "root_key"},
+		"message_send_request_keys":   {"message_id"},
 		"reference_excerpt_freshness": {"artifact_id"},
-		"reference_excerpt_owed": {"artifact_id"},
+		"reference_excerpt_owed":      {"artifact_id"},
 		"user_agent_thread_dismissed": {"message_id"},
-		"search_text_versions_spec": {"id", "event_seq"},
+		"search_text_versions_spec":   {"id", "event_seq"},
 		"question_document_revisions": {"artifact_id"},
-		"question_version_revisions": {"artifact_id"},
-		"question_owner_revisions": {"issue_key", "artifact_id"},
-		"issue_sessions": {"issue_key"},
-		"search_coverage_issues": {"key"},
+		"question_version_revisions":  {"artifact_id"},
+		"question_owner_revisions":    {"issue_key", "artifact_id"},
+		"issue_sessions":              {"issue_key"},
+		"search_coverage_issues":      {"key"},
 	}
 	return changedColumns(fields[name])
 }

@@ -9,14 +9,31 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestGoingRunGrantKeepsItsPersonalTokensProjectScope(t *testing.T) {
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
-	seedGoingProject(t, handler, "SCOPE")
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	visible, _ := seedGoingProject(t, handler, "SCOPE")
+	const hiddenTitle = "Another project's protected work"
+	hidden := createInteractionIssue(t, handler, "HIDDEN", hiddenTitle, "# Hidden spec\n").Key
+	for _, project := range []string{"SCOPE", "HIDDEN"} {
+		accessWrite(t, database, "make "+project+" private for Alice", func(tx pgx.Tx) error {
+			by := model.Actor{Kind: "user", ID: "alice"}
+			if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, project, "alice", by); err != nil {
+				return err
+			}
+			_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, project, model.ProjectPrivate, by)
+			return err
+		})
+	}
+	for _, issue := range []string{visible, hidden} {
+		requireTaken(t, "the token's owner reads "+issue,
+			dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue, nil, "alice"), http.StatusOK)
+	}
 	minted := dispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 		"name": "scoped going writer", "scopes": []string{model.ScopePerson}, "projects": []string{"SCOPE"},
 	}, "alice")
@@ -32,9 +49,34 @@ func TestGoingRunGrantKeepsItsPersonalTokensProjectScope(t *testing.T) {
 	if caller.actor.Credential == nil || !slices.Equal(caller.actor.Credential.Projects, []string{"SCOPE"}) {
 		t.Fatalf("resumed credential = %+v; want the token's one project", caller.actor.Credential)
 	}
-	viewer, err := served.viewerOf(t.Context(), caller.actor)
-	if err != nil || viewer.HeldTo != "SCOPE" {
-		t.Fatalf("resumed writer project = %q, %v; want SCOPE", viewer.HeldTo, err)
+	ctx := served.requestContext(withRequestViewer(t.Context(), caller.actor))
+	var role string
+	var issues []string
+	if err := served.deps.Store.Pool.QueryRow(ctx, `select current_user::text,
+		coalesce(array_agg(key order by key), '{}') from issues`).Scan(&role, &issues); err != nil {
+		t.Fatal(err)
+	}
+	if role != store.RequestRole || !slices.Equal(issues, []string{visible}) {
+		t.Fatalf("resumed unfiltered read = role %q, issues %v; want dispatch_app and [%s]", role, issues, visible)
+	}
+	const updatedTitle = "Work updated by the resumed scoped run"
+	for _, write := range []struct {
+		issue string
+		rows  int64
+	}{{visible, 1}, {hidden, 0}} {
+		tag, err := served.deps.Store.Pool.Exec(ctx, `update issues set title = $2 where key = $1`, write.issue, updatedTitle)
+		if err != nil || tag.RowsAffected() != write.rows {
+			t.Fatalf("resumed update of %s changed %d rows, %v; want %d", write.issue, tag.RowsAffected(), err, write.rows)
+		}
+	}
+	for _, issue := range []struct{ key, title string }{{visible, updatedTitle}, {hidden, hiddenTitle}} {
+		var title string
+		if err := database.Pool.QueryRow(t.Context(), `select title from issues where key = $1`, issue.key).Scan(&title); err != nil {
+			t.Fatal(err)
+		}
+		if title != issue.title {
+			t.Fatalf("stored title of %s = %q; want %q", issue.key, title, issue.title)
+		}
 	}
 }
 

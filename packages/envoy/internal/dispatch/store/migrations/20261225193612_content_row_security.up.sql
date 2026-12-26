@@ -2635,6 +2635,61 @@ create or replace trigger zz_row_security_stamp before insert or update on publi
 alter table only "public"."going_events" enable row level security;
 create policy dispatch_row_security on "public"."going_events" to dispatch_app using ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
 create policy dispatch_other_roles on "public"."going_events" using (not (select public.dispatch_request_role()));
+alter table "public"."going_plan_landings" add column if not exists "project_key" text;
+alter table "public"."going_plan_landings" add column if not exists "owner" text;
+alter table "public"."going_plan_landings" add column if not exists "parties" text[];
+alter table "public"."going_plan_landings" add column if not exists "target_project_keys" text[];
+alter table "public"."going_plan_landings" add column if not exists "target_owner_required" boolean;
+alter table "public"."going_plan_landings" add column if not exists "target_parties" text[];
+alter table "public"."going_plan_landings" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
+create or replace function public.going_plan_landings_row_security_stamp() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.going_plan_landings; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := (new.run_id is distinct from old.run_id or new.plan is distinct from old.plan or new.row is distinct from old.row); copy_replacing := (new.run_id is distinct from old.run_id or new.plan is distinct from old.plan or new.row is distinct from old.row); was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
+t := new;
+perform 1 from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row for key share;
+if (tg_op = 'INSERT' or replacing) and (true) and not found then
+  raise exception 'the named parent of going_plan_landings is missing' using errcode = 'foreign_key_violation';
+end if;
+perform 1 from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row for key share;
+perform 1 from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row for key share;
+perform 1 from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row for key share;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select p.project_key as project from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row union all select unnest(p.target_project_keys) as project from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row) copied where project is not null and project <> '' order by project);
+  if not (not exists (select from public.going_plan_rows p where (p.run_id = t.run_id and p.plan = t.plan and p.row = t.row) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null)) and not exists (select from public.going_plan_rows p where (p.run_id = t.run_id and p.plan = t.plan and p.row = t.row) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null))) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.project_key is null and p.owner is not null union all select p.target_parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.target_owner_required union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select p.parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.project_key is null and p.owner is not null union all select p.target_parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.target_owner_required union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select p.parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.project_key is null and p.owner is not null union all select p.target_parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.target_owner_required union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when not (not exists (select from public.going_plan_rows p where (p.run_id = t.run_id and p.plan = t.plan and p.row = t.row) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not exists (select from public.going_plan_rows p where (p.run_id = t.run_id and p.plan = t.plan and p.row = t.row) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null)) and not exists (select from public.going_plan_rows p where (p.run_id = t.run_id and p.plan = t.plan and p.row = t.row) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null)))) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row union all select unnest(t.copied_project_keys) as project union all select project from (select p.project_key as project from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row union all select unnest(p.target_project_keys) as project from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select p.parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.project_key is null and p.owner is not null union all select p.target_parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.target_owner_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select p.parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.project_key is null and p.owner is not null union all select p.target_parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.target_owner_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select p.parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.project_key is null and p.owner is not null union all select p.target_parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.target_owner_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one left join lateral (
+		select * from (select 0 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+else
+select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when not (not exists (select from public.going_plan_rows p where (p.run_id = t.run_id and p.plan = t.plan and p.row = t.row) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not exists (select from public.going_plan_rows p where (p.run_id = t.run_id and p.plan = t.plan and p.row = t.row) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null)) and not exists (select from public.going_plan_rows p where (p.run_id = t.run_id and p.plan = t.plan and p.row = t.row) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null)))) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one left join lateral (
+		select * from (select 0 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.going_plan_rows p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+end if;
+new.project_key := k.key_project_key;
+new.owner := k.key_owner;
+new.parties := k.key_parties;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.going_plan_landings_row_security_stamp() from public;
+create or replace trigger zz_row_security_stamp before insert or update on public.going_plan_landings for each row execute function public.going_plan_landings_row_security_stamp();
+alter table only "public"."going_plan_landings" enable row level security;
+create policy dispatch_row_security on "public"."going_plan_landings" to dispatch_app using (("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check (("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
+create policy dispatch_other_roles on "public"."going_plan_landings" using (not (select public.dispatch_request_role()));
 alter table "public"."going_plan_rows" add column if not exists "project_key" text;
 alter table "public"."going_plan_rows" add column if not exists "owner" text;
 alter table "public"."going_plan_rows" add column if not exists "parties" text[];
@@ -2816,6 +2871,66 @@ create or replace trigger zz_row_security_stamp before insert or update on publi
 alter table only "public"."going_request_posts" enable row level security;
 create policy dispatch_row_security on "public"."going_request_posts" to dispatch_app using ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
 create policy dispatch_other_roles on "public"."going_request_posts" using (not (select public.dispatch_request_role()));
+alter table "public"."going_request_sources" add column if not exists "project_key" text;
+alter table "public"."going_request_sources" add column if not exists "owner" text;
+alter table "public"."going_request_sources" add column if not exists "parties" text[];
+alter table "public"."going_request_sources" add column if not exists "target_project_keys" text[];
+alter table "public"."going_request_sources" add column if not exists "target_owner_required" boolean;
+alter table "public"."going_request_sources" add column if not exists "target_parties" text[];
+alter table "public"."going_request_sources" add column if not exists "reader_person" text;
+alter table "public"."going_request_sources" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
+alter table "public"."going_request_sources" add column if not exists copied_reader_people text[];
+create or replace function public.going_request_sources_row_security_stamp() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.going_request_sources; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := (new.request_id is distinct from old.request_id); copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
+t := new;
+perform 1 from public.going_requests p where p.id = t.request_id for key share;
+if (tg_op = 'INSERT' or replacing) and (true) and not found then
+  raise exception 'the named parent of going_request_sources is missing' using errcode = 'foreign_key_violation';
+end if;
+perform 1 from public.going_requests p where p.id = t.request_id for key share;
+if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
+  new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all select null::text as person where false) readers where person is not null order by person);
+end if;
+t := new;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when not (not exists (select from public.going_requests p where (p.id = t.request_id) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.going_requests p where p.id = t.request_id union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.going_requests p where p.id = t.request_id and p.target_owner_required union all select array['person:' || p.reader_person] as parties from public.going_requests p where p.id = t.request_id and p.reader_person is not null union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.going_requests p where p.id = t.request_id and p.target_owner_required union all select array['person:' || p.reader_person] as parties from public.going_requests p where p.id = t.request_id and p.reader_person is not null union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.going_requests p where p.id = t.request_id and p.target_owner_required union all select array['person:' || p.reader_person] as parties from public.going_requests p where p.id = t.request_id and p.reader_person is not null union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, (select case when count(distinct person) > 1 then '' else min(person) end from (select p.reader_person as person from public.going_requests p where p.id = t.request_id and p.reader_person is not null union all select p.reader_person as person from public.going_requests p where p.id = t.request_id and p.reader_person is not null union all select unnest(t.copied_reader_people) as person union all select person from (select null::text as person where false) source where t.copied_reader_people is null or array_position(t.copied_project_keys, null) is not null) readers) as key_reader_person from (values (0)) one left join lateral (
+		select * from (select 0 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.going_requests p where p.id = t.request_id) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+else
+select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when not (not exists (select from public.going_requests p where (p.id = t.request_id) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.going_requests p where p.id = t.request_id union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.going_requests p where p.id = t.request_id and p.target_owner_required union all select array['person:' || p.reader_person] as parties from public.going_requests p where p.id = t.request_id and p.reader_person is not null union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.going_requests p where p.id = t.request_id and p.target_owner_required union all select array['person:' || p.reader_person] as parties from public.going_requests p where p.id = t.request_id and p.reader_person is not null union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.going_requests p where p.id = t.request_id and p.target_owner_required union all select array['person:' || p.reader_person] as parties from public.going_requests p where p.id = t.request_id and p.reader_person is not null union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, (select case when count(distinct person) > 1 then '' else min(person) end from (select p.reader_person as person from public.going_requests p where p.id = t.request_id and p.reader_person is not null union all select p.reader_person as person from public.going_requests p where p.id = t.request_id and p.reader_person is not null union all select unnest(t.copied_reader_people) as person) readers) as key_reader_person from (values (0)) one left join lateral (
+		select * from (select 0 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.going_requests p where p.id = t.request_id) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+end if;
+new.project_key := k.key_project_key;
+new.owner := k.key_owner;
+new.parties := k.key_parties;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+new.reader_person := k.key_reader_person;
+return new;
+end
+$$;
+revoke all on function public.going_request_sources_row_security_stamp() from public;
+create or replace trigger zz_row_security_stamp before insert or update on public.going_request_sources for each row execute function public.going_request_sources_row_security_stamp();
+alter table only "public"."going_request_sources" enable row level security;
+create policy dispatch_row_security on "public"."going_request_sources" to dispatch_app using ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
+create policy dispatch_other_roles on "public"."going_request_sources" using (not (select public.dispatch_request_role()));
 alter table "public"."going_requests" add column if not exists "project_key" text;
 alter table "public"."going_requests" add column if not exists "owner" text;
 alter table "public"."going_requests" add column if not exists "parties" text[];
@@ -5304,6 +5419,30 @@ begin
 end
 $$;
 revoke all on function public.comments_watermark() from public;
+alter function public.comment_list_mark_scope(uuid[]) security definer;
+alter function public.comment_list_mark_scope(uuid[]) set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.comment_list_mark_scope(uuid[]) from public, dispatch_row_limited, dispatch_app;
+alter function public.comment_list_mark_below(uuid[]) security definer;
+alter function public.comment_list_mark_below(uuid[]) set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.comment_list_mark_below(uuid[]) from public, dispatch_row_limited, dispatch_app;
+alter function public.comment_list_mark_document(uuid,text) security definer;
+alter function public.comment_list_mark_document(uuid,text) set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.comment_list_mark_document(uuid,text) from public, dispatch_row_limited, dispatch_app;
+alter function public.comments_scope_marks() security definer;
+alter function public.comments_scope_marks() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.comments_scope_marks() from public, dispatch_row_limited, dispatch_app;
+alter function public.asks_scope_marks() security definer;
+alter function public.asks_scope_marks() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.asks_scope_marks() from public, dispatch_row_limited, dispatch_app;
+alter function public.messages_scope_marks() security definer;
+alter function public.messages_scope_marks() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.messages_scope_marks() from public, dispatch_row_limited, dispatch_app;
+alter function public.artifacts_scope_marks() security definer;
+alter function public.artifacts_scope_marks() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.artifacts_scope_marks() from public, dispatch_row_limited, dispatch_app;
+alter function public.graph_nodes_scope_marks() security definer;
+alter function public.graph_nodes_scope_marks() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.graph_nodes_scope_marks() from public, dispatch_row_limited, dispatch_app;
 create or replace function public.comment_side_table_watermark() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -5568,6 +5707,23 @@ end
 $$;
 revoke all on function public.events_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert or update on public.events for each row execute function public.events_row_security_propagate();
+create or replace function public.going_plan_rows_row_security_propagate() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+if tg_op = 'INSERT' then
+
+else
+  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties or old.target_project_keys is distinct from new.target_project_keys or old.target_owner_required is distinct from new.target_owner_required or old.target_parties is distinct from new.target_parties) then return null; end if;
+  perform 1 from public.going_plan_rows held where held.ctid = new.ctid for update;
+update public.going_plan_landings t set "project_key" = t."project_key" from (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row;
+update public.going_plan_landings t set "project_key" = t."project_key" from (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row;
+end if;
+
+return null;
+end
+$$;
+revoke all on function public.going_plan_rows_row_security_propagate() from public;
+create or replace trigger zz_row_security_propagate after insert or update on public.going_plan_rows for each row execute function public.going_plan_rows_row_security_propagate();
 create or replace function public.going_plans_row_security_propagate() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
@@ -5612,6 +5768,8 @@ else
 update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
 update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
 update public.going_request_posts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
+update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
+update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
 end if;
 
 return null;
@@ -5806,3 +5964,156 @@ end
 $$;
 revoke all on function public.search_text_versions_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert or update on public.search_text_versions for each row execute function public.search_text_versions_row_security_propagate();
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select ("project_key", "owner", "parties") on "public"."agent_sessions" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "reader_person", copied_reader_people) on "public"."answer_agreements" to dispatch_reader;
+    grant select ("project_key") on "public"."architecture_snapshots" to dispatch_reader;
+    grant select ("project_key") on "public"."architecture_sources" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."artifact_deletions" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."artifact_retirements" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project) on "public"."artifact_reviews" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."artifact_version_counts" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."artifact_version_forms" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project) on "public"."artifact_versions" to dispatch_reader;
+    grant select ("subject_project", "owner", "parties", writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project) on "public"."artifacts" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "reader_person", copied_reader_people) on "public"."ask_block_state" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "reader_person", copied_reader_people) on "public"."ask_block_texts" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "reader_person", copied_reader_people) on "public"."ask_blocks" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "reader_person", copied_reader_people) on "public"."ask_followers" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "reader_person", copied_reader_people) on "public"."ask_rewrites" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "reader_person", writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project, copied_reader_people) on "public"."asks" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties, writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project) on "public"."broadcasts" to dispatch_reader;
+    grant select ("project_key", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."check_result_retractions" to dispatch_reader;
+    grant select ("project_key", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."check_results" to dispatch_reader;
+    grant select ("project_key") on "public"."check_state_serials" to dispatch_reader;
+    grant select ("project_key", "target_project_key", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."check_state_sets" to dispatch_reader;
+    grant select ("project_key", "target_project_key", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."check_states" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."comment_block_state" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."comment_block_texts" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."comment_blocks" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."comment_deliveries" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."comment_fallback_copies" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."comment_list_marks" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."comment_mentions" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."comment_thread_follows" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."comment_watermarks" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project, copied_reader_people) on "public"."comments" to dispatch_reader;
+    grant select ("project_key") on "public"."component_depends" to dispatch_reader;
+    grant select ("project_key") on "public"."component_facts" to dispatch_reader;
+    grant select ("project_key") on "public"."components" to dispatch_reader;
+    grant select ("project") on "public"."core_outage_effects" to dispatch_reader;
+    grant select ("project") on "public"."core_outage_items" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project) on "public"."decision_keeps" to dispatch_reader;
+    grant select ("project", "owner", "parties", "reader_person", writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project, copied_reader_people) on "public"."definitions" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."delivery_intents" to dispatch_reader;
+    grant select ("project_key") on "public"."design_gate_changes" to dispatch_reader;
+    grant select ("project_key") on "public"."design_gate_publications" to dispatch_reader;
+    grant select ("project_key") on "public"."design_gates" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."doc_ask_block_authors" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."doc_checkpoints" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."doc_closed_edit_sources" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."doc_conditional_edit_queue" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."doc_guarded_ranges" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."doc_pending_authors" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."doc_refused_clients" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."doc_retired_clients" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."doc_snapshots" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."doc_updates" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."document_block_texts" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."document_block_versions" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."document_blocks" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."document_edit_notices" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."document_indexed_versions" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."document_search" to dispatch_reader;
+    grant select ("project_key") on "public"."embedding_issue_sources" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."embedding_window_states" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."embeddings" to dispatch_reader;
+    grant select ("project_key") on "public"."event_write_ids" to dispatch_reader;
+    grant select ("subject_project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project, copied_reader_people) on "public"."events" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."file_text" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."going_events" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."going_plan_landings" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."going_plan_rows" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."going_plans" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."going_request_posts" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."going_request_sources" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project, copied_reader_people) on "public"."going_requests" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."going_run_events" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."going_run_steps" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties, writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project) on "public"."going_runs" to dispatch_reader;
+    grant select ("project_key") on "public"."handoffs" to dispatch_reader;
+    grant select ("project_key") on "public"."issue_component_members" to dispatch_reader;
+    grant select ("project_key") on "public"."issue_components" to dispatch_reader;
+    grant select ("project_key") on "public"."issue_external_links" to dispatch_reader;
+    grant select ("project_key", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."issue_facts" to dispatch_reader;
+    grant select ("project_key", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."issue_filings" to dispatch_reader;
+    grant select ("project_key", "target_project_key", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."issue_links" to dispatch_reader;
+    grant select ("project_key") on "public"."issue_role_holders" to dispatch_reader;
+    grant select ("project_key") on "public"."issue_role_session_holders" to dispatch_reader;
+    grant select ("project_key") on "public"."issue_sessions" to dispatch_reader;
+    grant select ("project_key") on "public"."issue_task_progress_rules" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."item_person_mentions" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."kept_delivery_expiries" to dispatch_reader;
+    grant select ("project") on "public"."legion_current" to dispatch_reader;
+    grant select ("project") on "public"."legion_event_cursors" to dispatch_reader;
+    grant select ("project") on "public"."legion_event_parts" to dispatch_reader;
+    grant select ("project") on "public"."legion_observations" to dispatch_reader;
+    grant select ("project") on "public"."legion_reads" to dispatch_reader;
+    grant select ("project") on "public"."legion_settings" to dispatch_reader;
+    grant select ("project_key") on "public"."meaning_vectors" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."message_block_state" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."message_blocks" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."message_deliveries" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."message_send_request_keys" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties, writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project) on "public"."messages" to dispatch_reader;
+    grant select ("project_key") on "public"."near_copy_checks" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."outbox_role_copy_expiries" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."podview_metric_cache" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."post_body_history" to dispatch_reader;
+    grant select ("project_key") on "public"."project_access" to dispatch_reader;
+    grant select ("project_key", "reader_person", copied_reader_people) on "public"."project_access_changes" to dispatch_reader;
+    grant select ("project_key") on "public"."project_controllers" to dispatch_reader;
+    grant select ("project_key") on "public"."project_privacy_acks" to dispatch_reader;
+    grant select ("project_key") on "public"."project_privacy_preparations" to dispatch_reader;
+    grant select ("project_key") on "public"."project_rank_orders" to dispatch_reader;
+    grant select ("project_key") on "public"."project_role_holder_marks" to dispatch_reader;
+    grant select ("key") on "public"."projects" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "reader_person", copied_reader_people) on "public"."push_waits" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."question_document_revisions" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."question_owner_revisions" to dispatch_reader;
+    grant select ("project_key") on "public"."question_project_revisions" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."question_version_revisions" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."reference_excerpt_freshness" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."reference_excerpt_owed" to dispatch_reader;
+    grant select ("project_key") on "public"."related_checks" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."request_key_steps" to dispatch_reader;
+    grant select ("subject_project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."request_keys" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."route_roster" to dispatch_reader;
+    grant select ("project_key") on "public"."search_coverage_issues" to dispatch_reader;
+    grant select ("subject_project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."search_items" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "reader_person", copied_reader_people) on "public"."search_term_queue" to dispatch_reader;
+    grant select ("project_key") on "public"."search_term_stats" to dispatch_reader;
+    grant select ("project_key") on "public"."search_term_totals" to dispatch_reader;
+    grant select ("project_key") on "public"."search_text_versions" to dispatch_reader;
+    grant select ("project_key") on "public"."search_text_versions_spec" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."session_owners" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project) on "public"."session_titles" to dispatch_reader;
+    grant select ("project_key") on "public"."spec_check_results" to dispatch_reader;
+    grant select ("project_key") on "public"."spec_check_run_reads" to dispatch_reader;
+    grant select ("project_key") on "public"."spec_sources" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."user_agent_pin" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."user_agent_read" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."user_agent_reply_read" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."user_agent_state" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."user_agent_thread_dismissed" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."user_ask_snooze" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project) on "public"."user_document_reads" to dispatch_reader;
+    grant select ("project_key") on "public"."user_issue_state" to dispatch_reader;
+    grant select ("subject_project", "owner", "parties", "reader_person", copied_reader_people) on "public"."user_threads" to dispatch_reader;
+    grant select ("project", "owner", "parties", "reader_person", copied_reader_people) on "public"."word_questions" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."write_suggestions" to dispatch_reader;
+  end if;
+end
+$$;

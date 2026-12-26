@@ -190,13 +190,13 @@ func contentPolicyDifferences(ctx context.Context, tx pgx.Tx, name string, polic
 		if policy.Permissive {
 			mode = "permissive"
 		}
-		statement := "create policy "+pgx.Identifier{policy.Name}.Sanitize()+" on "+normalized+
-			" as "+mode+" for "+policy.Command+" to "+strings.Join(roles, ", ")
+		statement := "create policy " + pgx.Identifier{policy.Name}.Sanitize() + " on " + normalized +
+			" as " + mode + " for " + policy.Command + " to " + strings.Join(roles, ", ")
 		if policy.Using != "" {
-			statement += " using ("+policy.Using+")"
+			statement += " using (" + policy.Using + ")"
 		}
 		if policy.WithCheck != "" {
-			statement += " with check ("+policy.WithCheck+")"
+			statement += " with check (" + policy.WithCheck + ")"
 		}
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			return nil, fmt.Errorf("normalize canonical %s policy %s: %w", name, policy.Name, err)
@@ -265,7 +265,7 @@ func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[str
 	}
 	type viewConsumer struct {
 		Name, Source string
-		Invoker bool
+		Invoker      bool
 	}
 	consumers, err := pgx.CollectRows(views, pgx.RowToStructByPos[viewConsumer])
 	if err != nil {
@@ -429,8 +429,8 @@ func TestMigratedContentRawRequestRoleFailsClosedAndUsesPersonParties(t *testing
 	}
 	for _, row := range []struct {
 		person string
-		open bool
-		want int
+		open   bool
+		want   int
 	}{{"", false, 0}, {"carol", false, 1}, {"dave", false, 1}, {"other", false, 0}, {"other", true, 1}} {
 		if got := read(row.person, row.open); got != row.want {
 			t.Errorf("person %q full=%t reads %d rows, want %d", row.person, row.open, got, row.want)

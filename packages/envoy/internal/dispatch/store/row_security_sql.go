@@ -21,10 +21,10 @@ type RowSecurityColumn struct {
 // RowSecurityViewer names SQL expressions yielding projects, full membership, and person parties.
 type RowSecurityViewer struct {
 	Projects string
-	Open string
-	Parties string
-	Person string
-	Session string
+	Open     string
+	Parties  string
+	Person   string
+	Session  string
 	// Anonymous excludes caller-owned search history without requiring owner-run helper privileges.
 	Anonymous bool
 }
@@ -118,10 +118,10 @@ func searchRecordPredicate(alias string, viewer RowSecurityViewer) string {
 		session = "null::text"
 	}
 	filter, truncated, maker, makerProject := column("filter_project_keys"), column("filter_projects_truncated"), column("maker_key"), column("maker_project_key")
-	return "case when "+filter+" is null or "+truncated+" is null or "+maker+" is null then ("+viewer.Open+") else "+
-		filter+" <@ ("+viewer.Projects+")::text[] and (cardinality("+filter+") > 0 or ("+viewer.Open+")) and (not "+truncated+" or (select public.dispatch_projects_cover_all(("+viewer.Projects+")::text[]))) and "+
-		"(case when ("+viewer.Open+") then "+maker+" not like 'session:%' or "+makerProject+" is null or "+makerProject+" = any(("+viewer.Projects+")::text[]) else "+
-		maker+" = 'person:' || ("+person+") or "+maker+" = 'session:' || ("+session+") end) end"
+	return "case when " + filter + " is null or " + truncated + " is null or " + maker + " is null then (" + viewer.Open + ") else " +
+		filter + " <@ (" + viewer.Projects + ")::text[] and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (not " + truncated + " or (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))) and " +
+		"(case when (" + viewer.Open + ") then " + maker + " not like 'session:%' or " + makerProject + " is null or " + makerProject + " = any((" + viewer.Projects + ")::text[]) else " +
+		maker + " = 'person:' || (" + person + ") or " + maker + " = 'session:' || (" + session + ") end) end"
 }
 
 // RowSecuritySearchPoliciesSQL renders fixed policies for the specialized search record tables.
@@ -205,16 +205,17 @@ func RowSecurityWriterSource(classes RowSecurityList, name string) (writerDecide
 	if len(parents) != 0 {
 		writerDecides = strings.Join(parents, " and ")
 	}
-	return writerDecides, "(select writer.project_key from "+classes.writerKeys(name)+" writer)", nil
+	return writerDecides, "(select writer.project_key from " + classes.writerKeys(name) + " writer)", nil
 }
 
-// RowSecuritySQL renders fixed migration SQL for stamping, live propagation and request policies.
+// RowSecuritySQL renders fixed migration SQL for stamping, propagation, request policies and named read-role grants.
 // It executes no SQL and installs no constraint or foreign key on unfilled rows.
 func RowSecuritySQL(classes RowSecurityList, tables []string) (string, error) {
 	names := slices.Clone(tables)
 	slices.Sort(names)
 	names = slices.Compact(names)
 	var sql strings.Builder
+	var readerGrants strings.Builder
 	for _, name := range names {
 		table, found := classes[name]
 		if !found {
@@ -229,18 +230,28 @@ func RowSecuritySQL(classes RowSecurityList, tables []string) (string, error) {
 			continue
 		}
 		if table.Keyed() && table.PartitionOf == "" {
-			for _, column := range RowSecurityColumns(classes, name) {
-				fmt.Fprintf(&sql, "alter table %s add column if not exists %s %s;\n", relation, pgx.Identifier{column.Name}.Sanitize(), column.Type)
+			readerGrants.WriteString("    grant select (")
+			for i, column := range RowSecurityColumns(classes, name) {
+				columnName := pgx.Identifier{column.Name}.Sanitize()
+				fmt.Fprintf(&sql, "alter table %s add column if not exists %s %s;\n", relation, columnName, column.Type)
+				if i != 0 {
+					readerGrants.WriteString(", ")
+				}
+				readerGrants.WriteString(columnName)
 			}
 			if table.HasTargets() {
 				fmt.Fprintf(&sql, "alter table %s add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];\n", relation)
+				readerGrants.WriteString(", copied_project_keys, copied_owner_required, copied_parties")
 			}
 			if table.Writer {
 				fmt.Fprintf(&sql, "alter table %s add column if not exists writer_project text, add column if not exists writer_person text, add column if not exists writer_recorded boolean, add column if not exists writer_decides boolean, add column if not exists writer_project_known boolean, add column if not exists writer_origin text, add column if not exists recipient_project text;\n", relation)
+				readerGrants.WriteString(", writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project")
 			}
 			if table.Reader {
 				fmt.Fprintf(&sql, "alter table %s add column if not exists copied_reader_people text[];\n", relation)
+				readerGrants.WriteString(", copied_reader_people")
 			}
+			fmt.Fprintf(&readerGrants, ") on %s to dispatch_reader;\n", relation)
 			if len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.Source || table.HasTargets() || table.Reader {
 				stamp, err := classes.stampSQL(name)
 				if err != nil {
@@ -251,8 +262,8 @@ func RowSecuritySQL(classes RowSecurityList, tables []string) (string, error) {
 		}
 		predicate, err := RowSecurityPredicate(classes, name, "", RowSecurityViewer{
 			Projects: "(select public.dispatch_viewer_projects())",
-			Open: "(select public.dispatch_viewer_open())",
-			Parties: "(select public.dispatch_viewer_parties())",
+			Open:     "(select public.dispatch_viewer_open())",
+			Parties:  "(select public.dispatch_viewer_parties())",
 		})
 		if err != nil {
 			return "", err
@@ -263,8 +274,8 @@ func RowSecuritySQL(classes RowSecurityList, tables []string) (string, error) {
 		if name == "search_items" {
 			source, err := RowSecuritySourcePredicate(classes, name, "s", RowSecurityViewer{
 				Projects: "(select public.dispatch_viewer_projects())",
-				Open: "(select public.dispatch_viewer_open())",
-				Parties: "(select public.dispatch_viewer_parties())",
+				Open:     "(select public.dispatch_viewer_open())",
+				Parties:  "(select public.dispatch_viewer_parties())",
 			})
 			if err != nil {
 				return "", err
@@ -285,6 +296,11 @@ func RowSecuritySQL(classes RowSecurityList, tables []string) (string, error) {
 			return "", err
 		}
 		sql.WriteString(propagate)
+	}
+	if readerGrants.Len() != 0 {
+		sql.WriteString("do $$\nbegin\n  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then\n")
+		sql.WriteString(readerGrants.String())
+		sql.WriteString("  end if;\nend\n$$;\n")
 	}
 	return sql.String(), nil
 }

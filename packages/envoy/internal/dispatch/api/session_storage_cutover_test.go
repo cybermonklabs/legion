@@ -55,7 +55,7 @@ var sessionStorageCompatibilityFor10022 = []sessionStorageCompatibility{
 		tables:   []string{"public.route_roster_session_projects", "public.session_reached_projects"},
 		oldBuildUses: map[string]string{
 			"public.route_roster_session_projects": "access/access.go:309-356 RosterSessionsSQL and api/agents.go:253-258 ownedPodSessionsStatement directly read the latest projection, outside either replaced visibility function",
-			"public.session_reached_projects":     "api/agents.go:253-258 ownedPodSessionsStatement rejects any reached pair after a private-project listener list narrows, even with no written pair and a trusted own-pod binding",
+			"public.session_reached_projects":      "api/agents.go:253-258 ownedPodSessionsStatement rejects any reached pair after a private-project listener list narrows, even with no written pair and a trusted own-pod binding",
 		},
 	},
 	{
@@ -64,7 +64,7 @@ var sessionStorageCompatibilityFor10022 = []sessionStorageCompatibility{
 		tables:   []string{"public.route_roster_session_projects", "public.session_reached_projects"},
 		oldBuildUses: map[string]string{
 			"public.route_roster_session_projects": "the trigger reads listed sessions at a public-to-private switch to preserve reached evidence before a later listener list narrows",
-			"public.session_reached_projects":     "api/agents.go:253-258 ownedPodSessionsStatement directly rejects reached evidence; a project listed while public has no reached pair until this visibility-change trigger writes it",
+			"public.session_reached_projects":      "api/agents.go:253-258 ownedPodSessionsStatement directly rejects reached evidence; a project listed while public has no reached pair until this visibility-change trigger writes it",
 		},
 	},
 }

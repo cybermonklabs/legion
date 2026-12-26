@@ -71,7 +71,7 @@ func TestContentRequiredParentsRejectOwnerInsertsAndSourceReplacements(t *testin
 		},
 		{
 			table: "embedding_issue_sources", project: "SEEDA",
-			insert: `insert into embedding_issue_sources (key, source) values ($1, 'required parent source')`,
+			insert:  `insert into embedding_issue_sources (key, source) values ($1, 'required parent source')`,
 			sources: []source{{"key", "KEYCASE-1", "KEYCASE-2", "MISSING-REQUIRED"}},
 		},
 		{
@@ -82,7 +82,7 @@ func TestContentRequiredParentsRejectOwnerInsertsAndSourceReplacements(t *testin
 		},
 		{
 			table: "issue_facts", project: "ALPHA",
-			insert: `insert into issue_facts (project_key, issue_key) values ('ALPHA', $1)`,
+			insert:  `insert into issue_facts (project_key, issue_key) values ('ALPHA', $1)`,
 			sources: []source{issueSource},
 		},
 		{
@@ -93,22 +93,22 @@ func TestContentRequiredParentsRejectOwnerInsertsAndSourceReplacements(t *testin
 		},
 		{
 			table: "message_send_request_keys", project: "SEEDA",
-			insert: `insert into message_send_request_keys (message_id, send_request_key) values ($1, 'required-parent-key')`,
+			insert:  `insert into message_send_request_keys (message_id, send_request_key) values ($1, 'required-parent-key')`,
 			sources: []source{messageSource},
 		},
 		{
 			table: "reference_excerpt_freshness", project: "SEEDA",
-			insert: `insert into reference_excerpt_freshness (artifact_id, version) values ($1, 1)`,
+			insert:  `insert into reference_excerpt_freshness (artifact_id, version) values ($1, 1)`,
 			sources: []source{documentSource},
 		},
 		{
 			table: "reference_excerpt_owed", project: "SEEDA",
-			insert: `insert into reference_excerpt_owed (artifact_id, version) values ($1, 1)`,
+			insert:  `insert into reference_excerpt_owed (artifact_id, version) values ($1, 1)`,
 			sources: []source{documentSource},
 		},
 		{
 			table: "user_agent_thread_dismissed", project: "SEEDA",
-			insert: `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('carol', $1, now())`,
+			insert:  `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('carol', $1, now())`,
 			sources: []source{messageSource},
 		},
 	} {

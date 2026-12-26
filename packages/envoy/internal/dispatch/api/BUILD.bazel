@@ -154,6 +154,7 @@ NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_dat
 DISPATCH_CLI = [
     "TestAReadingIsAChildNodeOfTheDecisionItReads",
     "TestNodeReadDescendantPlanIntegration",
+    "TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch",
 ]
 
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
@@ -193,29 +194,43 @@ BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
 ]
 
+ISSUE_SURFACE_GROUPS = {
+    "api_issue_surface_test": ["TestIssueSurfaceHidesUnseenIssuesUnderRLS"],
+    "api_issue_write_refusals_test": [
+        "TestForeignChildRefusalHidesPrivateKeysFromViewerWithoutProject",
+        "TestIssueWriteBodyTargetsStayMissingBeforeOtherInvalidFields",
+        "TestIssueWriteOwnerRulesAreRequired",
+        "TestIssueWriteSurfaceHidesUnseenTargetsUnderRLS",
+    ],
+    "api_issue_ancestor_events_test": ["TestIssueAndClaimWriteEventsKeepTheWholeHiddenAncestorChain"],
+    "api_issue_stored_inheritance_test": ["TestIssueWriterVisibilityDoesNotChangeStoredInheritance"],
+    "api_issue_owner_effects_test": [
+        "TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers",
+        "TestIssueOwnerOperationsPreserveHiddenChecksAndEffects",
+        "TestIssueRankMovesKeepHiddenGlobalNeighboursAndTiedRows",
+        "TestListedIssueCloseKeepsItsAdmittedPrechecks",
+        "TestNewIssueRankCountsVisibleDescendantsAcrossAHiddenBranch",
+        "TestStatusChangeConflictsAndCascadesProjectHiddenBranches",
+        "TestStatusChangeReplayProjectsRelationshipsWithTheCurrentViewer",
+    ],
+    "api_issue_read_inheritance_test": [
+        "TestARowSecurityRefusalAnswersAsAMissingRow",
+        "TestIssueAdvancesKeepHiddenInheritanceUnderRLS",
+        "TestIssueHistoryKeepsHiddenInheritanceUnderRLS",
+        "TestIssueMapLinksHaveTwoVisibleEnds",
+        "TestIssueProjectionPreservesTheCallersRelationshipSlices",
+    ],
+    "api_issue_kept_relationships_test": ["TestKeptIssueRepliesFilterRelationshipsMadePrivate"],
+    "api_issue_kept_projection_test": [
+        "TestKeptIssueRepliesOmitUnverifiedRelationshipArrays",
+        "TestKeptStatusChangeRepliesOmitChildrenMadePrivate",
+    ],
+}
+
 ISSUE_SURFACE = [
-    "TestARowSecurityRefusalAnswersAsAMissingRow",
-    "TestForeignChildRefusalHidesPrivateKeysFromViewerWithoutProject",
-    "TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers",
-    "TestIssueAdvancesKeepHiddenInheritanceUnderRLS",
-    "TestIssueAndClaimWriteEventsKeepTheWholeHiddenAncestorChain",
-    "TestIssueHistoryKeepsHiddenInheritanceUnderRLS",
-    "TestIssueMapLinksHaveTwoVisibleEnds",
-    "TestIssueOwnerOperationsPreserveHiddenChecksAndEffects",
-    "TestIssueProjectionPreservesTheCallersRelationshipSlices",
-    "TestIssueRankMovesKeepHiddenGlobalNeighboursAndTiedRows",
-    "TestIssueSurfaceHidesUnseenIssuesUnderRLS",
-    "TestIssueWriteBodyTargetsStayMissingBeforeOtherInvalidFields",
-    "TestIssueWriteOwnerRulesAreRequired",
-    "TestIssueWriteSurfaceHidesUnseenTargetsUnderRLS",
-    "TestIssueWriterVisibilityDoesNotChangeStoredInheritance",
-    "TestKeptIssueRepliesFilterRelationshipsMadePrivate",
-    "TestKeptIssueRepliesOmitUnverifiedRelationshipArrays",
-    "TestKeptStatusChangeRepliesOmitChildrenMadePrivate",
-    "TestListedIssueCloseKeepsItsAdmittedPrechecks",
-    "TestNewIssueRankCountsVisibleDescendantsAcrossAHiddenBranch",
-    "TestStatusChangeConflictsAndCascadesProjectHiddenBranches",
-    "TestStatusChangeReplayProjectsRelationshipsWithTheCurrentViewer",
+    test
+    for tests in ISSUE_SURFACE_GROUPS.values()
+    for test in tests
 ]
 
 ISSUE_SNAPSHOT = [
@@ -395,8 +410,6 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/cmd/dispatch:tree",  # keep
-        "//packages/envoy/internal/dispatch:tree",  # keep
         "//packages/contracts:files_fixtures_dispatch_api_all",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
@@ -424,6 +437,8 @@ go_test(
         "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
+        "//packages/envoy/cmd/dispatch:tree",  # keep
+        "//packages/envoy/internal/dispatch:tree",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
@@ -594,7 +609,6 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
@@ -652,11 +666,13 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
     ],
@@ -713,8 +729,7 @@ go_test_part(
         shared = True,
         tags = _API_PART_TAGS,
     )
-    for name, tests in [
-        ("api_issue_surface_test", ISSUE_SURFACE),
+    for name, tests in ISSUE_SURFACE_GROUPS.items() + [
         ("api_issue_snapshot_test", ISSUE_SNAPSHOT),
     ] + REQUEST_COMPATIBILITY.items()
 ]
@@ -760,6 +775,7 @@ go_test_part(
     tools = [
         "bun",
         "bun_checkout",
+        "git",
         "source_tree",
     ],
 )

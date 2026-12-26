@@ -187,7 +187,7 @@ func (s *Service) capturePendingAuthors(ctx context.Context, tx pgx.Tx, room str
 	if err != nil {
 		return authorCapture{}, err
 	}
-	durableLatest, err := readLastPerson(ctx, tx, room)
+	durableLatest, err := transactionLastPerson(ctx, tx, room)
 	if err != nil {
 		return authorCapture{}, err
 	}
@@ -395,12 +395,28 @@ func updateOwedStatement(room string, owed owedUpdates) (writeStatement, error) 
 	return settlementPendingStatement([]string{room}, owed.lastActor, owed.credited, true, owed.person, owed.setPerson)
 }
 
+func queueOwedUpdates(ctx context.Context, tx pgx.Tx, plan *appendPlan, room string, owed owedUpdates) error {
+	return queueSettlementPending(ctx, tx, plan, []string{room}, owed.lastActor, owed.credited, true, owed.person, owed.setPerson)
+}
+
 func markSettlementPending(ctx context.Context, tx pgx.Tx, rooms []string, lastActor *model.Actor, setLastActor, updateMarkedAt bool, person *model.Actor, setPerson bool) error {
+	var plan appendPlan
+	if err := queueSettlementPending(ctx, tx, &plan, rooms, lastActor, setLastActor, updateMarkedAt, person, setPerson); err != nil {
+		return err
+	}
+	return plan.send(ctx, tx)
+}
+
+func queueSettlementPending(ctx context.Context, tx pgx.Tx, plan *appendPlan, rooms []string, lastActor *model.Actor, setLastActor, updateMarkedAt bool, person *model.Actor, setPerson bool) error {
 	statement, err := settlementPendingStatement(rooms, lastActor, setLastActor, updateMarkedAt, person, setPerson)
 	if err != nil {
 		return err
 	}
-	return statement.write(ctx, tx)
+	plan.add(statement)
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		ledger.queuedOwedRows(rooms, lastActor, setLastActor, person, setPerson)
+	}
+	return nil
 }
 
 func latestPersonOf(sender *model.Actor, creditsPerson bool) (person *model.Actor, set bool) {
@@ -442,6 +458,18 @@ func settlementPendingStatement(rooms []string, lastActor *model.Actor, setLastA
 	}, nil
 }
 
+type queuedOwedRow struct {
+	sourceSet, personSet bool
+	source, person       *model.Actor
+}
+
+func queuedOwedRowOf(ctx context.Context, tx pgx.Tx, room string) queuedOwedRow {
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		return ledger.owedRows[room]
+	}
+	return queuedOwedRow{}
+}
+
 func encodeActor(actor *model.Actor) (any, error) {
 	if actor == nil {
 		return nil, nil
@@ -473,6 +501,13 @@ func readLastPerson(ctx context.Context, q store.Queryer, room string) (*model.A
 	return &actor, nil
 }
 
+func transactionLastPerson(ctx context.Context, tx pgx.Tx, room string) (*model.Actor, error) {
+	if queued := queuedOwedRowOf(ctx, tx, room); queued.personSet {
+		return queued.person, nil
+	}
+	return readLastPerson(ctx, tx, room)
+}
+
 func readOwedSettlement(ctx context.Context, q store.Queryer, room string) (owed bool, lastActor *model.Actor, err error) {
 	var encoded []byte
 	err = readWorkMarkers(ctx, q, func(markers store.Queryer) error {
@@ -496,19 +531,15 @@ func readOwedSettlement(ctx context.Context, q store.Queryer, room string) (owed
 	return true, &actor, nil
 }
 
-func readSettlementEditSource(ctx context.Context, q store.Queryer, room string) (recorded *model.Actor, kept bool, err error) {
+func readSettlementEditSource(ctx context.Context, tx pgx.Tx, room string) (recorded *model.Actor, kept bool, err error) {
+	queued := queuedOwedRowOf(ctx, tx, room)
+	source, err := encodeActor(queued.source)
+	if err != nil {
+		return nil, false, fmt.Errorf("encode the document's queued edit source: %w", err)
+	}
 	var encoded []byte
-	err = readWorkMarkers(ctx, q, func(markers store.Queryer) error {
-		return markers.QueryRow(ctx, `
-			select source, coalesce(source = kept, false)
-			from (
-				select case when p.artifact_id is not null then p.last_actor else k.last_actor end as source,
-					k.last_actor as kept
-				from (select $1::uuid as artifact_id) owed
-					left join doc_settlements_pending p on p.artifact_id = owed.artifact_id
-					left join doc_closed_edit_sources k on k.artifact_id = owed.artifact_id
-			) edit_source
-		`, room).Scan(&encoded, &kept)
+	err = readWorkMarkers(ctx, tx, func(markers store.Queryer) error {
+		return markers.QueryRow(ctx, settlementEditSourceQuery, room, source, queued.sourceSet).Scan(&encoded, &kept)
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("read the document's latest edit source: %w", err)
@@ -522,6 +553,17 @@ func readSettlementEditSource(ctx context.Context, q store.Queryer, room string)
 	}
 	return &actor, kept, nil
 }
+
+const settlementEditSourceQuery = `
+	select source.last_actor, coalesce(source.last_actor = kept.last_actor, false)
+	from (select $1::uuid as id) document
+		left join doc_settlements_pending p on p.artifact_id = document.id
+		left join doc_closed_edit_sources kept on kept.artifact_id = document.id
+		cross join lateral (select case
+			when $3::boolean then $2::jsonb
+			when p.artifact_id is not null then p.last_actor
+			else kept.last_actor
+		end as last_actor) source`
 
 type settlementRowFacts struct {
 	present   bool

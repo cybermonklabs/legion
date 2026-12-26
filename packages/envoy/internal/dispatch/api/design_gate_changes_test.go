@@ -244,12 +244,12 @@ func TestDesignGateWritesAndReadsHidePrivateIssueMetadata(t *testing.T) {
 	for _, key := range []string{visible, hidden} {
 		requireTaken(t, "publish the issue's design gate", rig.asPerson(t, http.MethodPut,
 			"/api/v1/issues/"+key+"/design-gates", map[string]any{
-				"gates": []map[string]any{{"step": "spec", "artifact_id": key+"-gate-marker"}},
+				"gates": []map[string]any{{"step": "spec", "artifact_id": key + "-gate-marker"}},
 			}), http.StatusOK)
 	}
 	rig.makePrivate(t)
 	for _, version := range []string{"v1", "v2"} {
-		path := "/api/"+version+"/issues/"+hidden
+		path := "/api/" + version + "/issues/" + hidden
 		inside := rig.asPerson(t, http.MethodGet, path, nil)
 		requireTaken(t, "owner reads gated issue", inside, http.StatusOK)
 		if version == "v1" && !strings.Contains(inside.Body.String(), hidden+"-gate-marker") {
@@ -264,7 +264,7 @@ func TestDesignGateWritesAndReadsHidePrivateIssueMetadata(t *testing.T) {
 		{http.MethodPut, "/api/v1/issues/%s/design-gates", "gates"},
 		{http.MethodPatch, "/api/v2/issues/%s", "design_gates"},
 	} {
-		for _, raw := range []string{`{`, `{"`+route.field+`":[{"step":"invalid","artifact_id":""}]}`} {
+		for _, raw := range []string{`{`, `{"` + route.field + `":[{"step":"invalid","artifact_id":""}]}`} {
 			send := func(key string) *httptest.ResponseRecorder {
 				request := httptest.NewRequest(route.method, strings.Replace(route.path, "%s", key, 1), strings.NewReader(raw))
 				request.RemoteAddr = brokerTestAddress
@@ -281,7 +281,7 @@ func TestDesignGateWritesAndReadsHidePrivateIssueMetadata(t *testing.T) {
 		}
 		requireTaken(t, "write a visible gate beside an unrelated private project", dispatchRequest(t, rig.handler,
 			route.method, strings.Replace(route.path, "%s", visible, 1),
-			map[string]any{route.field: []map[string]any{{"step": "spec", "artifact_id": visible+"-new-gate-marker"}}},
+			map[string]any{route.field: []map[string]any{{"step": "spec", "artifact_id": visible + "-new-gate-marker"}}},
 			snapshotReader), http.StatusOK)
 	}
 }

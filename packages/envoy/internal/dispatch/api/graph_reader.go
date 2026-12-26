@@ -173,14 +173,14 @@ type requestViewerKey struct{}
 
 type lazyViewer struct {
 	snapshot bool
-	caller model.Actor
-	held   bool
-	once   sync.Once
-	read   atomic.Bool
-	viewer model.Viewer
-	err    error
-	hold   atomic.Pointer[model.Viewer]
-	listed atomic.Pointer[string]
+	caller   model.Actor
+	held     bool
+	once     sync.Once
+	read     atomic.Bool
+	viewer   model.Viewer
+	err      error
+	hold     atomic.Pointer[model.Viewer]
+	listed   atomic.Pointer[string]
 
 	prepared, preparedHold atomic.Pointer[store.PreparedViewer]
 }

@@ -100,9 +100,9 @@ func TestRestoredProjectMetadataRowsRunUnderDispatchApp(t *testing.T) {
 	f.makePrivate(t, "HIDDEN")
 	requests := storetest.Request(t, f.database)
 	for _, c := range []struct {
-		name string
+		name   string
 		viewer store.Viewer
-		want []string
+		want   []string
 	}{
 		{"partial", store.Viewer{Open: true, Sees: []string{"ALLOWED"}}, []string{"ALLOWED"}},
 		{"authorized", store.Viewer{Open: true, Sees: []string{"ALLOWED", "HIDDEN"}}, []string{"ALLOWED", "HIDDEN"}},
@@ -111,7 +111,9 @@ func TestRestoredProjectMetadataRowsRunUnderDispatchApp(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := store.WithViewer(t.Context(), c.viewer)
 			tx, err := requests.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			defer tx.Rollback(ctx)
 			var role string
 			if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
@@ -119,9 +121,13 @@ func TestRestoredProjectMetadataRowsRunUnderDispatchApp(t *testing.T) {
 			}
 			for _, table := range []string{"projects", "project_access", "project_access_changes", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks"} {
 				key := "project_key"
-				if table == "projects" { key = "key" }
+				if table == "projects" {
+					key = "key"
+				}
 				rows, err := tx.Query(ctx, `select distinct `+pgx.Identifier{key}.Sanitize()+` from `+pgx.Identifier{table}.Sanitize()+` where `+pgx.Identifier{key}.Sanitize()+` in ('ALLOWED', 'HIDDEN') order by 1`)
-				if err != nil { t.Fatalf("read %s: %v", table, err) }
+				if err != nil {
+					t.Fatalf("read %s: %v", table, err)
+				}
 				got, err := pgx.CollectRows(rows, pgx.RowTo[string])
 				if err != nil || !slices.Equal(got, c.want) {
 					t.Errorf("dispatch_app %s as %s = %v (%v), want %v", table, c.name, got, err, c.want)
@@ -143,7 +149,9 @@ func TestProjectMetadataHiddenTargetsMatchMissingBeforeMalformedKeyedBodies(t *t
 		{http.MethodPut, "/default-assignee"},
 	} {
 		for _, version := range []string{"v1", "v2"} {
-			if version == "v2" && c.suffix == "/default-assignee" { continue }
+			if version == "v2" && c.suffix == "/default-assignee" {
+				continue
+			}
 			t.Run(version+"/"+c.method+c.suffix, func(t *testing.T) {
 				send := func(key string) *httptest.ResponseRecorder {
 					r := httptest.NewRequest(c.method, "/api/"+version+"/projects/"+key+c.suffix, strings.NewReader(`{`))
@@ -186,22 +194,37 @@ func TestControllerSnapshotConsumesItsBoundaryViewerExactlyOnce(t *testing.T) {
 	}
 	request := withPerson(brokerRequest(t, http.MethodGet, controllerAPIPath(brokerTestProject), nil, "", ""), brokerTestPerson)
 	actor, _, err := rig.served.optionalActor(request)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := withRequestViewer(rig.served.requestContext(t.Context()), actor)
-	if _, err := rig.served.requestViewer(ctx); err != nil { t.Fatal(err) }
+	if _, err := rig.served.requestViewer(ctx); err != nil {
+		t.Fatal(err)
+	}
 	before = hook.reads.Load()
 	tx, err := rig.served.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer tx.Rollback(ctx)
 	for range 2 {
 		var viewer model.Viewer
 		ctx, viewer, err = snapshotViewerOf(ctx, tx)
-		if err != nil || !slices.Contains(viewer.Sees, brokerTestProject) { t.Fatalf("boundary viewer: %+v (%v)", viewer, err) }
+		if err != nil || !slices.Contains(viewer.Sees, brokerTestProject) {
+			t.Fatalf("boundary viewer: %+v (%v)", viewer, err)
+		}
 	}
-	if reads := hook.reads.Load()-before; reads != 1 { t.Fatalf("consuming one snapshot resolved grants %d times, want 1", reads) }
+	if reads := hook.reads.Load() - before; reads != 1 {
+		t.Fatalf("consuming one snapshot resolved grants %d times, want 1", reads)
+	}
 	state, err := readProjectController(ctx, tx, brokerTestProject)
-	if err != nil || state.Session == nil || *state.Session != "controller-before-revoke" { t.Fatalf("authorized stored controller: %+v (%v)", state, err) }
-	if _, err := access.Resolve(ctx, tx, actor); err != nil { t.Fatal(err) }
-	if reads := hook.reads.Load()-before; reads != 2 { t.Fatalf("duplicate-resolution control counted %d reads, want 2", reads) }
+	if err != nil || state.Session == nil || *state.Session != "controller-before-revoke" {
+		t.Fatalf("authorized stored controller: %+v (%v)", state, err)
+	}
+	if _, err := access.Resolve(ctx, tx, actor); err != nil {
+		t.Fatal(err)
+	}
+	if reads := hook.reads.Load() - before; reads != 2 {
+		t.Fatalf("duplicate-resolution control counted %d reads, want 2", reads)
+	}
 }
-

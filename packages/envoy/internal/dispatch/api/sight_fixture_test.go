@@ -59,6 +59,27 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 	`, sightHiddenSession).Scan(&fixture.hiddenFile); err != nil {
 		t.Fatalf("store HIDDEN's session's file: %v", err)
 	}
+	for _, place := range []struct {
+		project string
+		values  map[string]string
+	}{
+		{sightHidden, fixture.walkValues},
+		{sightSeen, fixture.seenValues},
+	} {
+		var broadcast string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			insert into broadcasts (author, body, delivery)
+			values (jsonb_build_object('kind', 'user', 'id', 'alice', 'project', $1::text), $1::text || ' broadcast source words.', 'btw')
+			returning id::text`, place.project).Scan(&broadcast); err != nil {
+			t.Fatalf("store %s's broadcast: %v", place.project, err)
+		}
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			place.values["GET "+version+"/broadcasts/{id} {id}"] = broadcast
+		}
+		if place.project == sightHidden {
+			fixture.walkMarkers = append(fixture.walkMarkers, broadcast)
+		}
+	}
 	if seed != nil {
 		seed(fixture)
 	}

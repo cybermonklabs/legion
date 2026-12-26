@@ -101,8 +101,7 @@ func RowSecurityIssueSessionsDownSQL() (string, error) {
 		if end < 0 {
 			return "", fmt.Errorf("issue sessions: original function %s is unterminated", function.name)
 		}
-		sql.WriteString(strings.Replace(body[:end+len("\n$$;")], "create function ", "create or replace function public.", 1))
-		sql.WriteByte('\n')
+		sql.WriteString(restoredFunctionSQL(strings.Replace(body[:end+len("\n$$;")], "create function ", "create or replace function public.", 1)))
 		signature := "public." + function.name + "(" + function.arguments + ")"
 		fmt.Fprintf(&sql, "alter function %s security definer;\nalter function %s set search_path = pg_catalog, public, pg_temp;\nrevoke all on function %s from public;\n", signature, signature, signature)
 	}

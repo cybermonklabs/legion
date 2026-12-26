@@ -382,13 +382,198 @@ func TestUserIssueMarksOnlyReadAndWriteVisibleIssues(t *testing.T) {
 			}
 		}
 	}
-	mark := read("/api/v2/me/marks/issue/"+hidden)
-	missing := read("/api/v2/me/marks/issue/"+missingIssue)
+	mark := read("/api/v2/me/marks/issue/" + hidden)
+	missing := read("/api/v2/me/marks/issue/" + missingIssue)
 	requireTaken(t, "hide one issue mark", mark, http.StatusNotFound)
 	metadataMissingTwin(t, mark, missing, hidden, missingIssue)
 	var pinned bool
 	if err := rig.database.Pool.QueryRow(t.Context(),
 		`select pinned from user_issue_state where login = $1 and issue_key = $2`, snapshotReader, hidden).Scan(&pinned); err != nil || !pinned {
 		t.Errorf("hidden mark was changed: pinned=%t error=%v, want its original pin", pinned, err)
+	}
+}
+
+func TestThreadMarksResolveEveryVisibleRootUnderRowSecurity(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	seedMember(t, rig.database, rig.deps, listedPerson, "full", privateTestProject)
+	type thread struct {
+		name, id, reply string
+	}
+	roots := map[string][]thread{}
+	for _, project := range []string{privateTestProject, brokerTestProject} {
+		issue := rig.issue(t, project, "Thread marks on "+project, nil)
+		document := createProjectDocument(t, rig.handler, project, "thread-marks.md", "# Thread marks\n")
+		ask := createReferenceAPIAsk(t, rig.handler, issue, "Which thread is current?").ID
+		comment := createThreadComment(t, rig.handler, issue, map[string]any{"body": "The issue's thread."}, brokerTestPerson).ID
+		documentPath := "/api/v1/artifacts/" + document.ID + "/comments"
+		created := dispatchRequest(t, rig.handler, http.MethodPost, documentPath, map[string]any{"body": "The document's thread."}, brokerTestPerson)
+		requireTaken(t, "create the document's thread", created, http.StatusCreated)
+		documentComment := decodeBody[struct{ ID string }](t, created).ID
+		message := createIssueMessage(t, rig.handler, issue, map[string]any{"body": "The message's thread."}, brokerTestPerson).ID
+		threads := []thread{{name: "ask", id: ask}, {name: "issue comment", id: comment},
+			{name: "document comment", id: documentComment}, {name: "message", id: message}}
+		for _, login := range []string{listedPerson, unlistedPerson} {
+			threads[0].reply = createThreadComment(t, rig.handler, issue, map[string]any{"body": "An ask reply.", "ask_id": ask}, login).ID
+			threads[1].reply = createThreadComment(t, rig.handler, issue, map[string]any{"body": "A comment reply.", "reply_to": comment}, login).ID
+			replied := dispatchRequest(t, rig.handler, http.MethodPost, documentPath, map[string]any{"body": "A document reply.", "reply_to": documentComment}, login)
+			requireTaken(t, "reply to the document's thread", replied, http.StatusCreated)
+			threads[2].reply = decodeBody[struct{ ID string }](t, replied).ID
+			threads[3].reply = createIssueMessage(t, rig.handler, issue, map[string]any{"body": "A message reply.", "in_reply_to": message}, login).ID
+		}
+		roots[project] = threads
+	}
+	path := func(id string) string { return "/api/v2/me/marks/thread/" + id }
+	for _, root := range roots[privateTestProject] {
+		control := dispatchRequest(t, rig.handler, http.MethodGet, path(root.id), nil, unlistedPerson)
+		requireTaken(t, "read the future hidden "+root.name+" mark while its project is public", control, http.StatusOK)
+		if mark := decodeBody[markV2](t, control); mark.ReadThrough == nil {
+			t.Fatalf("the public %s has no stored thread mark: %s", root.name, control.Body)
+		}
+	}
+	rig.makePrivate(t)
+	for _, control := range []struct{ login, project string }{
+		{brokerTestPerson, privateTestProject}, {listedPerson, privateTestProject}, {unlistedPerson, brokerTestProject},
+	} {
+		for _, root := range roots[control.project] {
+			t.Run(control.login+"/"+root.name, func(t *testing.T) {
+				response := dispatchRequest(t, rig.handler, http.MethodGet, path(root.id), nil, control.login)
+				requireTaken(t, "read the visible thread mark", response, http.StatusOK)
+				mark := decodeBody[markV2](t, response)
+				if mark.Kind != "thread" || mark.ID != root.id || mark.ReadThrough == nil {
+					t.Fatalf("visible thread mark = %+v, want the stored thread mark on %s", mark, root.id)
+				}
+				for _, bulk := range []bool{false, true} {
+					at := time.Now().UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+					target := path(root.id)
+					body := map[string]any{"read_through": at}
+					if bulk {
+						target = "/api/v2/me/marks"
+						body = map[string]any{"items": []map[string]any{{"kind": "thread", "id": root.id, "read_through": at}}}
+					}
+					written := dispatchRequest(t, rig.handler, http.MethodPatch, target, body, control.login)
+					requireTaken(t, "write the visible thread mark", written, http.StatusOK)
+					if bulk && decodeBody[markUpdatesV2](t, written).Updated != 1 {
+						t.Fatalf("the bulk write changed no thread mark: %s", written.Body)
+					}
+					read := dispatchRequest(t, rig.handler, http.MethodGet, path(root.id), nil, control.login)
+					requireTaken(t, "read the written thread mark", read, http.StatusOK)
+					if mark := decodeBody[markV2](t, read); mark.ReadThrough == nil || *mark.ReadThrough != at {
+						t.Errorf("thread mark after bulk=%t: %s, want read_through %s", bulk, read.Body, at)
+					}
+				}
+				notRoot := dispatchRequest(t, rig.handler, http.MethodGet, path(root.reply), nil, control.login)
+				requireTaken(t, "refuse a reply as a thread root", notRoot, http.StatusNotFound)
+			})
+		}
+	}
+	public := roots[brokerTestProject][0].id
+	for _, root := range roots[privateTestProject] {
+		var before time.Time
+		if err := rig.database.Pool.QueryRow(t.Context(), `select read_through from user_threads where login = $1 and thread_id = $2`,
+			unlistedPerson, root.id).Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		for _, input := range []struct{ method, body string }{
+			{http.MethodGet, ""},
+			{http.MethodPatch, `{"read_through":"not-a-time"}`},
+			{http.MethodPatch, `{"read_through":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}`},
+			{http.MethodPatch, `{`},
+		} {
+			send := func(id string) *httptest.ResponseRecorder {
+				request := rawJSONRequest(input.method, path(id), input.body)
+				request.Header.Set("X-Dispatch-User", unlistedPerson)
+				request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+				return rig.serve(request)
+			}
+			hidden, missing := send(root.id), send(missingAsk)
+			requireTaken(t, "hide the private "+root.name+" mark", hidden, http.StatusNotFound)
+			metadataMissingTwin(t, hidden, missing, root.id, missingAsk)
+		}
+		for _, hiddenFirst := range []bool{false, true} {
+			send := func(id string) *httptest.ResponseRecorder {
+				items := []map[string]any{
+					{"kind": "thread", "id": public, "read_through": time.Now().UTC().Format(time.RFC3339Nano)},
+					{"kind": "thread", "id": id, "read_through": "not-a-time"},
+				}
+				if hiddenFirst {
+					items[0], items[1] = items[1], items[0]
+				}
+				return dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": items}, unlistedPerson)
+			}
+			hidden, missing := send(root.id), send(missingAsk)
+			requireTaken(t, "hide a private thread mark in either batch position", hidden, http.StatusNotFound)
+			metadataMissingTwin(t, hidden, missing, root.id, missingAsk)
+		}
+		var after time.Time
+		if err := rig.database.Pool.QueryRow(t.Context(), `select read_through from user_threads where login = $1 and thread_id = $2`,
+			unlistedPerson, root.id).Scan(&after); err != nil {
+			t.Fatal(err)
+		}
+		if !after.Equal(before) {
+			t.Errorf("the hidden %s mark moved from %s to %s", root.name, before, after)
+		}
+	}
+}
+
+func TestHiddenAskAndThreadMarksRefuseBeforeBodyAndKeyClaim(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	issue := rig.issue(t, privateTestProject, "The private ask's marks", nil)
+	ask := createReferenceAPIAsk(t, rig.handler, issue, "Which mark is current?").ID
+	rig.makePrivate(t)
+	for _, row := range []struct {
+		method, pattern string
+		status          int
+	}{
+		{http.MethodPatch, "/api/v1/asks/{id}", http.StatusNotFound},
+		{http.MethodPut, "/api/v1/asks/{id}/agreement", http.StatusNotFound},
+		{http.MethodPost, "/api/v1/asks/{id}/answer", http.StatusNotFound},
+		{http.MethodPut, "/api/v1/asks/{id}/asked-of", http.StatusNotFound},
+		{http.MethodPost, "/api/v1/asks/{id}/decline", http.StatusNotFound},
+		{http.MethodPost, "/api/v1/asks/{id}/resolve", http.StatusNotFound},
+		{http.MethodPost, "/api/v1/asks/{id}/rewrites", http.StatusNotFound},
+		{http.MethodPost, "/api/v2/asks/{id}/rewrites", http.StatusNotFound},
+		{http.MethodPost, "/api/v1/asks/{id}/instructed-rewrites", http.StatusNotFound},
+		{http.MethodPost, "/api/v2/asks/{id}/instructed-rewrites", http.StatusNotFound},
+		{http.MethodPatch, "/api/v2/asks/{id}", http.StatusNotFound},
+		{http.MethodPut, "/api/v2/asks/{id}/state", http.StatusNotFound},
+		{http.MethodPut, "/api/v2/asks/{id}/followers/marks-reader", http.StatusNotFound},
+		{http.MethodDelete, "/api/v2/asks/{id}/followers/marks-reader", http.StatusNotFound},
+		{http.MethodPut, "/api/v1/me/asks/{id}/snooze", http.StatusNotFound},
+		{http.MethodDelete, "/api/v1/me/asks/{id}/snooze", http.StatusNoContent},
+		{http.MethodPut, "/api/v1/me/threads/{id}/read", http.StatusNoContent},
+		{http.MethodPatch, "/api/v2/me/marks/ask/{id}", http.StatusNotFound},
+		{http.MethodPatch, "/api/v2/me/marks/thread/{id}", http.StatusNotFound},
+	} {
+		t.Run(row.method+" "+row.pattern, func(t *testing.T) {
+			for _, body := range []string{"", "{", "{}"} {
+				for _, id := range []string{ask, missingAsk} {
+					send := func(login, key string) *httptest.ResponseRecorder {
+						request := rawJSONRequest(row.method, strings.ReplaceAll(row.pattern, "{id}", id), body)
+						request.Header.Set("X-Dispatch-User", login)
+						request.Header.Set(contracts.IdempotencyKeyHeader, key)
+						return rig.serve(request)
+					}
+					key := uuid.NewString()
+					response := send(unlistedPerson, key)
+					requireTaken(t, "refuse the hidden or missing ask before decoding", response, row.status)
+					missing := dispatchRequest(t, rig.handler, row.method, strings.ReplaceAll(row.pattern, "{id}", missingAsk), map[string]any{}, unlistedPerson)
+					metadataMissingTwin(t, response, missing, ask, missingAsk)
+					claimed := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1`, key)
+					if claimed != 0 {
+						t.Errorf("the refused request claimed its key: %s", key)
+					}
+				}
+			}
+			if row.status == http.StatusNotFound {
+				request := rawJSONRequest(row.method, strings.ReplaceAll(row.pattern, "{id}", ask), "{")
+				request.Header.Set("X-Dispatch-User", brokerTestPerson)
+				control := rig.serve(request)
+				requireTaken(t, "decode a visible ask's malformed body", control, http.StatusBadRequest)
+			}
+		})
 	}
 }

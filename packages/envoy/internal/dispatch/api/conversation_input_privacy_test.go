@@ -24,7 +24,7 @@ func TestHiddenConversationInputsMatchMissingInputsBeforeBodyAndKeyHandling(t *t
 	}
 	type route struct {
 		method, path, missing, id string
-		body                     any
+		body                      any
 	}
 	var routes []route
 	for _, version := range []string{"v1", "v2"} {

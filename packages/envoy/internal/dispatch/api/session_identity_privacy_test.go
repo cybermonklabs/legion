@@ -31,7 +31,7 @@ func TestASessionOfNoProjectIsReadAfterItWritesInAPrivateProject(t *testing.T) {
 	token := decodeBody[agentTokenResponse](t, minted).Token
 	issue := rig.issue(t, privateTestProject, "Private work by an unplaced session", nil)
 	written := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
-		"body": "These words belong to the private writer.",
+		"body":  "These words belong to the private writer.",
 		"actor": model.Actor{Kind: "session", ID: session},
 	}, token)
 	requireTaken(t, "write in the private project's session", written, http.StatusCreated)

@@ -85,7 +85,7 @@ func init() {
 		if name == "user_document_reads" {
 			person = "t.login"
 		}
-		table.WriterActor = "jsonb_build_object('kind', 'user', 'id', "+person+")"
+		table.WriterActor = "jsonb_build_object('kind', 'user', 'id', " + person + ")"
 		RowSecurityClasses[name] = table
 	}
 	for _, name := range []string{"asks", "comments", "search_items"} {
@@ -117,11 +117,11 @@ func init() {
 	}
 	RowSecurityClasses["user_threads"] = threads
 	for name, columns := range map[string][]string{
-		"messages": {"in_reply_to", "replies_to_quote", "replies_to_block"},
-		"comments": {"answers", "reply_to", "ask_id", "replies_to_quote", "replies_to_block"},
+		"messages":           {"in_reply_to", "replies_to_quote", "replies_to_block"},
+		"comments":           {"answers", "reply_to", "ask_id", "replies_to_quote", "replies_to_block"},
 		"comment_deliveries": {"comment_id"},
 		"message_deliveries": {"message_id"},
-		"delivery_intents": {"post_kind", "post_id"},
+		"delivery_intents":   {"post_kind", "post_id"},
 	} {
 		table := RowSecurityClasses[name]
 		table.CopyChanges = columns
@@ -153,18 +153,18 @@ func init() {
 		rowOf("projects", "p.key = t.recovery -> 'answer' ->> 'project'"),
 	})
 	identities := map[string]string{
-		"messages": "p.id::text = t.source_id",
-		"comments": "p.id::text = t.source_id",
-		"asks": "p.id::text = t.source_id",
-		"broadcasts": "p.id::text = t.source_id",
-		"artifacts": "p.id::text = t.source_id",
-		"definitions": "p.id::text = t.source_id",
-		"issues": "p.key = t.source_id",
-		"projects": "p.key = t.source_id",
-		"check_results": "p.id::text = t.source_id",
-		"handoffs": "p.id::text = t.source_id",
+		"messages":       "p.id::text = t.source_id",
+		"comments":       "p.id::text = t.source_id",
+		"asks":           "p.id::text = t.source_id",
+		"broadcasts":     "p.id::text = t.source_id",
+		"artifacts":      "p.id::text = t.source_id",
+		"definitions":    "p.id::text = t.source_id",
+		"issues":         "p.key = t.source_id",
+		"projects":       "p.key = t.source_id",
+		"check_results":  "p.id::text = t.source_id",
+		"handoffs":       "p.id::text = t.source_id",
 		"going_requests": "p.id::text = t.source_id",
-		"going_runs": "p.id::text = t.source_id",
+		"going_runs":     "p.id::text = t.source_id",
 	}
 	for _, relation := range slices.Sorted(maps.Keys(identities)) {
 		replay.Parents = append(replay.Parents, copiedRowOf(rowOf(relation, "t.source_relation = '"+relation+"' and "+identities[relation])))

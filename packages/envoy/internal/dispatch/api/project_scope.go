@@ -334,7 +334,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				return
 			}
 			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r) || viewer.Restricted || (delegatedRequest(r) && !route.DelegationRead)}
-			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
+			belongsTo, private, err := resolveProjectScope(r.Context(), s.deps.Store.Pool, r, resolve)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -348,7 +348,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				return
 			}
 			if second != nil {
-				checkProject, checkPrivate, err := second(r.Context(), s.deps.Store.Pool, r)
+				checkProject, checkPrivate, err := resolveProjectScope(r.Context(), s.deps.Store.Pool, r, second)
 				if err != nil {
 					s.writeHandlerError(w, r, err)
 					return

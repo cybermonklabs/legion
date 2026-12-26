@@ -43,11 +43,11 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 		contentIssueTargetsKeyCase(),
 	}
 	for _, family := range []struct {
-		name string
+		name   string
 		tables []string
-		move func(*testing.T, *Store)
+		move   func(*testing.T, *Store)
 		reason string
-		owner string
+		owner  string
 	}{
 		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_observations", "legion_reads", "legion_settings", "meaning_vectors", "meaning_vectors_default", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks", "projects", "question_project_revisions", "search_term_stats", "search_term_totals", "search_text_versions", "spec_check_results", "spec_check_run_reads", "spec_sources"}, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
 		{"live-issue-and-document-parents", []string{"answer_agreements", "artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts", "artifact_version_forms", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "check_result_retractions", "check_results", "check_state_serials", "check_state_sets", "check_states", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "decision_keeps", "definitions", "design_gate_changes", "design_gate_publications", "design_gates", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_conditional_edit_queue", "doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "document_block_versions", "document_edit_notices", "embedding_issue_sources", "embedding_window_states", "embeddings", "event_write_ids", "file_text", "handoffs", "issue_component_members", "issue_components", "issue_sessions", "item_person_mentions", "kept_delivery_expiries", "message_block_state", "message_blocks", "message_send_request_keys", "question_document_revisions", "question_owner_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed", "search_coverage_issues", "user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_threads", "word_questions", "write_suggestions"}, moveContentCatalogParents, "", ""},
@@ -66,9 +66,9 @@ func contentCatalogKeyCase(name string, tables []string, move func(*testing.T, *
 	var identities map[string]string
 	var oldWriteAt json.RawMessage
 	return rowSecurityKeyCase{
-		Name: name,
-		Tables: tables,
-		Move: move,
+		Name:              name,
+		Tables:            tables,
+		Move:              move,
 		MoveNotApplicable: reason,
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
@@ -148,11 +148,11 @@ func contentCatalogKeyCase(name string, tables []string, move func(*testing.T, *
 						" and t.xid > (seeded.identity -> 'data' ->> 'xid')::xid8"
 				}
 				var missing int
-				statement := "select count(*) from (select identity, count(*) as seeded_count from "+
-					"jsonb_array_elements($1::jsonb) seeded(identity) group by identity) seeded where "+
-					"(select count(*) from "+pgx.Identifier{"public", table}.Sanitize()+
-					" t where to_jsonb(t) @> ("+identity+") and "+
-					"to_jsonb(t) @> ("+data+") and ("+placement+")) < seeded.seeded_count"
+				statement := "select count(*) from (select identity, count(*) as seeded_count from " +
+					"jsonb_array_elements($1::jsonb) seeded(identity) group by identity) seeded where " +
+					"(select count(*) from " + pgx.Identifier{"public", table}.Sanitize() +
+					" t where to_jsonb(t) @> (" + identity + ") and " +
+					"to_jsonb(t) @> (" + data + ") and (" + placement + ")) < seeded.seeded_count"
 				if err := database.Pool.QueryRow(context.Background(), statement, identities[table], want, movedData).Scan(&missing); err != nil || missing != 0 {
 					t.Errorf("%s has %d seeded identities missing their expected data and literal placement %s in phase %s (%v)", table, missing, want, phase, err)
 				}
@@ -176,121 +176,121 @@ func contentInsertOnlyCatalogKeyCase(name, table string, move func(*testing.T, *
 }
 
 var contentOldAssignments = map[string]string{
-	"answer_agreements": "agreed_at = agreed_at + interval '1 microsecond'",
-	"architecture_snapshots": "files = files || '{\"writer_update\":true}'::jsonb",
-	"architecture_sources": "last_error = 'writer update'",
-	"artifact_deletions": "delete_count = delete_count + 1",
-	"artifact_retirements": "updates_through = updates_through + 1",
-	"artifact_reviews": "reason = 'writer update'",
-	"artifact_version_counts": "version_count = version_count + 1",
-	"artifact_version_forms": "schema_version = coalesce(schema_version, 1) + 1",
-	"ask_block_state": "next_block = next_block + 1",
-	"ask_block_texts": "text = coalesce(text, '') || ' writer update'",
-	"ask_blocks": "excerpt = excerpt || ' writer update'",
-	"ask_followers": "since = since + interval '1 microsecond'",
-	"ask_rewrites": "reason = 'writer update'",
-	"asks": "question = question || ' writer update', options = options, multiple = multiple, urgency = urgency, edited_at = now()",
-	"broadcasts": "body = body || ' writer update'",
-	"check_result_retractions": "reason = reason || ' writer update'",
-	"check_results": "observed = observed || ' writer update'",
-	"check_state_serials": "serial = serial + 1",
-	"check_state_sets": "checks = array_append(checks, 'writer update')",
-	"check_states": "reason = reason || ' writer update'",
-	"comment_block_state": "next_block = next_block + 1",
-	"comment_block_texts": "text = coalesce(text, '') || ' writer update'",
-	"comment_blocks": "excerpt = excerpt || ' writer update'",
-	"comment_fallback_copies": "attempt_count = attempt_count + 1",
-	"comment_list_marks": "seq = seq + 1",
-	"comment_mentions": "resolved_session_id = 'updated-recipient'",
-	"comment_thread_follows": "follows = not follows",
-	"comment_watermarks": "seq = seq + 1",
-	"component_depends": "kind = case when kind = 'runtime' then 'build' else 'runtime' end",
-	"component_facts": "digest = 'writer update'",
-	"components": "title = title || ' writer update'",
-	"core_outage_effects": "last_error = last_error || ' writer update'",
-	"core_outage_items": "dispatch_issue = dispatch_issue || ' writer update'",
-	"decision_keeps": "kept_at = kept_at + interval '1 microsecond'",
-	"definitions": "failure = 'writer update'",
-	"design_gate_changes": "changed_at = changed_at + interval '1 microsecond'",
-	"design_gate_publications": "published_at = published_at + interval '1 microsecond'",
-	"design_gates": "artifact_id = artifact_id || '-updated'",
-	"doc_ask_block_authors": "recorded_at = recorded_at + interval '1 microsecond'",
-	"doc_checkpoints": "ceiling = ceiling + 1",
-	"doc_closed_edit_sources": "last_actor = '{\"kind\":\"user\",\"id\":\"dave\"}'",
-	"doc_conditional_edit_queue": "queued = queued + 1",
-	"doc_guarded_ranges": "length = length + 1",
-	"doc_pending_authors": "written_through = written_through + 1",
-	"doc_refused_clients": "cause = cause || ' writer update'",
-	"doc_retired_clients": "client = client + 100",
-	"doc_snapshots": "state = state || decode('01','hex')",
-	"doc_updates": "content_changed = not content_changed",
-	"document_block_versions": "store_owed_rule = store_owed_rule + 1",
-	"document_edit_notices": "to_version = to_version + 1",
-	"embedding_issue_sources": "source = source || ' writer update'",
-	"embedding_window_states": "block_state = block_state || ' writer update'",
-	"embeddings": "attempt_count = attempt_count + 1",
-	"event_write_ids": "created_at = created_at + interval '1 microsecond'",
-	"file_text": "failures = failures + 1",
-	"going_events": "data = data || '{\"writer_update\":true}'::jsonb",
-	"going_plan_landings": "reversal = '{\"plan\":1,\"row\":0,\"fields\":[]}'::jsonb",
-	"going_plan_rows": "shown = json_build_object('writer_update', true)",
-	"going_plans": "summary = summary || ' writer update'",
-	"going_requests": "words = words || ' writer update'",
-	"going_run_events": "data = data || '{\"writer_update\":true}'::jsonb",
-	"going_run_steps": "note = note || ' writer update'",
-	"going_runs": "words = words || ' writer update'",
-	"handoffs": "body = body || ' writer update'",
-	"issue_component_members": "component_id = component_id || '-updated'",
-	"issue_components": "reason = 'writer update'",
-	"issue_sessions": "first_at = first_at - interval '1 microsecond'",
-	"item_person_mentions": "writer = '{\"kind\":\"user\",\"id\":\"dave\"}'",
-	"kept_delivery_expiries": "forward_unconfirmed = not forward_unconfirmed",
-	"legion_current": "value = value || '{\"writer_update\":true}'::jsonb",
-	"legion_event_cursors": "read_holds = read_holds + 1",
-	"legion_event_parts": "events = events || ' writer update'",
-	"legion_observations": "value = value || '{\"writer_update\":true}'::jsonb",
-	"legion_reads": "bytes = bytes + 1",
-	"legion_settings": "state_url = state_url || '/updated'",
-	"meaning_vectors": "model = model || '-updated'",
-	"message_block_state": "body_sha256 = 'writer update'",
-	"message_blocks": "excerpt = excerpt || ' writer update'",
-	"message_send_request_keys": "send_request_key = send_request_key || '-updated'",
-	"outbox_role_copy_expiries": "attempt_count = attempt_count + 1",
-	"post_body_history": "body = body || ' writer update'",
-	"project_access": "added_at = added_at + interval '1 microsecond'",
-	"project_access_changes": "principal = principal || '-updated'",
-	"project_controllers": "session = 'updated-controller'",
-	"project_privacy_acks": "acked_at = acked_at + interval '1 microsecond'",
+	"answer_agreements":            "agreed_at = agreed_at + interval '1 microsecond'",
+	"architecture_snapshots":       "files = files || '{\"writer_update\":true}'::jsonb",
+	"architecture_sources":         "last_error = 'writer update'",
+	"artifact_deletions":           "delete_count = delete_count + 1",
+	"artifact_retirements":         "updates_through = updates_through + 1",
+	"artifact_reviews":             "reason = 'writer update'",
+	"artifact_version_counts":      "version_count = version_count + 1",
+	"artifact_version_forms":       "schema_version = coalesce(schema_version, 1) + 1",
+	"ask_block_state":              "next_block = next_block + 1",
+	"ask_block_texts":              "text = coalesce(text, '') || ' writer update'",
+	"ask_blocks":                   "excerpt = excerpt || ' writer update'",
+	"ask_followers":                "since = since + interval '1 microsecond'",
+	"ask_rewrites":                 "reason = 'writer update'",
+	"asks":                         "question = question || ' writer update', options = options, multiple = multiple, urgency = urgency, edited_at = now()",
+	"broadcasts":                   "body = body || ' writer update'",
+	"check_result_retractions":     "reason = reason || ' writer update'",
+	"check_results":                "observed = observed || ' writer update'",
+	"check_state_serials":          "serial = serial + 1",
+	"check_state_sets":             "checks = array_append(checks, 'writer update')",
+	"check_states":                 "reason = reason || ' writer update'",
+	"comment_block_state":          "next_block = next_block + 1",
+	"comment_block_texts":          "text = coalesce(text, '') || ' writer update'",
+	"comment_blocks":               "excerpt = excerpt || ' writer update'",
+	"comment_fallback_copies":      "attempt_count = attempt_count + 1",
+	"comment_list_marks":           "seq = seq + 1",
+	"comment_mentions":             "resolved_session_id = 'updated-recipient'",
+	"comment_thread_follows":       "follows = not follows",
+	"comment_watermarks":           "seq = seq + 1",
+	"component_depends":            "kind = case when kind = 'runtime' then 'build' else 'runtime' end",
+	"component_facts":              "digest = 'writer update'",
+	"components":                   "title = title || ' writer update'",
+	"core_outage_effects":          "last_error = last_error || ' writer update'",
+	"core_outage_items":            "dispatch_issue = dispatch_issue || ' writer update'",
+	"decision_keeps":               "kept_at = kept_at + interval '1 microsecond'",
+	"definitions":                  "failure = 'writer update'",
+	"design_gate_changes":          "changed_at = changed_at + interval '1 microsecond'",
+	"design_gate_publications":     "published_at = published_at + interval '1 microsecond'",
+	"design_gates":                 "artifact_id = artifact_id || '-updated'",
+	"doc_ask_block_authors":        "recorded_at = recorded_at + interval '1 microsecond'",
+	"doc_checkpoints":              "ceiling = ceiling + 1",
+	"doc_closed_edit_sources":      "last_actor = '{\"kind\":\"user\",\"id\":\"dave\"}'",
+	"doc_conditional_edit_queue":   "queued = queued + 1",
+	"doc_guarded_ranges":           "length = length + 1",
+	"doc_pending_authors":          "written_through = written_through + 1",
+	"doc_refused_clients":          "cause = cause || ' writer update'",
+	"doc_retired_clients":          "client = client + 100",
+	"doc_snapshots":                "state = state || decode('01','hex')",
+	"doc_updates":                  "content_changed = not content_changed",
+	"document_block_versions":      "store_owed_rule = store_owed_rule + 1",
+	"document_edit_notices":        "to_version = to_version + 1",
+	"embedding_issue_sources":      "source = source || ' writer update'",
+	"embedding_window_states":      "block_state = block_state || ' writer update'",
+	"embeddings":                   "attempt_count = attempt_count + 1",
+	"event_write_ids":              "created_at = created_at + interval '1 microsecond'",
+	"file_text":                    "failures = failures + 1",
+	"going_events":                 "data = data || '{\"writer_update\":true}'::jsonb",
+	"going_plan_landings":          "reversal = '{\"plan\":1,\"row\":0,\"fields\":[]}'::jsonb",
+	"going_plan_rows":              "shown = json_build_object('writer_update', true)",
+	"going_plans":                  "summary = summary || ' writer update'",
+	"going_requests":               "words = words || ' writer update'",
+	"going_run_events":             "data = data || '{\"writer_update\":true}'::jsonb",
+	"going_run_steps":              "note = note || ' writer update'",
+	"going_runs":                   "words = words || ' writer update'",
+	"handoffs":                     "body = body || ' writer update'",
+	"issue_component_members":      "component_id = component_id || '-updated'",
+	"issue_components":             "reason = 'writer update'",
+	"issue_sessions":               "first_at = first_at - interval '1 microsecond'",
+	"item_person_mentions":         "writer = '{\"kind\":\"user\",\"id\":\"dave\"}'",
+	"kept_delivery_expiries":       "forward_unconfirmed = not forward_unconfirmed",
+	"legion_current":               "value = value || '{\"writer_update\":true}'::jsonb",
+	"legion_event_cursors":         "read_holds = read_holds + 1",
+	"legion_event_parts":           "events = events || ' writer update'",
+	"legion_observations":          "value = value || '{\"writer_update\":true}'::jsonb",
+	"legion_reads":                 "bytes = bytes + 1",
+	"legion_settings":              "state_url = state_url || '/updated'",
+	"meaning_vectors":              "model = model || '-updated'",
+	"message_block_state":          "body_sha256 = 'writer update'",
+	"message_blocks":               "excerpt = excerpt || ' writer update'",
+	"message_send_request_keys":    "send_request_key = send_request_key || '-updated'",
+	"outbox_role_copy_expiries":    "attempt_count = attempt_count + 1",
+	"post_body_history":            "body = body || ' writer update'",
+	"project_access":               "added_at = added_at + interval '1 microsecond'",
+	"project_access_changes":       "principal = principal || '-updated'",
+	"project_controllers":          "session = 'updated-controller'",
+	"project_privacy_acks":         "acked_at = acked_at + interval '1 microsecond'",
 	"project_privacy_preparations": "asked_at = asked_at + interval '1 microsecond'",
-	"project_rank_orders": "rank_order = 'board_rank_alone'",
-	"project_role_holder_marks": "marked_at = marked_at + interval '1 microsecond'",
-	"projects": "name = name || ' writer update'",
-	"question_document_revisions": "weight = weight + 1",
-	"question_owner_revisions": "weight = weight + 1",
-	"question_project_revisions": "weight = weight + 1",
-	"question_version_revisions": "weight = weight + 1",
-	"reference_excerpt_freshness": "version = version + 1",
-	"reference_excerpt_owed": "version = version + 1",
-	"route_roster": "reason = reason || ' writer update'",
-	"search_coverage_issues": "inputs = inputs || ' writer update'",
-	"search_term_stats": "ndoc = ndoc + 1",
-	"search_term_totals": "items = items + 1",
-	"search_text_versions": "body = body || ' writer update'",
-	"search_text_versions_spec": "spec_vector_bytes = coalesce(spec_vector_bytes, 0) + 1",
-	"spec_check_results": "attestation = attestation || '{\"writer_update\":true}'::jsonb",
-	"spec_check_run_reads": "read_at = read_at + interval '1 microsecond'",
-	"spec_sources": "branch = 'updated-branch'",
-	"user_agent_pin": "pinned_at = pinned_at + interval '1 microsecond'",
-	"user_agent_read": "read_through = read_through + interval '1 microsecond'",
-	"user_agent_reply_read": "reply_id = '55000000-0000-4000-8000-000000000001'",
-	"user_agent_state": "cleared_before = cleared_before + interval '1 microsecond'",
-	"user_agent_thread_dismissed": "dismissed_at = dismissed_at + interval '1 microsecond'",
-	"user_ask_snooze": "snoozed_until = snoozed_until + interval '1 microsecond'",
-	"user_document_reads": "version = version + 1",
-	"user_issue_state": "pinned = not pinned",
-	"user_threads": "read_through = read_through + interval '1 microsecond'",
-	"word_questions": "attempts = attempts + 1",
-	"write_suggestions": "swept = true",
+	"project_rank_orders":          "rank_order = 'board_rank_alone'",
+	"project_role_holder_marks":    "marked_at = marked_at + interval '1 microsecond'",
+	"projects":                     "name = name || ' writer update'",
+	"question_document_revisions":  "weight = weight + 1",
+	"question_owner_revisions":     "weight = weight + 1",
+	"question_project_revisions":   "weight = weight + 1",
+	"question_version_revisions":   "weight = weight + 1",
+	"reference_excerpt_freshness":  "version = version + 1",
+	"reference_excerpt_owed":       "version = version + 1",
+	"route_roster":                 "reason = reason || ' writer update'",
+	"search_coverage_issues":       "inputs = inputs || ' writer update'",
+	"search_term_stats":            "ndoc = ndoc + 1",
+	"search_term_totals":           "items = items + 1",
+	"search_text_versions":         "body = body || ' writer update'",
+	"search_text_versions_spec":    "spec_vector_bytes = coalesce(spec_vector_bytes, 0) + 1",
+	"spec_check_results":           "attestation = attestation || '{\"writer_update\":true}'::jsonb",
+	"spec_check_run_reads":         "read_at = read_at + interval '1 microsecond'",
+	"spec_sources":                 "branch = 'updated-branch'",
+	"user_agent_pin":               "pinned_at = pinned_at + interval '1 microsecond'",
+	"user_agent_read":              "read_through = read_through + interval '1 microsecond'",
+	"user_agent_reply_read":        "reply_id = '55000000-0000-4000-8000-000000000001'",
+	"user_agent_state":             "cleared_before = cleared_before + interval '1 microsecond'",
+	"user_agent_thread_dismissed":  "dismissed_at = dismissed_at + interval '1 microsecond'",
+	"user_ask_snooze":              "snoozed_until = snoozed_until + interval '1 microsecond'",
+	"user_document_reads":          "version = version + 1",
+	"user_issue_state":             "pinned = not pinned",
+	"user_threads":                 "read_through = read_through + interval '1 microsecond'",
+	"word_questions":               "attempts = attempts + 1",
+	"write_suggestions":            "swept = true",
 }
 
 func contentCatalogIdentities(t *testing.T, database *Store, tables []string, owner string) map[string]string {
@@ -318,8 +318,8 @@ func contentCatalogIdentities(t *testing.T, database *Store, tables []string, ow
 			identity = "jsonb_build_object('ask_id', t.ask_id)"
 		}
 		var encoded string
-		statement := "select coalesce(jsonb_agg(jsonb_build_object('key', "+identity+", 'data', to_jsonb(t) - $1::text[])), '[]'::jsonb)::text from "+
-			pgx.Identifier{"public", table}.Sanitize()+" t where "+placement
+		statement := "select coalesce(jsonb_agg(jsonb_build_object('key', " + identity + ", 'data', to_jsonb(t) - $1::text[])), '[]'::jsonb)::text from " +
+			pgx.Identifier{"public", table}.Sanitize() + " t where " + placement
 		if err := database.Pool.QueryRow(context.Background(), statement, columns, want).Scan(&encoded); err != nil {
 			t.Fatalf("record seeded identities of %s: %v", table, err)
 		}
@@ -344,7 +344,7 @@ func moveContentCatalogRuns(t *testing.T, database *Store) {
 
 func contentSessionKeyCase(table string) rowSecurityKeyCase {
 	fixture := rowSecurityKeyCase{
-		Name: "first-session-placement-" + table,
+		Name:   "first-session-placement-" + table,
 		Tables: []string{table},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
@@ -424,7 +424,7 @@ func contentPushWaitsKeyCase() rowSecurityKeyCase {
 			contentExec(t, database, `update asks set issue_key = 'PRIV-1' where id = $1`, publicAsk)
 			contentExec(t, database, `update asks set author = '{"kind":"user","id":"carol"}' where id = $1`, personalAsk)
 		},
-		WriteOld: nil,
+		WriteOld:              nil,
 		WriteOldNotApplicable: "push.Sender.reconcile in push/deliveries.go and pushstore.seedWaits in push/pushstore/subscriptions.go insert new waits and delete ended waits; neither updates an existing push_waits row.",
 		Verify: func(t *testing.T, database *Store, phase string) {
 			publicKeys := "PUB <none> <none> <none>"
@@ -456,10 +456,10 @@ func contentPushWaitsKeyCase() rowSecurityKeyCase {
 
 func contentIndexedVersionKeyCase() rowSecurityKeyCase {
 	return rowSecurityKeyCase{
-		Name: "immutable-indexed-version-markers",
-		Tables: []string{"document_indexed_versions"},
-		Seed: contentConversationFileKeyCase().Seed,
-		MoveNotApplicable: "An indexed-version marker copies its version writer's protection and cannot follow a later version-writer change.",
+		Name:                  "immutable-indexed-version-markers",
+		Tables:                []string{"document_indexed_versions"},
+		Seed:                  contentConversationFileKeyCase().Seed,
+		MoveNotApplicable:     "An indexed-version marker copies its version writer's protection and cannot follow a later version-writer change.",
 		WriteOldNotApplicable: "refs.BlockIndexing.Queue inserts (artifact_id, version) with ON CONFLICT DO NOTHING; the marker has no mutable data and the writer never updates its identity.",
 		Verify: func(t *testing.T, database *Store, phase string) {
 			contentWant(t, database, `select project_key from document_indexed_versions where artifact_id = '20000000-0000-4000-8000-000000000001' and version = 1`, "ALPHA")
@@ -475,9 +475,9 @@ func contentRetainedSearchQueueKeyCase() rowSecurityKeyCase {
 	const reply = "45000000-0000-4000-8000-000000000003"
 	var captured string
 	return rowSecurityKeyCase{
-		Name: "retained-search-term-queue",
-		Tables: []string{"search_term_queue"},
-		MoveNotApplicable: "A queued vector retains the actual before/after source protection captured when it was appended; later source moves cannot move that capture.",
+		Name:                  "retained-search-term-queue",
+		Tables:                []string{"search_term_queue"},
+		MoveNotApplicable:     "A queued vector retains the actual before/after source protection captured when it was appended; later source moves cannot move that capture.",
 		WriteOldNotApplicable: "The source search-term triggers append through dispatch_search_term_enqueue; api.searchTermStatsStep, searchTermStatsRebuild and sweepSearchTermQueue delete consumed rows and never update old_search or an existing queue identity.",
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
@@ -525,8 +525,8 @@ func moveContentCatalogBroadcast(t *testing.T, database *Store) {
 
 func contentWriterKeyCase() rowSecurityKeyCase {
 	return rowSecurityKeyCase{
-		Name: "writing-credential-and-recipient",
-		Tables: []string{"agent_sessions", "messages", "session_titles"},
+		Name:          "writing-credential-and-recipient",
+		Tables:        []string{"agent_sessions", "messages", "session_titles"},
 		MoveUnchanged: map[string]string{"agent_sessions": "A later writing credential cannot change a session's first held project."},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
@@ -534,7 +534,9 @@ func contentWriterKeyCase() rowSecurityKeyCase {
 				{Session: "writer", Person: "carol", Project: "ALPHA", Projects: []string{"ALPHA"}, Broker: true},
 				{Session: "recipient", Person: "dave", Project: "BETA", Projects: []string{"BETA"}, Broker: true},
 			} {
-				if _, err := RecordSessionUse(context.Background(), database.Pool, use); err != nil { t.Fatal(err) }
+				if _, err := RecordSessionUse(context.Background(), database.Pool, use); err != nil {
+					t.Fatal(err)
+				}
 			}
 			contentExec(t, database, `insert into messages (id, target, author, body) values
 				('10000000-0000-4000-8000-000000000001', 'session:recipient', '{"kind":"session","id":"writer","project":"GAMMA"}', 'credential words'),
@@ -555,11 +557,15 @@ func contentWriterKeyCase() rowSecurityKeyCase {
 			contentExec(t, database, `insert into events (type, actor, payload, notify, seq, created_at)
 				values ('session.updated', '{"kind":"session","id":"writer","project":"GAMMA","origin":{"session_title":"updated title"}}',
 					'{}', false, 3, greatest(clock_timestamp(), (select titled_at + interval '1 microsecond' from session_titles where session_id = 'writer')))`)
-			if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: "writer", Person: "eve", Projects: []string{"GAMMA"}}); err != nil { t.Fatal(err) }
+			if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: "writer", Person: "eve", Projects: []string{"GAMMA"}}); err != nil {
+				t.Fatal(err)
+			}
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
 			want := "GAMMA"
-			if phase == "moved" { want = "BETA" }
+			if phase == "moved" {
+				want = "BETA"
+			}
 			contentWant(t, database, `select project_key from messages where id = '10000000-0000-4000-8000-000000000001'`, want)
 			contentWant(t, database, `select project_key from session_titles where session_id = 'writer'`, want)
 			title := "credential title"
@@ -573,7 +579,9 @@ func contentWriterKeyCase() rowSecurityKeyCase {
 			contentWant(t, database, `select owner || ' ' || parties::text from messages where id = '10000000-0000-4000-8000-000000000002'`, "person:carol {person:carol,person:dave}")
 			contentWant(t, database, `select writer_project_known::text from messages where id = '10000000-0000-4000-8000-000000000003'`, "false")
 			body := "credential words"
-			if phase == "old-write" { body += " updated" }
+			if phase == "old-write" {
+				body += " updated"
+			}
 			contentWant(t, database, `select body from messages where id = '10000000-0000-4000-8000-000000000001'`, body)
 			contentWant(t, database, `select body from messages where id = '10000000-0000-4000-8000-000000000003'`, map[bool]string{false: "unknown writer words", true: "unknown writer words updated"}[phase == "old-write"])
 		},
@@ -582,8 +590,8 @@ func contentWriterKeyCase() rowSecurityKeyCase {
 
 func contentConversationFileKeyCase() rowSecurityKeyCase {
 	return rowSecurityKeyCase{
-		Name: "conversation-current-and-historical-text",
-		Tables: []string{"artifacts", "artifact_versions", "document_blocks", "document_block_texts", "document_search"},
+		Name:          "conversation-current-and-historical-text",
+		Tables:        []string{"artifacts", "artifact_versions", "document_blocks", "document_block_texts", "document_search"},
 		MoveUnchanged: map[string]string{"document_block_texts": "Each version's block text retains the version writer's original key."},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
@@ -595,7 +603,9 @@ func contentConversationFileKeyCase() rowSecurityKeyCase {
 			contentExec(t, database, `insert into document_block_texts (artifact_id, block_id, version, text) values ('20000000-0000-4000-8000-000000000001', 'key-block', 1, 'first text'), ('20000000-0000-4000-8000-000000000001', 'key-block', 2, 'current text')`)
 			contentExec(t, database, `insert into document_indexed_versions (artifact_id, version) values ('20000000-0000-4000-8000-000000000001', 1), ('20000000-0000-4000-8000-000000000001', 2)`)
 		},
-		Move: func(t *testing.T, database *Store) { contentExec(t, database, `update artifact_versions set authors = '[{"kind":"user","id":"eve","project":"GAMMA"}]' where number = 2`) },
+		Move: func(t *testing.T, database *Store) {
+			contentExec(t, database, `update artifact_versions set authors = '[{"kind":"user","id":"eve","project":"GAMMA"}]' where number = 2`)
+		},
 		WriteOld: func(t *testing.T, database *Store) {
 			contentExec(t, database, `update artifact_versions set markdown = markdown || ' updated'`)
 			contentExec(t, database, `update artifacts set name = 'updated conversation note'`)
@@ -605,15 +615,21 @@ func contentConversationFileKeyCase() rowSecurityKeyCase {
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
 			current := "BETA"
-			if phase == "moved" { current = "GAMMA" }
+			if phase == "moved" {
+				current = "GAMMA"
+			}
 			contentWant(t, database, `select subject_project from artifacts where id = '20000000-0000-4000-8000-000000000001'`, current)
 			contentWant(t, database, `select project_key from document_blocks where block_id = 'key-block'`, current)
 			contentWant(t, database, `select project_key from artifact_versions where number = 1`, "ALPHA")
 			contentWant(t, database, `select project_key from document_block_texts where version = 1`, "ALPHA")
 			contentWant(t, database, `select project_key from document_block_texts where version = 2`, "BETA")
-			if phase == "moved" { contentWant(t, database, `select project_key from document_indexed_versions where version = 2`, "BETA") }
+			if phase == "moved" {
+				contentWant(t, database, `select project_key from document_indexed_versions where version = 2`, "BETA")
+			}
 			text := "first text"
-			if phase == "old-write" { text += " updated" }
+			if phase == "old-write" {
+				text += " updated"
+			}
 			contentWant(t, database, `select text from document_block_texts where version = 1`, text)
 		},
 	}
@@ -621,8 +637,8 @@ func contentConversationFileKeyCase() rowSecurityKeyCase {
 
 func contentCopiedSourceKeyCase() rowSecurityKeyCase {
 	return rowSecurityKeyCase{
-		Name: "copied-words-live-index-and-party-intersection",
-		Tables: []string{"comments", "comment_deliveries", "message_deliveries", "events", "delivery_intents", "search_items", "request_keys", "request_key_steps"},
+		Name:          "copied-words-live-index-and-party-intersection",
+		Tables:        []string{"comments", "comment_deliveries", "message_deliveries", "events", "delivery_intents", "search_items", "request_keys", "request_key_steps"},
 		MoveUnchanged: map[string]string{"comment_deliveries": "A delivery retains the source comment's copied home.", "message_deliveries": "A delivery retains the source message's copied home and quote targets.", "events": "An event retains its copied payload protection.", "delivery_intents": "A delivery intent retains its copied post protection.", "request_keys": "A keyed answer retains its copied response protection.", "request_key_steps": "A recorded step retains the issue protection copied when it was written."},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
@@ -659,19 +675,23 @@ func contentCopiedSourceKeyCase() rowSecurityKeyCase {
 			contentWant(t, database, `select subject_project || ' ' || target_project_keys::text from request_keys`, "BETA {ALPHA,SEEDA}")
 			contentWant(t, database, `select project_key from request_key_steps`, "SEEDA")
 			live := "BETA {ALPHA}"
-			if phase == "moved" { live = "GAMMA {ALPHA}" }
+			if phase == "moved" {
+				live = "GAMMA {ALPHA}"
+			}
 			contentWant(t, database, `select subject_project || ' ' || target_project_keys::text from search_items`, live)
 			contentWant(t, database, `select parties::text || ' ' || target_parties::text from messages where id = '30000000-0000-4000-8000-000000000004'`, "{person:carol,person:dave,person:eve} {person:carol,person:dave}")
 			contentWant(t, database, `select body from messages where id = '30000000-0000-4000-8000-000000000003'`, "copied reply")
-			if phase == "old-write" { contentWant(t, database, `select body from comments`, "comment words updated") }
+			if phase == "old-write" {
+				contentWant(t, database, `select body from comments`, "comment words updated")
+			}
 		},
 	}
 }
 
 func contentNearCopyCheckKeyCase() rowSecurityKeyCase {
 	return rowSecurityKeyCase{
-		Name: "near-copy-refusal-replacement",
-		Tables: []string{"near_copy_checks"},
+		Name:              "near-copy-refusal-replacement",
+		Tables:            []string{"near_copy_checks"},
 		MoveNotApplicable: "A near-copy check retains the project of the create it records; its conditional refusal replacement changes the outcome, not that original project identity.",
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
@@ -691,7 +711,9 @@ func contentNearCopyCheckKeyCase() rowSecurityKeyCase {
 			contentWant(t, database, `select project_key || ' ' || actor_kind || ' ' || actor_id || ' ' || title
 				from near_copy_checks where id = '42000000-0000-4000-8000-000000000001'`, "SEEDA user carol near-copy title control")
 			want := "refused refused spec control <none>"
-			if phase == "old-write" { want = "passed <none> KEYCASE-1" }
+			if phase == "old-write" {
+				want = "passed <none> KEYCASE-1"
+			}
 			contentWant(t, database, `select outcome || ' ' || coalesce(spec, '<none>') || ' ' || coalesce(issue_key, '<none>')
 				from near_copy_checks where id = '42000000-0000-4000-8000-000000000001'`, want)
 			contentWant(t, database, `select spec_sha256 || ' ' || candidates::text || ' ' || force::text || ' ' ||
@@ -707,24 +729,32 @@ func contentNearCopyCheckKeyCase() rowSecurityKeyCase {
 
 func contentSearchRecordKeyCase() rowSecurityKeyCase {
 	return rowSecurityKeyCase{
-		Name: "search-filter-maker-and-opened-hit",
+		Name:   "search-filter-maker-and-opened-hit",
 		Tables: []string{"search_records", "search_opened_hits"},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
 			contentExec(t, database, `insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids, steps, total_us, status, pipeline_version) values ('40000000-0000-4000-8000-000000000001', '2026-01-02', '/api/v2/search-results', 'user', 'carol', 'surface-client', 'needle words', false, '{"projects":["ALPHA","BETA"],"number_project":"ALPHA","project_count":3}', true, 10, 0, 1, false, 'surface-shape', '{issue}', '{KEYCASE-1}', '[]', 12, 'ok', 'surface-pipeline')`)
 			contentExec(t, database, `insert into search_opened_hits (search_id, rank, kind, item_id) values ('40000000-0000-4000-8000-000000000001', 1, 'issue', 'KEYCASE-1')`)
 		},
-		Move: func(t *testing.T, database *Store) { contentExec(t, database, `update search_records set filters = '{"projects":["GAMMA"],"project_count":1}', caller_id = 'dave'`) },
+		Move: func(t *testing.T, database *Store) {
+			contentExec(t, database, `update search_records set filters = '{"projects":["GAMMA"],"project_count":1}', caller_id = 'dave'`)
+		},
 		WriteOld: func(t *testing.T, database *Store) {
 			contentExec(t, database, `update search_records set words = 'updated needle words'`)
 			contentExec(t, database, `update search_opened_hits set rank = 2`)
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
 			want := "{ALPHA,BETA} true person:carol"
-			if phase == "moved" { want = "{GAMMA} false person:dave" }
-			for _, table := range []string{"search_records", "search_opened_hits"} { contentWant(t, database, `select filter_project_keys::text || ' ' || filter_projects_truncated::text || ' ' || maker_key from `+table, want) }
+			if phase == "moved" {
+				want = "{GAMMA} false person:dave"
+			}
+			for _, table := range []string{"search_records", "search_opened_hits"} {
+				contentWant(t, database, `select filter_project_keys::text || ' ' || filter_projects_truncated::text || ' ' || maker_key from `+table, want)
+			}
 			words := "needle words"
-			if phase == "old-write" { words = "updated needle words" }
+			if phase == "old-write" {
+				words = "updated needle words"
+			}
 			contentWant(t, database, `select words from search_records`, words)
 			contentWant(t, database, `select item_id from search_opened_hits`, "KEYCASE-1")
 		},
@@ -740,85 +770,129 @@ func seedContentProjects(t *testing.T, database *Store) {
 func contentExec(t *testing.T, database *Store, statement string, args ...any) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), statement, args...)
-	if err != nil || tag.RowsAffected() == 0 { t.Fatalf("content write affected %d rows: %s (%v)", tag.RowsAffected(), statement, err) }
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("content write affected %d rows: %s (%v)", tag.RowsAffected(), statement, err)
+	}
 }
 
 func contentWant(t *testing.T, database *Store, statement, want string) {
 	t.Helper()
 	var got string
-	if err := database.Pool.QueryRow(context.Background(), statement).Scan(&got); err != nil || got != want { t.Errorf("%s = %q (%v), want %q", statement, got, err, want) }
+	if err := database.Pool.QueryRow(context.Background(), statement).Scan(&got); err != nil || got != want {
+		t.Errorf("%s = %q (%v), want %q", statement, got, err, want)
+	}
 }
 
 func seedContentCatalog(t *testing.T, database *Store, allocated []string) {
 	t.Helper()
 	ctx := context.Background()
 	conn, err := database.Pool.Acquire(ctx)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer conn.Release()
 	tables, err := seedTables(ctx, conn.Conn())
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	needed := map[string]*seedTable{}
 	var add func(string)
 	add = func(name string) {
-		if needed[name] != nil || tables[name] == nil { return }
+		if needed[name] != nil || tables[name] == nil {
+			return
+		}
 		table := *tables[name]
 		table.columns = slices.Clone(table.columns)
 		needed[name] = &table
-		for _, key := range table.keys { add(key.parent) }
+		for _, key := range table.keys {
+			add(key.parent)
+		}
 		if entry, ok := RowSecurityClasses[name]; ok {
-			for _, parent := range slices.Concat(entry.Parents, entry.Targets) { if !RowSecurityClasses[parent.Table].View { add(parent.Table) } }
+			for _, parent := range slices.Concat(entry.Parents, entry.Targets) {
+				if !RowSecurityClasses[parent.Table].View {
+					add(parent.Table)
+				}
+			}
 		}
 	}
 	parents := []string{"projects", "issues", "agent_sessions", "artifacts", "artifact_versions", "asks", "comments", "messages", "broadcasts", "definitions", "events", "going_requests", "going_runs", "going_plans", "check_results"}
-	for _, name := range append(slices.Clone(allocated), parents...) { add(name) }
+	for _, name := range append(slices.Clone(allocated), parents...) {
+		add(name)
+	}
 	for name, table := range needed {
 		entry, found := RowSecurityClasses[name]
-		if !found || !entry.Keyed() || entry.Unkeyed { continue }
+		if !found || !entry.Keyed() || entry.Unkeyed {
+			continue
+		}
 		_, stripped := rowSecurityStoredProtection(t, database, name)
 		table.columns = slices.DeleteFunc(table.columns, func(column seedColumn) bool { return slices.Contains(stripped, column.name) })
 	}
 	order, err := seedOrder(needed)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range parents {
 		if table := needed[name]; table != nil {
-			if err := seedContentTable(t, ctx, conn.Conn(), table); err != nil { t.Fatalf("seed content source %s: %v", name, err) }
+			if err := seedContentTable(t, ctx, conn.Conn(), table); err != nil {
+				t.Fatalf("seed content source %s: %v", name, err)
+			}
 		}
 	}
 	var refusals []error
-	for _, table := range order { if err := seedContentTable(t, ctx, conn.Conn(), table); err != nil { refusals = append(refusals, err) } }
+	for _, table := range order {
+		if err := seedContentTable(t, ctx, conn.Conn(), table); err != nil {
+			refusals = append(refusals, err)
+		}
+	}
 	for _, name := range allocated {
 		var count int
-		if err := conn.QueryRow(ctx, "select count(*) from "+pgx.Identifier{"public", name}.Sanitize()).Scan(&count); err != nil || count == 0 { t.Errorf("content fixture %s rows=%d (%v); seed refusals: %v", name, count, err, refusals) }
+		if err := conn.QueryRow(ctx, "select count(*) from "+pgx.Identifier{"public", name}.Sanitize()).Scan(&count); err != nil || count == 0 {
+			t.Errorf("content fixture %s rows=%d (%v); seed refusals: %v", name, count, err, refusals)
+		}
 	}
-	if t.Failed() { t.FailNow() }
+	if t.Failed() {
+		t.FailNow()
+	}
 }
 
 func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *seedTable) error {
 	t.Helper()
 	var held int
-	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil || held > 0 { return err }
+	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil || held > 0 {
+		return err
+	}
 	rows, ok := seedEntryRows(table.name)
-	if !ok { rows = []map[string]string{nil} }
+	if !ok {
+		rows = []map[string]string{nil}
+	}
 	rows = rows[:1]
 	parents := map[string][][]string{}
 	for _, key := range table.keys {
 		if key.parent != table.name {
 			read, err := parentKeys(ctx, conn, key)
-			if err != nil { return err }
+			if err != nil {
+				return err
+			}
 			parents[key.name] = read
 		}
 	}
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		for i, values := range rows {
 			row := maps.Clone(values)
-			if row == nil { row = map[string]string{} }
+			if row == nil {
+				row = map[string]string{}
+			}
 			maps.Copy(row, contentSeedOverrides(table.name))
 			statement, args, err := seedInsert(table, row, i+1, parents)
-			if err != nil { return err }
+			if err != nil {
+				return err
+			}
 			_, err = tx.Exec(ctx, statement, args...)
 			if err != nil {
 				state := ReadSQLState(err)
-				if state.Is(pgerrcode.UniqueViolation) { return fmt.Errorf("seed duplicate %s: %w", table.name, err) }
+				if state.Is(pgerrcode.UniqueViolation) {
+					return fmt.Errorf("seed duplicate %s: %w", table.name, err)
+				}
 				return fmt.Errorf("seed %s: %w", table.name, err)
 			}
 		}
@@ -833,72 +907,75 @@ func contentSeedOverrides(table string) map[string]string {
 	comment := "(select id from comments order by id limit 1)"
 	ask := "(select id from asks order by id limit 1)"
 	overrides := map[string]map[string]string{
-		"agent_sessions": {"id": "'catalog-session'", "person": "'carol'", "project_key": "'SEEDA'", "placed_by_broker": "true"},
-		"artifacts": {"project_key": "'SEEDA'", "session_id": "null", "issue_key": issue, "created_by": `'{"kind":"user","id":"carol"}'`},
-		"artifact_versions": {"artifact_id": artifact, "authors": `'[{"kind":"user","id":"carol"}]'`},
-		"artifact_version_forms": {"version_id": "(select id from artifact_versions order by id limit 1)"},
-		"artifact_reviews": {"version": "1", "actor": `'{"kind":"user","id":"carol"}'`, "content_sha256": "null", "content_sha256_source": "null", "carries_version": "null", "event_seq": "null", "ask_id": "null"},
-		"asks": {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "node_kind": "null", "node_address": "null", "block_artifact_id": "null", "block_id": "null"},
-		"comments": {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "reply_to": "null", "answers": "null", "ask_id": "null", "turn": "null", "node_kind": "null", "node_address": "null"},
-		"comment_fallback_copies": {"comment_id": comment},
-		"comment_list_marks": {"comment_id": comment, "issue_key": issue, "artifact_id": "null"},
-		"comment_watermarks": {"issue_key": issue, "artifact_id": "null"},
-		"messages": {"issue_key": issue, "target": "null", "author": `'{"kind":"user","id":"carol"}'`, "broadcast_id": "null", "in_reply_to": "null"},
-		"message_send_request_keys": {"message_id": message},
-		"broadcasts": {"author": `'{"kind":"user","id":"carol","project":"SEEDA"}'`, "delivery": "'btw'"},
-		"events": {"issue_key": issue, "artifact_id": "null", "project_key": "null", "type": "'issue.updated'", "actor": `'{"kind":"user","id":"carol"}'`, "seq": "1"},
-		"event_write_ids": {"issue_key": issue},
-		"issue_sessions": {"issue_key": issue, "session_id": "'catalog-session'", "first_at": "'2026-01-02'"},
-		"issue_external_links": {"issue_key": issue, "url": "'https://example.test/SEEDA/external'", "kind": "'url'"},
-		"issue_facts": {"project_key": "'SEEDA'", "issue_key": issue, "root_key": issue},
-		"issue_filings": {"project_key": "'SEEDA'", "issue_key": issue, "filer_issue": issue, "root_key": issue, "filed_at": "'2026-01-02'", "filer_role": "'implementer'", "class": "'in_tree_at_design'"},
-		"issue_role_holders": {"issue_key": issue, "role": "'implementer'", "session": "'catalog-session'"},
-		"issue_role_session_holders": {"issue_key": issue, "role": "'implementer'", "session": "'catalog-session'"},
-		"issue_task_progress_rules": {"issue_key": issue, "counted_version": "1", "rule": "'paragraph-task-markers-v1'"},
-		"issue_links": {"issue_key": issue, "kind": "'blocked_by'", "target_key": "'KEYCASE-2'"},
-		"definitions": {"person": "'carol'", "project": "null", "artifact_id": artifact, "ask_id": "null"},
-		"going_requests": {"project": "'SEEDA'", "author": `'{"kind":"user","id":"carol"}'`},
-		"going_runs": {"context": `'{"issue":"KEYCASE-1"}'`, "author_login": "'carol'", "continues": "null", "issues": "'{}'"},
-		"going_request_posts": {"comment_id": "null", "message_id": message},
-		"going_request_sources": {"kind": "'issue'", "item_id": issue},
-		"going_plan_landings": {"answer": `'{"ok":true,"body":"saved landing answer"}'`, "effect": `'{"kind":"patch","item":"KEYCASE-1","fields":["title"],"before":{"title":"before"},"after":{"title":"after"},"sequence":1}'`, "reversal": "null"},
-		"document_blocks": {"artifact_id": artifact, "node_id": "(select ref_key from artifacts order by id limit 1) || '#seed-1'", "block_id": "'seed-1'", "parent_block_id": "null"},
-		"document_block_texts": {"artifact_id": artifact, "version": "1"},
-		"document_indexed_versions": {"artifact_id": artifact, "version": "1"},
-		"ask_followers": {"node_kind": "null", "node_address": "null"},
-		"embedding_window_states": {"kind": "'document_block'", "owner_key": artifact+"::text"},
-		"embeddings": {"kind": "'issue'", "id": issue, "embedding": "null", "project_key": "'SEEDA'"},
-		"meaning_vectors": {"project_key": "'SEEDA'", "kind": "'issue'", "id": issue},
-		"meaning_vectors_default": {"project_key": "'SEEDA'", "kind": "'issue'", "id": issue},
-		"search_items": {"kind": "'issue'", "id": issue},
-		"search_text_versions": {"kind": "'issue'", "id": issue, "event_seq": "1"},
-		"search_text_versions_spec": {"id": issue, "event_seq": "1"},
-		"search_coverage_issues": {"key": issue},
-		"related_checks": {"source_kind": "'issue'", "source_issue_key": issue, "source_artifact_id": "null", "source_ask_id": "null", "source_block_id": "null", "actor_kind": "'user'", "actor_id": "'carol'", "outcome": "'found'", "search": "'meaning_and_keywords'", "reason": "null", "terms": "'{catalog,control}'", "keyword_ms": "1", "meaning_ms": "2", "total_ms": "3", "related_count": "1"},
-		"spec_sources": {"repo": "'example/specs'", "branch": "'main'", "created_by": `'{"kind":"user","id":"carol"}'`},
-		"embedding_issue_sources": {"key": issue},
-		"word_questions": {"source": "'define'", "event_id": "null", "state": "'pending'", "verdict": "null", "text_key": "'define:' || (select id::text from definitions order by id limit 1)", "project": "null"},
-		"write_suggestions": {"source_kind": "'issue'", "source_issue_key": issue, "source_artifact_id": "null", "source_ask_id": "null", "actor_kind": "'user'", "actor_id": "'carol'", "suggested_kind": "'issue'", "suggested_id": issue, "suggested_issue_key": issue, "suggested_project_key": "'SEEDA'"},
-		"user_threads": {"kind": "'comment'", "thread_id": comment, "project_key": "'SEEDA'", "login": "'carol'"},
+		"agent_sessions":              {"id": "'catalog-session'", "person": "'carol'", "project_key": "'SEEDA'", "placed_by_broker": "true"},
+		"artifacts":                   {"project_key": "'SEEDA'", "session_id": "null", "issue_key": issue, "created_by": `'{"kind":"user","id":"carol"}'`},
+		"artifact_versions":           {"artifact_id": artifact, "authors": `'[{"kind":"user","id":"carol"}]'`},
+		"artifact_version_forms":      {"version_id": "(select id from artifact_versions order by id limit 1)"},
+		"artifact_reviews":            {"version": "1", "actor": `'{"kind":"user","id":"carol"}'`, "content_sha256": "null", "content_sha256_source": "null", "carries_version": "null", "event_seq": "null", "ask_id": "null"},
+		"asks":                        {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "node_kind": "null", "node_address": "null", "block_artifact_id": "null", "block_id": "null"},
+		"comments":                    {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "reply_to": "null", "answers": "null", "ask_id": "null", "turn": "null", "node_kind": "null", "node_address": "null"},
+		"comment_fallback_copies":     {"comment_id": comment},
+		"comment_list_marks":          {"comment_id": comment, "issue_key": issue, "artifact_id": "null"},
+		"comment_watermarks":          {"issue_key": issue, "artifact_id": "null"},
+		"messages":                    {"issue_key": issue, "target": "null", "author": `'{"kind":"user","id":"carol"}'`, "broadcast_id": "null", "in_reply_to": "null"},
+		"message_send_request_keys":   {"message_id": message},
+		"broadcasts":                  {"author": `'{"kind":"user","id":"carol","project":"SEEDA"}'`, "delivery": "'btw'"},
+		"events":                      {"issue_key": issue, "artifact_id": "null", "project_key": "null", "type": "'issue.updated'", "actor": `'{"kind":"user","id":"carol"}'`, "seq": "1"},
+		"event_write_ids":             {"issue_key": issue},
+		"issue_sessions":              {"issue_key": issue, "session_id": "'catalog-session'", "first_at": "'2026-01-02'"},
+		"issue_external_links":        {"issue_key": issue, "url": "'https://example.test/SEEDA/external'", "kind": "'url'"},
+		"issue_facts":                 {"project_key": "'SEEDA'", "issue_key": issue, "root_key": issue},
+		"issue_filings":               {"project_key": "'SEEDA'", "issue_key": issue, "filer_issue": issue, "root_key": issue, "filed_at": "'2026-01-02'", "filer_role": "'implementer'", "class": "'in_tree_at_design'"},
+		"issue_role_holders":          {"issue_key": issue, "role": "'implementer'", "session": "'catalog-session'"},
+		"issue_role_session_holders":  {"issue_key": issue, "role": "'implementer'", "session": "'catalog-session'"},
+		"issue_task_progress_rules":   {"issue_key": issue, "counted_version": "1", "rule": "'paragraph-task-markers-v1'"},
+		"issue_links":                 {"issue_key": issue, "kind": "'blocked_by'", "target_key": "'KEYCASE-2'"},
+		"definitions":                 {"person": "'carol'", "project": "null", "artifact_id": artifact, "ask_id": "null"},
+		"going_requests":              {"project": "'SEEDA'", "author": `'{"kind":"user","id":"carol"}'`},
+		"going_runs":                  {"context": `'{"issue":"KEYCASE-1"}'`, "author_login": "'carol'", "continues": "null", "issues": "'{}'"},
+		"going_plans":                 {"approver_kind": "'sign_in'", "approver_generation": "1", "approver_expires_at": "'2026-01-02'"},
+		"going_request_posts":         {"comment_id": "null", "message_id": message},
+		"going_request_sources":       {"kind": "'issue'", "item_id": issue},
+		"going_plan_landings":         {"answer": `'{"ok":true,"body":"saved landing answer"}'`, "effect": `'{"kind":"patch","item":"KEYCASE-1","fields":["title"],"before":{"title":"before"},"after":{"title":"after"},"sequence":1}'`, "reversal": "null"},
+		"document_blocks":             {"artifact_id": artifact, "node_id": "(select ref_key from artifacts order by id limit 1) || '#seed-1'", "block_id": "'seed-1'", "parent_block_id": "null"},
+		"document_block_texts":        {"artifact_id": artifact, "version": "1"},
+		"document_indexed_versions":   {"artifact_id": artifact, "version": "1"},
+		"ask_followers":               {"node_kind": "null", "node_address": "null"},
+		"embedding_window_states":     {"kind": "'document_block'", "owner_key": artifact + "::text"},
+		"embeddings":                  {"kind": "'issue'", "id": issue, "embedding": "null", "project_key": "'SEEDA'"},
+		"meaning_vectors":             {"project_key": "'SEEDA'", "kind": "'issue'", "id": issue},
+		"meaning_vectors_default":     {"project_key": "'SEEDA'", "kind": "'issue'", "id": issue},
+		"search_items":                {"kind": "'issue'", "id": issue},
+		"search_text_versions":        {"kind": "'issue'", "id": issue, "event_seq": "1"},
+		"search_text_versions_spec":   {"id": issue, "event_seq": "1"},
+		"search_coverage_issues":      {"key": issue},
+		"related_checks":              {"source_kind": "'issue'", "source_issue_key": issue, "source_artifact_id": "null", "source_ask_id": "null", "source_block_id": "null", "actor_kind": "'user'", "actor_id": "'carol'", "outcome": "'found'", "search": "'meaning_and_keywords'", "reason": "null", "terms": "'{catalog,control}'", "keyword_ms": "1", "meaning_ms": "2", "total_ms": "3", "related_count": "1"},
+		"spec_sources":                {"repo": "'example/specs'", "branch": "'main'", "created_by": `'{"kind":"user","id":"carol"}'`},
+		"embedding_issue_sources":     {"key": issue},
+		"word_questions":              {"source": "'define'", "event_id": "null", "state": "'pending'", "verdict": "null", "text_key": "'define:' || (select id::text from definitions order by id limit 1)", "project": "null"},
+		"write_suggestions":           {"source_kind": "'issue'", "source_issue_key": issue, "source_artifact_id": "null", "source_ask_id": "null", "actor_kind": "'user'", "actor_id": "'carol'", "suggested_kind": "'issue'", "suggested_id": issue, "suggested_issue_key": issue, "suggested_project_key": "'SEEDA'"},
+		"user_threads":                {"kind": "'comment'", "thread_id": comment, "project_key": "'SEEDA'", "login": "'carol'"},
 		"user_agent_thread_dismissed": {"message_id": message},
-		"user_agent_pin": {"login": "'carol'"}, "user_agent_read": {"login": "'carol'"}, "user_agent_reply_read": {"login": "'carol'"}, "user_agent_state": {"login": "'carol'"},
-		"session_owners": {"session_id": "'catalog-session'", "login": "'carol'"},
-		"podview_metric_cache": {"session_id": "'catalog-session'"},
-		"kept_delivery_expiries": {"post_kind": "'message'", "post_id": message},
-		"item_person_mentions": {"comment_id": comment, "ask_id": "null", "message_id": "null"},
+		"user_agent_pin":              {"login": "'carol'"}, "user_agent_read": {"login": "'carol'"}, "user_agent_reply_read": {"login": "'carol'"}, "user_agent_state": {"login": "'carol'"},
+		"session_owners":              {"session_id": "'catalog-session'", "login": "'carol'"},
+		"podview_metric_cache":        {"session_id": "'catalog-session'"},
+		"kept_delivery_expiries":      {"post_kind": "'message'", "post_id": message},
+		"item_person_mentions":        {"comment_id": comment, "ask_id": "null", "message_id": "null"},
 		"question_document_revisions": {"artifact_id": artifact},
-		"question_owner_revisions": {"issue_key": issue, "artifact_id": "null"},
-		"question_version_revisions": {"artifact_id": artifact},
+		"question_owner_revisions":    {"issue_key": issue, "artifact_id": "null"},
+		"question_version_revisions":  {"artifact_id": artifact},
 		"reference_excerpt_freshness": {"artifact_id": artifact},
-		"reference_excerpt_owed": {"artifact_id": artifact},
-		"post_body_history": {"comment_id": comment, "message_id": "null"},
-		"file_text": {"state": "'text'", "text": "'file text control'"},
-		"check_states": {"check_artifact_id": artifact},
-		"check_state_sets": {"check_artifact_id": artifact},
-		"push_waits": {"ask_id": ask},
+		"reference_excerpt_owed":      {"artifact_id": artifact},
+		"post_body_history":           {"comment_id": comment, "message_id": "null"},
+		"file_text":                   {"state": "'text'", "text": "'file text control'"},
+		"check_states":                {"check_artifact_id": artifact},
+		"check_state_sets":            {"check_artifact_id": artifact},
+		"push_waits":                  {"ask_id": ask},
 	}
 	row := overrides[table]
-	if row == nil { row = map[string]string{} }
+	if row == nil {
+		row = map[string]string{}
+	}
 	entry := RowSecurityClasses[table]
 	if entry.Keyed() && statesItsOwnKey(table) && entry.KeyColumn() != "key" && table != "agent_sessions" && table != "word_questions" {
 		row[entry.KeyColumn()] = "'SEEDA'"

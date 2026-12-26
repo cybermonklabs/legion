@@ -32,9 +32,9 @@ func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.R
 
 // RequestViewerStateForTest is the database role and viewer for one request operation.
 type RequestViewerStateForTest struct {
-	SQL    string
-	Role   string
-	Viewer Viewer
+	SQL     string
+	Role    string
+	Viewer  Viewer
 	Queryer Queryer
 }
 

@@ -5,6 +5,12 @@ create table public.question_document_removals (
   artifact_id uuid primary key,
   removed_xid xid8 not null default pg_current_xact_id()
 );
+do $$
+begin
+  if exists (select from pg_roles where rolname = 'dispatch_reader') then
+    grant select (artifact_id, removed_xid) on public.question_document_removals to dispatch_reader;
+  end if;
+end $$;
 revoke all on public.question_document_removals from public, dispatch_app;
 grant select on public.question_document_removals to dispatch_app;
 alter table public.question_document_removals enable row level security;
@@ -155,6 +161,9 @@ create or replace function question_owner_bump(bump_issue_key text, bump_artifac
 begin
   if bump_issue_key is not null then
     perform 1 from public.issues source where source.key = $1 for key share;
+    if not found then
+      raise exception 'the named parent of question_owner_revisions is missing' using errcode = 'foreign_key_violation';
+    end if;
     -- bump:issue-probe
     perform 1 from question_owner_revisions r where r.issue_key = $1 and r.xid = pg_current_xact_id();
     -- end:issue-probe
@@ -213,7 +222,10 @@ begin
   perform question_document_bump(old.id);
   if tg_op = 'DELETE' then
     if old.is_primary then
-      perform question_owner_bump(old.issue_key, null);
+      perform 1 from public.issues source where source.key = old.issue_key for key share;
+      if found then
+        perform question_owner_bump(old.issue_key, null);
+      end if;
     end if;
     return null;
   end if;
@@ -229,3 +241,118 @@ begin
   return null;
 end $$;
 revoke all on function public.artifacts_question_revisions() from public;
+create or replace function asks_question_revisions() returns trigger language plpgsql as $$
+declare
+  old_anchored uuid;
+  new_anchored uuid;
+begin
+  if tg_op <> 'INSERT' then
+    old_anchored := case when pg_input_is_valid(old.anchor ->> 'artifact_id', 'uuid') then (old.anchor ->> 'artifact_id')::uuid end;
+    perform question_document_bump(old.block_artifact_id);
+    perform question_document_bump(old_anchored);
+    perform question_document_bump(old.artifact_id);
+  end if;
+  if tg_op <> 'DELETE' then
+    new_anchored := case when pg_input_is_valid(new.anchor ->> 'artifact_id', 'uuid') then (new.anchor ->> 'artifact_id')::uuid end;
+    perform question_document_bump(new.block_artifact_id);
+    perform question_document_bump(new_anchored);
+    perform question_document_bump(new.artifact_id);
+  end if;
+  if tg_op = 'DELETE' then
+    if tg_op <> 'DELETE' or old.issue_key is null then
+      perform question_owner_bump(old.issue_key, old.artifact_id);
+    else
+      perform 1 from public.issues source where source.key = old.issue_key for key share;
+      if found then
+        perform question_owner_bump(old.issue_key, old.artifact_id);
+      end if;
+    end if;
+  elsif tg_op = 'UPDATE' and (old.block_artifact_id is distinct from new.block_artifact_id
+      or (old.anchor ->> 'artifact_id') is distinct from (new.anchor ->> 'artifact_id')
+      or old.artifact_id is distinct from new.artifact_id
+      or old.issue_key is distinct from new.issue_key) then
+    if old.block_artifact_id is null and old_anchored is null and old.artifact_id is null then
+      perform question_owner_bump(old.issue_key, null);
+    end if;
+    if new.block_artifact_id is null and new_anchored is null and new.artifact_id is null then
+      perform question_owner_bump(new.issue_key, null);
+    end if;
+  end if;
+  return null;
+end $$;
+alter function public.asks_question_revisions() security definer;
+alter function public.asks_question_revisions() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.asks_question_revisions() from public;
+create or replace function comments_question_revisions() returns trigger language plpgsql as $$
+begin
+  if tg_op <> 'DELETE' or old.issue_key is null then
+    perform question_owner_bump(old.issue_key, old.artifact_id);
+  else
+    perform 1 from public.issues source where source.key = old.issue_key for key share;
+    if found then
+      perform question_owner_bump(old.issue_key, old.artifact_id);
+    end if;
+  end if;
+  if tg_op = 'UPDATE' then
+    perform question_owner_bump(new.issue_key, new.artifact_id);
+  end if;
+  return null;
+end $$;
+alter function public.comments_question_revisions() security definer;
+alter function public.comments_question_revisions() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.comments_question_revisions() from public;
+create or replace function messages_search_items_queue() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.issue_key is not null then
+      insert into search_items_queue (kind, item_id) values ('message', old.id::text);
+    end if;
+  elsif tg_op = 'INSERT' then
+    if new.issue_key is not null then
+      insert into search_items_queue (kind, item_id) values ('message', new.id::text);
+    end if;
+  elsif old.issue_key is not null or new.issue_key is not null then
+    insert into search_items_queue (kind, item_id) values ('message', new.id::text);
+  end if;
+  if tg_op = 'DELETE' then
+    if tg_op <> 'DELETE' or old.issue_key is null then
+      perform question_owner_bump(old.issue_key, null);
+    else
+      perform 1 from public.issues source where source.key = old.issue_key for key share;
+      if found then
+        perform question_owner_bump(old.issue_key, null);
+      end if;
+    end if;
+  elsif tg_op = 'UPDATE' and old.issue_key is distinct from new.issue_key then
+    perform question_owner_bump(old.issue_key, null);
+    perform question_owner_bump(new.issue_key, null);
+  end if;
+  return null;
+end $$;
+alter function public.messages_search_items_queue() security definer;
+alter function public.messages_search_items_queue() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.messages_search_items_queue() from public;
+do $legacy$
+begin
+  if to_regprocedure('public.messages_question_revisions()') is not null then
+    execute $function$create or replace function messages_question_revisions() returns trigger language plpgsql as $$
+begin
+  if tg_op <> 'DELETE' or old.issue_key is null then
+    perform question_owner_bump(old.issue_key, null);
+  else
+    perform 1 from public.issues source where source.key = old.issue_key for key share;
+    if found then
+      perform question_owner_bump(old.issue_key, null);
+    end if;
+  end if;
+  if tg_op = 'UPDATE' then
+    perform question_owner_bump(new.issue_key, null);
+  end if;
+  return null;
+end $$;
+alter function public.messages_question_revisions() security definer;
+alter function public.messages_question_revisions() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.messages_question_revisions() from public;
+$function$;
+  end if;
+end $legacy$;

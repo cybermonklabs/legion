@@ -12,6 +12,7 @@ Stored content keys, person parties and copied-source restrictions are stamped i
 Historical copies keep their stamped protection when a live source moves.
 Retained invalidations and deleted-vector work keep independently captured source protection, rather than treating mutable output keys as evidence of their own correctness.
 Only an actual document deletion establishes the deployment-owned revision identity; an unknown identifier remains incomplete.
+Deletion maintenance bumps an issue only while that issue survives; direct writes still require a live issue.
 Transient refresh rows are created from present owners after their serialization boundary, so deferred deletion does not require a missing-parent exception.
 Installed-surface registration controls which fills and child updates can run, independently of the complete catalog checks required before privacy activation.
 Request policies compare stored keys with transaction-local viewer settings; server caches require narrow operations rather than a table-wide request grant.

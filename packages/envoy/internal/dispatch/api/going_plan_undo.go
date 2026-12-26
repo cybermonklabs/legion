@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -34,6 +35,7 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 	var lines []struct{ Plan, Row int32 }
 	if json.Unmarshal(body, &held) != nil || json.Unmarshal(held["run"], &heldRun) != nil || heldRun != id ||
 		json.Unmarshal(held["lines"], &lines) != nil || lines == nil {
+		w.Header().Del(contracts.IdempotencyKeyHeader)
 		writeGoingRunNotFound(w, r)
 		return false
 	}
@@ -41,6 +43,7 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 		switch key {
 		case "run", "lines", "write_recipients":
 		default:
+			w.Header().Del(contracts.IdempotencyKeyHeader)
 			writeGoingRunNotFound(w, r)
 			return false
 		}
@@ -58,6 +61,7 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 		return false
 	}
 	if !visible {
+		w.Header().Del(contracts.IdempotencyKeyHeader)
 		writeGoingRunNotFound(w, r)
 		return false
 	}

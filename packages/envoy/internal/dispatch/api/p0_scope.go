@@ -342,7 +342,6 @@ func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, pr
 	return controllerRoleName, nil
 }
 
-// patchP0Refusal is shared by the read phase and a write phase that finds the binding moved.
 func patchP0Refusal(ctx context.Context, key string, write p0Write, move priorityMove, decision patchP0Decision) error {
 	if decision == patchP0OwnNeedsController {
 		return missingScopeError(model.ScopeP0, p0ScopeRefusal)

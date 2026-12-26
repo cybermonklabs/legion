@@ -119,9 +119,6 @@ func TestEveryViewReadsAsItsCaller(t *testing.T) {
 	}
 }
 
-// TestTheRolesHoldWhatTheMigrationGives: the request role reads and writes every table and
-// sequence, one that a later migration makes too, and makes nothing in schema public. The role a
-// policy names for the read-only login holds nothing, since that login would inherit it.
 func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -129,22 +126,45 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 	if _, err := system.Pool.Exec(ctx, `create table later_probe (id bigserial primary key)`); err != nil {
 		t.Fatal(err)
 	}
-	var without []string
-	if err := system.Pool.QueryRow(ctx, `
-		select coalesce(array_agg(c.relname::text order by c.relname), '{}')
-		from pg_catalog.pg_class c
-		where c.relnamespace = 'public'::regnamespace
-			and not exists (select from pg_catalog.pg_depend d
-				where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
-			and case when c.relkind in ('r', 'p', 'v')
-				then not (has_table_privilege($1, c.oid, 'SELECT') and has_table_privilege($1, c.oid, 'INSERT')
-					and has_table_privilege($1, c.oid, 'UPDATE') and has_table_privilege($1, c.oid, 'DELETE'))
-				when c.relkind = 'S' then not has_sequence_privilege($1, c.oid, 'USAGE')
-				else false end`, RequestRole).Scan(&without); err != nil {
+	mismatches := func() []string {
+		t.Helper()
+		var mismatched []string
+		if err := system.Pool.QueryRow(ctx, `
+			select coalesce(array_agg(name order by name), '{}') from (
+				select c.relname::text || '/' || p.privilege as name
+				from pg_catalog.pg_class c
+				cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p(privilege)
+				where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v')
+					and not exists (select from pg_catalog.pg_depend d
+						where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
+					and has_table_privilege($1, c.oid, p.privilege) is distinct from
+						case c.relname
+							when 'question_document_removals' then p.privilege = 'SELECT'
+							when 'search_term_queue_sources' then false
+							else true
+						end
+				union all
+				select c.relname::text || '/USAGE'
+				from pg_catalog.pg_class c
+				where c.relnamespace = 'public'::regnamespace and c.relkind = 'S'
+					and not exists (select from pg_catalog.pg_depend d
+						where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
+					and case when c.relkind = 'S' then not has_sequence_privilege($1, c.oid, 'USAGE') else false end
+			) grants`, RequestRole).Scan(&mismatched); err != nil {
+			t.Fatal(err)
+		}
+		return mismatched
+	}
+	if got := mismatches(); len(got) > 0 {
+		t.Errorf("%s privileges differ from the producers' contract: %q", RequestRole, got)
+	}
+	if _, err := system.Pool.Exec(ctx, `revoke insert on later_probe from dispatch_app;
+		grant insert on question_document_removals to dispatch_app;
+		grant select on search_term_queue_sources to dispatch_app`); err != nil {
 		t.Fatal(err)
 	}
-	if len(without) > 0 {
-		t.Errorf("%s may not read and write %q", RequestRole, without)
+	if got, want := mismatches(), []string{"later_probe/INSERT", "question_document_removals/INSERT", "search_term_queue_sources/SELECT"}; !slices.Equal(got, want) {
+		t.Errorf("missing and excessive privilege controls = %q, want %q", got, want)
 	}
 	var creates bool
 	if err := system.Pool.QueryRow(ctx, `select has_schema_privilege($1, 'public', 'CREATE') or has_schema_privilege($2, 'public', 'CREATE')`,

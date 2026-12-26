@@ -658,9 +658,9 @@ func TestHistoricalSearchUsesAuthoritativeProjectCoverage(t *testing.T) {
 		}
 		if wantEvery {
 			for _, supplied := range []struct {
-				name   string
-				viewer model.Viewer
-				every  bool
+				name    string
+				viewer  model.Viewer
+				every   bool
 				unowned bool
 			}{
 				{"narrower supplied viewer", model.Viewer{Sees: []string{"OPEN"}, Open: true}, false, true},

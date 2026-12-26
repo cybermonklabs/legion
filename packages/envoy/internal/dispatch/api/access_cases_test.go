@@ -652,13 +652,13 @@ func accessCaseCommentPostRow(number, request, body, invalidCode string) accessC
 					accessCaseKey(number, request, unlistedPerson, key))
 				notes.take(world, observation, who.name, answer)
 				switch {
-				case invalidCode != "":
+				case invalidCode != "" && control:
 					var refusal struct {
 						Code string `json:"code"`
 					}
 					if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil ||
 						answer.Code != http.StatusBadRequest || refusal.Code != invalidCode {
-						t.Errorf("%s / %s: %s on %s answered %d %s, want 400 %s before any issue refusal",
+						t.Errorf("%s / %s: %s on %s answered %d %s, want 400 %s for the visible control",
 							number, request, who.name, place.issue, answer.Code, strings.TrimSpace(answer.Body.String()), invalidCode)
 					}
 				case control:
@@ -674,7 +674,7 @@ func accessCaseCommentPostRow(number, request, body, invalidCode string) accessC
 							number, request, who.name, place.issue, answer.Code, strings.TrimSpace(answer.Body.String()))
 					}
 				case answer.Code != http.StatusNotFound:
-					t.Errorf("%s / %s: %s on %s answered %d %s with a valid body, want 404",
+					t.Errorf("%s / %s: %s on %s answered %d %s, want 404 before decoding the hidden or missing target",
 						number, request, who.name, place.issue, answer.Code, strings.TrimSpace(answer.Body.String()))
 				}
 				return answer

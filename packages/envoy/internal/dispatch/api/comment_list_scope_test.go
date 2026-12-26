@@ -164,7 +164,7 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 		if updated.Code != http.StatusOK {
 			t.Fatalf("GET %s of %d comments after one more: status=%d, want 200", target, list.held, updated.Code)
 		}
-		if list.served.commentLists.get(commentListKey{owner: list.world.issue, trees: true}) == nil {
+		if list.served.commentLists.get(commentListKey{owner: list.world.issue, trees: true, sight: commentListSight(t, list.served, "alice")}) == nil {
 			t.Fatalf("GET %s of %d comments kept no list, so no update was measured", target, list.held)
 		}
 		measured.update = readBuffers(t, pool, list.recorder.take())

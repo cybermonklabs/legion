@@ -280,6 +280,9 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 When a migration adds a column holding a credential or its hash, name it in the pull request to whoever maintains the deployment's exclusion list.
 Get the column on that list before the release reaches production, since a deployment's read-only login may otherwise read it as soon as the table or column exists.
 
+Schema producers grant `dispatch_reader` only their named safe columns, and only when that deployment-owned role exists.
+They neither create the role nor grant table-wide or default privileges; a later column stays unreadable until its producer grants it.
+
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
 **A request runs as `dispatch_app` under the viewer its context carries.**

@@ -11,6 +11,16 @@ alter table public.search_term_queue
   add column if not exists reader_person text,
   add column if not exists copied_reader_people text[];
 
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (target_project_keys, target_owner_required, target_parties,
+      copied_project_keys, copied_owner_required, copied_parties, copied_reader_people)
+      on public.search_term_queue to dispatch_reader;
+  end if;
+end
+$$;
+
 create table public.search_term_queue_sources (
   id bigint primary key,
   xid xid8 not null,
@@ -22,6 +32,14 @@ create table public.search_term_queue_sources (
   source_before jsonb,
   source_after jsonb
 );
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (id, xid, kind, issue_key, artifact_id, item_id, old_search, source_before, source_after)
+      on public.search_term_queue_sources to dispatch_reader;
+  end if;
+end
+$$;
 alter table public.search_term_queue_sources enable row level security;
 create policy dispatch_row_security on public.search_term_queue_sources to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on public.search_term_queue_sources using (not (select public.dispatch_request_role()));
