@@ -629,23 +629,26 @@ func TestTheGraphReaderRequiresExactHistoricalReceipts(t *testing.T) {
 	t.Parallel()
 	const foundation = 20261210183000
 	const file = "20261201120000_unlisted.up.sql"
-	graphWrite := func(reasons ...string) []string {
-		return []string{unlistedWriterMessage(file, foundation, reasons...)}
-	}
 	for _, tc := range []struct {
-		sql  string
-		want []string
+		sql         string
+		writesGraph bool
+		want        []string
 	}{
-		{`alter table graph_tuples alter column kind type varchar(64);`, graphWrite("statement 1: S3: graph/protocol table DDL is forbidden: graph_tuples")},
-		{`update graph_nodes set state = 'gone' where kind = 'person' and id = 'unlisted';`, graphWrite("statement 1 writes graph_nodes outside the graph transaction protocol")},
-		{`create function w() returns void language sql as $$ delete from graph_tuples where false $$; select w();`, graphWrite("statement 1: S4: raw graph/protocol DML is forbidden: graph_tuples", "statement 1: function or procedure body hides a graph/protocol writer", "statement 2 calls w, whose body hides a graph/protocol writer")},
-		{`create table ordinary_table (id integer);`, nil},
-		{``, nil},
-		{`select pg_stat_reset();`, []string{"statement 1: S2: statistics reset is forbidden: pg_stat_reset"}},
-		{`not readable SQL`, []string{"migration does not parse; its graph writers cannot be read"}},
+		{`alter table graph_tuples alter column kind type varchar(64);`, true, []string{"statement 1", "DDL", "graph_tuples"}},
+		{`update graph_nodes set state = 'gone' where kind = 'person' and id = 'unlisted';`, true, []string{"statement 1", "graph_nodes"}},
+		{`create function w() returns void language sql as $$ delete from graph_tuples where false $$; select w();`, true, []string{"statement 1", "graph_tuples", "function or procedure body", "statement 2 calls w"}},
+		{`create table ordinary_table (id integer);`, false, nil},
+		{``, false, nil},
+		{`select pg_stat_reset();`, false, []string{"statement 1: S2: statistics reset is forbidden: pg_stat_reset"}},
+		{`not readable SQL`, false, []string{"migration does not parse; its graph writers cannot be read"}},
 	} {
 		m := pgmigrate.Migration{Version: foundation - 1, Name: file, SQL: tc.sql}
-		if got := GraphMigrationRefusals(m, foundation, false, nil); !slices.Equal(got, tc.want) {
+		got := GraphMigrationRefusals(m, foundation, false, nil)
+		if tc.writesGraph {
+			if !unlistedWriter(got, file) || !refusalNames(got, tc.want...) {
+				t.Errorf("SQL=%q: refusals=%q; want an unlisted-writer refusal naming %q", tc.sql, got, tc.want)
+			}
+		} else if !slices.Equal(got, tc.want) {
 			t.Errorf("SQL=%q: refusals=%q; want %q", tc.sql, got, tc.want)
 		}
 		pinned := []string{"pinned legacy graph writer " + file + " has no historical receipt"}

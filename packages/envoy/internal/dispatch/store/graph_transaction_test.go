@@ -244,7 +244,9 @@ func onlyGraphSealCallers(source fs.FS) error {
 				sqlDefinitions++
 			}
 			definitionDown := path == "internal/dispatch/store/migrations/"+strings.TrimSuffix(graphProtocolFoundationFile, ".up.sql")+".down.sql" && !strings.Contains(strings.ToLower(string(text)), "select ")
-			if migration || definitionDown || strings.HasPrefix(path, "internal/dispatch/store/testdata/graph_migration/") || strings.HasPrefix(path, "internal/dispatch/store/testdata/graph_migration_census/") {
+			// The lock probe applies this fixture through the same migration runner.
+			lockProbe := path == "cmd/dispatch/testdata/99990101000000_graph_lock_following.up.sql"
+			if migration || definitionDown || lockProbe || strings.HasPrefix(path, "internal/dispatch/store/testdata/graph_migration/") || strings.HasPrefix(path, "internal/dispatch/store/testdata/graph_migration_census/") {
 				return nil // Shipped up migrations are parsed by the caller; testdata holds its fault fixtures.
 			}
 			return fmt.Errorf("%s names a graph seal outside a migration", path)

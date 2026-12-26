@@ -772,7 +772,12 @@ func TestAConversionPlansItsWholeTransactionBeforeItsFirstLock(t *testing.T) {
 	t.Parallel()
 	t.Run("union-before-first-lock", func(t *testing.T) {
 		rig := newPremortemRig(t)
-		registerEarlierBuildProcess(t, rig.database)
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			insert into server_processes (instance, commit, signing_keys)
+			values (gen_random_uuid(), 'earlier0build', '{fingerprint}')
+		`); err != nil {
+			t.Fatalf("register a process of an earlier build: %v", err)
+		}
 		// The rig's own work (each upload's document settlement, its detached, statistics and
 		// document-service work) ends before the fixture takes its holders: a writer of the rig
 		// that held an issue's owner lock would otherwise stand between the conversion and them.

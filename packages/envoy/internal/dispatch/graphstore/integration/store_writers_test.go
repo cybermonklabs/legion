@@ -338,7 +338,7 @@ func (r *planRig) writer(t *testing.T, site string) (func(), []store.GraphNode) 
 		}, nil
 	case "api/going.go#recordGoingRequest":
 		return func() {
-			r.request(t, r.call, "", http.MethodPost, "/api/v1/going/requests", map[string]any{"project": "ACME", "words": "Which nodes did this request plan?"}, "alice", http.StatusCreated)
+			r.request(t, r.call, "", http.MethodPost, "/api/v2/going-requests", map[string]any{"project": "ACME", "words": "Which nodes did this request plan?"}, "alice", http.StatusCreated)
 		}, nil
 	case "api/issue_patch.go#writeIssueAttempt", "api/asks.go#writeAskEdit", "api/comment_actions.go#editCommentAs", "api/comment_delete.go#deleteCommentAs", "api/message_corrections.go#editMessageAs", "api/message_corrections.go#deleteMessageAs":
 		run := r.run(t)
