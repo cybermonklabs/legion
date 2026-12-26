@@ -619,6 +619,14 @@ _BUILT_DATA = [
     "//packages/envoy:dispatch_e2e_binaries",
 ]
 
+_SELECTED_QUESTION_BUILT = _BUILT_OPTIONS + [
+    "--selected-question-fixture",
+    "$(rlocationpath //packages/envoy:dispatch_e2e_selected_question_fixture)",
+    "--",
+]
+
+_SELECTED_QUESTION_DATA = ["//packages/envoy:dispatch_e2e_selected_question_fixture"]
+
 _VERIFIED_GITHUB_BUILT_DATA = _BUILT_DATA + ["//packages/envoy:dispatch_e2e_verified_github_binaries"]
 
 _HOST_BROWSER_BEFORE = "cd packages/dispatch && bun run build:contracts\n"
@@ -804,7 +812,7 @@ _FULL_SHARD_WORKERS = 4
         size = group.get("size", "medium"),
         command = [
             "e2e/run-browser-shard.sh",
-        ] + (_BUILT if group["mode"] == "real" else []) + [
+        ] + ((_SELECTED_QUESTION_BUILT if "e2e/reference-cards.e2e.ts" in group["specs"] else _BUILT) if group["mode"] == "real" else []) + [
             "e2e/tools/dispatch-browser-shard-suite.sh",
             "--target",
             str(group["number"]),
@@ -834,13 +842,17 @@ _FULL_SHARD_WORKERS = 4
             ["e2e/shard-weights.json"] if group["split"] else []
         ) + (
             ["legacy-web-dist.tgz"] if "e2e/live-socket.e2e.ts" in group["specs"] else []
+        ) + (
+            _SELECTED_QUESTION_DATA if "e2e/reference-cards.e2e.ts" in group["specs"] else []
         ),
         env = {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
             "DISPATCH_E2E_CPU_BUDGET": str(_FULL_SHARD_WORKERS),
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        } if group["mode"] == "real" else {}),
+        } if group["mode"] == "real" else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_SELECTED_QUESTION_FIXTURE": "$(rlocationpath //packages/envoy:dispatch_e2e_selected_question_fixture)",
+        } if "e2e/reference-cards.e2e.ts" in group["specs"] else {}),
         env_inherit = [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
             "DISPATCH_E2E_PG_CONNECTIONS",
@@ -1258,12 +1270,16 @@ _MULTIPROCESS_PHASES = [
     bun_script_test(
         name = "e2e_multiprocess_" + phase,
         size = "small",
-        command = _BUILT + ["e2e/multiprocess-run.sh"] + args,
-        data = _MULTIPROCESS_DATA + ["e2e/multiprocess-run.sh"] + inputs,
+        command = (_SELECTED_QUESTION_BUILT if "e2e/cross-build.multiprocess.e2e.ts" in inputs else _BUILT) + ["e2e/multiprocess-run.sh"] + args,
+        data = _MULTIPROCESS_DATA + ["e2e/multiprocess-run.sh"] + inputs + (
+            _SELECTED_QUESTION_DATA if "e2e/cross-build.multiprocess.e2e.ts" in inputs else []
+        ),
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | ({
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
-        } if phase.startswith("two_builds_") else {}),
+        } if phase.startswith("two_builds_") else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_SELECTED_QUESTION_FIXTURE": "$(rlocationpath //packages/envoy:dispatch_e2e_selected_question_fixture)",
+        } if "e2e/cross-build.multiprocess.e2e.ts" in inputs else {}),
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = API_GENERATED,
         tags = [
@@ -1332,8 +1348,8 @@ e2e_import_closure(
 bun_script_test(
     name = "e2e_cross_build_previous",
     size = "small",
-    command = _BUILT + ["e2e/cross-build-run.sh"],
-    data = _BUILT_DATA + _REAL_BROWSER_DATA + [
+    command = _SELECTED_QUESTION_BUILT + ["e2e/cross-build-run.sh"],
+    data = _BUILT_DATA + _REAL_BROWSER_DATA + _SELECTED_QUESTION_DATA + [
         "e2e/cross-build-run.sh",
         ":e2e_group_inputs",
         _MULTIPROCESS_RELEASE,
@@ -1343,6 +1359,7 @@ bun_script_test(
     env = _BUILT_RUNFILES | {
         "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
         "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
+        "BUN_RUNNER_RUNFILE_ONLY_SELECTED_QUESTION_FIXTURE": "$(rlocationpath //packages/envoy:dispatch_e2e_selected_question_fixture)",
     },
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = ":e2e_cross_build_closure",

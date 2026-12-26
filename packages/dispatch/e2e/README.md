@@ -87,6 +87,15 @@ worker inherits, which is the only stack variable that hook writes, so
 no run shares a port with another and
 none empties the database behind a server it did not start. Set, a port is
 used as given, and an occupied one fails with `address already in use`.
+
+The selected-question reservation cases require `DISPATCH_E2E_SELECTED_QUESTION_FIXTURE_BIN` to name the test-only `dispatch-selected-question-fixture` binary from `//packages/envoy:dispatch_e2e_selected_question_fixture`.
+They use a Postgres cluster this run starts through `DISPATCH_E2E_PG_BIN` or `DISPATCH_E2E_PG_IMAGE`, not a caller-supplied `DATABASE_URL`, a reused server or a deployed endpoint.
+When that binary is configured, the harness records each worker's database, socket endpoint, port, cluster system identifier and data directory in its `DISPATCH_E2E_STACKS` entry.
+The one-shot fixture checks that identity, the selected node's exact issue and its stored user author before reserving it or restoring its original project visibility.
+The restoration receipt also binds the node's original source event; the fixture's visibility tuples carry no event, and the node keeps its original cause.
+The adapter keeps the reservation receipt until restoration succeeds; each case restores its targets in `finally`.
+The production server has no reservation entry point, and the fixture starts no server, migration or corpus seed.
+
 `DISPATCH_E2E_REUSE_SERVERS=1` says the ports name a harness you started
 yourself, and the hook then starts nothing. `e2e/harness-ports.ts` states that
 rule in full — the accepted values and what a bad or duplicated port does. The
