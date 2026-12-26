@@ -308,6 +308,12 @@ test("each Board column mounts one window of its cards, and a column far off scr
   await expect(restored, "the refused card was drawn nowhere on the board").toHaveCount(1, {
     timeout: 30_000,
   });
+  await page.waitForTimeout(1_500);
+  for (const line of await page.evaluate(
+    () => (globalThis as unknown as { boardTrace?: unknown[] }).boardTrace ?? []
+  )) {
+    console.log(`TRACE ${JSON.stringify(line)}`);
+  }
   await expect(
     triage.locator('[data-board-card="WIN-3"]'),
     "the refused card was drawn outside the column it returned to"
@@ -411,6 +417,11 @@ test("a reader's own choice outlives a move the server refuses", async ({ page }
       status: 409,
     });
     await page.waitForTimeout(2_000);
+    for (const line of await page.evaluate(
+      () => (globalThis as unknown as { boardTrace?: unknown[] }).boardTrace ?? []
+    )) {
+      console.log(`CHOICE-TRACE ${JSON.stringify(line)}`);
+    }
     await expect(
       chosen,
       `the refused move took the focus from the reader's choice of ${chooses}`

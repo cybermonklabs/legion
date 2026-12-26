@@ -233,6 +233,28 @@ interface BoardCell {
 
 const BoardCellsContext = createContext<Map<string, BoardCell> | null>(null);
 
+function focusPlace(node: Element | null): string {
+  if (node === null) return "nothing";
+  const card = node.closest("[data-board-card]");
+  if (card !== null) return `card ${card.getAttribute("data-board-card") ?? "?"}`;
+  const column = node.closest("section[data-board-column]");
+  const named = column?.getAttribute("data-board-column") ?? null;
+  const tag = (node as HTMLElement).tagName.toLowerCase();
+  if (named !== null) return `${tag} in column ${named}`;
+  return node === document.body ? "body" : tag;
+}
+
+function trace(step: string, facts: Record<string, unknown>): void {
+  const kept = globalThis as unknown as { boardTrace?: unknown[] };
+  kept.boardTrace ??= [];
+  kept.boardTrace.push({
+    at: Math.round(performance.now()),
+    focus: focusPlace(document.activeElement),
+    step,
+    ...facts,
+  });
+}
+
 function boardCellKey(status: IssueStatus, laneId: string | null): string {
   return `${laneId ?? ""}|${status}`;
 }
@@ -808,7 +830,21 @@ export function IssueBoard({
     const ownRedraw = claim.sawFocus && card === null && focusOnDocument() && reading;
     const stands =
       active === claim.held || handedOffTo(claim.held, claim.cell, claim.from) || ownRedraw;
+    trace("readMoveFocusLoss", {
+      cell: claim.cell,
+      drawn: card !== null,
+      ended: claim.ended,
+      handed: handedOffTo(claim.held, claim.cell, claim.from),
+      held: focusPlace(claim.held),
+      key: claim.key,
+      onDocument: focusOnDocument(),
+      ownRedraw,
+      reading,
+      sawFocus: claim.sawFocus,
+      stands,
+    });
     if (!stands) {
+      trace("claim.dropped", { key: claim.key });
       moveFocus.current = null;
       return readPriorityLoss();
     }
@@ -818,6 +854,7 @@ export function IssueBoard({
       askCell(claim.cell, claim.key);
     }
     const landing = card ?? rail ?? null;
+    trace("readMoveFocusLoss.landing", { landing: focusPlace(landing) });
     if (landing !== null && landing !== document.activeElement) {
       claim.held = landing;
       if (claim.scrolled) landing.focus({ preventScroll: true });

@@ -319,18 +319,37 @@ export function useWindowFocus(
 
   useLayoutEffect(() => {
     const noted = held.current;
+    const say = (decided: string, facts: Record<string, unknown> = {}) => {
+      const kept = globalThis as unknown as { boardTrace?: unknown[] };
+      kept.boardTrace ??= [];
+      kept.boardTrace.push({
+        at: Math.round(performance.now()),
+        decided,
+        focus: (document.activeElement as HTMLElement | null)?.tagName.toLowerCase() ?? "nothing",
+        key: noted?.key ?? "none",
+        kind: noted === null ? "none" : "list" in noted ? "list" : "row",
+        step: "window.focus",
+        ...facts,
+      });
+    };
     if (noted === null) return;
     if (!keys.includes(noted.key)) {
+      say("the key left this list, so the hold is dropped");
       held.current = null;
       return;
     }
     if ("list" in noted) {
       if (document.activeElement !== noted.list) {
+        say("the focus is no longer on the list it was handed to");
         held.current = null;
         return;
       }
       const row = mountedRow(noted.key);
-      if (row === null) return;
+      if (row === null) {
+        say("the row is still not drawn, so the hold waits");
+        return;
+      }
+      say("the row is drawn, so it takes the focus back");
       held.current = null;
       row.focus({ preventScroll: true });
       return;
@@ -338,8 +357,15 @@ export function useWindowFocus(
     const list = listRef.current;
     if (noted.element.isConnected || list === null) return;
     held.current = null;
-    if (!focusLost() || mountedRow(noted.key) !== null) return;
+    if (!focusLost() || mountedRow(noted.key) !== null) {
+      say("the row left but the focus is elsewhere, so nothing is taken", {
+        lost: focusLost(),
+        mounted: mountedRow(noted.key) !== null,
+      });
+      return;
+    }
     focusOwnStop(list);
+    say("the row left and the focus was lost, so the list takes it");
     if (document.activeElement === list) held.current = { key: noted.key, list };
   });
 
