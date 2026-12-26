@@ -5,15 +5,30 @@ import { FileLine } from "./FileLine";
 import { loading } from "./file-words";
 import { artifactPageUrl } from "./version-address";
 
-export function PageFrame({ artifact, version }: { artifact: Artifact; version: Version }): ReactNode {
+export function PageFrame({
+  artifact,
+  version,
+}: {
+  artifact: Artifact;
+  version: Version;
+}): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   const [loaded, setLoaded] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
 
   useEffect(() => {
     const changed = () => setFullscreen(document.fullscreenElement === box.current);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && document.fullscreenElement === box.current) {
+        void document.exitFullscreen();
+      }
+    };
     document.addEventListener("fullscreenchange", changed);
-    return () => document.removeEventListener("fullscreenchange", changed);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("fullscreenchange", changed);
+      document.removeEventListener("keydown", escape);
+    };
   }, []);
 
   return (
@@ -25,7 +40,14 @@ export function PageFrame({ artifact, version }: { artifact: Artifact; version: 
           onClick={() => void box.current?.requestFullscreen()}
           type="button"
         >
-          <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" viewBox="0 0 16 16" width="16">
+          <svg
+            aria-hidden="true"
+            fill="none"
+            height="16"
+            stroke="currentColor"
+            viewBox="0 0 16 16"
+            width="16"
+          >
             <path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" />
           </svg>
         </button>

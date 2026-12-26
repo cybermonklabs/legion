@@ -133,11 +133,12 @@ for (const route of reviewedRoutes.filter((entry) => entry.name.startsWith("issu
           return;
         }
         const response = await intercept.fetch();
-        const headers = await response.allHeaders();
+        const headers = response.headers();
         const policy = headers["content-security-policy-report-only"];
         if (policy === undefined) throw new Error(`${route.name}: no report-only policy`);
         const existing = headers["content-security-policy"];
-        headers["content-security-policy"] = existing === undefined ? policy : `${existing}, ${policy}`;
+        headers["content-security-policy"] =
+          existing === undefined ? policy : `${existing}, ${policy}`;
         delete headers["content-security-policy-report-only"];
         enforced = true;
         await intercept.fulfill({ response, headers });

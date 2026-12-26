@@ -140,8 +140,8 @@ func TestADocumentVersionIsNotAPage(t *testing.T) {
 			artifact := uploadVersions(t, handler, route.owner, "notes.md", "text/markdown", []byte("# Notes\n"))
 			target := fmt.Sprintf("/api/v2/artifacts/%s/versions/1/page", artifact.ID)
 			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-			if response.Code != http.StatusUnsupportedMediaType {
-				t.Errorf("document page: status %d body %s, want 415", response.Code, response.Body.String())
+			if response.Code != http.StatusUnsupportedMediaType || !strings.Contains(response.Body.String(), `"code":"NOT_A_PAGE"`) {
+				t.Errorf("document page: status %d body %s, want 415 NOT_A_PAGE", response.Code, response.Body.String())
 			}
 		})
 	}

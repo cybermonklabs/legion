@@ -12,7 +12,9 @@ const runFile = promisify(execFile);
 
 // Each engine has its own sandbox and fullscreen behavior.
 // SLOW(>=2s): starts a browser and enters and leaves fullscreen.
-test("an HTML file runs its script without reading its parent and can enter fullscreen @firefox @webkit", async ({ browser }) => {
+test("an HTML file runs its script without reading its parent and can enter fullscreen @firefox @webkit", async ({
+  browser,
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Synthetic HTML viewer" });
   const file = await uploadFixture(issue.key, "dashboard.html");
@@ -76,7 +78,9 @@ test("a file page ends loading when its frame address fails, then opens on retry
         status: 503,
       })
     );
-    const response = page.waitForResponse((answer) => answer.url().endsWith(`/artifacts/${file.id}/versions/1/page`));
+    const response = page.waitForResponse((answer) =>
+      answer.url().endsWith(`/artifacts/${file.id}/versions/1/page`)
+    );
     await page.goto(filePage(issue.key, file.slug));
     expect((await response).status()).toBe(503);
     const frame = page.frameLocator('iframe[title="dashboard.html"]');
@@ -104,6 +108,28 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
       "Dashboard ready"
     );
     const address = `/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/1/page`;
+    const ordinaryDownload = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Download version 1" }).click();
+    expect((await ordinaryDownload).suggestedFilename()).toBe("dashboard.html");
+
+    const observations: string[] = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === address) {
+        observations.push(`request destination=${request.headers()["sec-fetch-dest"] ?? "absent"}`);
+      }
+    });
+    page.on("response", (response) => {
+      if (new URL(response.url()).pathname === address) {
+        observations.push(
+          `response status=${response.status()} disposition=${response.headers()["content-disposition"] ?? "absent"}`
+        );
+      }
+    });
+    page.on("requestfailed", (request) => {
+      if (new URL(request.url()).pathname === address) {
+        observations.push(`request failed: ${request.failure()?.errorText ?? "unknown"}`);
+      }
+    });
     await page.evaluate((href) => {
       const link = document.createElement("a");
       link.textContent = "Open file page address";
@@ -112,9 +138,17 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
     }, address);
     const link = page.getByRole("link", { name: "Open file page address" });
     await expect(link).toHaveAttribute("href", address);
-    const downloaded = page.waitForEvent("download");
-    await link.click();
-    expect((await downloaded).suggestedFilename()).toBe("dashboard.html");
+    try {
+      const [saved] = await Promise.all([
+        page.waitForEvent("download", { timeout: 10_000 }),
+        link.click(),
+      ]);
+      expect(saved.suggestedFilename()).toBe("dashboard.html");
+    } catch (error) {
+      throw new Error(`page-address download did not complete: ${observations.join("; ")}`, {
+        cause: error,
+      });
+    }
   });
 });
 
@@ -130,9 +164,9 @@ test("a sandboxed HTML file can load and send synthetic data to another site @fi
     const file = await uploadFixture(issue.key, "external.html", { __RECORDER__: recorder.origin });
     await withAlice(browser, async (page) => {
       await page.goto(filePage(issue.key, file.slug));
-      await expect(page.frameLocator('iframe[title="external.html"]').locator("#library")).toHaveText(
-        "Library loaded"
-      );
+      await expect(
+        page.frameLocator('iframe[title="external.html"]').locator("#library")
+      ).toHaveText("Library loaded");
       await expect.poll(() => recorder.paths()).toContain("/lib.js");
       await expect.poll(() => recorder.paths()).toContain("/seen");
     });

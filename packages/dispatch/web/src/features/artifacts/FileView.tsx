@@ -11,7 +11,9 @@ import { readFailedLine, useFileBytes } from "./useFileBytes";
 import { artifactVersionUrl } from "./version-address";
 
 const FileText = lazy(() => import("./FileText").then((module) => ({ default: module.FileText })));
-const PageFrame = lazy(() => import("./PageFrame").then((module) => ({ default: module.PageFrame })));
+const PageFrame = lazy(() =>
+  import("./PageFrame").then((module) => ({ default: module.PageFrame }))
+);
 
 const PICTURE_TYPE: ReadonlyMap<string, string> = new Map([
   ["bmp", "image/bmp"],
@@ -81,7 +83,11 @@ export function FileView({
     case "page":
       return (
         <Suspense fallback={<FileLine words={loading(artifact.name)} />}>
-          <PageFrame key={`${artifact.id}:${version.number}`} artifact={artifact} version={version} />
+          <PageFrame
+            key={`${artifact.id}:${version.number}`}
+            artifact={artifact}
+            version={version}
+          />
         </Suspense>
       );
     case "picture":

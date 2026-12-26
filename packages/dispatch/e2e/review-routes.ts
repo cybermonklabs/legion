@@ -213,7 +213,9 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     path: (seed) => `/issues/${seed.issue}/artifacts/dashboard-html`,
     pattern: "/issues/:key/*",
     ready: (page) => [
-      page.frameLocator('iframe[title="dashboard.html"]').getByText("Dashboard ready", { exact: true }),
+      page
+        .frameLocator('iframe[title="dashboard.html"]')
+        .getByText("Dashboard ready", { exact: true }),
     ],
   },
   {
