@@ -450,16 +450,30 @@ func TestAPassRetriesOneDueCutIssueAndReadsTheListAgain(t *testing.T) {
 		process, pool := newBacklinkCutProcess(t, database, "ACME-2", "ACME-3")
 		definition := process.fill(t, database).Definition
 		markBacklinkIssue(t, database, "ACME-2")
-		markBacklinkIssue(t, database, "ACME-3")
+		awaitMarkAge(t, database, markBacklinkIssue(t, database, "ACME-3"), backlinkMarkDelay)
 		pool.cuts.Store(2)
+		var passes atomic.Int32
+		pool.querying = func(sql string) {
+			if strings.Contains(sql, "issue_backlink_issues_owed") {
+				passes.Add(1)
+			}
+		}
 		fake := clocktest.New(backlinkCutStart)
 		startBacklinkLoop(t, func(ctx context.Context) { runBacklinkMarksOn(ctx, fake, process.identity, nil, nil, nil) })
+		testwait.Until(t, "the loop to cut the initial counts of ACME-2 and ACME-3", func() (int, bool) {
+			cuts := len(backlinkSweepLines(t, process.logs, backlinkCutLine))
+			return cuts, cuts == 2
+		})
 		fake.AwaitArmedAt(t, "the loop to wait for the retries of ACME-2 and ACME-3", backlinkCutStart.Add(time.Minute))
+		before := passes.Load()
 		fake.Set(backlinkCutStart.Add(time.Minute))
 		testwait.Until(t, "the loop to count ACME-2 and ACME-3 once their retries are due", func() ([]string, bool) {
 			owing := backlinkIssuesOwing(t, database.Pool, definition)
 			return owing, len(owing) == 0
 		})
+		if n := passes.Load() - before; n != 2 {
+			t.Errorf("the loop passed %d times once both retries were due, want 2, with a new owed-issue read before each retry", n)
+		}
 		requireBacklinkCountsAreQ(t, database, definition, backlinkReaders)
 	})
 	t.Run("held", func(t *testing.T) {
@@ -468,7 +482,7 @@ func TestAPassRetriesOneDueCutIssueAndReadsTheListAgain(t *testing.T) {
 		process, pool := newBacklinkCutProcess(t, database, "ACME-2", "ACME-3")
 		definition := process.fill(t, database).Definition
 		markBacklinkIssue(t, database, "ACME-2")
-		markBacklinkIssue(t, database, "ACME-3")
+		awaitMarkAge(t, database, markBacklinkIssue(t, database, "ACME-3"), backlinkMarkDelay)
 		pool.cuts.Store(2)
 		var passes atomic.Int32
 		pool.querying = func(sql string) {
@@ -478,6 +492,10 @@ func TestAPassRetriesOneDueCutIssueAndReadsTheListAgain(t *testing.T) {
 		}
 		fake := clocktest.New(backlinkCutStart)
 		loop := startBacklinkLoop(t, func(ctx context.Context) { runBacklinkMarksOn(ctx, fake, process.identity, nil, nil, nil) })
+		testwait.Until(t, "the loop to cut the initial counts of ACME-2 and ACME-3", func() (int, bool) {
+			cuts := len(backlinkSweepLines(t, process.logs, backlinkCutLine))
+			return cuts, cuts == 2
+		})
 		fake.AwaitArmedAt(t, "the loop to wait for the retries of ACME-2 and ACME-3", backlinkCutStart.Add(time.Minute))
 		release := holdBacklinkClaim(t, database, "ACME-2")
 		untilBacklinkLoopIdles(t, loop, "runBacklinkMarksOn", "the loop to wait for the retries of ACME-2 and ACME-3")

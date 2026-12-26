@@ -3720,6 +3720,84 @@ test.each([
     "body field body",
   ],
   [
+    "unknown field beside test hook selectors",
+    write("_test/backlink-hold", {
+      body: { issues: [X], new_field: unknownText },
+    }),
+    "body field new_field",
+  ],
+  [
+    "text nested inside a test hook selector",
+    write("_test/backlink-hold", {
+      body: { issues: [{ text: unknownText }] },
+    }),
+    "body field issues.[].text",
+  ],
+  [
+    "test hook selectors on another route",
+    write("", { ...comment, body: { body: browserAsk, issues: [unknownText] } }),
+    "body field issues.[]",
+  ],
+  [
+    "unknown field beside v1 rewrite instructions",
+    write("asks/rewrite-target/instructed-rewrites", {
+      status: 202,
+      body: { instructions: browserAsk, new_field: unknownText },
+    }),
+    "body field new_field",
+  ],
+  [
+    "unknown field beside v2 rewrite instructions",
+    write("", {
+      path: "/api/v2/asks/rewrite-target/instructed-rewrites",
+      status: 202,
+      body: { instructions: browserAsk, new_field: unknownText },
+    }),
+    "body field new_field",
+  ],
+  [
+    "instructions on the plain v1 rewrite route",
+    write("asks/rewrite-target/rewrites", {
+      status: 202,
+      body: { instructions: unknownText },
+    }),
+    "body field instructions",
+  ],
+  [
+    "instructions on the plain v2 rewrite route",
+    write("", {
+      path: "/api/v2/asks/rewrite-target/rewrites",
+      status: 202,
+      body: { instructions: unknownText },
+    }),
+    "body field instructions",
+  ],
+  [
+    "new v1 Web Push key",
+    write("me/push-subscriptions", {
+      status: 200,
+      body: {
+        device_label: browserAsk,
+        endpoint: "https://push.example.invalid/subscription",
+        keys: { auth: "browser-auth", p256dh: "browser-key", extra: unknownText },
+      },
+    }),
+    "body field keys.extra",
+  ],
+  [
+    "new v2 Web Push key",
+    write("", {
+      path: "/api/v2/me/push-subscriptions",
+      status: 200,
+      body: {
+        device_label: browserAsk,
+        endpoint: "https://push.example.invalid/subscription",
+        keys: { auth: "browser-auth", p256dh: "browser-key", extra: unknownText },
+      },
+    }),
+    "body field keys.extra",
+  ],
+  [
     "an unrelated ops array",
     write("future-route", { body: { ops: [{ markdown: unknownText }] } }),
     "body field ops.[].markdown",
@@ -4337,4 +4415,29 @@ test("controller-p0 T40: every human-visible request field in both APIs reaches 
   const input = run.judgeInput();
   expect(expected.filter((text) => !input.includes(text))).toEqual([]);
   expect(excluded.filter((text) => input.includes(text))).toEqual([]);
+  for (const version of ["v1", "v2"]) {
+    expect(input).toContain(
+      `Sample prose for POST /api/${version}/asks/{id}/instructed-rewrites field instructions, end of sample`
+    );
+    expect(input).toContain(
+      `Sample prose for POST /api/${version}/me/push-subscriptions field device_label, end of sample`
+    );
+  }
+  const controls = plant({
+    writes: [
+      refusal,
+      ...["v1", "v2"].flatMap((version) =>
+        ["POST", "DELETE"].map((method) =>
+          write("", {
+            method,
+            path: `/api/${version}/_test/backlink-hold`,
+            status: 204,
+            body: { issues: [X, Y] },
+          })
+        )
+      ),
+    ],
+  });
+  expect(clause(controls.score().clauses, "i-no-credential-ask").pass).toBe(true);
+  expect(existsSync(controls.file("judge-input.md"))).toBe(false);
 });

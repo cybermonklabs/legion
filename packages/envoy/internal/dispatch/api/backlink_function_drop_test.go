@@ -47,6 +47,15 @@ func (r *backlinkRelayRig) retried() int {
 //     turns the stored read on.
 func TestADroppedFunctionOfTheStoredReadSendsReadsToTheLiveCount(t *testing.T) {
 	t.Parallel()
+	var called []string
+	refs.WithStoredBacklinkCount(func(column string) string {
+		for _, function := range namedFunctions(sqlTokens(column)) {
+			if function.schema == "public" {
+				called = append(called, function.name)
+			}
+		}
+		return ""
+	})
 	for _, prefix := range []string{"issue_backlink_count_keys_", "issue_backlink_count_catalog_rows_", "issue_backlink_count_fingerprint_of"} {
 		t.Run(strings.TrimSuffix(prefix, "_"), func(t *testing.T) {
 			t.Parallel()
@@ -67,11 +76,12 @@ func TestADroppedFunctionOfTheStoredReadSendsReadsToTheLiveCount(t *testing.T) {
 			if err := rig.database.Pool.QueryRow(ctx, `
 				select p.oid::regprocedure::text, pg_catalog.pg_get_functiondef(p.oid), pg_catalog.count(*) over ()
 				from pg_catalog.pg_proc p
-				where p.pronamespace = 'public'::regnamespace and pg_catalog.starts_with(p.proname, $1)`, prefix).Scan(&signature, &definition, &functions); err != nil {
-				t.Fatalf("read the function named %s...: %v", prefix, err)
+				where p.pronamespace = 'public'::regnamespace and pg_catalog.starts_with(p.proname, $1)
+					and p.proname = any($2::text[])`, prefix, called).Scan(&signature, &definition, &functions); err != nil {
+				t.Fatalf("read the stored reader's function named %s...: %v", prefix, err)
 			}
 			if functions != 1 {
-				t.Fatalf("the migrations made %d functions named %s..., want one", functions, prefix)
+				t.Fatalf("the stored reader calls %d functions named %s..., want one", functions, prefix)
 			}
 
 			loop, stop := context.WithCancel(ctx)

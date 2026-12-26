@@ -269,7 +269,6 @@ func (r *rig) comment(t *testing.T, target, login, actor string, body map[string
 	return r.call(t, http.MethodPost, target, login, actor, body, http.StatusCreated)["id"].(string)
 }
 
-// publishAll runs the real outbox until every event is published.
 func (r *rig) publishAll(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -288,18 +287,20 @@ func (r *rig) publishAll(t *testing.T) {
 	}()
 	deadline := time.Now().Add(20 * time.Second)
 	for {
-		var unpublished int
+		var unpublished, pending int
 		if err := r.database.Pool.QueryRow(context.Background(), `
-			select count(*) from events
-			where published_at is null and coalesce(payload ->> 'pending', 'false') <> 'true'
-		`).Scan(&unpublished); err != nil {
-			t.Fatalf("count unpublished events: %v", err)
+			select
+				(select count(*) from events
+				 where published_at is null and coalesce(payload ->> 'pending', 'false') <> 'true'),
+				(select count(*) from delivery_intents where state = 'pending')
+		`).Scan(&unpublished, &pending); err != nil {
+			t.Fatalf("count unpublished events and pending delivery intents: %v", err)
 		}
-		if unpublished == 0 {
+		if unpublished == 0 && pending == 0 {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the outbox left %d events unpublished", unpublished)
+			t.Fatalf("the outbox left %d events unpublished and %d delivery intents pending", unpublished, pending)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

@@ -80,10 +80,11 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)
 	ctx, stop := context.WithCancel(context.Background())
+	wake := make(chan struct{}, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		service.RunBlockIndexReconciliation(ctx, leases)
+		service.RunBlockIndexReconciliationOnWake(ctx, leases, wake)
 	}()
 	defer func() {
 		stop()
@@ -99,6 +100,12 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 			       + (select count(*) from message_block_state where owed_at is not null)
 		`).Scan(&scopes, &documents, &items); err != nil {
 			t.Fatalf("read what the block index owes: %v", err)
+		}
+		if scopes+documents+items > 0 {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
 		}
 		return fmt.Sprintf("%d scopes, %d documents and %d items owed", scopes, documents, items),
 			scopes == 0 && documents == 0 && items == 0

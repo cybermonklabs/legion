@@ -187,9 +187,9 @@ Dropping a card in Done closes the issue. Moving it out of Done reopens it.
 Icebox and Done start folded, with their issue counts visible. They still take drops.
 **Show Icebox and Done** opens their cards, and Dispatch remembers that choice.
 
-The Board loads the cards of a visible column up to 50 at a time. Scroll to the end or use
-**Load more** to see the next cards. When priority lanes are shown, each cell loads its own
-cards. A column or cell outside the view shows its count until you reach it.
+The Board loads the first 50 cards of every open column when you open it, including columns outside the view.
+Scroll to the end or use **Load more** to see the next cards.
+When priority lanes are shown, each cell loads its own cards.
 
 A card with an open child stays in place while Dispatch checks a drop into Done. When an open
 issue blocks the close, the Board asks the same question as the issue page (see

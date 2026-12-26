@@ -57,23 +57,19 @@ func workTable() []workRow {
 	read := func(node string, kind Kind, markdown func(n int) string) workJudgment {
 		return func(t *testing.T, n int) func() []Finding {
 			document := markdown(n)
-			reading := func() Extracted {
+			return func() []Finding {
 				kept, err := ExtractDocument("spec.md", 1, document)
 				if err != nil {
 					t.Fatalf("read %d units: %v", n, err)
 				}
-				return kept
-			}
-			kept, last, want := reading(), "", fmt.Sprintf("%s (%d)", node, n)
-			if len(kept.Texts) > 0 {
-				last = kept.Texts[len(kept.Texts)-1].Node
-			}
-			if kept.Counts[kind] != n || len(kept.Texts) != n || last != want {
-				t.Fatalf("the reader keeps %d texts of %d units, %d of kind %s, the last of node %q, want %d under one node, the last %q",
-					len(kept.Texts), n, kept.Counts[kind], kind, last, n, want)
-			}
-			return func() []Finding {
-				reading()
+				last, want := "", fmt.Sprintf("%s (%d)", node, n)
+				if len(kept.Texts) > 0 {
+					last = kept.Texts[len(kept.Texts)-1].Node
+				}
+				if kept.Counts[kind] != n || len(kept.Texts) != n || last != want {
+					t.Fatalf("the reader keeps %d texts of %d units, %d of kind %s, the last of node %q, want %d under one node, the last %q",
+						len(kept.Texts), n, kept.Counts[kind], kind, last, n, want)
+				}
 				return nil
 			}
 		}

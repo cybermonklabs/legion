@@ -120,6 +120,7 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 		})
 	}
 	r.h.Reconcile()
+	r.h.Exec(`analyze issues, issue_external_links, merge_window_events, pull_request_heads, pull_request_window_facts`)
 	t.Logf("opened, settled and read %d pull requests in %s", open, time.Since(began))
 
 	ctx, cancel := context.WithCancel(context.Background())
