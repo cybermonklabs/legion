@@ -50,7 +50,6 @@ import {
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
-  unknownToShell,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
@@ -84,7 +83,6 @@ export function IssuePage(): ReactNode {
   if (route === undefined) {
     return <NotFoundPage />;
   }
-  if (unknownToShell(pathname)) return <NotFoundPage />;
   if (route.kind === "steps" && new URLSearchParams(search).has("task")) {
     return (
       <Navigate
