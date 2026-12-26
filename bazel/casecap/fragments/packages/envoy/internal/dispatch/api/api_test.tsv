@@ -135,7 +135,6 @@
 ["TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun"]	300
 ["TestAClosedIssueTakesItsMergeRecord"]	300
 ["TestAClosedIssueTakesItsRoleHolders"]	300
-["TestAClosedPullRequestsHeadDoesNotHoldOffTheReadThrough"]	300
 ["TestAClosesEventCarriesTheRowsFinalClosedAt"]	300
 ["TestACodePointGoLeavesUnassignedIsVisibleForABearerAndAPerson"]	300
 ["TestAColdSubscriptionIsSentAnIdStillOpenWhenItSubscribed"]	300
@@ -189,7 +188,6 @@
 ["TestACommitThatFailsAfterTheMarkLeavesNoMark"]	300
 ["TestACommitsWriteRefusesItsBadValues"]	300
 ["TestACommittedWriteWhoseAnswerWasLostIsNeverRunAgain"]	300
-["TestACompletedEmptyAnswerHoldsEveryProcessUntilItsSpanEnds"]	300
 ["TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen"]	300
 ["TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft"]	300
 ["TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree"]	300
@@ -319,7 +317,6 @@
 ["TestADismissThatWaitedForAnOwnReplyNamesItsDismissal"]	300
 ["TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal"]	300
 ["TestADismissedAgentThreadComesBackOnASessionReplyWhateverItsTime"]	300
-["TestADispatchWithNoPullRequestDeliveryKeepsTheSpans"]	300
 ["TestADocumentALaterReleaseMarkedWhileItStandsIsComplete"]	300
 ["TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments"]	300
 ["TestADocumentHoldingABlockIDPastTheBoundTakesUnrelatedWrites"]	300
@@ -365,7 +362,6 @@
 ["TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached"]	300
 ["TestAFailedDefinitionRecordsItsRunWithNoWordsTime"]	300
 ["TestAFailedDiscoveryLeavesABranchCheckNotKnown"]	300
-["TestAFailedDiscoveryLeavesTheCheckNotKnown"]	300
 ["TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo"]	300
 ["TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound"]	300
 ["TestAFailedLegionReadLeavesTheDeliveryFeedRunning"]	300
@@ -404,7 +400,6 @@
 ["TestAForgedAccessTokenIsRefusedAtTheRoute"]	300
 ["TestAForgedQuestionMapTagIsNotAnswered304"]	300
 ["TestAForgedServerAttributeOnADecidedBlockCarriesNothing"]	300
-["TestAForksCommitKeepsTheSpans"]	300
 ["TestAFormerHeadIsAHeadAPushEventNamed"]	300
 ["TestAFormerHeadOfAnOpenPullRequestKeepsItsStates"]	300
 ["TestAForwardMergeWorkerHTTPErrorDoesNotExposeAClippedCredential"]	300
@@ -425,7 +420,6 @@
 ["TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner"]	300
 ["TestAGoingRunTakesNoFrameOnceItHasEnded"]	300
 ["TestAGoingTerminalWriteForAMissingRunFailsNoSweep"]	300
-["TestAGoneCommitAnswerIsHeldLikeNoPullRequest"]	300
 ["TestAGraphCheckReadsTheCurrentDeployAsProductionDoes"]	300
 ["TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne"]	300
 ["TestAGroupGoneMidRequestIsAMissingGroup"]	300
@@ -438,7 +432,6 @@
 ["TestAHeadOfASHA256RepositoryIsStored"]	300
 ["TestAHeadThatTwoPullRequestsShareIsOneSubject"]	300
 ["TestAHeadWithNoRepositoryConsumesNoCheckStateSerial"]	300
-["TestAHeadWrittenAtAHeldCommitMakesTheNextReadAskOnce"]	300
 ["TestAHeadingKeepOfARetiredDecisionsDocumentOwedAgainIsNotFound"]	300
 ["TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound"]	300
 ["TestAHeadingKeepThatWaitsBehindTheStepsRetirementIsNotFound"]	300
@@ -449,7 +442,6 @@
 ["TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead"]	300
 ["TestAHedgedSearchWhoseMeaningStatementAnswersFirstRunsNoSecondStatement"]	300
 ["TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound"]	300
-["TestAHeldCommitIsAskedOnceUntilAHeadNamesItOrItsBackstopEnds"]	300
 ["TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne"]	300
 ["TestAHiddenCheckAWriteNamesAnswersAsAMissingOne"]	300
 ["TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne"]	300
@@ -522,7 +514,6 @@
 ["TestALabelsAddCountsAHeldLabelBeforeFoldingIt"]	300
 ["TestALapsedHolderIsTakenOver"]	300
 ["TestALateCancelOnANestedAdviceReadsEndCostsThatReadAlone"]	300
-["TestALateHolderCannotRecordAnAnswerOverAReplacementFailure"]	300
 ["TestALateIndexPublishesTheMentionsNoReadCouldHaveListed"]	300
 ["TestALateIndexThatLeavesNoMentionUnpublishedAppendsNoEvent"]	300
 ["TestALaterBlockKeepsTheUFEFFItOpensWith"]	300
@@ -647,8 +638,6 @@
 ["TestAMentionWhoseFrameLeftBeforeTheDeleteReadsEndedByThePostsDelete"]	300
 ["TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow"]	300
 ["TestAMentionWrittenAndRemovedEachMoveTheCommentListsValidator"]	300
-["TestAMergeCommitDispatchHasNotStoredIsReadOnce"]	300
-["TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown"]	300
 ["TestAMergeThatCannotBeLearnedReadsNotKnown"]	300
 ["TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown"]	300
 ["TestAMergedHeadStaysABasisWhileAPullRequestIsOpen"]	300
@@ -722,7 +711,6 @@
 ["TestANewVerificationVersionMovesTheRequestThatNamesBoth"]	300
 ["TestANewVersionMovesTheOpenApprovalAsk"]	300
 ["TestANoProjectCredentialNamingAnotherProjectsDaemonWritesNoRecord"]	300
-["TestANoPullRequestAnswerIsHeldUntilAHeadNamesIt"]	300
 ["TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader"]	300
 ["TestANodeTakenGoneTakesItsWholePartOfSubtree"]	300
 ["TestANullListBesideANeedsChangeIsAbsentAndAnEmptyListIsRefused"]	300
@@ -741,7 +729,6 @@
 ["TestAParentStatusConflictLeavesOutAPrivateProjectsIssue"]	300
 ["TestAParentStatusConflictListsOnlyThePublicChild"]	300
 ["TestAParentsComponentChangeReachesPagesHoldingItsChildren"]	300
-["TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck"]	300
 ["TestAPartWhoseEarlierClaimNamedTheIssueStaysTheIssuesUntilARead"]	300
 ["TestAPassAndAFailAtOneHeadReadNotKnown"]	300
 ["TestAPassAtAParentPullRequestsHeadStands"]	300
@@ -879,7 +866,6 @@
 ["TestAProofStoreThatHangsRefusesWithinItsBound"]	300
 ["TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader"]	300
 ["TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession"]	300
-["TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds"]	300
 ["TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce"]	300
 ["TestAPullRequestsFormerHeadsEndWithItsOpenLifetime"]	300
 ["TestAPushShowsAFollowerNoCheckThatHoldsNoResult"]	300
@@ -915,14 +901,11 @@
 ["TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine"]	300
 ["TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead"]	300
 ["TestAReadOnlyPersonalTokenRecordsItsLastUse"]	300
-["TestAReadOnlyReadCutShortKeepsNothing"]	300
 ["TestAReadOnlyResultsReadAnswersAsAWriterInEveryState"]	300
 ["TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter"]	300
-["TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter"]	300
 ["TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey"]	300
 ["TestAReadOnlyTokensSearchStoresItsRecord"]	300
 ["TestAReadOnlyTransactionMarksNothing"]	300
-["TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds"]	300
 ["TestAReadRefusesANulInItsParameters"]	300
 ["TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly"]	300
 ["TestAReadWithNoAfterAnswersAsBefore"]	300
@@ -988,11 +971,7 @@
 ["TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval"]	300
 ["TestARemovedDocumentsNodeIsGoneAndItsAddressIsTakenAgain"]	300
 ["TestARemovedDocumentsRoomClosesOnEveryProcess"]	300
-["TestARenameEndsAHoldRecordedBeforeIt"]	300
 ["TestARenameOfAProjectDocumentBesideACommentOnItBothSucceed"]	300
-["TestARenamedRepositorysCommitKeepsTheSpans"]	300
-["TestARenamedRepositorysSettleHoldsAnotherProcessOff"]	300
-["TestARenamedWritersShortRecordReplacesAHoldForEveryProcess"]	300
 ["TestARenewJudgesTheDocumentsTheHandBackGives"]	300
 ["TestAReopenBelowAnIssueAndAWriteThatLocksThatIssueEndWithoutADeadlock"]	300
 ["TestAReopenCarriesAnApprovalOfAClosedVersionAnotherRendererVersionStored"]	300
@@ -1123,7 +1102,6 @@
 ["TestAResultsDryRunAnswersTheLineAndRecordsNothing"]	300
 ["TestAResultsDryRunJudgesALinkedCommitAsTheRecordDoes"]	300
 ["TestAResultsReadReadsThroughNeitherAnUnseenRepositoryNorAKnownHead"]	300
-["TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails"]	300
 ["TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList"]	300
 ["TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest"]	300
 ["TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree"]	300
@@ -1433,7 +1411,6 @@
 ["TestASuggestionStoresTheKindOfItsMarkAndNoAnswerCarriesIt"]	300
 ["TestASuggestionWritingABlockIDPastTheBoundIsAccepted"]	300
 ["TestASuggestionsBlocksOverAHeadingsTextStandInItsPlace"]	300
-["TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan"]	300
 ["TestASuspendedInstallationIsAnsweredAsNotInstalled"]	300
 ["TestASweepReadsEveryPageOfABacklog"]	300
 ["TestASwitchLineAnAgentSentForItsPersonIsQueuedForAStoppedSession"]	300
@@ -1616,7 +1593,6 @@
 ["TestAdvancesToAGonePriorityReadAsNone"]	300
 ["TestAfterMergeResultDoesNotBorrowANeighboursMerge"]	300
 ["TestAfterMergeResultIsUnknownWhenTheAppCannotReadTheRepository"]	300
-["TestAfterMergeResultOfAnIssueMergedIntoTheTrunkSpendsOneCompareReadACommit"]	300
 ["TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepository"]	300
 ["TestAfterMergeResultWaitsWhenTheMergedRowNamesNoBaseBranch"]	300
 ["TestAfterMergeResultWithNoPullRequestWaitsForAMerge"]	300
@@ -1737,10 +1713,8 @@
 ["TestAnAnswerIsGzippedForACallerThatTakesGzip"]	300
 ["TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues"]	300
 ["TestAnAnswerLinksTheIssueItsQuestionNamedBeforeTheIssueExisted"]	300
-["TestAnAnswerNamingAPullRequestOfAnotherRepositoryKeepsTheSpan"]	300
 ["TestAnAnswerPastTheKeptSizeReplaysItsStatusAlone"]	300
 ["TestAnAnswerRecordsTheAgentsAndRolesItsTextNames"]	300
-["TestAnAnswerStoredAsTheCallerLeavesIsRecordedForEveryProcess"]	300
 ["TestAnAnswerTakesItsTimeFromTheDatabase"]	300
 ["TestAnAnswerThatCarriesItsOwnETagKeepsIt"]	300
 ["TestAnAnswerTheDocumentHasNoRoomForIsKeptWholeOnItsAskAndBesideTheText"]	300
@@ -1963,7 +1937,6 @@
 ["TestAnUnreadableApprovedDocumentRefusesEachRequestThatHoldsADefinition"]	300
 ["TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered"]	300
 ["TestAnUnreadableMatchNeitherAppearsNorCountsTowardTheCutoff"]	300
-["TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead"]	300
 ["TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList"]	300
 ["TestAnUnrelatedSchemaRaiseKeepsIssueStaged"]	300
 ["TestAnUnrelatedTreeWithTermsMdIsNotRefused"]	300
@@ -2202,8 +2175,6 @@
 ["TestCallbackReplyUnderAnAskJoinsTheAskThread"]	300
 ["TestCallerIntrospectionAdmissionAndInventory"]	300
 ["TestCallerTextThatIsNotUTF8IsRefused"]	300
-["TestCancelledBranchApplicationDiscardsACompletedFetch"]	300
-["TestCancelledClaimedDiscoveryReleasesTheClaimImmediately"]	300
 ["TestChangingBlockAskReplacesTheAnswerItsTextAnswers"]	300
 ["TestCheckBranchesSchemaServesNamesAndRefusesInvalidValues"]	300
 ["TestCheckRepositoryApplicabilityRoundTrips"]	300
@@ -2313,7 +2284,6 @@
 ["TestConcurrentHandoffWritesTakeDistinctVersions"]	300
 ["TestConcurrentPartialUserStateUpdatesPreserveFields"]	300
 ["TestConcurrentReadsOnAColdCacheMakeOneListenerCall"]	300
-["TestConcurrentResultsReadsShareTheProcessBound"]	300
 ["TestConcurrentSendsUnderOneKeyMakeOneMessage"]	300
 ["TestConcurrentStatusPatchesUseCommittedPreimage"]	300
 ["TestConcurrentSuggestionAcceptAppliesReplacementExactlyOnce"]	300
@@ -3052,7 +3022,6 @@
 ["TestJSONMutationsRequireApplicationJSON"]	300
 ["TestJWTBearerWithoutConfiguredIssuerTakesThePersonalTokenPath"]	300
 ["TestJoinedMeaningPlansKeepOwnerLookupsBounded"]	300
-["TestKeptAnswersDiscardAFetchedAnswerAtAHeadTheyAlreadyStored"]	300
 ["TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock"]	300
 ["TestKeyedRecipientAnswersKeepRollbackWireShape"]	300
 ["TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction"]	300
@@ -3207,7 +3176,6 @@
 ["TestMergeBotTellerRollsBackAQueuedCommentFailure"]	300
 ["TestMergeBotTreeChecksRouteAnswersEachRowOfTheDay"]	300
 ["TestMergeBotTreeChecksRouteDoesNotExposeDispatchIntent"]	300
-["TestMergeRefreshReattributionChangesBothSubjectsAndCI"]	300
 ["TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst"]	300
 ["TestMergeWindowDecisionsRouteRefusesAsTheMergeBotDayReads"]	300
 ["TestMessageBlockIndexFollowsAnEditAndADelete"]	300
@@ -3336,7 +3304,6 @@
 ["TestOwnerEventListingsLeaveOutReferencesPublished"]	300
 ["TestOwnerRoutesRejectLinkedArtifact"]	300
 ["TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits"]	300
-["TestParallelResultsFetchesKeepReadOnlyParity"]	300
 ["TestParentCrossesAProjectAndStillRefusesACycle"]	300
 ["TestPassStandsNamesTheRolesWhosePassesStand"]	300
 ["TestPastTimeResultsWriteNothingAndAskGitHubNothing"]	300
@@ -3429,7 +3396,6 @@
 ["TestRacingReparentsAcrossProjectsCommitNoRing"]	300
 ["TestRankAcrossProjects"]	300
 ["TestReadAndP0NeverShareAToken"]	300
-["TestReadOnlyBranchApplicationStoresNoAnswer"]	300
 ["TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList"]	300
 ["TestReadRowsDoNotCarryWriteRecipients"]	300
 ["TestRealWritesAreMarkedCommittedAndNeverRunTwice"]	300
@@ -3806,7 +3772,6 @@
 ["TestSpecFilesTheGraphLogicRefusesAreRefused"]	300
 ["TestSpecFormReadNamesEachFinding"]	300
 ["TestSpecWriteAGatedStepsEventCarriesTheStoredSetting"]	300
-["TestSpeculativeCommitAnswersAreAppliedInDocumentOrder"]	300
 ["TestStatusChangeAnswersMatchTheirFixtures"]	300
 ["TestStatusPatchRacingReparentUsesCommittedParent"]	300
 ["TestStatusWriteDoesNotDeadlockWithBoardMoveBetweenTheIssueAndItsParent"]	300
@@ -4518,14 +4483,11 @@
 ["TestTwoFileUploadsNamingOneTokenTakeOne"]	300
 ["TestTwoIssueReadsWithinTheTTLMakeOneListenerCall"]	300
 ["TestTwoLegsOfOneNameInOneAttemptAreTwoRows"]	300
-["TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged"]	300
 ["TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate"]	300
 ["TestTwoPriorityWritesOnOneTreeEndWithRightEvents"]	300
-["TestTwoProcessesShareAHeldAnswerAndItsEnd"]	300
 ["TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet"]	300
 ["TestTwoPutsOfOneStepAtOneTimeKeepBoth"]	300
 ["TestTwoRepairsAtOnceWithdrawEachAskOnce"]	300
-["TestTwoResultReadsSpendOneReadThroughOfACommit"]	300
 ["TestTwoRetractionsOfOneResultSentAtOnceAnswerOneRetractionAndOneConflict"]	300
 ["TestTwoRunsAtOneCommitAreTwoRows"]	300
 ["TestTwoSectionsOfOneHeadingAreToldApartByOccurrence"]	300
