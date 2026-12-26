@@ -124,9 +124,6 @@ async function step(name: string, run: () => Promise<unknown>): Promise<void> {
   }
 }
 
-// Each architect call spends its own freshly minted grant, as the released plugin's own ops do.
-const freshGrant = (): Promise<string> => phaseOps.mintClaimGrant(client, request.claim);
-
 let controllerAt = 0;
 const controllerGrant = (): string => request.controllerGrants[controllerAt++] ?? "";
 
@@ -134,36 +131,45 @@ const controllerGrant = (): string => request.controllerGrants[controllerAt++] ?
 // released client's own schemas decide whether it can be sent at all, so the cast is deliberate.
 const asInput = (body: Record<string, unknown>): never => body as never;
 
-await step("grant", async () => ({ minted: (await freshGrant()) !== "" }));
+// Every grant is minted outside the step that spends it. A mint is itself a request, so a step
+// that minted its own grant would record a request it made even when the call under test never
+// left the client, and `reached` would say the daemon answered when it never saw the call.
+const architectGrants: string[] = [];
+await step("grant", async () => {
+  for (let i = 0; i < 8; i++) architectGrants.push(await phaseOps.mintClaimGrant(client, request.claim));
+  return { minted: architectGrants.filter((id) => id !== "").length };
+});
+let architectAt = 0;
+const architectGrant = (): string => architectGrants[architectAt++] ?? "";
 
 // 1. The agent actions, with the architect's own grant: the grant a retained architect session
 //    holds. retryAgent and resumeAgent are the only surviving calls shaped like a restart.
-await step("retryAgent(architect grant, claim of the child that never ran)", async () =>
-  client.retryAgent({ grantId: await freshGrant(), claim: request.unstartedChildClaim })
+await step("retryAgent(architect grant, claim of the child that never ran)", () =>
+  client.retryAgent({ grantId: architectGrant(), claim: request.unstartedChildClaim })
 );
-await step("retryAgent(architect grant, claim of a child that is running)", async () =>
-  client.retryAgent({ grantId: await freshGrant(), claim: request.startedChildClaim })
+await step("retryAgent(architect grant, claim of a child that is running)", () =>
+  client.retryAgent({ grantId: architectGrant(), claim: request.startedChildClaim })
 );
-await step("resumeAgent(architect grant, claim of the child that never ran)", async () =>
-  client.resumeAgent({ grantId: await freshGrant(), claim: request.unstartedChildClaim })
+await step("resumeAgent(architect grant, claim of the child that never ran)", () =>
+  client.resumeAgent({ grantId: architectGrant(), claim: request.unstartedChildClaim })
 );
 
 // 2. The shapes a caller would need to name an unstarted child by issue, role or plan task.
 //    These test the released client's own surface, not the daemon's.
-await step("retryAgent(architect grant, claim + planTask)", async () =>
+await step("retryAgent(architect grant, claim + planTask)", () =>
   client.retryAgent(
-    asInput({ grantId: await freshGrant(), claim: request.unstartedChildClaim, planTask: "implementer-1" })
+    asInput({ grantId: architectGrant(), claim: request.unstartedChildClaim, planTask: "implementer-1" })
   )
 );
-await step("retryAgent(architect grant, issue + role, no claim)", async () =>
+await step("retryAgent(architect grant, issue + role, no claim)", () =>
   client.retryAgent(
-    asInput({ grantId: await freshGrant(), issue: request.unstartedChild, role: "implementer" })
+    asInput({ grantId: architectGrant(), issue: request.unstartedChild, role: "implementer" })
   )
 );
-await step("retryAgent(architect grant, issue + role + planTask)", async () =>
+await step("retryAgent(architect grant, issue + role + planTask)", () =>
   client.retryAgent(
     asInput({
-      grantId: await freshGrant(),
+      grantId: architectGrant(),
       issue: request.unstartedChild,
       role: "implementer",
       planTask: "implementer-1",
@@ -194,12 +200,12 @@ await step("retryAgent(controller grant, claim + planTask)", () =>
 
 // 4. The two remaining calls that touch a child at all: one stops, one is the precondition the
 //    replacement names.
-await step("taskStop(architect grant, the child that never ran)", async () =>
-  client.taskStop({ grantId: await freshGrant(), issue: request.unstartedChild, task: "implement" })
+await step("taskStop(architect grant, the child that never ran)", () =>
+  client.taskStop({ grantId: architectGrant(), issue: request.unstartedChild, task: "implement" })
 );
-await step("planRegister(architect grant, the child that never ran)", async () =>
+await step("planRegister(architect grant, the child that never ran)", () =>
   client.planRegister({
-    grantId: await freshGrant(),
+    grantId: architectGrant(),
     issue: request.unstartedChild,
     artifactId: request.planArtifactId,
     version: request.planVersion,

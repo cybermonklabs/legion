@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -116,7 +117,10 @@ func TestWhetherTheReleasedClientCanStartAChildAfterTheRetirement(t *testing.T) 
 	tree := releasedClientTree(t, bun)
 
 	const root, started, unstarted = "LEGION-208", "LEGION-209", "LEGION-210"
-	h := newHarness(t)
+	// The architect harness, not the plain one: it wires a Dispatch stand-in, so plan_register
+	// gets a real answer rather than this daemon's "Dispatch is unavailable".
+	h, _, statuses := newArchitectHarness(t, nil, nil)
+	statuses.issues[unstarted] = dispatch.Issue{Key: unstarted, Status: "backlog", LastSeq: 1}
 	seedTree(t, h, root, started, unstarted)
 	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
 	startedWorker := newLiveClaimIn(t, h, root, started, claim.RoleImplementer)
