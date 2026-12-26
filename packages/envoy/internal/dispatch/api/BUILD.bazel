@@ -173,6 +173,7 @@ _TEST_MEMBERSHIP = {
         "norace",
         "norace_counted",
         "pg_stat",
+        "snapshot_grants",
         "source_guards",
     ]
 }
@@ -648,6 +649,16 @@ go_test_part(
             "api_bm25_ranker_test",
             "postgres",
             _TEST_MEMBERSHIP["either_ranker"] + _TEST_MEMBERSHIP["bm25_ranker"] + _TEST_MEMBERSHIP["bm25_move"],
+        ),
+        (
+            "api_builtin_snapshot_grants_test",
+            "postgres17",
+            _TEST_MEMBERSHIP["snapshot_grants"],
+        ),
+        (
+            "api_bm25_snapshot_grants_test",
+            "postgres",
+            _TEST_MEMBERSHIP["snapshot_grants"],
         ),
     ]
 ]
