@@ -5698,7 +5698,6 @@ update public.issue_role_session_holders t set "project_key" = t."project_key" f
 update public.issue_sessions t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
 update public.issue_task_progress_rules t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
 update public.messages t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
-update public.priority_members t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
 update public.question_owner_revisions t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
 update public.search_coverage_issues t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.key;
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'issue' and p.key = t.id;

@@ -320,9 +320,9 @@ func TestRetainedCommentWatermarksRequireActualRemovalProvenance(t *testing.T) {
 
 func retainedMarkProjects(t *testing.T, database *Store) {
 	t.Helper()
-	for _, project := range []string{"ALPHA", "BETA"} {
+	for index, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
-		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project})
+		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project, "number": index + 1})
 	}
 }
 
