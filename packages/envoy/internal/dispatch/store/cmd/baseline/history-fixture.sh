@@ -51,13 +51,6 @@ attributes() {
   "$git" -C "$upstream" ls-tree --object-only "$1" -- .gitattributes
   "$git" -C "$upstream" ls-tree --object-only "$1:packages" -- .gitattributes
 }
-for pin in "${pins[@]}"; do
-  attributes "$pin"
-  "$git" -C "$upstream" rev-list --objects --no-object-names --missing=print "$pin:packages/envoy" | sed -n 's/^?//p'
-done | LC_ALL=C sort -u |
-  "$git" -C "$upstream" -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head \
-    --recurse-submodules=no --filter=blob:none --stdin origin
-
 "$git" init -q --bare --template= "$repo"
 {
   "$git" -C "$upstream" rev-list "$main"
@@ -65,10 +58,23 @@ done | LC_ALL=C sort -u |
     "$git" -C "$upstream" rev-parse "$pin^{tree}"
     "$git" -C "$upstream" ls-tree -r -d --object-only "$pin"
     attributes "$pin"
-    "$git" -C "$upstream" rev-list --objects --no-object-names "$pin:packages/envoy"
+    "$git" -C "$upstream" rev-parse "$pin:packages/envoy"
+    "$git" -C "$upstream" ls-tree -r -t --format='%(objecttype) %(objectname)' "$pin:packages/envoy" |
+      while read -r type oid; do
+        if [[ $type != commit ]]; then printf '%s\n' "$oid"; fi
+      done
   done
-} | LC_ALL=C sort -u |
-  "$git" -C "$upstream" pack-objects --stdout --threads=1 --no-reuse-object |
+} | LC_ALL=C sort -u > "$work/needed"
+
+# Fetch the archive blobs as one batch; downloading history alone needs only commits and trees.
+"$git" -C "$upstream" cat-file --batch-all-objects --batch-check='%(objectname)' --unordered |
+  LC_ALL=C sort -u > "$work/present"
+LC_ALL=C comm -23 "$work/needed" "$work/present" > "$work/missing"
+if [[ -s "$work/missing" ]]; then
+  "$git" -C "$upstream" -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head \
+    --recurse-submodules=no --filter=blob:none --stdin origin < "$work/missing"
+fi
+GIT_NO_LAZY_FETCH=1 "$git" -C "$upstream" pack-objects --stdout --threads=1 --no-reuse-object < "$work/needed" |
   "$git" -C "$repo" index-pack --stdin
 cp "$upstream/shallow" "$repo/shallow"
 "$git" -C "$repo" update-ref refs/remotes/origin/main "$main"

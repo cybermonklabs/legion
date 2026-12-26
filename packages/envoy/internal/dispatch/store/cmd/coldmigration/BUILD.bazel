@@ -27,6 +27,7 @@ go_test(
     srcs = [
         "cold_migration_time_test.go",
         "main_test.go",
+        "testmain_test.go",
     ],
     # The server's start, a migration and the drop.
     deadline = 60,  # keep
@@ -36,7 +37,9 @@ go_test(
     # on each run: its result is reused until the migrations or the store change.
     services = ["postgres"],  # keep
     deps = [
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

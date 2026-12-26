@@ -72,6 +72,7 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		storetest.WithBuildDeadline(db)
 		defer db.Pool.Close()
 		set, err := store.EmbeddedMigrations()
 		if err != nil {
@@ -83,7 +84,7 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 				versions = append(versions, migration.Version)
 			}
 		}
-		if err := db.MigrateVersions(ctx, nil, versions); err != nil {
+		if _, err := db.MigrateVersions(ctx, nil, versions); err != nil {
 			return err
 		}
 		_, err = db.BuildSearchIndexes(ctx)

@@ -263,6 +263,18 @@ does a computed import outside a callback Playwright runs in the browser (`page.
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
 Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
+Only groups split across multiple targets declare `e2e/shard-weights.json` as runtime data.
+The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copying it into the generated import closure.
+
+Bazel runs the browser targets side by side, and none runs alone. Each full shard keeps its
+writable files in its own test directory and holds its loopback ports until its services stop.
+A target's `cpu:N` tag reserves the CPUs it uses at its busiest: a full shard runs one Playwright
+worker, with its own Dispatch stack, for each CPU it reserves (`_FULL_SHARD_WORKERS`, passed as
+`DISPATCH_E2E_CPU_BUDGET`), `e2e_chromium_alone` reserves the four CPUs of a CI test runner
+(its clock tests count main-thread time, which a test beside it would add to), and every other
+target reserves the 90th percentile of the cores it used alone, read once a second. Because no
+target uses much more than it reserves, the clock targets' bounds and the other targets'
+deadlines hold with the others running beside them.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -381,7 +393,12 @@ A stack's PostgreSQL comes from one of two variables. On a machine with Docker a
 `initdb` and `pg_ctl`. The sealed browser targets use the binaries Bazel declares. A run of more than one
 stack refuses to start when neither variable is set.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
-temporary directory and goes with the run. Either way the server runs with
+temporary directory and goes with the run. With `DISPATCH_E2E_PG_BIN`, each
+stack starts from a copy of one template cluster.
+When the run names its server in `DISPATCH_E2E_SERVER_BIN` and runs one process or a same-build OIDC pair, the template first takes that server's `migrate` (`e2e/migrate-database.sh`), so each server boots on a migrated database.
+Dev-sign-in multiprocess runs, including dashboard shards, and every run with Dispatch B of another build keep fresh-schema migration at each server's boot.
+IAP pairs also keep their existing boot migration.
+Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
@@ -490,11 +507,15 @@ From the repository root, run the multiprocess suite with:
 bazel test //packages/dispatch:e2e_multiprocess
 ```
 
-The suite contains twenty-four same-build dashboard shards (`e2e_multiprocess_dashboard_1` through
-`e2e_multiprocess_dashboard_24`), `e2e_multiprocess_define_recovery`, `e2e_multiprocess_sign_in`, and
-seven previous-release web app shards (`e2e_multiprocess_two_builds_1` through
-`e2e_multiprocess_two_builds_7`). Each target uses the declared Chromium and starts its own PostgreSQL
-from Bazel's declared binaries. The dashboard targets set up the disk stall the read-mark row needs.
+The suite keeps twenty-four same-build dashboard shards and seven previous-release web app shards.
+To list the test targets in the suite:
+
+```bash
+bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
+```
+
+Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
+The dashboard tests set up the disk stall that the read-mark test needs.
 
 The dashboard targets take `//packages/dispatch:e2e_chromium_netlink.so`, built from
 `e2e/chromium-netlink.c` by Bazel's registered Linux C toolchain with shared linking, PIC and `-O2`.
@@ -512,7 +533,7 @@ DISPATCH_E2E_PG_BIN=/path/to/postgres/bin \
 ```
 
 The local command builds the contracts and the dashboard (`web/dist`), then runs Playwright with `DISPATCH_E2E_PROCESSES=2`.
-`bun run e2e:multiprocess:run` is that last part alone. The Bazel dashboard, Define recovery and previous-release shards use it with `//packages/dispatch:web_dist`, the dist they name in `DISPATCH_E2E_WEB_DIST`.
+`bun run e2e:multiprocess:run` runs only the Playwright step. Bazel supplies the prebuilt `//packages/dispatch:web_dist` through `DISPATCH_E2E_WEB_DIST`.
 The run is: Dispatch A on `DISPATCH_E2E_PORT_A` serving this tree's web dist (`DISPATCH_E2E_WEB_DIST`, else `web/dist`), Dispatch B on `DISPATCH_E2E_PORT_B` serving `DISPATCH_E2E_WEB_DIST_B` (A's dist where it is unset), and `e2e/round-robin-proxy.ts` on `DISPATCH_E2E_PORT`, which alternates requests and websockets between them.
 As every harness port, each is used as given when set and chosen by the OS when unset.
 The proxy starts before the servers, since both serve its origin, so A's and B's ports are held first (a `held-port.py keep` each) and each server serves on its keeper's port.
@@ -546,8 +567,11 @@ The reset before each row (`resetDatabase`, `e2e/reset.ts`) restores both proces
 Both tell the proxy to route around the process before signaling it, and both leave its kept socket available for `startProcess` or the next reset's restore.
 A SIGKILLed process runs no deregister, so its registry row would stay for the prune loop's ten minutes; a row that kills a process deletes its registry rows as its own deregister would, so the next multiprocess row finds two registered live processes: `deregisterKilledProcess` (`e2e/process-control.ts`) names the killed process from its last registration line, and the Define row's `forgetKilledProcess` (`e2e/define-faults.ts`) from the heartbeat that stopped.
 `e2e/define-lost-answer.multiprocess.e2e.ts` pins a Define to one of two processes and stops it before the POST answer or while the model call is held. A surviving process can finish the same definition; a third stopped attempt produces a saved failure. Neither case records a second Define use.
-`//packages/dispatch:e2e_multiprocess_define_recovery` runs the file alone. To run it over an already-built dashboard outside Bazel: `bun run e2e:multiprocess:run -- --project=chromium --workers=1 --retries=0 define-lost-answer.multiprocess`.
-It writes and attaches the same timeline and final page screenshot, and observes the same 150-second answer bound and post-answer send window, as the one-process rows.
+`//packages/dispatch:e2e_multiprocess_define_recovery` runs the committed-answer and single-loss cases.
+`//packages/dispatch:e2e_multiprocess_define_repeated_recovery` runs the three-loss case under its own 60-second guard.
+Only the three-loss case ages the dead process's model run. It advances the browser clock by the same 17 seconds after each kill and charges all advanced time to its end-to-end bound.
+To run the file over an already-built dashboard outside Bazel: `bun run e2e:multiprocess:run -- --project=chromium --workers=1 --retries=0 define-lost-answer.multiprocess`.
+The committed-answer case attaches a timeline and final screenshot, and observes the same 150-second answer bound and post-answer send window as the one-process rows.
 The harness also copies each server's output, every restart appended, to `dispatch-a.log` and `dispatch-b.log` in the directory the stack record names as `DISPATCH_E2E_PROCESS_LOG_DIR`, beside wherever the output goes; `processLogLines(target)` reads one process's lines, so a row asserts what that process logged.
 The proxy sends every `/_test/` request to both processes and answers with A's, so a row that reads one process's room or holds one process's appends calls that process's test hook at its own port with the dashboard's `Host` (`e2e/process-hooks.ts`: `yjsStateOn`, `holdPersistenceOn`, `injectOutsideSchemaOn`, `processRequest`).
 `e2e/ordinary-edits-checked.multiprocess.e2e.ts` checks two concurrent body-row deletions both through test hooks and through document sockets. Its socket row restarts both processes, then on each reads the yjs-state store (which holds the merge though it is outside the schema) and the API text, so it reads the merge that stays applied without a separate build of main.
@@ -859,9 +883,9 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 
 ### Lists of options
 
-`e2e/table-controls-interactions.e2e.ts` generates six independent tests under the title prefix `every list of options a reader picks from holds a text box that narrows it, at 1440 and 390`: Search, Issues and Inbox, Agents, Documents, Issue properties and Settings, and Delivery.
+`e2e/table-controls-interactions.e2e.ts` generates five independent tests under the title prefix `every list of options a reader picks from holds a text box that narrows it, at 1440 and 390`: Search, Issues and Inbox, Agents, Documents, and Issue properties and Settings.
 Each test keeps `@webkit` and the file's Chromium selection; its narrow viewport is part of the test, not an `iphone` project row.
-The 24 single-pick descriptors and the Edit priorities multi-pick body run at both widths, giving 50 case-viewport combinations per browser.
+The 22 single-pick descriptors and the Edit priorities multi-pick body run at both widths, giving 46 case-viewport combinations per browser.
 Each test seeds once through `seedPickLists(group)`, which writes only what that group's lists read, then reads its group at 1440x900 and 390x664, with `step` 0 and 1.
 Each viewport starts with `page.goto("/")`, because an in-app route change keeps the shell's open dialogs, including Search.
 Reaches within a viewport retain in-app route changes to avoid extra page loads.
@@ -1049,7 +1073,7 @@ Every command runs after `bun run build:contracts` and a built `web/dist`, whose
 
 `e2e/playwright.config.ts` declares the projects.
 In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use recorded responses.
-Within the specs it selects, `chromium` leaves out the `@phone-only` rows and the WebKit phone Delivery row (`webkitPhoneDeliveryRow` in `e2e/playwright.config.ts`).
+Within the specs it selects, `chromium` leaves out the `@phone-only` rows.
 
 The push specs select full Chromium in the `chromium` project because Chromium's headless shell cannot display persistent notifications.
 `push.e2e.ts` checks that a signed-in page has no service worker before opt-in, then checks opt-in, delivery and taps.
@@ -1143,8 +1167,7 @@ for a download address it holds. WebKit writes each space of the name it reads f
 as `_`, which that file's row of a name with spaces expects.
 `firefox-download-navigation` runs the one row of
 `e2e/shell.e2e.ts` that follows a Download link before a chunk fails. `webkit-iphone` runs the
-phone-layout rows of `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts`,
-and `e2e/delivery-live.e2e.ts`, the rows of
+phone-layout rows of `e2e/agent-view.e2e.ts` and `e2e/agent-view-settings.e2e.ts`, the rows of
 `e2e/phone-conversation.e2e.ts` that check what the Conversation's floating pills cover, the
 row of `e2e/live-socket.e2e.ts` that checks a tab holds one live socket for every live view,
 the phone
@@ -1178,8 +1201,8 @@ Three clockless checks run in the regular `chromium` project:
 - `e2e/inbox-dismissed-scale.e2e.ts` checks the rendered window over 5,000 dismissals, cursor paging, keyboard selection and restoring a row.
 
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
-issue larger than the largest in production to every card drawn within 10 s of the press, with no
-long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
+issue larger than the largest in production to every card drawn, with no long task over 500 ms from
+the press on, at 1440 px and at 390 px, and to a failed comments read that the tab says.
 
 `chromium-alone` also runs `e2e/deep-documents.e2e.ts`, one row for each of the five deep corpus
 documents (the chained and nested lists, the 100-deep quotes and the 32-deep typed blocks).
@@ -1371,16 +1394,6 @@ named a row that was never going to run; the tag lets the project that owns the 
 Playwright reads an array of patterns as OR, so a phone project names both tags and takes a row
 carrying either.
 
-`webkitPhoneDeliveryRow`:
-`delivery-live.e2e.ts`'s one phone row, which `webkit-iphone` owns by itself: it carries no
-`@phone`, since the Chromium phone project never ran it, and no `@phone-only` would say that
-either - that tag would hand it to `iphone`. `chromium` is the only other project the file
-reaches. Both projects name this constant: `webkit-iphone`'s `grep` selects the row by it,
-and `chromium`'s `grepInvert` drops the row by it. The fragment is written here once, so a
-title edit changes both projects together. A second copy of it could miss such an edit and
-leave the row in `chromium`, where its phone assertions fail at the desktop width rather
-than passing unseen.
-
 `signInSpecs`:
 The one sign-in spec of DISPATCH_E2E_SIGNIN=oidc (e2e/harness-signin.ts), whose servers sign
 people in through the dev OIDC issuer alone: it runs only then, and every other multiprocess
@@ -1534,9 +1547,8 @@ spec in this directory, so the ignore is what keeps this file to its own two pro
 Every project that runs as wide as the run's own workers.
 
 `chromium`:
-The desktop half of the pair: every row of the suite except the three kinds this project is
-not the one for. A `@phone-only` row has no desktop case to make, the one row of
-`delivery-live.e2e.ts` that `webkit-iphone` owns has none either, and a row whose claim is a
+The desktop half of the pair: every row of the suite except the two kinds this project is
+not the one for. A `@phone-only` row has no desktop case to make, and a row whose claim is a
 delivery the outbox makes over a bus is in a file of its own that this project's
 `testIgnore` holds (`busSpecPattern`, e2e/configurations.ts), which `chromium-bus` runs.
 
@@ -1591,10 +1603,9 @@ and which keys close the list or pick a person: the six independent list groups 
 `table-controls-interactions` (the "Lists of options" section above). Hand on's list is that
 same list, so its Inbox move rows in `asked-of` and `issue-page-m` run in Chromium alone:
 this engine's Linux build focuses a pressed control as Chromium does (`e2e/safari-press.ts`).
-Focus at the phone Inbox options panel and the chips beside it: four
+Focus at the phone Inbox options panel and the chips beside it: three
 `table-controls-interactions` rows walk the chips by Tab, open the overflow panel and pick
-a chip by pointer, press Escape on the closed Inbox options trigger with selection active,
-and recover focus inside Inbox options when Mark all read goes.
+a chip by pointer, and recover focus inside Inbox options when Mark all read goes.
 A send held open across two in-app navigations, with the row's draft, its picker and its
 Reply held until the server answers: `keyboard-agents-picker`'s row back after the reader
 left mid-send, which carries `@webkit` alone because each of its six measured failures was
@@ -1641,20 +1652,18 @@ Unpin holds the focus hands the focus into no other card, whose card the Pinned 
 away, its row that a date the reader gives the search bar's Updated since is their press,
 whose box the date takes away, its row that a Snooze pick in the reading column's head
 takes none of the reader's next keys as text, whose Snooze the snoozed row takes away, its
-row that clear brush window pressed with the Window control scrolled out of sight scrolls
-the Delivery page nothing, whose button the cleared brush takes away and whose landing each
-engine scrolls into view its own way, its row that a bulk Dismiss deep in the Inbox's list
-hands the focus to the row now at the marked row's place in sight, whose bar and rows the
+row that a bulk Dismiss deep in the Inbox's list hands the focus to the row now at the marked
+row's place in sight, whose bar and rows the
 Dismiss takes away, its row that a bulk action that takes the marked rows out of the project
 List's view hands the focus to the row now at their place, whose bar and rows the action
 takes away, its row that Unpin on a pinned agent keeps the keyboard focus on a control in
 sight, whose row the unpin moves to its new place, its row that a thread's Dismiss in the
 Inbox's list scrolls nothing, and its row that the same Dismiss at 1440 leaves a reading
-column that can scroll where it stood, whose row the Dismiss takes away, its five rows that a control
+column that can scroll where it stood, whose row the Dismiss takes away, its four rows that a control
 held under the reader's press keeps the keyboard focus - the Inbox's Decline dialog, a
-references Retry on the Artifacts tab, the Inbox card's Referenced by Retry, Unfollow and
-Unsubscribe on an Inbox card's recipients, and a group card's Rename in the Session groups
-dialog - which a native `disabled` takes the focus from, its row that offline, Take out
+references Retry on the Artifacts tab, the Inbox card's Referenced by Retry, and Unfollow and
+Unsubscribe on an Inbox card's recipients - which a native `disabled` takes the focus from, its
+row that offline, Take out
 of epic hands the focus to the marked row's checkbox in the render the bar goes, whose bar
 and rows the action takes away and whose frames each engine paces its own way, its row
 that an epic group's Merge hands the focus to the Epic actions of the heading line now at
@@ -1779,8 +1788,8 @@ after the Inbox bar's Snooze lands with the pointer travelling the list's box sc
 nothing; that the project List's box keeps its frame after Take out of epic lands; and that with
 Take out of epic's writes held and both marks unticked the List keeps the focus on the list.
 The same rounds pinned rows whose claim is a count or a notice drawn from what a read has
-answered - the Delivery page's Filter panel and session-groups editor, the Inbox's Type list
-and a card's Reaches, and the project List's Claimed by and header filters with the agent list
+answered - the Inbox's Type list and a card's Reaches, and the project List's Claimed by and
+header filters with the agent list
 held, refused, polled or refilling: each failed in Chromium as in this engine, and no engine
 decides when a read has answered, so they run in Chromium alone.
 The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clear selection at
@@ -1851,9 +1860,6 @@ This project keeps its file `testMatch` and its title `grep` rather than an engi
 titles select only those rows. Playwright reads an array of regexes as OR
 (`createTitleMatcher` answers on the first that matches), so adding a tag beside the titles
 in `webkit-iphone`'s `grep` (`e2e/playwright.config.ts`) would widen the project rather than narrow it.
-One of those rows, `delivery-live.e2e.ts`'s phone row, is this project's alone, and
-`chromium` inverts it. Both name `webkitPhoneDeliveryRow`, the one place that title
-fragment is written, and the paragraph of `webkitPhoneDeliveryRow` says why the row is this project's.
 
 `firefox`:
 Firefox runs the rows a Firefox decision can change, and nothing else: it selects by the
@@ -1974,9 +1980,8 @@ unnamed Tab stop"),
 call's arguments that stream in past their box are a Tab stop with a name"),
 `issue-page-i.e2e.ts` ("a tall staged document box makes no unnamed Tab stop"),
 `inbox-reading-pane.e2e.ts` ("the Inbox list beside the reading column is a Tab stop with a
-name"), `delivery.e2e.ts` ("the Delivery page at 1280 px makes no unnamed Tab stop" and
-"the PR list box makes no unnamed Tab stop"), `issue-page-j.e2e.ts` ("the Outline sheet list
-makes no unnamed Tab stop"), `margin-composer-hold.e2e.ts` ("the phone margin Thread dialog
+name"), `issue-page-j.e2e.ts` ("the Outline sheet list makes no unnamed Tab stop"),
+`margin-composer-hold.e2e.ts` ("the phone margin Thread dialog
 box makes no unnamed Tab stop"), `phone-conversation.e2e.ts` ("the phone Conversation Thread
 list makes no unnamed Tab stop" and "a phone reply composer taller than its frame makes no
 unnamed Tab stop"), `inbox-phone.e2e.ts` ("the phone Inbox More menu taller than its box

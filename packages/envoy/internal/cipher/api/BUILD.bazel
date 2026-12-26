@@ -10,6 +10,7 @@ go_library(
     srcs = [
         "detached.go",
         "edge.go",
+        "handlers_actor_bindings.go",
         "handlers_app_operations.go",
         "handlers_containers.go",
         "handlers_enroll.go",
@@ -88,6 +89,7 @@ go_test(
     srcs = [
         "account_google_test.go",
         "account_limit_test.go",
+        "actor_bindings_test.go",
         "airlock_test.go",
         "api_test.go",
         "app_operations_test.go",

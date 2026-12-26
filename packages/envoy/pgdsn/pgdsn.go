@@ -3,6 +3,7 @@ package pgdsn
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -444,6 +445,15 @@ func libpqDecoded(text string) (string, bool) {
 
 func urlRefused(fault string) (bare, password string, given bool, err error) {
 	return "", "", false, errors.New("refused a Postgres URL: " + fault + " (the URL is not printed)")
+}
+
+// SetRuntimeParam sets a server setting in a connection's startup parameters, after it deletes every
+// key that names the same setting in another letter case: PostgreSQL reads setting names without
+// regard to case, so a key a DSN spelled differently would otherwise reach the server beside this
+// one, and the value the server keeps would depend on map order.
+func SetRuntimeParam(params map[string]string, name, value string) {
+	maps.DeleteFunc(params, func(key, _ string) bool { return strings.EqualFold(key, name) })
+	params[name] = value
 }
 
 func ConnectError(setting, dsn string, err error) error {

@@ -82,11 +82,11 @@ func servingSelection(migrations []pgmigrate.Migration, recorded map[int]bool) f
 // nothing here: the caller plans again. The read under the key decides, never the preparation's.
 //
 // It answers the tables the baseline's transaction updated or deleted rows of, read in that
-// transaction (rewrittenTables), or none where it ran no baseline, for the caller to vacuum once
-// the transaction has committed.
-func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, err error) {
+// transaction (rewrittenTables), and the versions it recorded, or neither where it ran no baseline,
+// for the caller to vacuum once the transaction has committed.
+func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, recorded []int, err error) {
 	err = locking.RetryLockTimeouts(ctx, baseline.Name, func(ctx context.Context) error {
-		rewritten = nil
+		rewritten, recorded = nil, nil
 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if err := locking.Pin(ctx, tx); err != nil {
 				return fmt.Errorf("pin the runner's settings: %w", err)
@@ -101,14 +101,15 @@ func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locki
 			if err := locking.ExecBaseline(ctx, tx, baseline, s.Pool.Config().BeforeConnect); err != nil {
 				return executeError{err}
 			}
-			if err := pgmigrate.RecordBaseline(ctx, tx, versionTable, migrations, baseline); err != nil {
+			versions, err := pgmigrate.RecordBaseline(ctx, tx, versionTable, migrations, baseline)
+			if err != nil {
 				return err
 			}
 			tables, err := rewrittenTables(ctx, tx)
 			if err != nil {
 				return fmt.Errorf("read the tables the baseline rewrote: %w", err)
 			}
-			rewritten = tables
+			rewritten, recorded = tables, versions
 			if s.inBaseline != nil {
 				return s.inBaseline(ctx)
 			}
@@ -116,9 +117,9 @@ func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locki
 		})
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return rewritten, nil
+	return rewritten, recorded, nil
 }
 
 // rewrittenTables answers the tables whose rows tx updated or deleted, in name order, as

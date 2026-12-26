@@ -71,7 +71,7 @@ func newInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API, ad
 	return mux, database, deps, srv
 }
 
-func shutDownAtEnd(t *testing.T, service *docs.Service) {
+func shutDownAtEnd(t testing.TB, service *docs.Service) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	testcleanup.Add(t, func() {

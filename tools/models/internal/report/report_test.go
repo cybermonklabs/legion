@@ -36,6 +36,34 @@ func actions(events []event) []string {
 	return names
 }
 
+func TestCIPartReportStartsOnlyItsOwnedProperties(t *testing.T) {
+	r := fixture()
+	r.Models[0].Leg = manifest.Leg{Part: manifest.PartWitness, Members: []string{"bothEntered"}}
+	r.Rows = []Row{result("bothEntered", "simulate", verdict.Pass, nil)}
+	events := eventsFor(r)
+	if got := actions(propertyEvents(events, "bothEntered")); !slices.Equal(got, []string{"run", "output", "output", "output", "pass"}) {
+		t.Fatalf("assigned witness events = %v", got)
+	}
+	if len(propertyEvents(events, "mutex")) != 0 || !strings.Contains(r.Summary(), "All selected checks passed.") {
+		t.Fatalf("unassigned properties in report:\n%s", r.Summary())
+	}
+	r.Rows = append(r.Rows, result("mutex", "simulate", verdict.Fail, nil))
+	events = eventsFor(r)
+	if events[len(events)-1].Action != "fail" || len(propertyEvents(events, "mutex")) != 0 {
+		t.Fatalf("supporting check failed without a package failure: %v", events)
+	}
+	r.Models[0].Leg = manifest.Leg{Part: manifest.PartFaults, Members: []string{"broken"}}
+	patch := result("mutex", "simulate", verdict.Pass, nil)
+	patch.Fault = "broken"
+	r.Rows = []Row{patch}
+	events = eventsFor(r)
+	if !slices.ContainsFunc(events, func(e event) bool {
+		return e.Test == "" && strings.Contains(e.Output, "fault broken")
+	}) || len(propertyEvents(events, "mutex")) != 0 {
+		t.Fatalf("fault part should report its patch on the model, not an unstarted test: %v", events)
+	}
+}
+
 func TestReportFramesAndEnds(t *testing.T) {
 	r := fixture()
 	r.Rows = []Row{result("good", "go-tests", verdict.Pass, nil), result("bad", "go-tests", verdict.Fail, nil), result("unknown", "go-tests", verdict.NoResult, nil)}

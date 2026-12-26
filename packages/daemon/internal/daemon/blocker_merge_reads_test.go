@@ -17,6 +17,7 @@ import (
 )
 
 func TestBlockerMergeReadsShareOneTickDeadline(t *testing.T) {
+	t.Parallel()
 	ctx, pool := t.Context(), isolatedOutboxPool(t)
 	const maxAge = 2 * time.Minute
 	now := time.Unix(1000, 0).UTC()
@@ -127,6 +128,7 @@ func TestBlockerMergeReadsShareOneTickDeadline(t *testing.T) {
 }
 
 func TestBlockerMergeReadsDistinguishTickDeadlineFromReadFailures(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		budget       time.Duration
