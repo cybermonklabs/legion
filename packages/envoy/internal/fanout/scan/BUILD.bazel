@@ -9,6 +9,7 @@ go_library(
         "hold.go",
         "owed.go",
         "partition.go",
+        "rebuild_context.go",
         "retire.go",
         "routed.go",
         "scan.go",

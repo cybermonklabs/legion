@@ -80,6 +80,7 @@ type sessionDrain struct {
 	reads    <-chan protocol.Source
 	ahead    *protocol.Source
 	stop     context.CancelFunc
+	start    protocol.Position
 	boundary map[string]*boundaryRegistration
 }
 
@@ -666,7 +667,7 @@ func (p *Partition) drainSession(ctx context.Context, sid string, h *sessionHold
 		if err != nil {
 			return err
 		}
-		d = &sessionDrain{core: core, next: start.Seq}
+		d = &sessionDrain{core: core, next: start.Seq, start: start}
 		p.readHeld(d, start.Seq)
 		h.drain = d
 	}
@@ -772,7 +773,7 @@ func (p *Partition) readHeld(d *sessionDrain, seq uint64) {
 }
 
 func (p *Partition) retentionGap(d *sessionDrain, first uint64) error {
-	gap := &owed{src: protocol.Source{StreamID: p.identity, Seq: d.next}, retained: first}
+	gap := &owed{src: protocol.Source{StreamID: p.identity, Seq: d.next}, retained: first, writer: listenerwire.FanoutWriterKindDrain, writerStart: d.start}
 	state := d.core.State()
 	for _, key := range slices.SortedFunc(maps.Keys(state.Contexts), compareContextKeys) {
 		if state.Contexts[key].Status != listenerwire.FanoutContextStatusRegistered {
@@ -862,7 +863,7 @@ func (p *Partition) drainDecide(ctx context.Context, sid string, h *sessionHold,
 		d.held = &heldSource{src: src}
 		return nil
 	}
-	d.queue = append(d.queue, drainOwed(src, result, nil))
+	d.queue = append(d.queue, drainOwed(src, result, nil, d.start))
 	return nil
 }
 
@@ -871,13 +872,13 @@ func (p *Partition) drainResolve(ctx context.Context, d *sessionDrain) (bool, er
 	if err != nil || !done {
 		return false, err
 	}
-	d.queue = append(d.queue, drainOwed(d.held.src, result, d.held.backfill))
+	d.queue = append(d.queue, drainOwed(d.held.src, result, d.held.backfill, d.start))
 	d.held = nil
 	return true, nil
 }
 
-func drainOwed(src protocol.Source, result protocol.Result, backfill *store.Backfill) *owed {
-	o := &owed{src: src, backfill: backfill}
+func drainOwed(src protocol.Source, result protocol.Result, backfill *store.Backfill, start protocol.Position) *owed {
+	o := &owed{src: src, backfill: backfill, writer: listenerwire.FanoutWriterKindDrain, writerStart: start}
 	for _, w := range result.Writes {
 		if w.Kind == protocol.WriteCopy || w.Kind == protocol.WriteMarker {
 			o.writes = append(o.writes, w)

@@ -1,6 +1,9 @@
 package protocol
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // HoldCause is why a session is held: while any of its causes stands, every copy and marker of the
 // session's contexts waits, in source order, and the hold ends when its last cause ends. A cause is
@@ -75,6 +78,55 @@ func (p *Partition) JoinSession(sid string, drain *Partition) {
 			p.owed[key] = revision
 		}
 	}
+}
+
+// ForkContext is a core of the partition's configuration for re-deciding one context key from the
+// source after applied: it holds key's state as the partition holds it (none if absent), its
+// session's presence, every project's authority in force and the agent-input cut, and no pass, so
+// the first pass after each repository event it decides decides that event. Only key is in it, so
+// every copy and marker it owes is key's.
+func (p *Partition) ForkContext(key ContextKey, applied Position) (*Partition, error) {
+	state := State{
+		Applied:   applied,
+		Contexts:  map[ContextKey]ContextState{},
+		Presence:  map[string]time.Time{},
+		Authority: p.state.Authority,
+		Cut:       p.state.Cut,
+	}
+	if st, ok := p.state.Contexts[key]; ok {
+		state.Contexts[key] = st
+	}
+	if at, ok := p.state.Presence[key.Session]; ok {
+		state.Presence[key.Session] = at
+	}
+	return New(p.cfg, state)
+}
+
+// JoinContext puts key's state, absence mark and owed retirement request as replay, the core a
+// context replay decided key's sources with (ForkContext), holds them in place of the partition's
+// own, leaving every other context, absence mark, retirement request and partition-wide field
+// unchanged. Where replay holds no state for key, key is removed.
+func (p *Partition) JoinContext(key ContextKey, replay *Partition) {
+	delete(p.state.Contexts, key)
+	delete(p.marks, key)
+	delete(p.owed, key)
+	if st, ok := replay.state.Contexts[key]; ok {
+		if p.state.Contexts == nil {
+			p.state.Contexts = map[ContextKey]ContextState{}
+		}
+		st.Scope.Projects = slices.Clone(st.Scope.Projects)
+		st.Topics = slices.Clone(st.Topics)
+		st.Accepted = slices.Clone(st.Accepted)
+		st.Follows = slices.Clone(st.Follows)
+		p.state.Contexts[key] = st
+		if at, ok := replay.marks[key]; ok {
+			p.marks[key] = at
+		}
+		if revision, ok := replay.owed[key]; ok {
+			p.owed[key] = revision
+		}
+	}
+	p.reorder()
 }
 
 // ForgetContext takes key's state out of the partition: key copies nothing until a later head of

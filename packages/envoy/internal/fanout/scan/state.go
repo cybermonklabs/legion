@@ -90,6 +90,9 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 			return protocol.State{}, saved{}, fmt.Errorf("scan: partition %d's context state %s: %w", p.partition, key, err)
 		}
 		ck := protocol.ContextKey{Session: sid, Context: ctxID}
+		if record, ok := writerRecordOf(value); ok {
+			p.writers[ck] = record
+		}
 		if p.storedHold(sid, ctxID, value) {
 			kept.contexts[ck] = value
 			continue
@@ -130,6 +133,7 @@ func (p *Partition) changes(state protocol.State, through uint64) (map[string][]
 	next := saved{contexts: maps.Clone(p.saved.contexts), authority: maps.Clone(p.saved.authority)}
 	write := func(key protocol.ContextKey, value listenerwire.FanoutContextState) error {
 		p.markValue(&value, key, through)
+		p.writerValue(&value, key, through)
 		if before, ok := next.contexts[key]; ok {
 			// A field a later release wrote is kept and written back unchanged.
 			value.Unknown = before.Unknown
@@ -193,4 +197,67 @@ func moved(before, now listenerwire.FanoutContextState) bool {
 	presence := now.PresenceAt.Sub(before.PresenceAt)
 	absence := time.Duration(now.AbsenceMs)*time.Millisecond - time.Duration(before.AbsenceMs)*time.Millisecond
 	return presence.Abs() >= stateQuantum || absence.Abs() >= stateQuantum || before.PresenceAt.IsZero() != now.PresenceAt.IsZero()
+}
+
+const writerKept = 96 * time.Hour
+
+type writerRecord struct {
+	kind      listenerwire.FanoutWriterKind
+	start     protocol.Position
+	mailboxes string
+	first     uint64
+	last      uint64
+	settledAt time.Time
+}
+
+func writerRecordOf(value listenerwire.FanoutContextState) (*writerRecord, bool) {
+	if value.WriterKind == "" || value.WriterStartSeq == nil || value.WriterFirstSeq == nil || value.WriterLastSeq == nil {
+		return nil, false
+	}
+	return &writerRecord{
+		kind: value.WriterKind, start: protocol.Position{StreamID: value.WriterStreamID, Seq: *value.WriterStartSeq},
+		mailboxes: value.WriterMailboxStreamID, first: *value.WriterFirstSeq, last: *value.WriterLastSeq, settledAt: value.WriterSettledAt,
+	}, true
+}
+
+func (p *Partition) noteWriter(o *owed, w protocol.Write, seq uint64) {
+	if o.writer == "" {
+		return
+	}
+	mailboxes, _ := p.cw.NewestWrite()
+	key := protocol.ContextKey{Session: w.Session, Context: w.Context}
+	r := p.writers[key]
+	if r == nil || !r.settledAt.IsZero() || r.kind != o.writer || r.start != o.writerStart || r.mailboxes != mailboxes {
+		r = &writerRecord{kind: o.writer, start: o.writerStart, mailboxes: mailboxes, first: seq, last: seq}
+		p.writers[key] = r
+	}
+	r.first, r.last = min(r.first, seq), max(r.last, seq)
+}
+
+func (p *Partition) writerValue(value *listenerwire.FanoutContextState, key protocol.ContextKey, through uint64) {
+	value.WriterKind, value.WriterStreamID, value.WriterStartSeq = "", "", nil
+	value.WriterMailboxStreamID, value.WriterFirstSeq, value.WriterLastSeq, value.WriterSettledAt = "", nil, nil, time.Time{}
+	r := p.writers[key]
+	if r == nil {
+		return
+	}
+	now := p.clock.Now()
+	if r.settledAt.IsZero() && p.writerSettled(r, key, through) {
+		r.settledAt = now
+	}
+	if !r.settledAt.IsZero() && now.Sub(r.settledAt) >= writerKept {
+		delete(p.writers, key)
+		return
+	}
+	start, first, last := r.start.Seq, r.first, r.last
+	value.WriterKind, value.WriterStreamID, value.WriterStartSeq = r.kind, r.start.StreamID, &start
+	value.WriterMailboxStreamID, value.WriterFirstSeq, value.WriterLastSeq, value.WriterSettledAt = r.mailboxes, &first, &last, r.settledAt
+}
+
+func (p *Partition) writerSettled(r *writerRecord, key protocol.ContextKey, through uint64) bool {
+	if r.kind == listenerwire.FanoutWriterKindBackfill {
+		return through >= r.start.Seq
+	}
+	h := p.holds[key.Session]
+	return h == nil || h.caughtUp && through >= h.joinedAt
 }

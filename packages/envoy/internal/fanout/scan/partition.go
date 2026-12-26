@@ -122,10 +122,12 @@ type Partition struct {
 	saved      saved
 	// rebuilding is whether the copy writer's rebuild is handing the partition its sources; rec is
 	// the recovery it rebuilds from and rebuild its steps, both nil once it has ended.
-	rebuilding bool
-	rec        *store.Recovery
-	rebuild    *store.Rebuilding
-	storedOpen *listenerwire.FanoutOpenRebuild
+	rebuilding         bool
+	rec                *store.Recovery
+	rebuild            *store.Rebuilding
+	storedOpen         *listenerwire.FanoutOpenRebuild
+	contextReplays     []store.ContextReplay
+	contextReplayReady bool
 
 	coveredIdentity      string
 	covered              uint64
@@ -152,6 +154,7 @@ type Partition struct {
 	owedAt   time.Time
 	holds    map[string]*sessionHold
 	pending  map[string]*pendingView
+	writers  map[protocol.ContextKey]*writerRecord
 
 	retires   chan retireCall
 	retireSub *nats.Subscription
@@ -219,6 +222,9 @@ type owed struct {
 	before   *snapshot
 	refusal  error
 	retained uint64
+
+	writer      listenerwire.FanoutWriterKind
+	writerStart protocol.Position
 }
 
 func (o *owed) settled() bool {
@@ -289,6 +295,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 		cfg: cfg, partition: partition, log: cfg.logger().With("partition", partition, "holder", cfg.Holder),
 		clock: cfg.clock(), js: js, client: &bus.Client{Conn: conn}, routed: routed,
 		running: running, halt: halt, halted: make(chan struct{}), holds: map[string]*sessionHold{}, pending: map[string]*pendingView{},
+		writers: map[protocol.ContextKey]*writerRecord{},
 		retires: make(chan retireCall),
 	}
 	go func() {
@@ -527,6 +534,7 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 		return nil, err
 	}
 	p.startRebuildFloor(rec.Checkpoint)
+	p.prepareContextReplays(rec)
 	if err := p.storeOpenRebuild(ctx, rec); err != nil {
 		return nil, err
 	}
@@ -606,6 +614,9 @@ func (p *Partition) RebuildStep(ctx context.Context) (bool, error) {
 	if p.rebuild == nil {
 		return false, errors.New("scan: the owner runs no rebuild")
 	}
+	if err := p.replayContexts(ctx); err != nil {
+		return false, err
+	}
 	done, err := p.rebuild.Step(ctx)
 	if err != nil || !done {
 		return false, err
@@ -619,6 +630,7 @@ func (p *Partition) RebuildStep(ctx context.Context) (bool, error) {
 	if n := len(rec.Restores); n > 0 {
 		p.restore = rec.Restores[n-1]
 	}
+	p.releaseContextCopies()
 	return true, nil
 }
 
@@ -728,6 +740,7 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 		return err
 	}
 	p.startRebuildFloor(nil)
+	p.prepareContextReplays(rec)
 	if rec.OpenRebuild() != nil {
 		if err := p.commitProgress(ctx); err != nil {
 			return err
@@ -1111,6 +1124,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	p.storedOpen = open
 	p.committed, p.accepted, p.saved, p.weighed = true, through, next, weighed
 	p.dropJoined(through)
+	p.releaseContextCopies()
 	if len(p.window) >= p.batch() && !p.lowSettledAt.IsZero() {
 		p.noteLag(p.clock.Now())
 	}
@@ -1153,6 +1167,9 @@ func (p *Partition) startRebuildFloor(recovered *listenerwire.FanoutCheckpoint) 
 	p.rebuildFloorIdentity, p.rebuildFloor = p.coveredIdentity, p.covered
 	if covered := p.coverage(p.coveredIdentity); covered != nil {
 		p.rebuildFloor = *covered
+	}
+	if p.rec != nil && p.rec.MailboxFloor() != 0 {
+		p.rebuildFloor = min(p.rebuildFloor, p.rec.MailboxFloor())
 	}
 	if recovered != nil && recovered.OpenRebuild != nil && recovered.MailboxStreamID == p.coveredIdentity && recovered.OpenCopyFloorSeq != nil {
 		p.rebuildFloor = min(p.rebuildFloor, *recovered.OpenCopyFloorSeq)
@@ -1810,6 +1827,9 @@ func (p *Partition) owedOf(src protocol.Source, result protocol.Result, before *
 		}
 		o.writes = append(o.writes, w)
 	}
+	if o.backfill != nil {
+		o.writer, o.writerStart = listenerwire.FanoutWriterKindBackfill, src.Position()
+	}
 	return o
 }
 
@@ -1969,13 +1989,18 @@ func (p *Partition) store(ctx context.Context, o *owed) error {
 		case o.backfill != nil:
 			var seqs []uint64
 			seqs, err = o.backfill.Store(ctx, p.cw)
+			for i, seq := range seqs {
+				p.noteWriter(o, o.writes[o.stored+i], seq)
+			}
 			o.stored += len(seqs)
 		case o.stored >= len(o.writes):
 			if _, err = p.cw.StoreMarker(ctx, o.markers[o.stored-len(o.writes)]); err == nil {
 				o.stored++
 			}
 		default:
-			if _, err = p.cw.Store(ctx, o.writes[o.stored], o.src); err == nil {
+			var seq uint64
+			if seq, err = p.cw.Store(ctx, o.writes[o.stored], o.src); err == nil {
+				p.noteWriter(o, o.writes[o.stored], seq)
 				o.stored++
 			}
 		}

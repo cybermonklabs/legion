@@ -160,11 +160,10 @@ type Recovery struct {
 	// and a retention marker at the first source after the checkpoint that the stream no longer
 	// holds. Each marker names the identity its restore gave the stream, so a second restore's marker
 	// has another id than the first's, and lands, though both start at the same sequence.
-	Gaps []Marker
-	// held are the partition's copies of the source the restored mailbox stream's newest copy of the
-	// partition names, which that stream holds at or below its restored tail, each sequence by copy
-	// id: the rebuild decides that source again, and takes each of these as stored.
-	held map[string]uint64
+	Gaps    []Marker
+	held    map[string]uint64
+	mailbox *mailboxRecovery
+	start   *recoveryStart
 	// replaced is the stream_replaced marker of a restore of ENVOY_NOTIFICATIONS, nil for
 	// none, which the rebuild also owes each context of the partition whose head key holds a head
 	// and that its core does not hold as registered at its start (StartRebuild); also where the
@@ -367,11 +366,29 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, t
 	if checkpoint != nil && checkpoint.OpenRebuild != nil {
 		if links, kept := keptRebuild(*checkpoint.OpenRebuild, streams, rec.Restores); kept {
 			rec.keep(checkpoint.OpenRebuild, links, streams)
+			if rec.mailbox == nil {
+				if floor := checkpoint.OpenCopyFloorSeq; floor != nil && checkpoint.MailboxStreamID == streams.mailboxes.Identity {
+					status, err := w.owner.h.status(ctx, native.MailboxStream, "")
+					if err != nil {
+						return nil, err
+					}
+					rec.mailbox = &mailboxRecovery{floor: *floor, through: status.LastSequence, identity: streams.mailboxes.Identity, links: streams.mailboxes.Links()}
+				}
+			}
+			if rec.mailbox != nil && rec.start == nil {
+				rec.start = &recoveryStart{log: w.owner.log, partition: w.owner.cfg.Partition, restoredThrough: rec.mailbox.through, resumed: true}
+			}
+			if err := w.walkRecovery(ctx, rec); err != nil {
+				return nil, err
+			}
 			return rec, nil
 		}
 	}
 	if restored {
 		rec.open = rec.decision()
+	}
+	if err := w.walkRecovery(ctx, rec); err != nil {
+		return nil, err
 	}
 	return rec, nil
 }
@@ -512,28 +529,28 @@ func (w *CopyWriter) recoverCheckpoint(ctx context.Context, rec *Recovery, strea
 		gap := Marker{Kind: native.GapKindStreamReplaced, Gap: protocol.Position{StreamID: mailboxes.Identity, Seq: 1}}
 		start := floor
 		links, linked := mailboxes.Path(checkpoint.MailboxStreamID)
-		through := lowestRestoredThrough(links)
 		if !linked {
 			links = restores(mailboxes)
 			if len(links) > 0 {
-				through, linked = links[0].RestoredThrough, true
+				linked = true
 			}
 		}
 		if linked {
 			gap.Gap.Seq = links[0].RestoredThrough + 1
 			rec.above = links[0].RestoredThrough
-			newest, held, found, err := newestCopy(ctx, w.client, w.owner.cfg.Partition, through)
+			rec.start = &recoveryStart{log: w.owner.log, partition: w.owner.cfg.Partition, restoredThrough: links[0].RestoredThrough}
+			start, walkFloor, err := w.recoveryPoint(ctx, source, links, floor, rec.start)
 			if err != nil {
 				return false, err
 			}
-			if mapped, ok := source.Map(newest.StreamID, newest.Seq); found && ok && mapped > 0 {
-				start = mapped - 1
-				rec.held = held
-			}
+			rec.mailbox = &mailboxRecovery{floor: walkFloor, through: links[0].RestoredThrough, identity: mailboxes.Identity, links: links}
+			after = min(after, start)
 		}
 		rec.Restores = append(rec.Restores, links[:min(len(links), 1)]...)
 		rec.Gaps = append(rec.Gaps, gap)
-		after = min(after, start)
+		if !linked {
+			after = min(after, start)
+		}
 	}
 	if sourceGap != nil {
 		rec.Gaps = append(rec.Gaps, *sourceGap)
@@ -1038,66 +1055,12 @@ func (w *CopyWriter) storeIn(ctx context.Context, mailboxes []string, m Marker) 
 	return nil
 }
 
-// newestCopyWindow is how many sequences of ENVOY_MAILBOXES newestCopy reads first below the
-// sequence it starts at, doubling each time it has not found every copy it looks for there.
-const newestCopyWindow = 64
-
 // heldCopy is one of the partition's copies a session mailbox holds: the source position it
 // records, its copy id and its sequence.
 type heldCopy struct {
 	source protocol.Position
 	id     string
 	seq    uint64
-}
-
-// newestCopy is the source position the partition's newest copy at or below seq in ENVOY_MAILBOXES
-// records (Envoy-Source-Stream-Id and Envoy-Source-Seq), with the sequence of each of the
-// partition's copies of that source at or below seq, by copy id; false where the stream holds no
-// copy of the partition there. A copy is the partition's when its stored header names the
-// partition's mailbox fence as its condition, and a marker is no copy (partitionCopy), though a
-// registration marker records its registration record's position. An owner stores the copies of
-// its sources in their order, so every copy of that source lies above the partition's newest copy
-// of an earlier one. It reads the session mailboxes' messages at the stream's leader,
-// in stream order, in windows below seq that double in width, down to a copy of an earlier source.
-func newestCopy(ctx context.Context, client *bus.Client, partition uint32, seq uint64) (protocol.Position, map[string]uint64, bool, error) {
-	fence := native.MailboxFenceSubject(uint64(partition))
-	var newest protocol.Position
-	held := map[string]uint64{}
-	found := false
-	for high, width := seq, uint64(newestCopyWindow); high > 0; width *= 2 {
-		low := uint64(1)
-		if high > width {
-			low = high - width + 1
-		}
-		var copies []heldCopy
-		for next := low; next <= high; {
-			msg, err := client.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+">", next)
-			if errors.Is(err, bus.ErrNoMessage) {
-				break
-			}
-			if err != nil {
-				return protocol.Position{}, nil, false, fmt.Errorf("store: read %s at %d for the partition's newest copy: %w", native.MailboxStream, next, err)
-			}
-			if msg.Sequence > high {
-				break
-			}
-			if c, ok := partitionCopy(msg, fence); ok {
-				copies = append(copies, c)
-			}
-			next = msg.Sequence + 1
-		}
-		if !found && len(copies) > 0 {
-			newest, found = copies[len(copies)-1].source, true
-		}
-		for i := len(copies) - 1; i >= 0; i-- {
-			if copies[i].source != newest {
-				return newest, held, true, nil
-			}
-			held[copies[i].id] = copies[i].seq
-		}
-		high = low - 1
-	}
-	return newest, held, found, nil
 }
 
 // partitionCopy is msg, a message of a session mailbox, as a copy conditional on fence: the source

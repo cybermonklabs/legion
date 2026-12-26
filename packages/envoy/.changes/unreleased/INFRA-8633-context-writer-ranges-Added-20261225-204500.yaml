@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Fan-out records each drain's and backfill's source start and acknowledged mailbox range
+  in each context it writes. Checkpoints retain the range while the writer is open and
+  for four days after it settles, so mailbox recovery can identify writes ahead of its point.
+time: 2026-12-25T20:45:00Z
+custom:
+  Issue: INFRA-8633

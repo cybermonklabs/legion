@@ -1,0 +1,25 @@
+Control recovery-skips-backfill-replay: a stored completed registration is not cleared before
+its lost backfill is replayed, so the core treats its source as already applied and omits copies.
+It must fail the backfill snapshot row:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestARestoreResumesABackfillOpenAtItsSnapshot$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/rebuild_context.go
++++ b/packages/envoy/internal/fanout/scan/rebuild_context.go
+@@ -41,7 +41,7 @@
+ 				if err := p.replayContext(ctx, plan); err != nil {
+ 					return err
+ 				}
+-			} else if plan.Kind == listenerwire.FanoutWriterKindBackfill {
++			} else if false && plan.Kind == listenerwire.FanoutWriterKindBackfill {
+ 				p.core.ForgetContext(plan.Key)
+ 			}
+ 		}
+@@ -56,7 +56,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	if plan.Kind == listenerwire.FanoutWriterKindBackfill {
++	if false && plan.Kind == listenerwire.FanoutWriterKindBackfill {
+ 		core.ForgetContext(plan.Key)
+ 	}
+ 	d := &sessionDrain{core: core, next: plan.Start.Seq, start: plan.Start}

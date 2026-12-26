@@ -1,0 +1,15 @@
+Control recovery-drops-kept-copies: the mailbox walk reads each copy but hands the rebuild none,
+so kept copies stored under purged nonce keys are stored a second time.
+It must fail the out-of-order walk row:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestTheMailboxWalkKeepsOutOfOrderCopiesBelowTheNewestCopy$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/point_recovery.go
++++ b/packages/envoy/internal/fanout/store/point_recovery.go
+@@ -216,6 +216,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
+ 	rec.held = kept
++	rec.held = nil
+ 	return nil
+ }

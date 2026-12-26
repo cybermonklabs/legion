@@ -1053,6 +1053,19 @@ The window is `maxWindowBuild` of `internal/metrics`, 2 minutes unless a test bu
 
 ## Restoring fan-out's stores
 
+A mailbox restore chooses the newest recovery point whose covered mailbox sequence is at or below the restored tail under the snapshot's stream identity.
+The point's source position starts the global rebuild.
+The lower of its mailbox coverage and open-rebuild floor starts a leader read through the restored tail.
+Each kept copy suppresses a second store regardless of its source's order in the mailbox.
+A resumed rebuild reads that range again from its persisted floor.
+If no point qualifies, the rebuild starts at the first retained source and logs the restored tail, the oldest point and the fallback floor.
+The start diagnostic includes the contexts added by writer ranges and each range's source start.
+
+An open drain or backfill, or a settled writer whose range extends above the restored tail, adds only its own context from its recorded source start.
+A settled range entirely below that tail adds nothing, and a standing hold never lowers the global rebuild start.
+The added context's kept copies suppress duplicates but never delay another mailbox's `rebuild_complete`.
+Evidence for an already-held session stays through the checkpoint that removes its existing hold.
+
 After a restore of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or `envoy_fanout`, fan-out rebuilds each registered context's mailbox through the restore boundary.
 After the rebuilt copies and before `rebuild_complete`, it stores the marker of the registration in force at that boundary, using the pair that registration resolves to.
 A registration whose resolved pair lies above the boundary gets its marker only at that pair's own place.

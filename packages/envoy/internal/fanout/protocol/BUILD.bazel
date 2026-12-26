@@ -37,6 +37,7 @@ go_test(
         "authority_live_test.go",
         "backfill_live_test.go",
         "classify_live_test.go",
+        "context_replay_live_test.go",
         "eligibility_live_test.go",
         "follow_live_test.go",
         "resolver_live_test.go",
