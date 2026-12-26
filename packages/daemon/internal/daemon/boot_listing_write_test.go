@@ -822,6 +822,27 @@ func TestNativeBootProjectsARecordedFoldWithoutAnotherCloseReceipt(t *testing.T)
 	other.Status, other.DispatchStatus = "in_progress", "in_progress"
 	putOutboxIssue(t, w.pool, w.records, other)
 	client.logErrs[writeTodo] = &dispatch.EventLogError{Event: 1, Seq: 2, Err: errors.New("malformed status event")}
+	const settledKey = "CAPTURE-873"
+	settled := closedWriteChild()
+	settled.Key, settled.Title, settled.DispatchStatus = settledKey, settledKey, record.DoneStatus
+	putOutboxIssue(t, w.pool, w.records, settled)
+	client.listed = append(client.listed, dispatch.IssueSummary{
+		Key: settledKey, Title: settledKey, ResolvedRepo: settled.Repo, Status: record.DoneStatus,
+		Rank: "D", Parent: settled.Parent, LastSeq: 2,
+	})
+	const refoldedKey = "CAPTURE-874"
+	refolded := settled
+	refolded.Key, refolded.Title = refoldedKey, refoldedKey
+	putOutboxIssue(t, w.pool, w.records, refolded)
+	client.listed = append(client.listed, dispatch.IssueSummary{
+		Key: refoldedKey, Title: refoldedKey, ResolvedRepo: refolded.Repo, Status: record.DoneStatus,
+		Rank: "E", Parent: refolded.Parent, LastSeq: 4,
+	})
+	// Dispatch reopened this child at sequence 2 and folded it at 3 while the daemon was down.
+	client.foldCloseSeq = map[string]int64{refoldedKey: 3}
+	for _, event := range []json.RawMessage{writeEvent(2, "person", "testing"), committedFoldEvent(), editEvent(4, "person", record.DoneStatus)} {
+		client.logs[refoldedKey] = append(client.logs[refoldedKey], json.RawMessage(strings.ReplaceAll(string(event), writeChild, refoldedKey)))
+	}
 	client.issues = make(map[string]dispatch.Issue, len(client.listed))
 	for i, summary := range client.listed {
 		if summary.Key == writeTodo {
@@ -840,6 +861,20 @@ func TestNativeBootProjectsARecordedFoldWithoutAnotherCloseReceipt(t *testing.T)
 		t.Fatalf("two native boot reconciliations read %d child event logs, want exactly one", client.logReads[writeChild])
 	}
 	requireFoldedChild(t, w, 4, check, task, defect)
+	if got := client.logReads[settledKey]; got != 0 {
+		t.Fatalf("native admission read the settled child's event log %d times, want none", got)
+	}
+	foldedAgain := readIssue(t, w.pool, refoldedKey)
+	if foldedAgain == nil || foldedAgain.LastDispatchSeq != 4 {
+		t.Fatalf("native admission missed the newer fold after reopening: %+v", foldedAgain)
+	}
+	var saved record.StoredWait
+	if err := json.Unmarshal(foldedAgain.CloseWait, &saved); err != nil || saved.ClosedAtSeq != 3 {
+		t.Fatalf("reopened child's committed fold sequence = %d, want 3: %v", saved.ClosedAtSeq, err)
+	}
+	if got := client.logReads[refoldedKey]; got != 0 {
+		t.Fatalf("the newer fold used %d history reads, want the close receipt", got)
+	}
 	kept := readIssue(t, w.pool, writeTodo)
 	if kept == nil || kept.Status != other.Status || w.taskIssues.retryReads[writeTodo] != 2 || w.owesIssueReconcile() {
 		t.Fatalf("the unreadable close should owe only a timed retry without projecting status: issue %+v, timed retries %v, immediate retry %t",
