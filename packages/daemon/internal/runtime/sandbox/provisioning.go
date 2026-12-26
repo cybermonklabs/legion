@@ -6,6 +6,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -26,7 +27,7 @@ func startingAgain(pod *corev1.Pod, status corev1.ContainerStatus) bool {
 	if pod.DeletionTimestamp != nil {
 		return false
 	}
-	if ended := initEnd(status); ended != nil && ended.Reason == "ContainerStatusUnknown" {
+	if ended := initEnd(status); ended != nil && (ended.Reason == "ContainerStatusUnknown" || workspaceInitUnopenable(status.Name, ended)) {
 		return false
 	}
 	return phaseOf(pod) == corev1.PodPending && status.Name == initContainer && status.RestartCount <= initRestartGrace
@@ -44,6 +45,50 @@ func failedInit(pod *corev1.Pod) (string, *corev1.ContainerStateTerminated) {
 	return "", nil
 }
 
+func workspaceInitUnopenable(name string, ended *corev1.ContainerStateTerminated) bool {
+	return name == initContainer && ended != nil && ended.ExitCode == workspace.InitExitWorkspaceUnopenable
+}
+
+func (r *Runtime) matchesWorkspaceInit(pod *corev1.Pod, spec runtime.SpawnSpec) bool {
+	repo, named := fetchRepository(pod)
+	request, _ := initFlag(pod.Spec, "--task-checkout-id")
+	if !named || !r.renames.Same(repo.String(), spec.Repository.String()) || request != spec.Checkout.RequestID {
+		return false
+	}
+	if spec.Place.Kind != runtime.PlacePod {
+		return true
+	}
+	branch, _ := initFlag(pod.Spec, "--task-branch")
+	revision, _ := initFlag(pod.Spec, "--task-revision")
+	return branch == spec.Place.Branch && revision == spec.Place.At
+}
+
+func workspaceInitCheckoutMismatch(name string, ended *corev1.ContainerStateTerminated) bool {
+	return name == initContainer && ended != nil && ended.ExitCode == workspace.InitExitCheckoutMismatch
+}
+
+func launchCheckoutInitFailed(pod *corev1.Pod, spec runtime.SpawnSpec) bool {
+	if spec.Place.Kind != runtime.PlacePod || spec.Place.At == "" || spec.Checkout.RequestID == "" {
+		return false
+	}
+	status := initContainerStatus(pod, initContainer)
+	if status == nil || status.State.Running != nil || !workspaceInitCheckoutMismatch(status.Name, initEnd(*status)) {
+		return false
+	}
+	for _, init := range pod.Spec.InitContainers {
+		if init.Name == initContainer {
+			return hasInitArgument(init.Command, "--task-checkout-id", spec.Checkout.RequestID) &&
+				hasInitArgument(init.Command, "--task-revision", spec.Place.At)
+		}
+	}
+	return false
+}
+
+func hasInitArgument(command []string, option, value string) bool {
+	at := slices.Index(command, option)
+	return at >= 0 && at+1 < len(command) && command[at+1] == value
+}
+
 func localInitFailure(pod *corev1.Pod) (string, *corev1.ContainerStateTerminated) {
 	name, ended := failedInit(pod)
 	switch {
@@ -51,6 +96,8 @@ func localInitFailure(pod *corev1.Pod) (string, *corev1.ContainerStateTerminated
 		return "", nil
 	case ended.ExitCode == workspace.InitExitUsage, ended.ExitCode == workspace.InitExitOutsideVolume,
 		ended.Reason == "OOMKilled", ended.Reason == "ContainerStatusUnknown":
+		return "", nil
+	case workspaceInitUnopenable(name, ended), workspaceInitCheckoutMismatch(name, ended):
 		return "", nil
 	}
 	return name, ended

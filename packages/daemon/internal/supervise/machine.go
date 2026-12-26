@@ -1175,7 +1175,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool
 		return errors.Join(err, m.persist(starting))
 	}
 	var missing runtime.MissingCheckout
-	if errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
+	if errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) || errors.Is(err, runtime.ErrWorkspaceUnopenable) {
 		m.claim.State = StateQueued
 		return errors.Join(err, m.persist(starting))
 	}
@@ -2995,11 +2995,14 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 	}
 	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
-	if plan.ReviewWorker(m.claim.Role, commits) {
-		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
-		if m.reviewRaisedFor.known && spec.ReviewHead != "" && spec.ReviewHead != m.reviewRaisedFor.head {
+	if head := spec.Checkout.ReviewHead; head != "" || plan.ReviewWorker(m.claim.Role, commits) {
+		head = cmp.Or(head, spec.ReviewHead)
+		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = head, m.claim.Generation
+		if m.reviewRaisedFor.known && head != "" && head != m.reviewRaisedFor.head {
 			m.reviewRaisedFor = reviewAt{}
 		}
+	} else {
+		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = "", 0
 	}
 	return spec, nil
 }
@@ -3232,7 +3235,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 
 func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseKind) error {
 	m.finishTaskProcessEnd()
-	if !m.claim.DeathCharged && cause != runtime.DeathMissingCheckout {
+	if !m.claim.DeathCharged && !runtime.IsWorkspaceSetupFailure(cause) {
 		m.claim.DeathCharged = true
 		if m.chargeDeath(m.endOutcome(runtime.OutcomeProcessDied, "died")) {
 			return m.persistFailedClaim(ctx, CauseDied, "deaths with work outstanding ran out")

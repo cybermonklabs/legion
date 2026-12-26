@@ -56,7 +56,7 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			}
 			_, err = newPaneActs(pane, nil, "").ProvisionTask(ctx, state, located,
 				runtime.Place{Kind: runtime.PlaceWorktree, Task: "build", Branch: "legion/DEMO-1.build"},
-				&sync.Mutex{}, nil, paneuser.Lines{})
+				workspace.GitOrigin{}, &sync.Mutex{}, nil, paneuser.Lines{})
 			return err
 		}},
 		{"the outbox prepares a reviewer's launch commits", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {

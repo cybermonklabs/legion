@@ -220,6 +220,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	commits := resolved.commits
 	reviews := stepplan.ReviewWorker(c.Role, commits)
+	requiresReviewObjects := reviews || exact && (task.Placement.PullRequest > 0 || len(task.Definition.Attests) != 0)
 	spec.Model, spec.Backend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
 	spec.PlanRole = resolved.source == stepplan.SourcePlan
 	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
@@ -250,6 +251,14 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 				break
 			}
 		}
+		if task.CheckoutRequestID != "" && !spec.Repository.IsZero() {
+			spec.Checkout = runtime.TaskCheckout{
+				RequestID: task.CheckoutRequestID, Base: spec.ReviewBase, DefaultBranch: spec.DefaultBranch,
+			}
+			if requiresReviewObjects {
+				spec.Checkout.ReviewHead, spec.Checkout.ReviewGit = spec.ReviewHead, s.reviewGit
+			}
+		}
 	} else if !exact && reviews && s.reviewCommits != nil && !spec.Repository.IsZero() {
 		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue, c.Role, c.Token, c.OwedStartSince())
 		if err != nil {
@@ -258,10 +267,12 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	var reviewerEnv map[string]string
 	if s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {
-		if err := s.ensureWorkspace(ctx, c.Issue, spec.Repository, spec.DefaultBranch); err != nil {
-			return runtime.SpawnSpec{}, fmt.Errorf("the workspace of %s: %w", c.Token, err)
+		if spec.Checkout.RequestID == "" {
+			if err := s.ensureWorkspace(ctx, c.Issue, spec.Repository, spec.DefaultBranch); err != nil {
+				return runtime.SpawnSpec{}, fmt.Errorf("the workspace of %s: %w", c.Token, err)
+			}
 		}
-		if reviews || exact && spec.ReviewHead != "" {
+		if reviews || requiresReviewObjects && spec.ReviewHead != "" {
 			if reviewerEnv, err = s.reviewerEnvironment(ctx, c, spec); err != nil {
 				return runtime.SpawnSpec{}, err
 			}
@@ -370,8 +381,10 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 		if executable == "" {
 			return nil, fmt.Errorf("prepare review of %s: review requires a compiled Git executable; set LEGION_GIT_PATH to its absolute path", c.Token)
 		}
-		if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
-			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
+		if spec.Checkout.RequestID == "" {
+			if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
+				return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
+			}
 		}
 	}
 	return map[string]string{

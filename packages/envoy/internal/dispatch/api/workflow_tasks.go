@@ -655,7 +655,8 @@ func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workfl
 
 func retainedTaskLaunch(a *workflowstore.TaskAttempt, number int64) *workflowstore.AttemptLaunch {
 	latest := a.LatestLaunch()
-	if latest != nil && latest.Retired && latest.EndResult == report.CheckoutMismatch && number == latest.Number+1 {
+	if latest != nil && latest.Retired && number == latest.Number+1 &&
+		(latest.EndResult == report.CheckoutMismatch || latest.EndResult == report.WorkspaceUnopenable) {
 		return nil
 	}
 	return latest
@@ -833,6 +834,24 @@ func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.
 	}
 	place := &report.Placement{Workspace: workspace, PlaceKey: workflow.Issue, Repository: repo,
 		Revision: input.Revision, PullRequest: input.PullRequest}
+	if workspace != "issue" {
+		place.PlaceKey += "/" + a.TaskKey
+	}
+	if latest := a.LatestLaunch(); latest != nil && latest.Retired && number == latest.Number+1 &&
+		latest.EndResult == report.WorkspaceUnopenable && latest.Placement != nil {
+		previous := latest.Placement
+		if repo != "" && !strings.EqualFold(repo, previous.Repository) {
+			return nil, errReportStale
+		}
+		place.Workspace, place.PlaceKey, place.Repository = previous.Workspace, previous.PlaceKey, previous.Repository
+		if assigned == nil && input.PullRequest == 0 {
+			place.PullRequest = previous.PullRequest
+			pull := workflow.Pull(place.Repository, place.PullRequest)
+			if place.Revision == "" && (pull == nil || !commitid.Valid(pull.Head)) {
+				place.Revision = previous.Revision
+			}
+		}
+	}
 	if assigned != nil {
 		if !strings.EqualFold(place.Repository, assigned.Repository) ||
 			input.PullRequest != 0 && input.PullRequest != assigned.Number ||
@@ -846,14 +865,11 @@ func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.
 		}
 		place.Revision = pull.Head
 	}
-	if workspace != "issue" {
-		if place.Revision == "" && defaultHead.repository == place.Repository {
-			place.Revision = defaultHead.revision
-		}
-		place.PlaceKey += "/" + a.TaskKey
+	if place.Workspace != "issue" && place.Revision == "" && defaultHead.repository == place.Repository {
+		place.Revision = defaultHead.revision
 	}
 	if place.Revision != "" && !commitid.Valid(place.Revision) || place.PullRequest < 0 ||
-		place.PullRequest > 0 && place.Repository == "" || workspace != "issue" && (place.Revision == "" || place.Repository == "") {
+		place.PullRequest > 0 && place.Repository == "" || place.Workspace != "issue" && (place.Revision == "" || place.Repository == "") {
 		return nil, errorf(apicode.RunReportInput, "the placement requires a valid repository, revision and pull request where applicable")
 	}
 	return place, nil
@@ -1004,6 +1020,14 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			return nil, err
 		}
 		if err := requireTaskArchitect(ctx, write.tx, write.issue, launch.Session, a); err != nil {
+			return nil, err
+		}
+		teamIssue := a.TeamIssue
+		if teamIssue == "" {
+			teamIssue = write.issue
+		}
+		target := runReportTarget{issue: write.issue, run: write.run}
+		if err := requireUnstoppedTaskLaunch(ctx, write.tx, target, launch.Number, teamIssue); err != nil {
 			return nil, err
 		}
 	}

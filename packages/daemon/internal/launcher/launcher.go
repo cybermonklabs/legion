@@ -1105,6 +1105,8 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		exit = exitOfStatus(*reported, active.generation)
 	case m.namespaced && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() == RoleInitMissingCheckoutExit:
 		exit = shimwire.LauncherExit{Generation: active.generation, Code: shimwire.LauncherExitMissingCheckout}
+	case m.namespaced && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() == RoleInitWorkspaceUnopenableExit:
+		exit = shimwire.LauncherExit{Generation: active.generation, Code: shimwire.LauncherExitWorkspaceUnopenable}
 	case m.namespaced && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() == RoleInitSetupFailedExit:
 		exit = shimwire.LauncherExit{Generation: active.generation, Code: shimwire.LauncherExitSetupFailed}
 		m.logf("launcher: generation %d of role %s: role-init failed before it started the shim; its own lines above say why",

@@ -293,6 +293,12 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 	if place := l.spec.Place; place.Kind == runtime.PlacePod {
 		command = append(command, "--task-branch", place.Branch, "--task-revision", place.At)
 	}
+	if checkout := l.spec.Checkout; checkout.RequestID != "" && l.virtual == nil {
+		command = append(command, "--task-checkout-id", checkout.RequestID)
+		if l.spec.Place.Kind == runtime.PlacePod {
+			command = append(command, "--task-checkout-base", checkout.Base)
+		}
+	}
 	mounts := []corev1.VolumeMount{
 		{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
 		{Name: tempVolume, MountPath: initTempDir},
@@ -617,10 +623,10 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	if l.spec.IssueTrailer != "" {
 		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
 	}
-	if l.spec.ReviewHead != "" {
+	if head, base := l.reviewObjects(); head != "" {
 		review = []corev1.EnvVar{
-			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
-			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},
+			{Name: workspace.ReviewHeadEnv, Value: head},
+			{Name: workspace.ReviewBaseEnv, Value: base},
 		}
 	}
 	return slices.Concat(

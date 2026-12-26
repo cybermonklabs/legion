@@ -1365,6 +1365,8 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 		"DISPATCH_TOKEN_FILE",
 		runtime.SystemPromptArmsVariable,
 		workspace.TaskCopyBranchEnv, workspace.TaskCopyRevisionEnv,
+		workspace.TaskCheckoutRequestEnv, workspace.TaskCheckoutBaseEnv,
+		workspace.TaskRepositoryVariable, workspace.TaskDefaultBranchVariable,
 	}
 	reservedOnly = append(reservedOnly, unset...)
 	for _, name := range reservedOnly {
@@ -1422,6 +1424,19 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 				unset = []string{"DISPATCH_URL"}
 			}
 			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned(), unset...)
+
+			placed := withTaskPlace(workerSpec(t), runtime.PlaceWorktree, "test")
+			placed.Checkout = runtime.TaskCheckout{RequestID: "confirmed-place", Base: taskCheckoutBase}
+			placed.Env, placed.Secrets = nil, nil
+			env := startEnv(launcherCommand(launchOf(t, r, placed), r))
+			for name, want := range map[string]string{
+				workspace.TaskCheckoutRequestEnv: placed.Checkout.RequestID,
+				workspace.TaskCheckoutBaseEnv:    placed.Checkout.Base,
+			} {
+				if got := env[name]; got != want {
+					t.Errorf("a confirmed placed launch starts with %s=%q, want %q", name, got, want)
+				}
+			}
 		})
 	}
 }

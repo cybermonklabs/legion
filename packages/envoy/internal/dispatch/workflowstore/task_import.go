@@ -55,7 +55,7 @@ type TaskImportLaunch struct {
 	Retired           bool              `json:"retired"`
 	Agent             string            `json:"agent_key,omitempty"`
 	Placement         *report.Placement `json:"placement,omitempty"`
-	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch"`
+	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch,workspace_unopenable"`
 	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
 	BindingID         string            `json:"binding_id" required:"true"`
 }

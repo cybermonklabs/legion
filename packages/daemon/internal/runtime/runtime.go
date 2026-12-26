@@ -42,6 +42,8 @@ type MissingCheckout interface {
 	CheckoutMismatchRevision() string
 }
 
+var ErrWorkspaceUnopenable = errors.New("workspace cannot be opened")
+
 type RepositoryCacheSweeper interface {
 	SweepRepositoryCaches(ctx context.Context) error
 }
@@ -226,10 +228,9 @@ type IssuePodReviewCommits interface {
 	PodLacksReviewCommits(issue string, role claim.Role) (pod string, reason DriftReason, lacks bool)
 }
 
-// IssuePodSHA256ReviewHeads names the issue's live pod where its role-init cannot prepare a review
-// of a SHA-256 repository's 64-digit head, so a review launch at such a head waits for its round.
-type IssuePodSHA256ReviewHeads interface {
-	PodLacksSHA256ReviewHeads(issue string) (pod string, reason DriftReason, lacks bool)
+// PodSHA256ReviewHeads checks whether the awaited pod can prepare a review at a 64-digit head.
+type PodSHA256ReviewHeads interface {
+	PodLacksSHA256ReviewHeadsFor(Known) (reason DriftReason, lacks bool)
 }
 
 type IssuePodMergedHeads interface {
@@ -574,7 +575,28 @@ type SpawnSpec struct {
 	PlanRole            bool
 	PhaseCommits        PhaseCommits
 	Place               Place
+	Checkout            TaskCheckout
 	SkipCodegraphWarmup bool
+}
+
+// TaskCheckout identifies the confirmed launch's pins. Place remains the source of the task branch and revision.
+type TaskCheckout struct {
+	RequestID     string
+	Base          string
+	DefaultBranch string
+	ReviewHead    string
+	ReviewGit     string
+}
+
+type taskCheckoutContextKey struct{}
+
+func WithTaskCheckout(ctx context.Context, checkout TaskCheckout) context.Context {
+	return context.WithValue(ctx, taskCheckoutContextKey{}, checkout)
+}
+
+func TaskCheckoutFrom(ctx context.Context) TaskCheckout {
+	checkout, _ := ctx.Value(taskCheckoutContextKey{}).(TaskCheckout)
+	return checkout
 }
 
 type PlaceKind string
@@ -730,12 +752,18 @@ const (
 type DeathCauseKind string
 
 const (
-	DeathMemoryLimit     DeathCauseKind = "memory_limit"
-	DeathMemoryRequest   DeathCauseKind = "memory_request"
-	DeathDiskLimit       DeathCauseKind = "disk_limit"
-	DeathDiskRequest     DeathCauseKind = "disk_request"
-	DeathMissingCheckout DeathCauseKind = "checkout_mismatch"
+	DeathMemoryLimit         DeathCauseKind = "memory_limit"
+	DeathMemoryRequest       DeathCauseKind = "memory_request"
+	DeathDiskLimit           DeathCauseKind = "disk_limit"
+	DeathDiskRequest         DeathCauseKind = "disk_request"
+	DeathMissingCheckout     DeathCauseKind = "checkout_mismatch"
+	DeathWorkspaceUnopenable DeathCauseKind = "workspace_unopenable"
 )
+
+// IsWorkspaceSetupFailure reports whether the runtime could not prepare a launch input.
+func IsWorkspaceSetupFailure(cause DeathCauseKind) bool {
+	return cause == DeathMissingCheckout || cause == DeathWorkspaceUnopenable
+}
 
 type DeathCause struct {
 	Kind                DeathCauseKind

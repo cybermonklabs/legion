@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -155,22 +157,26 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	rig.conns.Register(worker, conn)
-	initial := withTaskLaunch(ctx, taskLaunchSpec{Definition: attempt.Definition})
-	if err := machine.Handle(initial, supervise.RequestSpawn{Claim: worker}); err != nil {
+	client := &briefConfirmationClient{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: slot.ReadinessRevision}}
+	workflow := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: rig.sup}}
+	if err := workflow.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}
+	conn := fake.NewConn()
+	rig.conns.Register(worker, conn)
 	rig.sayReady(worker, machine)
-	client := &taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: slot.ReadinessRevision}
-	workflow := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: rig.sup}}
+	started, found, err := st.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
+	if err != nil || !found || started.ProcessGeneration == 0 || client.placement == nil {
+		t.Fatalf("the confirmed process has no saved launch: %+v, found %t, error %v", started, found, err)
+	}
+	attempt.Launches = []dispatch.WorkflowLaunch{{Number: started.Launch, Placement: client.placement}}
 	if err := workflow.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Returns(t, "the bound task brief to reach the worker", machine.Wait)
 	prompts := conn.Prompts()
-	if len(prompts) != 1 || client.confirmations != 1 {
-		t.Fatalf("worker got %d prompts and Dispatch confirmed %d launches, want one of each", len(prompts), client.confirmations)
+	if len(prompts) != 1 || client.confirmations != 3 {
+		t.Fatalf("worker got %d prompts and Dispatch got %d confirmations, want one prompt and three confirmations", len(prompts), client.confirmations)
 	}
 	launch, found, err := st.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
 	if err != nil || !found || launch.BindingID == "" || prompts[0].DeliveryID != launch.BindingID {
@@ -186,4 +192,17 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 		t.Fatalf("worker report identity %q did not bind the actual launch %+v: %v", encoded, launch, err)
 	}
 	return prompts[0].Message
+}
+
+type briefConfirmationClient struct {
+	taskConfirmationTestClient
+	placement *report.Placement
+}
+
+func (c *briefConfirmationClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	confirmed, err := c.taskConfirmationTestClient.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
+	if err == nil {
+		c.placement = confirmed.Placement
+	}
+	return confirmed, err
 }
