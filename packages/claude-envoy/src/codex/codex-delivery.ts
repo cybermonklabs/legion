@@ -12,13 +12,13 @@ export interface CodexDeliveryOptions {
   readonly sessionId: () => string
   readonly inboxDirectory: (sessionId: string) => string
   readonly synchronize?: () => Promise<() => boolean>
-  readonly queue: (item: CodexInboxItem) => Promise<void>
+  readonly queue: (item: CodexInboxItem, deliveryKey?: string) => Promise<void>
   readonly warn: (text: string) => void
   readonly pollMs?: number
 }
 
 export interface CodexDelivery {
-  deliver(item: CodexInboxItem): Promise<void>
+  deliver(item: CodexInboxItem, deliveryKey?: string): Promise<void>
   turnStarted(): void
   turnEnded(): Promise<void>
   sessionEnded(): void
@@ -101,7 +101,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   }
 
   return {
-    async deliver(item) {
+    async deliver(item, deliveryKey) {
       requireOpen()
       const ready = sweeping.then(() => options.synchronize?.())
       sweeping = ready.then(
@@ -115,8 +115,8 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
           "the Codex session changed while its transcript was being read; the message is sent again",
         )
       }
-      if (!running) {
-        await options.queue(item)
+      if (!running || deliveryKey !== undefined) {
+        await options.queue(item, deliveryKey)
         return
       }
       const directory = options.inboxDirectory(options.sessionId())

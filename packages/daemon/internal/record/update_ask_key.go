@@ -14,13 +14,21 @@ func UpdateAskKey(token claim.Token, row int64, createdAt time.Time) string {
 }
 
 func IsUpdateAskKey(token claim.Token, key string) bool {
-	if token == "" {
-		return false
-	}
-	_, rest, found := strings.Cut(key, updateAskKeyPrefix+string(token)+":")
-	if !found {
-		return false
-	}
-	_, _, ok := parseRowAt(rest)
+	_, ok := CanonicalUpdateAskKey(token, key)
 	return ok
+}
+
+func CanonicalUpdateAskKey(token claim.Token, key string) (string, bool) {
+	if token == "" {
+		return "", false
+	}
+	key = strings.TrimPrefix(key, "envoy.role.forward.")
+	rest, found := strings.CutPrefix(key, updateAskKeyPrefix+string(token)+":")
+	if !found {
+		return "", false
+	}
+	if _, _, ok := parseRowAt(rest); !ok {
+		return "", false
+	}
+	return key, true
 }

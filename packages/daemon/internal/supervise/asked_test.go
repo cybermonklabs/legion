@@ -196,6 +196,128 @@ func TestARefusedAskedTurnTakesItsTaskBack(t *testing.T) {
 	}
 }
 
+func carriedTaskEnded(t *testing.T, backend runtime.Backend) *harness {
+	t.Helper()
+	c := fixture(StateReady)
+	c.Pending = nil
+	c.SessionRun.Backend = backend
+	h := newHarnessOf(t, c)
+	h.conns.Register(h.token, h.conn)
+	h.must(askedDelivery)
+	h.wantPrompts(1)
+	h.advance(testRPC)
+	asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil)
+	if err != nil || asked.DeliveryID != askedDelivery.ID {
+		t.Fatalf("AskTask = %+v, %v; want %s", asked, err, askedDelivery.ID)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	if err := h.m.AskCarried(h.ctx, h.claim(), asked.DeliveryID); err != nil {
+		t.Fatalf("AskCarried: %v", err)
+	}
+	askedTurnRetiresTheTask(t, h)
+	return h
+}
+
+func TestLateCodexCarriedRefusalRecoversTheTaskAfterTheNextStart(t *testing.T) {
+	h := carriedTaskEnded(t, runtime.BackendCodex)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+
+	refusal := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1,
+		Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
+	h.must(refusal)
+	h.must(refusal)
+
+	if p := h.store.load(h.token).Pending; p == nil || p.ID != askedDelivery.ID ||
+		!p.ConfirmedAt.IsZero() || p.ProviderErrorRetries != 1 || p.ProviderErrorNote == "" {
+		t.Fatalf("after the late 429 and its replay the store holds %+v, want %s unconfirmed and queued for one retry", p, askedDelivery.ID)
+	}
+	if c := h.claim(); c.ProviderErrorRun != 1 || !h.armed(TimerPromptRetry) {
+		t.Fatalf("the run of provider errors is %d and the retry is armed %t, want one error and an armed retry",
+			c.ProviderErrorRun, h.armed(TimerPromptRetry))
+	}
+	h.wantState(StateWorking)
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.wantPrompts(1)
+	h.advance(promptRetryFirst)
+	if got := h.wantPrompts(2)[1].DeliveryID; got != askedDelivery.ID {
+		t.Fatalf("the retry sends %s, want %s", got, askedDelivery.ID)
+	}
+}
+
+func TestLateCarriedRefusalAfterTheNextStartCannotRestoreSupersededWork(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		backend runtime.Backend
+		before  func(*harness, *RequestTurnOutcome)
+	}{
+		{"later clean outcome", runtime.BackendCodex, func(h *harness, _ *RequestTurnOutcome) {
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2, Unprompted: true})
+		}},
+		{"the carried outcome already settled", runtime.BackendCodex, func(h *harness, r *RequestTurnOutcome) {
+			h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1,
+				Unprompted: true, Carried: askedDelivery.ID})
+			r.Sequence = 2
+		}},
+		{"stopped phase", runtime.BackendCodex, func(h *harness, _ *RequestTurnOutcome) {
+			if retired, err := h.m.RetireStoppedTask(h.ctx, askedDelivery.Phase, askedDelivery.Generation, askedDelivery.Entry); retired || err != nil {
+				t.Fatalf("RetireStoppedTask = %t, %v; want no pending task to retire", retired, err)
+			}
+		}},
+		{"wrong delivery", runtime.BackendCodex, func(_ *harness, r *RequestTurnOutcome) {
+			r.Carried = "outbox:other"
+		}},
+		{"old generation", runtime.BackendCodex, func(_ *harness, r *RequestTurnOutcome) {
+			r.Generation--
+		}},
+		{"replacement launch", runtime.BackendCodex, func(h *harness, r *RequestTurnOutcome) {
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.must(RequestEnd{Claim: h.token})
+			h.m.deps.Specs = &profileSpecs{testSpecs: h.specs, backend: runtime.BackendCodex}
+			h.launch()
+			if c := h.claim(); c.Generation != r.Generation+1 || c.RecordedSessionBackend() != runtime.BackendCodex {
+				h.t.Fatalf("replacement launch is generation %d on %q, want generation %d on Codex",
+					c.Generation, c.RecordedSessionBackend(), r.Generation+1)
+			}
+			r.Generation = h.generation()
+		}},
+		{"duplicate sequence", runtime.BackendCodex, func(h *harness, r *RequestTurnOutcome) {
+			first := *r
+			first.Carried = ""
+			h.must(first)
+		}},
+		{"new delivery", runtime.BackendCodex, func(h *harness, _ *RequestTurnOutcome) {
+			newTask := askedDelivery
+			newTask.ID, newTask.Entry = "outbox:8", askedDelivery.Entry+1
+			h.must(newTask)
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.wantPrompts(2)
+			h.must(StreamTurnStart{Claim: h.token, DeliveryID: newTask.ID})
+			h.must(StreamTurnEnd{Claim: h.token})
+		}},
+		{"Oh My Pi", runtime.BackendOmp, func(_ *harness, _ *RequestTurnOutcome) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := carriedTaskEnded(t, tc.backend)
+			h.must(StreamTurnStart{Claim: h.token})
+			refusal := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1,
+				Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
+			tc.before(h, &refusal)
+			if p := h.claim().Pending; p != nil {
+				t.Fatalf("before the 429 the claim holds %+v, want no pending task", p)
+			}
+
+			h.must(refusal)
+
+			if p := h.store.load(h.token).Pending; p != nil || h.armed(TimerPromptRetry) {
+				t.Fatalf("after the 429 the store holds %+v and the retry is armed %t, want neither", p, h.armed(TimerPromptRetry))
+			}
+			h.wantNoFailure()
+		})
+	}
+}
+
 func TestAnAskedTaskIsConfirmedByTheTurnItsAnswerCarriesAndNotByAnUnrelatedTurn(t *testing.T) {
 	h, text := promptNoTurnTook(t)
 	if asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil); err != nil || asked.DeliveryID != askedDelivery.ID {

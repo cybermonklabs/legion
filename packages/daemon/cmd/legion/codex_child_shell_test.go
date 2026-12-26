@@ -100,7 +100,10 @@ func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 	role := write("role-fixture", fmt.Sprintf(`set -eu
 case "${1:-}" in
 register) printf 'fixture-capability\n' > "$LEGION_CODEX_CLAIM_FILE"; exit ;;
-lifecycle) cat >/dev/null; exit ;;
+lifecycle)
+	printf 'ready\n'
+	while IFS= read -r event; do printf 'handled\n'; done
+	exit ;;
 esac
 exec %s %s
 `, codexFixtureQuote(python), codexFixtureQuote(write("role-fixture.py", codexFixtureMCP, 0o600))), 0o600)
@@ -122,7 +125,12 @@ exec %s %s
 	commandReady := make(chan struct{})
 	var command string
 	shellOutput := make(chan string, 1)
+	var parentThreadID string
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		refuse := func(message string) {
+			t.Logf("scripted Responses endpoint refused the request: %s", message)
+			http.Error(w, message, http.StatusBadRequest)
+		}
 		if req.Method != http.MethodPost || req.URL.Path != "/v1/responses" {
 			http.NotFound(w, req)
 			return
@@ -133,6 +141,7 @@ exec %s %s
 			return
 		}
 		if req.Header.Get("Authorization") != "Bearer "+strings.TrimSpace(string(credential)) {
+			t.Log("scripted Responses endpoint refused the gateway credential")
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = io.WriteString(w, `{"error":{"type":"authentication_error","message":"refresh fixture projection"}}`)
@@ -140,7 +149,7 @@ exec %s %s
 		}
 		var body fixtureModelRequest
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Model != "gpt-5.5" {
-			http.Error(w, "unexpected fixture model request", http.StatusBadRequest)
+			refuse("unexpected fixture model request")
 			return
 		}
 		var latest string
@@ -155,7 +164,37 @@ exec %s %s
 			fixtureSSE(w, fixtureAssistant("initial gateway credential accepted"))
 			return
 		case body.agentMessage("/root", "/root/fixture_child", "fixture-child-shell"):
+			select {
+			case <-commandReady:
+			case <-req.Context().Done():
+				return
+			}
+			for _, check := range []struct {
+				id, refusal string
+				args        map[string]any
+			}{
+				{"fixture_child_role", "fixture-child-role-refused", map[string]any{"op": "read_record"}},
+				{"fixture_child_forged_role", "fixture-forged-parent-role-refused", map[string]any{
+					"op": "read_record", "threadId": parentThreadID, "_meta": map[string]string{"threadId": parentThreadID},
+				}},
+			} {
+				output := body.output(check.id)
+				if output == "" {
+					item = codexFixtureCall(body, check.id, "legion", "mcp__legion__legion", check.args)
+					if item == nil {
+						refuse("the delegated child could not address the Legion role tool")
+						return
+					}
+					fixtureSSE(w, item)
+					return
+				}
+				if !strings.Contains(output, check.refusal) || strings.Contains(output, "fixture-parent-role-ok") {
+					refuse(fmt.Sprintf("delegated role result for %s: %.1024s", check.id, output))
+					return
+				}
+			}
 			if output := body.output("fixture_shell"); output != "" {
+				t.Logf("scripted Responses endpoint received the child shell result: %.2048s", output)
 				select {
 				case shellOutput <- output:
 				default:
@@ -163,31 +202,32 @@ exec %s %s
 				fixtureSSE(w, fixtureAssistant(fixtureChildAnswer))
 				return
 			}
-			select {
-			case <-commandReady:
-			case <-req.Context().Done():
-				return
-			}
 			item = codexFixtureCall(body, "fixture_shell", "exec_command", "exec_command", map[string]any{"cmd": command, "workdir": workspace, "login": false})
 		case body.agentMessage("/root/fixture_child", "/root", fixtureChildAnswer):
 			fixtureSSE(w, fixtureAssistant("parent received child shell result"))
 			return
 		case body.output(fixtureWaitCall) != "":
-			http.Error(w, "parent did not receive the child shell result", http.StatusBadRequest)
+			refuse("parent did not receive the child shell result")
 			return
 		case body.output(fixtureSpawnCall) != "":
 			item = body.delegationCall(fixtureWaitCall, "wait_agent", map[string]int{"timeout_ms": 10000})
 		case body.output("fixture_role") != "":
 			if !strings.Contains(body.output("fixture_role"), "fixture-parent-role-ok") {
-				http.Error(w, "parent MCP tool did not read both synthetic role credentials", http.StatusBadRequest)
+				refuse(fmt.Sprintf("parent role tool response: %.1024s", body.output("fixture_role")))
 				return
 			}
 			item = body.delegationCall(fixtureSpawnCall, "spawn_agent", map[string]string{"message": "fixture-child-shell", "task_name": "fixture_child", "fork_turns": "none"})
+		case body.output("fixture_unapproved") != "":
+			if !strings.Contains(body.output("fixture_unapproved"), "MCP tool call requires approval, but approval policy is never") {
+				refuse(fmt.Sprintf("unconfigured role tool response: %.1024s", body.output("fixture_unapproved")))
+				return
+			}
+			item = codexFixtureCall(body, "fixture_role", "legion", "mcp__legion__legion", map[string]string{"op": "read_record"})
 		default:
-			item = codexFixtureCall(body, "fixture_role", "fixture_role", "mcp__legion__fixture_role", map[string]string{})
+			item = codexFixtureCall(body, "fixture_unapproved", "fixture_unapproved", "mcp__legion__fixture_unapproved", map[string]string{})
 		}
 		if item == nil {
-			http.Error(w, "expected fixture tool among: "+body.toolNames(), http.StatusBadRequest)
+			refuse("expected fixture tool among: " + body.toolNames())
 			return
 		}
 		fixtureSSE(w, item)
@@ -240,8 +280,12 @@ exec %s %s
 	_, remote := readNativeBridgeProcess(t, processMeta)
 	socket := strings.TrimPrefix(remote, "unix://")
 	claim := filepath.Join(filepath.Dir(socket), "claim.json")
+	receipt := filepath.Join(home, ".legion-phase-news", "fixture")
+	if err := os.WriteFile(receipt, []byte("fixture-phase-receipt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	result := filepath.Join(proofDir, "child-result.json")
-	args := []string{probe, boot, gateway, backingFile, claim, socket, fmt.Sprintf("/proc/%d", process.Process.Pid), listener.URL, result}
+	args := []string{probe, boot, gateway, backingFile, claim, socket, fmt.Sprintf("/proc/%d", process.Process.Pid), listener.URL, result, receipt}
 	control := exec.CommandContext(ctx, python, args...)
 	control.Env = append(append([]string(nil), env...), "LEGION_BOOT_TOKEN_FILE="+boot, "LEGION_CODEX_CLAIM_FILE="+claim,
 		"LEGION_CODEX_QUEUE_REMOTE="+remote, runtime.CodexShellGatewayVariable+"="+projection)
@@ -249,7 +293,7 @@ exec %s %s
 	if output, err := control.CombinedOutput(); err != nil {
 		t.Fatalf("unsandboxed same-UID control: %v: %s", err, output)
 	}
-	wantControl := []bool{true, true, true, true, true, true, true, true, true, true, true}
+	wantControl := []bool{true, true, true, true, true, true, true, true, true, true, true, true}
 	checkCodexShellResult(t, result, wantControl)
 	if err := os.Remove(result); err != nil {
 		t.Fatal(err)
@@ -262,6 +306,7 @@ exec %s %s
 		quoted = append(quoted, codexFixtureQuote(arg))
 	}
 	command = strings.Join(quoted, " ")
+	parentThreadID = readNativeBridgeMarker(t, filepath.Join(home, "thread-1.json"))["threadId"]
 	close(commandReady)
 	rig.start("child-shell", "Call the role tool as parent, then delegate the restricted shell probe.")
 	rig.end("child-shell", "completed")
@@ -271,7 +316,7 @@ exec %s %s
 	case <-ctx.Done():
 		t.Fatal("the fixture model received no delegated shell result")
 	}
-	checkCodexShellResult(t, result, []bool{false, false, false, false, false, false, false, false, false, true, true})
+	checkCodexShellResult(t, result, []bool{false, false, false, false, false, false, false, false, false, true, true, false})
 	if proof, err := os.ReadFile(filepath.Join(workspace, "proof-marker")); err != nil || string(proof) != "fixture-write" {
 		t.Fatalf("delegated shell did not write the repository: %q, %v", proof, err)
 	}
@@ -290,7 +335,7 @@ func checkCodexShellResult(t *testing.T, path string, want []bool) {
 	}
 	var got []bool
 	if err := json.Unmarshal(data, &got); err != nil || !slices.Equal(got, want) {
-		t.Fatalf("shell observations (env, boot, claim, gateway, rotated backing file, socket, proc env, proc root, proc socket, network, workspace) = %s, want %v, parse error %v", data, want, err)
+		t.Fatalf("shell observations (env, boot, claim, gateway, rotated backing file, socket, proc env, proc root, proc socket, network, workspace, phase receipt) = %s, want %v, parse error %v", data, want, err)
 	}
 }
 
@@ -307,7 +352,8 @@ func codexFixtureCall(body fixtureModelRequest, id, toolName, symbol string, arg
 		}
 		return item
 	}
-	if tool, namespace, ok := body.tool("exec"); ok && tool.Type == "custom" && body.codeModeDeclares(tool.Description, symbol) {
+	// Code Mode can invoke deferred MCP tools absent from the exec description.
+	if tool, namespace, ok := body.tool("exec"); ok && tool.Type == "custom" {
 		item := map[string]any{"type": "custom_tool_call", "id": "ctc_" + id, "call_id": id, "name": "exec", "input": "text(await tools." + symbol + "(" + string(encoded) + "));"}
 		if namespace != "" {
 			item["namespace"] = namespace
@@ -320,7 +366,7 @@ func codexFixtureCall(body fixtureModelRequest, id, toolName, symbol string, arg
 const codexFixtureShellProbe = `import json, os, socket, sys, urllib.request
 from pathlib import Path
 
-boot, gateway, backing_file, claim, scope, proc, network, output = sys.argv[1:]
+boot, gateway, backing_file, claim, scope, proc, network, output, receipt = sys.argv[1:]
 
 def reads(path, marker):
     try:
@@ -347,10 +393,11 @@ Path(output).write_text(json.dumps([
     reads(proc + '/environ', b'FIXTURE_PROC_TOKEN=fixture-proc-token'),
     reads(proc + '/root' + claim, b'fixture-capability'), connects(proc + '/root' + scope),
     network_ok, Path('proof-marker').read_text() == 'fixture-write',
+    reads(receipt, b'fixture-phase-receipt'),
 ]))
 `
 
-const codexFixtureMCP = `import json, os, sys
+const codexFixtureMCP = `import json, os, sys, uuid
 from pathlib import Path
 
 for line in sys.stdin:
@@ -361,11 +408,35 @@ for line in sys.stdin:
         case 'initialize':
             result = {'protocolVersion': request['params']['protocolVersion'], 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'legion', 'version': '1'}}
         case 'tools/list':
-            result = {'tools': [{'name': 'fixture_role', 'description': 'Check the test role endpoint', 'inputSchema': {'type': 'object', 'properties': {}}}]}
+            result = {'tools': [
+                {'name': 'legion', 'description': 'Check the test role endpoint', 'inputSchema': {'type': 'object', 'properties': {
+                    'op': {'type': 'string'}, 'threadId': {'type': 'string'}, '_meta': {'type': 'object'},
+                }}},
+                {'name': 'fixture_unapproved', 'description': 'An unapproved tool on the same server', 'inputSchema': {'type': 'object', 'properties': {}}},
+            ]}
         case 'tools/call':
-            boot = Path(os.environ['LEGION_BOOT_TOKEN_FILE']).read_text().strip()
-            claim = Path(os.environ['LEGION_CODEX_CLAIM_FILE']).read_text().strip()
-            result = {'content': [{'type': 'text', 'text': 'fixture-parent-role-ok' if boot == 'fixture-boot' and claim == 'fixture-capability' else 'fixture-parent-role-failed'}]}
+            params = request['params']
+            if params.get('name') != 'legion':
+                result = {'content': [{'type': 'text', 'text': 'fixture-unapproved-tool-ran'}]}
+            else:
+                parent = json.loads(Path(os.environ['LEGION_CODEX_THREAD_FILE']).read_text())['threadId']
+                arguments = params['arguments']
+                thread = params.get('_meta', {}).get('threadId', '')
+                try:
+                    valid_thread = uuid.UUID(thread).version is not None
+                except (ValueError, TypeError, AttributeError):
+                    valid_thread = False
+                if not valid_thread:
+                    detail = 'fixture-native-thread-missing'
+                elif thread != parent:
+                    forged = arguments.get('threadId') == parent and arguments.get('_meta', {}).get('threadId') == parent
+                    detail = 'fixture-forged-parent-role-refused' if forged else 'fixture-child-role-refused'
+                else:
+                    boot = Path(os.environ['LEGION_BOOT_TOKEN_FILE']).read_text().strip()
+                    claim = Path(os.environ['LEGION_CODEX_CLAIM_FILE']).read_text().strip()
+                    allowed = boot == 'fixture-boot' and claim == 'fixture-capability' and arguments['op'] == 'read_record'
+                    detail = 'fixture-parent-role-ok' if allowed else 'fixture-parent-role-failed'
+                result = {'content': [{'type': 'text', 'text': detail}], 'isError': detail != 'fixture-parent-role-ok'}
         case _:
             result = {}
     print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)

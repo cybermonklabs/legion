@@ -3,13 +3,17 @@ package codexbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"strings"
+	"time"
 )
 
 type roleEvent struct {
 	Event             string           `json:"event"`
 	Text              string           `json:"text,omitempty"`
+	ClientID          string           `json:"clientId,omitempty"`
 	LastAssistantText string           `json:"lastAssistantText,omitempty"`
 	Refused           bool             `json:"refused,omitempty"`
 	Outcome           *roleTurnOutcome `json:"outcome,omitempty"`
@@ -26,91 +30,134 @@ type roleProviderError struct {
 	Code       string `json:"code,omitempty"`
 }
 
+const roleProbeInterval = 5 * time.Second
+
 type roleOutput struct {
+	input  io.WriteCloser
 	events chan roleEvent
 	done   chan struct{}
+	exited <-chan struct{}
 	ctx    context.Context
-	cancel context.CancelFunc
-	warn   func(string)
+	cancel context.CancelCauseFunc
 }
 
-func startRoleOutput(ctx context.Context, input io.WriteCloser, warn func(string)) *roleOutput {
-	ctx, cancel := context.WithCancel(ctx)
-	role := &roleOutput{events: make(chan roleEvent, 16), done: make(chan struct{}), ctx: ctx, cancel: cancel, warn: warn}
+func startRoleOutput(ctx context.Context, input io.WriteCloser) *roleOutput {
+	ctx, cancel := context.WithCancelCause(ctx)
+	role := &roleOutput{input: input, events: make(chan roleEvent, 16), done: make(chan struct{}), ctx: ctx, cancel: cancel}
+	if process, ok := input.(interface{ Done() <-chan struct{} }); ok {
+		role.exited = process.Done()
+	}
 	go func() {
 		defer close(role.done)
-		defer input.Close()
+		var probe <-chan time.Time
+		if role.exited != nil {
+			ticker := time.NewTicker(roleProbeInterval)
+			defer ticker.Stop()
+			probe = ticker.C
+		}
 		encoder := json.NewEncoder(input)
 		for ctx.Err() == nil {
+			var event roleEvent
 			select {
 			case <-ctx.Done():
 				return
-			case event := <-role.events:
-				if err := encoder.Encode(event); err != nil {
-					if ctx.Err() == nil && warn != nil {
-						warn("the Codex role lifecycle stopped accepting turn events")
-					}
-					return
-				}
+			case event = <-role.events:
+			case <-probe:
+				event = roleEvent{Event: "probe"}
+			}
+			if err := encoder.Encode(event); err != nil {
+				cancel(fmt.Errorf("the Codex role lifecycle stopped accepting events: %w", err))
+				return
 			}
 		}
 	}()
 	return role
 }
 
+func (role *roleOutput) err() error {
+	if role == nil {
+		return nil
+	}
+	if err := context.Cause(role.ctx); err != nil {
+		return err
+	}
+	select {
+	case <-role.exited:
+		return errors.New("the Codex role lifecycle process exited")
+	default:
+		return nil
+	}
+}
+
 func (role *roleOutput) close() {
-	role.cancel()
+	role.cancel(context.Canceled)
+	_ = role.input.Close()
 	<-role.done
 }
 
 func (b *bridge) lifecycle(event roleEvent) {
 	role := b.roleLifecycle
-	if role == nil || role.ctx.Err() != nil {
+	if role == nil || role.err() != nil {
 		return
-	}
-	select {
-	case <-role.done:
-		return
-	default:
 	}
 	select {
 	case role.events <- event:
 	default:
-		role.cancel()
-		if role.warn != nil {
-			role.warn("the Codex role lifecycle stopped reading before its turn event queue filled")
-		}
+		role.cancel(errors.New("the Codex role lifecycle event queue is full"))
 	}
 }
 
-func (b *bridge) textItem(params json.RawMessage) (turnEvent, bool) {
-	var n struct {
-		ThreadID string `json:"threadId"`
-		TurnID   string `json:"turnId"`
-		Item     struct {
-			Type    string `json:"type"`
-			Text    string `json:"text"`
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-		} `json:"item"`
-	}
+func (b *bridge) itemEvent(method string, params json.RawMessage) (turnEvent, bool) {
+	var n nativeItemNotification
 	if err := json.Unmarshal(params, &n); err != nil || n.ThreadID != b.threadID || n.TurnID == "" {
 		return turnEvent{}, false
 	}
-	result := turnEvent{method: "item/completed", id: n.TurnID}
+	event := turnEvent{method: method, id: n.TurnID}
+	switch method {
+	case "item/commandExecution/outputDelta", "item/commandExecution/terminalInteraction":
+		event.tool.kind = "commandExecution"
+	case "item/fileChange/patchUpdated":
+		event.tool.kind = "fileChange"
+	case "item/mcpToolCall/progress":
+		event.tool.kind = "mcpToolCall"
+	}
+	if event.tool.kind != "" {
+		event.toolID = n.ItemID
+		return event, event.toolID != ""
+	}
 	switch n.Item.Type {
-	case "agentMessage":
-		result.assistantText = n.Item.Text
-	case "userMessage":
+	case "commandExecution", "fileChange", "webSearch", "imageView", "imageGeneration":
+		event.tool.name = n.Item.Type
+	case "collabAgentToolCall":
+		if n.Item.SenderThreadID != b.threadID {
+			return turnEvent{}, false
+		}
+		event.tool.name = n.Item.Tool
+	case "mcpToolCall", "dynamicToolCall":
+		event.tool.name = n.Item.Tool
+	case "userMessage", "agentMessage":
+		if method != "item/completed" || b.roleLifecycle == nil {
+			return turnEvent{}, false
+		}
+		if n.Item.Type == "agentMessage" {
+			event.assistantText = n.Item.Text
+			return event, event.assistantText != ""
+		}
 		var text []string
 		for _, part := range n.Item.Content {
 			if part.Type == "text" {
 				text = append(text, part.Text)
 			}
 		}
-		result.userText = strings.Join(text, "\n")
+		event.clientID = n.Item.ClientID
+		event.userText = strings.Join(text, "\n")
+		return event, event.userText != ""
 	}
-	return result, result.userText != "" || result.assistantText != ""
+	event.toolID = n.Item.ID
+	event.tool.kind = n.Item.Type
+	switch n.Item.Status {
+	case "failed", "declined", "interrupted":
+		event.toolFailed = true
+	}
+	return event, event.toolID != "" && event.tool.name != ""
 }

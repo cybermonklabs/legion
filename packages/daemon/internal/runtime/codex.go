@@ -284,6 +284,7 @@ refresh_interval_ms = 300000
 [mcp_servers.legion]
 command = %s
 args = [%s]
+tools = { legion = { approval_mode = "approve" } }
 env_vars = [
   "CODEX_HOME", "LEGION_CODEX_THREAD_FILE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_LEGION_BINARY",
   "LEGION_BOOT_TOKEN_FILE", "LEGION_DAEMON_URL", "LEGION_ROLE", "LEGION_GENERATION", "LEGION_ISSUE", "LEGION_WORKSPACE",
@@ -305,9 +306,20 @@ func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath string) ([]st
 	if !filepath.IsAbs(home) {
 		return nil, errors.New("Codex shell protection requires an absolute Codex home")
 	}
+	receipts := filepath.Join(home, ".legion-phase-news")
+	if err := os.Mkdir(receipts, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, fmt.Errorf("create the retained Codex delivery receipt directory: %w", err)
+	}
+	info, err := os.Lstat(receipts)
+	if err != nil {
+		return nil, fmt.Errorf("inspect the retained Codex delivery receipt directory: %w", err)
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return nil, errors.New("the retained Codex delivery receipt directory must be a mode-0700 directory")
+	}
 	paths := make(map[string]bool)
 	var masks []string
-	for _, path := range []string{privateDir, bootTokenFile, gatewayPath} {
+	for _, path := range []string{privateDir, bootTokenFile, gatewayPath, receipts} {
 		if !filepath.IsAbs(path) {
 			return nil, errors.New("Codex shell protection requires absolute private directory, boot token and gateway paths")
 		}

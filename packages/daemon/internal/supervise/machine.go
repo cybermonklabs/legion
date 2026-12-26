@@ -2459,8 +2459,7 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	if change := worksession.ChangeOfLaunch(recorded, next, claude); change != "" {
 		if change == worksession.BackendChanged &&
 			(recorded.Backend == string(runtime.BackendCodex) || backend == runtime.BackendCodex) {
-			m.claim.SessionRun.CodexFreshGeneration = m.claim.Generation
-			m.claim.SessionRun.CodexHomeGeneration = 0
+			m.claim.SessionRun.resetCodexHome(m.claim.Generation)
 		}
 		return m.startFresh(ctx, token, SessionLoss(change), nil,
 			"sessionBackend", recorded.Backend, "launchBackend", next.Backend,
@@ -3018,6 +3017,9 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.staleRelaunch, m.turnRepoint = nil, nil
 	m.busyTurn = false
+	if m.claim.RecordedSessionBackend() == runtime.BackendCodex {
+		m.askConfirmed, m.askRetired = "", nil
+	}
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", false, "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false

@@ -1,7 +1,10 @@
 package runtime_test
 
 import (
+	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -54,5 +57,47 @@ func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 		if strings.Contains(why, "secret") {
 			t.Errorf("ReadRoleIdentities(%q)'s reason %q names a value of the table", tc.value, why)
 		}
+	}
+}
+
+func TestCodexShellProfilesHideTheRetainedPhaseNewsDirectory(t *testing.T) {
+	t.Parallel()
+	for _, symlink := range []bool{false, true} {
+		t.Run(fmt.Sprint("symlink=", symlink), func(t *testing.T) {
+			home, private := t.TempDir(), t.TempDir()
+			configFile := filepath.Join(home, "config.toml")
+			boot, gateway := filepath.Join(private, "boot"), filepath.Join(private, "gateway")
+			for _, path := range []string{configFile, boot, gateway} {
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			receipts := filepath.Join(home, ".legion-phase-news")
+			if symlink {
+				if err := os.Symlink(t.TempDir(), receipts); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := runtime.CodexShellPolicy(home, private, boot, gateway); err == nil {
+					t.Fatal("the worker accepted a symlink in place of the retained receipt directory")
+				}
+				return
+			}
+			args, err := runtime.CodexShellPolicy(home, private, boot, gateway)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Lstat(receipts)
+			if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Fatalf("retained receipt directory = %v, %v, want mode 0700 directory", info, err)
+			}
+			denied := fmt.Sprintf(`%q = "deny"`, receipts)
+			if !strings.Contains(strings.Join(args, "\n"), denied) {
+				t.Fatalf("the native shell configuration allowed the retained receipt directory: %v", args)
+			}
+			config, err := os.ReadFile(configFile)
+			if err != nil || strings.Count(string(config), denied) != 2 {
+				t.Fatalf("the stored worker and side-question profiles did not both deny the receipt directory: %s, %v", config, err)
+			}
+		})
 	}
 }

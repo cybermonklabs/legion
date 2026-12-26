@@ -241,6 +241,7 @@ bun_test(
     script = "test:main",
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
+    tools = ["codex"],
 )
 
 bun_test(

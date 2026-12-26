@@ -151,6 +151,9 @@ refresh_interval_ms = 300000
 	t.Run("recover after bridge process loss", func(t *testing.T) {
 		testPinnedNativeBridgeRecovery(t, ctx, wrapper, config)
 	})
+	t.Run("retry after SIGKILL before the first rollout write", func(t *testing.T) {
+		testPinnedNativeFirstRolloutCrash(t, ctx, wrapper, config, requests)
+	})
 	fresh := startNativeWorkerShim(t, ctx, wrapper)
 	fresh.negotiate()
 	binding := readNativeBridgeMarker(t, marker)
@@ -184,6 +187,7 @@ refresh_interval_ms = 300000
 	awaitNativeModel(t, ctx, rotations, "new token accepted")
 	awaitNativeModel(t, ctx, requests, "native-token-rotation")
 
+	beforeTools := fresh.completedTools
 	fresh.start("delegation", "native-delegate-parent: spawn a child and wait for its answer")
 	awaitNativeModel(t, ctx, delegation, "child reached the gateway")
 	awaitNativeModel(t, ctx, delegation, "parent received the child answer")
@@ -194,6 +198,9 @@ refresh_interval_ms = 300000
 	}
 	close(releaseParent)
 	fresh.end("delegation", "completed")
+	if fresh.completedTools == beforeTools {
+		t.Fatal("the real parent delegation produced no paired tool activity on the worker stream")
+	}
 	fresh.send(map[string]string{"type": "get_state", "id": "only-parent-finished"})
 	fresh.read("id", "only-parent-finished")
 
@@ -393,25 +400,7 @@ func testPinnedNativeBridgeRecovery(t *testing.T, ctx context.Context, wrapper, 
 	if err := native.Signal(os.Interrupt); err != nil {
 		t.Fatalf("shut down the old native listener: %v", err)
 	}
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		err := syscall.Flock(int(contender.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			t.Fatal(err)
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("the stopped native listener kept its launch lock: %v", ctx.Err())
-		case <-ticker.C:
-		}
-	}
-	if err := syscall.Flock(int(contender.Fd()), syscall.LOCK_UN); err != nil {
-		t.Fatal(err)
-	}
+	awaitNativeClaimUnlock(t, ctx, contender)
 
 	recoveredMarker := filepath.Join(home, "thread-8.json")
 	t.Setenv("LEGION_CODEX_THREAD_FILE", recoveredMarker)
@@ -433,6 +422,150 @@ func testPinnedNativeBridgeRecovery(t *testing.T, ctx context.Context, wrapper, 
 	ordinary.stop()
 }
 
+func testPinnedNativeFirstRolloutCrash(t *testing.T, ctx context.Context, wrapper, config string, requests <-chan string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	claimHome := t.TempDir()
+	home := filepath.Join(claimHome, "7")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	if output, err := exec.CommandContext(ctx, git, "init", "--quiet").CombinedOutput(); err != nil {
+		t.Fatalf("initialize the native rollout's working repository: %v: %s", err, output)
+	}
+	const pauseWriter = `#!/bin/sh
+if [ -n "$LEGION_TEST_CODEX_EMPTY_ROLLOUT" ] && [ -f "$CODEX_HOME/thread-opening.json" ]; then
+    for rollout in "$CODEX_HOME"/sessions/*/*/*/rollout-*.jsonl; do
+        if [ -f "$rollout" ] && [ ! -s "$rollout" ]; then
+            IFS= read -r pid < "$LEGION_TEST_CODEX_PROCESS"
+            kill -STOP "$pid" || exit 1
+            printf '%s\n' "$rollout" > "$LEGION_TEST_CODEX_EMPTY_ROLLOUT"
+            exit 1
+        fi
+    done
+fi
+exec "$LEGION_TEST_CODEX_REAL_GIT" "$@"
+`
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(pauseWriter), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	origin := filepath.Join(home, "thread-7.json")
+	nativeProcess := filepath.Join(claimHome, "native-process")
+	stoppedAt := filepath.Join(claimHome, "native-stopped-at")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("LEGION_TEST_CODEX_REAL_GIT", git)
+	t.Setenv("LEGION_TEST_CODEX_EMPTY_ROLLOUT", stoppedAt)
+	t.Setenv("CODEX_HOME", home)
+	t.Setenv("LEGION_CODEX_FRESH_GENERATION", "7")
+	t.Setenv("LEGION_CODEX_THREAD_FILE", origin)
+	t.Setenv("LEGION_TEST_CODEX_PROCESS", nativeProcess)
+
+	first := startNativeBridge(t, ctx, wrapper)
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	var rollout string
+	for rollout == "" {
+		select {
+		case err := <-first.done:
+			t.Fatalf("native bridge exited before the first rollout write could be interrupted: %v", err)
+		case <-ctx.Done():
+			t.Fatal("the native writer never reached the empty rollout")
+		case <-tick.C:
+			binding, err := os.ReadFile(stoppedAt)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			rollout = strings.TrimSpace(string(binding))
+		}
+	}
+	pid, _ := readNativeBridgeProcess(t, nativeProcess)
+	native, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := readNativeBridgeMarker(t, filepath.Join(home, "thread-opening.json"))
+	old, err := os.Stat(rollout)
+	if err != nil || old.Size() != 0 || started["transcriptPath"] != rollout {
+		t.Fatalf("the stopped writer did not leave the empty rollout named in its opening marker: %v, %v", old, err)
+	}
+	if _, err := os.Lstat(origin); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the worker persisted a registration marker before its first rollout record: %v", err)
+	}
+	contender, err := os.OpenFile(filepath.Join(claimHome, ".native-launch.lock"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer contender.Close()
+	if err := syscall.Flock(int(contender.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Fatalf("the stopped writer did not hold the claim lock: %v", err)
+	}
+	if err := native.Kill(); err != nil {
+		t.Fatalf("SIGKILL the stopped native writer: %v", err)
+	}
+	if err := first.wait(); err == nil {
+		t.Fatal("the bridge succeeded after its native writer was killed")
+	}
+	t.Log("SIGKILL left an empty first rollout and an opening marker, with no registration marker")
+	awaitNativeClaimUnlock(t, ctx, contender)
+
+	t.Setenv("LEGION_TEST_CODEX_EMPTY_ROLLOUT", "")
+	retryMarker := filepath.Join(home, "thread-8.json")
+	t.Setenv("LEGION_CODEX_THREAD_FILE", retryMarker)
+	retry := startNativeBridge(t, ctx, wrapper)
+	retry.negotiate()
+	replacement := readNativeBridgeMarker(t, retryMarker)
+	if replacement["threadId"] == started["threadId"] || replacement["transcriptPath"] == rollout {
+		t.Fatalf("the retry reused the unfinished opening: %v", replacement)
+	}
+	if original := readNativeBridgeMarker(t, origin); original["threadId"] != replacement["threadId"] {
+		t.Fatalf("ordinary recovery retained the wrong original binding: %v", original)
+	}
+	saved, err := filepath.Glob(filepath.Join(home, ".interrupted-rollout-*", filepath.Base(rollout)))
+	if err != nil || len(saved) != 1 {
+		t.Fatalf("recovery did not save the interrupted rollout once: %v, %v", saved, err)
+	}
+	if info, err := os.Stat(saved[0]); err != nil || !os.SameFile(old, info) || info.Size() != 0 {
+		t.Fatalf("archived rollout did not retain the original empty file: %v, %v", info, err)
+	}
+	retry.start("after-first-crash", "native-after-first-crash")
+	retry.end("after-first-crash", "completed")
+	awaitNativeModel(t, ctx, requests, "native-after-first-crash")
+	retry.stop()
+}
+
+func awaitNativeClaimUnlock(t *testing.T, ctx context.Context, contender *os.File) {
+	t.Helper()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		err := syscall.Flock(int(contender.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the stopped native listener kept its launch lock: %v", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	if err := syscall.Flock(int(contender.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type nativeBridgeRig struct {
 	t               *testing.T
 	conn            net.Conn
@@ -441,6 +574,8 @@ type nativeBridgeRig struct {
 	shim            bool
 	modelTotals     bool
 	finalAccounting map[string]any
+	tools           map[string]string
+	completedTools  int
 }
 
 func startNativeWorkerShim(t *testing.T, ctx context.Context, codex string) *nativeBridgeRig {
@@ -531,22 +666,51 @@ func startNativeBridge(t *testing.T, ctx context.Context, wrapper string) *nativ
 func (r *nativeBridgeRig) send(frame any) {
 	r.t.Helper()
 	if err := json.NewEncoder(r.conn).Encode(frame); err != nil {
+		if errors.Is(err, io.ErrClosedPipe) {
+			r.t.Fatalf("write native bridge frame: %v (bridge returned %v)", err, r.wait())
+		}
 		r.t.Fatal(err)
 	}
 }
 
 func (r *nativeBridgeRig) next() map[string]any {
 	r.t.Helper()
-	var got map[string]any
-	if err := r.frames.Decode(&got); err != nil {
-		select {
-		case ended := <-r.done:
-			r.t.Fatalf("read native bridge output: %v (bridge returned %v)", err, ended)
+	for {
+		var got map[string]any
+		if err := r.frames.Decode(&got); err != nil {
+			select {
+			case ended := <-r.done:
+				r.t.Fatalf("read native bridge output: %v (bridge returned %v)", err, ended)
+			default:
+				r.t.Fatalf("read native bridge output: %v", err)
+			}
+		}
+		switch got["type"] {
+		case "tool_execution_start":
+			id, _ := got["toolCallId"].(string)
+			name, _ := got["toolName"].(string)
+			if name == "" {
+				r.t.Fatalf("native tool activity did not name the tool: %v", got)
+			}
+			if id != "" {
+				if r.tools == nil {
+					r.tools = make(map[string]string)
+				}
+				r.tools[id] = name
+			}
+			continue
+		case "tool_execution_end":
+			id, _ := got["toolCallId"].(string)
+			if name, exists := r.tools[id]; !exists || got["toolName"] != name {
+				r.t.Fatalf("native tool completion did not match a prior start: %v", got)
+			}
+			delete(r.tools, id)
+			r.completedTools++
+			continue
 		default:
-			r.t.Fatalf("read native bridge output: %v", err)
+			return got
 		}
 	}
-	return got
 }
 
 func (r *nativeBridgeRig) read(key, value string) map[string]any {

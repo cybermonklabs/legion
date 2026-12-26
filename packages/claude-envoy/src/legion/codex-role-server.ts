@@ -286,12 +286,13 @@ if (import.meta.main) {
     else if (command.length === 2 && command[0] === "lifecycle" && command[1] !== undefined) {
       const marker = await readCodexThreadMarker(config.markerFile)
       const claim = await authorizedClaim(config, marker.threadId)
+      const home = await privateRoleDirectory(config.home, "CODEX_HOME")
       await runCodexPhaseLifecycle({
         daemon: config.daemon,
         claim,
         executable: command[1],
-        home: config.home,
-        stateFile: `${config.markerFile}.phase`,
+        home,
+        stateFile: join(home, `phase-${claim.sessionID}.json`),
         updateDirectory: config.updateDirectory,
       })
     } else throw new Error("usage: codex-role-server [register | lifecycle <Codex executable>]")

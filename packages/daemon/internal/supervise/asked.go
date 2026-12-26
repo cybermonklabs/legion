@@ -102,6 +102,15 @@ func (m *Machine) AskCarried(ctx context.Context, asker Claim, id string) error 
 	return m.durableWrite(ctx, StateWorking, func(ctx context.Context) error { return m.confirmCarrying(ctx, news) })
 }
 
+func (m *Machine) settleAskedOutcome(id string) {
+	if m.askConfirmed == id {
+		m.askConfirmed = ""
+	}
+	if m.askRetired != nil && m.askRetired.ID == id {
+		m.askRetired = nil
+	}
+}
+
 func (m *Machine) askTakeBack(r RequestTurnOutcome) askBack {
 	if r.Generation != m.claim.Generation || r.Carried == "" {
 		return askBackNone
