@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -80,8 +78,7 @@ func TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 			ctx := context.Background()
 			database := storetest.Open(t)
 			labels := make([]string, 0, 8)
-			queued := explaintest.BatchedBy(t, func(tx pgx.Tx) error { return store.RunWrite(ctx, tx, writer.write) })
-			for _, statement := range queued {
+			for _, statement := range storetest.RecordedWriteBatch(t, writer.write) {
 				labels = append(labels, boundLabel(statement.SQL))
 			}
 			first := slices.Index(labels, "save")
