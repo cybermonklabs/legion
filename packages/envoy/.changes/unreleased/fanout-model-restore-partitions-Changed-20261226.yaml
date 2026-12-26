@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The delivery-promise model checks restore histories in disjoint rows that retain their
+  properties and fault coverage within the existing row deadlines. Fan-out replay reads each
+  row's module from its own declared source file, including every replacement restore split.
+  Model replay case caps apply to the replay action that executes the native Go cases.
+time: 2026-12-26T03:26:00Z
+custom:
+  Issue: INFRA-8633

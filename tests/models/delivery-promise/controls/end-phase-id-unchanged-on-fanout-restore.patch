@@ -1,0 +1,19 @@
+Control end-phase-id-unchanged-on-fanout-restore of the delivery-promise model: a restore of
+envoy_fanout alone keeps the previous recovery id, so the duplicate window drops the new
+rebuild's end-phase registration marker under the previous rebuild's id.
+Apply it with `git apply` at the repository root. It must fail this scenario run of
+deliveryPromise, by its own command, with the pinned Quint:
+  quint test --main deliveryPromise --seed 0x51a7 --max-samples 1 --match '^fanoutAfterNotificationsTest$' tests/models/delivery-promise/delivery_promise.qnt
+
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -1047,7 +1047,7 @@
+         ...setProc(t, { ...p, role: "stopped" }),
+         owner: key, cp: restored, cpBefore: fanout.cp.seq, barredFrom: barredFrom,
+       },
+-      env' = takeRestore(cut), stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
++      env' = env, stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
+     }
+ 
+   action restoreNotificationsBack: bool =

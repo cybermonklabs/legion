@@ -1,12 +1,19 @@
 diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -375,7 +375,7 @@
- 
-   action rebuildCommit(t: int): bool = all {
-     rebuildCommitEnabled(t),
--    fanout' = { ...fanout, cp: rebuildCheckpoint(t, fanout.rebuildAt - 1), progress: fanout.rebuildAt - 1 },
-+    fanout' = { ...fanout, cp: rebuildCheckpoint(t, fanout.rebuildAt), progress: fanout.rebuildAt },
-     env' = env, stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
-   }
+@@ -446,13 +446,13 @@
+   action rebuildCommit(t: int): bool =
+-    val c = rebuildCheckpoint(t, fanout.rebuildAt - 1)
++    val c = rebuildCheckpoint(t, fanout.rebuildAt)
+     val advancesAck = fanout.rebuildKept != NO_RESTORE and fanout.rebuildKept > fanout.acked
+     all {
+       rebuildCommitEnabled(t),
+       fanout' = {
+-        ...fanout, cp: c, progress: fanout.rebuildAt - 1,
++        ...fanout, cp: c, progress: fanout.rebuildAt,
+         acked: if (advancesAck) fanout.rebuildKept else fanout.acked,
+         ack: if (advancesAck) { src: fanout.rebuildKept, cp: c.seq } else fanout.ack,
+       },
+       env' = env, stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
+     }
  

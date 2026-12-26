@@ -32,7 +32,11 @@ import (
 // registers again (R2); A passes its boundary, then decides the retirement and R2.
 func TestARegistrationReplacedAboveTheBoundaryKeepsItsEndPhaseMarker(t *testing.T) {
 	r := startRestoreRig(t)
-	o := confirmingOwnerIn(t, r.world)
+	fake := fixturePointClock(t)
+	o := confirmingOwnerOf(t, r.world, func(cfg scan.Config) scan.Config {
+		cfg.Clock = fake
+		return cfg
+	})
 	ctx := testnats.Context(t)
 	o.decideThrough(t, o.c.Register(restoreTopic))
 	mailbox := mailboxOf(t, o.c.SID, o.c.Ctx)
@@ -41,6 +45,7 @@ func TestARegistrationReplacedAboveTheBoundaryKeepsItsEndPhaseMarker(t *testing.
 	if err := o.owner.CommitStep(ctx); err != nil {
 		t.Fatalf("commit through s1: %v", err)
 	}
+	point := awaitFixturePoint(t, r, fake, s1, r.lastOn(t, native.MailboxStream, mailbox))
 	r1, ok := o.state()
 	if !ok || r1.CutStreamID == "" {
 		t.Fatalf("the owner holds no resolved registration of c: %+v", r1)
@@ -50,10 +55,12 @@ func TestARegistrationReplacedAboveTheBoundaryKeepsItsEndPhaseMarker(t *testing.
 	o.decide(t, s2)
 	o.owner.Close()
 	const recovery = "restore-mailboxes-1"
-	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", recovery)
+	link := r.restore(t, native.MailboxStream, snap, "mailboxes-restored", recovery)
 	notifications := r.streamID(t, bus.Stream)
 
-	a, _ := activateStepwise(t, r, holderA, 0)
+	var logs logtest.Recorder
+	a := activateEndRows(t, r, holderA, 0, slog.New(&logs))
+	point.requireSelected(t, &logs, protocol.Position{StreamID: notifications, Seq: s1}, link.RestoredThrough)
 	testwait.Until(t, "A's open rebuild to name its boundary in the checkpoint", func() (*listenerwire.FanoutOpenRebuild, bool) {
 		done, err := a.RebuildStep(ctx)
 		if err != nil && !errors.Is(err, store.ErrUndecided) {
@@ -245,7 +252,11 @@ func TestAMissingStoredRegistrationMarkerHoldsOnlyItsSessionAcrossRestartAndTake
 // again above it, and A passes its boundary and takes that record.
 func TestAKeptPairWhoseHeadRecordLandsAgainAboveTheBoundaryGetsTheEndPhaseMarker(t *testing.T) {
 	r := startRestoreRig(t)
-	o := confirmingOwnerIn(t, r.world)
+	fake := fixturePointClock(t)
+	o := confirmingOwnerOf(t, r.world, func(cfg scan.Config) scan.Config {
+		cfg.Clock = fake
+		return cfg
+	})
 	ctx := testnats.Context(t)
 	o.decideThrough(t, o.c.Register(restoreTopic))
 	first := r.publish(t, restoreTopic, bus.Stream)
@@ -253,6 +264,7 @@ func TestAKeptPairWhoseHeadRecordLandsAgainAboveTheBoundaryGetsTheEndPhaseMarker
 	if err := o.owner.CommitStep(ctx); err != nil {
 		t.Fatal(err)
 	}
+	point := awaitFixturePoint(t, r, fake, first, r.lastOn(t, native.MailboxStream, mailboxOf(t, o.c.SID, o.c.Ctx)))
 	r1, ok := o.state()
 	if !ok || r1.CutStreamID == "" {
 		t.Fatalf("the registered context holds no resolved registration: %+v", r1)
@@ -262,10 +274,12 @@ func TestAKeptPairWhoseHeadRecordLandsAgainAboveTheBoundaryGetsTheEndPhaseMarker
 	o.decide(t, second)
 	o.owner.Close()
 	const recovery = "restore-point3-mailboxes-1"
-	r.restore(t, native.MailboxStream, snapshot, "point3-mailboxes-restored", recovery)
+	link := r.restore(t, native.MailboxStream, snapshot, "point3-mailboxes-restored", recovery)
 	notifications := r.streamID(t, bus.Stream)
 	mailbox := mailboxOf(t, o.c.SID, o.c.Ctx)
-	a, _ := activateStepwise(t, r, holderA, 0)
+	var logs logtest.Recorder
+	a := activateEndRows(t, r, holderA, 0, slog.New(&logs))
+	point.requireSelected(t, &logs, protocol.Position{StreamID: notifications, Seq: first}, link.RestoredThrough)
 	testwait.Until(t, "A's open rebuild to commit its boundary", func() (*listenerwire.FanoutOpenRebuild, bool) {
 		done, err := a.RebuildStep(ctx)
 		if err != nil && !errors.Is(err, store.ErrUndecided) {

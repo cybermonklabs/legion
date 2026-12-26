@@ -8,6 +8,7 @@ package replay_test
 
 import (
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -63,20 +65,81 @@ const seed = "0x51a7"
 // a settled session holds a message with its outcome.
 var traceModules = []string{"deliveredTrace", "retentionTrace", "storeLossTrace", "contextRetiredTrace", "repositoryWithheldTrace", "restartTrace", "forcedRestartTrace"}
 
-// rowModules are the main modules of the model's manifest rows, whose sampled traces the replay
-// takes: deliveryPromise samples the profiles without a restore, notificationsRestoreAuthorityRow
-// the repository authority's restore of ENVOY_NOTIFICATIONS, and each other row one split of a
-// restore profile.
-var rowModules = []string{
-	"deliveryPromise", "notificationsRestoreAuthorityRow",
-	"restoreStreamsDirectUnregisteredRow", "restoreStreamsDirectRegisteredRow", "restoreStreamsTopicRow", "restoreFanoutRow",
-	"notificationsRestoreDirectRow", "notificationsRestoreTopicRow",
-	"restartRestoreDirectKeptRow", "restartRestoreDirectOlderUnregisteredRow",
-	"restartRestoreDirectOlderRegisteredCopyLostRow", "restartRestoreDirectOlderRegisteredCopyKeptK0Row",
-	"restartRestoreDirectOlderRegisteredCopyKeptK1Row", "restartRestoreDirectOlderRegisteredCopyKeptK2UpRow",
-	"restartRestoreTopicKeptRow", "restartRestoreTopicOlderCopyLostRow",
-	"restartRestoreTopicOlderCopyKeptK0Row", "restartRestoreTopicOlderCopyKeptK1UpRow",
-	"restartFanoutRestoreDirectRow", "restartFanoutRestoreTopicRow",
+// rowModules maps the main module of each delivery-promise row that supplies replay traces to its
+// file. deliveryPromise samples the profiles without a restore; notificationsRestoreAuthorityRow
+// samples the repository authority's restore; each other entry samples one restore split. The
+// split-halves row checks the guards themselves and supplies no fan-out replay traces.
+var rowModules = map[string]string{
+	"deliveryPromise":                                                                   model,
+	"notificationsRestoreAuthorityRow":                                                  "tests/models/delivery-promise/rows/notificationsRestoreAuthorityRow.qnt",
+	"restoreStreamsDirectUnregisteredRow":                                               "tests/models/delivery-promise/rows/restoreStreamsDirectUnregisteredRow.qnt",
+	"restoreStreamsDirectRegisteredK0RecordsKeptRow":                                    "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK0RecordsKeptRow.qnt",
+	"restoreStreamsDirectRegisteredK0RecordsLostRow":                                    "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK0RecordsLostRow.qnt",
+	"restoreStreamsDirectRegisteredK1RecordsKeptBeforePublishRow":                       "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK1RecordsKeptBeforePublishRow.qnt",
+	"restoreStreamsDirectRegisteredK1RecordsKeptAfterPublishBeforeTickRow":              "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK1RecordsKeptAfterPublishBeforeTickRow.qnt",
+	"restoreStreamsDirectRegisteredK1RecordsKeptAfterPublishAfterTickRow":               "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK1RecordsKeptAfterPublishAfterTickRow.qnt",
+	"restoreStreamsDirectRegisteredK1RecordsLostRow":                                    "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK1RecordsLostRow.qnt",
+	"restoreStreamsDirectRegisteredK2Row":                                               "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK2Row.qnt",
+	"restoreStreamsDirectRegisteredK3UpRecordsLostBeforeTickRow":                        "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK3UpRecordsLostBeforeTickRow.qnt",
+	"restoreStreamsDirectRegisteredK3UpRecordsLostAfterTickRow":                         "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK3UpRecordsLostAfterTickRow.qnt",
+	"restoreStreamsDirectRegisteredK3UpRecordsKeptBeforePublishRow":                     "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK3UpRecordsKeptBeforePublishRow.qnt",
+	"restoreStreamsDirectRegisteredK3UpRecordsKeptAfterPublishBeforeTickRow":            "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK3UpRecordsKeptAfterPublishBeforeTickRow.qnt",
+	"restoreStreamsDirectRegisteredK3UpRecordsKeptAfterPublishAfterTickRow":             "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK3UpRecordsKeptAfterPublishAfterTickRow.qnt",
+	"restoreStreamsTopicK0RecordsKeptRow":                                               "tests/models/delivery-promise/rows/restoreStreamsTopicK0RecordsKeptRow.qnt",
+	"restoreStreamsTopicK0RecordsLostRow":                                               "tests/models/delivery-promise/rows/restoreStreamsTopicK0RecordsLostRow.qnt",
+	"restoreStreamsTopicK1RecordsKeptRow":                                               "tests/models/delivery-promise/rows/restoreStreamsTopicK1RecordsKeptRow.qnt",
+	"restoreStreamsTopicK1RecordsLostRow":                                               "tests/models/delivery-promise/rows/restoreStreamsTopicK1RecordsLostRow.qnt",
+	"restoreStreamsTopicK2Row":                                                          "tests/models/delivery-promise/rows/restoreStreamsTopicK2Row.qnt",
+	"restoreStreamsTopicK3UpRow":                                                        "tests/models/delivery-promise/rows/restoreStreamsTopicK3UpRow.qnt",
+	"restoreFanoutRow":                                                                  "tests/models/delivery-promise/rows/restoreFanoutRow.qnt",
+	"notificationsRestoreDirectUnregisteredRow":                                         "tests/models/delivery-promise/rows/notificationsRestoreDirectUnregisteredRow.qnt",
+	"notificationsRestoreDirectRegisteredRecordsKeptRow":                                "tests/models/delivery-promise/rows/notificationsRestoreDirectRegisteredRecordsKeptRow.qnt",
+	"notificationsRestoreDirectRegisteredRecordsLostBeforePublishRow":                   "tests/models/delivery-promise/rows/notificationsRestoreDirectRegisteredRecordsLostBeforePublishRow.qnt",
+	"notificationsRestoreDirectRegisteredRecordsLostAfterPublishBeforeTickRow":          "tests/models/delivery-promise/rows/notificationsRestoreDirectRegisteredRecordsLostAfterPublishBeforeTickRow.qnt",
+	"notificationsRestoreDirectRegisteredRecordsLostAfterPublishAfterTickRow":           "tests/models/delivery-promise/rows/notificationsRestoreDirectRegisteredRecordsLostAfterPublishAfterTickRow.qnt",
+	"notificationsRestoreTopicUnregisteredRow":                                          "tests/models/delivery-promise/rows/notificationsRestoreTopicUnregisteredRow.qnt",
+	"notificationsRestoreTopicRegisteredRow":                                            "tests/models/delivery-promise/rows/notificationsRestoreTopicRegisteredRow.qnt",
+	"restartRestoreDirectKeptUnregisteredRow":                                           "tests/models/delivery-promise/rows/restartRestoreDirectKeptUnregisteredRow.qnt",
+	"restartRestoreDirectKeptRegisteredRecordsKeptBeforePublishRow":                     "tests/models/delivery-promise/rows/restartRestoreDirectKeptRegisteredRecordsKeptBeforePublishRow.qnt",
+	"restartRestoreDirectKeptRegisteredRecordsKeptAfterPublishBeforeTickRow":            "tests/models/delivery-promise/rows/restartRestoreDirectKeptRegisteredRecordsKeptAfterPublishBeforeTickRow.qnt",
+	"restartRestoreDirectKeptRegisteredRecordsKeptAfterPublishAfterTickRow":             "tests/models/delivery-promise/rows/restartRestoreDirectKeptRegisteredRecordsKeptAfterPublishAfterTickRow.qnt",
+	"restartRestoreDirectKeptRegisteredRecordsLostRow":                                  "tests/models/delivery-promise/rows/restartRestoreDirectKeptRegisteredRecordsLostRow.qnt",
+	"restartRestoreDirectOlderUnregisteredK0Row":                                        "tests/models/delivery-promise/rows/restartRestoreDirectOlderUnregisteredK0Row.qnt",
+	"restartRestoreDirectOlderUnregisteredK1Row":                                        "tests/models/delivery-promise/rows/restartRestoreDirectOlderUnregisteredK1Row.qnt",
+	"restartRestoreDirectOlderUnregisteredK2Row":                                        "tests/models/delivery-promise/rows/restartRestoreDirectOlderUnregisteredK2Row.qnt",
+	"restartRestoreDirectOlderUnregisteredK3UpRow":                                      "tests/models/delivery-promise/rows/restartRestoreDirectOlderUnregisteredK3UpRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyLostK0Row":                                  "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyLostK0Row.qnt",
+	"restartRestoreDirectOlderRegisteredCopyLostK1Row":                                  "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyLostK1Row.qnt",
+	"restartRestoreDirectOlderRegisteredCopyLostK2UpRow":                                "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyLostK2UpRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK0RecordsLostRow":                       "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK0RecordsLostRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK0RecordsKeptBeforePublishRow":          "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK0RecordsKeptBeforePublishRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK0RecordsKeptAfterPublishRow":           "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK0RecordsKeptAfterPublishRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK1RecordsLostRow":                       "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK1RecordsLostRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK1RecordsKeptBeforePublishRow":          "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK1RecordsKeptBeforePublishRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK1RecordsKeptAfterPublishBeforeTickRow": "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK1RecordsKeptAfterPublishBeforeTickRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK1RecordsKeptAfterPublishAfterTickRow":  "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK1RecordsKeptAfterPublishAfterTickRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK3UpRow":                                "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK3UpRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK2RecordsKeptBeforePublishRow":          "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK2RecordsKeptBeforePublishRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK2RecordsKeptAfterPublishRow":           "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK2RecordsKeptAfterPublishRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK2RecordsLostRow":                       "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK2RecordsLostRow.qnt",
+	"restartRestoreTopicKeptK0Row":                                                      "tests/models/delivery-promise/rows/restartRestoreTopicKeptK0Row.qnt",
+	"restartRestoreTopicKeptK1Row":                                                      "tests/models/delivery-promise/rows/restartRestoreTopicKeptK1Row.qnt",
+	"restartRestoreTopicKeptK2Row":                                                      "tests/models/delivery-promise/rows/restartRestoreTopicKeptK2Row.qnt",
+	"restartRestoreTopicKeptK3UpRow":                                                    "tests/models/delivery-promise/rows/restartRestoreTopicKeptK3UpRow.qnt",
+	"restartRestoreTopicOlderCopyLostK0Row":                                             "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyLostK0Row.qnt",
+	"restartRestoreTopicOlderCopyLostK1Row":                                             "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyLostK1Row.qnt",
+	"restartRestoreTopicOlderCopyLostK2UpRow":                                           "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyLostK2UpRow.qnt",
+	"restartRestoreTopicOlderCopyKeptK0RecordsKeptRow":                                  "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyKeptK0RecordsKeptRow.qnt",
+	"restartRestoreTopicOlderCopyKeptK0RecordsLostRow":                                  "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyKeptK0RecordsLostRow.qnt",
+	"restartRestoreTopicOlderCopyKeptK2Row":                                             "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyKeptK2Row.qnt",
+	"restartRestoreTopicOlderCopyKeptK3UpRow":                                           "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyKeptK3UpRow.qnt",
+	"restartRestoreTopicOlderCopyKeptK1RecordsKeptBeforePublishRow":                     "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyKeptK1RecordsKeptBeforePublishRow.qnt",
+	"restartRestoreTopicOlderCopyKeptK1RecordsKeptAfterPublishRow":                      "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyKeptK1RecordsKeptAfterPublishRow.qnt",
+	"restartRestoreTopicOlderCopyKeptK1RecordsLostRow":                                  "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyKeptK1RecordsLostRow.qnt",
+	"restartFanoutRestoreDirectUnregisteredRow":                                         "tests/models/delivery-promise/rows/restartFanoutRestoreDirectUnregisteredRow.qnt",
+	"restartFanoutRestoreDirectRegisteredRow":                                           "tests/models/delivery-promise/rows/restartFanoutRestoreDirectRegisteredRow.qnt",
+	"restartFanoutRestoreTopicUnregisteredRow":                                          "tests/models/delivery-promise/rows/restartFanoutRestoreTopicUnregisteredRow.qnt",
+	"restartFanoutRestoreTopicRegisteredRow":                                            "tests/models/delivery-promise/rows/restartFanoutRestoreTopicRegisteredRow.qnt",
 }
 
 // perProfile is how many sampled traces each profile replays: the ci depth's replays share the
@@ -99,9 +162,9 @@ func traces(t *testing.T, module string) []modelreplay.Trace {
 		}
 	}
 	if module != "deliveryPromise" {
-		return quint.Run(t, modelreplay.RunOptions{Main: model, Module: module, Seed: seed, Traces: perProfile(), Samples: perProfile(), Steps: 40})
+		return quint.Run(t, modelreplay.RunOptions{Main: rowModules[module], Module: module, Seed: seed, Traces: perProfile(), Samples: perProfile(), Steps: 40})
 	}
-	sampled := quint.Run(t, modelreplay.RunOptions{Main: model, Module: module, Seed: seed, Traces: 60 * perProfile(), Samples: 60 * perProfile(), Steps: 40})
+	sampled := quint.Run(t, modelreplay.RunOptions{Main: rowModules[module], Module: module, Seed: seed, Traces: 60 * perProfile(), Samples: 60 * perProfile(), Steps: 40})
 	taken := map[string]int{}
 	var out []modelreplay.Trace
 	for _, trace := range sampled {
@@ -179,32 +242,37 @@ const latePassAnswer = 3 * time.Second
 // take, and a hold that cuts a write of a pass in flight stops the owner. With that pass's record
 // answered late, the restore the model takes right after the restart still meets no pass in
 // flight, as the model's restore meets none, and the owner recovers in place: the router arm
-// agrees with each trace of restartRestoreDirectKeptRow whose restore follows its restart.
+// agrees with each trace of the restartRestoreDirectKept split rows whose restore follows its restart.
 func TestARoutedRestartWhoseFirstPassIsAnsweredLateAgreesWithTheRestoreAfterIt(t *testing.T) {
 	rigs := newRigs(t, durableOf("router"))
 	replayed := 0
-	for _, trace := range traces(t, "restartRestoreDirectKeptRow") {
-		states := traceStates(t, trace)
-		i := slices.IndexFunc(states, func(st modelState) bool { return st.action == "restartOwner" })
-		if i < 0 || i+1 == len(states) || states[i+1].action != "restore" {
+	for _, module := range slices.Sorted(maps.Keys(rowModules)) {
+		if !strings.HasPrefix(module, "restartRestoreDirectKept") {
 			continue
 		}
-		restarted := states[i].fanout.ownerTerm
-		var late *testnats.LostAnswers
-		replayStates(t, "router", trace.Name, states, rigs.take(t), func(term int, proxy *testnats.Proxy) {
-			if term == restarted {
-				late = proxy.SlowAnswers(native.AuthorityPassSubject, `"control_stream_id"`, 1, latePassAnswer)
+		for _, trace := range traces(t, module) {
+			states := traceStates(t, trace)
+			i := slices.IndexFunc(states, func(st modelState) bool { return st.action == "restartOwner" })
+			if i < 0 || i+1 == len(states) || states[i+1].action != "restore" {
+				continue
 			}
-		})
-		select {
-		case <-late.Lost():
-		default:
-			t.Fatalf("%s: the proxy held no answer to the pass record of model term %d's first turn", trace.Name, restarted)
+			restarted := states[i].fanout.ownerTerm
+			var late *testnats.LostAnswers
+			replayStates(t, "router", trace.Name, states, rigs.take(t), func(term int, proxy *testnats.Proxy) {
+				if term == restarted {
+					late = proxy.SlowAnswers(native.AuthorityPassSubject, `"control_stream_id"`, 1, latePassAnswer)
+				}
+			})
+			select {
+			case <-late.Lost():
+			default:
+				t.Fatalf("%s/%s: the proxy held no answer to the pass record of model term %d's first turn", module, trace.Name, restarted)
+			}
+			replayed++
 		}
-		replayed++
 	}
 	if replayed == 0 {
-		t.Fatal("no trace of restartRestoreDirectKeptRow takes its restore right after its restart")
+		t.Fatal("no trace of the restartRestoreDirectKept split rows takes its restore right after its restart")
 	}
 }
 
@@ -213,7 +281,7 @@ func TestARoutedRestartWhoseFirstPassIsAnsweredLateAgreesWithTheRestoreAfterIt(t
 // rigs; neither a slow freshness epoch nor a cluster start orders another trace.
 func replayAll(t *testing.T, kind string) {
 	start := time.Now()
-	modules := append(slices.Clone(rowModules), traceModules...)
+	modules := append(slices.Sorted(maps.Keys(rowModules)), traceModules...)
 	rigs := newRigs(t, durableOf(kind))
 	var ran atomic.Int64
 	t.Cleanup(func() {
@@ -317,13 +385,22 @@ type replay struct {
 	firstIdentity           string
 	// turnPass are the router arm's copies and passes of a routed owner's turn that the comparison
 	// left out (turnPassLinks), each logged once.
-	turnPass map[streamSeq]bool
+	turnPass     map[streamSeq]bool
+	initialPoint *initializationPoint
+	pointSeen    map[string]uint64
 }
 
 // streamSeq is a message of a stream, by the stream's name and the message's sequence.
 type streamSeq struct {
 	stream string
 	seq    uint64
+}
+
+type initializationPoint struct {
+	key, mailboxes string
+	source         position
+	covered        uint64
+	minute         int64
 }
 
 // traceStates are trace's states as the replay reads them.
@@ -379,6 +456,7 @@ func replayStates(t *testing.T, kind, name string, states []modelState, rg *rig,
 			t.Fatalf("%s state %d (%s, picks %v): the arm's operation failed: %v", name, after.index, after.action, after.picks, err)
 		}
 		r.snapshotAfter(after)
+		r.auditPoints()
 		if diff := r.compare(after); diff != "" {
 			t.Fatalf("%s state %d (%s, picks %v): the arm's state differs from the model's:\n%s", name, after.index, after.action, after.picks, diff)
 		}
@@ -434,9 +512,10 @@ func takesRestore(profile string) bool {
 // these are the baseline the comparison leaves out, and so are the copies and passes it stored.
 func (r *replay) setup() {
 	t := r.t
+	var registration uint64
 	for _, c := range modelContexts {
 		if topics := initialTopics(r.profile, c); len(topics) > 0 {
-			r.w.register(c, topics)
+			registration = max(registration, r.w.register(c, topics))
 		}
 	}
 	if ra, ok := r.arm.(*routerArm); ok {
@@ -445,7 +524,11 @@ func (r *replay) setup() {
 		}
 	}
 	r.must("acquire model term 1's owner", r.acquire(1))
-	r.must("decide the setup's sources", r.settleAll(1))
+	if restoreProfile(r.profile) {
+		r.initializeRecoveryPoint(registration)
+	} else {
+		r.must("decide the setup's sources", r.settleAll(1))
+	}
 	if authorityProfile(r.profile) {
 		if sa, ok := r.arm.(*scanArm); ok {
 			r.must("run the setup's authority pass", sa.pass(1))
@@ -469,10 +552,19 @@ func (r *replay) setup() {
 	if restoreProfile(r.profile) {
 		r.addBaseline()
 		r.snapshotAt(0, 0, 0)
+		if r.auditPoints() {
+			t.Fatal("the setup stored a recovery point after B before snapshot0")
+		}
+		if point := r.initialPoint; point.covered > r.w.streamLast(native.MailboxStream) {
+			t.Fatalf("initialization point %s covers %d, beyond snapshot0's mailbox tail", point.key, point.covered)
+		}
 		for i := 1; i <= 2; i++ {
 			r.records = append(r.records, position{r.w.identity(bus.Stream), r.w.publish("D")})
 			r.must("decide a direct message O handled before the trace", r.settleAll(1))
 			r.snapshotAt(i, i, i)
+			if r.auditPoints() {
+				t.Fatalf("the setup stored a recovery point after B while committing D%d", i)
+			}
 		}
 	}
 	r.addBaseline()
@@ -565,6 +657,189 @@ func (r *replay) settleAll(term int) error {
 			return nil
 		}
 	}
+}
+
+func (r *replay) initializeRecoveryPoint(registration uint64) {
+	r.t.Helper()
+	var at time.Time
+	switch a := r.arm.(type) {
+	case *routerArm:
+		for {
+			last := r.w.streamLast(bus.Stream)
+			r.must("decide the setup's sources", a.copyThrough(1, last))
+			if r.w.streamLast(bus.Stream) != last {
+				r.must("commit the setup's sources", a.commit(1))
+				continue
+			}
+			before, revision := r.w.checkpoint()
+			if before.SourceSeq >= last {
+				r.t.Fatalf("the B commit would not advance the checkpoint at %d through setup source %d", before.SourceSeq, last)
+			}
+			at = a.clocks[1].Now().Truncate(time.Minute).Add(time.Minute)
+			a.advance(1, at.Sub(a.clocks[1].Now()))
+			r.w.clockFloor = a.clocks[1].Now()
+			r.must("commit the setup's B checkpoint", a.commit(1))
+			checkpoint, committed := r.w.checkpoint()
+			if committed <= revision || checkpoint.SourceSeq != last || r.w.streamLast(bus.Stream) != last {
+				r.t.Fatalf("the B commit did not close the setup: before=%+v after=%+v revisions=%d/%d source_tail=%d, want %d",
+					before, checkpoint, revision, committed, r.w.streamLast(bus.Stream), last)
+			}
+			break
+		}
+	case *scanArm:
+		r.must("decide the setup's sources", r.settleAll(1))
+		at = a.clocks[1].Now().Truncate(time.Minute).Add(time.Minute)
+	}
+	checkpoint, revision := r.w.checkpoint()
+	source, mailboxes := r.identity(), r.w.identity(native.MailboxStream)
+	if registration == 0 || checkpoint.SourceStreamID != source || checkpoint.SourceSeq < registration ||
+		checkpoint.MailboxStreamID != mailboxes || checkpoint.OpenRebuild != nil || checkpoint.OpenCopyFloorSeq != nil ||
+		checkpoint.CoveredCopySeq == nil || *checkpoint.CoveredCopySeq > r.w.streamLast(native.MailboxStream) {
+		r.t.Fatalf("B does not honestly cover the committed setup registration at %d: %+v", registration, checkpoint)
+	}
+	for _, c := range modelContexts {
+		for _, message := range r.w.mailbox(c) {
+			if message.seq > *checkpoint.CoveredCopySeq {
+				r.t.Fatalf("B covers %d but setup mailbox %s holds a write at %d", *checkpoint.CoveredCopySeq, c, message.seq)
+			}
+		}
+	}
+	point := &initializationPoint{
+		key:       store.PointKey(0, mailboxes, source, *checkpoint.CoveredCopySeq, at.Unix()/60),
+		mailboxes: mailboxes, source: position{source, checkpoint.SourceSeq},
+		covered: *checkpoint.CoveredCopySeq, minute: at.Unix() / 60,
+	}
+	if a, ok := r.arm.(*scanArm); ok {
+		clk := a.clocks[1]
+		clk.Advance(at.Sub(clk.Now()))
+		armed := clk.AwaitArmedWhere(r.t, "the storage owner's checkpoint timer after the minute boundary", func(armed []time.Time) bool {
+			now := clk.Now()
+			return slices.ContainsFunc(armed, func(due time.Time) bool {
+				return due.After(now) && !due.After(now.Add(receiveWait))
+			})
+		})
+		due := armed[0]
+		if due.Unix()/60 != point.minute {
+			r.t.Fatalf("B's storage timer is due at %s, outside witness minute %d", due, point.minute)
+		}
+		clk.Advance(due.Sub(clk.Now()))
+		testwait.Until(r.t, "the storage owner's existing checkpoint timer to store B's point", func() (uint64, bool) {
+			_, seq, found := r.w.stateKey(point.key)
+			return seq, found
+		})
+		r.w.clockFloor = clk.Now()
+		_, after := r.w.checkpoint()
+		if after != revision {
+			r.t.Fatalf("the storage timer rewrote B's checkpoint from revision %d to %d", revision, after)
+		}
+	}
+	data, pointRevision, found := r.w.stateKey(point.key)
+	if want := fmt.Sprintf(`{"source_start":%d}`, point.source.seq); !found || string(data) != want {
+		r.t.Fatalf("B's owner-written point %s is %q (present %t), want %s", point.key, data, found, want)
+	}
+	if r.kind == "router" && pointRevision+1 != revision || r.kind == "scan" && pointRevision <= revision {
+		r.t.Fatalf("B's point/checkpoint revisions are %d/%d for the %s arm", pointRevision, revision, r.kind)
+	}
+	r.initialPoint, r.pointSeen = point, map[string]uint64{}
+	r.auditPoints()
+	r.t.Logf("B initialization witness: point=%s source=%s:%d mailboxes=%s covered=%d minute=%d",
+		point.key, source, point.source.seq, mailboxes, point.covered, point.minute)
+}
+
+func (r *replay) auditPoints() bool {
+	if r.initialPoint == nil {
+		return false
+	}
+	points := r.w.points()
+	witness, present := points[r.initialPoint.key]
+	if !present || string(witness.Data) != fmt.Sprintf(`{"source_start":%d}`, r.initialPoint.source.seq) {
+		r.t.Fatalf("B's recovery point %s is absent or changed", r.initialPoint.key)
+	}
+	later := false
+	for _, key := range slices.Sorted(maps.Keys(points)) {
+		message := points[key]
+		parts := strings.Split(key, ".")
+		if len(parts) != 6 {
+			r.t.Fatalf("the recovery point key %s has %d parts, want six", key, len(parts))
+		}
+		minute, err := strconv.ParseInt(parts[5], 10, 64)
+		r.must("decode a recovery point's minute", err)
+		if message.Sequence > witness.Sequence {
+			later = true
+			if minute < r.initialPoint.minute {
+				r.t.Fatalf("later recovery point %s at revision %d predates B's minute %d", key, message.Sequence, r.initialPoint.minute)
+			}
+		} else if key != r.initialPoint.key && minute >= r.initialPoint.minute {
+			r.t.Fatalf("the earlier recovery point %s is not older than B's minute %d", key, r.initialPoint.minute)
+		}
+		if r.pointSeen[key] != message.Sequence {
+			r.pointSeen[key] = message.Sequence
+			r.t.Logf("observed recovery point: key=%s revision=%d value=%s after_B=%t", key, message.Sequence, message.Data, message.Sequence > witness.Sequence)
+		}
+	}
+	return later
+}
+
+func (r *replay) assertInitializationRecovery(after modelState, logsFrom int, restoredThrough uint64, later, wantNoAdded bool) error {
+	if r.initialPoint == nil || after.fanout.procs[after.fanout.ownerTerm].role == "stopped" {
+		return nil
+	}
+	point := r.initialPoint
+	var starts []slog.Record
+	for _, record := range r.w.logs.Records()[logsFrom:] {
+		if record.Message == "a recovery point decides the rebuild's start" {
+			starts = append(starts, record)
+		}
+	}
+	if len(starts) != 1 {
+		return fmt.Errorf("the mailbox restore logged %d selected recovery points, want one", len(starts))
+	}
+	attrs := map[string]slog.Value{}
+	starts[0].Attrs(func(attr slog.Attr) bool {
+		attrs[attr.Key] = attr.Value
+		return true
+	})
+	for _, name := range []string{"partition", "source_start", "mailbox_floor", "restored_through"} {
+		if attrs[name].Kind() != slog.KindUint64 {
+			return fmt.Errorf("the recovery start lacks uint64 attribute %s: %v", name, attrs)
+		}
+	}
+	if attrs["partition"].Uint64() != 0 || attrs["source_stream_id"].String() != r.identity() ||
+		attrs["restored_through"].Uint64() != restoredThrough {
+		return fmt.Errorf("the selected recovery names a different partition or restored stream: %v", attrs)
+	}
+	if wantNoAdded && later {
+		return fmt.Errorf("the selected k=1 recovery has points after B, so B's exact selection is not established")
+	}
+	if later {
+		key := strings.TrimPrefix(attrs["point"].String(), "$KV."+topology.FanoutStateBucket+".")
+		if _, observed := r.pointSeen[key]; !observed {
+			return fmt.Errorf("the recovery selected unobserved point %s after B", attrs["point"].String())
+		}
+		r.t.Logf("a later owner-written point decides recovery: attributes=%v", attrs)
+		return nil
+	}
+	added, ok := attrs["added_contexts"].Any().([]store.ContextReplay)
+	if attrs["point"].String() != "$KV."+topology.FanoutStateBucket+"."+point.key ||
+		attrs["source_stream_id"].String() != r.identity() || attrs["source_start"].Uint64() != point.source.seq ||
+		attrs["mailbox_floor"].Uint64() != point.covered || attrs["restored_through"].Uint64() != restoredThrough ||
+		!ok || added == nil || wantNoAdded && len(added) != 0 {
+		return fmt.Errorf("the selected recovery does not name B: attributes=%v witness=%+v restored_through=%d", attrs, point, restoredThrough)
+	}
+	chain, err := listenerwire.NewRecoveryChain(bus.Stream, r.identity(), r.links...)
+	if err != nil {
+		return err
+	}
+	mapped, connected := chain.Map(point.source.identity, point.source.seq)
+	if !connected || mapped != attrs["source_start"].Uint64() || r.modelAt(r.identity(), mapped) != 0 {
+		return fmt.Errorf("B's source %s:%d maps to %d (connected %t), not the model's omitted prefix", point.source.identity, point.source.seq, mapped, connected)
+	}
+	if wantNoAdded && after.fanout.rebuildAt != 1 {
+		return fmt.Errorf("B maps to the prefix before D1, but the selected k=1 model rebuild starts at %d", after.fanout.rebuildAt)
+	}
+	r.t.Logf("selected B recovery: native_start_after=%d model_start_at=%d mailbox_floor=%d restored_through=%d",
+		mapped, after.fanout.rebuildAt, point.covered, restoredThrough)
+	return nil
 }
 
 // ownerRevision is the owner key's revision now.

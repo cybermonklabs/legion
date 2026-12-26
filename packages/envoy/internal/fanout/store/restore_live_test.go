@@ -25,6 +25,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -373,17 +375,21 @@ func (r *restoreRig) requireMarkerID(t *testing.T, mailbox string, m native.Fano
 // It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuildComplete(t *testing.T) {
 	r := startRestoreRig(t)
-	a, aw := r.owner(t, 0, holderA)
+	a, aw, at := fixturePointOwner(t, r)
 	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1, c2 := ctxN(1), ctxN(2)
 	r.register(t, aArm, c1, restoreTopic)
 	r.register(t, aArm, c2, restoreTopic)
+	registered := aArm.decided[len(aArm.decided)-1]
+	commitRecoveryPoint(t, r, a, aw, registered)
+	point := requireFixturePoint(t, r, 0, at, registered, r.lastOn(t, native.MailboxStream, mailboxOf(t, sid(0), c2)))
 	s1 := r.processNew(t, aArm, restoreTopic)
-	r.commit(t, a, aw, s1)
+	commitRecoveryPoint(t, r, a, aw, s1)
 	snap := r.snapshot(t, native.MailboxStream)
 	s2 := r.processNew(t, aArm, restoreTopic)
 	s3 := r.processNew(t, aArm, restoreTopic)
-	r.commit(t, a, aw, s3)
+	commitRecoveryPoint(t, r, a, aw, s3)
+	point.requireOnly(t, r, 0)
 	notifications := r.streamID(t, bus.Stream)
 	mailboxes := []string{mailboxOf(t, sid(0), c1), mailboxOf(t, sid(0), c2)}
 	ids := map[string]string{}
@@ -397,11 +403,16 @@ func TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuil
 	const restored, recovery = "mailboxes-restored", "restore-mailboxes-1"
 	link := r.restore(t, native.MailboxStream, snap, restored, recovery)
 
-	_, bw := r.owner(t, 1, holderB)
+	var logs logtest.Recorder
+	cfg := config(0, holderB)
+	cfg.Logger = slog.New(&logs)
+	b, _, _ := r.acquire(t, 1, cfg)
+	bw := writerOf(t, b, 0)
 	rec, _ := r.recoverAndRebuild(t, bw, aArm.State())
 	if rec.After.StreamID != notifications || rec.After.Seq >= s1 {
 		t.Fatalf("the rebuild starts after %+v, want at or before %s:%d, the source of the newest copy the restored stream holds", rec.After, notifications, s1)
 	}
+	point.requireRecovery(t, rec, &logs, link.RestoredThrough)
 	for _, mailbox := range mailboxes {
 		r.requireLog(t, mailbox,
 			native.MarkerRegistration, copyAt(notifications, s1),

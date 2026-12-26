@@ -25,7 +25,7 @@ import (
 func TestARebuildReadThatReturnsNoMessageIsReadAgainEachRetryInterval(t *testing.T) {
 	w := startWorld(t, 1, snapshotWorld)
 	sid := w.sessionIn(t, "ses_rebuild", 0)
-	a, aConn, _ := w.mailboxOwner(t, 0, "replica-a", 0, nil)
+	a, aConn, _ := w.mailboxOwner(t, 0, "replica-a", 0, nil, nil)
 	copyMailboxThrough(t, a, w.register(t, sid, ctxN(1), alpha))
 	m1 := w.directMail(t, sid)
 	copyMailboxThrough(t, a, m1)

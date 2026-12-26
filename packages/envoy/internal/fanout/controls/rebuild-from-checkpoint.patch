@@ -6,9 +6,14 @@ It must fail TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyTh
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -547 +547 @@
+@@ -580,8 +580,8 @@
+ 			rec.mailbox = &mailboxRecovery{floor: walkFloor, through: links[0].RestoredThrough, identity: mailboxes.Identity, links: links}
 -			after = min(after, start)
 +			_ = start
-@@ -552 +552 @@
+ 		}
+ 		rec.Restores = append(rec.Restores, links[:min(len(links), 1)]...)
+ 		rec.Gaps = append(rec.Gaps, gap)
+ 		if !linked {
 -			after = min(after, start)
 +			_ = start
+ 		}

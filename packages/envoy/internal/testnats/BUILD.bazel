@@ -250,6 +250,7 @@ go_test(
         "proxy_stream_live_test.go",
         "proxy_subjects_test.go",
         "server_info_live_test.go",
+        "shutdown_ownership_live_test.go",
         "snapshot_live_test.go",
     ],
     data = [

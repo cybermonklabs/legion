@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -316,9 +317,11 @@ func (r *replay) restore(before, after modelState) error {
 	if err != nil {
 		return err
 	}
+	later := r.auditPoints()
+	logsFrom := len(r.w.logs.Records())
 	maps.DeleteFunc(r.expired, func(seq uint64, _ bool) bool { return !slices.Contains(kept, seq) })
 	r.arm.hold()
-	r.w.restoreMailboxes(snap, deletes, "restore-mailboxes")
+	link := r.w.restoreMailboxes(snap, deletes, "restore-mailboxes")
 	if j < len(before.stream) {
 		notifications, err := r.notificationSnapshot(j)
 		if err != nil {
@@ -331,7 +334,11 @@ func (r *replay) restore(before, after modelState) error {
 	if err != nil {
 		return err
 	}
-	return r.recover(before.fanout.ownerTerm, after, met)
+	if err := r.recover(before.fanout.ownerTerm, after, met); err != nil {
+		return err
+	}
+	wantNoAdded := k == 1 && j == len(before.stream) && before.fanout.ownerTerm == 1
+	return r.assertInitializationRecovery(after, logsFrom, link.RestoredThrough, later, wantNoAdded)
 }
 
 // notificationSnapshot is the snapshot of ENVOY_NOTIFICATIONS at the model's first j records: the
@@ -790,9 +797,9 @@ func (r *replay) mailboxSnapshot(k int) (testnats.StreamSnapshot, []uint64, []ui
 // restoreMailboxes restores ENVOY_MAILBOXES from snap with deletes deleted before any writer
 // resumes, so the restored stream holds the model's first messages alone, those expired aside, and
 // writes its recovery record.
-func (w *world) restoreMailboxes(snap testnats.StreamSnapshot, deletes []uint64, recoveryID string) {
+func (w *world) restoreMailboxes(snap testnats.StreamSnapshot, deletes []uint64, recoveryID string) listenerwire.RecoveryLink {
 	w.t.Helper()
-	w.restoreWith(native.MailboxStream, snap, recoveryID, func() {
+	return w.restoreWith(native.MailboxStream, snap, recoveryID, func() {
 		s, err := w.ops.JetStream(native.MailboxStream).Stream(testnats.Context(w.t), native.MailboxStream)
 		if err != nil {
 			w.t.Fatalf("read the restored %s: %v", native.MailboxStream, err)

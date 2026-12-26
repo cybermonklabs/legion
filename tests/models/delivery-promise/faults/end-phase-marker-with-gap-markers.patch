@@ -1,0 +1,22 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -344,7 +344,8 @@
+   def replacedMarkers(t: int, known: Set[int], before: int, kept: List[Item], lost: Set[int], through: int): List[Item] =
+     COPY_ORDER.foldl([], (acc, c) =>
+       if (not(registeredIn(known, c, before) and affectedBy(c, through))) acc
+-      else acc.append(newItem(c, "stream_replaced", 0, lostFor(c, kept, lost), t, now)))
++      else acc.append(newItem(c, "stream_replaced", 0, lostFor(c, kept, lost), t, now))
++        .append({ ...newItem(c, "register", registrationIn(known, c, before), Set(), t, now), rec: recoveryId + 1, tag: "end" }))
+ 
+   def lateReplacedMarker(t: int, i: int): List[Item] =
+     val e = src(i)
+@@ -514,7 +515,7 @@
+     val markers = cs.foldl([], (acc, c) =>
+       if (unresolvedAt(p, c, before)) acc
+       else acc.append({ ...newItem(c, "register", owedRegistration(p, c, before), Set(), t, now), rec: recoveryId, tag: "end" }))
+-    markers.select(w => not(heldInWindow(w))).concat(cs.foldl([], (acc, c) => acc.append(newItem(c, "rebuild_complete", 0, Set(), t, now))))
++    cs.foldl([], (acc, c) => acc.append(newItem(c, "rebuild_complete", 0, Set(), t, now)))
+ 
+   action rebuildStep(t: int): bool =
+     val p = proc(t)

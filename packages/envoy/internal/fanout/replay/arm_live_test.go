@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"slices"
 	"strconv"
@@ -135,7 +136,7 @@ func scanConfig(w *world, term int, clk *clocktest.Fake) scan.Config {
 			Projects: []string{projectP}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), Visibility: privateProjects{}, PassEvery: passEvery,
 		},
 		CheckpointEvery: receiveWait, LivenessEvery: beyondTheTrace, FenceRefreshEvery: beyondTheTrace,
-		RetryEvery: retryEvery, Clock: clk,
+		RetryEvery: retryEvery, Clock: clk, Logger: slog.New(slog.NewMultiHandler(&w.logs, slog.Default().Handler())),
 	}
 }
 
@@ -287,7 +288,14 @@ func (a *scanArm) contend(term int) error {
 	if a.w.fault != nil {
 		a.w.fault(term, proxy)
 	}
-	clk := clocktest.New(a.at)
+	at := a.at
+	if !a.w.clockFloor.IsZero() {
+		at = maxTime(at, a.w.clockFloor)
+		for _, previous := range a.clocks {
+			at = maxTime(at, previous.Now())
+		}
+	}
+	clk := clocktest.New(at)
 	a.clocks[term] = clk
 	cfg := scanConfig(a.w, term, clk)
 	cfg.Pinned = a.w.rig.KeepPinned(a.w.t, proxy.URL())
@@ -708,7 +716,14 @@ func (a *routerArm) contend(term int) error {
 	if a.w.fault != nil {
 		a.w.fault(term, proxy)
 	}
-	clk := clocktest.New(time.Now())
+	at := time.Now()
+	if !a.w.clockFloor.IsZero() {
+		at = maxTime(at, a.w.clockFloor)
+		for _, previous := range a.clocks {
+			at = maxTime(at, previous.Now())
+		}
+	}
+	clk := clocktest.New(at)
 	a.clocks[term] = clk
 	cfg := routerConfig(a.w, term, clk)
 	cfg.Pinned = a.w.rig.KeepPinned(a.w.t, proxy.URL())
@@ -1156,4 +1171,11 @@ func (a *routerArm) armTerm(term int) uint64 {
 
 func (a *routerArm) connections() []connection {
 	return append([]connection{a.rconn}, values(a.conns)...)
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return b
+	}
+	return a
 }

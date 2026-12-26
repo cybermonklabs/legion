@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -121,7 +122,9 @@ type world struct {
 	durable jetstream.ConsumerConfig
 	// fault arms a row's fault on a model term's storage proxy as the term's acquisition connects,
 	// before its first read through it; nil where the row has none.
-	fault func(term int, proxy *testnats.Proxy)
+	fault      func(term int, proxy *testnats.Proxy)
+	logs       logtest.Recorder
+	clockFloor time.Time
 }
 
 // startWorld makes a trace's world on r, which holds no stream, for an arm whose durable is
@@ -419,6 +422,37 @@ func (w *world) stateKey(key string) ([]byte, uint64, bool) {
 		return nil, 0, false
 	}
 	return msg.Data, msg.Sequence, true
+}
+
+func (w *world) checkpoint() (listenerwire.FanoutCheckpoint, uint64) {
+	w.t.Helper()
+	data, revision, ok := w.stateKey(listenerwire.CheckpointKey(0))
+	if !ok {
+		w.t.Fatal("partition 0 has no checkpoint")
+	}
+	checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](data)
+	if err != nil {
+		w.t.Fatalf("decode partition 0's checkpoint: %v", err)
+	}
+	return checkpoint, revision
+}
+
+func (w *world) points() map[string]bus.SubjectMessage {
+	w.t.Helper()
+	prefix := "$KV." + topology.FanoutStateBucket + "."
+	status, err := w.ops.Leader(stateStream).StreamStatus(testnats.Context(w.t), stateStream, prefix+"point.0.>")
+	if err != nil {
+		w.t.Fatalf("list partition 0's recovery points: %v", err)
+	}
+	points := make(map[string]bus.SubjectMessage, len(status.Subjects))
+	for subject := range status.Subjects {
+		msg, ok := w.last(stateStream, subject)
+		if !ok {
+			w.t.Fatalf("the listed recovery point %s is absent", subject)
+		}
+		points[strings.TrimPrefix(subject, prefix)] = msg
+	}
+	return points
 }
 
 // streamInfo is stream's information, read at its leader.

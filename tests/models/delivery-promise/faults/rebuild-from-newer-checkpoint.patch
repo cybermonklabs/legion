@@ -1,12 +1,12 @@
 diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -815,7 +815,7 @@
+@@ -920,7 +920,7 @@
      val cleared = CONTEXTS.mapBy(c => { ...client(c), live: [] })
      val written = markers.foldl((kept, cleared), (acc, w) =>
        (acc._1.append(w), acc._2.set(w.ctx, frame(acc._2.get(w.ctx), acc._1.length() + 1))))
 -    val from = rebuildFromCopy(kept)
 +    val from = fanout.cp.seq + 1
+     val cut = cutAt("streams", k, j)
      all {
-       restoreAllowed("streams"), k >= 0, k <= items.length(), j >= lastContextRecord, j <= stream.length(),
-       fenceAllowed(newestFence(fences) == { term: t, at: p.fence }), copyFenceAllowed(copyFence.at <= j), keepAllowed(k),
+       restoreAllowed(cut), k >= 0, k <= items.length(), j >= lastContextRecord, j <= stream.length(),

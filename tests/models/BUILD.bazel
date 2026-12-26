@@ -142,6 +142,13 @@ exports_files(
 )
 
 # keep
+filegroup(
+    name = "delivery_promise_rows",
+    srcs = glob(["delivery-promise/rows/*.qnt"]),
+    visibility = ["//packages/envoy/internal/fanout/replay:__pkg__"],
+)
+
+# keep
 exports_files(
     [
         "manifest.json",

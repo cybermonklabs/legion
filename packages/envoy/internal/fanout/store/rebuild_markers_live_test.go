@@ -3,11 +3,13 @@
 package store_test
 
 import (
+	"log/slog"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -48,17 +50,45 @@ func TestARebuildStoresTheEndPhaseMarkerOfARegistrationWhoseRecordAndMarkerAgedO
 // snapshot that keeps the original marker and its duplicate-window entry.
 func TestARebuildStoresANewEndPhaseMarkerWhereTheRestoreKeptTheRegistrationsMarker(t *testing.T) {
 	r := startRestoreRig(t)
-	a, aw := r.owner(t, 0, holderA)
+	a, aw, at := fixturePointOwner(t, r)
 	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1 := ctxN(1)
 	mailbox := mailboxOf(t, sid(0), c1)
+	initial := a.CopyFence().Seq
+	r.process(t, aArm, initial)
+	identity, err := aw.MailboxStreamID(testnats.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	covered := a.MailboxFence().Seq
+	checkpoint := listenerwire.FanoutCheckpoint{
+		SourceStreamID: r.streamID(t, bus.Stream), SourceSeq: initial,
+		MailboxStreamID: identity, CoveredCopySeq: &covered,
+	}
+	if err := a.Advance(testnats.Context(t), checkpoint, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Checkpoint(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	point := requireFixturePoint(t, r, 0, at, initial, covered)
 	r.register(t, aArm, c1, restoreTopic)
-	r.commit(t, a, aw, aArm.decided[len(aArm.decided)-1])
+	registered := aArm.decided[len(aArm.decided)-1]
+	if initial >= registered {
+		t.Fatalf("the initial point starts after %d, want it below the registration at %d", initial, registered)
+	}
+	commitRecoveryPoint(t, r, a, aw, registered)
+	point.requireOnly(t, r, 0)
 	const recovery = "restore-mailboxes-1"
-	r.restore(t, native.MailboxStream, r.snapshot(t, native.MailboxStream), "mailboxes-restored", recovery)
+	link := r.restore(t, native.MailboxStream, r.snapshot(t, native.MailboxStream), "mailboxes-restored", recovery)
 
-	_, bw := r.owner(t, 1, holderB)
-	r.recoverAndRebuild(t, bw, aArm.State())
+	var logs logtest.Recorder
+	cfg := config(0, holderB)
+	cfg.Logger = slog.New(&logs)
+	b, _, _ := r.acquire(t, 1, cfg)
+	bw := writerOf(t, b, 0)
+	rec, _ := r.recoverAndRebuild(t, bw, aArm.State())
+	point.requireRecovery(t, rec, &logs, link.RestoredThrough)
 	r.requireLog(t, mailbox,
 		native.MarkerRegistration, "gap "+native.GapKindStreamReplaced,
 		native.MarkerRegistration, native.MarkerRegistration, native.MarkerRebuildComplete)
