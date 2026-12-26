@@ -295,6 +295,7 @@ go_tagged_test(
     tools = [
         "bun",
         "codex",
+        "jj",
     ],
 )
 
