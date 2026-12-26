@@ -176,8 +176,15 @@ export function PhoneReadingView({
         setMenuFor(undefined);
       }
     };
+    const onFocus = (event: FocusEvent) => {
+      if (event.target instanceof HTMLTextAreaElement) setStripHiddenFor(undefined);
+    };
     element.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    return () => element.removeEventListener("scroll", onScroll, { capture: true });
+    element.addEventListener("focusin", onFocus);
+    return () => {
+      element.removeEventListener("scroll", onScroll, { capture: true });
+      element.removeEventListener("focusin", onFocus);
+    };
   }, [id, selectionShown]);
   const step = (go: ((event: Event) => void) | undefined) =>
     go === undefined
