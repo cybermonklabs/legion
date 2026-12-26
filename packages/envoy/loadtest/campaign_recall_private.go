@@ -84,7 +84,7 @@ for file in source/meaning-recall-check.md source/meaning-recall-check.sh source
 done`
 
 func (k kubeCampaignCluster) collectRecall(ctx context.Context, claim, dst string) (campaignRecallReceipt, error) {
-	r := campaignRecallReceipt{Claim: claim, Absent: true, Retention: "retained attempt PVC; local copy is disposable staging; evidence lifetime unresolved"}
+	r := campaignRecallReceipt{Claim: claim, Absent: true, Retention: "retained attempt PVC until root-recorded all-consumer last use and durable public records; local copy is disposable staging; explicit recall-dispose requires existing worker authorization and a later durable deletion receipt"}
 	if err := privateRecallOutsideRepo(dst, k.cfg.Repo); err != nil {
 		return r, err
 	}

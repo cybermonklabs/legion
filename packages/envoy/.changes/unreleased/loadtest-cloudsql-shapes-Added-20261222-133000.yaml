@@ -150,6 +150,11 @@ body: |-
   Prepared recall attempts bind the original A56 launcher, sources and executable identity to a
   standalone private evidence volume that ordinary teardown keeps; campaigns refuse real execution
   until its readers and lifetime are approved.
+  `loadgen recall-dispose` is an explicit existing-worker operation after root-recorded last use
+  across every consumer and durable public source, identity, digest and outcome records. It
+  checks the attempt and claim identities, refuses remaining claim users, fences deletion by UID
+  and resourceVersion, and journals confirmation and pending receipt publication separately.
+  It neither runs from ordinary cleanup nor removes the prepared-execution custody refusal.
   Copied comment lists keep their scope marks, the mix's write-target and 52,000-document fixtures
   build once or without per-row scope work, and campaign simulations run in parallel within their
   unchanged limits.

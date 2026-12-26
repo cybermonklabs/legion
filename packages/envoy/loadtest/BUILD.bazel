@@ -40,6 +40,7 @@ go_library(
         "backlog.go",
         "campaign.go",
         "campaign_plan.go",
+        "campaign_recall_disposition.go",
         "campaign_recall_prepared.go",
         "campaign_recall_private.go",
         "campaign_swap.go",
@@ -1895,6 +1896,15 @@ go_test(
     data = ["cluster/recall.sh"],
     embed = [":loadtest_lib"],
     deps = ["//packages/envoy/internal/testwait"],
+)
+
+# gazelle:exclude campaign_recall_disposition_test.go
+# keep
+go_test(
+    name = "loadtest_campaign_recall_disposition_test",
+    size = "small",
+    srcs = ["campaign_recall_disposition_test.go"],
+    embed = [":loadtest_lib"],
 )
 
 # gazelle:exclude campaign_recall_retention_test.go

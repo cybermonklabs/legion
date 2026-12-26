@@ -199,6 +199,8 @@ The three share one module, which pins their dependency versions, and one image;
   Job completion, ordinary run teardown and collection retries do not delete that volume.
   A bounded tokenless read-only collector uses the submitter's existing Kubernetes exec route; public results contain identities and collection receipts, not row-level evidence.
   Its reader authorization and evidence lifetime must be settled before an attempt starts; a digest or acceptance result does not replace the retained private bytes.
+  After recorded last use across all consumers, an existing authorized worker can dispose of exactly that attempt's volume only after its public source, identity, digest and non-private outcome records are durable outside it.
+  The explicit disposition command checks the original claim's UID and resourceVersion, refuses remaining pod or Job users, and journals deletion confirmation separately from durable receipt publication; it is never ordinary cleanup.
 
 ## Delegated credentials
 
