@@ -76,6 +76,9 @@ const fixture = (): Snapshot[] => {
     snapshot("TEST-7", at("19:00"), { priority: 0, resolvedPriority: 0 }),
     snapshot("TEST-8", at("16:00"), { priority: 2, resolvedPriority: 2 }),
     snapshot("TEST-13", at("16:00")),
+    // TEST-17 has no record at the cut: its only snapshot arrives after it, so it is unknown to
+    // every open-work figure, and the should-move claim does not count it as a missing priority.
+    snapshot("TEST-17", to + 60_000),
     snapshot("TEST-14", at("16:00"), { priority: 0, resolvedPriority: 0, status: "done" }),
     snapshot("TEST-16", at("16:00"), {
       priority: 0,
@@ -226,6 +229,19 @@ test("the card's claim is complete when every issue of the selection has a known
   const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(checkpoint) }));
   expect(work.claims.shouldMove).toMatchObject({ state: "complete", detail: null });
   expect(work.shouldMove.priorityUnknown).toBe(0);
+});
+
+test("an issue with no record at the cut is not counted as a missing priority", async () => {
+  using model = await overview(fixture());
+  const card = await model.card();
+  // TEST-13 has a record with no priority; TEST-17 has no record at the cut.
+  expect(card.priorityUnknown).toBe(1);
+  const unknown = model.db
+    .query<{ n: number }, []>(
+      "SELECT count(*) AS n FROM overview_work_snapshot WHERE issue_key = 'TEST-17' AND at <= ?"
+    )
+    .get(to);
+  expect(unknown?.n).toBe(0);
 });
 
 test("the wider unclaimed count holds the work that only the prerequisite and the checkpoint keep off the card", async () => {

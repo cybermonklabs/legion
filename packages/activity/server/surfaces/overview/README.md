@@ -67,6 +67,7 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 | Open-work counts and list | The work data is missing | The work data is older or still loading |
 | Completion series | The work data is missing | The work data is older or still loading; it counts the same issues as the header and the open-work counts |
 | Forecast | The work data is missing, so no date shows | The work data is older: its time stands beside the forecast |
+| Should move, does not | The work data is missing | The work data is older or still loading, or an issue of the selection has a record at the cut that carries no priority |
 | Any check-in or open-work figure of an experiment selection | Always: "Experiments have no issue records", never zero | Never |
 
 ## Open work
@@ -91,6 +92,21 @@ The test needs at least 20 finished issues, and at least 70% of the counted issu
 Otherwise the forecast says in one line, starting "No date:", why no date shows.
 The test reads only Dispatch's own records: an issue life has no receipt time, so it trains and tests nothing.
 
+## Should move, does not
+
+This card names the work the selection says is urgent and that nothing is moving.
+An issue is on it when, at the cut, the priority Dispatch resolved for it is critical (P0) or high (P1), its status is neither done nor closed, nobody holds a claim on it, no prerequisite of it is unfinished, and it has no record after the checkpoint.
+A prerequisite counts as unfinished unless its own record at the cut is done, so one whose state is not known still waits; a finished prerequisite does not keep its issue off the card.
+The card reads the claim, never the assignee: Dispatch keeps an assignee on nearly every issue, so the assignee says nothing about whether anyone is moving it.
+Critical work comes first, then high, and inside each the issue whose last change is oldest.
+The card states the count, and beside it the wider count of unclaimed critical and high work it selects from, so a reader sees that the list is a selection of it.
+The checkpoint is the request's `since`, else the start of the window; the page passes the checkpoint it shows elsewhere.
+An issue's priority is the one Dispatch resolved for it, which is its own, else that of the nearest issue above it that has one.
+Where a shown issue's own priority differs from the resolved one, the card says so in one line and keeps the resolved one.
+An issue known only from its issue life has no priority and no claim, so it is on no part of this card.
+The claim states how many issues of the selection have a record at the cut that carries no priority, since the list can miss them.
+An issue with no record at the cut has no priority either, and the open-work counts already state it as unknown, so the claim leaves it out.
+
 ## Read with an agent
 
 Read `/api/overview` with the same scope and window parameters as Timeline for the first page of open work and the selection's sessions.
@@ -102,6 +118,7 @@ The event cutoff comes from the selected window.
 The check-in's `observedAt` is the receipt cutoff of its Dispatch records, which is earlier while those records are behind; `pullsObservedAt` is the cutoff at which the pull requests and their holds were read, and a hold's age runs to it.
 Read each response's `claims`, keyed by figure in the shared coverage shape, before you read a figure or an empty section: a figure whose claim is unknown is null or empty.
 Read later pages from `/api/overview/checkin/page` and `/api/overview/work/page` with a section's `next` cursor and the same selection and cutoff.
+Read later pages of "Should move, does not" from `/api/overview/work/should-move/page` with `shouldMove.next` and the same `since`; on `/api/overview/work`, `since` sets the checkpoint that card reads staleness from.
 Continue a Not merged group with `section=notMerged` and its `reason`, and Done by issue with `section=doneByIssue`; a later page of either holds the rest of that list.
 A cursor carries the rank and key of the last row shown, and its list, selection, checkpoint and cutoffs.
 A cursor from another generation answers 409 `stale_generation`; one from another selection, list or group answers 400 `invalid_cursor`.
