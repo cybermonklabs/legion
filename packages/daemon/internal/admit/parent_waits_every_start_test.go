@@ -40,8 +40,13 @@ func pwAdmission(t *testing.T, cap int) *Admission {
 
 func pwApply(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) intake.Result {
 	t.Helper()
+	var engine intake.Handler = admission.engine
+	switch fact.(type) {
+	case intake.WaitNews, intake.WaitDue:
+		engine = admissionWorkflow{admission.engine, admission}
+	}
 	result, err := applyRankedFact(t, context.Background(), pool, source, id, fact,
-		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission)
+		blockers.NewMirror(record.NewStore(), testProject), engine, admission)
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}

@@ -51,20 +51,16 @@ func (r *outbox) startWaits(ctx context.Context, issue record.Issue, token claim
 	return waits, err
 }
 
-func (r *outbox) waitTimeCurrent(ctx context.Context, issue string, token claim.Token, id string) (bool, error) {
+func (r *outbox) waitTimeRun(ctx context.Context, issue string, token claim.Token, id string) (record.Run, bool, error) {
+	var run record.Run
 	var current bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		run, found, err := r.records.RunOfWait(ctx, tx, issue, id)
-		if err != nil || !found || run.Wait == nil || run.Claim != token || run.Wait.EndCause != "its time came" {
-			return err
-		}
 		standing, err := r.records.Issue(ctx, tx, issue)
 		if err != nil || standing == nil {
 			return err
 		}
-		cause, err := record.WaitEndCause(ctx, r.records, tx, *standing, run)
-		current = err == nil && cause == ""
+		run, current, err = record.WaitWakeRun(ctx, tx, r.records, *standing, token, id)
 		return err
 	})
-	return current, err
+	return run, current, err
 }

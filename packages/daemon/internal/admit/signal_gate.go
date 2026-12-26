@@ -15,10 +15,11 @@ func (a *Admission) UseSignals(read func(ctx context.Context, tx pgx.Tx, at time
 }
 
 type passGate struct {
-	p0Bound   *int
-	kind      signals.PassKind
-	bySignals bool
-	snapshot  signals.Snapshot
+	p0Bound        *int
+	kind           signals.PassKind
+	bySignals      bool
+	snapshot       signals.Snapshot
+	declaredReturn string
 }
 
 func (a *Admission) gateFor(ctx context.Context, tx pgx.Tx, kind signals.PassKind) (passGate, error) {

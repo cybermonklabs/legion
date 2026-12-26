@@ -23,6 +23,23 @@ func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t 
 	starts := r.takeStarts("a", "b")
 	waiter, asker := starts["a"].agent, starts["b"].agent
 
+	released := func() bool {
+		var marked bool
+		err := r.st.Pool().QueryRow(context.Background(),
+			`select released_for_wait_at is not null and not exists (select 1 from slots where issue = $1) from issues where key = $1`,
+			r.key).Scan(&marked)
+		return err == nil && marked
+	}
+	blocker := createUnhandedIssue(t, r.dispatch.base, r.cfg.Project, "An unfinished prerequisite")
+	var started, linked createdIssue
+	r.person(http.MethodPatch, "/api/v1/issues/"+blocker, map[string]any{"status": "in_progress"}, http.StatusOK, &started)
+	r.relayIssueEvent(blocker, "in_progress", "issue.updated", started)
+	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"blocked_by": []string{blocker}}, http.StatusOK, &linked)
+	r.relayIssueEvent(r.key, "in_progress", "issue.updated", linked)
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, released) {
+		t.Fatalf("%s still holds its admission slot after the link to %s, want it given back for the blocker\n%s", r.key, blocker, r.diagnose())
+	}
+
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{
 		ClaimToken: waiter.token, SessionID: waiter.session, Secret: waiter.secret, WaitingOn: "a check that runs for two hours",
 		WakeAt: time.Now().UTC().Add(2 * time.Hour).Format(time.RFC3339)}, false)
@@ -33,21 +50,16 @@ func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t 
 	asker.endTurn()
 	asker.waitState(supervise.StateIdle)
 
-	released := func() bool {
-		var marked bool
-		err := r.st.Pool().QueryRow(context.Background(),
-			`select released_for_wait_at is not null and not exists (select 1 from slots where issue = $1) from issues where key = $1`,
-			r.key).Scan(&marked)
-		return err == nil && marked
-	}
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, released) {
-		t.Fatalf("%s still holds its admission slot after a's agent declared its wait, want it given back for the wait: the premise of this test\n%s",
-			r.key, r.diagnose())
-	}
-	var pending int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from pending_task_deliveries where claim_token = $1`,
-		string(asker.token)).Scan(&pending); err != nil || pending != 0 {
-		t.Fatalf("b's claim holds %d pending deliveries (%v), want none: its first task's delivery was confirmed", pending, err)
+	testwait.Until(t, "the retirement of b's first delivery", func() (int, bool) {
+		var pending int
+		if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from pending_task_deliveries where claim_token = $1`,
+			string(asker.token)).Scan(&pending); err != nil {
+			t.Fatalf("read b's pending deliveries: %v", err)
+		}
+		return pending, pending == 0
+	})
+	if !released() {
+		t.Fatalf("%s took a slot while %s still blocks it", r.key, blocker)
 	}
 
 	ask := func(c *stepClaimant) api.ClaimTaskResponse {
@@ -65,7 +77,7 @@ func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t 
 	}
 	answer := ask(asker)
 	if answer.Task == "" || answer.DeliveryID != "" {
-		t.Fatalf("the ask of b's agent, idle with its step open and no task, while a's wait gave %s's slot back, was answered %+v: "+
+		t.Fatalf("the ask of b's agent, idle with its step open and no task, while a waits and %s holds no slot, was answered %+v: "+
 			"want the resume task of b's step and no delivery id", r.key, answer)
 	}
 	if step, ok := taskStepOf(shimwire.Prompt{Message: answer.Task}); !ok || step.task != "b" || step.place != 1 || step.phase != string(phase.Implementing) {

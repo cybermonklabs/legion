@@ -22,21 +22,13 @@ func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.No
 		if err != nil || stored == nil {
 			return err
 		}
-		runs, err = ownerStepRunsIn(ctx, tx, r.records, *stored, step)
+		runs, err = record.OwnerStepRuns(ctx, tx, r.records, *stored, step)
 		return err
 	})
 	if err != nil {
 		return false, fmt.Errorf("read whether the run of %s's owner-step still runs: %w", issue, err)
 	}
 	return runs, nil
-}
-
-func ownerStepRunsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, step record.NoticeStep) (bool, error) {
-	if issue.Hold != nil {
-		return false, nil
-	}
-	run, ran, err := records.RunOfNotice(ctx, tx, issue.Key, step)
-	return err == nil && ran && run.Mark == record.RunOpen, err
 }
 
 func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, told supervise.Claim, recipient string) error {

@@ -12,8 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject string, before, next composed.WorkflowState,
@@ -133,6 +135,25 @@ type StepEntryRepair struct {
 	Fresh        bool
 	Reason       string
 	NoLegacySend bool
+}
+
+func StepRepairCandidate(run *record.Run, held record.RoleRun, root record.Issue) StepEntryCandidate {
+	c := held.Claim
+	checkLoss := (c == nil || c.State == supervise.StateFailed || c.State == supervise.StateQueued) &&
+		record.OwedEntry(held, root, run.Role, run.Entry.Entry)
+	return StepEntryCandidate{Run: run, CheckLoss: checkLoss}
+}
+
+func CanRepairStepEntry(run record.Run, held record.RoleRun, issue, root record.Issue, current phase.Phase, repair StepEntryRepair) bool {
+	c := held.Claim
+	if repair.NoLegacySend {
+		return false
+	}
+	if repair.Ref.Episode != 0 {
+		return true
+	}
+	return record.OwedEntry(held, root, run.Role, run.Entry.Entry) &&
+		(c == nil || c.Pending == nil || !c.Pending.StillWorked(issue.GenerationOf("start", run.Role), current, c.State))
 }
 
 type stepEntryKey struct {
