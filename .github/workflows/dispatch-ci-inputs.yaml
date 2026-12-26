@@ -113,142 +113,125 @@ jobs:
 
 
         def configured_ids(row):
+            label = row['id']['targetConfigured']['label']
             return [child['targetCompleted']['configuration']['id']
-                    for child in row.get('children', []) if 'targetCompleted' in child]
+                    for child in row.get('children', [])
+                    if child.get('targetCompleted', {}).get('label') == label and
+                    not child['targetCompleted'].get('aspect')]
+
+
+        def expanded_labels(row):
+            return [child['targetConfigured']['label'] for child in row.get('children', [])
+                    if 'targetConfigured' in child and not child['targetConfigured'].get('aspect')]
+
+
+        def native_filters(is_test):
+            if is_test:
+                return ['--build_tests_only', '--test_tag_filters=-manual', '--test_size_filters=small',
+                        '--test_timeout=60,300,900,4200']
+            return ['--build_tag_filters=-manual']
 
 
         def inventory_read(path, source, is_test, process_status, errors):
-            patterns, metadata, finishes, terminal, metrics = [], [], [], [], []
-            configured, result = {}, {}
-            no_build = False
-            with path.open() as stream:
-                for line in stream:
-                    row = json.loads(line)
-                    ident = row['id']
-                    if row.get('lastMessage'):
-                        terminal.append(ident)
-                    if 'optionsParsed' in row:
-                        no_build = '--nobuild' in row['optionsParsed']['cmdLine']
-                    if 'buildMetrics' in row:
-                        metrics.append(row['buildMetrics']['actionSummary'])
-                    if 'pattern' in ident:
-                        if 'expanded' not in row or ident['pattern']['pattern'] != ['//...']:
-                            raise ValueError('native inventory did not analyze the original //... pattern')
-                        patterns.append([child['targetConfigured']['label'] for child in row['children']])
-                    if 'configured' in row:
-                        label = ident['targetConfigured']['label']
-                        if label in configured or not re.fullmatch(r'//[^\s]*:[^\s]+', label):
-                            raise ValueError(f'duplicate or unrepresentable label in native inventory: {label}')
-                        configured[label] = (configured_ids(row), row['configured'])
-                    if 'targetCompleted' in ident:
-                        key = ident['targetCompleted']
-                        identity = (key['label'], key['configuration']['id'])
-                        if identity in result:
-                            raise ValueError(f'duplicate native inventory status: {identity}')
-                        result[identity] = row.get('aborted', {}).get('reason')
-                    if 'buildMetadata' in row:
-                        metadata.append(row['buildMetadata'].get('metadata', {}).get('COMMIT_SHA'))
-                    if 'finished' in row:
-                        finishes.append(row['finished']['exitCode']['name'])
-                    if row.keys() & {'completed', 'action', 'testResult', 'testSummary'}:
-                        raise ValueError('execution/result event in analysis-only inventory')
-            # Bazel 8.9's test command analyzes but exits 1 for --nobuild, after reporting
-            # NO_BUILD for eligible test configurations. Refuse other errors or incomplete streams.
-            expected_error = ["ERROR: Couldn't start the build. Unable to run tests"] if is_test else []
-            if (process_status != int(is_test) or errors != expected_error or
-                    finishes != (['BUILD_FAILURE'] if is_test else ['SUCCESS']) or
-                    metadata != [source] or not no_build or len(terminal) != 1 or len(metrics) != 1 or
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            patterns = [row for row in rows if 'pattern' in row['id']]
+            starts = [row['started']['command'] for row in rows if 'started' in row]
+            options = [row['optionsParsed']['cmdLine'] for row in rows if 'optionsParsed' in row]
+            metadata = [row['buildMetadata'].get('metadata', {}).get('COMMIT_SHA')
+                        for row in rows if 'buildMetadata' in row]
+            finishes = [row['finished']['exitCode']['name'] for row in rows if 'finished' in row]
+            metrics = [row['buildMetrics']['actionSummary'] for row in rows if 'buildMetrics' in row]
+            wanted = {'--noanalyze', '--nobuild', '--skip_incompatible_explicit_targets', *native_filters(is_test)}
+            if (process_status != 0 or errors or starts != ['build'] or metadata != [source] or
+                    finishes != ['SUCCESS'] or len(options) != 1 or not wanted <= set(options[0]) or
+                    {'--analyze', '--build'} & set(options[0]) or len(patterns) != 1 or
+                    patterns[0]['id']['pattern']['pattern'] != ['//...'] or 'expanded' not in patterns[0] or
+                    not rows[-1].get('lastMessage') or len(metrics) != 1 or
                     int(metrics[0].get('actionsExecuted', 0)) != 0 or
-                    len(patterns) != 1 or not configured or len(patterns[0]) != len(configured) or
-                    set(patterns[0]) != configured.keys()):
-                raise ValueError(f'incomplete or unsuccessful native inventory: {path.name}')
-            obligations = {}
-            for label, (ids, attrs) in configured.items():
-                if not ids or len(set(ids)) != len(ids):
-                    raise ValueError(f'no unique configurations for {label}')
-                if is_test and (attrs.get('testSize') != 'SMALL' or 'manual' in attrs.get('tag', [])):
-                    raise ValueError(f'non-small or manual test escaped native filtering: {label}')
-                obligations[label] = {cfg: result.pop((label, cfg), None) for cfg in ids}
-                if any(status not in {'NO_BUILD', 'SKIPPED'} for status in obligations[label].values()):
-                    raise ValueError(f'unobserved configuration in native inventory: {label}')
-            if result:
-                raise ValueError('native completion keys do not belong to the configured roots')
-            return obligations
+                    any(row.keys() & {'configured', 'completed', 'action', 'testResult', 'testSummary'} or
+                        row['id'].keys() & {'targetCompleted', 'patternSkipped'} for row in rows)):
+                raise ValueError(f'incomplete, wrong-source, or non-loading native roster: {path.name}')
+            labels = expanded_labels(patterns[0])
+            outcomes = [row for row in rows if 'targetConfigured' in row['id']]
+            if (not labels or len(labels) != len(set(labels)) or
+                    any(not re.fullmatch(r'//[^\s]*:[^\s]+', label) for label in labels) or
+                    len(outcomes) != len(labels) or {row['id']['targetConfigured']['label'] for row in outcomes} != set(labels) or
+                    any(row.get('aborted', {}).get('reason') != 'NO_ANALYZE' for row in outcomes)):
+                raise ValueError(f'incomplete or ambiguous label expansion: {path.name}')
+            return label_order(labels)
 
 
-        def partition(directory, part, builds, selected_tests):
-            labels = label_order(builds)
-            # Index i belongs to floor(2*i/len(labels)); for odd counts, the first range has one more.
-            midpoint = (len(labels) + 1) // 2
-            if len(labels) < 2 or part not in (0, 1):
-                raise ValueError('missing build population or unexpected part')
-            boundary = labels[midpoint].encode()
-            assigned = labels[:midpoint] if part == 0 else labels[midpoint:]
-            runnable_tests = {label: ids for label, ids in selected_tests.items() if 'NO_BUILD' in ids.values()}
-            tests = [label for label in label_order(runnable_tests) if (label.encode() >= boundary) == bool(part)]
-            if not tests:
-                raise ValueError('no runnable small tests this part')
-            (directory / 'build.part').write_text(list_text(assigned))
-            (directory / 'small.part').write_text(list_text(tests))
-            write_json(directory / 'part.json', dict(build={label: builds[label] for label in assigned},
-                                                    test={label: runnable_tests[label] for label in tests}))
+        def expected_parts(full):
+            builds, small = full['build'], full['test']
+            if (len(builds) < 2 or not small or builds != label_order(set(builds)) or
+                    small != label_order(set(small))):
+                raise ValueError('missing or ambiguous native roster')
+            # Index i belongs to floor(2*i/len(builds)); for odd counts, part 0 has one more.
+            midpoint = (len(builds) + 1) // 2
+            boundary = builds[midpoint].encode()
+            return [dict(build=assigned, test=[label for label in small if (label.encode() >= boundary) == bool(part)])
+                    for part, assigned in enumerate((builds[:midpoint], builds[midpoint:]))]
 
 
-        def check_partition(full, parts):
-            builds, tests = full['build'], full['test']
-            labels = label_order(builds)
-            midpoint = (len(labels) + 1) // 2
-            if len(labels) < 2 or len(parts) != 2 or not tests:
-                raise ValueError('missing native inventory or worker')
-            boundary = labels[midpoint].encode()
-            for part, assigned in enumerate((labels[:midpoint], labels[midpoint:])):
-                expected_tests = {label: ids for label, ids in tests.items()
-                                  if 'NO_BUILD' in ids.values() and (label.encode() >= boundary) == bool(part)}
-                if parts[part] != dict(build={label: builds[label] for label in assigned}, test=expected_tests):
-                    raise ValueError(f'part {part} is missing, duplicated, extra, wrong configuration, or skipped selected tests')
+        def check_partition(full, parts, historical_build_sha):
+            if digest(full['build']) != historical_build_sha:
+                raise ValueError('native build labels differ from the historical label digest')
+            expected = expected_parts(full)
+            if len(parts) != 2:
+                raise ValueError('missing or duplicate worker')
+            if parts != expected:
+                raise ValueError('a worker range has missing, duplicate, misplaced, or extra labels')
 
 
         def inventory(directory, source, part, bazel, flags):
+            if part not in (0, 1):
+                raise ValueError('unexpected worker')
             pattern = f'--target_pattern_file={directory / "selected-patterns.txt"}'
-            cases = (
-                ('build', ['--build_tag_filters=-manual']),
-                ('test', ['--build_tests_only', '--test_tag_filters=-manual', '--test_size_filters=small',
-                          '--test_timeout=60,300,900,4200']),
-            )
             inventories = {}
-            # Keep the unpartitioned analysis's extracted outputs and server separate from measured builds.
-            with tempfile.TemporaryDirectory(prefix='unpartitioned-analysis-', dir=os.environ['RUNNER_TEMP']) as scratch:
-                for command, filters in cases:
-                    is_test = command == 'test'
-                    bep = directory / f'{command}-analysis.json'
-                    log = directory / f'{command}-analysis.log'
+            # Load the pattern without computing any target configurations. Keep even incompatible labels.
+            with tempfile.TemporaryDirectory(prefix='unpartitioned-loading-', dir=os.environ['RUNNER_TEMP']) as scratch:
+                for key in ('build', 'test'):
+                    is_test = key == 'test'
+                    bep = directory / f'{key}-loading.json'
+                    log = directory / f'{key}-loading.log'
                     argv = ['timeout', '--kill-after=5s', '300s', bazel, '--batch', f'--output_base={scratch}/out',
-                            command, *flags, pattern, *filters, '--nobuild', f'--build_event_json_file={bep}']
-                    write_json(directory / f'{command}-analysis-argv.json', argv)
+                            'build', *flags, pattern, *native_filters(is_test), '--noanalyze', '--nobuild',
+                            f'--build_event_json_file={bep}']
+                    write_json(directory / f'{key}-loading-argv.json', argv)
                     with log.open('w') as stream:
                         status = subprocess.run(argv, stdout=stream, stderr=subprocess.STDOUT, check=False).returncode
-                    (directory / f'{command}-analysis-exit').write_text(f'{status}\n')
+                    (directory / f'{key}-loading-exit').write_text(f'{status}\n')
                     errors = [line for line in log.read_text().splitlines() if line.startswith('ERROR:')]
-                    inventories[command] = inventory_read(bep, source, is_test, status, errors)
+                    inventories[key] = inventory_read(bep, source, is_test, status, errors)
             write_json(directory / 'native.json', inventories)
-            partition(directory, part, inventories['build'], inventories['test'])
-            manifest = json.loads((directory / 'part.json').read_text())
+            manifest = expected_parts(inventories)[part]
             for key, variable in [('build', 'HISTORICAL_BUILD_LABEL_SHA256'), ('test', 'HISTORICAL_SMALL_CANDIDATE_SHA256')]:
                 native_sha = digest(inventories[key])
                 historic_sha = os.environ[variable]
                 print(f'{key}: native labels={len(inventories[key])} native_sha256={native_sha}; '
                       f'part labels={len(manifest[key])} part_sha256={digest(manifest[key])}; '
                       f'historical advertised-label sha256={historic_sha} matches={native_sha == historic_sha}')
+                # The historical build advertised a full roster. It never ran tests, so its
+                # small-candidate digest is diagnostic, not an execution roster.
+                if key == 'build' and native_sha != historic_sha:
+                    raise ValueError('native build labels differ from the historical label digest')
+            if not manifest['test']:
+                raise ValueError('no native small test candidates in this range')
+            (directory / 'build.part').write_text(list_text(manifest['build']))
+            (directory / 'small.part').write_text(list_text(manifest['test']))
+            write_json(directory / 'part.json', manifest)
 
 
         def summary(path, expected, source, is_test):
             counts = collections.Counter()
             configured = {}
+            configurations = set()
             completed = {}
             skipped = set()
             announced = []
             status = []
             metadata = []
+            commands = []
             tests = {}
             attempts = collections.Counter()
             result_labels = set()
@@ -268,24 +251,32 @@ jobs:
                         key = ident[kind]
                         counts[kind] += 1
                         final_events += bool(row.get('lastMessage'))
+                        if kind == 'started':
+                            commands.append(row['started']['command'])
                         if kind == 'buildMetrics':
                             actions_executed = row['buildMetrics'].get('actionSummary')
                         if kind == 'buildMetadata':
                             metadata.append(row['buildMetadata']['metadata']['COMMIT_SHA'])
                         if kind == 'pattern' and 'expanded' in row:
-                            announced = [child['targetConfigured']['label'] for child in row.get('children', [])
-                                         if 'targetConfigured' in child]
+                            announced = expanded_labels(row)
+                        if kind == 'configuration':
+                            configurations.add(key['id'])
                         if 'configured' in row and not key.get('aspect'):
-                            if key['label'] in configured:
+                            ids = configured_ids(row)
+                            if key['label'] in configured or not ids or len(ids) != len(set(ids)):
                                 malformed = True
-                            configured[key['label']] = set(configured_ids(row))
-                        if 'completed' in row and not key.get('aspect'):
+                            if is_test and row['configured'].get('testSize') != 'SMALL':
+                                malformed = True
+                            configured[key['label']] = set(ids)
+                        if kind == 'targetCompleted' and not key.get('aspect'):
                             identity = (key['label'], key['configuration']['id'])
-                            if identity in completed:
+                            if identity in completed or identity in skipped:
                                 malformed = True
-                            completed[identity] = row['completed'].get('success', False)
-                        if kind == 'targetCompleted' and row.get('aborted', {}).get('reason') == 'SKIPPED':
-                            skipped.add((key['label'], key['configuration']['id']))
+                            if 'completed' in row:
+                                completed[identity] = row['completed'].get('success', False)
+                            elif row.get('aborted') == {'reason': 'SKIPPED',
+                                                       'description': f"Target {key['label']} build was skipped."}:
+                                skipped.add(identity)
                         if 'testSummary' in row:
                             identity = (key['label'], key['configuration']['id'])
                             if identity in tests:
@@ -299,33 +290,30 @@ jobs:
                             attempts[(result.get('status', 'UNKNOWN'), cache)] += 1
                         if 'finished' in row:
                             status.append(row['finished'].get('exitCode', {}).get('name', 'UNKNOWN'))
-            selected = set(announced)
-            missing = (expected.keys() - selected) | (expected.keys() - configured.keys())
-            extra = (selected | configured.keys()) - expected.keys()
-            expected_completed = {(label, cfg) for label, ids in expected.items() for cfg, state in ids.items()
-                                  if state == 'NO_BUILD'}
-            expected_skipped = {(label, cfg) for label, ids in expected.items() for cfg, state in ids.items()
-                                if state == 'SKIPPED'}
-            wrong_configs = sorted(label for label in expected.keys() & configured.keys()
-                                   if set(expected[label]) != configured[label])
-            incomplete = sorted(expected_completed - completed.keys())
+            expected_set, selected = set(expected), set(announced)
+            missing = (expected_set - selected) | (expected_set - configured.keys())
+            extra = (selected | configured.keys()) - expected_set
+            obligations = {(label, cfg) for label, ids in configured.items() for cfg in ids}
+            wrong_configs = sorted({label for label, cfg in obligations if cfg != 'none' and cfg not in configurations})
+            incomplete = sorted(obligations - (completed.keys() | skipped))
             failures = sorted(key for key, value in completed.items() if not value)
-            wrong_completion = sorted(completed.keys() - expected_completed)
-            wrong_skip = sorted(skipped ^ expected_skipped)
-            missing_tests = sorted(expected_completed - (tests.keys() & result_labels)) if is_test else []
-            extra_tests = sorted((tests.keys() | result_labels) - expected_completed) if is_test else []
+            wrong_completion = sorted(completed.keys() - obligations)
+            wrong_skip = sorted(skipped - obligations)
+            expected_tests = obligations - skipped if is_test else set()
+            missing_tests = sorted(expected_tests - (tests.keys() & result_labels))
+            extra_tests = sorted((tests.keys() | result_labels) - expected_tests)
             bad_tests = [(key, val) for key, val in sorted(tests.items()) if val != 'PASSED']
             source_ok = metadata == [source]
-            actions_known = False
-            if isinstance(actions_executed, dict) and counts['buildMetrics'] == 1:
-                actions_known = str(actions_executed.get('actionsExecuted', '')).isdecimal()
+            actions_known = (isinstance(actions_executed, dict) and counts['buildMetrics'] == 1 and
+                             str(actions_executed.get('actionsExecuted', '')).isdecimal())
             good = (bool(expected) and not malformed and not missing and not extra and not incomplete and
                     not failures and not wrong_configs and not wrong_completion and not wrong_skip and
                     not missing_tests and not extra_tests and not bad_tests and final_events == 1 and
                     status == ['SUCCESS'] and source_ok and counts['pattern'] == 1 and actions_known and
-                    len(announced) == len(expected))
+                    commands == ['test' if is_test else 'build'] and len(announced) == len(expected))
             return dict(qualifies=good, finish=status or ['UNKNOWN'], source_ok=source_ok, metadata=metadata,
                         malformed=malformed, expected=len(expected), selected=len(announced),
+                        configured_obligations=len(obligations), successful_configurations=sum(completed.values()),
                         counts=dict(counts), missing_labels=sorted(missing), extra_labels=sorted(extra),
                         wrong_configs=wrong_configs, wrong_completion=wrong_completion, wrong_skip=wrong_skip,
                         incomplete=incomplete, failures=failures, observed_skips=sorted(skipped),
@@ -696,7 +684,7 @@ jobs:
         net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
         echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
     - wait: free-disk
-    - name: Inventory the exact unpartitioned configuration without executing actions
+    - name: Load the whole native target roster before partition analysis
       timeout-minutes: 12
       run: |
         set -euo pipefail
