@@ -60,5 +60,6 @@ required_cases_check = rule(
             allow_single_file = True,
         ),
     },
-    doc = "A Go test's check that its declared cases passed, in a run no test-name filter narrowed.",
+    doc = "A Go test's check that its declared cases passed, in a run narrowed by no " +
+          "test-name filter but a -test.skip that lists other whole tests of the binary.",
 )
