@@ -1075,7 +1075,7 @@ test.each([
 test("the wire guard refuses a body request while metadata is held", async () => {
   const requested = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const { result, served, refused } = recordedCommand("dispatch_doc_read", {
+  const { result: heldRead, served, refused } = recordedCommand("dispatch_doc_read", {
     reply: (path) => {
       if (path !== metadata) return undefined;
       requested.resolve();
@@ -1097,7 +1097,7 @@ test("the wire guard refuses a body request while metadata is held", async () =>
       await selecting;
     },
   });
-  await expect(result).rejects.toThrow(`Document selection wire guard refused: GET ${body}`);
+  await expect(heldRead).rejects.toThrow(`Document selection wire guard refused: GET ${body}`);
   expect(refused).toEqual([`GET ${body}`]);
   expect(served.slice(0, 2)).toEqual([`GET ${metadata}`, `GET ${metadata}`]);
   expect(served).toContain(`GET ${body}`);

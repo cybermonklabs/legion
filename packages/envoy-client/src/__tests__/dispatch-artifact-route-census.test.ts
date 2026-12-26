@@ -615,13 +615,14 @@ const allowances: Allowances = {
   },
   [`${clientTests}dispatch-document-selection-boundary.test.ts`]: {
     reason:
-      "The wire-guard test sends exact-ID positives and wrong-ID, body-read and DELETE controls to its recording fixture.",
+      "The recording HTTP fixture alone serves exact-ID reads and receives deliberately premature, wrong-ID and DELETE controls.",
     scopes: {
-      "{ result, served, events, refused }.beforeResolve": [
+      "{ result, served, refused }.beforeResolve": [
         "client.readRoute(`${path}?include=text`)",
         "client.readRoute(body)",
         'client.sendRoute("DELETE", metadata)',
       ],
+      "{ result: heldRead, served, refused }.beforeResolve": ["client.readRoute(body)"],
       "{ result, refused }.beforeResolve": ["client.readRoute(path)"],
       "{ result, refused, served }.beforeResolve": ["client.readRoute(path)"],
       "<module>": ["client.readRoute(`/api/v1/artifacts/${raw}/text`)"],
