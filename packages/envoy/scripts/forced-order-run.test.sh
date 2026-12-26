@@ -235,9 +235,16 @@ check "the failed case's own output is in the log" "$(contains "$out" '^TestForc
 check "the other case passes" "$(contains "$out" '^TestForcedOrderA: ok example.com/mod/pkg$')"
 
 echo "case: a case whose events do not all reach the log fails, naming the writer that failed"
-mkdir -p "$work/badtee"
+mkdir -p "$work/badtee" "$work/failingtee"
 printf '#!/usr/bin/env bash\ncat >/dev/null\nexit 3\n' >"$work/badtee/tee"
 chmod +x "$work/badtee/tee"
+real_tee=$(command -v tee)
+cat >"$work/failingtee/tee" <<'BAD'
+#!/usr/bin/env bash
+"$REAL_TEE" "$@" || exit
+exit 3
+BAD
+chmod +x "$work/failingtee/tee"
 start - "$(in_a_minute)" FAKE_TESTS=TestForcedOrderA PATH="$work/badtee:$PATH"
 finish
 check "it exits 1" "$(is "$status" 1)"
@@ -291,10 +298,10 @@ for fault in exit term refuse; do
 done
 
 for matrix in - TestForcedOrderA; do
-  for fault in pass native-fail test2json tee exit term missing-pass; do
-    echo "case: $matrix preserves $fault context when the verdict writer keeps refusing"
+  for fault in pass native-fail test2json tee exit term missing-pass test2json-exit test2json-tee tee-exit test2json-tee-exit; do
     runner_test2json=test2json
-    fault_env=(FAKE_TESTS=TestForcedOrderA REAL_OUTPUT="$output" REFUSE_VERDICTS=1)
+    fault_env=(FAKE_TESTS=TestForcedOrderA REAL_OUTPUT="$output")
+    reports=(1)
     cause=
     case $fault in
       native-fail) fault_env+=(FAKE_FAILING=TestForcedOrderA); cause='test process exited 1' ;;
@@ -306,28 +313,69 @@ for matrix in - TestForcedOrderA; do
       exit) fault_env+=(WRITER_FAULT=exit); cause='forced-order-output exited 23' ;;
       term) fault_env+=(WRITER_FAULT=term); cause='forced-order-output exited 143' ;;
       missing-pass) fault_env+=(FAKE_VERDICT_NAME=TestForcedOrderOther); cause='TestForcedOrderA did not pass' ;;
+      test2json-exit|test2json-tee|tee-exit|test2json-tee-exit)
+        reports=(0 1)
+        case $fault in
+          test2json-exit) cause='forced-order-output exited 23.*test process exited 11' ;;
+          test2json-tee) cause='tee exited 3.*test process exited 11' ;;
+          tee-exit) cause='forced-order-output exited 23.*tee exited 3' ;;
+          test2json-tee-exit) cause='forced-order-output exited 23.*tee exited 3.*test process exited 11' ;;
+        esac
+        if [[ $fault == test2json-* ]]; then
+          runner_test2json=failing-test2json
+          fault_env+=(REAL_TEST2JSON="$test2json")
+        fi
+        if [[ $fault == *tee* ]]; then
+          fault_env+=(PATH="$work/failingtee:$PATH" REAL_TEE="$real_tee")
+        fi
+        if [[ $fault == *exit ]]; then
+          fault_env+=(WRITER_FAULT=exit)
+        fi ;;
     esac
-    start "$matrix" "$(in_a_minute)" "${fault_env[@]}"
-    finish
-    check "$matrix $fault: the run fails" "$(is "$status" 1)"
-    check "$matrix $fault: fallback names package, case and verdict writer 17" \
-      "$(contains "$out" '^TestForcedOrderA: FAIL example.com/mod/pkg .*forced-order-output exited 17 while writing a log line')"
-    if [[ -n $cause ]]; then
-      check "$matrix $fault: the original failure survives before verdict writer 17" \
-        "$(contains "$out" "^TestForcedOrderA: FAIL example.com/mod/pkg .*$cause.*forced-order-output exited 17 while writing a log line")"
-    fi
-    check "$matrix $fault: no refused case ok is replayed" \
-      "$(is "$(contains "$out" '^\(TestForcedOrderA: \)\?ok example.com/mod/pkg$')" false)"
-    case $fault in
-      pass|test2json|exit|term)
-        check "$matrix $fault: the case's native PASS remains visible" \
-          "$(contains "$out" '--- PASS: TestForcedOrderA (0.00s)')" ;;
-      native-fail)
-        check "$matrix $fault: the case's native failure remains visible" \
-          "$(contains "$out" '--- FAIL: TestForcedOrderA (0.00s)')" ;;
-    esac
-    check "$matrix $fault: the native case executed and finished" \
-      "$([[ -e "$work/fake/started-pkg-TestForcedOrderA" && -e "$work/fake/finished-pkg-TestForcedOrderA" ]] && echo true || echo false)"
+    for refuse_verdict in "${reports[@]}"; do
+      echo "case: $matrix preserves $fault context with verdict refusal $refuse_verdict"
+      start "$matrix" "$(in_a_minute)" "${fault_env[@]}" REFUSE_VERDICTS="$refuse_verdict"
+      finish
+      check "$matrix $fault: the run fails" "$(is "$status" 1)"
+      if (( refuse_verdict )); then
+        check "$matrix $fault: fallback names package, case and verdict writer 17" \
+          "$(contains "$out" '^TestForcedOrderA: FAIL example.com/mod/pkg .*forced-order-output exited 17 while writing a log line')"
+        if [[ -n $cause ]]; then
+          check "$matrix $fault: the original failure survives before verdict writer 17" \
+            "$(contains "$out" "^TestForcedOrderA: FAIL example.com/mod/pkg .*$cause.*forced-order-output exited 17 while writing a log line")"
+        fi
+      else
+        prefix=
+        [[ $matrix != - ]] || prefix='TestForcedOrderA: '
+        check "$matrix $fault: the verdict names the package, case and every stage failure in order" \
+          "$(contains "$out" "^${prefix}FAIL example.com/mod/pkg (TestForcedOrderA.*$cause)$")"
+        check "$matrix $fault: no reporting failure is invented" \
+          "$(is "$(contains "$out" 'while writing a log line')" false)"
+      fi
+      case $fault in
+        test2json-exit)
+          check "$matrix $fault: successful tee contributes no failure" \
+            "$(is "$(contains "$out" 'tee exited ')" false)" ;;
+        test2json-tee)
+          check "$matrix $fault: successful renderer contributes no failure" \
+            "$(is "$(contains "$out" 'output did not all reach the log: forced-order-output exited ')" false)" ;;
+        tee-exit)
+          check "$matrix $fault: successful test process contributes no failure" \
+            "$(is "$(contains "$out" 'test process exited ')" false)" ;;
+      esac
+      check "$matrix $fault: no refused case ok is replayed" \
+        "$(is "$(contains "$out" '^\(TestForcedOrderA: \)\?ok example.com/mod/pkg$')" false)"
+      case $fault in
+        pass|test2json|exit|term|test2json-exit|test2json-tee|tee-exit|test2json-tee-exit)
+          check "$matrix $fault: the case's native PASS remains visible" \
+            "$(contains "$out" '--- PASS: TestForcedOrderA (0.00s)')" ;;
+        native-fail)
+          check "$matrix $fault: the case's native failure remains visible" \
+            "$(contains "$out" '--- FAIL: TestForcedOrderA (0.00s)')" ;;
+      esac
+      check "$matrix $fault: the native case executed and finished" \
+        "$([[ -e "$work/fake/started-pkg-TestForcedOrderA" && -e "$work/fake/finished-pkg-TestForcedOrderA" ]] && echo true || echo false)"
+    done
   done
 done
 runner_test2json=test2json

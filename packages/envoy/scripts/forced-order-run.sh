@@ -61,7 +61,7 @@ list_tests() (
 )
 
 run_case() {
-  local path=$1 binary=$2 name=$3 prefix=$4 events verdict fallback status=1 pipeline=(0 0 0)
+  local path=$1 binary=$2 name=$3 prefix=$4 events verdict fallback failures= status=1 pipeline=(0 0 0)
   events=$(mktemp "$events_dir/$name.XXXXXX.jsonl")
   (
     cd "$root/$module/$path" || exit
@@ -71,11 +71,16 @@ run_case() {
       -test.timeout "${GO_TEST_TIMEOUT:-10m}" -test.run "^${name}$"
   ) | tee "$events" | "$output" -lock "$log_lock" -prefix "$prefix" || pipeline=("${PIPESTATUS[@]}")
   if (( pipeline[2] != 0 )); then
-    verdict="FAIL $import_prefix/$path ($name's output did not all reach the log: forced-order-output exited ${pipeline[2]})"
-  elif (( pipeline[1] != 0 )); then
-    verdict="FAIL $import_prefix/$path ($name's events did not all reach the log: tee exited ${pipeline[1]})"
-  elif (( pipeline[0] != 0 )); then
-    verdict="FAIL $import_prefix/$path (test process exited ${pipeline[0]})"
+    failures="$name's output did not all reach the log: forced-order-output exited ${pipeline[2]}"
+  fi
+  if (( pipeline[1] != 0 )); then
+    failures+="${failures:+; }$name's events did not all reach the log: tee exited ${pipeline[1]}"
+  fi
+  if (( pipeline[0] != 0 )); then
+    failures+="${failures:+; }test process exited ${pipeline[0]}"
+  fi
+  if [[ -n $failures ]]; then
+    verdict="FAIL $import_prefix/$path ($failures)"
   elif ! jq -es --arg name "$name" --arg may_skip " ${FORCED_ORDER_MAY_SKIP:-} " '
     any(.[]; .Test == $name and
       (.Action == "pass" or (.Action == "skip" and ($may_skip | contains(" " + $name + " ")))))
