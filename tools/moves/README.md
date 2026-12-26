@@ -91,6 +91,7 @@ The Bazel tests for the carry command, carry, check, transform and the TypeScrip
 Only the bridge's reinstall test runs `bun install`, from declared download inputs.
 Routine split and join fixtures run as Bazel-built executables.
 Tests that compile or vet a moved Go tree or run a splitter from registry source use a private cache seeded by Bazel.
+The public `patch_jj_test` reserves four CPUs in Bazel's scheduler for its parallel executable and native checks.
 
 ## The map
 
