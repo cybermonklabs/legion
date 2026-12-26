@@ -1195,13 +1195,17 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       expectReads(traffic, data, where);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
       if (where !== "spec") expect(reads).not.toContain(text);
+      traffic.reset();
       await button(card, "Change").click();
       await page.mouse.move(0, 0);
       await card.getByRole("textbox", { name: "Your change" }).fill(CHANGE);
       await expectNothingLater(page, traffic, () =>
         expect(card.getByRole("textbox", { name: "Your change" })).toHaveValue(CHANGE)
       );
-      expect(getPaths(traffic)).toEqual(reads);
+      expect(
+        getPaths(traffic),
+        `opening and writing ${where}'s Change read more than the margin's reach for every ask`
+      ).toEqual(where === "spec" ? [`/api/v1/issues/${data.key}/asks?state=all`] : []);
       traffic.reset();
       const sent = changePost(page, data.key);
       await button(card, "Send change").click();
