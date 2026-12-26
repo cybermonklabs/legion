@@ -47,6 +47,11 @@ const SettingNone = "none"
 // AbsentEvery is the most often a Reader reads an object its last read found absent.
 const AbsentEvery = time.Minute
 
+// ReadTimeout is the longest one storage read of the object runs, in real time: the Cloud Storage
+// client retries a 503 until its context ends, so a read under a caller's longer-lived context would
+// otherwise wait as long as the storage fails.
+const ReadTimeout = 5 * time.Second
+
 // ErrNoSetting is a read under an empty or missing ENVOY_MARKS_ON_OBJECT, which is a failed read,
 // never none, since a setting that failed to render must not read as a stack that never turned
 // marks on.
@@ -135,8 +140,10 @@ func (r *Reader) Close() error {
 }
 
 // Read answers None for the setting none, Present or Absent as the last read found the object while
-// its interval runs, and otherwise reads the object's attributes: found is Present, a 404 Absent,
-// and every other answer an error.
+// its interval runs, and otherwise reads the object's attributes within ReadTimeout: found is
+// Present, a 404 Absent, and every other answer, a read cut at ReadTimeout among them, an error. The
+// storage read holds no lock, so Series and other reads answer while it waits; where reads overlap,
+// the one that ends last sets the state.
 func (r *Reader) Read(ctx context.Context) (State, error) {
 	switch {
 	case r.invalid != nil:
@@ -145,15 +152,21 @@ func (r *Reader) Read(ctx context.Context) (State, error) {
 		return None, nil
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	now := r.clock.Now()
 	switch {
 	case r.last == Absent && now.Before(r.at.Add(AbsentEvery)):
+		r.mu.Unlock()
 		return Absent, nil
 	case r.last == Present && now.Before(r.at.Add(r.rewake)):
+		r.mu.Unlock()
 		return Present, nil
 	}
+	r.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, ReadTimeout)
+	defer cancel()
 	_, err := r.handle.Attrs(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	switch {
 	case err == nil:
 		r.last, r.at = Present, now

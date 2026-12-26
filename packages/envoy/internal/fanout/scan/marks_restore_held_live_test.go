@@ -82,10 +82,30 @@ func (s unreadableStore) ReadRecordsUpTo(ctx context.Context, sids []string, upT
 func TestAnUnreadableSessionKeyHoldsOnlyItsSession(t *testing.T) {
 	t.Parallel()
 	t.Run("envoy_fanout alone, a copy and a record unreadable", unreadableUnderFanoutAlone)
+}
+
+func TestAnUnreadableSessionKeyHoldsOnlyItsSessionUnderANewIdentityOfEnvoySessionMarks(t *testing.T) {
+	t.Parallel()
 	t.Run("a record unreadable under a new identity of envoy_session_marks", func(t *testing.T) { unreadableUnderMarks(t, false) })
+}
+
+func TestAnUnreadableSessionKeyHoldsOnlyItsSessionWhileItsOwnerPausedBeforeItsHeldCreate(t *testing.T) {
+	t.Parallel()
 	t.Run("the held session's owner paused before its held create", func(t *testing.T) { unreadableUnderMarks(t, true) })
+}
+
+func TestAnUnreadableSessionKeyHoldsOnlyItsSessionThroughARepairOfEnvoySessionMarks(t *testing.T) {
+	t.Parallel()
 	t.Run("held under envoy_fanout, kept unreadable through a repair of envoy_session_marks", unreadableThroughARepair)
+}
+
+func TestAnUnreadableSessionKeyHoldsOnlyItsSessionOfAnEndedMarkThroughARepair(t *testing.T) {
+	t.Parallel()
 	t.Run("an ended mark's live restored copy held through a repair", unreadableEndedThroughARepair)
+}
+
+func TestAnUnreadableSessionKeyHoldsOnlyItsSessionOfARestoredTombstoneThroughARepair(t *testing.T) {
+	t.Parallel()
 	t.Run("a restored tombstone above a later record held through a repair", unreadableTombstoneThroughARepair)
 }
 

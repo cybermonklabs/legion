@@ -27,9 +27,11 @@ type MarksOptions struct {
 	TestHooks *MarksTestHooks
 	// RewakeInterval is the re-wake interval, protocol.RewakeInterval.
 	RewakeInterval time.Duration
-	// EndKeyKeep is how long an end key stays after fan-out's answer, scan.DefaultEndKeyKeep, and
-	// TombstoneKeep how long a tombstone stays after its record's deletion, scan.DefaultTombstoneKeep.
-	EndKeyKeep, TombstoneKeep time.Duration
+	// EndKeyKeep is how long an end key stays after fan-out's answer, scan.DefaultEndKeyKeep,
+	// EndedStreamAge how long a record ended by (c) or (m) stays after its end's write,
+	// scan.DefaultEndedStreamAge, and TombstoneKeep how long a tombstone stays after its record's
+	// deletion, scan.DefaultTombstoneKeep.
+	EndKeyKeep, EndedStreamAge, TombstoneKeep time.Duration
 	// UnreadablePurgeAfter is how long partition 0 holds an unreadable identity record of
 	// envoy_fanout or wake-key before it purges it, scan.DefaultUnreadablePurgeAfter.
 	UnreadablePurgeAfter time.Duration
@@ -58,6 +60,7 @@ func (m *MarksOptions) check() error {
 	}{
 		{"RewakeInterval", m.RewakeInterval},
 		{"EndKeyKeep", m.EndKeyKeep},
+		{"EndedStreamAge", m.EndedStreamAge},
 		{"TombstoneKeep", m.TombstoneKeep},
 		{"UnreadablePurgeAfter", m.UnreadablePurgeAfter},
 		{"RestoredRecordWindow", m.RestoredRecordWindow},
@@ -114,6 +117,7 @@ func (m *marks) loopConfig() *scan.MarksLoopConfig {
 		Bind:                 m.bind,
 		RewakeInterval:       m.opts.RewakeInterval,
 		EndKeyKeep:           m.opts.EndKeyKeep,
+		EndedStreamAge:       m.opts.EndedStreamAge,
 		TombstoneKeep:        m.opts.TombstoneKeep,
 		MarksOnObject:        m.object,
 		UnreadablePurgeAfter: m.opts.UnreadablePurgeAfter,

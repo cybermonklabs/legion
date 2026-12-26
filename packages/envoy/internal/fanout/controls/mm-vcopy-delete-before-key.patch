@@ -2,7 +2,7 @@ Control mm-vcopy-delete-before-key of marks-v-copy (5): a record an end (a) or (
 at its own clock alone, EndKeyKeep after the write that ended it, before its end key goes.
 It must fail TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey's row "its key answered after its
 clock", then TestMarksVCopy5:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey$/its_key_answered_after_its_clock$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey/its_key_answered_after_its_clock$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_removals.go
 +++ b/packages/envoy/internal/fanout/scan/marks_removals.go

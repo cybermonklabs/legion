@@ -103,10 +103,10 @@ func (r *Rig) serveClientsCallout(t testing.TB) {
 
 // answer answers msg, one authorization request, sealed to the member's curve key where the member
 // sent one: it admits a CONNECT as ClientsUser with a password into nativeaccounts.ClientsAccount
-// under the password's name, held to nativeaccounts.ClientsGrant, and one as a kind of catch-up's
-// with the rig's catch-up token as its password into the kind's nativeaccounts.CatchupAccount,
-// under the kind's name, held to testnats.CatchupKindGrant's grant until the token expires; it
-// refuses every other.
+// under the password's name, held to nativeaccounts.ClientsGrant of the rig's layout, and one as a
+// kind of catch-up's with the rig's catch-up token as its password into the kind's
+// nativeaccounts.CatchupAccount, under the kind's name, held to testnats.CatchupKindGrant's grant
+// until the token expires; it refuses every other.
 func (u Users) answer(msg *natsgo.Msg, issuer, xkey nkeys.KeyPair) {
 	serverXKey := msg.Header.Get("Nats-Server-Xkey")
 	data := msg.Data
@@ -131,7 +131,7 @@ func (u Users) answer(msg *natsgo.Msg, issuer, xkey nkeys.KeyPair) {
 	switch {
 	case username == ClientsUser && password != "":
 		user.Audience, user.Name = nativeaccounts.ClientsAccount, password
-		publish, subscribe := nativeaccounts.ClientsGrant()
+		publish, subscribe := nativeaccounts.ClientsGrant(u.clientsDirectGet)
 		user.Pub.Allow.Add(publish...)
 		user.Sub.Allow.Add(subscribe...)
 	case catchup && kind && password == u.catchupToken && time.Now().Before(u.catchupExpiry):
