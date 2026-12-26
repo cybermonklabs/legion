@@ -1342,16 +1342,15 @@ func (m *Machine) roleCommits(ctx context.Context) (bool, error) {
 }
 
 func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
-	if m.claim.Role == claim.RoleRetro {
-		if held, err := m.taskProcessHeld(ctx); held || err != nil {
-			return false, err
-		}
-	}
 	commits, err := m.roleCommits(ctx)
 	if err != nil {
 		return false, err
 	}
-	return plan.ReviewWorker(m.claim.Role, commits), nil
+	if !plan.ReviewWorker(m.claim.Role, commits) {
+		return false, nil
+	}
+	held, err := m.taskProcessHeld(ctx)
+	return !held && err == nil, err
 }
 
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {

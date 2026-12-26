@@ -101,6 +101,38 @@ func TestAReviewersTaskAtAnotherHeadGoesToAProcessLaunchedAtIt(t *testing.T) {
 	h.wantCalls("Resume", 1)
 }
 
+func TestANativeReviewProcessKeepsItsPlacedHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		native bool
+	}{{"legacy review", false}, {"bound native review", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			recorded := &recordedHead{head: "other-pull-head"}
+			h.deps.ReviewHead = recorded.answer
+			h.deps.TaskProcessHeld = func(_ context.Context, c Claim) (bool, error) {
+				return tc.native && c.Token == h.token && c.Generation == 1 && c.Locator != nil, nil
+			}
+			h.specs.setReviewHead("assigned-task-head")
+			c := queuedClaim()
+			c.Token, c.Role = "legion-LEGION-209-reviewer", claim.RoleReviewer
+			h.token = c.Token
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			h.reach(StateReady)
+
+			holds, err := h.m.ReviewHeadHolds(h.ctx)
+			testwait.Returns(t, "the head comparison to settle", h.m.Wait)
+			if err != nil || holds != tc.native {
+				t.Fatalf("review head holds = %t, error %v, want %t", holds, err, tc.native)
+			}
+		})
+	}
+}
+
 func TestAReviewTaskLeavesTheWorkingCopyUnchanged(t *testing.T) {
 	t.Parallel()
 	h, recorded := newReviewerHarness(t, "head-1")
