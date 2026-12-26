@@ -13,6 +13,8 @@
   ],
   "symbols": {"internal/prtext": "prtext"},
   "symbols_scope": "module",
+  "patches": ["diffs/configuration.diff"],
+  "patches_base": "334f73b0b9efbf783ff11f7d0b5726c4be944326",
   "reads": ["packages/envoy/internal/prtext"],
   "writes": [
     ".dispatch/architecture/contracts.md",

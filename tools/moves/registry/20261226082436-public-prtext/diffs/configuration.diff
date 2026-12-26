@@ -1,0 +1,156 @@
+diff --git a/.dispatch/architecture/contracts.md b/.dispatch/architecture/contracts.md
+index ec58632e6b0348cdcd9facc4ed5e70ad9b59bce3..fc7b25268b0117681bea3dd9d1126b7d44d37ada 100644
+--- a/.dispatch/architecture/contracts.md
++++ b/.dispatch/architecture/contracts.md
+@@ -2,5 +2,5 @@
+ title: Contracts
+ parent: legion
+ depends_on: {envoy: build, envoy-listener: build, daemon: runtime, dispatch-web: runtime, release-engineering: runtime}
+-paths: [packages/contracts, packages/envoy/internal/contracts, packages/envoy/prtext, packages/envoy/listenerwire/envelope_generated.go, packages/envoy/listenerwire/legion_project_token_generated.go, packages/envoy/listenerwire/native]
++paths: [packages/contracts, packages/envoy/internal/contracts, packages/envoy/listenerwire/envelope_generated.go, packages/envoy/listenerwire/legion_project_token_generated.go, packages/envoy/listenerwire/native, packages/envoy/prtext]
+ ---
+diff --git a/MODULE.bazel b/MODULE.bazel
+index ad0934a3b39cd6e24ec025ba63ca7737638871f1..e1b57980da09cde4f2058393531e8ddc71102d4e 100644
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -481,10 +481,12 @@ change_base(
+         "packages/envoy/internal/fold/",
+         "packages/envoy/internal/id/",
+         "packages/envoy/internal/logtest/",
++        "packages/envoy/internal/prtext/",
+         "packages/envoy/internal/stacktest/",
+         "packages/envoy/internal/testwait/",
+         "packages/envoy/internal/weborigin/",
+         "packages/envoy/listenerwire/",
++        "packages/envoy/prtext/",
+         "packages/envoy/testcheckout/",
+         "packages/envoy/testwait/",
+     ],
+diff --git a/packages/contracts/.changes/unreleased/INFRA-10018-Fixed-20261226-082436.yaml b/packages/contracts/.changes/unreleased/INFRA-10018-Fixed-20261226-082436.yaml
+new file mode 100644
+index 0000000000000000000000000000000000000000..8fcf2d0b16bc5d7ae1edd1b522a7d34386d967a1
+--- /dev/null
++++ b/packages/contracts/.changes/unreleased/INFRA-10018-Fixed-20261226-082436.yaml
+@@ -0,0 +1,6 @@
++kind: Fixed
++body: |-
++  Check the shared GitHub-address fixture through the public Envoy `prtext` package, preserving the fixture bytes and parser behavior.
++time: 2026-12-26T08:24:36Z
++custom:
++  Issue: INFRA-10018
+diff --git a/packages/contracts/BUILD.bazel b/packages/contracts/BUILD.bazel
+index cf9bdc84ab517cd7f12acff48bcb144c4bd176cf..ec5e0c583b05fbe4ed5cc707bddc4d53cef95736 100644
+--- a/packages/contracts/BUILD.bazel
++++ b/packages/contracts/BUILD.bazel
+@@ -10,9 +10,9 @@ _GO_READS = [
+     "//packages/envoy/internal/dispatch/refs:reads_contracts",
+     "//packages/envoy/internal/dispatch/text:reads_contracts",
+     "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
+-    "//packages/envoy/prtext:reads_contracts",
+     "//packages/envoy/listenerwire:reads_contracts",
+     "//packages/envoy/listenerwire/native:reads_contracts",
++    "//packages/envoy/prtext:reads_contracts",
+ ]
+ 
+ _GENERATED = [
+diff --git a/packages/envoy/.changes/unreleased/INFRA-10018-Fixed-20261226-082436.yaml b/packages/envoy/.changes/unreleased/INFRA-10018-Fixed-20261226-082436.yaml
+new file mode 100644
+index 0000000000000000000000000000000000000000..e8e0acc0d96862523a975032ee2215965369111d
+--- /dev/null
++++ b/packages/envoy/.changes/unreleased/INFRA-10018-Fixed-20261226-082436.yaml
+@@ -0,0 +1,6 @@
++kind: Fixed
++body: |-
++  Share the unchanged pull-request attribution parser through the public `prtext` package, so Dispatch and webhook normalization use one implementation without an internal-package boundary exception. Declare the kept-attribution row read as a data-reading lock that retains the ordinary statement timeout. Include both parser layouts in pmdoc's comparison snapshots for historical bases and the public head.
++time: 2026-12-26T08:24:36Z
++custom:
++  Issue: INFRA-10018
+diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
+index 44b762e5b001a36c09d472b2eaf73457deee12cf..97933e34474c9d0193837ed468e2a74d512b569b 100644
+--- a/packages/envoy/ARCHITECTURE.md
++++ b/packages/envoy/ARCHITECTURE.md
+@@ -196,6 +196,10 @@ The three share one module, which pins their dependency versions, and one image;
+ - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
+   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+ 
++- `prtext` is the shared public parser for pull-request attribution, used by the webhook normalizer and Dispatch.
++  It imports the standard library alone, so intake links no Dispatch implementation through it.
++  Its version binds a body's carried inputs to the parser that read them; a reader accepts no inputs from another version.
++
+ - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
+   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
+   It does not exempt other imports or members in the file.
+diff --git a/packages/envoy/internal/contracts/BUILD.bazel b/packages/envoy/internal/contracts/BUILD.bazel
+index 8b6e2fad9a0da56e0525eb873d64a001506fe0ab..896eb89c396aa6b06190e36a80e075de9c70cfac 100644
+--- a/packages/envoy/internal/contracts/BUILD.bazel
++++ b/packages/envoy/internal/contracts/BUILD.bazel
+@@ -38,9 +38,9 @@ go_library(
+         "//packages/envoy/checknames",
+         "//packages/envoy/cievidence",
+         "//packages/envoy/internal/id",
+-        "//packages/envoy/prtext",
+         "//packages/envoy/listenerwire",
+         "//packages/envoy/listenerwire/native",
++        "//packages/envoy/prtext",
+     ],
+ )
+ 
+diff --git a/packages/envoy/internal/dispatch/delivery/BUILD.bazel b/packages/envoy/internal/dispatch/delivery/BUILD.bazel
+index 661a86e112524bff58282eae6563458c0e199803..4f73ae71f46253f12e84a8dbc555e6055359f0f4 100644
+--- a/packages/envoy/internal/dispatch/delivery/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/delivery/BUILD.bazel
+@@ -122,9 +122,9 @@ go_library(
+         "//packages/envoy/internal/kvwatch",
+         "//packages/envoy/internal/metrics",
+         "//packages/envoy/internal/nettimeout",
+-        "//packages/envoy/prtext",
+         "//packages/envoy/oplimit",
+         "//packages/envoy/poolguard",
++        "//packages/envoy/prtext",
+         "@com_github_google_uuid//:uuid",
+         "@com_github_jackc_pgx_v5//:pgx",
+         "@com_github_jackc_pgx_v5//pgconn",
+@@ -411,7 +411,6 @@ go_test(
+         "//packages/envoy/internal/metrics",
+         "//packages/envoy/internal/ordertest",
+         "//packages/envoy/internal/pglisten",
+-        "//packages/envoy/prtext",
+         "//packages/envoy/internal/testnats",
+         "//packages/envoy/internal/testpg/testdb",
+         "//packages/envoy/internal/testport",
+@@ -420,6 +419,7 @@ go_test(
+         "//packages/envoy/lockwaittest",
+         "//packages/envoy/natsgrant",
+         "//packages/envoy/poolguard",
++        "//packages/envoy/prtext",
+         "//packages/envoy/testnatsstream",
+         "@com_github_google_uuid//:uuid",
+         "@com_github_jackc_pgerrcode//:pgerrcode",
+diff --git a/packages/envoy/internal/lint/lockwaits/lockwaits.go b/packages/envoy/internal/lint/lockwaits/lockwaits.go
+index 9106fb29dd3e42f6615a2dec946c781776194bfd..e051be301f1c34adf243d0303b79aa7932a5c682 100644
+--- a/packages/envoy/internal/lint/lockwaits/lockwaits.go
++++ b/packages/envoy/internal/lint/lockwaits/lockwaits.go
+@@ -322,7 +322,9 @@ var Exemptions = map[string]map[string][]exemption{
+ 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
+ 	"internal/dispatch/delivery/pull_request_heads.go": {
+ 		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
+-		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}}},
++		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}},
++		"keptHeadRead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
++		"readKeptHead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}}},
+ 	"internal/dispatch/delivery/stored_attribution.go": {
+ 		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
+ 		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
+diff --git a/packages/envoy/prtext/BUILD.bazel b/packages/envoy/prtext/BUILD.bazel
+index e06881820e031a30dea43cf6556eff2ae85a47a9..6b3840525bc857a2f483164e995b8ea83bc4f94d 100644
+--- a/packages/envoy/prtext/BUILD.bazel
++++ b/packages/envoy/prtext/BUILD.bazel
+@@ -4,7 +4,7 @@ go_library(
+     name = "prtext",
+     srcs = ["prtext.go"],
+     importpath = "github.com/sjawhar/envoy/prtext",
+-    visibility = ["//packages/envoy:__subpackages__"],
++    visibility = ["//visibility:public"],
+ )
+ 
+ go_test(
