@@ -336,25 +336,28 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 		leaseOwner *string
 		owner      string
 		expires    *time.Time
-		state      string
+		reapers    []byte
 	)
-	err := tx.QueryRow(ctx, pg.Read(`select id, parent_id, root_id, coalesce(create_key, ''), depth, detached, agent,
+	err := tx.QueryRow(ctx, pg.Read(`select id, parent_id, root_id, coalesce(create_key, ''), depth, agent,
 			agent_digest, workspace, tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq,
-			state, open_turn, pending_inputs, open_calls, child_end_published, compact_pending, close_pending, created_at, owner, ancestors,
-			definition_origin, definition_digest, case when quarantined then fault_reason else '' end, fault_count,
+			stop_pending, held_by, reapers, awaiting_evidence, stop_cut, open_turn, pending_inputs, open_calls,
+			compact_pending, created_at, owner, ancestors, definition_origin, definition_digest,
+			case when quarantined then fault_reason else '' end, fault_count,
 			case when quarantined then coalesce(unreadable_at, 0) else 0 end
 		from sessions where id = $1`, sid)).Scan(
-		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Key, &h.Spec.Depth, &h.Spec.Detached, &h.Spec.Agent,
+		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Key, &h.Spec.Depth, &h.Spec.Agent,
 		&h.Spec.AgentDigest, &workspace, &h.Spec.Tools, &env, &leaseOwner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq,
-		&state, &h.OpenTurn, &h.PendingInputs, &h.OpenCalls, &h.ChildEndPublished, &h.CompactPending, &h.ClosePending,
-		&h.CreatedAt, &owner, &h.Ancestors, &h.DefinitionOrigin, &h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount, &h.UnreadableAt)
+		&h.StopPending, &h.HeldBy, &reapers, &h.AwaitingEvidence, &h.StopCut, &h.OpenTurn, &h.PendingInputs, &h.OpenCalls,
+		&h.CompactPending, &h.CreatedAt, &owner, &h.Ancestors, &h.DefinitionOrigin, &h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount, &h.UnreadableAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Head{}, ErrNoSession
 	}
 	if err != nil {
 		return Head{}, err
 	}
-	h.State = State(state)
+	if err := json.Unmarshal(reapers, &h.Reapers); err != nil {
+		return h, fmt.Errorf("%w: reapers: %w", ErrHistory, err)
+	}
 	h.Owner, err = event.ParseActor(owner)
 	if err != nil {
 		return h, fmt.Errorf("%w: %w", ErrHistory, err)

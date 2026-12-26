@@ -1,0 +1,777 @@
+do $$
+begin
+    create role agentsession_fencer nologin;
+exception when duplicate_object or unique_violation then
+    null;
+end
+$$;
+
+create table public.legacy_holds (
+    id bigserial primary key,
+    session uuid,
+    delivery_id text,
+    complete_seq bigint,
+    executor_ids text[],
+    directories text[]
+);
+create table public.pod_final_states (
+    pod_uid text primary key,
+    object jsonb not null,
+    observed_at timestamptz not null
+);
+create table public.directory_retirements (
+    id bigserial primary key,
+    host text not null,
+    directory text not null,
+    taker text not null,
+    started_at timestamptz not null default clock_timestamp(),
+    ended_at timestamptz,
+    removed boolean
+);
+create table public.executor_fences (
+    id bigserial primary key,
+    executor_id text not null,
+    incarnation uuid not null,
+    host_ref text not null,
+    method text not null check (method in ('pod_deleted', 'host_rebooted', 'legacy')),
+    actor text not null default session_user,
+    at timestamptz not null default clock_timestamp(),
+    unique (incarnation)
+);
+revoke insert, update, delete on public.executor_fences, public.legacy_holds,
+    public.pod_final_states, public.directory_retirements from agentsession_driver, agentsession_executor;
+grant select on public.executor_fences, public.legacy_holds, public.directory_retirements to agentsession_reader;
+grant usage on schema public to agentsession_fencer;
+
+drop index public.sessions_workspace;
+drop index public.sessions_unfinished;
+drop index public.sessions_runnable_id;
+drop index public.sessions_active_descendants;
+alter table public.sessions
+    drop column unfinished,
+    add column stop_pending bigint[] not null default '{}',
+    add column stop_cut bigint not null default 0,
+    add column stop_last bigint not null default 0,
+    add column stop_awaiting integer not null default 0,
+    add column held_by uuid[] not null default '{}',
+    add column active_children uuid[] not null default '{}',
+    add column reapers jsonb not null default '{}',
+    add column evidence_round bigint not null default 0,
+    add column compact_seq bigint not null default 0,
+    add column workspace_inherited boolean not null default false,
+    add column tool_user text,
+    add column stopped_seq bigint,
+    add column kept_inputs integer not null default 0,
+    drop column state,
+    drop column close_pending,
+    drop column child_end_published,
+    drop column detached;
+alter table public.sessions add column awaiting_evidence boolean generated always as (
+    jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff) && @.fenced == false)')
+) stored;
+alter table public.sessions add column unfinished boolean generated always as (
+    open_turn > 0 or cardinality(open_calls) > 0 or compact_pending
+    or (cardinality(stop_pending) = 0 and cardinality(held_by) = 0 and cardinality(pending_wake) > 0)
+    or (cardinality(stop_pending) > 0 and stop_awaiting = 0
+        and (not jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff) && @.fenced == false)')
+            or evidence_round < stop_last))
+) stored;
+create index sessions_held_by on public.sessions using gin (held_by);
+create index sessions_workspace on public.sessions ((workspace ->> 'executor_id')) where workspace is not null;
+create index sessions_runnable_id on public.sessions (id) where unfinished;
+create index sessions_unfinished on public.sessions (lease_expires_at) where unfinished;
+create index sessions_active_descendants on public.sessions (root_id) where parent_id is not null and unfinished;
+grant update (stop_pending, stop_cut, stop_last, stop_awaiting, held_by, active_children,
+    reapers, evidence_round, compact_seq, workspace_inherited, tool_user, stopped_seq, kept_inputs)
+    on public.sessions to agentsession_gateway, agentsession_executor;
+
+alter table public.events add column migrated_from_kind text;
+alter table public.events alter column delivery_id set expression as (
+    case when kind in ('input', 'cancel_requested', 'compact_requested', 'stop_requested', 'workspace_set')
+        then body ->> 'delivery_id' end
+);
+alter table public.events drop constraint events_kind_check;
+alter table public.events add constraint events_kind_check check (kind in (
+    'input', 'turn_started', 'model_reply', 'tool_planned', 'tool_started', 'tool_result',
+    'cancel_requested', 'compact_requested', 'workspace_set', 'cancel_applied', 'compaction_failed',
+    'turn_ended', 'checkpoint', 'doc_revision', 'stop_requested', 'stop_children', 'stop_complete',
+    'child_stopped', 'hold_set', 'hold_released', 'processes_ended', 'processes_lost',
+    'cgroup_retired', 'evidence_asked', 'calls_fenced', 'migrated'
+));
+alter table public.events drop constraint events_actor;
+alter table public.events add constraint events_actor check (
+    (actor is not null) = (kind in ('input', 'cancel_requested', 'compact_requested', 'stop_requested', 'workspace_set', 'calls_fenced'))
+    and (actor is null or actor ~ '^person:[^@[:space:]A-Z]+@[^@[:space:]A-Z]+$' or actor ~ '^service:.+$'
+        or actor ~ '^session:[0-9a-f-]{36}$')
+    and (actor_via is null or (actor is not null and actor ~ '^(person|session):' and actor_via <> ''))
+);
+
+create table public.executor_incarnations (
+    incarnation uuid primary key,
+    executor_id text not null,
+    host_ref text not null,
+    evidence text not null check (evidence in ('reaper', 'fence_only')),
+    evidence_reasons text[] not null default '{}',
+    record_dir_id uuid,
+    pod_namespace text,
+    pod_name text,
+    container_name text,
+    registered_at timestamptz not null default clock_timestamp(),
+    check ((host_ref like 'pod:%') = (pod_namespace is not null and pod_name is not null)),
+    check (container_name is null or host_ref like 'pod:%')
+);
+
+insert into public.executor_incarnations (incarnation, executor_id, host_ref, evidence, evidence_reasons)
+select incarnation, id, 'legacy:' || id, 'fence_only', array['registered before the upgrade']
+from public.executors;
+
+alter table public.executors alter column incarnation drop default;
+revoke insert, update, delete on public.executors from agentsession_executor, agentsession_driver;
+revoke update (url, token, incarnation, expires_at) on public.executors from agentsession_executor, agentsession_driver;
+revoke insert, update, delete on public.executor_incarnations from agentsession_executor, agentsession_driver;
+grant select on public.executor_incarnations to agentsession_driver, agentsession_executor, agentsession_reader;
+
+create function public.agentsession_register_executor(
+    p_id text, p_incarnation uuid, p_url text, p_token text, p_host_ref text, p_evidence text,
+    p_evidence_reasons text[], p_record_dir_id uuid, p_pod_namespace text, p_pod_name text, p_container_name text
+) returns uuid language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+    if p_incarnation is null or p_incarnation = '00000000-0000-0000-0000-000000000000'::uuid then
+        raise sqlstate 'P1011' using message = 'incarnation must not be nil';
+    end if;
+    if p_token is null or p_token = '' then
+        raise sqlstate 'P1011' using message = 'token must not be empty';
+    end if;
+    if p_host_ref like 'host:%' or p_host_ref like 'pod:%' then
+        if p_record_dir_id is null or p_record_dir_id = '00000000-0000-0000-0000-000000000000'::uuid then
+            raise sqlstate 'P1011' using message = 'record_dir_id is required';
+        end if;
+    end if;
+    if p_host_ref like 'pod:%' then
+        if p_pod_namespace is null or p_pod_namespace = '' then
+            raise sqlstate 'P1011' using message = 'pod_namespace is required';
+        end if;
+        if p_pod_name is null or p_pod_name = '' then
+            raise sqlstate 'P1011' using message = 'pod_name is required';
+        end if;
+    else
+        if p_pod_namespace is not null or p_pod_name is not null then
+            raise sqlstate 'P1011' using message = 'pod_namespace and pod_name require a pod host_ref';
+        end if;
+        if p_container_name is not null then
+            raise sqlstate 'P1011' using message = 'container_name requires a pod host_ref';
+        end if;
+    end if;
+    begin
+        insert into public.executor_incarnations (incarnation, executor_id, host_ref, evidence, evidence_reasons,
+            record_dir_id, pod_namespace, pod_name, container_name)
+        values (p_incarnation, p_id, p_host_ref, p_evidence, coalesce(p_evidence_reasons, '{}'),
+            p_record_dir_id, p_pod_namespace, p_pod_name, p_container_name);
+    exception when unique_violation then
+        raise sqlstate 'P1010' using message = format('incarnation %s already registered', p_incarnation);
+    end;
+    insert into public.executors (id, incarnation, url, token, expires_at)
+    values (p_id, p_incarnation, p_url, p_token, clock_timestamp() + interval '30 seconds')
+    on conflict (id) do update set incarnation = excluded.incarnation, url = excluded.url,
+        token = excluded.token, expires_at = excluded.expires_at;
+    return p_incarnation;
+end
+$$;
+revoke execute on function public.agentsession_register_executor(text, uuid, text, text, text, text, text[], uuid, text, text, text) from public;
+grant execute on function public.agentsession_register_executor(text, uuid, text, text, text, text, text[], uuid, text, text, text) to agentsession_executor;
+
+create function public.agentsession_remove_executor(p_id text) returns void
+language sql security definer set search_path = public, pg_temp as $$
+    delete from public.executors where id = p_id;
+$$;
+revoke execute on function public.agentsession_remove_executor(text) from public;
+grant execute on function public.agentsession_remove_executor(text) to agentsession_executor;
+
+create function public.agentsession_renew_executor(p_id text, p_incarnation uuid) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+    update public.executors set expires_at = clock_timestamp() + interval '30 seconds'
+    where id = p_id and incarnation = p_incarnation and expires_at > clock_timestamp();
+    return found;
+end
+$$;
+revoke execute on function public.agentsession_renew_executor(text, uuid) from public;
+grant execute on function public.agentsession_renew_executor(text, uuid) to agentsession_executor;
+
+create function public.agentsession_reap_executors() returns void
+language sql security definer set search_path = public, pg_temp as $$
+    delete from public.executors where expires_at <= clock_timestamp();
+$$;
+revoke execute on function public.agentsession_reap_executors() from public;
+grant execute on function public.agentsession_reap_executors() to agentsession_driver;
+
+create or replace function public.agentsession_enqueue_executor_stop() returns trigger
+language plpgsql set search_path = pg_catalog, public as $$
+begin
+    if new.kind = 'tool_result' then
+        insert into public.executor_stops (executor_id, session_id, call_id, epoch)
+        select started.body ->> 'executor_id', new.session_id, new.call_id, new.epoch
+        from public.events started
+        join public.events planned on planned.session_id = started.session_id
+            and planned.call_id = started.call_id and planned.kind = 'tool_planned'
+        where started.session_id = new.session_id and started.call_id = new.call_id
+            and started.kind = 'tool_started' and started.author = 'executor'
+            and started.body ->> 'executor_id' <> ''
+            and exists (
+                select 1 from public.events cancelled
+                where cancelled.session_id = new.session_id and cancelled.kind = 'cancel_applied'
+                    and cancelled.author = 'driver' and cancelled.seq < new.seq
+                    and (cancelled.body ->> 'turn')::integer = (planned.body ->> 'turn')::integer
+            )
+            and not exists (
+                select 1 from public.events cancelled
+                where cancelled.session_id = new.session_id and cancelled.kind = 'cancel_applied'
+                    and cancelled.author = 'driver' and cancelled.seq < new.seq
+                    and (cancelled.body ->> 'turn')::integer = (planned.body ->> 'turn')::integer
+                    and jsonb_typeof(cancelled.body -> 'killed') = 'array'
+                    and (cancelled.body -> 'killed') ? started.call_id
+            )
+        on conflict (executor_id, session_id, call_id) do nothing;
+    else
+        insert into public.executor_stops (executor_id, session_id, call_id, epoch)
+        select started.body ->> 'executor_id', new.session_id, started.call_id, new.epoch
+        from jsonb_array_elements(case when jsonb_typeof(new.body -> 'killed') = 'array'
+            then new.body -> 'killed' else '[]'::jsonb end) killed(value)
+        join public.events started on started.session_id = new.session_id
+            and started.call_id = (killed.value #>> '{}')
+            and started.kind = 'tool_started' and started.author = 'executor'
+        join public.events planned on planned.session_id = started.session_id
+            and planned.call_id = started.call_id and planned.kind = 'tool_planned'
+        where jsonb_typeof(killed.value) = 'string' and started.body ->> 'executor_id' <> ''
+            and (planned.body ->> 'turn')::integer = (new.body ->> 'turn')::integer
+            and not exists (
+                select 1 from public.events prior
+                where prior.session_id = new.session_id and prior.kind = 'cancel_applied'
+                    and prior.author = 'driver' and prior.seq < new.seq
+                    and (prior.body ->> 'turn')::integer = (planned.body ->> 'turn')::integer
+                    and jsonb_typeof(prior.body -> 'killed') = 'array'
+                    and (prior.body -> 'killed') ? started.call_id
+            )
+        on conflict (executor_id, session_id, call_id) do nothing;
+    end if;
+    return null;
+end
+$$;
+
+create or replace function public.agentsession_enqueue_namespace_stop() returns trigger
+language plpgsql set search_path = pg_catalog, public as $$
+begin
+    insert into public.executor_stops (executor_id, session_id, call_id, epoch)
+    select started.body ->> 'executor_id', started.session_id, started.call_id, new.epoch
+    from public.events started
+    where started.session_id = new.session_id and started.kind = 'tool_started'
+        and started.author = 'executor' and started.body ->> 'namespace' = 'true'
+        and started.body ->> 'executor_id' <> ''
+        and (
+            (new.kind = 'tool_result' and started.call_id = new.call_id)
+            or (new.kind = 'cancel_applied' and (new.body -> 'killed') ? started.call_id
+                and exists (
+                    select 1 from public.events planned
+                    where planned.session_id = started.session_id and planned.kind = 'tool_planned'
+                        and planned.call_id = started.call_id and planned.body ->> 'turn' = new.body ->> 'turn'
+                ) and not exists (
+                    select 1 from public.events prior
+                    where prior.session_id = new.session_id and prior.kind = 'cancel_applied'
+                        and prior.author = 'driver' and prior.seq < new.seq
+                        and prior.body ->> 'turn' = new.body ->> 'turn'
+                        and jsonb_typeof(prior.body -> 'killed') = 'array'
+                        and (prior.body -> 'killed') ? started.call_id
+                ))
+        )
+    on conflict (executor_id, session_id, call_id) do nothing;
+    return null;
+end
+$$;
+
+drop trigger events_enqueue_namespace_stop on public.events;
+create trigger events_enqueue_namespace_stop after insert on public.events for each row
+    when (new.author = 'driver' and (
+        new.kind = 'cancel_applied'
+        or (new.kind = 'tool_result' and new.body ->> 'status' = 'may_have_run')
+    ))
+    execute function public.agentsession_enqueue_namespace_stop();
+
+create function public.agentsession_record_final_state(p_uid text, p_object jsonb) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+    if not pg_has_role(session_user, 'agentsession_fencer', 'MEMBER') then
+        raise exception 'recording pod final state requires the fencer role' using errcode = '42501';
+    end if;
+    if p_uid is null or p_uid = '' or p_object #>> '{metadata,uid}' is distinct from p_uid then
+        raise exception 'pod final state UID does not match';
+    end if;
+    insert into public.pod_final_states (pod_uid, object, observed_at)
+    values (p_uid, p_object, clock_timestamp()) on conflict (pod_uid) do nothing;
+end
+$$;
+revoke execute on function public.agentsession_record_final_state(text, jsonb) from public;
+grant execute on function public.agentsession_record_final_state(text, jsonb) to agentsession_fencer;
+
+create function public.agentsession_fence(
+    p_executor_id text, p_incarnation uuid, p_host_ref text, p_method text, p_proof text
+) returns bigint language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    target public.executor_incarnations%rowtype;
+    current_inc public.executor_incarnations%rowtype;
+    fence_id bigint;
+begin
+    -- Serialize fence creation with credential checks and starts for this executor id.
+    perform 1 from public.executors where id = p_executor_id for update;
+    select * into target from public.executor_incarnations
+        where incarnation = p_incarnation and executor_id = p_executor_id;
+    if not found or target.host_ref is distinct from p_host_ref or target.host_ref like 'legacy:%' then
+        raise exception 'incarnation and host_ref do not identify a fenceable executor';
+    end if;
+    if p_method = 'host_rebooted' then
+        if not pg_has_role(session_user, 'agentsession_executor', 'MEMBER') or target.host_ref not like 'host:%' then
+            raise exception 'host_rebooted requires the executor role and a host incarnation' using errcode = '42501';
+        end if;
+        select i.* into current_inc
+        from public.executors e join public.executor_incarnations i on i.incarnation = e.incarnation
+        where e.id = p_executor_id and e.token = p_proof and i.executor_id = p_executor_id;
+        if not found or current_inc.incarnation = target.incarnation
+            or current_inc.registered_at <= target.registered_at
+            or current_inc.host_ref not like 'host:%'
+            or split_part(current_inc.host_ref, ':', 2) = ''
+            or split_part(current_inc.host_ref, ':', 2) is distinct from split_part(target.host_ref, ':', 2)
+            or split_part(current_inc.host_ref, ':', 3) = ''
+            or split_part(current_inc.host_ref, ':', 3) = split_part(target.host_ref, ':', 3) then
+            raise exception 'host_rebooted proof does not name a newer boot of the same executor';
+        end if;
+    elsif p_method = 'pod_deleted' then
+        if not pg_has_role(session_user, 'agentsession_fencer', 'MEMBER') then
+            raise exception 'pod_deleted requires the fencer role' using errcode = '42501';
+        end if;
+        if target.host_ref not like 'pod:%' or target.container_name is null
+            or p_proof::jsonb ->> 'route' is distinct from 'termination_message'
+            or not exists (
+                select 1 from public.pod_final_states p,
+                    lateral jsonb_array_elements(coalesce(p.object #> '{status,containerStatuses}', '[]'::jsonb)) s,
+                    lateral (values (s #>> '{state,terminated,message}'),
+                                    (s #>> '{lastState,terminated,message}')) messages(message),
+                    lateral regexp_split_to_table(coalesce(messages.message, ''), E'\\n') line
+                where p.pod_uid = substring(target.host_ref from 5)
+                    and p.object #>> '{metadata,uid}' = p.pod_uid
+                    and p.object #>> '{metadata,namespace}' = target.pod_namespace
+                    and p.object #>> '{metadata,name}' = target.pod_name
+                    and s ->> 'name' = target.container_name
+                    and (line = p_incarnation::text or right(line, length(p_incarnation::text) + 2) = ': ' || p_incarnation::text)
+            ) then
+            raise exception 'pod_deleted has no matching terminated container evidence';
+        end if;
+    else
+        raise exception 'unknown fence method %', p_method;
+    end if;
+    insert into public.executor_fences (executor_id, incarnation, host_ref, method, actor)
+    values (p_executor_id, p_incarnation, p_host_ref, p_method, 'service:' || session_user)
+    on conflict (incarnation) do nothing;
+    select id into fence_id from public.executor_fences where incarnation = p_incarnation;
+    return fence_id;
+end
+$$;
+revoke execute on function public.agentsession_fence(text, uuid, text, text, text) from public;
+grant execute on function public.agentsession_fence(text, uuid, text, text, text) to agentsession_fencer, agentsession_executor;
+
+create function public.agentsession_fence_session(p_fence_id bigint, p_after uuid) returns uuid
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    f public.executor_fences%rowtype;
+    sid uuid;
+    next_seq bigint;
+    reaper_key text;
+    holder text;
+begin
+    select * into f from public.executor_fences where id = p_fence_id;
+    if not found then
+        raise exception 'unknown executor fence %', p_fence_id;
+    end if;
+    reaper_key := f.executor_id || '/' || f.incarnation::text;
+    select id, head_seq + 1 into sid, next_seq from public.sessions
+    where id > p_after and reapers ? reaper_key and coalesce((reapers -> reaper_key ->> 'fenced')::boolean, false) = false
+    order by id limit 1 for no key update;
+    if not found then
+        return null;
+    end if;
+    update public.sessions
+    set reapers = jsonb_set(reapers, array[reaper_key, 'fenced'], 'true'::jsonb),
+        head_seq = next_seq
+    where id = sid
+    returning case when lease_expires_at > clock_timestamp() then lease_owner end into holder;
+    delete from public.executor_stops stop
+    where stop.session_id = sid and stop.executor_id = f.executor_id and exists (
+        select 1 from public.events started where started.session_id = sid
+            and started.call_id = stop.call_id and started.kind = 'tool_started'
+            and started.body ->> 'executor_incarnation' = f.incarnation::text
+    );
+    insert into public.events (session_id, seq, kind, author, actor, epoch, body)
+    values (sid, next_seq, 'calls_fenced', 'driver', f.actor, 0,
+        jsonb_build_object('fence_id', f.id, 'method', f.method, 'executor_id', f.executor_id, 'incarnation', f.incarnation));
+    perform pg_notify('agentsession', json_strip_nulls(json_build_object('session', sid, 'seq', next_seq, 'owner', holder))::text);
+    return sid;
+end
+$$;
+revoke execute on function public.agentsession_fence_session(bigint, uuid) from public;
+grant execute on function public.agentsession_fence_session(bigint, uuid) to agentsession_fencer, agentsession_executor;
+
+create function public.agentsession_guard_calls_fenced() returns trigger
+language plpgsql set search_path = pg_catalog, public as $$
+declare
+    fence_owner name;
+begin
+    if new.kind in ('calls_fenced', 'processes_ended', 'processes_lost', 'cgroup_retired')
+        or (tg_op = 'UPDATE' and old.kind in ('calls_fenced', 'processes_ended', 'processes_lost', 'cgroup_retired')) then
+        select pg_get_userbyid(proowner) into fence_owner from pg_proc
+        where oid = 'public.agentsession_fence_session(bigint,uuid)'::regprocedure;
+        if current_user <> fence_owner then
+            raise exception 'fence and executor evidence may only be published by their trusted functions' using errcode = '42501';
+        end if;
+    end if;
+    return new;
+end
+$$;
+revoke execute on function public.agentsession_guard_calls_fenced() from public;
+create trigger events_guard_calls_fenced_insert before insert on public.events
+    for each row execute function public.agentsession_guard_calls_fenced();
+create trigger events_guard_calls_fenced_update before update on public.events
+    for each row execute function public.agentsession_guard_calls_fenced();
+
+create function public.agentsession_blocked(sid uuid) returns boolean
+language sql stable set search_path = pg_catalog, public as $$
+    select cardinality(s.stop_pending) > 0 or cardinality(s.held_by) > 0 or exists (
+        select 1 from public.sessions a where a.id = any(s.ancestors) and cardinality(a.stop_pending) > 0)
+    from public.sessions s where s.id = sid;
+$$;
+revoke execute on function public.agentsession_blocked(uuid) from public;
+grant execute on function public.agentsession_blocked(uuid) to agentsession_gateway, agentsession_driver, agentsession_executor;
+
+create function public.agentsession_call_fenced(sid uuid, target_call text) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+    select exists (select 1 from public.events started join public.executor_fences f
+        on f.incarnation::text = started.body ->> 'executor_incarnation'
+        where started.session_id = sid and started.call_id = target_call
+            and started.kind = 'tool_started' and started.author = 'executor');
+$$;
+revoke execute on function public.agentsession_call_fenced(uuid, text) from public;
+grant execute on function public.agentsession_call_fenced(uuid, text) to agentsession_gateway, agentsession_driver, agentsession_executor;
+
+-- Applies the reaper rules of one executor fact to the session row the caller holds. A repeated
+-- report answers 'repeat' and changes nothing; a refusal raises P1007 (fenced) or P1008 naming
+-- its rule as stale_report, stale_generation or cgroup_retired.
+create function public.agentsession_reaper_apply(sid uuid, event_seq bigint, event_kind text, event_body jsonb)
+returns text language plpgsql set search_path = pg_catalog, public as $$
+declare
+    exec_id text := event_body ->> 'executor_id';
+    inc_text text := coalesce(event_body ->> 'incarnation', event_body ->> 'executor_incarnation');
+    inc uuid;
+    key text;
+    reg public.executor_incarnations%rowtype;
+    all_reapers jsonb;
+    entry jsonb;
+    gen bigint;
+    g bigint := coalesce((event_body ->> 'generation')::bigint, 0);
+    cut bigint;
+    head bigint;
+    pending bigint[];
+    cgroup text := nullif(coalesce(event_body ->> 'cgroup_id', ''), '0');
+    req bigint := coalesce((event_body ->> 'request_seq')::bigint, 0);
+    other record;
+    lost jsonb;
+    changed boolean := false;
+begin
+    begin
+        inc := inc_text::uuid;
+    exception when others then
+        raise sqlstate 'P1008' using message = 'stale_generation: the event names no incarnation';
+    end;
+    select * into reg from public.executor_incarnations where incarnation = inc;
+    if not found or reg.executor_id is distinct from exec_id then
+        raise sqlstate 'P1008' using message = 'stale_report: the incarnation is not one of this executor id';
+    end if;
+    key := exec_id || '/' || inc::text;
+    select reapers, head_seq, stop_pending into all_reapers, head, pending from public.sessions where id = sid;
+    entry := all_reapers -> key;
+    if exists (select 1 from public.executor_fences where incarnation = inc)
+        or coalesce((entry ->> 'fenced')::boolean, false) then
+        raise sqlstate 'P1007' using message = format('incarnation %s is fenced', inc);
+    end if;
+    gen := coalesce((entry ->> 'generation')::bigint, 0);
+    if event_kind = 'tool_started' then
+        if entry is null then
+            if g <> 1 then
+                raise sqlstate 'P1008' using message = 'stale_generation: the first call on an incarnation names generation 1';
+            end if;
+            entry := jsonb_build_object('generation', 0, 'last_started', 0, 'cutoff', 0, 'lost', '[]'::jsonb,
+                'fenced', false, 'cgroup_ids', '{}'::jsonb, 'retired_cgroup_ids', '{}'::jsonb);
+        elsif g < gen or g > gen + 1 or (g = gen + 1
+            and (entry ->> 'last_started')::bigint > (entry ->> 'cutoff')::bigint
+            and not (entry -> 'lost') @> to_jsonb(gen)) then
+            raise sqlstate 'P1008' using message = format('stale_generation: generation %s after %s', g, gen);
+        end if;
+        if reg.host_ref like 'host:%' then
+            if cgroup is null then
+                raise sqlstate 'P1008' using message = 'stale_generation: a host call needs its cgroup_id';
+            end if;
+            if coalesce(entry -> 'cgroup_ids' ->> g::text, cgroup) <> cgroup then
+                raise sqlstate 'P1008' using message = format('stale_generation: generation %s recorded another cgroup', g);
+            end if;
+            if exists (select 1 from jsonb_each(all_reapers) r
+                where r.value -> 'retired_cgroup_ids' ? cgroup) then
+                raise sqlstate 'P1008' using message = format('cgroup_retired: cgroup %s is retired', cgroup);
+            end if;
+            entry := jsonb_set(entry, '{cgroup_ids}', coalesce(entry -> 'cgroup_ids', '{}'::jsonb) || jsonb_build_object(g::text, cgroup::numeric));
+        end if;
+        entry := entry || jsonb_build_object('generation', g, 'last_started', event_seq);
+        update public.sessions set reapers = jsonb_set(reapers, array[key], entry, true), evidence_round = 0 where id = sid;
+        return 'ok';
+    elsif event_kind = 'processes_lost' then
+        if entry is null or reg.host_ref like 'legacy:%' then
+            raise sqlstate 'P1008' using message = 'stale_report: the session has no reaper entry for this incarnation';
+        end if;
+        if g <> gen and g <> gen + 1 then
+            raise sqlstate 'P1008' using message = format('stale_report: lost generation %s at %s', g, gen);
+        end if;
+        lost := entry -> 'lost';
+        if not lost @> to_jsonb(g) then
+            lost := lost || to_jsonb(g);
+        end if;
+        entry := entry || jsonb_build_object('generation', g, 'lost', lost);
+        update public.sessions set reapers = jsonb_set(reapers, array[key], entry) where id = sid;
+        return 'ok';
+    elsif event_kind = 'cgroup_retired' then
+        if not req = any(pending) or reg.host_ref not like 'host:%' or cgroup is null then
+            raise sqlstate 'P1008' using message = 'cgroup_retired: no pending stop names this retirement';
+        end if;
+        entry := coalesce(entry, jsonb_build_object('generation', 0, 'last_started', 0, 'cutoff', 0, 'lost', '[]'::jsonb,
+            'fenced', false, 'cgroup_ids', '{}'::jsonb, 'retired_cgroup_ids', '{}'::jsonb));
+        entry := jsonb_set(entry, array['retired_cgroup_ids', cgroup],
+            coalesce(entry -> 'retired_cgroup_ids' -> cgroup, '[]'::jsonb) || to_jsonb(req), true);
+        update public.sessions set reapers = jsonb_set(reapers, array[key], entry, true) where id = sid;
+        return 'ok';
+    elsif event_kind = 'processes_ended' then
+        cut := (event_body ->> 'cutoff')::bigint;
+        if cut is null or cut > head then
+            raise sqlstate 'P1008' using message = 'stale_report: the cutoff is above the head';
+        end if;
+        if coalesce(event_body ->> 'scope', '') = 'session_cgroup' then
+            if reg.host_ref not like 'host:%' or cgroup is null or not req = any(pending) then
+                raise sqlstate 'P1008' using message = 'stale_report: a session_cgroup report needs a pending stop';
+            end if;
+            if not exists (select 1 from jsonb_each(all_reapers) r where r.value -> 'retired_cgroup_ids' -> cgroup @> to_jsonb(req)) then
+                raise sqlstate 'P1008' using message = 'stale_report: the cgroup was not retired for that stop';
+            end if;
+            for other in
+                select r.key, r.value from jsonb_each(all_reapers) r
+                join public.executor_incarnations i on r.key = i.executor_id || '/' || i.incarnation::text
+                where i.executor_id = exec_id and i.host_ref = reg.host_ref
+            loop
+                if exists (select 1 from public.events started
+                    where started.session_id = sid and started.kind = 'tool_started' and started.seq > cut
+                        and started.body ->> 'executor_id' || '/' || (started.body ->> 'executor_incarnation') = other.key
+                        and other.value -> 'cgroup_ids' ->> (started.body ->> 'generation') = cgroup) then
+                    raise sqlstate 'P1008' using message = 'stale_report: a covered call started after the cutoff';
+                end if;
+                entry := other.value;
+                lost := coalesce((select jsonb_agg(l) from jsonb_array_elements(entry -> 'lost') l
+                    where entry -> 'cgroup_ids' ->> (l #>> '{}') is distinct from cgroup), '[]'::jsonb);
+                if lost <> entry -> 'lost' then
+                    entry := jsonb_set(entry, '{lost}', lost);
+                    changed := true;
+                end if;
+                if entry -> 'cgroup_ids' ->> (entry ->> 'generation') = cgroup and (entry ->> 'cutoff')::bigint < cut then
+                    entry := jsonb_set(entry, '{cutoff}', to_jsonb(cut));
+                    changed := true;
+                end if;
+                update public.sessions set reapers = jsonb_set(reapers, array[other.key], entry) where id = sid;
+                select reapers into all_reapers from public.sessions where id = sid;
+            end loop;
+            if not changed then
+                return 'repeat';
+            end if;
+            return 'ok';
+        end if;
+        if entry is null or g <> gen or (entry -> 'lost') @> to_jsonb(g) or (entry ->> 'last_started')::bigint > cut then
+            raise sqlstate 'P1008' using message = format('stale_report: generation %s cutoff %s', g, cut);
+        end if;
+        if (entry ->> 'cutoff')::bigint = cut then
+            return 'repeat';
+        end if;
+        update public.sessions set reapers = jsonb_set(reapers, array[key, 'cutoff'], to_jsonb(cut)) where id = sid;
+        return 'ok';
+    end if;
+    raise exception 'agentsession_reaper_apply does not take %', event_kind;
+end
+$$;
+revoke execute on function public.agentsession_reaper_apply(uuid, bigint, text, jsonb) from public;
+
+drop function public.agentsession_append_event(uuid, bigint, text, text, bigint, jsonb, bytea, text, text);
+create function public.agentsession_append_event_v2(
+    sid uuid, next_seq bigint, event_kind text, event_author text, event_epoch bigint,
+    event_body jsonb, event_raw bytea, target_call text, notify_channel text
+) returns bigint language plpgsql volatile security invoker set search_path = pg_catalog, public as $$
+declare
+    planned_turn integer;
+    placement text;
+    started boolean;
+    result_seq bigint;
+    holder text;
+begin
+    if event_kind in ('tool_started', 'model_reply') and public.agentsession_blocked(sid) then
+        raise sqlstate 'P1006' using message = format('a stop of session %s or an ancestor is pending', sid);
+    end if;
+    if event_kind <> 'model_reply' then
+        select max(case when kind = 'tool_planned' then (body ->> 'turn')::integer end),
+               max(case when kind = 'tool_planned' then coalesce(body ->> 'placement', '') end),
+               coalesce(bool_or(kind = 'tool_started'), false),
+               max(seq) filter (where kind = 'tool_result')
+          into planned_turn, placement, started, result_seq
+          from public.events where session_id = sid and call_id = target_call;
+        if placement is not null and planned_turn is null then
+            raise sqlstate 'P1001' using message = format('stored plan for call %s has no turn', target_call);
+        end if;
+        if event_kind = 'tool_planned' then
+            if placement is not null then
+                raise sqlstate 'P1001' using message = format('call %s is already planned', target_call);
+            end if;
+        elsif placement is null then
+            raise sqlstate 'P1002' using message = format('call %s', target_call);
+        elsif event_kind = 'tool_started' then
+            if started then
+                raise sqlstate 'P1003' using message = format('call %s', target_call);
+            elsif result_seq is not null then
+                raise sqlstate 'P1004' using message = format('call %s', target_call);
+            elsif (event_author = 'driver') <> (placement = 'driver') then
+                raise sqlstate 'P1001' using message = format('%s starts call %s placed on the %s', event_author, target_call, placement);
+            elsif exists (select 1 from public.events
+                where session_id = sid and kind = 'cancel_applied' and (body ->> 'turn')::integer = planned_turn) then
+                raise sqlstate 'P1005' using message = format('call %s of turn %s', target_call, planned_turn);
+            end if;
+        elsif event_author = 'executor' and public.agentsession_call_fenced(sid, target_call) then
+            raise sqlstate 'P1007' using message = format('the incarnation that started call %s is fenced', target_call);
+        elsif result_seq is not null then
+            return result_seq;
+        end if;
+    end if;
+    insert into public.events (session_id, seq, kind, author, epoch, body, raw)
+        values (sid, next_seq, event_kind, event_author, event_epoch, event_body, event_raw);
+    if notify_channel is not null then
+        update public.sessions set head_seq = next_seq, open_calls = case event_kind
+            when 'tool_planned' then array_append(open_calls, target_call)
+            when 'tool_result' then array_remove(open_calls, target_call)
+            else open_calls end
+        where id = sid
+        returning case when lease_expires_at > clock_timestamp() then lease_owner end into holder;
+        perform pg_notify(notify_channel, json_strip_nulls(json_build_object('session', sid, 'seq', next_seq, 'owner', holder))::text);
+    end if;
+    return next_seq;
+end
+$$;
+revoke execute on function public.agentsession_append_event_v2(uuid, bigint, text, text, bigint, jsonb, bytea, text, text) from public;
+grant execute on function public.agentsession_append_event_v2(uuid, bigint, text, text, bigint, jsonb, bytea, text, text)
+    to agentsession_driver, agentsession_executor;
+
+-- The row lock is held until the evidence transaction commits, so registration replacement
+-- cannot race a successful credential check. The token is a bound argument and is never returned.
+create function public.agentsession_authorize_executor(
+    p_id text, p_reporter uuid, p_token text, p_reported uuid
+) returns boolean language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+    if not pg_has_role(session_user, 'agentsession_executor', 'MEMBER') then
+        return false;
+    end if;
+    perform 1 from public.executors e
+    where e.id = p_id and e.incarnation = p_reporter and p_token <> '' and e.token = p_token
+        and e.expires_at > clock_timestamp()
+        and not exists (select 1 from public.executor_fences f where f.incarnation = p_reporter)
+        and exists (select 1 from public.executor_incarnations i
+            where i.incarnation = p_reported and i.executor_id = p_id)
+    for share;
+    return found;
+end
+$$;
+revoke execute on function public.agentsession_authorize_executor(text, uuid, text, uuid) from public;
+
+-- Reaper evidence is not an ordinary event write. Only these definer paths can change the
+-- materialized reaper state; callers keep the update privileges needed for the rest of the head.
+create function public.agentsession_guard_reapers() returns trigger
+language plpgsql set search_path = pg_catalog, public as $$
+declare
+    trusted_owner name;
+begin
+    select pg_get_userbyid(proowner) into trusted_owner from pg_proc
+    where oid = 'public.agentsession_fence_session(bigint,uuid)'::regprocedure;
+    if current_user <> trusted_owner and (
+        (tg_op = 'INSERT' and new.reapers <> '{}'::jsonb)
+        or (tg_op = 'UPDATE' and new.reapers is distinct from old.reapers)
+    ) then
+        raise exception 'reaper state may only be updated by trusted functions' using errcode = '42501';
+    end if;
+    return new;
+end
+$$;
+revoke execute on function public.agentsession_guard_reapers() from public;
+create trigger sessions_guard_reapers_insert before insert on public.sessions
+    for each row execute function public.agentsession_guard_reapers();
+create trigger sessions_guard_reapers_update before update on public.sessions
+    for each row execute function public.agentsession_guard_reapers();
+
+create function public.agentsession_start_reaper() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+    perform 1 from public.executors where id = new.body ->> 'executor_id' for share;
+    perform public.agentsession_reaper_apply(new.session_id, new.seq, new.kind, new.body);
+    return new;
+end
+$$;
+revoke execute on function public.agentsession_start_reaper() from public;
+create trigger events_start_reaper before insert on public.events for each row
+    when (new.kind = 'tool_started' and new.author = 'executor')
+    execute function public.agentsession_start_reaper();
+
+create function public.agentsession_append_evidence(
+    p_sid uuid, p_id text, p_reporter uuid, p_token text, p_kind text, p_body jsonb
+) returns bigint language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    reported uuid;
+    head bigint;
+    outcome text;
+    holder text;
+begin
+    if p_kind not in ('processes_ended', 'processes_lost', 'cgroup_retired') then
+        raise sqlstate 'P1001' using message = 'invalid evidence kind';
+    end if;
+    begin
+        reported := (p_body ->> 'incarnation')::uuid;
+    exception when others then
+        raise sqlstate 'P1007' using message = 'invalid reported incarnation';
+    end;
+    if p_body ->> 'executor_id' is distinct from p_id
+        or reported is null
+        or not public.agentsession_authorize_executor(p_id, p_reporter, p_token, reported) then
+        raise sqlstate 'P1007' using message = 'executor credential or reported incarnation is not current';
+    end if;
+    select head_seq into head from public.sessions where id = p_sid for no key update;
+    if not found then
+        raise sqlstate 'P1012' using message = 'no such session';
+    end if;
+    if p_kind = 'cgroup_retired' then
+        p_body := jsonb_set(p_body, '{cutoff}', to_jsonb(head), true);
+    end if;
+    outcome := public.agentsession_reaper_apply(p_sid, head + 1, p_kind, p_body);
+    if outcome = 'repeat' then
+        return 0;
+    end if;
+    insert into public.events (session_id, seq, kind, author, epoch, body)
+    values (p_sid, head + 1, p_kind, 'executor', 0, p_body);
+    update public.sessions set head_seq = head + 1 where id = p_sid
+    returning case when lease_expires_at > clock_timestamp() then lease_owner end into holder;
+    perform pg_notify('agentsession', json_strip_nulls(json_build_object('session', p_sid, 'seq', head + 1, 'owner', holder))::text);
+    return head + 1;
+end
+$$;
+revoke execute on function public.agentsession_append_evidence(uuid, text, uuid, text, text, jsonb) from public;
+grant execute on function public.agentsession_append_evidence(uuid, text, uuid, text, text, jsonb) to agentsession_executor;

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -37,6 +38,7 @@ const (
 	gatewayDoor door = iota + 1
 	executorDoor
 	leaseDoor
+	evidenceDoor
 )
 
 // AppendInput appends one gateway input under opts.
@@ -125,10 +127,10 @@ func (l *PG) appendReplyPlan(ctx context.Context, sid uuid.UUID, epoch, expected
 	), permitted as materialized (
 		select head_seq from locked where `+fence("$2", "clock_timestamp()")+`
 	), replied as materialized (
-		select public.agentsession_append_event($1, head_seq + 1, 'model_reply', 'driver', $2, $4, $5, '', null) as seq
+		select public.agentsession_append_event_v2($1, head_seq + 1, 'model_reply', 'driver', $2, $4, $5, '', null) as seq
 		from permitted where head_seq = $3
 	), planned as materialized (
-		select public.agentsession_append_event($1, seq + 1, 'tool_planned', 'driver', $2, $6, $7, $8, $9) as seq
+		select public.agentsession_append_event_v2($1, seq + 1, 'tool_planned', 'driver', $2, $6, $7, $8, $9) as seq
 		from replied
 	)
 	select planned.seq from permitted left join planned on true`,
@@ -179,7 +181,7 @@ func (l *PG) appendStep(ctx context.Context, sid uuid.UUID, epoch *int64, ev eve
 	stmt := pg.Write(`with locked as materialized (
 		select head_seq, lease_epoch, lease_expires_at from sessions where id = $1 for no key update
 	), appended as materialized (
-		select public.agentsession_append_event($1, head_seq + 1, $3, $4, $5, $6, $7, $8, $9) as seq,
+		select public.agentsession_append_event_v2($1, head_seq + 1, $3, $4, $5, $6, $7, $8, $9) as seq,
 			head_seq + 1 as expected
 		from locked where $2::bigint is null or (`+fence("$2", "clock_timestamp()")+`)
 	)
@@ -264,7 +266,7 @@ func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, th
 	if err := h.save(ctx, tx); err != nil {
 		return nil, nil, err
 	}
-	payload, err := json.Marshal(Notice{Session: sid, Seq: h.seq, Owner: h.holder, Ended: h.state == StateEnded})
+	payload, err := json.Marshal(Notice{Session: sid, Seq: h.seq, Owner: h.holder})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -280,8 +282,8 @@ func kindAction(kind event.Kind) (access.Action, bool) {
 		return access.Message, true
 	case event.KindCancelRequested:
 		return access.Cancel, true
-	case event.KindCloseRequested:
-		return access.Close, true
+	case event.KindStopRequested:
+		return access.Stop, true
 	case event.KindCompactRequested:
 		return access.Compact, true
 	case event.KindWorkspaceSet:
@@ -305,8 +307,19 @@ func admit(through door, ev event.Event) error {
 		if (ev.Kind == event.KindToolResult || ev.Kind == event.KindOutputChunk) && ev.Author == event.AuthorExecutor {
 			return nil
 		}
+	case evidenceDoor:
+		if (ev.Kind == event.KindProcessesEnded || ev.Kind == event.KindProcessesLost ||
+			ev.Kind == event.KindCgroupRetired) && ev.Author == event.AuthorExecutor {
+			return nil
+		}
 	case leaseDoor:
 		switch {
+		case ev.Kind == event.KindStopChildren || ev.Kind == event.KindChildStopped ||
+			ev.Kind == event.KindHoldSet || ev.Kind == event.KindHoldReleased ||
+			ev.Kind == event.KindCallsFenced || ev.Kind == event.KindMigrated ||
+			ev.Kind == event.KindProcessesEnded || ev.Kind == event.KindProcessesLost ||
+			ev.Kind == event.KindCgroupRetired:
+			return ErrWriter
 		case gateway || ev.Kind == event.KindOutputChunk:
 			return ErrWriter
 		case ev.Kind == event.KindToolStarted:
@@ -321,44 +334,55 @@ func admit(through door, ev event.Event) error {
 }
 
 type lockedHead struct {
-	sid               uuid.UUID
-	root              uuid.UUID
-	owner             event.Actor
-	ancestors         []uuid.UUID
-	seq               int64
-	pendingInputs     []int64
-	pendingWake       []int64
-	openTurn          int
-	openCalls         []string
-	state             State
-	checkpointSeq     int64
-	childEndPublished bool
-	compactPending    bool
-	closePending      bool
-	workspace         *event.WorkspaceRef
-	workspaceSet      bool
-	chunkPlan         string
-	changed           bool
-	holder            string
-	quarantineReason  string
+	sid              uuid.UUID
+	root             uuid.UUID
+	owner            event.Actor
+	ancestors        []uuid.UUID
+	seq              int64
+	pendingInputs    []int64
+	pendingWake      []int64
+	openTurn         int
+	openCalls        []string
+	checkpointSeq    int64
+	compactPending   bool
+	stopPending      []int64
+	stopCut          int64
+	stopLast         int64
+	stopAwaiting     int
+	heldBy           []uuid.UUID
+	activeChildren   []uuid.UUID
+	evidenceRound    int64
+	compactSeq       int64
+	stoppedSeq       *int64
+	keptInputs       int
+	workspace        *event.WorkspaceRef
+	workspaceSet     bool
+	chunkPlan        string
+	changed          bool
+	holder           string
+	quarantineReason string
 }
 
 func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lockedHead, error) {
 	h := &lockedHead{sid: sid}
-	var state, owner string
+	var owner string
 	err := tx.QueryRow(ctx, pg.Write(`with locked as materialized (
-			select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state, checkpoint_seq,
-				child_end_published, compact_pending, close_pending, owner, ancestors, root_id,
+			select head_seq, pending_inputs, pending_wake, open_turn, open_calls, checkpoint_seq,
+				compact_pending, stop_pending, stop_cut, stop_last, stop_awaiting, held_by,
+				active_children, evidence_round, compact_seq, stopped_seq, kept_inputs, owner, ancestors, root_id,
 				lease_epoch, lease_owner, lease_expires_at, quarantined, fault_reason
 			from sessions where id = $1 for no key update
 		)
-		select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state, checkpoint_seq,
-			child_end_published, compact_pending, close_pending, owner, ancestors, root_id,
+		select head_seq, pending_inputs, pending_wake, open_turn, open_calls, checkpoint_seq,
+			compact_pending, stop_pending, stop_cut, stop_last, stop_awaiting, held_by,
+			active_children, evidence_round, compact_seq, stopped_seq, kept_inputs, owner, ancestors, root_id,
 			case when lease_expires_at > clock_timestamp() then coalesce(lease_owner, '') else '' end,
 			case when quarantined then fault_reason else '' end
 		from locked where $2::bigint is null or (`+fence("$2", "clock_timestamp()")+`)`, sid, epoch)).Scan(
-		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &state, &h.checkpointSeq, &h.childEndPublished,
-		&h.compactPending, &h.closePending, &owner, &h.ancestors, &h.root, &h.holder, &h.quarantineReason)
+		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &h.checkpointSeq,
+		&h.compactPending, &h.stopPending, &h.stopCut, &h.stopLast, &h.stopAwaiting, &h.heldBy,
+		&h.activeChildren, &h.evidenceRound, &h.compactSeq, &h.stoppedSeq, &h.keptInputs,
+		&owner, &h.ancestors, &h.root, &h.holder, &h.quarantineReason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
 			return nil, ErrNoSession
@@ -372,7 +396,6 @@ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lock
 	if err != nil {
 		return nil, err
 	}
-	h.state = State(state)
 	return h, nil
 }
 
@@ -387,12 +410,15 @@ func (h *lockedHead) save(ctx context.Context, tx pg.Tx) error {
 		workspace = &text
 	}
 	_, err := tx.Exec(ctx, pg.Write(`update sessions set head_seq = $2, pending_inputs = $3, pending_wake = $4,
-			open_turn = $5, open_calls = $6, state = $7, checkpoint_seq = $8, child_end_published = $9, compact_pending = $12,
-			close_pending = $13,
-			workspace = case when $10 then $11::jsonb else workspace end
+			open_turn = $5, open_calls = $6, checkpoint_seq = $7, compact_pending = $8,
+			workspace = case when $9 then $10::jsonb else workspace end,
+			stop_pending = $11, stop_cut = $12, stop_last = $13, stop_awaiting = $14,
+			held_by = $15, active_children = $16, evidence_round = $17, compact_seq = $18,
+			stopped_seq = $19, kept_inputs = $20
 		where id = $1`,
-		h.sid, h.seq, h.pendingInputs, h.pendingWake, h.openTurn, h.openCalls, string(h.state), h.checkpointSeq,
-		h.childEndPublished, h.workspaceSet, workspace, h.compactPending, h.closePending))
+		h.sid, h.seq, h.pendingInputs, h.pendingWake, h.openTurn, h.openCalls, h.checkpointSeq,
+		h.compactPending, h.workspaceSet, workspace, h.stopPending, h.stopCut, h.stopLast, h.stopAwaiting,
+		h.heldBy, h.activeChildren, h.evidenceRound, h.compactSeq, h.stoppedSeq, h.keptInputs))
 	return err
 }
 
@@ -656,7 +682,7 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 	}
 	next := h.seq + 1
 	var seq int64
-	err = tx.QueryRow(ctx, pg.Write(`select public.agentsession_append_event($1, $2, $3, $4, $5, $6, $7, $8, null)`,
+	err = tx.QueryRow(ctx, pg.Write(`select public.agentsession_append_event_v2($1, $2, $3, $4, $5, $6, $7, $8, null)`,
 		h.sid, next, string(ev.Kind), string(ev.Author), ev.Epoch, string(ev.Body), ev.Raw, callID)).Scan(&seq)
 	if err != nil {
 		return 0, false, appendCallError(err)
@@ -668,6 +694,10 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 	switch ev.Kind {
 	case event.KindToolPlanned:
 		h.openCalls = append(h.openCalls, callID)
+	case event.KindToolStarted:
+		if ev.Author == event.AuthorExecutor {
+			h.evidenceRound = 0
+		}
 	case event.KindToolResult:
 		h.openCalls = slices.DeleteFunc(h.openCalls, func(c string) bool { return c == callID })
 	}
@@ -675,11 +705,30 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 }
 
 func appendCallError(err error) error {
+	var db *pgconn.PgError
+	if errors.As(err, &db) {
+		switch db.Code {
+		case "P1006":
+			return fmt.Errorf("%s: %w", db.Message, ErrStopping)
+		case "P1007":
+			return fmt.Errorf("%s: %w", db.Message, ErrFenced)
+		case "P1012":
+			return fmt.Errorf("%s: %w", db.Message, ErrNoSession)
+		case "P1008":
+			switch {
+			case strings.Contains(db.Message, "stale_report"):
+				return fmt.Errorf("%s: %w", db.Message, ErrStaleReport)
+			case strings.Contains(db.Message, "stale_generation"):
+				return fmt.Errorf("%s: %w", db.Message, ErrStaleGeneration)
+			case strings.Contains(db.Message, "cgroup_retired"):
+				return fmt.Errorf("%s: %w", db.Message, ErrCgroupRetired)
+			}
+		}
+	}
 	refusal := fault.Postgres(fault.SessionLogAppend, err)
 	if refusal == nil {
 		return err
 	}
-	var db *pgconn.PgError
 	if !errors.As(err, &db) {
 		return err
 	}

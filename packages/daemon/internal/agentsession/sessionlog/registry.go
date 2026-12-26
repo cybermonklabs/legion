@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
@@ -81,18 +82,49 @@ func (l *PG) RecordAgentDefinition(ctx context.Context, sid uuid.UUID, epoch int
 // ExecutorLease is measured by Postgres. A process renews it several times within this window.
 const ExecutorLease = 30 * time.Second
 
-// RegisterExecutor records e, replacing an earlier record of its id with a fresh incarnation.
-func (l *PG) RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error) {
+func (l *PG) RegisterExecutor(ctx context.Context, r Registration) (uuid.UUID, error) {
+	if r.Incarnation == uuid.Nil {
+		return uuid.Nil, fmt.Errorf("%w: incarnation must not be nil", ErrBadRegistration)
+	}
+	if r.Token == "" {
+		return uuid.Nil, fmt.Errorf("%w: token must not be empty", ErrBadRegistration)
+	}
+	var namespace, name, container *string
+	if r.Pod != nil {
+		if r.Pod.Namespace != "" {
+			namespace = &r.Pod.Namespace
+		}
+		if r.Pod.Name != "" {
+			name = &r.Pod.Name
+		}
+		if r.Pod.Container != "" {
+			container = &r.Pod.Container
+		}
+	}
+	var recordDir *uuid.UUID
+	if r.RecordDirID != uuid.Nil {
+		recordDir = &r.RecordDirID
+	}
+	reasons := r.EvidenceReasons
+	if reasons == nil {
+		reasons = []string{}
+	}
 	var incarnation uuid.UUID
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		return tx.QueryRow(ctx, pg.Write(`insert into executors (id, url, token, incarnation, expires_at)
-			values ($1, $2, $3, gen_random_uuid(), clock_timestamp() + $4 * interval '1 second')
-			on conflict (id) do update set url = $2, token = $3, incarnation = gen_random_uuid(),
-				expires_at = clock_timestamp() + $4 * interval '1 second'
-			returning incarnation`, e.ID, e.URL, e.Token, ExecutorLease.Seconds())).Scan(&incarnation)
+		return tx.QueryRow(ctx, pg.Write(`select public.agentsession_register_executor($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+			r.ID, r.Incarnation, r.URL, bearerParameter{token: r.Token}, r.HostRef, r.Evidence, reasons, recordDir, namespace, name, container)).Scan(&incarnation)
 	})
 	if err != nil {
-		return uuid.Nil, fmt.Errorf("sessionlog: register executor %s: %w", e.ID, err)
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			switch pgErr.Code {
+			case "P1010":
+				return uuid.Nil, fmt.Errorf("%w: %s", ErrIncarnationTaken, pgErr.Message)
+			case "P1011":
+				return uuid.Nil, fmt.Errorf("%w: %s", ErrBadRegistration, pgErr.Message)
+			}
+		}
+		return uuid.Nil, fmt.Errorf("sessionlog: register executor %s: %w", r.ID, err)
 	}
 	return incarnation, nil
 }
@@ -101,10 +133,9 @@ func (l *PG) RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error
 // make itself routable again or renew a replacement's lease.
 func (l *PG) RenewExecutor(ctx context.Context, id string, incarnation uuid.UUID) error {
 	return l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		tag, err := tx.Exec(ctx, pg.Write(`update executors
-			set expires_at = clock_timestamp() + $3 * interval '1 second'
-			where id = $1 and incarnation = $2 and expires_at > clock_timestamp()`, id, incarnation, ExecutorLease.Seconds()))
-		if err == nil && tag.RowsAffected() == 0 {
+		var renewed bool
+		err := tx.QueryRow(ctx, pg.Write(`select public.agentsession_renew_executor($1, $2)`, id, incarnation)).Scan(&renewed)
+		if err == nil && !renewed {
 			return ErrNoExecutor
 		}
 		return err
@@ -113,7 +144,7 @@ func (l *PG) RenewExecutor(ctx context.Context, id string, incarnation uuid.UUID
 
 func (l *PG) reapExecutors(ctx context.Context) error {
 	return l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		_, err := tx.Exec(ctx, pg.Write(`delete from executors where expires_at <= clock_timestamp()`))
+		_, err := tx.Exec(ctx, pg.Write(`select public.agentsession_reap_executors()`))
 		return err
 	})
 }
@@ -162,7 +193,7 @@ func (l *PG) ExecutorIncarnations(ctx context.Context, ids []string) (map[string
 // RemoveExecutor retires an executor without requiring it to be running or still registered.
 func (l *PG) RemoveExecutor(ctx context.Context, id string) error {
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		_, err := tx.Exec(ctx, pg.Write(`delete from executors where id = $1`, id))
+		_, err := tx.Exec(ctx, pg.Write(`select public.agentsession_remove_executor($1)`, id))
 		return err
 	})
 	if err != nil {

@@ -296,3 +296,98 @@ func TestTurnAtNamesTheTurnRunningAtASeq(t *testing.T) {
 		t.Errorf("Head = seq %d, open turn %d, %v; want seq %d and no open turn", h.HeadSeq, h.OpenTurn, err, after)
 	}
 }
+
+func TestPodDeletedNeedsAPod(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	incarnation := uuid.New()
+	reg := Registration{
+		Executor: Executor{ID: "host-fence", URL: "http://host", Token: "token", Incarnation: incarnation},
+		HostRef:  "host:machine:boot", Evidence: "reaper", RecordDirID: uuid.New(),
+	}
+	if _, err := l.RegisterExecutor(ctx, reg); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := l.FenceExecutor(ctx, Fence{
+		ExecutorID: reg.ID, Incarnation: incarnation, HostRef: reg.HostRef,
+		Method: "pod_deleted", Proof: `{"route":"termination_message"}`,
+	})
+	if err == nil {
+		t.Fatal("a host incarnation was fenced as a deleted pod")
+	}
+	var count int
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select count(*) from executor_fences where incarnation = $1`, incarnation)).Scan(&count)
+	})
+	if err != nil || count != 0 {
+		t.Fatalf("a refused pod fence recorded %d rows: %v", count, err)
+	}
+}
+
+func TestExecutorEvidenceNeedsCurrentCredential(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, start := registeredToolWorkspace(t, l, "evidence-auth")
+	old := uuid.MustParse(start.ExecutorIncarnation)
+	epoch := acquire(t, l, sid, "driver")
+	start.CallID, start.Generation, start.CgroupID = "old-call", 1, 42
+	mustWrite(t, l, sid, epoch,
+		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: start.CallID, Name: "bash", Placement: event.PlacementExecutor}),
+		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start))
+	current := testRegistration(Executor{ID: start.ExecutorID, URL: "http://executor", Token: "new-token"})
+	if _, err := l.RegisterExecutor(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	valid := ExecutorCredential{ExecutorID: start.ExecutorID, Incarnation: current.Incarnation, Token: current.Token}
+	lost := mustEvent(t, event.KindProcessesLost, event.AuthorExecutor, event.ProcessesLost{
+		Incarnation: event.Incarnation{ExecutorID: start.ExecutorID, Incarnation: old}, Generation: 1, Reason: "restarted",
+	})
+	for _, tc := range []struct {
+		name       string
+		credential ExecutorCredential
+	}{
+		{"wrong ID", ExecutorCredential{ExecutorID: "another", Incarnation: current.Incarnation, Token: current.Token}},
+		{"wrong bearer", ExecutorCredential{ExecutorID: start.ExecutorID, Incarnation: current.Incarnation, Token: "wrong"}},
+		{"replaced reporter", ExecutorCredential{ExecutorID: start.ExecutorID, Incarnation: old, Token: "test"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := l.AppendEvidence(ctx, sid, tc.credential, lost); !errors.Is(err, ErrFenced) {
+				t.Fatalf("evidence with %s: %v, want ErrFenced", tc.name, err)
+			}
+		})
+	}
+	other := testRegistration(Executor{ID: "another", URL: "http://other", Token: "other"})
+	if _, err := l.RegisterExecutor(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	wrongInc := mustEvent(t, event.KindProcessesLost, event.AuthorExecutor, event.ProcessesLost{
+		Incarnation: event.Incarnation{ExecutorID: start.ExecutorID, Incarnation: other.Incarnation}, Generation: 1,
+	})
+	if _, err := l.AppendEvidence(ctx, sid, valid, wrongInc); !errors.Is(err, ErrFenced) {
+		t.Fatalf("evidence about another executor's incarnation: %v, want ErrFenced", err)
+	}
+	for _, ev := range []event.Event{
+		lost,
+		mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{Incarnation: event.Incarnation{ExecutorID: start.ExecutorID, Incarnation: old}, Generation: 1}),
+		mustEvent(t, event.KindCgroupRetired, event.AuthorExecutor, event.CgroupRetired{Incarnation: event.Incarnation{ExecutorID: start.ExecutorID, Incarnation: old}, CgroupID: 42}),
+	} {
+		if _, err := l.AppendResult(ctx, sid, ev); !errors.Is(err, ErrWriter) {
+			t.Fatalf("%s through generic AppendResult: %v, want ErrWriter", ev.Kind, err)
+		}
+	}
+	if _, err := l.AppendEvidence(ctx, sid, valid, lost); err != nil {
+		t.Fatalf("current reporter could not mark its prior incarnation lost: %v", err)
+	}
+	ended := mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{
+		Incarnation: event.Incarnation{ExecutorID: start.ExecutorID, Incarnation: old}, Generation: 1, Cutoff: 2,
+	})
+	if _, err := l.AppendEvidence(ctx, sid, valid, ended); !errors.Is(err, ErrStaleReport) {
+		t.Fatalf("a loss was accepted as exit evidence: %v, want ErrStaleReport", err)
+	}
+	head, err := l.Head(ctx, sid)
+	if err != nil || !head.AwaitingEvidence {
+		t.Fatalf("loss of the earlier incarnation must still await evidence: %+v, %v", head, err)
+	}
+}

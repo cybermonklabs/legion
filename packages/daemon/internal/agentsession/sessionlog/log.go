@@ -7,6 +7,7 @@ package sessionlog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,12 +20,14 @@ import (
 // Log is the harness log. Create, AppendInput, AppendResult and Write commit their events in one
 // transaction each, under the session row's lock, which assigns the session's next seqs.
 type Log interface {
+	CreateWithOpts(ctx context.Context, creator event.Actor, s SessionSpec, opts CreateOpts) (uuid.UUID, error)
 	Create(ctx context.Context, creator event.Actor, s SessionSpec) (uuid.UUID, error)
 	CreateTaskChild(ctx context.Context, s SessionSpec, parentEpoch int64, task string) (uuid.UUID, error)
 	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
 	Head(ctx context.Context, sid uuid.UUID) (Head, error)
 	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (seq int64, dup bool, err error)
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
+	AppendEvidence(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, ev event.Event) (int64, error)
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
 	WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error
 	AcquireLease(ctx context.Context, sid uuid.UUID, owner string, alone bool) (Taken, error)
@@ -45,7 +48,8 @@ type Log interface {
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
 	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
 	RecordAgentDefinition(ctx context.Context, sid uuid.UUID, epoch int64, origin, digest string) error
-	RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error)
+	RegisterExecutor(ctx context.Context, r Registration) (uuid.UUID, error)
+	FenceExecutor(ctx context.Context, f Fence) (int64, []uuid.UUID, error)
 	ResolveExecutor(ctx context.Context, id string) (Executor, error)
 	ExecutorIncarnations(ctx context.Context, ids []string) (map[string]uuid.UUID, error)
 	RemoveExecutor(ctx context.Context, id string) error
@@ -65,16 +69,18 @@ type AppendOpts struct {
 	admitWake          func(ctx context.Context, tx pg.Tx, root, sid uuid.UUID, actor event.Actor, source event.Source, delivery string) (quiet bool, err error)
 }
 
+type CreateOpts struct {
+	ParentEpoch *int64
+	ToolUser    string
+}
+
 // SessionSpec is what a session is created with. Root is the session itself for a root session
-// (uuid.Nil asks Create to use the new id, or the parent's root for a child). Detached children are
-// not cancelled when their parent closes. Key names a session uniquely among its parent's children,
-// or among roots of the same owner. After the creation checks pass, Create with a key already
-// taken there returns that session instead of creating another.
+// (uuid.Nil asks Create to use the new id, or the parent's root for a child). Key names a session
+// uniquely among its parent's children or among roots of the same owner.
 type SessionSpec struct {
 	Parent      *uuid.UUID
 	Root        uuid.UUID
 	Key         string
-	Detached    bool
 	Agent       string
 	AgentDigest string
 	AgentOrigin string
@@ -93,41 +99,118 @@ type Executor struct {
 	Incarnation uuid.UUID
 }
 
-// State is a session's state on its head row.
-type State string
+type Registration struct {
+	Executor
+	HostRef         string
+	Evidence        string
+	EvidenceReasons []string
+	RecordDirID     uuid.UUID
+	Pod             *PodPlacement
+}
 
-const (
-	StateOpen  State = "open"
-	StateEnded State = "ended"
-)
+type PodPlacement struct {
+	Namespace string
+	Name      string
+	Container string
+}
 
-// Head is a session's row: its spec, its lease and what its log holds. ExpiresAt is zero when no
-// lease was ever taken. PendingInputs are the wake inputs no turn has taken, OpenCalls the calls
-// that can still start or are waiting for a result, CompactPending a request that no checkpoint or
-// compaction_failed has answered, and ClosePending a close request.
+// ExecutorCredential identifies the reporter by its current registration and bearer.
+type ExecutorCredential struct {
+	ExecutorID  string
+	Incarnation uuid.UUID
+	Token       string
+}
+
+// Fence identifies the incarnation and the proof that it can no longer run.
+type Fence struct {
+	ExecutorID  string
+	Incarnation uuid.UUID
+	HostRef     string
+	Method      string
+	Proof       string
+}
+
+type StopOutcome struct {
+	RequestSeq       int64
+	CompleteSeq      int64
+	SettledInputSeqs []int64
+	Migrated         bool
+}
+
+type StopSettlement struct {
+	Outcome  StopOutcome
+	Complete bool
+	Migrated bool
+	Settled  bool
+	Held     []string
+}
+
+type PendingStop struct {
+	Seq        int64
+	DeliveryID string
+	Since      time.Time
+}
+
+type EvidenceWait struct {
+	event.Incarnation
+	HostRef    string
+	Generation int64
+	Lost       bool
+	Evidence   string
+}
+
+type OpenCall struct {
+	CallID     string
+	ExecutorID string
+}
+
+type StopStatus struct {
+	Pending          []PendingStop
+	HeldBy           []uuid.UUID
+	OpenTurn         int
+	OpenCalls        []OpenCall
+	AwaitingEvidence []EvidenceWait
+	Awaiting         []uuid.UUID
+	Quarantined      []uuid.UUID
+	LegacyNamespaces []string
+}
+
+// Head describes the session and the committed facts needed to resume it.
 type Head struct {
-	ID                uuid.UUID
-	Spec              SessionSpec
-	DefinitionOrigin  string
-	DefinitionDigest  string
-	Owner             event.Actor
-	Ancestors         []uuid.UUID
-	LeaseOwner        string
-	Epoch             int64
-	ExpiresAt         time.Time
-	HeadSeq           int64
-	CheckpointSeq     int64
-	State             State
-	OpenTurn          int
-	PendingInputs     []int64
-	OpenCalls         []string
-	ChildEndPublished bool
-	CompactPending    bool
-	ClosePending      bool
-	QuarantineReason  string
-	UnreadableAt      int64
-	FaultCount        int
-	CreatedAt         time.Time
+	ID               uuid.UUID
+	Spec             SessionSpec
+	DefinitionOrigin string
+	DefinitionDigest string
+	Owner            event.Actor
+	Ancestors        []uuid.UUID
+	LeaseOwner       string
+	Epoch            int64
+	ExpiresAt        time.Time
+	HeadSeq          int64
+	CheckpointSeq    int64
+	StopPending      []int64
+	HeldBy           []uuid.UUID
+	Reapers          map[string]ReaperState
+	AwaitingEvidence bool
+	StopCut          int64
+	OpenTurn         int
+	PendingInputs    []int64
+	OpenCalls        []string
+	CompactPending   bool
+	QuarantineReason string
+	UnreadableAt     int64
+	FaultCount       int
+	CreatedAt        time.Time
+}
+
+type ReaperState struct {
+	Generation       int64              `json:"generation"`
+	LastStarted      int64              `json:"last_started"`
+	Cutoff           int64              `json:"cutoff"`
+	Lost             []int64            `json:"lost"`
+	Fenced           bool               `json:"fenced"`
+	CgroupIDs        map[int64]uint64   `json:"cgroup_ids"`
+	RetiredCgroupIDs map[uint64][]int64 `json:"retired_cgroup_ids"`
 }
 
 // Snapshot is what a driver resumes a session from. Checkpoint is the newest checkpoint event, nil
@@ -176,16 +259,21 @@ var (
 	ErrIdle = errors.New("sessionlog: the session is idle")
 	// ErrSchemaOld is CheckSchema's answer for a database that has not applied every migration the
 	// binary embeds: run `legion-harness migrate` first.
-	ErrSchemaOld = errors.New("sessionlog: the database's schema is older than this binary's")
-	// ErrEnded is an AppendInput to a session that has ended. A repeated delivery id is still
-	// answered with its first entry.
-	ErrEnded = errors.New("sessionlog: the session has ended")
+	ErrSchemaOld         = errors.New("sessionlog: the database's schema is older than this binary's")
+	ErrStopping          = fmt.Errorf("sessionlog: a stop of the session or an ancestor is pending: %w", ErrCancelled)
+	ErrStopNotDone       = errors.New("sessionlog: stop completion still needs evidence")
+	ErrStaleReport       = errors.New("sessionlog: stale reaper report")
+	ErrStaleGeneration   = errors.New("sessionlog: stale reaper generation")
+	ErrCgroupRetired     = errors.New("sessionlog: cgroup is retired")
+	ErrDirectoryRetiring = errors.New("sessionlog: directory is retiring")
 	// ErrNoSession is a call that names a session the log does not hold.
 	ErrNoSession = errors.New("sessionlog: no such session")
 	// ErrNoDefinition is an AgentDefinition of a digest the log does not hold.
 	ErrNoDefinition = errors.New("sessionlog: no such agent definition")
 	// ErrNoExecutor is a ResolveExecutor of an id the log does not hold.
-	ErrNoExecutor = errors.New("sessionlog: no such executor")
+	ErrNoExecutor       = errors.New("sessionlog: no such executor")
+	ErrIncarnationTaken = errors.New("sessionlog: executor incarnation already registered")
+	ErrBadRegistration  = errors.New("sessionlog: invalid executor registration")
 	// ErrResultExists is a tool_started for a call that already has a result.
 	ErrResultExists = errors.New("sessionlog: the call already has a result")
 	// ErrNotPlanned refuses a start, result or output for a call the session never planned.
