@@ -1,0 +1,112 @@
+name: first-deploy MSG.GET control
+
+on:
+  push:
+    branches: ['scratch/INFRA-8632-msg-get-control']
+
+env:
+  LABELS_DIR: .github/msg-get-control
+  LEGION_TEST_IMAGES: //bazel/images:ci_nats_2_15_4_alpine
+  LEGION_TEST_NATS_IMAGE_2_15_4: ghcr.io/cybermonklabs/legion/ci:nats-2.15.4-alpine-fa092d22
+
+permissions:
+  contents: read
+
+concurrency:
+  group: first-deploy-msg-get-control-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  control:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          sparse-checkout: |
+            ${{ env.LABELS_DIR }}
+            .github/workflows
+          persist-credentials: false
+
+      - name: Preserve control inputs
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/msg-get-control"
+          mkdir -p "$out"
+          cp -R "$LABELS_DIR" "$out/input"
+          cp .github/workflows/first-deploy-msg-get-control.yaml "$out/workflow.yaml"
+          head=$(tr -d '[:space:]' < "$out/input/head")
+          [[ "$head" == 15f0f01cb80917b8282968bd4a43b0e2ee00bea5 ]]
+          printf 'TESTED_SHA=%s\n' "$head" >> "$GITHUB_ENV"
+          printf 'SCRATCH_SHA=%s\nSCRATCH_TREE=%s\nRUN_ID=%s\nRUN_ATTEMPT=%s\n' \
+            "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$out/scratch"
+          sha256sum "$out/workflow.yaml" > "$out/workflow.sha256"
+          (cd "$out/input" && sha256sum --check SHA256SUMS) > "$out/input-check.log" 2>&1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check the commit under test
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$TESTED_SHA" ]]
+          [[ $(git rev-parse 'HEAD^{tree}') == "$(cat "$RUNNER_TEMP/msg-get-control/input/source-tree")" ]]
+          git diff --exit-code HEAD --
+          printf 'Control at %s, from scratch commit %s, run %s\n' "$TESTED_SHA" "$GITHUB_SHA" "$GITHUB_RUN_ID"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          if [[ -z "$settings" ]]; then
+            echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+
+      - name: Load the pinned hub image into test Docker
+        run: |
+          set -euo pipefail
+          export DOCKER_HOST="${LEGION_TEST_DOCKER_HOST:?Missing isolated test Docker}"
+          docker version
+          bazel run --config=ci //bazel/images:ci_nats_2_15_4_alpine
+          docker image inspect "$LEGION_TEST_NATS_IMAGE_2_15_4"
+
+      - name: Run the single MSG.GET mutation control
+        env:
+          TESTCONTAINERS_RYUK_DISABLED: 'true'
+        run: |
+          set -euo pipefail
+          export DOCKER_HOST="${LEGION_TEST_DOCKER_HOST:?Missing isolated test Docker}"
+          out="$RUNNER_TEMP/msg-get-control"
+          cat "$out/input/docker.tsv"
+          bash "$out/input/run.sh" "$out/input" "$PWD" "$out" > "$out/runner.log" 2>&1
+
+      - name: Stop isolated test Docker
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: bash bazel/tools/test-docker.sh stop
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: first-deploy-msg-get-control
+          path: ${{ runner.temp }}/msg-get-control/
+          retention-days: 14
+          if-no-files-found: error
