@@ -181,8 +181,15 @@ def generated_wrapper(root):
     )
 
 
+def report_root(path):
+    try:
+        return ET.parse(path).getroot()
+    except (LookupError, UnicodeError) as error:
+        raise ValueError(f"cannot decode test.xml: {error}") from error
+
+
 def read_report(path):
-    root = ET.parse(path).getroot()
+    root = report_root(path)
     if root.tag not in {"testsuites", "testsuite"}:
         raise ValueError("test.xml has no JUnit test suite")
     cases = list(root.iter("testcase"))
@@ -274,7 +281,7 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
         raise ValueError("missing configured/completed Go result binding")
     if result.get("cachedLocally") or result.get("executionInfo", {}).get("cachedRemotely"):
         raise ValueError("Go result was reused, not executed")
-    root = ET.parse(destination / "test.xml").getroot()
+    root = report_root(destination / "test.xml")
     if generated_wrapper(root):
         raise ValueError("Bazel-generated wrapper is not native Go case evidence")
     names = [case.get("name") for case in root.iter("testcase")]
@@ -353,7 +360,7 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
     return len(passed), events_path
 
 
-def retain_unverified_reports(output, logs, labels, copied, errors):
+def retain_unverified_reports(output, logs, labels, errors):
     retained = []
     if logs is None:
         return retained
@@ -385,7 +392,7 @@ def retain_unverified_reports(output, logs, labels, copied, errors):
                         continue
                     try:
                         resolved = source.resolve()
-                        if resolved in copied or not resolved.is_relative_to(root) or not resolved.is_file():
+                        if not resolved.is_relative_to(root) or not resolved.is_file():
                             continue
                         relative = source.relative_to(logs)
                         destination = output / "unverified-reports" / relative
@@ -402,15 +409,67 @@ def retain_unverified_reports(output, logs, labels, copied, errors):
     return retained
 
 
+def read_bep_event(line):
+    event = json.loads(line)
+    if not isinstance(event, dict):
+        raise ValueError("BEP event must be an object")
+    identity = event.get("id", {})
+    if not isinstance(identity, dict):
+        raise ValueError("BEP event id must be an object")
+    for name in ("started", "configured", "completed", "buildMetadata", "finished", "testSummary", "testResult"):
+        if name in event and not isinstance(event[name], dict):
+            raise ValueError(f"BEP {name} must be an object")
+    children = event.get("children", [])
+    if not isinstance(children, list) or any(not isinstance(child, dict) for child in children):
+        raise ValueError("BEP children must be an array of objects")
+    result_ids = [child["testResult"] for child in children if "testResult" in child]
+    for name in ("testResult", "testSummary", "targetConfigured", "targetCompleted"):
+        if name in identity:
+            result_ids.append(identity[name])
+    for result_id in result_ids:
+        if not isinstance(result_id, dict) or not isinstance(result_id.get("label"), str):
+            raise ValueError("BEP target identity must be an object with a label")
+        configuration = result_id.get("configuration", {})
+        if not isinstance(configuration, dict) or (
+            "id" in configuration and not isinstance(configuration["id"], str)
+        ):
+            raise ValueError("BEP configuration must be an object with a string id")
+    metadata = event.get("buildMetadata", {}).get("metadata", {})
+    if not isinstance(metadata, dict):
+        raise ValueError("BEP build metadata must be an object")
+    finished = event.get("finished", {})
+    if "exitCode" in finished and not isinstance(finished["exitCode"], dict):
+        raise ValueError("BEP finished exitCode must be an object")
+    result = event.get("testResult", {})
+    if not isinstance(result.get("executionInfo", {}), dict):
+        raise ValueError("BEP executionInfo must be an object")
+    outputs = result.get("testActionOutput", [])
+    if not isinstance(outputs, list) or any(not isinstance(item, dict) for item in outputs):
+        raise ValueError("BEP testActionOutput must be an array of objects")
+    for item in outputs:
+        for name in ("name", "uri", "digest"):
+            if name in item and not isinstance(item[name], str):
+                raise ValueError(f"BEP output {name} must be a string")
+        if "length" in item and type(item["length"]) not in {int, str}:
+            raise ValueError("BEP output length must be an integer or string")
+    if "testAttemptDurationMillis" in result and type(result["testAttemptDurationMillis"]) not in {int, float, str}:
+        raise ValueError("BEP testAttemptDurationMillis must be a number or string")
+    if "testAttemptDuration" in result and not isinstance(result["testAttemptDuration"], str):
+        raise ValueError("BEP testAttemptDuration must be a string")
+    if "lastMessage" in event and type(event["lastMessage"]) is not bool:
+        raise ValueError("BEP lastMessage must be a boolean")
+    return event
+
+
 def collect(args):
     request = request_at(args.output)
     errors = []
     counts = {}
     evidence = {}
+    candidates = {}
     summaries = {}
     results = {}
     metadata = {}
-    copied = set()
     finished_code = None
     last_message = False
     bep_malformed = False
@@ -456,8 +515,8 @@ def collect(args):
         with (args.output / "bep.json").open("rb") as stream:
             for line in stream:
                 try:
-                    event = json.loads(line)
-                except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                    event = read_bep_event(line)
+                except (UnicodeDecodeError, ValueError) as error:
                     bep_malformed = True
                     errors.append(f"incomplete or malformed BEP: {error}")
                     break
@@ -506,17 +565,16 @@ def collect(args):
         summaries.clear()
         results.clear()
         announced.clear()
-    if termination == "exited" and request["evidence"] == "go-cases":
+    if termination == "exited":
         actual = {json.dumps(identity, sort_keys=True) for attempts in results.values() for identity, _ in attempts}
         if announced - actual:
-            errors.append("BEP is missing announced Go test results")
+            errors.append("BEP is missing announced test results")
     for key, expected in (("COMMIT_SHA", request["tested_sha"]), ("WORKFLOW_COMMIT_SHA", request["workflow_sha"])):
         if metadata.get(key) != expected:
             errors.append(f"BEP {key} does not match the request")
     requested = set(request["labels"])
     for label in (summaries.keys() | results.keys()) - requested:
         errors.append(f"unrequested test result: {label}")
-    certify = termination == "exited" and exit_code == 0 and finished and last_message and not bep_malformed and not errors
     for label in request["labels"]:
         summary = summaries.get(label, {})
         attempts = results.get(label, [])
@@ -560,7 +618,6 @@ def collect(args):
                     destination.mkdir(parents=True, exist_ok=True)
                     report = destination / name
                     shutil.copyfile(source, report)
-                    copied.add(source)
                     if request["evidence"] == "go-cases":
                         if item.get("digest") and hashlib.sha256(report.read_bytes()).hexdigest() != item["digest"]:
                             raise ValueError(f"{name} differs from BEP output digest")
@@ -568,23 +625,19 @@ def collect(args):
                             raise ValueError(f"{name} differs from BEP output length")
                     if name == "test.xml":
                         cases, provenance = read_report(report)
-                        reported = provenance == "test_xml"
-                        attempt_ok = (
-                            certify and summary.get("overallStatus") == "PASSED"
-                            and result.get("status") == "PASSED"
-                            and result.get("executionInfo", {}).get("strategy") != "remote"
-                        )
-                        if reported and attempt_ok and request["evidence"] == "target-exit":
-                            counts[label] = counts.get(label, 0) + cases
-                        evidence.setdefault(label, []).append({
+                        record = {
                             "run": run_number, "shard": shard, "attempt": attempt, "provenance": provenance,
-                            "cases": cases if (reported and attempt_ok) else None,
-                            "nested_case_completeness": "reported" if (reported and attempt_ok) else "unknown",
-                        })
+                            "cases": None, "nested_case_completeness": "unknown",
+                        }
+                        evidence.setdefault(label, []).append(record)
+                        if provenance == "test_xml" and request["evidence"] == "target-exit":
+                            candidates.setdefault(label, []).append((record, {
+                                "cases": cases, "nested_case_completeness": "reported",
+                            }))
                     reports[name] = report
                 except (OSError, ValueError, ET.ParseError) as error:
                     errors.append(f"{label} run/shard/attempt {numbers}: {error}")
-            if certify and request["evidence"] == "go-cases" and summary.get("overallStatus") == "PASSED" and result.get("status") == "PASSED":
+            if request["evidence"] == "go-cases" and summary.get("overallStatus") == "PASSED" and result.get("status") == "PASSED":
                 try:
                     if set(reports) != {"test.log", "test.xml"} or label not in producers:
                         raise ValueError("missing Go producer or result-bound reports")
@@ -592,12 +645,12 @@ def collect(args):
                         args.tested_checkout, label, destination, identity, result, producers[label],
                         configured, completed, started,
                     )
-                    counts[label] = counts.get(label, 0) + cases
-                    evidence[label][-1].update({
-                        "provenance": "go_test2json_and_xml", "nested_case_completeness": "verified",
-                        "native": producers[label]["native"], "events": events_path.relative_to(args.output).as_posix(),
+                    candidates.setdefault(label, []).append((record, {
+                        "cases": cases, "provenance": "go_test2json_and_xml",
+                        "nested_case_completeness": "verified", "native": producers[label]["native"],
+                        "events": events_path.relative_to(args.output).as_posix(),
                         "configuration": identity["configuration"]["id"],
-                    })
+                    }))
                 except (OSError, ValueError, ET.ParseError) as error:
                     errors.append(f"{label} run/shard/attempt {numbers}: {error}")
         try:
@@ -607,9 +660,12 @@ def collect(args):
                 errors.append(f"{label}: missing run or shard results")
         except (TypeError, ValueError):
             errors.append(f"{label}: invalid run or shard count")
-    unverified = retain_unverified_reports(
-        args.output, logs, request["labels"], copied if certify else set(), errors,
-    ) if errors else []
+    unverified = retain_unverified_reports(args.output, logs, request["labels"], errors) if errors else []
+    if not errors:
+        for label, attempts in candidates.items():
+            for record, certification in attempts:
+                record.update(certification)
+                counts[label] = counts.get(label, 0) + certification["cases"]
     write_json(args.output / "proof.json", {
         "workflow_sha": request["workflow_sha"], "tested_sha": request["tested_sha"],
         "request_id": request["request_id"], "labels": request["labels"],

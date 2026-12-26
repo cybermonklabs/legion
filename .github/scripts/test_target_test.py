@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,14 @@ def generated_xml(log):
 
 
 class TestTargetProof(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        seeds = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(seeds.cleanup)
+        cls.seeds = Path(seeds.name)
+        cls.workflow_sha = cls.repository(cls.seeds / "workflow", "runner")
+        cls.tested_sha = cls.repository(cls.seeds / "tested", "source")
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -57,19 +66,21 @@ class TestTargetProof(unittest.TestCase):
         self.workflow = self.root / "workflow"
         self.tested = self.root / "tested"
         self.output = self.root / "evidence"
-        self.workflow_sha = self.repository(self.workflow, "runner")
-        self.tested_sha = self.repository(self.tested, "source")
+        shutil.copytree(self.seeds / "workflow", self.workflow)
+        shutil.copytree(self.seeds / "tested", self.tested)
 
-    def repository(self, path, content):
+    @classmethod
+    def repository(cls, path, content):
         path.mkdir()
-        self.git(path, "init", "--quiet")
+        cls.git(path, "init", "--quiet", "--template=")
         (path / "input").write_text(content)
         (path / "go.mod").write_text("module example.com/proof\n")
-        self.git(path, "add", "input", "go.mod")
-        self.git(path, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", "fixture")
-        return self.git(path, "rev-parse", "HEAD").strip()
+        cls.git(path, "add", "input", "go.mod")
+        cls.git(path, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", "fixture")
+        return cls.git(path, "rev-parse", "HEAD").strip()
 
-    def git(self, path, *args):
+    @staticmethod
+    def git(path, *args):
         env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         return subprocess.check_output(["git", "-C", str(path), *args], text=True, env=env)
 
@@ -92,11 +103,10 @@ class TestTargetProof(unittest.TestCase):
 
     def fixture(self, xml=XML, label=LABEL):
         self.prepare(labels=label)
-        self.command("check", "--tested-checkout", self.tested, "--output", self.output)
         logs = self.root / "testlogs"
         package, target = label[2:].split(":")
         report = logs / package / target
-        report.mkdir(parents=True)
+        report.mkdir(parents=True, exist_ok=True)
         (report / "test.xml").write_text(xml)
         (report / "test.log").write_text("both cases executed\n")
         (self.output / "testlogs-path").write_text(str(logs))
@@ -153,7 +163,7 @@ class TestTargetProof(unittest.TestCase):
                 workspace = Path(os.environ["TEST_SRCDIR"]) / os.environ.get("TEST_WORKSPACE", "_main") if "TEST_SRCDIR" in os.environ else HELPER.resolve().parents[2]
                 converter = workspace / converter
             tools = self.root / "tools"
-            tools.mkdir()
+            tools.mkdir(exist_ok=True)
             executable = tools / "go"
             executable.write_text('#!/bin/sh\n[ "$1 $2" = "tool test2json" ] || exit 2\nshift 2\nexec "$TEST_TARGET_TEST2JSON" "$@"\n')
             executable.chmod(0o755)
@@ -168,6 +178,101 @@ class TestTargetProof(unittest.TestCase):
                 "label": native, "name": native.split(":")[1], "importpath": importpath,
             }],
         }) + "\n")
+
+    def request_fixture(self, mode, labels=(LABEL,), coordinates=((1, 1, 1),)):
+        if mode == "go-cases":
+            original, report, graph = self.go_fixture()
+        else:
+            original, report = self.fixture()
+        request = json.loads((self.output / "request.json").read_text())
+        request["labels"] = list(labels)
+        (self.output / "request.json").write_text(json.dumps(request))
+        contents = {name: (report / name).read_bytes() for name in ("test.xml", "test.log")}
+        template = original[1]["testResult"]
+        runs = max(run for run, _, _ in coordinates)
+        shards = max(shard for _, shard, _ in coordinates)
+        configuration = {"id": "fixture-config"}
+        events = [original[0], {"id": {"started": {}}, "started": {"command": "test"}}]
+        files = {}
+        for label in labels:
+            package, target = label[2:].split(":")
+            root = self.root / "testlogs" / package / target
+            identities = []
+            files[label] = []
+            for run, shard, attempt in coordinates:
+                directory = root
+                if (run, shard) != (1, 1):
+                    if runs > 1 and shards > 1:
+                        directory /= f"shard_{shard}_of_{shards}_run_{run}_of_{runs}"
+                    elif runs > 1:
+                        directory /= f"run_{run}_of_{runs}"
+                    else:
+                        directory /= f"shard_{shard}_of_{shards}"
+                if attempt > 1:
+                    directory /= "test_attempts"
+                directory.mkdir(parents=True, exist_ok=True)
+                outputs = []
+                for name, content in contents.items():
+                    path = directory / (f"attempt_{attempt}{Path(name).suffix}" if attempt > 1 else name)
+                    path.write_bytes(content)
+                    files[label].append(path)
+                    outputs.append({"name": name, "uri": path.as_uri()})
+                identity = {
+                    "label": label, "run": run, "shard": shard, "attempt": attempt,
+                    "configuration": configuration,
+                }
+                result = json.loads(json.dumps(template))
+                result["testActionOutput"] = outputs
+                events.append({"id": {"testResult": identity}, "testResult": result})
+                identities.append(identity)
+            events.extend([
+                {"id": {"testSummary": {"label": label}}, "testSummary": {
+                    "overallStatus": "PASSED", "totalRunCount": len(coordinates),
+                    "runCount": runs, "shardCount": shards,
+                }},
+                {"id": {"targetConfigured": {"label": label}}, "configured": {"targetKind": "sh_test rule"}},
+                {"id": {"targetCompleted": {"label": label, "configuration": configuration}},
+                 "completed": {"success": True}, "children": [{"testResult": identity} for identity in identities]},
+            ])
+        events.append(original[-1])
+        if mode == "go-cases":
+            for label in labels:
+                if label != LABEL:
+                    rule = json.loads(json.dumps(graph[0]))
+                    rule["rule"]["name"] = label
+                    graph.append(rule)
+            (self.output / "go-producers-query.jsonl").write_text("".join(json.dumps(row) + "\n" for row in graph))
+            (self.output / "go-producers.json").write_text(json.dumps({
+                label: {"kind": "sh_test", "native": "//example:native", "importpath": GO_PACKAGE}
+                for label in labels
+            }))
+        self.save_events(events)
+        return events, files
+
+    def assert_refusal(self, files, termination="exited", exit_code=0):
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertTrue(proof["errors"])
+        self.assertEqual(proof["cases"], {})
+        self.assertEqual(proof["termination"], termination)
+        self.assertEqual(proof["exit_code"], exit_code)
+        for records in proof["report_evidence"].values():
+            for record in records:
+                self.assertIsNone(record["cases"])
+                self.assertEqual(record["nested_case_completeness"], "unknown")
+                self.assertIn(record["provenance"], {"test_xml", "bazel_generated_wrapper"})
+                for claim in ("native", "events", "configuration"):
+                    self.assertNotIn(claim, record)
+        expected = {
+            path.relative_to(self.root / "testlogs").as_posix(): (label, path.read_bytes())
+            for label, paths in files.items() for path in paths
+        }
+        self.assertCountEqual([item["source"] for item in proof["unverified_reports"]], expected)
+        for item in proof["unverified_reports"]:
+            label, content = expected[item["source"]]
+            self.assertEqual(item["label"], label)
+            self.assertEqual(item["evidence"], "UNVERIFIED")
+            self.assertEqual((self.output / item["report"]).read_bytes(), content)
+        return proof
 
     def test_evidence_mode_is_retained_and_invalid_mode_keeps_raw_inputs(self):
         self.prepare()
@@ -231,108 +336,77 @@ class TestTargetProof(unittest.TestCase):
         retained = self.output / "test-reports" / "example" / "proof_test" / "run-1-shard-1-attempt-1"
         self.assertEqual((retained / "test.log").read_text(), log)
 
-    def test_interrupted_client_never_certifies_completed_go_reports(self):
-        events, report, _ = self.go_fixture()
-        exit_path = self.output / "bazel-exit-code"
-        for name, exit_value, terminal in (
-            ("missing-exit-and-finish", None, False),
-            ("missing-exit", None, True),
-            ("signal-with-terminal-events", "-15", True),
-        ):
-            with self.subTest(name=name):
-                if exit_value is None:
-                    exit_path.unlink(missing_ok=True)
-                else:
-                    exit_path.write_text(exit_value + "\n")
-                self.save_events(events if terminal else events[:-1])
-                self.collect(succeeds=False)
-                proof = json.loads((self.output / "proof.json").read_text())
-                self.assertEqual(proof["cases"], {})
-                self.assertEqual(proof["report_evidence"], {})
-                self.assertEqual(proof["termination"], "interrupted")
-                self.assertEqual(proof["exit_code"], int(exit_value) if exit_value is not None else None)
-                diagnostics = proof["unverified_reports"]
-                self.assertEqual({item["source"] for item in diagnostics}, {
-                    "example/proof_test/test.xml", "example/proof_test/test.log",
-                })
-                for item in diagnostics:
-                    self.assertEqual(item["evidence"], "UNVERIFIED")
-                    self.assertEqual((self.output / item["report"]).read_bytes(), (report / Path(item["source"]).name).read_bytes())
-                self.assertTrue(proof["errors"])
+    def test_interrupted_client_never_certifies_completed_reports(self):
+        for mode in ("target-exit", "go-cases"):
+            events, files = self.request_fixture(mode)
+            exit_path = self.output / "bazel-exit-code"
+            for name, exit_value, terminal in (
+                ("missing-exit-and-finish", None, False),
+                ("missing-exit", None, True),
+                ("signal-with-terminal-events", "-15", True),
+            ):
+                with self.subTest(evidence=mode, name=name):
+                    if exit_value is None:
+                        exit_path.unlink(missing_ok=True)
+                    else:
+                        exit_path.write_text(exit_value + "\n")
+                    self.save_events(events if terminal else events[:-1])
+                    self.collect(succeeds=False)
+                    proof = self.assert_refusal(
+                        files, termination="interrupted",
+                        exit_code=int(exit_value) if exit_value is not None else None,
+                    )
+                    self.assertEqual(proof["report_evidence"], {})
 
-    def test_incomplete_bep_never_certifies_completed_go_reports(self):
-        events, report, _ = self.go_fixture()
-        variants = []
-        no_last = json.loads(json.dumps(events))
-        no_last[-1].pop("lastMessage")
-        variants.append(("missing-last-message", no_last, b""))
-        variants.append(("missing-finish", events[:-1], b""))
-        no_exit = json.loads(json.dumps(events))
-        no_exit[-1]["finished"].pop("exitCode")
-        variants.append(("finish-without-exit", no_exit, b""))
-        variants.append(("truncated-json-after-finish", events, b'{"unfinished":'))
-        for name, prefix, suffix in variants:
-            with self.subTest(name=name):
-                self.save_events(prefix)
-                if suffix:
-                    with (self.output / "bep.json").open("ab") as stream:
-                        stream.write(suffix)
-                self.collect(succeeds=False)
-                proof = json.loads((self.output / "proof.json").read_text())
-                self.assertEqual(proof["cases"], {})
-                self.assertEqual(proof["termination"], "exited")
-                self.assertEqual(proof["exit_code"], 0)
-                self.assertEqual(proof["report_evidence"][LABEL][0]["nested_case_completeness"], "unknown")
-                self.assertIsNone(proof["report_evidence"][LABEL][0]["cases"])
-                self.assertEqual({item["source"] for item in proof["unverified_reports"]}, {
-                    "example/proof_test/test.xml", "example/proof_test/test.log",
-                })
-                for item in proof["unverified_reports"]:
-                    self.assertEqual(item["evidence"], "UNVERIFIED")
-                    self.assertEqual((self.output / item["report"]).read_bytes(), (report / Path(item["source"]).name).read_bytes())
+    def test_incomplete_bep_never_certifies_completed_reports(self):
+        for mode in ("target-exit", "go-cases"):
+            events, files = self.request_fixture(mode)
+            no_last = json.loads(json.dumps(events))
+            no_last[-1].pop("lastMessage")
+            no_exit = json.loads(json.dumps(events))
+            no_exit[-1]["finished"].pop("exitCode")
+            variants = (
+                ("missing-last-message", no_last, b""),
+                ("missing-finish", events[:-1], b""),
+                ("finish-without-exit", no_exit, b""),
+                ("truncated-json-after-finish", events, b'{"unfinished":'),
+            )
+            for name, prefix, suffix in variants:
+                with self.subTest(evidence=mode, name=name):
+                    self.save_events(prefix)
+                    if suffix:
+                        with (self.output / "bep.json").open("ab") as stream:
+                            stream.write(suffix)
+                    self.collect(succeeds=False)
+                    self.assert_refusal(files)
 
     def test_orderly_failed_client_retains_attempt_status_without_case_certification(self):
-        events, _, _ = self.go_fixture()
-        for status in ("PASSED", "FAILED"):
-            with self.subTest(attempt_status=status):
-                events[1]["testResult"]["status"] = status
-                events[2]["testSummary"]["overallStatus"] = status
-                events[-1]["finished"]["exitCode"]["code"] = 3
-                self.save_events(events)
-                (self.output / "bazel-exit-code").write_text("3\n")
-                self.collect(succeeds=False)
-                proof = json.loads((self.output / "proof.json").read_text())
-                self.assertEqual(proof["cases"], {})
-                self.assertEqual(proof.get("termination"), "exited")
-                self.assertEqual(proof.get("exit_code"), 3)
-                self.assertEqual(proof["report_evidence"][LABEL][0]["nested_case_completeness"], "unknown")
-                self.assertIsNone(proof["report_evidence"][LABEL][0]["cases"])
-                if status == "FAILED":
-                    self.assertTrue(any("attempt status is FAILED" in error for error in proof["errors"]))
-                self.assertFalse(any("interrupted" in error for error in proof["errors"]))
-                self.assertEqual({item["source"] for item in proof["unverified_reports"]}, {
-                    "example/proof_test/test.xml", "example/proof_test/test.log",
-                })
+        for mode in ("target-exit", "go-cases"):
+            events, files = self.request_fixture(mode)
+            for status in ("PASSED", "FAILED"):
+                with self.subTest(evidence=mode, attempt_status=status):
+                    next(event["testResult"] for event in events if "testResult" in event)["status"] = status
+                    next(event["testSummary"] for event in events if "testSummary" in event)["overallStatus"] = status
+                    events[-1]["finished"]["exitCode"]["code"] = 3
+                    self.save_events(events)
+                    (self.output / "bazel-exit-code").write_text("3\n")
+                    self.collect(succeeds=False)
+                    proof = self.assert_refusal(files, exit_code=3)
+                    if status == "FAILED":
+                        self.assertTrue(any("attempt status is FAILED" in error for error in proof["errors"]))
+                    self.assertFalse(any("interrupted" in error for error in proof["errors"]))
 
     def test_truncated_utf8_bep_retains_unverified_reports_and_writes_proof(self):
-        events, report = self.fixture()
-        for complete_prefix in (False, True):
-            with self.subTest(complete_prefix=complete_prefix):
-                self.save_events(events if complete_prefix else events[:-1])
-                with (self.output / "bep.json").open("ab") as stream:
-                    stream.write(b'{"message":"cut \xe2\x82')
-                self.collect(succeeds=False)
-                proof_path = self.output / "proof.json"
-                self.assertTrue(proof_path.is_file())
-                proof = json.loads(proof_path.read_text())
-                self.assertEqual(proof["cases"], {})
-                self.assertTrue(any("incomplete or malformed BEP" in error for error in proof["errors"]))
-                self.assertEqual({item["source"] for item in proof["unverified_reports"]}, {
-                    "example/proof_test/test.xml", "example/proof_test/test.log",
-                })
-                for item in proof["unverified_reports"]:
-                    self.assertEqual(item["evidence"], "UNVERIFIED")
-                    self.assertEqual((self.output / item["report"]).read_bytes(), (report / Path(item["source"]).name).read_bytes())
+        for mode in ("target-exit", "go-cases"):
+            events, files = self.request_fixture(mode)
+            for complete_prefix in (False, True):
+                with self.subTest(evidence=mode, complete_prefix=complete_prefix):
+                    self.save_events(events if complete_prefix else events[:-1])
+                    with (self.output / "bep.json").open("ab") as stream:
+                        stream.write(b'{"message":"cut \xe2\x82')
+                    self.collect(succeeds=False)
+                    proof = self.assert_refusal(files)
+                    self.assertTrue(any("incomplete or malformed BEP" in error for error in proof["errors"]))
 
     def test_go_cases_bind_canonical_main_labels_and_declared_importpath(self):
         events, report, graph = self.go_fixture()
@@ -377,7 +451,7 @@ class TestTargetProof(unittest.TestCase):
                 self.assertEqual(proof["cases"], {LABEL: 2})
 
     def test_go_cases_refuse_missing_ambiguous_or_wrong_provider_identity(self):
-        self.go_fixture()
+        _, report, _ = self.go_fixture()
         provider = self.output / "go-producers-cquery.jsonl"
         valid = json.loads(provider.read_text())
         for name in ("missing", "ambiguous", "wrong-label", "wrong-name", "empty-importpath"):
@@ -397,7 +471,7 @@ class TestTargetProof(unittest.TestCase):
                     provider.write_text(json.dumps(row) + "\n")
                 result = self.collect(succeeds=False)
                 self.assertIn("Go producer", result.stderr)
-                self.assertEqual(json.loads((self.output / "proof.json").read_text())["cases"], {})
+                self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
 
     def test_go_cases_refuse_skipped_unfinished_missing_and_mismatched_reports(self):
         _, report, _ = self.go_fixture()
@@ -422,7 +496,7 @@ class TestTargetProof(unittest.TestCase):
                 (report / "test.xml").write_text(xml)
                 result = self.collect(succeeds=False)
                 self.assertIn(error, result.stderr)
-                self.assertEqual(json.loads((self.output / "proof.json").read_text())["cases"], {})
+                self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
 
     def test_go_cases_refuse_unbound_reused_and_changed_outputs(self):
         events, report, graph = self.go_fixture()
@@ -438,14 +512,6 @@ class TestTargetProof(unittest.TestCase):
         changed[-2]["id"]["targetCompleted"]["configuration"] = {"id": "wrong-config"}
         variants.append(("configuration", changed, "configured/completed"))
         changed = json.loads(json.dumps(events))
-        changed[1]["testResult"]["testActionOutput"][0]["digest"] = "0" * 64
-        variants.append(("digest", changed, "digest"))
-        changed = json.loads(json.dumps(events))
-        changed[-2]["children"].append({"testResult": {
-            "label": LABEL, "configuration": {"id": "fixture-config"}, "run": 2, "shard": 1, "attempt": 1,
-        }})
-        variants.append(("announced", changed, "missing announced"))
-        changed = json.loads(json.dumps(events))
         changed[-4].pop("started")
         variants.append(("started", changed, "configured/completed"))
         for name, changed, error in variants:
@@ -453,11 +519,13 @@ class TestTargetProof(unittest.TestCase):
                 self.save_events(changed)
                 result = self.collect(succeeds=False)
                 self.assertIn(error, result.stderr)
+                self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
         self.save_events(events)
         graph[0]["rule"]["attribute"] = []
         (self.output / "go-producers-query.jsonl").write_text("".join(json.dumps(row) + "\n" for row in graph))
         result = self.collect(succeeds=False)
         self.assertIn("Go producer", result.stderr)
+        self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
 
     def test_go_cases_reject_actual_skipped_unittest_wrapper(self):
         _, report, _ = self.go_fixture()
@@ -465,10 +533,223 @@ class TestTargetProof(unittest.TestCase):
         (report / "test.xml").write_text(generated_xml(SKIPPED_UNITTEST_LOG))
         result = self.collect(succeeds=False)
         self.assertIn("Bazel-generated wrapper", result.stderr)
-        self.assertEqual(json.loads((self.output / "proof.json").read_text())["cases"], {})
+        self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
+
+    def test_declared_results_missing_from_the_stream_certify_no_cases(self):
+        for mode in ("target-exit", "go-cases"):
+            events, files = self.request_fixture(mode)
+            for name, declaration in (
+                ("attempt", {"totalRunCount": 2}),
+                ("run", {"totalRunCount": 1, "runCount": 2}),
+                ("shard", {"totalRunCount": 1, "runCount": 1, "shardCount": 2}),
+            ):
+                with self.subTest(evidence=mode, missing=name):
+                    changed = json.loads(json.dumps(events))
+                    next(event["testSummary"] for event in changed if "testSummary" in event).update(declaration)
+                    self.save_events(changed)
+                    self.collect(succeeds=False)
+                    proof = self.assert_refusal(files)
+                    self.assertEqual(len(proof["report_evidence"][LABEL]), 1)
+                    expected = "missing test attempts" if name == "attempt" else "missing run or shard"
+                    self.assertTrue(any(expected in error for error in proof["errors"]))
+
+    def test_an_unreadable_report_encoding_keeps_its_refusal_and_diagnostics(self):
+        labels = (LABEL, "//example:second_test")
+        for mode in ("target-exit", "go-cases"):
+            _, files = self.request_fixture(mode, labels=labels)
+            xml = GO_XML if mode == "go-cases" else XML
+            for unsupported in labels:
+                with self.subTest(evidence=mode, unsupported=unsupported):
+                    for label in labels:
+                        report = next(path for path in files[label] if path.suffix == ".xml")
+                        declaration = '<?xml version="1.0" encoding="unsupported-example"?>' if label == unsupported else ""
+                        report.write_text(declaration + xml)
+                    self.collect(succeeds=False)
+                    self.assert_refusal(files)
+                    request = json.loads((self.output / "request.json").read_text())
+                    request["labels"].reverse()
+                    (self.output / "request.json").write_text(json.dumps(request))
+                    self.collect(succeeds=False)
+                    proof = self.assert_refusal(files)
+                    self.assertTrue(any("unsupported-example" in error for error in proof["errors"]))
+                    valid = next(label for label in labels if label != unsupported)
+                    self.assertEqual(len(proof["report_evidence"][valid]), 1)
+
+    def test_complete_multi_label_run_and_shard_requests_publish_all_cases(self):
+        labels = (LABEL, "//example:second_test")
+        coordinates = ((1, 1, 1), (1, 2, 1), (2, 1, 1), (2, 2, 1))
+        for mode in ("target-exit", "go-cases"):
+            with self.subTest(evidence=mode):
+                self.request_fixture(mode, labels=labels, coordinates=coordinates)
+                self.collect()
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["errors"], [])
+                self.assertEqual(proof["unverified_reports"], [])
+                self.assertEqual(proof["cases"], {label: 8 for label in labels})
+                for label in labels:
+                    records = proof["report_evidence"][label]
+                    self.assertEqual(len(records), 4)
+                    self.assertEqual({(row["run"], row["shard"], row["attempt"]) for row in records}, set(coordinates))
+                    for record in records:
+                        self.assertEqual(record["cases"], 2)
+                        self.assertEqual(record["nested_case_completeness"], "verified" if mode == "go-cases" else "reported")
+                        self.assertEqual(record["provenance"], "go_test2json_and_xml" if mode == "go-cases" else "test_xml")
+                        destination = self.output / "test-reports" / "example" / label.split(":")[1] / (
+                            f"run-{record['run']}-shard-{record['shard']}-attempt-1"
+                        )
+                        self.assertEqual((destination / "test.xml").read_bytes(), (GO_XML if mode == "go-cases" else XML).encode())
+                        self.assertEqual((destination / "test.log").read_bytes(),
+                                         GO_LOG.encode() if mode == "go-cases" else b"both cases executed\n")
+                        if mode == "go-cases":
+                            self.assertEqual(record["native"], "//example:native")
+                            self.assertEqual(record["configuration"], "fixture-config")
+                            converted = [json.loads(line) for line in (self.output / record["events"]).read_text().splitlines()]
+                            self.assertEqual({row["Test"] for row in converted if row["Action"] == "pass" and row.get("Test")},
+                                             {"TestAlpha", "TestBeta"})
+
+    def test_invalid_and_duplicate_attempt_coordinates_withdraw_all_cases(self):
+        for mode in ("target-exit", "go-cases"):
+            events, files = self.request_fixture(mode, coordinates=((1, 1, 1), (1, 1, 2)))
+            for name, value in (("run", 0), ("shard", -1), ("attempt", "2"), ("attempt", True), ("duplicate", 1)):
+                with self.subTest(evidence=mode, coordinate=name, value=value):
+                    changed = json.loads(json.dumps(events))
+                    second = [event for event in changed if "testResult" in event][1]
+                    second["id"]["testResult"]["attempt" if name == "duplicate" else name] = value
+                    self.save_events(changed)
+                    self.collect(succeeds=False)
+                    proof = self.assert_refusal(files)
+                    self.assertTrue(any("invalid or duplicate run/shard/attempt" in error for error in proof["errors"]))
+
+    def test_announced_result_absent_from_stream_withdraws_all_cases(self):
+        for mode in ("target-exit", "go-cases"):
+            with self.subTest(evidence=mode):
+                events, files = self.request_fixture(mode)
+                completed = next(event for event in events if "targetCompleted" in event["id"])
+                missing = dict(completed["children"][0]["testResult"], attempt=2)
+                completed["children"].append({"testResult": missing})
+                self.save_events(events)
+                self.collect(succeeds=False)
+                proof = self.assert_refusal(files)
+                self.assertTrue(any("missing announced" in error for error in proof["errors"]))
+
+    def test_one_missing_or_nonpassing_label_withdraws_the_whole_request_in_either_order(self):
+        labels = (LABEL, "//example:second_test")
+        for mode in ("target-exit", "go-cases"):
+            events, files = self.request_fixture(mode, labels=labels)
+            for bad_label in labels:
+                for defect in ("missing", "nonpassing", "missing-log", "skipped-xml"):
+                    with self.subTest(evidence=mode, bad_label=bad_label, defect=defect):
+                        for label in labels:
+                            for path in files[label]:
+                                path.write_bytes(
+                                    (GO_XML if mode == "go-cases" else XML).encode() if path.suffix == ".xml"
+                                    else GO_LOG.encode() if mode == "go-cases" else b"both cases executed\n"
+                                )
+                        changed = json.loads(json.dumps(events))
+                        if defect == "missing":
+                            changed = [
+                                event for event in changed
+                                if not (event["id"].get("testResult", {}).get("label") == bad_label
+                                        or event["id"].get("testSummary", {}).get("label") == bad_label)
+                            ]
+                        elif defect == "nonpassing":
+                            for event in changed:
+                                if event["id"].get("testResult", {}).get("label") == bad_label:
+                                    event["testResult"]["status"] = "FAILED"
+                                if event["id"].get("testSummary", {}).get("label") == bad_label:
+                                    event["testSummary"]["overallStatus"] = "FAILED"
+                        elif defect == "missing-log":
+                            next(path for path in files[bad_label] if path.suffix == ".log").unlink()
+                        else:
+                            path = next(path for path in files[bad_label] if path.suffix == ".xml")
+                            path.write_text('<testsuite tests="1"><testcase name="skip"><skipped/></testcase></testsuite>')
+                        available = {label: [path for path in paths if path.is_file()] for label, paths in files.items()}
+                        self.save_events(changed)
+                        self.collect(succeeds=False)
+                        proof = self.assert_refusal(available)
+                        valid_label = next(label for label in labels if label != bad_label)
+                        self.assertEqual(len(proof["report_evidence"][valid_label]), 1)
+                        if defect == "nonpassing":
+                            self.assertTrue(any("attempt status is FAILED" in error for error in proof["errors"]))
+                        request = json.loads((self.output / "request.json").read_text())
+                        request["labels"].reverse()
+                        (self.output / "request.json").write_text(json.dumps(request))
+                        self.collect(succeeds=False)
+                        self.assert_refusal(available)
+
+    def test_later_attempt_output_or_go_binding_failure_withdraws_earlier_certification(self):
+        events, files = self.request_fixture("go-cases", coordinates=((1, 1, 1), (1, 1, 2)))
+        for defect in ("digest", "length", "binding"):
+            with self.subTest(defect=defect):
+                changed = json.loads(json.dumps(events))
+                second = [event for event in changed if "testResult" in event][1]
+                if defect == "binding":
+                    second["id"]["testResult"]["configuration"] = {"id": "wrong-config"}
+                else:
+                    output = next(item for item in second["testResult"]["testActionOutput"] if item["name"] == "test.xml")
+                    output[defect] = "0" * 64 if defect == "digest" else 1
+                self.save_events(changed)
+                self.collect(succeeds=False)
+                proof = self.assert_refusal(files)
+                self.assertTrue(any(("configured/completed" if defect == "binding" else defect) in error for error in proof["errors"]))
+                self.assertTrue((self.output / "test-reports/example/proof_test/run-1-shard-1-attempt-1/go-events.jsonl").is_file())
+
+    def test_utf8_and_utf16_reports_preserve_mode_appropriate_case_evidence(self):
+        for mode in ("target-exit", "go-cases"):
+            _, files = self.request_fixture(mode)
+            xml = GO_XML if mode == "go-cases" else XML
+            for encoding in ("UTF-8", "UTF-16"):
+                with self.subTest(evidence=mode, encoding=encoding):
+                    report = next(path for path in files[LABEL] if path.suffix == ".xml")
+                    content = ('<?xml version="1.0" encoding="' + encoding + '"?>' + xml).encode(encoding)
+                    report.write_bytes(content)
+                    self.collect()
+                    proof = json.loads((self.output / "proof.json").read_text())
+                    self.assertEqual(proof["errors"], [])
+                    self.assertEqual(proof["cases"], {LABEL: 2})
+                    self.assertEqual(proof["report_evidence"][LABEL][0]["nested_case_completeness"],
+                                     "verified" if mode == "go-cases" else "reported")
+                    retained = self.output / "test-reports/example/proof_test/run-1-shard-1-attempt-1/test.xml"
+                    self.assertEqual(retained.read_bytes(), content)
+
+    def test_wrong_shaped_bep_writes_refusal_and_retains_reports(self):
+        variants = (
+            ("event-array", []),
+            ("id-array", {"id": []}),
+            ("children-object", {"id": {}, "children": {}}),
+            ("child-array", {"id": {}, "children": [[]]}),
+            ("child-result-array", {"id": {}, "children": [{"testResult": []}]}),
+            ("result-id-array", {"id": {"testResult": []}}),
+            ("result-missing-label", {"id": {"testResult": {}}}),
+            ("result-label-array", {"id": {"testResult": {"label": []}}}),
+            ("result-array", {"id": {"testResult": {"label": LABEL}}, "testResult": []}),
+            ("execution-array", {"id": {}, "testResult": {"executionInfo": []}}),
+            ("outputs-object", {"id": {}, "testResult": {"testActionOutput": {}}}),
+            ("output-array", {"id": {}, "testResult": {"testActionOutput": [[]]}}),
+            ("uri-array", {"id": {}, "testResult": {"testActionOutput": [{"name": "test.xml", "uri": []}]}}),
+            ("configuration-array", {"id": {"testResult": {"label": LABEL, "configuration": []}}}),
+            ("configuration-id-array", {"id": {"testResult": {"label": LABEL, "configuration": {"id": []}}}}),
+            ("summary-array", {"id": {"testSummary": {"label": LABEL}}, "testSummary": []}),
+            ("configured-array", {"id": {"targetConfigured": {"label": LABEL}}, "configured": []}),
+            ("completed-array", {"id": {"targetCompleted": {"label": LABEL}}, "completed": []}),
+            ("started-array", {"id": {}, "started": []}),
+            ("metadata-array", {"id": {}, "buildMetadata": {"metadata": []}}),
+            ("finished-array", {"id": {}, "finished": []}),
+            ("exit-code-array", {"id": {}, "finished": {"exitCode": []}}),
+        )
+        for mode in ("target-exit", "go-cases"):
+            events, files = self.request_fixture(mode, labels=(LABEL, "//example:second_test"))
+            for name, malformed in variants:
+                with self.subTest(evidence=mode, malformed=name):
+                    self.save_events([*events[:-1], malformed, events[-1]])
+                    self.collect(succeeds=False)
+                    proof = self.assert_refusal(files)
+                    self.assertTrue(any("incomplete or malformed BEP" in error for error in proof["errors"]))
+                    self.assertEqual(set(proof["report_evidence"]), {LABEL, "//example:second_test"})
 
     def test_independent_commits_and_complete_reports_are_retained(self):
         self.fixture()
+        self.command("check", "--tested-checkout", self.tested, "--output", self.output)
         self.collect()
         proof = json.loads((self.output / "proof.json").read_text())
         self.assertEqual(proof["errors"], [])
@@ -573,23 +854,26 @@ class TestTargetProof(unittest.TestCase):
         self.command("check", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
 
     def test_missing_summary_and_missing_attempt_are_refused(self):
-        events, _ = self.fixture()
+        events, report = self.fixture()
         for absent in ("testSummary", "testResult"):
             with self.subTest(absent=absent):
                 self.save_events([event for event in events if absent not in event["id"]])
                 self.collect(succeeds=False)
+                self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
 
     def test_skipped_incompatible_failed_and_remote_results_are_refused(self):
-        events, _ = self.fixture()
+        events, report = self.fixture()
         for status in ("NO_STATUS", "INCOMPLETE", "FAILED", "FAILED_TO_BUILD", "TOOL_HALTED_BEFORE_TESTING"):
             with self.subTest(status=status):
                 events[1]["testResult"]["status"] = status
                 self.save_events(events)
                 self.collect(succeeds=False)
+                self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
         events[1]["testResult"]["status"] = "PASSED"
         events[1]["testResult"]["executionInfo"]["strategy"] = "remote"
         self.save_events(events)
         self.collect(succeeds=False)
+        self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
 
     def test_missing_skipped_disabled_failed_and_miscounted_cases_are_refused(self):
         _, report = self.fixture()
@@ -607,22 +891,26 @@ class TestTargetProof(unittest.TestCase):
             with self.subTest(xml=xml):
                 (report / "test.xml").write_text(xml)
                 self.collect(succeeds=False)
+                self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
 
     def test_missing_reports_and_escaping_report_paths_are_refused(self):
         events, report = self.fixture()
         (report / "test.log").unlink()
         self.collect(succeeds=False)
+        self.assert_refusal({LABEL: [report / "test.xml"]})
         outside = self.root / "outside.xml"
         outside.write_text(XML)
         events[1]["testResult"]["testActionOutput"][0]["uri"] = outside.as_uri()
         self.save_events(events)
         self.collect(succeeds=False)
+        self.assert_refusal({LABEL: [report / "test.xml"]})
 
     def test_truncated_stream_retains_available_failure_evidence(self):
-        self.fixture()
+        _, report = self.fixture()
         with (self.output / "bep.json").open("a") as stream:
             stream.write('{"truncated":')
         self.collect(succeeds=False)
+        self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
         reports = list((self.output / "test-reports").rglob("test.xml"))
         self.assertEqual(len(reports), 1)
 
@@ -687,14 +975,7 @@ class TestTargetProof(unittest.TestCase):
         (report / "test.log").write_bytes(b"failure\x00details\n")
         self.save_events(events)
         self.collect(succeeds=False)
-        proof = json.loads((self.output / "proof.json").read_text())
-        self.assertEqual(proof["cases"], {})
-        diagnostics = proof.get("unverified_reports", [])
-        self.assertEqual({item["source"] for item in diagnostics}, {
-            "example/proof_test/test.log", "example/proof_test/test.xml",
-        })
-        log = next(item for item in diagnostics if item["source"].endswith("test.log"))
-        self.assertEqual((self.output / log["report"]).read_bytes(), b"failure\x00details\n")
+        self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
 
     def test_unverified_report_scan_does_not_follow_requested_label_symlinks(self):
         events, report = self.fixture()
@@ -709,15 +990,12 @@ class TestTargetProof(unittest.TestCase):
         retained = self.output / "unverified-reports"
         self.assertEqual(list(retained.rglob("*.xml")) if retained.exists() else [], [])
 
-    def test_unrequested_tests_missing_shards_and_wrong_commit_metadata_are_refused(self):
-        events, _ = self.fixture()
+    def test_unrequested_tests_and_wrong_commit_metadata_are_refused(self):
+        events, report = self.fixture()
         variants = []
         wrong_label = json.loads(json.dumps(events))
         wrong_label[1]["id"]["testResult"]["label"] = "//extra:unrequested_test"
         variants.append(wrong_label)
-        missing_shard = json.loads(json.dumps(events))
-        missing_shard[2]["testSummary"].update(totalRunCount=2, shardCount=2)
-        variants.append(missing_shard)
         wrong_commit = json.loads(json.dumps(events))
         wrong_commit[0]["buildMetadata"]["metadata"]["COMMIT_SHA"] = "0" * 40
         variants.append(wrong_commit)
@@ -725,14 +1003,7 @@ class TestTargetProof(unittest.TestCase):
             with self.subTest(variant=variant):
                 self.save_events(variant)
                 self.collect(succeeds=False)
-
-    def test_nonzero_bazel_exit_and_unfinished_stream_are_refused(self):
-        events, _ = self.fixture()
-        (self.output / "bazel-exit-code").write_text("4\n")
-        self.collect(succeeds=False)
-        (self.output / "bazel-exit-code").write_text("0\n")
-        self.save_events(events[:-1])
-        self.collect(succeeds=False)
+                self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
 
 
 if __name__ == "__main__":
