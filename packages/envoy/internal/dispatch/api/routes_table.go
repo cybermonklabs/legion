@@ -165,9 +165,9 @@ type routeDecl struct {
 	CreatesCredential bool
 
 	// APPROVE_ONLY_TOKEN before anything else the route does (refuseLimitedToken), so a route added
-	ApproveOnly         bool
-	ApproveState        string
-	ApproveApprovalAsks bool
+	ApproveOnly              bool
+	ApproveState             string
+	ApproveApprovalAsks      bool
 	ApprovePreviousSuccessor successor
 
 	Delegation      delegationWrite

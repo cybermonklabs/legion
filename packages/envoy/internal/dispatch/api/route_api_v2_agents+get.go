@@ -28,7 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"its list, and 503 for as long as the listener has not answered.",
 		Handler:  s.listAgentsV2,
 		Resource: "agents", Kind: kindLog, Key: "{session_id}", Position: agentsPosition,
-		Query:    agentsV2Query{},
+		Query: agentsV2Query{},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: page[agentResponse]{},
 			Headers: map[string]string{

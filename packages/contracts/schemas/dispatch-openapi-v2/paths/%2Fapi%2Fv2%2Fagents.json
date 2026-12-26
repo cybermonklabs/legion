@@ -58,6 +58,15 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Agents-Order": {
+            "style": "simple",
+            "description": "The value session_id identifies pages ordered by session ID with after and before positions.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
