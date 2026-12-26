@@ -277,16 +277,19 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
         unsettled: null,
       }));
       return {
-        items: offset === 0
-          ? filler
-          : [{
-              ...row,
-              latest_version: 1,
-              latest_version_at: deleted.created_at,
-              latest_version_size: null,
-              version_count: versions?.length ?? 0,
-              unsettled: null,
-            }],
+        items:
+          offset === 0
+            ? filler
+            : [
+                {
+                  ...row,
+                  latest_version: 1,
+                  latest_version_at: deleted.created_at,
+                  latest_version_size: null,
+                  version_count: versions?.length ?? 0,
+                  unsettled: null,
+                },
+              ],
         limit: 200,
         offset,
         total: 201,

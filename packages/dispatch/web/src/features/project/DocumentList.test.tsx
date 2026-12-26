@@ -114,9 +114,10 @@ test("Documents reads every project page and links a document to its project pag
     expect(unlinked.querySelector("time")).not.toBeNull();
     expect(unlinked.querySelector("time")).toHaveAttribute("dateTime", "2026-09-11T00:05:00Z");
     expect(unlinked).toHaveTextContent("Approved");
-    expect(screen.getAllByRole("listitem").map((row) => row.getAttribute("aria-label"))).toEqual(
-      [...Array.from({ length: 200 }, (_, index) => `Other ${index}`), "Design notes"]
-    );
+    expect(screen.getAllByRole("listitem").map((row) => row.getAttribute("aria-label"))).toEqual([
+      ...Array.from({ length: 200 }, (_, index) => `Other ${index}`),
+      "Design notes",
+    ]);
     expect(screen.getByRole("link", { name: "Design notes" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes"

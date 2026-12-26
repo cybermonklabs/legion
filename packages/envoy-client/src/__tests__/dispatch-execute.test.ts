@@ -9110,9 +9110,9 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v2/projects/DSP/artifacts") {
           const filtered = target.searchParams.has("reference");
           return response({
-            items: filtered ? [] : [
-              { id: "runbook-1", slug: "runbook-md", name: "runbook.md", kind: "doc" },
-            ],
+            items: filtered
+              ? []
+              : [{ id: "runbook-1", slug: "runbook-md", name: "runbook.md", kind: "doc" }],
             limit: 200,
             offset: 0,
             total: filtered ? 0 : 1,
@@ -12958,11 +12958,9 @@ describe("executeDispatchTool", () => {
     const requests: string[] = [];
     const result = await readDocument(
       { project: "GREF", artifact: "notes.md" },
-      projectDispatch(
-        [projectDocument("live", "live-notes", "notes.md")],
-        requests,
-        { retired: [projectDocument("retired", "old-notes", "notes.md")] }
-      )
+      projectDispatch([projectDocument("live", "live-notes", "notes.md")], requests, {
+        retired: [projectDocument("retired", "old-notes", "notes.md")],
+      })
     );
     expect(result.text).toBe("# live");
     expect(requests.filter((request) => request.includes("/api/v2/"))).toEqual([
@@ -13002,7 +13000,7 @@ describe("executeDispatchTool", () => {
     await expect(
       readDocument({ project: "GREF", artifact: "runbok" }, projectDispatch(documents, requests))
     ).rejects.toThrow(
-      'this project\'s 201 documents include: runbook-md (Runbook), noise-199 (Noise 199), noise-198 (Noise 198), noise-197 (Noise 197), noise-196 (Noise 196), noise-195 (Noise 195), noise-194 (Noise 194), noise-193 (Noise 193); dispatch read --project GREF lists them all'
+      "this project's 201 documents include: runbook-md (Runbook), noise-199 (Noise 199), noise-198 (Noise 198), noise-197 (Noise 197), noise-196 (Noise 196), noise-195 (Noise 195), noise-194 (Noise 194), noise-193 (Noise 193); dispatch read --project GREF lists them all"
     );
     expect(requests).toEqual([
       "GET /api/v1/projects/GREF/artifacts/runbok",
@@ -22467,7 +22465,7 @@ for (const [tool, args, ownerKind, ownerName, kind, ownerPath, standing] of [
     "document",
     "CORE/runbook",
     "comment",
-    /^\/api\/v1\/projects\/CORE\/artifacts(\/runbook)?$/,
+    /^\/api\/(?:v1\/projects\/CORE\/artifacts(?:\/runbook)?|v2\/projects\/CORE\/artifacts)$/,
     { id: "artifact-1", name: "Runbook", slug: "runbook" },
   ],
 ] as const) {

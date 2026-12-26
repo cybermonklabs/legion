@@ -238,7 +238,12 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
     return Response.json({ markdown: (await request.json()).markdown });
   }
   if (request.method === "GET" && pathname.endsWith("/text")) {
-    return Response.json({ markdown: "# Plan\n", token: "sha256:live", version: 1, delete_count: 2 });
+    return Response.json({
+      markdown: "# Plan\n",
+      token: "sha256:live",
+      version: 1,
+      delete_count: 2,
+    });
   }
   if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1/artifacts") {
     return Response.json(held.map(artifactOf));
@@ -401,11 +406,19 @@ describe("dispatch artifact under a name the owner holds", () => {
       ).toHaveLength(1);
       requests.length = 0;
       const forced = await run([
-        "artifact", "--project", "DSP", "--name", name, ...source, "--force",
+        "artifact",
+        "--project",
+        "DSP",
+        "--name",
+        name,
+        ...source,
+        "--force",
       ]);
       expect(forced.code, forced.stdout).toBe(0);
       expect(forced.stdout).toContain("as version 2");
-      expect(requests.filter((request) => /^GET \/api\/v1\/artifacts\/[^/]+$/.test(request))).toEqual([]);
+      expect(
+        requests.filter((request) => /^GET \/api\/v1\/artifacts\/[^/]+$/.test(request))
+      ).toEqual([]);
     }
   );
 
@@ -437,7 +450,9 @@ describe("dispatch artifact under a name the owner holds", () => {
       pathOf("shared.txt", textOf("second")),
     ]);
     expect(refused.code, refused.stdout).toBe(2);
-    expect(refused.stdout).toContain("project DSP already holds Held slug (slug shared, kind file)");
+    expect(refused.stdout).toContain(
+      "project DSP already holds Held slug (slug shared, kind file)"
+    );
     expect(requests).toEqual([
       "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared&limit=200&offset=0",
       "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared&limit=200&offset=200",
@@ -460,7 +475,9 @@ describe("dispatch artifact under a name the owner holds", () => {
     expect(result.code, result.stdout).toBe(0);
     expect(result.stdout).toContain("Uploaded new.md as version 1");
     expect(held.find((artifact) => artifact.name === "new.md")?.versions).toHaveLength(1);
-    expect(requests.some((request) => /^GET \/api\/v1\/artifacts\/[^/]+$/.test(request))).toBe(false);
+    expect(requests.some((request) => /^GET \/api\/v1\/artifacts\/[^/]+$/.test(request))).toBe(
+      false
+    );
   });
 
   test.each([
