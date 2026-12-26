@@ -8,7 +8,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/tools/reusego/record/convert",
     visibility = ["//visibility:public"],
-    deps = ["//tools/reuse"],
+    deps = [
+        "//tools/reuse",
+        "//tools/reusego/answers",
+    ],
 )
 
 go_test(
@@ -16,5 +19,8 @@ go_test(
     size = "small",
     srcs = ["convert_test.go"],
     embed = [":convert"],
-    deps = ["//tools/reuse"],
+    deps = [
+        "//tools/reuse",
+        "//tools/reusego/answers",
+    ],
 )
