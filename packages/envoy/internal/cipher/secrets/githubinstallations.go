@@ -285,7 +285,9 @@ func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, e
 	}
 	release := GitHubInstallationsRelease{Installations: make(map[string]GitHubInstallationRelease, len(served.stored))}
 	for _, stored := range served.stored {
-		release.Installations[stored.Account] = GitHubInstallationRelease{InstallationID: stored.InstallationID, Token: stored.Token, ExpiresAt: stored.ExpiresAt}
+		release.Installations[stored.Account] = GitHubInstallationRelease{
+			InstallationID: stored.InstallationID, Token: stored.Token, ExpiresAt: stored.ExpiresAt, Permissions: stored.Permissions,
+		}
 	}
 	encoded, _ := release.Encode()
 	return Minted{Value: encoded, Expires: served.expires, Accounts: served.accounts, LeftOut: served.leftOut, Installations: installed, Scopes: served.scopes}, nil

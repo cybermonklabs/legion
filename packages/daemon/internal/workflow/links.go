@@ -304,6 +304,24 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 			return intake.Result{}, err
 		}
 	}
+	spelled := fact.Repo
+	if fact.HeadRepo != "" && strings.EqualFold(fact.HeadRepo, fact.Repo) {
+		spelled = fact.HeadRepo
+	}
+	rowRepo := spelled
+	if recorded != nil {
+		rowRepo = recorded.Repo
+	} else if own := e.issueNameOf(*issue, spelled); own != "" {
+		rowRepo = own
+	}
+	if err := e.store.ObserveLinkedPullRequestIdentity(ctx, tx, issue.Key, rowRepo, fact.Number, fact.GitHubID); err != nil {
+		return intake.Result{}, err
+	}
+	if !strings.EqualFold(link.Repo, rowRepo) {
+		if err := e.store.ObserveLinkedPullRequestIdentity(ctx, tx, issue.Key, link.Repo, fact.Number, fact.GitHubID); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	earlier, err := e.earlierRunCause(ctx, tx, *issue, *link, fact, recorded)
 	if err != nil {
 		return intake.Result{}, err
@@ -330,10 +348,6 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 			return intake.Result{}, err
 		}
 		return e.linkReadOf(ctx, tx, fact, *recorded)
-	}
-	spelled := fact.Repo
-	if fact.HeadRepo != "" && strings.EqualFold(fact.HeadRepo, fact.Repo) {
-		spelled = fact.HeadRepo
 	}
 	pr := record.PullRequest{Issue: issue.Key, Repo: spelled, Number: fact.Number, Branch: fact.Branch, Base: fact.Base, HeadSHA: fact.HeadSHA,
 		HeadUpdatedAt: fact.UpdatedAt, Failing: []string{}, State: fact.State}
@@ -418,7 +432,7 @@ func (e *Engine) ownOfRow(ctx context.Context, tx pgx.Tx, issue record.Issue, pr
 func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequestLinkReadDone, recorded record.PullRequest) (intake.Result, error) {
 	switch {
 	case fact.State == record.PullRequestMerged && recorded.State != record.PullRequestMerged:
-		return e.merged(ctx, tx, intake.PullRequestMerged{Repo: recorded.Repo, Number: recorded.Number, Base: fact.Base,
+		return e.merged(ctx, tx, intake.PullRequestMerged{Repo: recorded.Repo, Number: recorded.Number, GitHubID: fact.GitHubID, Base: fact.Base,
 			MergeSHA: fact.MergeSHA, HeadSHA: fact.HeadSHA, MergedAt: fact.MergedAt})
 	case fact.State == record.PullRequestClosed && recorded.State == record.PullRequestOpen:
 		return e.closed(ctx, tx, intake.PullRequestClosed{Repo: recorded.Repo, Number: recorded.Number, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, ClosedAt: fact.ClosedAt})

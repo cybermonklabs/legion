@@ -78,6 +78,7 @@ func (d *mergeReadBoard) counted(read string) int {
 }
 
 type mergeReadPull struct {
+	id                        int64
 	branch, head, merge, base string
 	merged                    bool
 	at                        time.Time
@@ -140,7 +141,7 @@ func (g *mergeReadGitHub) answer(t *testing.T, w http.ResponseWriter, r *http.Re
 		if base == "" {
 			base = "main"
 		}
-		answer := map[string]any{"number": number, "state": "closed", "merged": pull.merged, "merge_commit_sha": pull.merge,
+		answer := map[string]any{"id": pull.id, "number": number, "state": "closed", "merged": pull.merged, "merge_commit_sha": pull.merge,
 			"head": map[string]string{"ref": pull.branch, "sha": pull.head}, "base": map[string]string{"ref": base}}
 		if pull.merged {
 			answer["merged_at"] = pull.at.Format(time.RFC3339)
@@ -920,6 +921,77 @@ func TestAMergeReadJudgesTheKnownMergesPullRequest(t *testing.T) {
 			}
 			if progress, _, standing := r.pending(); !standing || progress.State != record.MergeReadStateUnread {
 				t.Fatalf("the stored row = %+v (standing %v), want it unread", progress, standing)
+			}
+		})
+	}
+}
+
+func TestHistoricalMergeReadDoesNotCountALinkedPrerequisite(t *testing.T) {
+	t.Parallel()
+	r := newMergeReadRig(t)
+	const repo = "acme/widgets"
+	r.board.links = []dispatch.IssueLink{
+		{URL: "https://github.com/acme/widgets/pull/41"},
+		{URL: "https://github.com/acme/widgets/pull/42"},
+	}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.ReplacePullRequestLinks(ctx, tx, mergeReadIssue, []record.PullRequestLink{
+			{Issue: mergeReadIssue, Repo: repo, Number: 42},
+		}); err != nil {
+			return err
+		}
+		if marked, err := r.records.MarkPullRequestMergeDependency(ctx, tx, mergeReadIssue, repo, 42, 5042); err != nil || !marked {
+			return fmt.Errorf("mark the historical prerequisite: %t, %v", marked, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.github.pulls[repo+"#41"] = mergeReadPull{branch: "legion/ACME-1", head: "own-head", merge: "own-merge", merged: true, at: mergeReadStart.Add(-2 * time.Hour)}
+	r.github.pulls[repo+"#42"] = mergeReadPull{branch: "shared-prerequisite", head: "needed-head", merge: "needed-merge", merged: true, at: mergeReadStart.Add(-time.Hour)}
+	r.queue()
+	r.drain(8)
+	if got := r.facts(); len(got) != 1 || got[0].Merge.Number != 41 {
+		t.Fatalf("the historical merge reader posted %+v, want only the issue's own merge of #41", got)
+	}
+}
+
+func TestHistoricalMergeReadUsesGitHubsPullRequestIdentityAfterTransfer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		id   int64
+		want int
+	}{
+		{"the same pull request after a rename", 5042, 41},
+		{"a different pull request with the same number", 6042, 42},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMergeReadRig(t)
+			const source, oldRepo, repo = "ACME-0", "acme/old-widgets", "acme/widgets"
+			r.recordOtherIssuesBranch()
+			r.board.links = []dispatch.IssueLink{
+				{URL: "https://github.com/acme/widgets/pull/41"},
+				{URL: "https://github.com/acme/widgets/pull/42"},
+			}
+			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := r.records.ReplacePullRequestLinks(ctx, tx, source, []record.PullRequestLink{
+					{Issue: source, Repo: oldRepo, Number: 42},
+				}); err != nil {
+					return err
+				}
+				if marked, err := r.records.MarkPullRequestMergeDependency(ctx, tx, source, oldRepo, 42, 5042); err != nil || !marked {
+					return fmt.Errorf("mark the old issue's prerequisite: %t, %v", marked, err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.github.pulls[repo+"#41"] = mergeReadPull{branch: "legion/ACME-1", head: "own-head", merge: "own-merge", merged: true, at: mergeReadStart.Add(-2 * time.Hour)}
+			r.github.pulls[repo+"#42"] = mergeReadPull{id: tc.id, branch: "shared-prerequisite", head: "needed-head", merge: "needed-merge", merged: true, at: mergeReadStart.Add(-time.Hour)}
+			r.queue()
+			r.drain(8)
+			if got := r.facts(); len(got) != 1 || got[0].Merge.Number != tc.want || r.github.count("/pulls/42") != 1 {
+				t.Fatalf("the historical reader posted %+v after %d reads of #42, want one read and a result for #%d", got, r.github.count("/pulls/42"), tc.want)
 			}
 		})
 	}

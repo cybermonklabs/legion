@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,6 +54,7 @@ type MergeEvidence struct {
 	PullRequest    *MergeEvidencePullRequest
 	Check          *MergeEvidenceCheck
 	Clocks         []MergeEvidenceClock
+	Dependencies   []PullRequestMergeDependency
 }
 
 func (e MergeEvidence) Class() MergeHistoryClass {
@@ -63,6 +65,30 @@ func (e MergeEvidence) Class() MergeHistoryClass {
 		return MergeHistoryPartial
 	}
 	return MergeHistoryNone
+}
+
+// WithoutMergeDependencies keeps only evidence that could belong to the issue's work.
+func (e MergeEvidence) WithoutMergeDependencies(dependency func(string, int) bool) MergeEvidence {
+	var snapshot *Merge
+	if e.Snapshot && !dependency(e.Merge.Repo, e.Merge.Number) {
+		snapshot = &e.Merge
+	}
+	pr, check := e.PullRequest, e.Check
+	if pr != nil && dependency(pr.Repo, pr.Number) {
+		pr = nil
+	}
+	if check != nil && dependency(check.Repo, check.Number) {
+		check = nil
+	}
+	clocks := make([]MergeEvidenceClock, 0, len(e.Clocks))
+	for _, clock := range e.Clocks {
+		if !dependency(clock.Repo, clock.Number) {
+			clocks = append(clocks, clock)
+		}
+	}
+	filtered := mergeEvidenceOf(snapshot, pr, check, clocks)
+	filtered.Dependencies = e.Dependencies
+	return filtered
 }
 
 type MergeHistoryRow struct {
@@ -152,7 +178,8 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 		}
 		checkColumns = "pc.pr_number, pc.repo, pc.merge_sha, " + checkOwn
 		checkJoin = ` left join lateral (
-			select pr_number, repo, merge_sha from production_checks where issue = i.key
+			select source.pr_number, source.repo, source.merge_sha from production_checks source
+			where source.issue = i.key` + schema.withoutDependency("source.repo", "source.pr_number") + `
 			order by ` + order + ` limit 1) pc on true`
 	}
 	clockColumns, clockJoin := "null::text[], null::integer[]", ""
@@ -160,18 +187,24 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 		clockColumns, clockJoin = "cl.repos, cl.numbers", ` left join (select issue, array_agg(repo order by repo, number) as repos,
 			array_agg(number order by repo, number) as numbers from cleared_pull_requests group by issue) cl on cl.issue = i.key`
 	}
+	dependencyColumn := "null::jsonb"
+	if schema.dependencies != "" {
+		dependencyColumn = `(select jsonb_agg(jsonb_build_object('repo', d.repo, 'number', d.number) order by d.repo, d.number)
+			from ` + schema.dependencies + ` d where d.issue = i.key)`
+	}
 	ownFirst := ""
 	if schema.mergedAsOwn {
 		ownFirst = "pr.merged_as_own desc, "
 	}
 	rows, err := tx.Query(ctx, `select i.key, i.repo, i.phase, i.dispatch_status, `+snapshotColumns+`,
-		pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, `+checkColumns+`, `+clockColumns+`
+		pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, `+checkColumns+`, `+clockColumns+`, `+dependencyColumn+`
 		from issues i
 		left join lateral (
 			select pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha
 			from pull_requests pr
 			where pr.issue = i.key and pr.branch = 'legion/' || i.key
-				and (coalesce(nullif(i.github_repo, ''), i.repo) = '' or lower(pr.repo) = lower(coalesce(nullif(i.github_repo, ''), i.repo)))
+				and (coalesce(nullif(i.github_repo, ''), i.repo) = '' or lower(pr.repo) = lower(coalesce(nullif(i.github_repo, ''), i.repo)))`+
+		schema.withoutDependency("pr.repo", "pr.number")+`
 			order by `+ownFirst+`case pr.state when 'closed' then 1 else 0 end,
 				coalesce(pr.base = nullif(i.default_branch, ''), false) desc,
 				case pr.state when 'closed' then -pr.number else pr.number end
@@ -194,10 +227,11 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 			mergedAt                                                         *time.Time
 			clockRepos                                                       []string
 			clockNumbers                                                     []int
+			dependencies                                                     []PullRequestMergeDependency
 		)
 		if err := rows.Scan(&row.Key, &row.Repo, &phaseValue, &dispatchStatus, &number, &head, &sha, &base, &repo, &mergedAt,
 			&prRepo, &prNumber, &prState, &prBase, &prHead, &prMergeSHA, &checkNumber, &checkRepo, &checkSHA, &checkOwn,
-			&clockRepos, &clockNumbers); err != nil {
+			&clockRepos, &clockNumbers, &dependencies); err != nil {
 			return nil, err
 		}
 		var snapshotMerge *Merge
@@ -222,6 +256,17 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 			clocks = append(clocks, MergeEvidenceClock{Repo: clockRepo, Number: clockNumbers[i]})
 		}
 		row.Evidence = mergeEvidenceOf(snapshotMerge, pullRequest, check, clocks)
+		row.Evidence.Dependencies = dependencies
+		if len(dependencies) > 0 {
+			row.Evidence = row.Evidence.WithoutMergeDependencies(func(repo string, number int) bool {
+				if repo == "" {
+					repo = row.Repo
+				}
+				return slices.ContainsFunc(dependencies, func(dependency PullRequestMergeDependency) bool {
+					return dependency.Number == number && strings.EqualFold(dependency.Repo, repo)
+				})
+			})
+		}
 		row.Phase = phase.Phase(phaseValue)
 		row.Class = row.Evidence.Class()
 		row.Requested = row.Phase == phase.Done && dispatchStatus == "todo"
@@ -264,6 +309,15 @@ func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, che
 
 type mergeSchema struct {
 	snapshot, mergedAsOwn, cleared, checks bool
+	dependencies                           string
+}
+
+func (s mergeSchema) withoutDependency(repo, number string) string {
+	if s.dependencies == "" {
+		return ""
+	}
+	return ` and not exists (select 1 from ` + s.dependencies + ` d where d.issue = i.key
+		and d.repo = lower(coalesce(nullif(` + repo + `, ''), i.repo)) and d.number = ` + number + `)`
 }
 
 func readMergeSchema(ctx context.Context, tx pgx.Tx) (mergeSchema, error) {
@@ -274,8 +328,13 @@ func readMergeSchema(ctx context.Context, tx pgx.Tx) (mergeSchema, error) {
 	if err := tx.QueryRow(ctx, `select to_regclass('issues') is not null, to_regclass('pull_requests') is not null,
 		exists (select 1 from pg_attribute where attrelid = to_regclass('issues') and attname = 'merge_number' and attnum > 0 and not attisdropped),
 		exists (select 1 from pg_attribute where attrelid = to_regclass('pull_requests') and attname = 'merged_as_own' and attnum > 0 and not attisdropped),
-		to_regclass('cleared_pull_requests') is not null, to_regclass('production_checks') is not null`).
-		Scan(&issues, &pullRequests, &schema.snapshot, &schema.mergedAsOwn, &schema.cleared, &schema.checks); err != nil {
+		to_regclass('cleared_pull_requests') is not null, to_regclass('production_checks') is not null,
+		case
+			when to_regclass('verified_pull_request_merge_dependencies') is not null then 'verified_pull_request_merge_dependencies'
+			when to_regclass('pull_request_merge_dependencies') is not null then 'pull_request_merge_dependencies'
+			else ''
+		end`).
+		Scan(&issues, &pullRequests, &schema.snapshot, &schema.mergedAsOwn, &schema.cleared, &schema.checks, &schema.dependencies); err != nil {
 		return mergeSchema{}, fmt.Errorf("read the record's catalog: %w", err)
 	}
 	if !issues || !pullRequests {

@@ -9,6 +9,7 @@ import (
 )
 
 type PullRequest struct {
+	ID      int64  `json:"id"`
 	Number  int    `json:"number"`
 	State   string `json:"state"`
 	Draft   bool   `json:"draft"`

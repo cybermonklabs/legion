@@ -189,11 +189,15 @@ type Store interface {
 	ClearEarlierRunPullRequest(ctx context.Context, tx pgx.Tx, issue, repo string, number int) error
 
 	ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink) error
+	ObserveLinkedPullRequestIdentity(ctx context.Context, tx pgx.Tx, issue, repo string, number int, githubID int64) error
+	HasVerifiedDependencyWithNumber(ctx context.Context, tx pgx.Tx, number int) (bool, error)
 
 	PullRequestLinksOf(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequestLink, error)
 	PullRequestLinksWithRows(ctx context.Context, tx pgx.Tx) ([]LinkWithRow, error)
 
 	PullRequestLinkOf(ctx context.Context, tx pgx.Tx, repo string, number int) (*PullRequestLink, error)
+	MarkPullRequestMergeDependency(ctx context.Context, tx pgx.Tx, issue, repo string, number int, githubID int64) (bool, error)
+	PullRequestMergeDependencies(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequestMergeDependency, error)
 
 	SetPullRequestLinkTold(ctx context.Context, tx pgx.Tx, repo string, number int, at *time.Time) error
 	SetPullRequestLinkRefused(ctx context.Context, tx pgx.Tx, repo string, number int, refused LinkRefusal) error

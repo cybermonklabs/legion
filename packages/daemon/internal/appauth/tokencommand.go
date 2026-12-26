@@ -27,9 +27,10 @@ import (
 )
 
 const (
-	TokenCommandOwner    = "LEGION_GITHUB_OWNER"
-	TokenCommandReadOnly = "LEGION_GITHUB_READ_ONLY"
-	TokenCommandRole     = "LEGION_GITHUB_ROLE"
+	TokenCommandOwner      = "LEGION_GITHUB_OWNER"
+	TokenCommandReadOnly   = "LEGION_GITHUB_READ_ONLY"
+	TokenCommandRole       = "LEGION_GITHUB_ROLE"
+	TokenCommandRepository = "LEGION_GITHUB_REPOSITORY"
 )
 
 const tokenCommandNamespace = "LEGION_GITHUB_"
@@ -127,10 +128,11 @@ func Pending(err error) bool {
 }
 
 type releasedInstallation struct {
-	owner     string
-	id        string
-	token     string
-	expiresAt time.Time
+	owner       string
+	id          string
+	token       string
+	expiresAt   time.Time
+	permissions json.RawMessage
 }
 
 type commandRun struct {
@@ -224,10 +226,17 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 	if !request.repository.IsZero() {
 		target = request.repository.String()
 	}
+	role := request.leaseRole
+	if request.mergeQueue {
+		role = "linked-merge-queue"
+	}
 	command.Env = append(slices.DeleteFunc(runtime.WithoutNATSSeeds(os.Environ()), func(entry string) bool {
 		return strings.HasPrefix(entry, tokenCommandNamespace)
 	}), TokenCommandOwner+"="+target, TokenCommandReadOnly+"="+readOnlyValue,
-		TokenCommandRole+"="+request.leaseRole)
+		TokenCommandRole+"="+role)
+	if !request.repository.IsZero() {
+		command.Env = append(command.Env, TokenCommandRepository+"="+request.repository.String())
+	}
 	stdout := &boundedBuffer{limit: releaseLimit, overflow: cancel}
 	var stderr bytes.Buffer
 	relay := &redactingLines{out: m.stderr, keep: &stderr, limit: releaseLimit, overflow: cancel}
@@ -367,6 +376,7 @@ func parseRelease(output []byte, field string, now time.Time) (map[string]releas
 			InstallationID json.RawMessage `json:"installation_id"`
 			Token          string          `json:"token"`
 			ExpiresAt      string          `json:"expires_at"`
+			Permissions    json.RawMessage `json:"permissions"`
 		} `json:"installations"`
 	}
 	if json.Unmarshal(bytes.TrimSpace(output), &release) != nil || release.Installations == nil {
@@ -388,7 +398,9 @@ func parseRelease(output []byte, field string, now time.Time) (map[string]releas
 		if !expiresAt.After(now) {
 			return nil, fmt.Errorf("%s released %s's installation with a token that expired at %s", field, owner, expiresAt.Format(time.RFC3339))
 		}
-		installations[strings.ToLower(owner)] = releasedInstallation{owner: owner, id: id, token: entry.Token, expiresAt: expiresAt}
+		installations[strings.ToLower(owner)] = releasedInstallation{
+			owner: owner, id: id, token: entry.Token, expiresAt: expiresAt, permissions: entry.Permissions,
+		}
 	}
 	return installations, nil
 }
@@ -430,6 +442,12 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 	installation, ok := installations[strings.ToLower(owner)]
 	if !ok {
 		return Lease{}, notInstalled
+	}
+	if request.mergeQueue {
+		var token mintedToken
+		if json.Unmarshal(installation.permissions, &token.Permissions) != nil || token.narrowedTo(request.permissions) != nil {
+			return Lease{}, fmt.Errorf("%w: the token command did not confirm the merge queue permission limit", ErrNarrowingRefused)
+		}
 	}
 	if repo := request.repository; !repo.IsZero() {
 		if len(installations) != 1 {

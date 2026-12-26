@@ -132,6 +132,7 @@ function recordingDaemon(options: {
     "planRegister",
     "taskStop",
     "issueStatus",
+    "linkedMerge",
     "freshSession",
     "compact",
     "stopAgent",
@@ -3233,6 +3234,45 @@ function controllerTool(daemon: () => LegionDaemonClient, minted: string[]): Reg
   });
 }
 
+test("the registered controller sends the pinned linked merge and returns the queue entry", async () => {
+  const head = "a".repeat(40);
+  const queued = {
+    head,
+    queueEntry: "queue-entry-5792",
+    queueEvidence: "observed_at_final_read",
+    dependencyRecorded: true,
+  };
+  const { calls, daemon } = recordingDaemon({ answers: { linkedMerge: queued } });
+  const minted: string[] = [];
+  const result = await controllerTool(daemon, minted).execute(
+    "",
+    {
+      op: "merge_linked_pull_request",
+      issue: "LEGION-622",
+      repo: "acme/widgets",
+      pull_request: 5792,
+      head,
+    },
+    undefined,
+    undefined,
+    context("ses_controller")
+  );
+  expect(minted).toEqual(["ses_controller"]);
+  expect(calls).toEqual([
+    [
+      "linkedMerge",
+      {
+        grantId: "controller-grant-1",
+        issue: "LEGION-622",
+        repo: "acme/widgets",
+        pullRequest: 5792,
+        head,
+      },
+    ],
+  ]);
+  expect(result.details).toEqual(queued);
+});
+
 async function summaryLinesOf(daemon: () => LegionDaemonClient): Promise<string[]> {
   const result = await controllerTool(daemon, []).execute(
     "",
@@ -3835,6 +3875,7 @@ test("an architect's operation set is the tree's operations and none of the agen
     "read_build",
     "read_state",
     "set_status",
+    "merge_linked_pull_request",
     "replace_pod",
     "confirm_pod_release",
     "fresh_session",

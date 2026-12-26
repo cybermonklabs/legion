@@ -24,6 +24,7 @@ func readEventID(kind, project, repo string, number int, observed ...string) str
 }
 
 type githubPullRequest struct {
+	ID      int64  `json:"id"`
 	Number  int    `json:"number"`
 	State   string `json:"state"`
 	HTMLURL string `json:"html_url"`

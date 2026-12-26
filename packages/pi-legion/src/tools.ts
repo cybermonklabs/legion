@@ -116,6 +116,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "read_build",
     "read_state",
     "set_status",
+    "merge_linked_pull_request",
     "replace_pod",
     "confirm_pod_release",
     ...AGENT_ACTIONS,
@@ -143,6 +144,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   read_build: [],
   read_state: ["issue", "issues", "phase", "settings"],
   set_status: ["issue", "status", "sequence"],
+  merge_linked_pull_request: ["issue", "repo", "pull_request", "head"],
   replace_pod: ["issue"],
   confirm_pod_release: ["issue", "pod_uid", "reason", "confirmed_by", "source"],
   ...Object.fromEntries(AGENT_ACTIONS.map((operation) => [operation, AGENT_FIELDS])),
@@ -550,7 +552,7 @@ function toolSchema(pi: PiApi): unknown {
     pull_request: z
       .unknown()
       .describe(
-        `submit_review's pull request where it is not your task's own: an object of repo, as owner/name, and number, a whole number of 1 or more. assign_review's pull request: its number in repo. head is its whole head commit, ${COMMIT_ID_RULE_WORDS}`
+        `submit_review's pull request where it is not your task's own: an object of repo, as owner/name, and number, a whole number of 1 or more. assign_review and merge_linked_pull_request take the number in repo. assign_review's head is ${COMMIT_ID_RULE_WORDS}. merge_linked_pull_request requires 40 lowercase hex characters.`
       )
       .optional(),
     round: phaseOp.round,
@@ -621,7 +623,7 @@ function toolSchema(pi: PiApi): unknown {
     repo: z
       .string()
       .describe(
-        "assign_review's repository: the reviewer's issue's own repository, as owner/name, which holds the pull request"
+        "The pull request's repository as owner/name. For assign_review, use the reviewer's issue's repository. For merge_linked_pull_request, use the linked dependency's repository."
       )
       .optional(),
   });
@@ -1022,6 +1024,10 @@ export function createLegionTool(deps: {
         "(none for one GitHub has not answered yet), one line per recorded issue, and under each issue " +
         "Legion still runs its slot, hold, gate and each claim's state with its last turn times — and with issue, issues, " +
         "phase or settings returns the full records it names; " +
+        "The controller's merge_linked_pull_request (issue, repo, pull_request, head) requests a GitHub queue entry for a verified linked dependency. " +
+        "Use the head held by the daemon and GitHub. The base must be enabled for GitHub's queue, and GitHub's required reviews and checks must pass. " +
+        "dependencyRecorded acknowledges the saved dependency. queueEvidence describes GitHub's answer when the daemon read an existing entry or requested an enqueue. " +
+        "Read GitHub for its current queue or merge state. The issue's task stays at its current step. " +
         "set_status (issue, status, sequence) moves an issue to todo, backlog or icebox. " +
         "sequence is the last_seq of your newest reading of the issue: .last_seq of dispatch api --path /api/v1/issues/<KEY>, read " +
         "right before the call and after your own last write on the issue (its legion label, a comment or a message), or, where " +
@@ -1319,6 +1325,24 @@ export function createLegionTool(deps: {
             const issue = requiredString(parameters, operation, "issue");
             const { grantId } = await controllerGrant(active.sessionID);
             return jsonSuccess(await client.issuePodUpdate({ grantId, issue }));
+          }
+          if (operation === "merge_linked_pull_request") {
+            const issue = requiredString(parameters, operation, "issue");
+            const repo = requiredString(parameters, operation, "repo");
+            const head = requiredString(parameters, operation, "head");
+            if (!/^[0-9a-f]{40}$/.test(head)) {
+              throw new Error(
+                `${operation}'s head is the pull request's full 40-character lower-case head commit`
+              );
+            }
+            const pullRequest = parameters.pull_request;
+            if (!isWholeFromOne(pullRequest)) {
+              throw new Error("merge_linked_pull_request requires a positive pull request number");
+            }
+            const { grantId } = await controllerGrant(active.sessionID);
+            return jsonSuccess(
+              await client.linkedMerge({ grantId, issue, repo, head, pullRequest })
+            );
           }
           if (operation !== "set_status")
             throw new Error(`Unsupported legion operation: ${operation}`);

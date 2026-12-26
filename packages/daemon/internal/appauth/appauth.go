@@ -261,6 +261,14 @@ func (m *Manager) ReadToken(ctx context.Context, role AppRole, owner string) (Le
 	return m.lease(ctx, mintRequest{role: role, owner: owner, read: true, permissions: readPermissions})
 }
 
+func (m *Manager) MergeQueueToken(ctx context.Context, repo ghrepo.Repository) (Lease, error) {
+	if repo.IsZero() {
+		return Lease{}, errors.New("a merge queue token must name one repository")
+	}
+	return m.lease(ctx, mintRequest{role: Review, owner: repo.Owner(), repository: repo, mergeQueue: true,
+		permissions: map[string]string{"contents": "write", "pull_requests": "write", "workflows": "write", "metadata": "read"}})
+}
+
 func (m *Manager) RepositoryToken(ctx context.Context, role RepositoryLeaseRole, repo ghrepo.Repository) (Lease, error) {
 	if repo.IsZero() {
 		return Lease{}, errors.New("a repository token requires its repository")
@@ -315,6 +323,7 @@ type scope struct {
 	owner      string
 	leaseRole  string
 	repository string
+	mergeQueue bool
 }
 
 func leaseScope(read bool, role AppRole, owner string) scope {
@@ -328,12 +337,14 @@ type mintRequest struct {
 	permissions map[string]string
 	leaseRole   string
 	repository  ghrepo.Repository
+	mergeQueue  bool
 }
 
 func (r mintRequest) scope() scope {
 	key := leaseScope(r.read, r.role, r.owner)
 	key.leaseRole = r.leaseRole
 	key.repository = strings.ToLower(r.repository.StringOrEmpty())
+	key.mergeQueue = r.mergeQueue
 	return key
 }
 

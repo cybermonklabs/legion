@@ -70,9 +70,10 @@ type GitHubInstallationsRelease struct {
 
 // GitHubInstallationRelease is one account's token and identity in a release document.
 type GitHubInstallationRelease struct {
-	InstallationID int64     `json:"installation_id"`
-	Token          string    `json:"token"`
-	ExpiresAt      time.Time `json:"expires_at"`
+	InstallationID int64             `json:"installation_id"`
+	Token          string            `json:"token"`
+	ExpiresAt      time.Time         `json:"expires_at"`
+	Permissions    map[string]string `json:"permissions,omitempty"`
 }
 
 // Encode writes the public installation-token document, including its token and expiry fields.
@@ -458,6 +459,7 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 			InstallationID: one.installation.ID,
 			Token:          token.Token,
 			ExpiresAt:      token.ExpiresAt,
+			Permissions:    token.Permissions,
 		}
 		if !token.ExpiresAt.IsZero() && (expires.IsZero() || token.ExpiresAt.Before(expires)) {
 			expires = token.ExpiresAt

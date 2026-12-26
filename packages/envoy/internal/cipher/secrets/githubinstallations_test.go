@@ -208,8 +208,10 @@ func TestAnInstallationsProfileIsServedItsAccountsStoredTokensInTheGitHubAppRele
 		t.Fatalf("the release is no JSON object of installations: %v", err)
 	}
 	want := map[string]map[string]map[string]any{"installations": {
-		"Acme-Org": {"installation_id": float64(41), "token": "ghs_stored_acme", "expires_at": storedNow.Add(fresh).Format(time.RFC3339)},
-		"ada":      {"installation_id": float64(42), "token": "ghs_stored_ada", "expires_at": storedNow.Add(fresh + time.Minute).Format(time.RFC3339)},
+		"Acme-Org": {"installation_id": float64(41), "token": "ghs_stored_acme", "expires_at": storedNow.Add(fresh).Format(time.RFC3339),
+			"permissions": map[string]any{"contents": "read", "metadata": "read"}},
+		"ada": {"installation_id": float64(42), "token": "ghs_stored_ada", "expires_at": storedNow.Add(fresh + time.Minute).Format(time.RFC3339),
+			"permissions": map[string]any{"contents": "read", "metadata": "read"}},
 	}}
 	if !reflect.DeepEqual(release, want) {
 		t.Errorf("the release = %v; want %v", release, want)

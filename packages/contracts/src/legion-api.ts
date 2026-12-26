@@ -1957,6 +1957,21 @@ export const LegionIssueStatusRequest = z.strictObject({
   expectedSequence: z.number().int().positive(),
 });
 
+export const LegionLinkedMergeRequest = z.strictObject({
+  grantId: nonEmptyString,
+  issue: nonEmptyString,
+  repo: nonEmptyString,
+  pullRequest: z.number().int().positive(),
+  head: z.string().regex(/^[0-9a-f]{40}$/),
+});
+
+export const LegionLinkedMergeResponse = z.object({
+  head: z.string().regex(/^[0-9a-f]{40}$/),
+  queueEntry: nonEmptyString,
+  queueEvidence: z.enum(["observed_at_final_read", "enqueue_confirmed"]),
+  dependencyRecorded: z.literal(true),
+});
+
 export const LegionProjectPauseRequest = z.strictObject({
   grantId: nonEmptyString,
   reason: nonEmptyString,

@@ -85,12 +85,22 @@ github_apps:
     token_command: "P=LEGION_IMPLEMENT_APP; [ -z \"$LEGION_GITHUB_READ_ONLY\" ] || P=LEGION_IMPLEMENT_APP_READ; set --; [ -z \"$LEGION_GITHUB_OWNER\" ] || set -- --target \"$LEGION_GITHUB_OWNER\"; agent-secrets \"$P\" --reason=legion-daemon-github-app-token \"$@\" -- printenv \"$P\""
   review:
     app_id: "5341243"
-    token_command: "P=LEGION_REVIEW_APP; [ -z \"$LEGION_GITHUB_READ_ONLY\" ] || P=LEGION_REVIEW_APP_READ; set --; [ -z \"$LEGION_GITHUB_OWNER\" ] || set -- --target \"$LEGION_GITHUB_OWNER\"; agent-secrets \"$P\" --ttl 12h --reason=legion-daemon-github-app-token \"$@\" -- printenv \"$P\""
+    token_command: "P=LEGION_REVIEW_APP; if [ \"$LEGION_GITHUB_ROLE\" = linked-merge-queue ]; then P=LEGION_LINKED_MERGE_QUEUE_APP; elif [ -n \"$LEGION_GITHUB_READ_ONLY\" ]; then P=LEGION_REVIEW_APP_READ; fi; T=\"${LEGION_GITHUB_REPOSITORY:-$LEGION_GITHUB_OWNER}\"; set --; [ -z \"$T\" ] || set -- --target \"$T\"; agent-secrets \"$P\" --ttl 12h --reason=legion-daemon-github-app-token \"$@\" -- printenv \"$P\""
 ```
 
-The broker's profiles file declares the four profiles those commands name.
+The broker's profiles file declares the profiles those commands name.
 Each is `"value": "installations"`, the release the daemon reads, and has no `proxy` block, since the daemon hands its tokens to the panes' `gh` bundles.
 The write profiles hold the role's write set and the read profiles the read set, the sets the daemon asks GitHub for when it mints with a key of its own (`writePermissions` and `readPermissions` in `packages/daemon/internal/appauth`), so a lease holds the same permissions either way.
+
+Set `projects.<KEY>.linked_merge_queue_branches` to the exact `owner/repo@branch` targets that accept linked dependency merges.
+Configure GitHub's native queues only on those branches. Keep deployment-managed and merge-bot branches without a native queue, including any classic protection configured before a branch is created.
+The daemon checks active queue rulesets, including inherited rules, and the queues on protected branches. It refuses to enqueue if it finds a queue outside the branch list.
+Where Dispatch's merge window governs a queue, make its check required in GitHub's branch rules before enabling this operation.
+Use the existing submission route for shadow-mode windows.
+GitHub pins the head at enqueue and selects the queue for the current base. GitHub refuses a retargeted pull request when the new base has no native queue.
+For queue submission the review App's `token_command` receives `linked-merge-queue` in `LEGION_GITHUB_ROLE` and `owner/repo` in `LEGION_GITHUB_REPOSITORY`.
+Select the dedicated queue profile and target that repository. Before it submits the enqueue, the daemon checks that GitHub limits the token to the requested repository and that the broker release reports permissions within the queue profile's limit. Use a broker release that includes token permissions.
+
 The accounts are the accounts of each secret's `github-owners` tag the daemon works on:
 
 ```json
@@ -144,6 +154,18 @@ The accounts are the accounts of each secret's `github-owners` tag the daemon wo
       },
       "value": "installations"
     }
+  },
+  {
+    "name": "LEGION_LINKED_MERGE_QUEUE_APP",
+    "source": "LEGION_REVIEW_APP",
+    "requesters": ["operator@example.com"],
+    "github": {
+      "accounts": ["example-org", "example-user"],
+      "permissions": {
+        "contents": "write", "metadata": "read", "pull_requests": "write", "workflows": "write"
+      },
+      "value": "installations"
+    }
   }
 ]}
 ```
@@ -159,27 +181,25 @@ At boot it runs each App's command once to read the App's login and once more to
 A login read that fails after the release, and is tried again, reads under the same token until
 fewer than 20 minutes remain on it, and an App whose login was read is not read again.
 The command's environment is the daemon's, less the NATS seeds and every variable whose name starts
-`LEGION_GITHUB_`, with three variables the daemon sets:
-`LEGION_GITHUB_OWNER`, the account whose installation token the daemon wants (empty for every
-installation the command may release, which the boot's read of the App's login asks for);
+`LEGION_GITHUB_`. The daemon sets:
+`LEGION_GITHUB_OWNER`, the target account or `owner/repo` for a repository credential (empty when boot reads every installation);
+`LEGION_GITHUB_REPOSITORY`, the repository for a repository credential, omitted for an account credential;
 `LEGION_GITHUB_READ_ONLY`, `1` for a read-only token and empty otherwise;
 `LEGION_GITHUB_ROLE`, the role whose gh files the token is for: a role of Legion's by its name
 (`implementer`, `merger`, `architect`, `planner`, `tester`, `reviewer`, `controller`, `sub-owner`
 or `acceptance`), and a role of an issue's plan by its type, including a role the plan read from a
 repository file: `implementer` for `implementation`, and `architect` for `design`, `planning`,
 `testing` and `review`.
+The merge queue uses `linked-merge-queue` for the controller's repository-scoped queue credential.
 It is empty for a call that is no role's: a read-only token, the read of every installation and of
 the App's login, and a token the daemon asks for its own reads and writes.
 A role of the plan with any other type (or no type) gets no token from a `token_command`: its gh
 files fail, naming the role.
 Two roles told different `LEGION_GITHUB_ROLE` values never share a token, so a command may give
 them two releases of one App; roles told the same value share one.
-The command maps an owner onto `--target "$LEGION_GITHUB_OWNER"` and the read-only flag onto the
-read profile. It names no repository, so each token reaches every repository its App's installation
-on that owner holds.
-Its stdout must be the broker's release of a profile whose `value` is `installations`,
-`{"installations":{"<account login>":{"installation_id":<id>,"token":"ghs_…","expires_at":"<RFC 3339>"}}}`,
-and the daemon takes the owner's entry, matched without regard to case.
+The command maps the target onto `--target` and the read-only flag onto the read profile.
+Its stdout is the broker's release of a profile whose `value` is `installations`. The daemon selects the owner's entry, matched without regard to case.
+For a queue credential, the entry must include the permissions of the released token.
 When `agent-secrets` exits 1 and reports `TARGET_REFUSED`, the daemon checks the cached list from the last release of every installation.
 If that list omits the owner, the daemon treats the target refusal as a missing installation.
 A launch that needs a token is held if the App has no installation for that owner, the broker cannot serve its profile, or the broker returns `PROFILE_REFUSED`, `UNKNOWN_SECRET` or `SERVED_ONLY_AS_PROFILES`.

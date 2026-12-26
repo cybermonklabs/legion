@@ -29,8 +29,20 @@ type mintedToken struct {
 	Permissions         map[string]string `json:"permissions"`
 	RepositorySelection string            `json:"repository_selection"`
 	Repositories        []struct {
-		Name string `json:"name"`
+		Name     string `json:"name"`
+		FullName string `json:"full_name"`
 	} `json:"repositories"`
+}
+
+func (t mintedToken) selectsRepository(repo ghrepo.Repository, requireFullName bool) bool {
+	if t.RepositorySelection != "selected" || len(t.Repositories) != 1 {
+		return false
+	}
+	selected := t.Repositories[0]
+	if requireFullName || selected.FullName != "" {
+		return strings.EqualFold(selected.FullName, repo.String())
+	}
+	return strings.EqualFold(selected.Name, repo.Name())
 }
 
 func (t mintedToken) narrowedTo(permissions map[string]string) error {
@@ -58,7 +70,7 @@ func askedFor(permissions map[string]string) string {
 
 const TokenMintCaller = "token_mint"
 
-func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string, permissions map[string]string, repo ghrepo.Repository) (Lease, error) {
+func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string, permissions map[string]string, repo ghrepo.Repository, requireFullName bool) (Lease, error) {
 	grant := accessTokensBody{Permissions: permissions}
 	if !repo.IsZero() {
 		grant.Repositories = []string{repo.Name()}
@@ -112,8 +124,7 @@ func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string,
 	if err := payload.narrowedTo(permissions); err != nil {
 		return Lease{}, err
 	}
-	if !repo.IsZero() && (payload.RepositorySelection != "selected" || len(payload.Repositories) != 1 ||
-		!strings.EqualFold(payload.Repositories[0].Name, repo.Name())) {
+	if !repo.IsZero() && !payload.selectsRepository(repo, requireFullName) {
 		return Lease{}, fmt.Errorf("%w: the GitHub App exchange did not restrict the token to %s", ErrNarrowingRefused, repo)
 	}
 	m.register(payload.Token, installation)

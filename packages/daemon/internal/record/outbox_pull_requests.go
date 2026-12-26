@@ -57,6 +57,10 @@ func (ConflictConfirm) OutboxKind() OutboxKind { return OutboxKindConflictConfir
 func (p ConflictConfirm) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
 
 func ConflictNotice(pr *PullRequest) string {
+	if pr.Linked && pr.Task == "" {
+		return fmt.Sprintf("Linked pull request https://github.com/%s/pull/%d on branch %q at %s conflicts with base branch %q. Review the conflict on the linked pull request.",
+			pr.Repo, pr.Number, pr.Branch, pr.HeadSHA, pr.Base)
+	}
 	return fmt.Sprintf("Pull request https://github.com/%s/pull/%d at %s conflicts with %s. The merger handles the conflict during merging.",
 		pr.Repo, pr.Number, pr.HeadSHA, pr.Base)
 }

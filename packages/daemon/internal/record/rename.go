@@ -14,23 +14,24 @@ import (
 type RenameTable string
 
 const (
-	RenameTableIssues              RenameTable = "issues"
-	RenameTablePullRequests        RenameTable = "pull_requests"
-	RenameTableClearedPullRequests RenameTable = "cleared_pull_requests"
-	RenameTableProductionChecks    RenameTable = "production_checks"
-	RenameTableRepoNotes           RenameTable = "repo_notes"
-	RenameTableMergeSnapshot       RenameTable = "merge_snapshot"
-	RenameTablePullRequestLinks    RenameTable = "pull_request_links"
-	RenameTableOutbox              RenameTable = "outbox"
-	RenameTableReviewAssignments   RenameTable = "review_assignments"
-	RenameTableFlowRuns            RenameTable = "flow_runs"
-	RenameTableFlowObservations    RenameTable = "flow_merge_observations"
-	RenameTableFlowLegacyRepos     RenameTable = "flow_legacy_repos"
+	RenameTableIssues                       RenameTable = "issues"
+	RenameTablePullRequests                 RenameTable = "pull_requests"
+	RenameTableClearedPullRequests          RenameTable = "cleared_pull_requests"
+	RenameTableProductionChecks             RenameTable = "production_checks"
+	RenameTableRepoNotes                    RenameTable = "repo_notes"
+	RenameTableMergeSnapshot                RenameTable = "merge_snapshot"
+	RenameTablePullRequestLinks             RenameTable = "pull_request_links"
+	RenameTablePullRequestMergeDependencies RenameTable = "pull_request_merge_dependencies"
+	RenameTableOutbox                       RenameTable = "outbox"
+	RenameTableReviewAssignments            RenameTable = "review_assignments"
+	RenameTableFlowRuns                     RenameTable = "flow_runs"
+	RenameTableFlowObservations             RenameTable = "flow_merge_observations"
+	RenameTableFlowLegacyRepos              RenameTable = "flow_legacy_repos"
 )
 
 var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTableClearedPullRequests, RenameTableProductionChecks,
 	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments,
-	RenameTableFlowRuns, RenameTableFlowObservations, RenameTableFlowLegacyRepos}
+	RenameTableFlowRuns, RenameTableFlowObservations, RenameTableFlowLegacyRepos, RenameTablePullRequestMergeDependencies}
 
 var renamedPayloadKinds = builtSQL("'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
 	string(OutboxKindConflictConfirm),
@@ -68,6 +69,8 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 			and ($3::text[] is null or key = any($3))`},
 		{RenameTablePullRequestLinks, `select l.issue, l.repo, ''::text from pull_request_links l join issues i on i.key = l.issue
 			where i.project = $1 and lower(l.repo) = lower($2) and ($3::text[] is null or l.issue = any($3))`},
+		{RenameTablePullRequestMergeDependencies, `select d.issue, d.repo, ''::text from pull_request_merge_dependencies d join issues i on i.key = d.issue
+			where i.project = $1 and d.repo = lower($2) and ($3::text[] is null or d.issue = any($3))`},
 		{RenameTableOutbox, `select o.issue, o.payload->>'repo', ''::text from outbox o join issues i on i.key = o.issue
 			where i.project = $1 and o.kind in (` + string(renamedPayloadKinds) + `) and lower(o.payload->>'repo') = lower($2)
 			and ($3::text[] is null or o.issue = any($3))`},
@@ -202,6 +205,28 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the cleared pull requests of %s: %w", to, from, issue, err)
 	}
 	written.Rows[RenameTableClearedPullRequests] = cleared
+	var movedDependencies int
+	if err := tx.QueryRow(ctx, `with moved as (
+			delete from pull_request_merge_dependencies where issue = $1 and repo = lower($2) and lower($2) <> lower($3)
+			returning issue, number),
+		written as (
+			insert into pull_request_merge_dependencies (issue, repo, number)
+			select issue, lower($3), number from moved on conflict do nothing)
+		select count(*) from moved`, issue, from, to).Scan(&movedDependencies); err != nil {
+		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull request merge dependencies of %s: %w", to, from, issue, err)
+	}
+	written.Rows[RenameTablePullRequestMergeDependencies] = movedDependencies
+	if _, err := tx.Exec(ctx, `update pull_request_merge_dependency_ids set repo = lower($3)
+		where issue = $1 and repo = lower($2) and repo <> lower($3)`, issue, from, to); err != nil {
+		return RenameWrite{}, fmt.Errorf("move the verified dependency designations of %s to %s: %w", issue, to, err)
+	}
+	if _, err := tx.Exec(ctx, `with moved as (
+		delete from pull_request_link_identities where issue = $1 and repo = lower($2) and repo <> lower($3)
+		returning issue, number, github_pull_id
+	) insert into pull_request_link_identities (issue, repo, number, github_pull_id)
+		select issue, lower($3), number, github_pull_id from moved on conflict do nothing`, issue, from, to); err != nil {
+		return RenameWrite{}, fmt.Errorf("move the linked pull request identities of %s to %s: %w", issue, to, err)
+	}
 
 	for _, write := range []struct {
 		table RenameTable
@@ -246,7 +271,17 @@ func RenameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to stri
 		set current_repo = excluded.current_repo where flow_repo_renames.current_repo <> excluded.current_repo`, project, from, to); err != nil {
 		return RenameWrite{}, fmt.Errorf("record confirmed flow repository name for %s: %w", project, err)
 	}
-	err := renameFlowRepository(ctx, tx, project, from, to, written.Rows)
+	// Markers also protect merges under the new name while live workspaces keep old rows.
+	// Keep the old marker until the issue's own rename rewrites those rows.
+	tag, err := tx.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
+		select d.issue, lower($3), d.number from pull_request_merge_dependencies d join issues i on i.key = d.issue
+		where i.project = $1 and d.repo = lower($2) and d.repo <> lower($3)
+		on conflict (issue, repo, number) do nothing`, project, from, to)
+	if err != nil {
+		return RenameWrite{}, fmt.Errorf("carry merge dependency designations through the confirmed rename of %s: %w", from, err)
+	}
+	written.Rows[RenameTablePullRequestMergeDependencies] = int(tag.RowsAffected())
+	err = renameFlowRepository(ctx, tx, project, from, to, written.Rows)
 	return written, err
 }
 

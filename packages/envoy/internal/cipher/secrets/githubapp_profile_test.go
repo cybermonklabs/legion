@@ -224,6 +224,9 @@ func TestAProfileMintAsksForItsPermissionsCutToTheInstallation(t *testing.T) {
 			if err := json.Unmarshal([]byte(minted.Value), &got); err != nil || got.Installations["ada"].Token != "token-2" || len(got.Installations) != 1 {
 				t.Fatalf("Mint value = %q (%v), want ada's installation alone", minted.Value, err)
 			}
+			if want := map[string]string{"contents": "read", "issues": "read"}; !reflect.DeepEqual(got.Installations["ada"].Permissions, want) {
+				t.Fatalf("released permissions = %v, want GitHub's actual grant %v", got.Installations["ada"].Permissions, want)
+			}
 		})
 	}
 

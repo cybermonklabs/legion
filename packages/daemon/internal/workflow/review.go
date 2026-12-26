@@ -120,6 +120,10 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	}
 	prior := *pr
 	conflicting, first := pr.ConflictingHead, pr.ConflictRead
+	if pr.Linked && base != pr.Base {
+		// A conflict confirmation only applies to the base GitHub read twice.
+		conflicting, first, pr.ConflictNotice = "", nil, nil
+	}
 	switch fact.Mergeable {
 	case record.MergeabilityConflicting:
 		switch {

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A conflict notice identifies the branch of a linked pull request.
+  The daemon drops a queued notice when its issue loses or refuses the link.
+time: 2026-12-26T14:18:41Z
+custom:
+    Issue: INFRA-3570

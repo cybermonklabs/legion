@@ -152,9 +152,14 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Dispatch verifies close from protected delivery, current check passes, closed children and the absence of open defects and requests.
   A defect found after delivery goes into the issue's next change. Cancellation and manual close convey neither delivery nor a pass.
 
-- The daemon submits no pull request merge and changes no merge setting.
-  A merger report can lead the daemon to read GitHub.
-  The protected merge evidence comes from GitHub.
+- A controller can request a native queue entry for a verified linked prerequisite at the head held by the record and GitHub.
+  The daemon uses an App credential limited to that repository, and checks that GitHub's native queues serve only the opted-in branches.
+  GitHub enforces required reviews and checks. The prerequisite supplies no delivery or historical merge evidence for the issue that needs it.
+  A dependency follows a pull request to another issue only after GitHub confirms the same immutable pull request ID.
+  A designation without that ID applies only to the issue that recorded it.
+
+- An assigned task merger uses the repository's direct, native queue or deployment route.
+  A merger report can lead the daemon to read GitHub for protected merge evidence.
 
 ### The pure cores and their runner
 

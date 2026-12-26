@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    The project controller can request a GitHub queue entry for a linked dependency at a named head while the issue still works its own tasks.
+    GitHub's required reviews and checks still govern the request.
+    The dependency's merge supplies no delivery evidence for the issue's task.
+time: 2026-12-25T22:06:04Z
+custom:
+    Issue: INFRA-3570

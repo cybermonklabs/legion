@@ -161,6 +161,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Served:               p.repositories.servesRepository,
 		RepositoryRenames:    cfg.RepositoryRenames,
 		Serving:              p.repositories.serving,
+		NativeLinkedMerge:    cfg.Projects[cfg.Project].AllowsLinkedMerge,
 		GitHubAPI:            githubAPI,
 		Grants:               grants,
 		Releaser:             s.supervisor.deps.Runtime,

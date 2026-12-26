@@ -82,12 +82,13 @@ type mergeRequest struct {
 }
 
 type mergeReadAnswer struct {
-	links    []dispatch.IssueLink
-	resolved string
-	results  dispatch.IssueResults
-	page     githubrest.Page[mergeCommitPull]
-	pull     githubPullRequest
-	absent   bool
+	links      []dispatch.IssueLink
+	resolved   string
+	results    dispatch.IssueResults
+	page       githubrest.Page[mergeCommitPull]
+	pull       githubPullRequest
+	absent     bool
+	dependency bool
 }
 
 type mergeCommitPull struct {
@@ -129,11 +130,12 @@ func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload re
 		return implementClient(ctx, r.tokens, r.githubAPI, r.repositories.serving(repository))
 	}}
 	progress := payload.Progress
+	evidence, isDependency := mergeReadScope(recorded, history.Evidence, &progress)
 	if progress.Reserved {
 		progress = mergeReadFailed(progress, errors.New("a request whose answer was never saved: the daemon stopped after it was reserved"), now, true)
 		return r.saveMergeRead(ctx, row, payload, progress, now)
 	}
-	request, merge, done := nextMergeRequest(payload.Issue, recorded, history.Evidence, &progress)
+	request, merge, done := nextMergeRequest(payload.Issue, recorded, evidence, &progress)
 	if done {
 		if merge.Merged() {
 			return r.answerMergeRead(ctx, row, payload, merge, progress, now)
@@ -177,8 +179,17 @@ func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload re
 		progress = mergeReadFailed(progress, sendErr, now, false)
 		return errors.Join(r.saveMergeRead(ctx, row, payload, progress, now), mergeReadLimit(sendErr))
 	}
-	progress = applyMergeAnswer(payload.Issue, recorded, progress, request, answer)
-	if _, merge, done := nextMergeRequest(payload.Issue, recorded, history.Evidence, &progress); done && merge.Merged() {
+	if answer.pull.Merged && answer.pull.ID > 0 {
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			answer.dependency, err = record.IsVerifiedPullRequestMergeDependency(ctx, tx, answer.pull.ID)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	progress = applyMergeAnswer(payload.Issue, recorded, progress, request, answer, isDependency)
+	if _, merge, done := nextMergeRequest(payload.Issue, recorded, evidence, &progress); done && merge.Merged() {
 		return r.answerMergeRead(ctx, row, payload, merge, progress, now)
 	}
 	return r.saveMergeRead(ctx, row, payload, progress, now)
@@ -286,6 +297,25 @@ func mergeReadFailed(progress record.MergeReadProgress, cause error, now time.Ti
 	}
 	progress.RetryAt = retry
 	return progress
+}
+
+func mergeReadScope(recorded ghrepo.Repository, evidence record.MergeEvidence, progress *record.MergeReadProgress) (record.MergeEvidence, func(string, int) bool) {
+	dependencies := evidence.Dependencies
+	isDependency := func(repo string, number int) bool {
+		if repo == "" {
+			repo = recorded.String()
+		}
+		return slices.ContainsFunc(dependencies, func(dependency record.PullRequestMergeDependency) bool {
+			return dependency.Number == number && strings.EqualFold(dependency.Repo, repo)
+		})
+	}
+	if len(dependencies) > 0 {
+		evidence = evidence.WithoutMergeDependencies(isDependency)
+		progress.Candidates = slices.DeleteFunc(progress.Candidates, func(candidate record.MergeReadCandidate) bool {
+			return isDependency(candidate.Repo, candidate.Number)
+		})
+	}
+	return evidence, isDependency
 }
 
 func nextMergeRequest(issue string, recorded ghrepo.Repository, evidence record.MergeEvidence, progress *record.MergeReadProgress) (mergeRequest, record.Merge, bool) {
@@ -494,10 +524,13 @@ func (m mergeReader) send(ctx context.Context, issue string, progress record.Mer
 	}
 }
 
-func applyMergeAnswer(issue string, recorded ghrepo.Repository, progress record.MergeReadProgress, request mergeRequest, answer mergeReadAnswer) record.MergeReadProgress {
+func applyMergeAnswer(issue string, recorded ghrepo.Repository, progress record.MergeReadProgress, request mergeRequest, answer mergeReadAnswer, dependency func(string, int) bool) record.MergeReadProgress {
 	ended := progress.State != ""
 	if !ended {
 		progress.Failures, progress.Cause, progress.RetryAt = 0, "", time.Time{}
+	}
+	addCandidate := func(repo string, number int, source string) bool {
+		return !dependency(repo, number) && addMergeCandidate(&progress, repo, number, source)
 	}
 	switch request.stage {
 	case mergeStageLinks:
@@ -509,7 +542,7 @@ func applyMergeAnswer(issue string, recorded ghrepo.Repository, progress record.
 		added := false
 		for _, link := range answer.links {
 			if repo, number, ok := pullRequestOfLink(link.URL); ok && linkOfIssue(repo, recorded, progress.Resolved) &&
-				addMergeCandidate(&progress, repo, number, mergeSourceLink) {
+				addCandidate(repo, number, mergeSourceLink) {
 				added = true
 			}
 		}
@@ -534,9 +567,12 @@ func applyMergeAnswer(issue string, recorded ghrepo.Repository, progress record.
 				if !linkOfIssue(repo, recorded, progress.Resolved) {
 					continue
 				}
+				if basis.PullRequest != nil && dependency(repo, *basis.PullRequest) {
+					continue
+				}
 				addMergeBase(&progress, repo, basis.MergeCommit, mergeSourceResults)
 				if basis.Kind == dispatch.CheckBasisPullRequest && basis.Merged && basis.PullRequest != nil {
-					addMergeCandidate(&progress, repo, *basis.PullRequest, mergeSourceResults)
+					addCandidate(repo, *basis.PullRequest, mergeSourceResults)
 				}
 			}
 		}
@@ -544,7 +580,7 @@ func applyMergeAnswer(issue string, recorded ghrepo.Repository, progress record.
 	case mergeStageBases:
 		base := &progress.Bases[request.base]
 		for _, pull := range answer.page.Items {
-			addMergeCandidate(&progress, base.Repo, pull.Number, base.Source)
+			addCandidate(base.Repo, pull.Number, base.Source)
 		}
 		switch {
 		case answer.page.Redirect != "":
@@ -554,15 +590,18 @@ func applyMergeAnswer(issue string, recorded ghrepo.Repository, progress record.
 		default:
 			base.Done, progress.Cursor = true, ""
 		}
-	case mergeStageMetadata:
+	default:
 		read := mergeAnswerOf(issue, answer.pull)
 		if answer.absent {
 			read = &record.MergeReadAnswer{}
 		}
+		if answer.dependency {
+			read.Names = false
+		}
 		progress.Candidates[request.candidate].Answer = read
-		progress.MetadataReads++
-	default:
-		progress.Candidates[request.candidate].Answer = mergeAnswerOf(issue, answer.pull)
+		if request.stage == mergeStageMetadata {
+			progress.MetadataReads++
+		}
 	}
 	return progress
 }
