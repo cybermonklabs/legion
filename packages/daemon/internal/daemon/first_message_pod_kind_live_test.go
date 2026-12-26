@@ -4,6 +4,9 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -19,14 +22,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -98,7 +104,6 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 
 	seedFirstMessagePod(t, r, issue)
 	implementer, tester, reviewer := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleReviewer)
-	seedFirstMessagePlan(t, r, issue, implementer)
 	assertFirstMessageClaimVisible(t, r, implementer)
 	for _, token := range []claim.Token{tester, reviewer} {
 		if _, found := firstMessageRecordedClaim(t, r, token); found {
@@ -156,6 +161,13 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	if _, ok, err := ompsessions.Read(ctx, sessions, impl.SessionFile); err != nil || !ok {
 		t.Fatalf("control: read implementer session %q: found=%t error=%v", impl.SessionFile, ok, err)
 	}
+	var phaseInputs []string
+	phaseTaskSeen := false
+	t.Cleanup(func() {
+		if !phaseTaskSeen {
+			t.Logf("implementer transcript: %s", firstMessagePodInputSummary(phaseInputs, "Implement the issue."))
+		}
+	})
 	r.await("the implementer's phase task in its PostgreSQL transcript", 3*time.Minute, func() bool {
 		body, ok, err := ompsessions.Read(testwait.Context(t), sessions, impl.SessionFile)
 		if err != nil {
@@ -165,18 +177,25 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 			return false
 		}
 		inputs := sessionsReadTranscript(body).inputs
+		phaseInputs = inputs
+		phaseTaskSeen = len(inputs) > 0 && strings.Contains(inputs[0], "Implement the issue.")
 		return len(inputs) > 0 && strings.Contains(inputs[0], "Implement the issue.")
 	})
 	firstMessagePodSessionCount(t, r, 1)
 
 	text := "FIRST-POD-ENVOY-" + issue
+	r.front.blockRole(tester)
+	var wake uint64
 	for range 2 {
 		if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "first-pod-"+issue, rigLaunchSession); err != nil {
 			t.Fatal(err)
 		}
+		wake = firstMessageAwaitWakeAck(t, r, tester, true, wake)
 	}
+	r.front.unblockRole(tester)
 	firstMessagePodInput(t, r, sessions, tester, text, pod)
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
+	firstMessagePodDeliverySettled(t, r, sessions, tester, text)
 	firstMessagePodSessionCount(t, r, 2)
 
 	recordFirstMessagePullRequest(t, r, issue, firstMessagePodRepository)
@@ -223,8 +242,31 @@ func seedFirstMessagePod(t *testing.T, r *rig, issue string) {
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("pod-proof-" + randomSuffix(t)), ServingGeneration: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "pod-proof-" + randomSuffix(t), Task: "Implement the issue.", Generation: 1,
-		Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
+	seedFirstMessagePlan(t, r, issue, token)
+	var delivery supervise.Delivery
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		run, found, err := r.records.RunOfClaim(ctx, tx, issue, 1, token)
+		if err != nil {
+			return err
+		}
+		at, phased := run.Phase()
+		if !found || run.Mark != record.RunOpen || run.Ref.Generation() != 1 || run.Role != claim.RoleImplementer || !phased || at != phase.Implementing {
+			return fmt.Errorf("no current implementing run of %s for %s", issue, token)
+		}
+		launches, err := r.records.AgentLaunchNow(ctx, tx, token)
+		if err != nil {
+			return err
+		}
+		if err := r.records.KeepStartTotals(ctx, tx, run.Ref, launches.StartTotals(nil)); err != nil {
+			return err
+		}
+		delivery = supervise.Delivery{ID: "pod-proof-" + randomSuffix(t), Task: "Implement the issue.", Generation: run.Ref.Generation(),
+			PlanTask: run.Ref.Task().String(), Entry: run.Entry.Entry, Role: run.Role, Phase: at, QueuedAt: time.Now()}
+		return nil
+	}); err != nil {
+		t.Fatalf("bind the initial pod task to its run: %v", err)
+	}
+	if err := r.st.PutDelivery(ctx, token, delivery); err != nil {
 		t.Fatal(err)
 	}
 	writePrompt(t, r.cfg, token)
@@ -243,6 +285,13 @@ func firstMessagePodClaim(t *testing.T, r *rig, token claim.Token) supervise.Cla
 
 func firstMessagePodInput(t *testing.T, r *rig, sessions *ompsessions.Conn, token claim.Token, text string, pod *runtime.SandboxLocator) {
 	t.Helper()
+	var observed []string
+	matched := false
+	t.Cleanup(func() {
+		if !matched {
+			t.Logf("%s transcript: %s", token, firstMessagePodInputSummary(observed, text))
+		}
+	})
 	r.await("the original first message in the pod session for "+string(token), 10*time.Minute, func() bool {
 		c, found := firstMessageRecordedClaim(t, r, token)
 		if !found || c.SessionFile == "" || c.Locator == nil || c.Locator.Sandbox == nil {
@@ -259,12 +308,105 @@ func firstMessagePodInput(t *testing.T, r *rig, sessions *ompsessions.Conn, toke
 			return false
 		}
 		inputs := sessionsReadTranscript(content).inputs
+		observed = inputs
 		if len(inputs) == 0 {
 			return false
 		}
 		first := inputs[0]
 		if !strings.Contains(first, text) {
-			t.Fatalf("first work input of %s = %q, want %q", token, first, text)
+			t.Fatalf("first work input of %s does not contain %q: %s", token, text, firstMessagePodInputSummary(inputs, text))
+		}
+		matched = true
+		return true
+	})
+}
+
+func firstMessagePodInputSummary(inputs []string, marker string) string {
+	if len(inputs) == 0 {
+		return "no parsed work inputs"
+	}
+	var controlled []string
+	for _, text := range []string{marker, "Prove the first message."} {
+		if strings.Contains(inputs[0], text) {
+			controlled = append(controlled, text)
+		}
+	}
+	return fmt.Sprintf("%d parsed work inputs; input0 bytes=%d; input0 fixture text=%q", len(inputs), len(inputs[0]), controlled)
+}
+
+func firstMessagePodDeliverySettled(t *testing.T, r *rig, sessions *ompsessions.Conn, token claim.Token, text string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	c := firstMessagePodClaim(t, r, token)
+	stream, err := r.nats.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const kept = "notifications.envoy.kept."
+	last, err := stream.GetLastMsgForSubject(ctx, kept+"role."+string(token))
+	if err != nil {
+		t.Fatalf("read %s's retained message lane: %v", token, err)
+	}
+	r.await("the listener to finish the pod role's retained message lane", 3*time.Minute, func() bool {
+		cursor, err := stream.GetLastMsgForSubject(ctx, kept+"cursor."+string(token))
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var position struct {
+			Kept               uint64 `json:"kept"`
+			Claiming           uint64 `json:"claiming"`
+			ForwardUnconfirmed uint64 `json:"forward_unconfirmed"`
+		}
+		if err := json.Unmarshal(cursor.Data, &position); err != nil {
+			t.Fatalf("decode %s's retained message cursor: %v", token, err)
+		}
+		return position.Kept >= last.Sequence && position.Claiming == 0 && position.ForwardUnconfirmed == 0
+	})
+	fence := "FIRST-POD-SETTLED-" + c.Issue
+	if err := notify.New(r.front.url, r.listenerToken).Send(ctx, notify.Message{
+		Target: c.Session, SourceSession: rigLaunchSession, Text: fence, IdempotencyKey: "first-pod-settled-" + c.Issue, LiveOnly: true,
+	}); err != nil {
+		t.Fatalf("send the pod session's delivery fence: %v", err)
+	}
+	last, err = stream.GetLastMsgForSubject(ctx, "notifications.agent."+c.Session)
+	if err != nil {
+		t.Fatalf("read the pod session's delivery fence: %v", err)
+	}
+	consumer, err := stream.Consumer(ctx, consumernames.SessionFixedPrefix+c.Session)
+	if err != nil {
+		t.Fatalf("read the pod session's consumer: %v", err)
+	}
+	r.await("the pod session to write and acknowledge all inputs through the delivery fence", 3*time.Minute, func() bool {
+		info, err := consumer.Info(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.AckFloor.Stream < last.Sequence || info.NumPending != 0 || info.NumAckPending != 0 {
+			return false
+		}
+		body, ok, err := ompsessions.Read(ctx, sessions, c.SessionFile)
+		if err != nil {
+			t.Fatalf("read the settled pod session: %v", err)
+		}
+		if !ok {
+			return false
+		}
+		inputs := sessionsReadTranscript(body).inputs
+		count, fenced := 0, false
+		for _, input := range inputs {
+			if strings.Contains(input, text) {
+				count++
+			}
+			fenced = fenced || strings.Contains(input, fence)
+		}
+		if !fenced {
+			return false
+		}
+		if count != 1 {
+			t.Fatalf("settled pod session of %s has %d marker-bearing work inputs, want exactly one", token, count)
 		}
 		return true
 	})

@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  Bind the first-message issue-pod proof's initial task to its current run and
+  record its pre-launch accounting baseline. Check the repeated Envoy publish
+  for exactly one marker-bearing PostgreSQL session input after the retained
+  lane and session delivery settle, with safe first-input failure diagnostics.
+time: 2026-12-26T12:00:00Z
+custom:
+    Issue: pr8632
