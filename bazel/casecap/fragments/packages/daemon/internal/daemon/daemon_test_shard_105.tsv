@@ -1,0 +1,15 @@
+["TestACapPromptToARetiredRoleEndsAtOnceHeldOrEvicted"]	120
+["TestADeploymentWithNoPlanGuidanceGivesItsOwnerNone"]	120
+["TestAPauseStopCoversThePodItNamesWhateverThePodsCreationTime"]	120
+["TestARestartKeepsTheMessageMark"]	120
+["TestARetiredClaimsVisibilityReadIsRefusedHeldOrEvicted"]	120
+["TestAnOrdinaryFailedReadIsStillRetriedHourly"]	120
+["TestGitHubQuotaMetricsDoesNotListenUnlessConfigured"]	120
+["TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted"]	120
+["TestOperatorRequestsMatchBeforeAndAfterEviction"]	120
+["TestOutboxStartWaitingOnThePendingDeliveryIsNotAFailure"]	120
+["TestPauseHoldsAcrossRestart"]	120
+["TestPodUpdateMaxOpenRoundsFreesTheSlotOfAnOpeningWhosePodChangedToADriftedOne"]	120
+["TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds"]	120
+["TestProjectReleaseHandsNoTaskWhenATurnEnds"]	120
+["TestTheStallBackstopTellsTheOwnerOfAnEndTheStoreWouldNotWrite"]	120

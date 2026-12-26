@@ -4,21 +4,21 @@
 // store account through the applier production's provisioning uses (Stores); a cluster of the
 // account layout nativeaccounts renders, whose users are fan-out's storage user, alone in a
 // JetStream-disabled serving account, a role-service stand-in, the test writer and an operator in
-// each store account (StartRig); a connection as fan-out's storage user through a proxy that
-// records every subject it publishes (Rig.ConnectFanout), or one dialled as a deployment dials it
-// through a proxy of its own (Rig.DialStorage); a writer hold of a store account
-// (Rig.HoldWriters); and, under the natslive tag, the three-server cluster of the same layout a
-// fence-proof test runs on (Cluster).
+// each store account (StartRig), and, on a rig of RigConfig.Clients, ClientsAccount under an auth
+// callout the rig answers (Rig.ConnectClient); a connection as fan-out's storage user through a
+// proxy that records every subject it publishes (Rig.ConnectFanout), or one dialled as a
+// deployment dials it through a proxy of its own (Rig.DialStorage); a writer hold of a store
+// account (Rig.HoldWriters); and, under the natslive tag, the three-server cluster of the same
+// layout a fence-proof test runs on (Cluster).
 package fanouttest
 
 import (
 	"cmp"
 	"context"
 	"log/slog"
-	"maps"
 	"slices"
 	"strconv"
-	"sync"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -78,20 +77,6 @@ type Options struct {
 	// StoreRoom is the room of the in-memory stores that a world built with these options gives
 	// its rig (RigConfig.StoreRoom); Stores reads none of it.
 	StoreRoom uint64
-	// Marks makes the mark stores too, envoy_session_marks and envoy_session_ends, each
-	// partition's end durable (scan.EndReaderConsumerConfig) and the owner's lane durable
-	// (ProvisionOwnerLane); off, the rig holds none of them, as a stack before its mark rows does.
-	Marks bool
-	// MarksMaxBytes and EndsMaxBytes are envoy_session_marks' and envoy_session_ends' byte limits,
-	// which a test of a full mark store sets small; 0 for none, as their fixed settings declare
-	// none.
-	MarksMaxBytes, EndsMaxBytes int64
-	// PresenceAge is envoy_presence's age, which a test that lets a presence lapse by stream time
-	// sets, at least 30 seconds in a record run; 0 for its fixed settings' own, none.
-	PresenceAge time.Duration
-	// Owners are the rig's owners beyond nativeaccounts.RigOwner (RigConfig.Owners), whose lane
-	// durables Stores makes too where Marks is set.
-	Owners []string
 }
 
 // LivenessEvery is the renewal interval (store.Config.LivenessEvery) of an owner whose liveness
@@ -119,13 +104,8 @@ func (o Options) LivenessEvery() time.Duration {
 //   - envoy_presence and envoy_session_positions, as their owners' fixed settings declare them
 //     (topology.PresenceFixedSettings and SessionPositionsFixedSettings), each made as the stream
 //     its bucket row declares with a stream identity of its own, under which an owner reads it,
-//     which a bucket row cannot state; envoy_presence with the options' presence age, and a
-//     duplicate window no longer than it, since the server refuses a window longer than the age.
+//     which a bucket row cannot state.
 //   - envoy_transfers, as topology.TransfersFixedSettings declares it.
-//   - with the options' Marks, envoy_session_marks and envoy_session_ends, as
-//     topology.SessionMarksFixedSettings and SessionEndsFixedSettings declare them, each with a
-//     stream identity, which the mark store reads before its first write, and the byte limit the
-//     options set.
 func declared(options Options) []topology.Store {
 	age := cmp.Or(options.NotificationsAge, contracts.DeliveryDuplicateWindow)
 	notifications := topology.Store{
@@ -165,13 +145,9 @@ func declared(options Options) []topology.Store {
 		config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 		row.Stream, row.Bucket = &config, nil
 	}
-	if options.PresenceAge > 0 {
-		presence.Stream.MaxAge = options.PresenceAge
-		presence.Stream.Duplicates = min(presence.Stream.Duplicates, options.PresenceAge)
-	}
 	liveness := topology.FanoutLivenessFixedSettings()
 	liveness.Bucket.TTL = cmp.Or(options.LivenessAge, liveness.Bucket.TTL)
-	stores := []topology.Store{
+	return []topology.Store{
 		notifications,
 		control,
 		mailboxes,
@@ -181,15 +157,6 @@ func declared(options Options) []topology.Store {
 		positions,
 		topology.TransfersFixedSettings(),
 	}
-	if options.Marks {
-		marks, ends := topology.SessionMarksFixedSettings(), topology.SessionEndsFixedSettings()
-		marks.Stream.MaxBytes, ends.Stream.MaxBytes = options.MarksMaxBytes, options.EndsMaxBytes
-		for _, row := range []topology.Store{marks, ends} {
-			row.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
-			stores = append(stores, row)
-		}
-	}
-	return stores
 }
 
 // Stores makes fan-out's stores (declared, with options) on the cluster ops reach, which holds
@@ -231,12 +198,6 @@ func Stores(t testing.TB, ops Operators, options Options) []topology.Store {
 		}
 	}
 	ProvisionReaders(t, ops, options.Partitions)
-	if options.Marks {
-		ProvisionEndReaders(t, ops, options.Partitions)
-		for _, owner := range append([]string{nativeaccounts.RigOwner}, options.Owners...) {
-			ProvisionOwnerLane(t, ops, owner)
-		}
-	}
 	return stores
 }
 
@@ -251,22 +212,6 @@ type Users struct {
 	// Writer is the test writer, in nativeaccounts.ServingAccount: it stores the test sources and
 	// the keys of the buckets it stands in for.
 	Writer testnats.CatchupUser
-	// Owner stands in for the owner of nativeaccounts.RigOwner, in nativeaccounts.OwnerAccount.
-	Owner testnats.CatchupUser
-	// EndTool stands in for the operator's end command, in nativeaccounts.EndToolAccount.
-	EndTool testnats.CatchupUser
-	// callout are the keys of the rig's auth callout (Rig.ConnectClients, Rig.CatchupTokenFile).
-	callout testnats.CalloutKeys
-	// catchupToken is the token catch-up's kinds present (Rig.CatchupTokenFile), which the rig's
-	// auth callout admits until catchupExpiry.
-	catchupToken  string
-	catchupExpiry time.Time
-	// Sessions are the session users of RigConfig.Sessions, in nativeaccounts.SessionAccount, by
-	// session id, each taking native.SessionInboxPrefix and its id as its inbox prefix.
-	Sessions map[string]testnats.CatchupUser
-	// Owners are the stand-ins of RigConfig.Owners, by owner token, each in its own account
-	// (nativeaccounts.OwnerAccountOf).
-	Owners map[string]testnats.CatchupUser
 	// operators are the operator users, one in each store account, by account.
 	operators map[string]testnats.CatchupUser
 	// ready is the public key of the no_auth_user a check of every member's JetStream connects as.
@@ -277,6 +222,7 @@ type Users struct {
 	partitions uint32
 	// placement is the case's starting state of the stores (RigConfig.Placement).
 	placement nativeaccounts.Placement
+	clients   *clients
 }
 
 // newUsers are fresh users of a layout of config.
@@ -290,9 +236,6 @@ func newUsers(t testing.TB, config RigConfig) Users {
 		Fanout:      user(nativeaccounts.FanoutInboxPrefix),
 		RoleService: user(""),
 		Writer:      user(""),
-		Owner:       user(""),
-		EndTool:     user(""),
-		callout:     testnats.NewCalloutKeys(t),
 		operators:   map[string]testnats.CatchupUser{},
 		durables:    config.Durables,
 		partitions:  config.Partitions,
@@ -301,23 +244,12 @@ func newUsers(t testing.TB, config RigConfig) Users {
 	for _, account := range nativeaccounts.StoreAccounts {
 		u.operators[account] = user("")
 	}
-	u.Sessions = map[string]testnats.CatchupUser{}
-	for _, sid := range config.Sessions {
-		u.Sessions[sid] = user(native.SessionInboxPrefix + sid)
-	}
-	u.Owners = map[string]testnats.CatchupUser{}
-	for _, owner := range config.Owners {
-		u.Owners[owner] = user("")
-	}
 	_, u.ready = testnats.User(t)
-	u.catchupExpiry = time.Now().Add(catchupTokenLife)
-	u.catchupToken = testnats.CatchupToken(t, u.catchupExpiry)
+	if config.Clients {
+		u.clients = newClients(t)
+	}
 	return u
 }
-
-// catchupTokenLife is how long the rig's catch-up token lives from the rig's start: longer than any
-// case's run, so no case meets catch-up's renewal of an expired token.
-const catchupTokenLife = 24 * time.Hour
 
 // Operator is the operator user of the store account that holds stream.
 func (u Users) Operator(stream string) testnats.CatchupUser {
@@ -325,23 +257,21 @@ func (u Users) Operator(stream string) testnats.CatchupUser {
 }
 
 // authorization is the accounts block of u (nativeaccounts.Accounts) and its no_auth_user, which
-// every member of a rig takes. A layout the renderer refuses, fan-out's users in an account with
+// every member of a rig takes; on a rig of RigConfig.Clients, also ClientsAccount, written inside
+// that block, and the auth callout into it, whose auth users are every static user of the layout
+// and the callout's own. A layout the renderer refuses, fan-out's users in an account with
 // JetStream among them, fails the test before any server starts.
 func (u Users) authorization(t testing.TB) string {
 	t.Helper()
 	operators := map[string]string{}
+	static := []string{u.Fanout.Public, u.RoleService.Public, u.Writer.Public, u.ready}
 	for account, user := range u.operators {
 		operators[account] = user.Public
 	}
-	var sessions []nativeaccounts.Session
-	for sid, user := range u.Sessions {
-		sessions = append(sessions, nativeaccounts.Session{ID: sid, NKey: user.Public})
+	for _, account := range nativeaccounts.StoreAccounts {
+		static = append(static, u.operators[account].Public)
 	}
-	var owners []nativeaccounts.Owner
-	for _, owner := range slices.Sorted(maps.Keys(u.Owners)) {
-		owners = append(owners, nativeaccounts.Owner{Token: owner, NKey: u.Owners[owner].Public})
-	}
-	accounts, err := nativeaccounts.Accounts(nativeaccounts.Layout{
+	layout := nativeaccounts.Layout{
 		FanoutAccount: nativeaccounts.FanoutAccount,
 		Durables:      u.durables,
 		Partitions:    u.partitions,
@@ -350,17 +280,20 @@ func (u Users) authorization(t testing.TB) string {
 		Writer:        u.Writer.Public,
 		Operators:     operators,
 		Ready:         u.ready,
-		Sessions:      sessions,
-		Owner:         u.Owner.Public,
-		Owners:        owners,
-		EndTool:       u.EndTool.Public,
-		Callout:       &nativeaccounts.Callout{Issuer: u.callout.IssuerPublic, XKey: u.callout.XKeyPublic, Service: u.callout.ServicePublic},
 		Placement:     u.placement,
-	})
+	}
+	if u.clients != nil {
+		layout.MoveBackImporters = []string{ClientsAccount}
+	}
+	accounts, err := nativeaccounts.Accounts(layout)
 	if err != nil {
 		t.Fatalf("the rig refuses to start: %v", err)
 	}
-	return accounts + "no_auth_user: " + strconv.Quote(u.ready) + "\n"
+	noAuthUser := "no_auth_user: " + strconv.Quote(u.ready) + "\n"
+	if u.clients == nil {
+		return accounts + noAuthUser
+	}
+	return strings.TrimSuffix(accounts, "}\n") + u.clients.account() + "}\n" + u.clients.authorization(static) + noAuthUser
 }
 
 // Operators are the operator's connection to each store account, as the operator's tool opens one
@@ -423,12 +356,6 @@ func (u Users) connectOperators(t testing.TB, url string) Operators {
 type Rig struct {
 	*testnats.Cluster
 	Users
-	// clients starts the answers of the rig's auth callout at the first ConnectClients or
-	// CatchupTokenFile.
-	clients sync.Once
-	// catchupFile writes the catch-up token's file, catchupTokenPath, at the first CatchupTokenFile.
-	catchupFile      sync.Once
-	catchupTokenPath string
 }
 
 // RigConfig is what a rig holds beyond its fixed users.
@@ -447,23 +374,32 @@ type RigConfig struct {
 	// StoreRoom bytes free (testnats.StartClusterConfigOnMemoryFilesystem); 0 keeps each store
 	// under the test's temporary directory.
 	StoreRoom uint64
-	// Sessions are the ids of the sessions whose users the rig holds (Users.Sessions), each
-	// publishing only its own direct subjects and reading only its own live subjects.
-	Sessions []string
-	// Owners are the owner tokens of the rig's owners beyond nativeaccounts.RigOwner, each with a
-	// stand-in user of its own (Users.Owners) in an account of its own.
-	Owners []string
+	// Clients adds ClientsAccount, written inside the layout's accounts block, under an auth
+	// callout the rig answers on every member: it admits the operator entry of BROKER_NATS_SERVICES
+	// (OperatorEntry) and a session's client (SessionClient), each holding the publish of fan-out's
+	// move-back endpoint, and the account imports that endpoint from the fan-out account under its
+	// own name with share, so a request's Nats-Request-Info names its sender, as Envoy's CLIENTS
+	// does. Every static user of the layout is an auth user of the callout. A rig without it has no
+	// callout.
+	Clients bool
 }
 
-// StartRig starts a rig of config and returns once it is ready.
+// StartRig starts a rig of config and returns once it is ready, with its auth callout answering
+// where config.Clients asks for one.
 func StartRig(t testing.TB, config RigConfig) *Rig {
 	t.Helper()
 	users := newUsers(t, config)
 	authorization := users.authorization(t)
+	rig := &Rig{Users: users}
 	if config.StoreRoom > 0 {
-		return &Rig{Cluster: testnats.StartClusterConfigOnMemoryFilesystem(t, 3, authorization, config.StoreRoom), Users: users}
+		rig.Cluster = testnats.StartClusterConfigOnMemoryFilesystem(t, 3, authorization, config.StoreRoom)
+	} else {
+		rig.Cluster = testnats.StartClusterConfig(t, 3, authorization)
 	}
-	return &Rig{Cluster: testnats.StartClusterConfig(t, 3, authorization), Users: users}
+	if users.clients != nil {
+		rig.serveClients(t)
+	}
+	return rig
 }
 
 // Connect is a connection to member's client URL as user, with opts after the user's own options,

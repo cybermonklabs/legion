@@ -42,7 +42,7 @@ func TestSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 		return answer, ids
 	}
 	cases := []struct {
-		q              string
+		q string
 		want, excluded []string
 		operators      []string
 	}{

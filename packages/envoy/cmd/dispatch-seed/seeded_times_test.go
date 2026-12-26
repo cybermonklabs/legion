@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -75,7 +74,6 @@ type timeColumn struct {
 	hold          timeHold
 	sampled       bool
 	newest        *time.Time
-	endless       bool
 }
 
 var sampleIdentifier = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
@@ -145,15 +143,8 @@ func assertNoSeededTimeAfterTheRead(t *testing.T, database *store.Store) {
 		c := &columns[index]
 		reading.Go(func() error {
 			query, arguments := newestTimeQuery(c.table, c.column, c.hold)
-			var newest pgtype.Timestamptz
-			if err := database.Pool.QueryRow(readCtx, query, arguments...).Scan(&newest); err != nil {
+			if err := database.Pool.QueryRow(readCtx, query, arguments...).Scan(&c.newest); err != nil {
 				return fmt.Errorf("read the newest time of %s.%s: %w", c.table, c.column, err)
-			}
-			switch {
-			case newest.InfinityModifier == pgtype.Infinity:
-				c.endless = true
-			case newest.Valid && newest.InfinityModifier == pgtype.Finite:
-				c.newest = &newest.Time
 			}
 			return nil
 		})
@@ -168,11 +159,6 @@ func assertNoSeededTimeAfterTheRead(t *testing.T, database *store.Store) {
 	for index := range columns {
 		c := &columns[index]
 		read[c.hold]++
-		if c.endless {
-			t.Errorf("%s.%s holds %s at infinity, after the read at %s", c.table, c.column, c.hold,
-				readAt.UTC().Format(time.RFC3339Nano))
-			continue
-		}
 		if c.newest == nil {
 			continue
 		}
@@ -195,16 +181,16 @@ func assertNoSeededTimeAfterTheRead(t *testing.T, database *store.Store) {
 		readAt.UTC().Format(time.RFC3339Nano), read[heldAsColumn], read[heldInJSON], read[heldAsText],
 		foundSeeded[heldAsColumn], foundSeeded[heldInJSON], foundSeeded[heldAsText])
 	if newest != nil {
-		t.Logf("the newest finite time is %s, %s of %s.%s", newest.newest.UTC().Format(time.RFC3339Nano), newest.hold,
+		t.Logf("the newest time is %s, %s of %s.%s", newest.newest.UTC().Format(time.RFC3339Nano), newest.hold,
 			newest.table, newest.column)
 	}
 	if newestSeeded == nil {
 		t.Fatal("no column of the tables checksums samples holds a time, so the read read none of the seed's rows")
 	}
-	t.Logf("the newest finite time the seed chose is %s, %s of %s.%s", newestSeeded.newest.UTC().Format(time.RFC3339Nano),
+	t.Logf("the newest time the seed chose is %s, %s of %s.%s", newestSeeded.newest.UTC().Format(time.RFC3339Nano),
 		newestSeeded.hold, newestSeeded.table, newestSeeded.column)
 	if end := baseTime.Add(seedSpan); newestSeeded.newest.Before(end) {
-		t.Fatalf("the newest finite time the seed chose is %s, before the span's end %s, where the seed dates rows at every scale, so the read missed them",
+		t.Fatalf("the newest time the seed chose is %s, before the span's end %s, where the seed dates rows at every scale, so the read missed them",
 			newestSeeded.newest.UTC().Format(time.RFC3339), end.Format(time.RFC3339))
 	}
 	if foundSeeded[heldAsColumn] == 0 {

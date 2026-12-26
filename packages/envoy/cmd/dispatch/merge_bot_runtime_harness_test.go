@@ -23,7 +23,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -44,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const runtimeBuildsEnv = "DISPATCH_MERGE_BOT_RUNTIME_BUILDS"
@@ -536,16 +536,14 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 	var record *cieventstest.Writer
 	if h.scenario.EventCI {
 		bustest.ProvisionURL(t, h.nats, 1)
+		bustest.ProvisionStream(t, []string{h.nats}, testnatsstream.Settings{})
 		conn := testnats.Connect(t, h.nats)
 		defer conn.Close()
 		js, err := conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
-			t.Fatalf("provision CI evidence streams: %v", err)
-		}
-		stream, err := js.StreamInfo(cievidence.CopiesStream)
+		stream, err := js.StreamInfo(bus.Stream)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -12,9 +12,8 @@ import (
 )
 
 // ClusterSetting names the cluster Cluster starts: "image" for three containers of
-// testnats.HubImage, the clustered hub's nats-server, which a target that loads HubImage's image
-// sets (testnats.LoadedHubImage); unset for three servers of the module's nats-server in this
-// process, which need no container runtime.
+// testnats.HubImage, the clustered hub's nats-server, which CI's natslive step sets; unset for
+// three servers of the module's nats-server in this process, which need no container runtime.
 const ClusterSetting = "ENVOY_FANOUT_TEST_CLUSTER"
 
 // Members are the three servers of the cluster Cluster starts, whichever servers it runs.
@@ -50,7 +49,7 @@ func Cluster(t testing.TB, config RigConfig) *Hub {
 	authorization := users.authorization(t)
 	switch setting := os.Getenv(ClusterSetting); setting {
 	case "image":
-		return &Hub{Members: imageHub{testnats.StartImageCluster(t, testnats.LoadedHubImage(t), 3, authorization)}, Users: users}
+		return &Hub{Members: imageHub{testnats.StartImageCluster(t, testnats.HubImage, 3, authorization)}, Users: users}
 	case "":
 		return &Hub{Members: processHub{testnats.StartClusterConfig(t, 3, authorization)}, Users: users}
 	default:

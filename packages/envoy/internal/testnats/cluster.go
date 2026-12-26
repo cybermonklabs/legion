@@ -10,7 +10,6 @@ import (
 	"net"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -122,18 +121,8 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 		relays[i] = routeRelay
 	}
 	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
-	// Each member's stop takes its own JetStream shutdown, up to seconds on a loaded machine, so the
-	// members' cleanups run together and the cluster's teardown takes its slowest member's.
-	var cleanups []func()
-	t.Cleanup(func() {
-		var wg sync.WaitGroup
-		for _, cleanup := range cleanups {
-			wg.Go(cleanup)
-		}
-		wg.Wait()
-	})
 	for i := range n {
-		server := startCleanedBy(t, func(cleanup func()) { cleanups = append(cleanups, cleanup) }, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
+		server := startIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
 		server.name = memberName(i)
 		members[i].Store(server)
 		cluster.Servers[i] = server

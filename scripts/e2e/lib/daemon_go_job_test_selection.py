@@ -1,4 +1,4 @@
-"""Select Go tests the build Job has the tools and services to run."""
+"""Select Go tests that can run in the build Job without the CI leg's added capabilities."""
 
 from collections import defaultdict
 from functools import cache
@@ -6,9 +6,9 @@ from pathlib import Path
 
 from bazel_patterns import flag_value, path_of
 from go_name_lists import go_code_only, go_tests, problems, select_go_names, tests_of
+from targets import JOB_HOST_NEEDS
 
-
-CI_ONLY = {"requires-docker", "requires-userns"}
+CI_ONLY = set(JOB_HOST_NEEDS)
 
 
 POSTGRES_SERVICES = {"//bazel/postgres:server", "//bazel/postgres:server_pg_stat", "//bazel/postgres:server_bun"}

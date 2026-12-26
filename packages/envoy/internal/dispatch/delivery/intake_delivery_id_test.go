@@ -262,7 +262,7 @@ func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
 		{"old-matched-raw", 8 * 24 * time.Hour, false},
 		{"old-unresolved", 8 * 24 * time.Hour, false},
 		{"old-applied-answer", 8 * 24 * time.Hour, true},
-		{"past-receipt-window-applied-answer", contracts.GitHubCIReceiptTTL + time.Hour, true},
+		{"past-receipt-window-applied-answer", 25 * time.Hour, true},
 		{"live-applied-answer", 2 * time.Hour, true},
 		{"live-matched-raw", 2 * time.Hour, false},
 	} {

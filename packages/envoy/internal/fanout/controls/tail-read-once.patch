@@ -3,36 +3,18 @@ presence tail it read at the leader, and each later check weighs absence at once
 clock shortened a later check weighs absence before a returned session's newest presence and owes
 the session's retirement (p5).
 It must fail TestEachAbsenceCheckWaitsForThePresenceTheLeaderHeldWhenItBegan:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 170s -run '^TestEachAbsenceCheckWaitsForThePresenceTheLeaderHeldWhenItBegan$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEachAbsenceCheckWaitsForThePresenceTheLeaderHeldWhenItBegan$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/readers.go
 +++ b/packages/envoy/internal/fanout/store/readers.go
-@@ -413,7 +413,8 @@
- 
- 	// applied is the reader's position as of the last Apply; the arm's one goroutine alone reads and
- 	// writes it.
--	applied ReaderPosition
-+	applied     ReaderPosition
-+	tailLatched bool // Control tail-read-once: whether a check has read the tail once.
- }
- 
- // tailWait is a check of absence waiting for the reader: until is the last sequence the check
-@@ -589,7 +590,9 @@
+@@ -485,7 +485,9 @@
  		return nil, nil
  	}
  	var w *tailWait
 -	if tail.FirstSequence <= tail.LastSequence && position.Seq < tail.LastSequence {
 +	// Control tail-read-once: only the owner's first check waits for the tail it read; each later
 +	// check weighs absence at once.
-+	if !p.tailLatched && tail.FirstSequence <= tail.LastSequence && position.Seq < tail.LastSequence {
++	if !p.appliedTail && tail.FirstSequence <= tail.LastSequence && position.Seq < tail.LastSequence {
  		w = &tailWait{until: tail.LastSequence, reached: make(chan struct{})}
  		p.wait = w
  	}
-@@ -611,6 +614,7 @@
- 	}
- 	p.Apply(core)
- 	core.PresenceTailRead()
-+	p.tailLatched = true // Control tail-read-once: the latch the first check sets.
- 	return core.Tick(now), nil
- }
- 

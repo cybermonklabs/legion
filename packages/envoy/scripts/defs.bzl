@@ -52,7 +52,7 @@ _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
 
 _CHECK = "//packages/envoy/scripts:require_one_go_test_pass"
 
-_TAGGED_TESTS = "//tools/tagged-tests"
+_TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
 _WRAPPER = "//bazel/go:wrapper.sh"
 
@@ -86,7 +86,7 @@ def dispatch_build_test(
         the runner links as $TMPDIR/base-dispatch, with TMPDIR a directory of the test's own, where
         baseRelease reads it.
       tag: run the tests of the package's files constrained by `//go:build <tag>` alone, the names
-        //tools/tagged-tests prints at test time.
+        //tools/bazelci/cmd/tagged-tests prints at test time.
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
         run's own events. Exactly one of tag and test.
       deadline: seconds for service startup and the test run.

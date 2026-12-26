@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func ownWaitSpare() time.Duration { return testwait.Margin() + 5*time.Second }
+const ownWaitSpare = testwait.Margin + 5*time.Second
 
-func ownWait(t *testing.T) time.Duration { return testwait.Remaining(t, ownWaitSpare()) }
+func ownWait(t *testing.T) time.Duration { return testwait.Remaining(t, ownWaitSpare) }
 
 func heldClient(t *testing.T, opts ...ConnectOption) (*Client, *testnats.ReplyHold) {
 	t.Helper()

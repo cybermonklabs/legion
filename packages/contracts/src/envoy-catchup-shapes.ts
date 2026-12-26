@@ -45,9 +45,7 @@ import {
  * Nine kinds of shape keep the compatibility rules of the native decoders and recovery reader:
  * - `body`, a request, an answer and the objects in them: a decoder ignores a field it does not
  *   know, as `decodeRoleReceiptAnswer` and `decodeCatchupGap` do, so a field a later service adds
- *   is optional and a client already deployed still reads the answer. A field added before any
- *   sender of the body has deployed may be required, which the shape's doc names, since no
- *   deployed client meets it;
+ *   is optional and a client already deployed still reads the answer;
  * - `record`, a value stored in a stream or bucket: it carries `protocol`
  *   (CATCHUP_RECORD_PROTOCOL, or the shape's own `protocol`), and a decoder refuses a field it does
  *   not know and any other protocol, as the presence, position and transfer decoders do, so a
@@ -110,9 +108,6 @@ export type CatchupFieldType =
   | { readonly of: "word"; readonly maxBytes: number }
   /** One NATS subject segment, a whole token (`isSubjectToken`). */
   | { readonly of: "segment" }
-  /** A session's owner, 1 to ENVOY_CONTEXT_OWNER_MAX_BYTES bytes of `[a-z0-9-]`
-   *  (`isContextOwner`). */
-  | { readonly of: "context_owner" }
   /** A project key (`PROJECT_KEY_PATTERN`). */
   | { readonly of: "project" }
   /** A GitHub repository's owner as Dispatch answers it, in lower case
@@ -284,10 +279,7 @@ function answer(verb: string, result: CatchupFieldType, challenge = false): Catc
   };
 }
 
-/** The authority a context id hashes beside its session, as a registration and a context record
- *  carry it: the token answer's scope, read_only, projects, owner and binding generation. The
- *  hashed text writes an absent owner as `""`. */
-const authorityFields: readonly CatchupField[] = [
+const scopeFields: readonly CatchupField[] = [
   {
     name: "scope",
     go: "Scope",
@@ -311,19 +303,6 @@ const authorityFields: readonly CatchupField[] = [
       sorted: true,
     },
     doc: "The token answer's projects, each once and in ascending order, which the context id hashes.",
-  },
-  {
-    name: "owner",
-    go: "Owner",
-    type: { of: "context_owner" },
-    optional: true,
-    doc: "The session's owner as the token answer names it, which the context id hashes; absent where the session has none, never empty. It is not the fan-out partition owner whose term an owner's retirement names.",
-  },
-  {
-    name: "binding_generation",
-    go: "BindingGeneration",
-    type: seq(),
-    doc: "The session's Cipher binding generation as the token answer names it, which the context id hashes; 0 where the session has no binding, and never absent. It is not the generation of the context's history binding that acknowledges carries.",
   },
 ];
 
@@ -656,11 +635,11 @@ export const CATCHUP_SHAPES = {
   CatchupCatchupAnswer: answer("catch-up", { of: "object", shape: "CatchupFramesResult" }),
   CatchupRegisterRequest: {
     kind: "body",
-    doc: "A context's registration, envoy.catchup.v1.register.session.<sid>.<ctx>: its change id, the authority the context id hashes and the topics the registration accepts. binding_generation is required, apart from the body rule, since it was added before any sender of the body deployed: no deployed client meets it, and a session with no binding has one text, 0.",
+    doc: "A context's registration, envoy.catchup.v1.register.session.<sid>.<ctx>: its change id, the scope the context id hashes and the topics the registration accepts.",
     fields: [
       requestId,
       changeId,
-      ...authorityFields,
+      ...scopeFields,
       topics("The topics the registration accepts", 0),
       {
         name: "start",
@@ -1164,8 +1143,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupContextRecord: {
     kind: "record",
-    protocol: 2,
-    doc: "A context record on notifications.envoy.context.<sid>.<ctx>: the context's whole accepted current state, so the record in force is the context's state. It keeps no follow history and no eligibility interval. Protocol 2 added owner and binding_generation.",
+    doc: "A context record on notifications.envoy.context.<sid>.<ctx>: the context's whole accepted current state, so the record in force is the context's state. It keeps no follow history and no eligibility interval.",
     fields: [
       {
         name: "session_id",
@@ -1192,7 +1170,7 @@ export const CATCHUP_SHAPES = {
         optional: true,
         doc: "The change that stored a catch-up record: the change id its request named, by which a retry of the change finds it; absent on an owner's retirement.",
       },
-      ...authorityFields,
+      ...scopeFields,
       topics("The accepted topic set", 0),
       {
         name: "registration_seq",

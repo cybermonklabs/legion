@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Keep the Go build-cache entries the build used and remove module ZIPs from the module cache
-# before saving the release job's cache.
+# Keeps in Go's build cache only the entries one fill's build used, and in its module cache no
+# module zip, so the entry .github/workflows/ci-caches.yaml saves holds that build's working set
+# and does not grow.
 #
 #   go-cache-working-set.sh begin <state-dir>
 #   go-cache-working-set.sh end <state-dir>

@@ -629,7 +629,7 @@ func registrationInstance(k *keyRig, c *contextClient, subject string) keyInstan
 func manifestInstance(t *testing.T, k *keyRig, subject func(c *contextClient, change string) string) keyInstance {
 	t.Helper()
 	c := k.r.contextOf(1, rigSession, k.next())
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
 	if err != nil {
 		t.Fatal(err)
 	}

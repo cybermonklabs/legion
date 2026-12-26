@@ -382,7 +382,7 @@ func (r *rig) register(sid, ctx string, topics ...string) uint64 {
 
 func (r *rig) registerContext(sid string, topics ...string) (string, uint64) {
 	r.t.Helper()
-	cid, err := native.ContextID(sid, native.NewContextAuthority("person", false, []string{catchuptest.CopyProject}, "", 0))
+	cid, err := native.ContextID(sid, "person", false, []string{catchuptest.CopyProject})
 	if err != nil {
 		r.t.Fatal(err)
 	}

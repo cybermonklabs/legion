@@ -166,12 +166,12 @@ func (h *hub) awaitPulling(t *testing.T) {
 // dials, exiting 2 with an error line that names the setting: malformed durations, the HTTP port
 // and a NATS server's port at 0, 65536 and 99999, each required setting missing, a Batch of 0, a
 // partition count of 0 and one above listenerwire.FanoutMaxPartitions, a malformed agent-input
-// cut, ENVOY_FANOUT_MARKS maybe,
+// cut, ENVOY_FANOUT_MARKS maybe and on, since this release carries no mark work,
 // ENVOY_FANOUT_SOURCE_CHECK maybe, one project more than one session's wake key holds, and
 // listenerwire.CatchupAuthorityProjectsMax+1 projects, one more than the authority writer takes. Every
 // other setting of each row is valid for a hub, and the HTTP port is one the test holds bound, so a
 // start that took a malformed value would go on to its HTTP listen, which fails, exiting 1 and
-// naming the HTTP port. ENVOY_FANOUT_MARKS unset, off and on, ENVOY_FANOUT_SOURCE_CHECK unset, off and
+// naming the HTTP port. ENVOY_FANOUT_MARKS unset and off, ENVOY_FANOUT_SOURCE_CHECK unset, off and
 // on, and as many projects as a wake key holds each boot, and stop with exit 0 at a SIGTERM; and a
 // partition count of listenerwire.FanoutMaxPartitions passes the settings check with no refusal
 // logged, and the process goes on to connect: it reads the hub's stores up to partition 1's
@@ -208,6 +208,7 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		set(service.PartitionsSetting, strconv.Itoa(listenerwire.FanoutMaxPartitions+1)),
 		set(service.AgentInputAfterSetting, "no-position"),
 		set(service.MarksSetting, "maybe"),
+		set(service.MarksSetting, "on"),
 		set(service.SourceCheckSetting, "maybe"),
 		set(service.ProjectsSetting, projects(listenerwire.FanoutWakeProjectsMax+1)),
 		set(service.ProjectsSetting, projects(listenerwire.CatchupAuthorityProjectsMax+1)),
@@ -237,7 +238,6 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 	}{
 		{service.MarksSetting + " unset", func(environ map[string]string) { delete(environ, service.MarksSetting) }},
 		{service.MarksSetting + "=off", func(environ map[string]string) { environ[service.MarksSetting] = "off" }},
-		{service.MarksSetting + "=on", func(environ map[string]string) { environ[service.MarksSetting] = "on" }},
 		{service.SourceCheckSetting + " unset", func(environ map[string]string) { delete(environ, service.SourceCheckSetting) }},
 		{service.SourceCheckSetting + "=off", func(environ map[string]string) { environ[service.SourceCheckSetting] = "off" }},
 		{service.SourceCheckSetting + "=on", func(environ map[string]string) { environ[service.SourceCheckSetting] = "on" }},

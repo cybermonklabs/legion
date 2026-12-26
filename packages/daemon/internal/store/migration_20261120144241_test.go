@@ -421,7 +421,10 @@ func TestTheIntakeGiveUpWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack(t *te
 	ctx := context.Background()
 	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	leftBy := func(block string) (notices, failures []string) {
-		store := migratedStore(t)
+		store := emptyStore(t)
+		if _, err := store.Migrate(ctx); err != nil {
+			t.Fatalf("migrate: %v", err)
+		}
 		for _, project := range []string{"LEGION", "OTHER"} {
 			registerProjectController(t, store, project)
 			intakeRecords(t, store, project, at)

@@ -203,7 +203,7 @@ func (o *Origin) run(ctx context.Context, dir string, env []string, args ...stri
 }
 
 // committerName and committerEmail are the author and committer of every commit the fixture's
-// git makes (command) and of every commit Import and Commit write (importStream).
+// git makes (command) and of every commit Import and Commit write (fixtureIdentity).
 const committerName, committerEmail = "CI test", "ci-test@example.com"
 
 // command is the git command run and each fast-import start: git with the fixture's committer, in
@@ -227,14 +227,14 @@ func (o *Origin) command(ctx context.Context, dir string, env []string, args ...
 // fails the test as Import does, and where the origin's fast-import answers another SHA.
 func (o *Origin) Commit(t testing.TB, work, parent, message string, files map[string]string) string {
 	t.Helper()
-	first := fixtureSeconds(1)
+	identity := fixtureIdentity()
 	commit := []ImportedCommit{{Parent: parent, Message: message, Files: files}}
-	sha := o.fastImport(t, work, importRef(), first, commit)[0]
+	sha := o.fastImport(t, work, importRef(), identity, commit)[0]
 	if !o.holds(parent) {
 		o.Push(t, work, sha)
 		return sha
 	}
-	if got := o.fastImport(t, o.Repository(), "refs/fixture/"+sha, first, commit)[0]; got != sha {
+	if got := o.fastImport(t, o.Repository(), "refs/fixture/"+sha, identity, commit)[0]; got != sha {
 		t.Fatalf("git fast-import wrote commit %s into the origin, where it wrote %s in %s", got, sha, work)
 	}
 	o.hold(sha)
@@ -260,10 +260,9 @@ var importCalls atomic.Int64
 func importRef() string { return fmt.Sprintf("refs/imported/%d", importCalls.Add(1)) }
 
 // Import makes commits in work, a worktree Clone made, with one git fast-import, and answers their
-// SHAs in order. Each commit has the fixture's author and committer, each at a second of its own
-// after the last fixture commit's (fixtureSeconds), as commits Git makes one after another have,
-// its Message ending in exactly one newline, as git commit-tree -m writes it, and each of its
-// files mode 100644, as Commit's are. fast-import
+// SHAs in order. Each commit has the fixture's author and committer at the current second
+// (fixtureIdentity), as a commit Git makes has, its Message ending in exactly one newline, as git
+// commit-tree -m writes it, and each of its files mode 100644, as Commit's are. fast-import
 // commits on a ref, so the call's commits share one of its own under refs/imported/, which ends at
 // the last of them: a ref for each commit is a file for each, about 0.2 s for 300 commits in a
 // gVisor sandbox. work's worktree, index and HEAD stay as they are. Import pushes nothing: Push
@@ -274,32 +273,20 @@ func importRef() string { return fmt.Sprintf("refs/imported/%d", importCalls.Add
 // and on a fast-import failure, with its output.
 func (o *Origin) Import(t testing.TB, work string, commits ...ImportedCommit) []string {
 	t.Helper()
-	return o.fastImport(t, work, importRef(), fixtureSeconds(len(commits)), commits)
+	return o.fastImport(t, work, importRef(), fixtureIdentity(), commits)
 }
 
-// fixtureClock is the second of the last commit Import, Commit or commitOnOrigin wrote.
-var fixtureClock atomic.Int64
-
-// fixtureSeconds answers the first of n consecutive seconds for n commits: no earlier than now and
-// after the last second it answered, so every commit the fixture writes is newer than the ones
-// before it. Git's fetch negotiation sends the newest commits it holds first; commits that shared
-// one second came out in object-name order instead, and a fetch named commits deep in the history
-// as common and was sent the rest of it again.
-func fixtureSeconds(n int) int64 {
-	for {
-		last := fixtureClock.Load()
-		first := max(time.Now().Unix(), last+1)
-		if fixtureClock.CompareAndSwap(last, first+int64(n)-1) {
-			return first
-		}
-	}
+// fixtureIdentity is the author and committer line of each commit Import and Commit write: the
+// fixture's committer at the current second, as a commit the fixture's git makes has.
+func fixtureIdentity() string {
+	return fmt.Sprintf("%s <%s> %d +0000", committerName, committerEmail, time.Now().Unix())
 }
 
 // importStream is the git fast-import stream that makes commits on ref, the i-th with mark :i+1
-// and the fixture's committer at second first+i as its author and committer, as Import says, and
-// then asks for each commit's SHA in order (get-mark). It fails the test on a Parent #<i> that
-// names no earlier commit and on a path fast-import would read as quoted.
-func importStream(t testing.TB, ref string, first int64, commits []ImportedCommit) *bytes.Buffer {
+// and identity as its author and committer, as Import says, and then asks for each commit's SHA in
+// order (get-mark). It fails the test on a Parent #<i> that names no earlier commit and on a path
+// fast-import would read as quoted.
+func importStream(t testing.TB, ref, identity string, commits []ImportedCommit) *bytes.Buffer {
 	t.Helper()
 	var stream bytes.Buffer
 	// data writes s in the exact-length form, which carries any bytes.
@@ -313,7 +300,6 @@ func importStream(t testing.TB, ref string, first int64, commits []ImportedCommi
 			}
 			from = fmt.Sprintf(":%d", j+1)
 		}
-		identity := fmt.Sprintf("%s <%s> %d +0000", committerName, committerEmail, first+int64(i))
 		fmt.Fprintf(&stream, "commit %s\nmark :%d\nauthor %s\ncommitter %s\n", ref, i+1, identity, identity)
 		data(strings.TrimRight(c.Message, "\n") + "\n")
 		fmt.Fprintf(&stream, "from %s\n", from)
@@ -335,10 +321,10 @@ func importStream(t testing.TB, ref string, first int64, commits []ImportedCommi
 // fastImport makes commits in dir's repository on ref with one git fast-import of importStream,
 // and answers their SHAs in order. It fails the test on a fast-import failure, with its output,
 // and on an answer of another count of SHAs.
-func (o *Origin) fastImport(t testing.TB, dir, ref string, first int64, commits []ImportedCommit) []string {
+func (o *Origin) fastImport(t testing.TB, dir, ref, identity string, commits []ImportedCommit) []string {
 	t.Helper()
 	cmd := o.command(t.Context(), dir, nil, "fast-import", "--quiet")
-	cmd.Stdin = importStream(t, ref, first, commits)
+	cmd.Stdin = importStream(t, ref, identity, commits)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -364,7 +350,7 @@ const pendingRef = "refs/pending"
 // does, with fast-import's stderr.
 func (o *Origin) commitOnOrigin(t testing.TB, parent, message string, files map[string]string) string {
 	t.Helper()
-	stream := importStream(t, pendingRef, fixtureSeconds(1), []ImportedCommit{{Parent: parent, Message: message, Files: files}})
+	stream := importStream(t, pendingRef, fixtureIdentity(), []ImportedCommit{{Parent: parent, Message: message, Files: files}})
 	cmd := o.command(t.Context(), o.Repository(), nil, "fast-import", "--quiet")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

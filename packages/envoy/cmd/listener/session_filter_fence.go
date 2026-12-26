@@ -269,7 +269,6 @@ func storedTopics(ctx context.Context, registry *store.Registry, sessionID strin
 
 const (
 	filterAfterUnsubscribe            = "unsubscribe"
-	filterAfterMarkCleanup            = "mark family cleanup"
 	filterAfterUnansweredRegistration = "unanswered registration"
 	filterAfterRestart                = "relay restart"
 	filterAfterTakeover               = "role takeover"

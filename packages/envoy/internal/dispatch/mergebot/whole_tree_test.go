@@ -80,6 +80,7 @@ func TestMergeBotWholeTreeTarget(t *testing.T) {
 }
 
 const (
+	wholeTreeBiome    = "//.github/scripts:check_biome_tree"
 	wholeTreeLauncher = "packages/daemon/internal/launcher/BUILD.bazel"
 	wholeTreeLeg      = "test-arm64 (10)"
 )
@@ -93,6 +94,11 @@ func testWholeTreeNamedPaths(t *testing.T) {
 		{name: "package_file_member_named", file: "packages/daemon/internal/launcher/new_test.go"},
 		{name: "parent_build_member_named", file: "BUILD.bazel"},
 		{name: "global_file_member_named", file: "packages/envoy/go.mod"},
+		{name: "biome_config_member_named", file: "biome.json", edit: func(target *mergebot.FailedTarget) {
+			target.Label = wholeTreeBiome
+			target.NamedPaths = []string{"packages/dispatch/src/app.ts"}
+			target.Records = []string{"packages/dispatch/src/app.ts:1:2 lint/style"}
+		}},
 		{name: "no_named_paths_reach_as_today", file: wholeTreeMarkdown, edit: func(target *mergebot.FailedTarget) { target.NamedPaths = nil }},
 		{name: "unmarked_target_reach_as_today", file: wholeTreeMarkdown, edit: func(target *mergebot.FailedTarget) { target.WholeTree = false }},
 	} {
@@ -187,6 +193,7 @@ func testWholeTreeExistingBase(t *testing.T) {
 		{name: "base_reordered_records_same", file: "scripts/e2e/lib/start-settings.test.ts", lands: true, edit: func(group, base *mergebot.FailedTargetsFile) {
 			for _, f := range []*mergebot.FailedTargetsFile{group, base} {
 				target := &f.Targets[0]
+				target.Label = wholeTreeBiome
 				target.NamedPaths = []string{"scripts/e2e/lib/start-settings.test.ts"}
 				target.Records = make([]string, 586)
 				for i := range target.Records {
@@ -198,7 +205,8 @@ func testWholeTreeExistingBase(t *testing.T) {
 		{name: "base_extra_record_named", edit: func(group, _ *mergebot.FailedTargetsFile) {
 			group.Targets[0].Records = append(group.Targets[0].Records, wholeTreeDesign+": @@ -30,2 +30,1 @@\n-    \"//example:removed\",")
 		}},
-		{name: "repeated_record_named", edit: func(group, _ *mergebot.FailedTargetsFile) {
+		{name: "repeated_record_named", edit: func(group, base *mergebot.FailedTargetsFile) {
+			group.Targets[0].Label, base.Targets[0].Label = wholeTreeBiome, wholeTreeBiome
 			group.Targets[0].Records = append(group.Targets[0].Records, group.Targets[0].Records[0])
 		}},
 		{name: "moved_hunk_named", edit: func(group, base *mergebot.FailedTargetsFile) {

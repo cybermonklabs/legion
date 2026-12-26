@@ -1,0 +1,17 @@
+["TestAClimbOrAFollowOutranksOneReadOfTheSameIssue"]	120
+["TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns"]	120
+["TestAHeldDeliveryToALiveReviewRoleOutdatesAnOlderDecline"]	120
+["TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries"]	120
+["TestAMergeReadResumesItsPageAndBudget"]	120
+["TestANewerPhaseEntryIsDeliveredAfterACompletedTask"]	120
+["TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute"]	120
+["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]	120
+["TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect"]	120
+["TestBlockerMergeReadsShareOneTickDeadline"]	120
+["TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood"]	120
+["TestHostReviewerPreparesObjectsInTheExistingWorkspace"]	120
+["TestPodUpdateTellsTheControllerWhenABusyMachineHoldsTheRoundPastItsBound"]	120
+["TestProjectReleaseReadsTheClaimsAgainAfterAReadThatFailed"]	120
+["TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones"]	120
+["TestTheControllersRoleFileIsItsProjectsDefaultRepositorys"]	120
+["TestTheRecordOfALaunchsOwnReplacementRefusesAPodAPauseStopCovers"]	120

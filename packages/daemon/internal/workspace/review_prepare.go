@@ -166,7 +166,7 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 			if err := store.fetchAbsentCommits(ctx, origin, incomplete.ids, repairTip, repairDepth); err != nil {
 				return err
 			}
-			repairDepth = min(repairDepth*2, store.limits.readObjects)
+			repairDepth = min(repairDepth*2, reviewLimits.readObjects)
 		} else if err := store.fetchCommits(ctx, origin, reviewFetch{ids: incomplete.ids, depth: 1, refetch: true}); err != nil {
 			return err
 		}

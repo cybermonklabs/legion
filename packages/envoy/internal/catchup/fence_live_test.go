@@ -240,7 +240,7 @@ func TestTheTextFence(t *testing.T) {
 			}
 		}
 
-		authority, err := listenerwire.EncodeCatchupAuthorityParts(parted.sid, parted.authority)
+		authority, err := listenerwire.EncodeCatchupAuthorityParts(parted.sid, parted.scope, false, parted.projects)
 		if err != nil {
 			t.Fatal(err)
 		}

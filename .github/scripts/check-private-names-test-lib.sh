@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# Sourced by the harnesses of the private-name check: check-private-names.test.sh (the rules the
-# script spells and its modes), check-private-names-pr-{text,lists,reads}.test.sh (a pull request's
-# text through check-pr-text.sh), check-private-names-terms.test.sh (the deployment's own term
-# list, PRIVATE_NAME_TERMS) and check-private-names-audited.test.sh (the audited upstream files):
-# what they read in common. It creates the run's temporary directory, tees the harness's own output
-# to a log that finish_self_log scans with the guard at the end, sources bazel/sh/test-lib.sh, and
-# holds the name pieces, the placeholder terms, the fixture repository and the stand-in GitHub API
-# the cases share.
+# Sourced by the two harnesses of the private-name check: check-private-names.test.sh (the rules
+# the script spells, its modes and a pull request's text) and check-private-names-terms.test.sh
+# (the deployment's own term list, PRIVATE_NAME_TERMS): what both read and neither alone does. It
+# creates the run's temporary directory, tees the harness's own output to a log that
+# finish_self_log scans with the guard at the end, sources test-lib.sh, and holds the name pieces,
+# the placeholder terms, the fixture repository and the stand-in GitHub API the cases share.
 #
 # Each case builds a miniature git repository under that directory and symlinks the real script
 # into it, so the script under test is the file CI runs: it resolves its root from its own path,
@@ -23,9 +21,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # Every case's stdout (echoed "case:" lines and `check`'s PASS/FAIL lines) is the harness's own
-# output — the log of its Bazel target, which the ci job prints — so it is also teed to self_log,
-# which finish_self_log, the last case of each harness, scans with the guard itself: a future case
-# that prints an assembled form or a placeholder term turns red there, in the suite, before it ever
+# output — the log of its target in a test leg of ci.yaml — so it is also teed to self_log, which
+# finish_self_log, the last case of each harness, scans with the guard itself: a future case that
+# prints an assembled form or a placeholder term turns red there, in the suite, before it ever
 # reaches a real job log. `exec 3>&1 4>&2` keeps the real terminal fds reachable so the redirection
 # can be undone before reading the file: a process substitution's write end must close (and its
 # process be waited on) before its output is guaranteed to be flushed to disk.
@@ -34,8 +32,8 @@ exec 3>&1 4>&2
 exec > >(tee "$self_log") 2>&1
 tee_pid=$!
 
-# shellcheck source=bazel/sh/test-lib.sh
-source "$script_dir/../../bazel/sh/test-lib.sh"
+# shellcheck source=.github/scripts/test-lib.sh
+source "$script_dir/test-lib.sh"
 
 command -v git > /dev/null || { echo "  FAIL: git is required" >&2; exit 1; }
 
@@ -278,7 +276,10 @@ pr_push() {
 # it names no cursor, which it answers as PrText answers that page). It answers only the fields a
 # round asks for (each `@include` flag), in GraphQL's own shapes, so the real filters that feed the
 # required check run for real, rather than filters the stub fakes; it refuses a read of another
-# repository or pull request, or one not sent as --input -. The files it answers from keep the
+# repository or pull request, or one not sent as --input -. A pull request other than #7, N, is
+# one it answers when a case lays it out under `$work/pr.N` as `$work` is laid out for #7, and it
+# answers find-pr-payload.sh's QueuedPull read of a pull request with its number and its event's
+# base and head sha: pr-title-check.sh's merge-group case reads two. The files it answers from keep the
 # REST shapes the cases write. The pull request as it is now is `$work/pull` (the event's own
 # unless a case rewrites it): title, body, head.ref, base.ref and updated_at. The comparison of
 # the base branch
@@ -348,17 +349,32 @@ if [ "$1 $2" = "api graphql" ]; then
       exit 1
     fi
   fi
+  # A read of a pull request other than #7, N, is answered from `$dir/pr.N`, which a case lays out
+  # as it lays out `$dir` for #7 (event.json, pull, compare, pr-commits and the lists); the call is
+  # logged in `$dir/calls` above all the same. A read of any other pull request is refused.
   number=$(jq -r '.number // empty' <<< "$variables")
+  if [ -n "$number" ] && [ "$number" != 7 ] && [ -d "$dir/pr.$number" ]; then
+    dir="$dir/pr.$number"
+  fi
   if [ -e "$dir/compare-not-found" ] && [ "$operation" = PrText ] && [ "$(jq -r '.commits' <<< "$variables")" = true ]; then
     echo '{"data": {"repository": {"pullRequest": {"baseRef": {"compare": null}}}}, "errors": [{"type": "NOT_FOUND", "path": ["repository", "pullRequest", "baseRef", "compare"], "message": "Could not resolve to a commit."}]}'
     echo 'gh: Could not resolve to a commit.' >&2
     exit 1
   fi
-  if [ "$operation" = PrText ] &&
-    { [ "$(jq -c '[.owner, .repo]' <<< "$variables")" != '["example","repo"]' ] || [ "$number" != 7 ]; }; then
+  if { [ "$operation" = PrText ] || [ "$operation" = QueuedPull ]; } &&
+    { [ "$(jq -c '[.owner, .repo]' <<< "$variables")" != '["example","repo"]' ] ||
+      { [ "$number" != 7 ] && [ "$dir" = "$PR_TEXT_TEST_DIR" ]; }; }; then
     echo '{"data": {"repository": null}, "errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest."}]}'
     echo 'gh: Could not resolve to a PullRequest.' >&2
     exit 1
+  fi
+  # find-pr-payload.sh's read of a pull request a merge group lands: its number and the base and
+  # head sha of its event.
+  if [ "$operation" = QueuedPull ]; then
+    jq -c --argjson number "$number" \
+      '{data: {repository: {pullRequest: {number: $number, baseRefOid: .pull_request.base.sha,
+        headRefOid: .pull_request.head.sha}}}}' "$dir/event.json"
+    exit
   fi
   # The fixtures go to jq as files: a list of 1000 commits is longer than one argument may be.
   answer_dir=$(mktemp -d)

@@ -8,16 +8,14 @@ import (
 	"time"
 )
 
-// CleanupShare is a third of Margin: what a test's cleanup gives one process or goroutine to end
-// after the test stopped it.
-func CleanupShare() time.Duration { return Margin() / 3 }
+const CleanupShare = Margin / 3
 
 func UntilGiveUp(t *testing.T) time.Duration {
-	return Bounded(t, 24*time.Hour, Margin())
+	return Bounded(t, 24*time.Hour, Margin)
 }
 
 func NoteGaveUp(t *testing.T) {
-	_, _ = fmt.Fprintf(os.Stderr, "testwait: %s: gave up waiting %s before the test binary's deadline\n", t.Name(), Margin())
+	_, _ = fmt.Fprintf(os.Stderr, "testwait: %s: gave up waiting %s before the test binary's deadline\n", t.Name(), Margin)
 }
 
 func HeldBeforeGiveUp(t *testing.T, condition func() bool) bool {
@@ -162,7 +160,7 @@ func EndsByItsDeadline[T any](t *testing.T, meter *StallMeter, what string, star
 	t.Helper()
 	v, ok := Received(t, ch)
 	if !ok {
-		t.Fatalf("%s had not ended %s after it started, past its %s deadline, %s before the test binary's deadline", what, time.Since(start).Round(time.Millisecond), deadline, Margin())
+		t.Fatalf("%s had not ended %s after it started, past its %s deadline, %s before the test binary's deadline", what, time.Since(start).Round(time.Millisecond), deadline, Margin)
 	}
 	OnTimeWithin(t, meter, what, start, deadline, LateSlack)
 	return v

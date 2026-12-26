@@ -222,7 +222,7 @@ func TestProvisionStartsAtALocalBookmarkTrackedBeforeItsFirstPush(t *testing.T) 
 	runSetup(t, first.Dir, "jj", "bookmark", "create", first.Bookmark, "-r", "@")
 	local := commitOf(t, first.Dir, first.Bookmark)
 	runSetup(t, first.Clone, "jj", "bookmark", "track", first.Bookmark+"@origin", "-R", first.Clone)
-	rows := runSetup(t, first.Clone, "jj", "bookmark", "list", "--all-remotes", "exact:"+first.Bookmark, "-T", bookmarkRowTemplates[0], "--ignore-working-copy", "-R", first.Clone)
+	rows := runSetup(t, first.Clone, "jj", "bookmark", "list", "--all-remotes", "exact:"+first.Bookmark, "-T", bookmarkRowTemplate, "--ignore-working-copy", "-R", first.Clone)
 	if !strings.Contains(rows, "local|1|0|0|"+local+"|\n") || !strings.Contains(rows, "origin|0|0|1||\n") {
 		t.Fatalf("the rows are not a local bookmark tracked before its first push:\n%s", rows)
 	}

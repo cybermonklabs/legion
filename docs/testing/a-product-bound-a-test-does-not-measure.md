@@ -56,7 +56,6 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   A broker test that does not measure those IO bounds gives it to the API server as `api.Deps.Clock` too, which replaces every `WithTimeout` on that clock, not only the route bounds.
   The identity keys deadline is the request's deadline less a reserve, so it follows the armed route bound.
   The exchange's keys deadline is 3 s on the wall clock, which an armed request deadline does not extend, so such a test also sets `oauth.ExchangeConfig.KeysWaitArm` to the test's arm.
-  A test of the exchange keys deadline or of a Dispatch read that must not wait the 3 s keeps the arm unset and shortens the bound itself with `oauth.ExchangeConfig.KeysReadLimit`, `oauth.ExchangeConfig.DispatchReadLimit` or, for the hold's ask before the read, `hold.Config.AskTimeout`: only tests set these fields, and the shortened bound still ends on the wall clock.
 
 - A test that publishes the events a process consumes, as the listener publishes them, does not measure the bus's publish bound either.
   `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`publishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.

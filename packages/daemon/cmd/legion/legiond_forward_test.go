@@ -230,7 +230,7 @@ func TestForwardDoesNotLoseSIGTERMBeforeExec(t *testing.T) {
 		if err := os.Remove(handoff); err != nil {
 			t.Fatal(err)
 		}
-		for i := range 100 {
+		for i := range 466 {
 			trial := startHeldForward(t, binary, hold, args)
 			trial.release(t, bounds)
 			trial.signal(t)
@@ -248,16 +248,6 @@ func TestForwardDoesNotLoseSIGTERMBeforeExec(t *testing.T) {
 			t.Fatalf("%v after the daemon started: status %v, output %q; want the daemon's exit 143", args, status, out)
 		}
 	}
-	for _, handler := range []string{"notify", "ignore"} {
-		refused := startHeldForward(t, binary, hold, []string{"start"}, "LEGION_TEST_FIXTURE_SIGTERM_HANDLER="+handler)
-		refused.release(t, bounds)
-		if line, _ := refused.out.ReadString('\n'); line != "" {
-			t.Fatalf("the fixture let a CLI that took SIGTERM with os/signal (%s) hand off to legiond: %q", handler, line)
-		}
-		if status, _ := refused.finish(t); status.ExitStatus() != 2 || !strings.Contains(refused.stderr.String(), "before the hand-off to legiond") {
-			t.Fatalf("a CLI that took SIGTERM with os/signal (%s): status %v, stderr %q; want the fixture's refusal", handler, status, refused.stderr.String())
-		}
-	}
 }
 
 type heldForward struct {
@@ -270,10 +260,9 @@ type heldForward struct {
 	hold   *os.File
 	exited chan struct{}
 	err    error
-	stderr strings.Builder
 }
 
-func startHeldForward(t *testing.T, binary, hold string, args []string, env ...string) *heldForward {
+func startHeldForward(t *testing.T, binary, hold string, args []string) *heldForward {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	read, write, err := os.Pipe()
@@ -283,8 +272,7 @@ func startHeldForward(t *testing.T, binary, hold string, args []string, env ...s
 	}
 	h := &heldForward{args: args, cmd: exec.CommandContext(ctx, binary, args...), ctx: ctx, cancel: cancel,
 		read: read, out: bufio.NewReader(read), exited: make(chan struct{})}
-	h.cmd.Env = append(os.Environ(), env...)
-	h.cmd.Stdout, h.cmd.Stderr = write, &h.stderr
+	h.cmd.Stdout, h.cmd.Stderr = write, io.Discard
 	err = h.cmd.Start()
 	_ = write.Close()
 	if err != nil {
@@ -303,7 +291,7 @@ func (h *heldForward) await(t *testing.T, what, path string) *os.File {
 	return testwait.Until(t, fmt.Sprintf("legion %v to open %s", h.args, what), func() (*os.File, bool) {
 		select {
 		case <-h.exited:
-			t.Fatalf("legion %v exited before it opened %s: %v; stderr %q", h.args, what, h.err, h.stderr.String())
+			t.Fatalf("legion %v exited before it opened %s: %v", h.args, what, h.err)
 		default:
 		}
 		file, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)

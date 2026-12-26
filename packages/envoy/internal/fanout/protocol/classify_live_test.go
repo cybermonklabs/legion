@@ -92,8 +92,6 @@ func TestEachClassificationRowDecidesItsSubjects(t *testing.T) {
 			{"notifications.envoy.exceptions.notifications.agent.INFRA.ses_a", protocol.Classification{Class: protocol.ClassServiceRecord}},
 			{contracts.GithubRateSubject(contracts.GithubRateScopeApp, "7", ""), protocol.Classification{Class: protocol.ClassServiceRecord}},
 			{bus.DirectSendReceiptPrefix + "origin." + sid + ".msg-1.1", protocol.Classification{Class: protocol.ClassServiceRecord}},
-			{native.MarkOwnerPrefix + "owner-a." + sid, protocol.Classification{Class: protocol.ClassMark, Session: sid, Key: "owner-a." + sid}},
-			{native.OwnerWakePrefix + "owner-a", protocol.Classification{Class: protocol.ClassOwnRecord}},
 			{"notifications.role.INFRA.reviewer", protocol.Classification{Class: protocol.ClassServiceRecord}},
 			{"notifications.ci.run.42", protocol.Classification{Class: protocol.ClassCILane}},
 			{contracts.AgentSubject("INFRA", sid), protocol.Classification{Class: protocol.ClassDirect, Session: sid, Project: "INFRA"}},

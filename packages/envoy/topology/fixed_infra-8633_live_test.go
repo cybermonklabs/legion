@@ -75,17 +75,6 @@ func TestEveryPersistedFanoutKindHasACapacityTerm(t *testing.T) {
 		{bus.Stream, "notifications.envoy.retire." + strconv.Itoa(partition)},
 		{topology.ControlStream, fanoutstore.ControlFenceSubject},
 		{topology.ControlStream, fanoutstore.ControlPassSubject},
-		// The store package does not export the mark core's key builders.
-		{topology.FanoutStateBucket, "markcopy." + sid},
-		{topology.FanoutStateBucket, "markheld." + sid},
-		{topology.FanoutStateBucket, "answered.legion." + sid},
-		{topology.FanoutStateBucket, "answered.legion." + sid + ".op"},
-		{topology.FanoutStateBucket, "marks-repair." + strconv.Itoa(partition)},
-		{topology.FanoutStateBucket, "marks-repair"},
-		{topology.FanoutStateBucket, "marks-identity"},
-		{topology.FanoutStateBucket, "ends-identity"},
-		{topology.FanoutStateBucket, "marks-reconciled"},
-		{topology.FanoutStateBucket, "wake-key"},
 	}
 
 	kinds := topology.FanoutPersistedKinds()

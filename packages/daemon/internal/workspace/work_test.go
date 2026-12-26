@@ -349,8 +349,6 @@ func (f *sideHeadArgFixture) run(args ...string) (string, error) {
 	switch {
 	case argv[1] == "log" && rev == "@":
 		return sideHeadArgWorkingCopy + " false", nil
-	case argv[1] == "log" && rev == "@ & (::("+originRevset+"))":
-		return "", nil
 	case argv[1] == "log" && rev == sideHeadCandidates:
 		return strings.Join(f.candidates, "\n"), nil
 	case argv[1] == "evolog":

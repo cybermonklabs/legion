@@ -79,6 +79,7 @@ go_test(
         "evaluator_test.go",
         "export_test.go",
         "head_checks_test.go",
+        "held_label_files_test.go",
         "issue_key_answer_test.go",
         "journal_prune_test.go",
         "lock_waits_test.go",
@@ -122,8 +123,17 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test.tsv",
-    data = glob(["testdata/**"]),
+    case_caps = {
+        "mergewindow_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test.tsv",
+        "mergewindow_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test_shard_2.tsv",
+        "mergewindow_test_shard_3": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test_shard_3.tsv",
+        "mergewindow_test_shard_4": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test_shard_4.tsv",
+    },
+    data = glob(["testdata/**"]) + [
+        "//:.github/workflows/ci.yaml",  # keep
+        "//.github/scripts:ci-targets/gate.py",  # keep
+        "//.github/scripts:ci-targets/pr-state.sh",  # keep
+    ],
     embed = [":mergewindow"],
     services = ["postgres"],
     shards = 4,  # keep

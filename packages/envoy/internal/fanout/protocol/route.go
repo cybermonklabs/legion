@@ -33,8 +33,6 @@ func (p *Partition) step(src Source) (Result, error) {
 	switch cls.Class {
 	case ClassContextRecord:
 		return p.applyContext(src, cls, result)
-	case ClassMark:
-		return p.mark(src, cls, result), nil
 	case ClassGitHub, ClassMergeState:
 		return p.github(src, cls, result)
 	case ClassAuthorityChange:
@@ -182,14 +180,6 @@ func OnWriterLane(cls Classification) bool {
 	return slices.Contains(writerLanes, cls.Family)
 }
 
-// ReadsHeaderBlock reports whether a source of cls reaches the core with its raw header block
-// (Source.HeaderBlock), which its reader reads again by its sequence: a writer's lane (OnWriterLane)
-// and an owner's mark (ClassMark), on each of whose subjects nats-server stores the answer to a
-// direct get that names it as the reply, which no grant refuses.
-func ReadsHeaderBlock(cls Classification) bool {
-	return OnWriterLane(cls) || cls.Class == ClassMark
-}
-
 // directGetHeaders are the headers nats-server writes on a direct get's answer, which no writer of
 // a lane sets.
 var directGetHeaders = []string{native.HeaderNatsStream, native.HeaderNatsSubject, native.HeaderNatsSequence, native.HeaderNatsTimeStamp}
@@ -299,7 +289,7 @@ func wakeProjects(project string, st ContextState) []string {
 // copies are the writes recipients owe for src, in recipient order: each copy with its session's
 // contexts the source is copied to, then markers, the source's other mailbox writes, then one wake
 // of each session that has had no presence for WakeAfter, on the lanes of the projects its copies
-// carry, then one copy wake of each marked session a copy goes to, on its owner's lane.
+// carry.
 func (p *Partition) copies(src Source, recipients []recipient, markers []Write) ([]Write, error) {
 	if len(recipients) == 0 {
 		return markers, nil
@@ -333,7 +323,7 @@ func (p *Partition) copies(src Source, recipients []recipient, markers []Write) 
 	for _, sid := range woken {
 		writes = append(writes, Write{Kind: WriteWake, Session: sid, Source: src.Position(), Projects: slices.Compact(slices.Sorted(slices.Values(wakes[sid])))})
 	}
-	return append(writes, p.copyWakes(writes, func(Write) Source { return src }, src.StoredAt)...), nil
+	return writes, nil
 }
 
 // absent reports whether session sid has had no presence for WakeAfter at src's stored time.

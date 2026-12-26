@@ -1,16 +1,18 @@
 Control pending-absence-retires: an absence retirement request publishes while its session is pending.
 It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 180s -run '^TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook$' ./internal/fanout/service/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook$' ./internal/fanout/service/
 
---- a/packages/envoy/internal/fanout/scan/marks_absence.go
-+++ b/packages/envoy/internal/fanout/scan/marks_absence.go
-@@ -61,7 +61,8 @@
- 			if i < len(queued) && !p.core.AbsenceRetirementOwed(key, w.Revision) {
- 				continue
- 			}
--			if _, pending := p.pending[w.Session]; pending || p.marks.absenceHeld(w.Session) {
-+			// Control pending-absence-retires: an absence retirement publishes while the session is pending.
-+			if p.marks.absenceHeld(w.Session) {
- 				p.retirements = append(p.retirements, w)
- 				continue
- 			}
+--- a/packages/envoy/internal/fanout/scan/routed.go
++++ b/packages/envoy/internal/fanout/scan/routed.go
+@@ -241,10 +241,7 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
+ 		if !p.core.RetirementOwed(w.Session, w.Context, w.Revision) {
+ 			continue
+ 		}
+-		if _, pending := p.pending[w.Session]; pending {
+-			p.retirements = append(p.retirements, w)
+-			continue
+-		}
++		// Control pending-absence-retires: an absence retirement publishes while the session is pending.
+ 		if _, err := p.owner.RequestRetirement(ctx, w.Session, w.Context, w.Revision); err != nil {
+ 			if stop := p.stopped(ctx); stop != nil {
+ 				return stop

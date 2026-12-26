@@ -207,7 +207,7 @@ func (h *signInHelper) stop() {
 	default:
 	}
 	_ = h.cmd.Process.Signal(syscall.SIGINT)
-	if !h.ended(testwait.CleanupShare()) {
+	if !h.ended(testwait.CleanupShare) {
 		_ = h.cmd.Process.Kill()
 		<-h.waited
 	}
@@ -236,14 +236,14 @@ func TestGcloudSignInEndedByASignalKillsGcloudsChild(t *testing.T) {
 	})
 	if !seen {
 		helper.stop()
-		t.Fatalf("the stub gcloud's child was never seen running, %s before the test binary's deadline; the helper said %q", waitMargin(), helper.out.String())
+		t.Fatalf("the stub gcloud's child was never seen running, %s before the test binary's deadline; the helper said %q", waitMargin, helper.out.String())
 	}
 	if err := helper.cmd.Process.Signal(syscall.SIGINT); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := testwait.Received(t, helper.waited); !ok {
 		helper.stop()
-		t.Fatalf("agent-secrets was still running after its interrupt, %s before the test binary's deadline; it said %q", waitMargin(), helper.out.String())
+		t.Fatalf("agent-secrets was still running after its interrupt, %s before the test binary's deadline; it said %q", waitMargin, helper.out.String())
 	}
 	helper.requireEndedByInterrupt(t)
 	child.RequireGone(t)
@@ -307,7 +307,7 @@ func requireGcloudEndsWithAgentSecrets(t *testing.T, launcher string) {
 	})
 	if !seen {
 		helper.stop()
-		t.Fatalf("the stub gcloud (%s holds %d) and its child (%s holds %d) were never both seen running, %s before the test binary's deadline; the helper said %q", gcloud.PidFile, gcloud.Pid(), child.PidFile, child.Pid(), waitMargin(), helper.out.String())
+		t.Fatalf("the stub gcloud (%s holds %d) and its child (%s holds %d) were never both seen running, %s before the test binary's deadline; the helper said %q", gcloud.PidFile, gcloud.Pid(), child.PidFile, child.Pid(), waitMargin, helper.out.String())
 	}
 	if err := helper.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
@@ -324,7 +324,7 @@ func requireGcloudEndsWithAgentSecrets(t *testing.T, launcher string) {
 	}
 	if !gone {
 		gcloud.Kill(t, pid)
-		t.Fatalf("the stub gcloud, pid %d, still ran after agent-secrets was killed, %s before the test binary's deadline", pid, waitMargin())
+		t.Fatalf("the stub gcloud, pid %d, still ran after agent-secrets was killed, %s before the test binary's deadline", pid, waitMargin)
 	}
 	child.RequireGone(t)
 }

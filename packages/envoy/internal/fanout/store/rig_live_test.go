@@ -317,7 +317,7 @@ func (w *world) publish(t *testing.T, subject, stream string) uint64 {
 // mailbox is partition's session's mailbox in one context, and that context's id.
 func mailbox(t *testing.T, partition uint32) (subject, ctx string) {
 	t.Helper()
-	ctx, err := native.ContextID(sid(partition), native.NewContextAuthority("person", false, []string{project}, "", 0))
+	ctx, err := native.ContextID(sid(partition), "person", false, []string{project})
 	if err != nil {
 		t.Fatalf("the context id: %v", err)
 	}

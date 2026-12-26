@@ -24,6 +24,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/fanout/deployread"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/serviceboot"
@@ -108,7 +109,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 	// The pinned connection stays until the service has drained, not only until its run ends.
 	pinned := store.KeepPinnedClient(context.WithoutCancel(parent), name, values.NATSURLs, seed, logger)
 	defer pinned.Close()
-	svc, err := service.Run(conn, service.ProgramOptions(values, pinned, logger))
+	svc, err := service.Run(conn, options(values, pinned, logger))
 	if err != nil {
 		_ = listener.Close()
 		logger.Error("fan-out start failed", "error", err)
@@ -148,6 +149,23 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		return 1
 	}
 	return 0
+}
+
+// options are the service's options of values: the replica's pinned connection and logger, and
+// each of the spec's times at its constant.
+func options(values service.Values, pinned *store.PinnedClient, logger *slog.Logger) service.Options {
+	return service.Options{
+		Settings:              values,
+		Pinned:                pinned,
+		Logger:                logger,
+		CopyTTL:               store.CopyTTL,
+		CheckpointEvery:       store.CheckpointEvery,
+		LivenessEvery:         store.LivenessEvery,
+		ContendEvery:          store.LivenessReadEvery,
+		FenceRefreshEvery:     store.FenceRefreshEvery,
+		AuthorityPassEvery:    store.AuthorityPassEvery,
+		AuthorityRewriteEvery: protocol.AuthorityRewriteInterval,
+	}
 }
 
 func usage(w io.Writer) {

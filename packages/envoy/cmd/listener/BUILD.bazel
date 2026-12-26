@@ -48,7 +48,6 @@ go_library(
         "legion_handoff.go",
         "listener_durable_names.go",
         "main.go",
-        "mark_families.go",
         "merge_state.go",
         "missing_buckets.go",
         "nats_start.go",
@@ -269,7 +268,6 @@ go_binary(
     name = "listener_test_default",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy/cmd/envoy-probe:__pkg__"],
 )
 
 # keep
@@ -388,19 +386,9 @@ go_binary(
 
 _OBSERVATION_DEFS = {
     "observation": [("main.storeRequestWaitBuild", "150s")],
-    "observation_fast_health": [
-        ("main.storeRequestWaitBuild", "150s"),
-        ("main.selfHealthIntervalBuild", "250ms"),
-    ],
     "observation_role_keep": [
         ("main.storeRequestWaitBuild", "150s"),
         ("main.roleKeepWindowBuild", "20s"),
-    ],
-    "observation_paced_moves": [
-        ("main.storeRequestWaitBuild", "150s"),
-        ("main.selfHealthIntervalBuild", "1s"),
-        ("main.sessionAckWaitBuild", "12s"),
-        ("main.sessionPullExpiresBuild", "6s"),
     ],
 }
 
@@ -412,24 +400,6 @@ go_binary(
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation"]},
-)
-
-# keep
-go_binary(
-    name = "listener_test_observation_fast_health",
-    embed = [":listener_lib"],
-    gotags = ["envoy_observation_test"],
-    race = "off",
-    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_fast_health"]},
-)
-
-# keep
-go_binary(
-    name = "listener_test_observation_paced_moves",
-    embed = [":listener_lib"],
-    gotags = ["envoy_observation_test"],
-    race = "off",
-    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_moves"]},
 )
 
 # keep
@@ -480,8 +450,6 @@ _LISTENER_TEST_DATA = glob(
     ":listener_test_held_request_wait",
     ":listener_test_held_windows",
     ":listener_test_observation",
-    ":listener_test_observation_fast_health",
-    ":listener_test_observation_paced_moves",
     ":listener_test_observation_role_keep",
     ":listener_test_prompt",
     ":listener_test_short_budget",
@@ -681,8 +649,6 @@ go_test(
         "lost_reply_relay_test.go",
         "lost_reply_settle_test.go",
         "main_test.go",
-        "mark_families_relay_test.go",
-        "mark_families_test.go",
         "marked_log_helpers_test.go",
         "marker_gate_test.go",
         "membership_held_test.go",
@@ -1009,7 +975,32 @@ go_test(
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE),
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
+    case_caps = {
+        "listener_test": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
+        "listener_test_shard_10": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_10.tsv",
+        "listener_test_shard_11": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_11.tsv",
+        "listener_test_shard_12": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_12.tsv",
+        "listener_test_shard_13": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_13.tsv",
+        "listener_test_shard_14": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_14.tsv",
+        "listener_test_shard_15": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_15.tsv",
+        "listener_test_shard_16": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_16.tsv",
+        "listener_test_shard_17": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_17.tsv",
+        "listener_test_shard_18": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_18.tsv",
+        "listener_test_shard_19": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_19.tsv",
+        "listener_test_shard_2": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_2.tsv",
+        "listener_test_shard_20": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_20.tsv",
+        "listener_test_shard_21": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_21.tsv",
+        "listener_test_shard_22": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_22.tsv",
+        "listener_test_shard_23": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_23.tsv",
+        "listener_test_shard_24": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_24.tsv",
+        "listener_test_shard_3": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_3.tsv",
+        "listener_test_shard_4": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_4.tsv",
+        "listener_test_shard_5": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_5.tsv",
+        "listener_test_shard_6": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_6.tsv",
+        "listener_test_shard_7": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_7.tsv",
+        "listener_test_shard_8": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_8.tsv",
+        "listener_test_shard_9": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_9.tsv",
+    },
     data = _LISTENER_TEST_DATA,  # keep
     deadline = 270,  # keep
     embed = [":listener_lib"],
@@ -1157,7 +1148,10 @@ go_tagged_test(
 # keep
 listener_test_parts(
     name = "listener_group1_test",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group1_test.tsv",
+    case_caps = {
+        label: "//bazel/casecap/fragments:packages/envoy/cmd/listener/%s.tsv" % label
+        for label in ["listener_group1_test"] + ["listener_group1_test_shard_%d" % i for i in range(2, 9)]
+    },
     cases = GROUPS[0],
     parts = 8,
 )
@@ -1185,7 +1179,10 @@ go_test_part(
 # keep
 listener_test_parts(
     name = "listener_group4_test",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group4_test.tsv",
+    case_caps = {
+        label: "//bazel/casecap/fragments:packages/envoy/cmd/listener/%s.tsv" % label
+        for label in ["listener_group4_test"] + ["listener_group4_test_shard_%d" % i for i in range(2, 7)]
+    },
     cases = GROUPS[3],
     parts = 6,
 )

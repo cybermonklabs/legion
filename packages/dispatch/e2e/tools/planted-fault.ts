@@ -26,12 +26,13 @@ import {
 } from "./row-identity";
 
 const usage =
-  "usage: bun e2e/tools/planted-fault.ts (--patch <file> | --transplant <sha>) --expect <json> [--base <sha>]\n" +
+  "usage: bun e2e/tools/planted-fault.ts (--patch <file> | --transplant <sha>) --expect <json> [--base <sha>] [--via job|local]\n" +
   "  --patch       the fault: a patch applied from the repository root with patch -p1 --fuzz=0\n" +
   "  --transplant  the fault: that commit's change, git diff <sha>^1 <sha>, applied with git apply --3way\n" +
   '  --expect      a file or JSON: {"runner": "playwright"|"bun"|"go", "target": "//<package>:<name>",\n' +
   '                "tests": [{"id": <identity>, "assertion": <text of the failure>}]}, or a list of them\n' +
-  "  --base        the commit the fault is planted in (default HEAD)";
+  "  --base        the commit the fault is planted in (default HEAD; --via job needs it pushed)\n" +
+  "  --via         job (default): one build Job through e2e/tools/browser-job.sh; local: bazel test here";
 
 const runners = ["playwright", "bun", "go"] as const;
 export type Runner = (typeof runners)[number];
@@ -451,6 +452,7 @@ interface Arguments {
   readonly change: { readonly patch: string } | { readonly transplant: string };
   readonly destinations: readonly Destination[];
   readonly base: string;
+  readonly via: "job" | "local";
 }
 
 function refuse(message: string): never {
@@ -467,6 +469,7 @@ function readArguments(): Arguments {
         expect: { type: "string" },
         patch: { type: "string" },
         transplant: { type: "string" },
+        via: { type: "string" },
       },
       strict: true,
     }).values;
@@ -474,7 +477,7 @@ function readArguments(): Arguments {
     console.error(usage);
     process.exit(2);
   }
-  if (values.expect === undefined) {
+  if (values.expect === undefined || !["job", "local", undefined].includes(values.via)) {
     console.error(usage);
     process.exit(2);
   }
@@ -497,6 +500,7 @@ function readArguments(): Arguments {
         ? { patch: resolve(values.patch) }
         : { transplant: values.transplant as string },
     destinations,
+    via: (values.via ?? "job") as "job" | "local",
   };
 }
 
@@ -521,6 +525,7 @@ function output(command: readonly string[], cwd: string): string {
 }
 
 const packageDirectory = fileURLToPath(new URL("../../", import.meta.url));
+const browserJob = fileURLToPath(new URL("./browser-job.sh", import.meta.url));
 
 function mergedReport(logs: string, label: string, scratch: string): string | undefined {
   const blobs = join(logs, "test.outputs", "blob-report");
@@ -528,14 +533,7 @@ function mergedReport(logs: string, label: string, scratch: string): string | un
     return undefined;
   const merged = join(scratch, `${label.replace(/\W+/gu, "_")}.report.json`);
   const result = run(
-    [
-      "bunx",
-      "playwright",
-      "merge-reports",
-      "--config=e2e/playwright.merge.config.cjs",
-      "--reporter=json",
-      blobs,
-    ],
+    ["bunx", "playwright", "merge-reports", "--reporter=json", blobs],
     packageDirectory,
     {
       PLAYWRIGHT_JSON_OUTPUT_NAME: merged,
@@ -599,9 +597,24 @@ if (import.meta.main) {
   }
   if (readFileSync(change, "utf8").trim() === "")
     refuse(`setup failure: ${named} is empty, so it plants nothing`);
-  output(["git", "worktree", "add", "--detach", "--quiet", tree, base], repository);
-  const applied =
-    "patch" in args.change
+  const indexOnly = args.via === "job";
+  output(
+    [
+      "git",
+      "worktree",
+      "add",
+      "--detach",
+      "--quiet",
+      ...(indexOnly ? ["--no-checkout"] : []),
+      tree,
+      base,
+    ],
+    repository
+  );
+  if (indexOnly) output(["git", "read-tree", base], tree);
+  const applied = indexOnly
+    ? run(["git", "apply", "--cached", ...("patch" in args.change ? [] : ["--3way"]), change], tree)
+    : "patch" in args.change
       ? run(["patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", change], tree)
       : run(["git", "apply", "--3way", change], tree);
   const transplantHint =
@@ -621,7 +634,7 @@ if (import.meta.main) {
         ("patch" in args.change ? "Rebase the patch onto the base." : transplantHint)
     );
   }
-  output(["git", "add", "--all"], tree);
+  if (!indexOnly) output(["git", "add", "--all"], tree);
   const changed = run(["git", "diff", "--cached", "--quiet", base], tree);
   if (changed.code === 0) {
     refuse(
@@ -629,40 +642,72 @@ if (import.meta.main) {
         `holds it, so it plants nothing.\n${"patch" in args.change ? "" : transplantHint}`
     );
   }
-  console.error(`planted-fault: ${named}, planted in ${base}`);
+  console.error(`planted-fault: ${named}, planted in ${base}, run via ${args.via}`);
 
   const outcomes: DestinationOutcome[] = [];
-  for (const [index, destination] of args.destinations.entries()) {
-    const records = join(scratch, `local-${index}`);
-    mkdirSync(records);
-    const filter = testFilter(destination);
-    const bazel = Bun.spawnSync(
+  const browsers = args.destinations.filter((destination) => destination.runner === "playwright");
+  if (args.via === "job") {
+    const records = join(scratch, "out");
+    const labels = [...new Set(args.destinations.map((destination) => destination.target))];
+    const job = Bun.spawnSync(
       [
-        "bazel",
-        `--output_base=${outputBase}`,
-        "test",
-        `--build_event_json_file=${join(records, "bep.json")}`,
-        "--nozip_undeclared_test_outputs",
-        ...(filter === undefined ? [] : [`--test_filter=${filter}`]),
-        destination.target,
+        "bash",
+        browserJob,
+        "--commit",
+        base,
+        "--targets",
+        labels.join(","),
+        "--patch",
+        change,
+        "--out",
+        records,
       ],
-      { cwd: tree, stderr: "inherit", stdout: "inherit" }
+      { cwd: repository, stderr: "inherit", stdout: "inherit" }
     );
-    writeFileSync(join(records, "bazel-exit"), `${bazel.exitCode}\n`);
-    symlinkSync(
-      output(["bazel", `--output_base=${outputBase}`, "info", "bazel-testlogs"], tree),
-      join(records, "testlogs")
-    );
+    if (job.exitCode !== 0)
+      refuse(`setup failure: e2e/tools/browser-job.sh exited ${job.exitCode}, so no target ran`);
     const reports = new Map<string, string>();
-    if (destination.runner === "playwright") {
-      const merged = mergedReport(
-        testlogsOf(records, destination.target),
-        destination.target,
-        scratch
-      );
+    for (const destination of browsers) {
+      const own = join(records, "reports", `${destination.target.split(":")[1]}.json`);
+      const merged = existsSync(own)
+        ? own
+        : mergedReport(testlogsOf(records, destination.target), destination.target, scratch);
       if (merged !== undefined) reports.set(destination.target, merged);
     }
-    outcomes.push(...judgeRecords([destination], records, reports));
+    outcomes.push(...judgeRecords(args.destinations, records, reports));
+  } else {
+    for (const [index, destination] of args.destinations.entries()) {
+      const records = join(scratch, `local-${index}`);
+      mkdirSync(records);
+      const filter = testFilter(destination);
+      const bazel = Bun.spawnSync(
+        [
+          "bazel",
+          `--output_base=${outputBase}`,
+          "test",
+          `--build_event_json_file=${join(records, "bep.json")}`,
+          "--nozip_undeclared_test_outputs",
+          ...(filter === undefined ? [] : [`--test_filter=${filter}`]),
+          destination.target,
+        ],
+        { cwd: tree, stderr: "inherit", stdout: "inherit" }
+      );
+      writeFileSync(join(records, "bazel-exit"), `${bazel.exitCode}\n`);
+      symlinkSync(
+        output(["bazel", `--output_base=${outputBase}`, "info", "bazel-testlogs"], tree),
+        join(records, "testlogs")
+      );
+      const reports = new Map<string, string>();
+      if (destination.runner === "playwright") {
+        const merged = mergedReport(
+          testlogsOf(records, destination.target),
+          destination.target,
+          scratch
+        );
+        if (merged !== undefined) reports.set(destination.target, merged);
+      }
+      outcomes.push(...judgeRecords([destination], records, reports));
+    }
   }
 
   for (const line of outcomeLines(outcomes)) console.log(line);

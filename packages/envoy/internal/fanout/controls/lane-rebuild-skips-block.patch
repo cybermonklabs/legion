@@ -6,13 +6,13 @@ It must fail TestARebuildAfterAMailboxRestoreDecidesALaneSourceOnItsRawHeaderBlo
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1526,7 +1526,8 @@
- 	}
+@@ -1481,7 +1481,8 @@
+ 	src.ControlStreamID = p.control
  	var result protocol.Result
  	var err error
--	if protocol.ReadsHeaderBlock(cls) {
+-	if protocol.OnWriterLane(cls) {
 +	// Control lane-rebuild-skips-block: a rebuild hands a lane source to the core with no block read.
-+	if protocol.ReadsHeaderBlock(cls) && !p.rebuilding {
++	if protocol.OnWriterLane(cls) && !p.rebuilding {
  		result, err = store.DecideLaneSource(ctx, store.LaneBlocks{Client: p.client}, p.core, src)
  		if err != nil {
  			if stop := p.stopped(ctx); stop != nil {

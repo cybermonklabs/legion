@@ -1,5 +1,3 @@
-//go:build natslive
-
 package realhub_test
 
 import (

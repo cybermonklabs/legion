@@ -3,8 +3,6 @@ package alertrules_test
 import (
 	"bytes"
 	"flag"
-	"maps"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/alertrules"
 )
 
-var update = flag.Bool("update", false, "write ../alerts/delivery.rules.rendered.yaml from a fresh render of ../alerts/delivery.rules.yaml with its production values, and envoy_marks_fanout_lag's generated groups of ../alerts/delivery.rules.test.yaml")
+var update = flag.Bool("update", false, "write ../alerts/delivery.rules.rendered.yaml from a fresh render of ../alerts/delivery.rules.yaml with its production values")
 
 var (
 	rulesFile    = filepath.Join("..", "alerts", "delivery.rules.yaml")
@@ -176,115 +174,6 @@ func TestAParameterNoPlaceholderUsesIsRefused(t *testing.T) {
 	t.Parallel()
 	_, err := alertrules.Parse([]byte(strings.Replace(twoRules, "max(second_seconds) > ${count}", "max(second_seconds) > 2.5", 1)))
 	requireRefused(t, err, "count", "second")
-}
-
-// A rule's optional owner renders as its `owner` annotation beside `summary`; a rule with none
-// renders `summary` alone, and an owner that is present but blank is refused, naming its rule.
-func TestTheRenderWritesTheOwnerAnnotation(t *testing.T) {
-	t.Parallel()
-	for _, owner := range []string{"marks", "infra-ops-7", "Marks", "a b"} {
-		t.Run(owner, func(t *testing.T) {
-			owned := strings.Replace(twoRules, "    for: 5m\n", "    for: 5m\n    owner: "+owner+"\n", 1)
-			f, err := alertrules.Parse([]byte(owned))
-			if err != nil {
-				t.Fatalf("parse a file whose first rule names an owner: %v", err)
-			}
-			group, err := f.Render(nil)
-			if err != nil {
-				t.Fatalf("render: %v", err)
-			}
-			want := []map[string]string{
-				{"summary": "The first rule's series passed its bounds.", "owner": owner},
-				{"summary": "The second rule's series passed its bound."},
-			}
-			if len(group.Rules) != len(want) {
-				t.Fatalf("the render holds %d rules, and wants %d", len(group.Rules), len(want))
-			}
-			for i, rule := range group.Rules {
-				if !maps.Equal(rule.Annotations, want[i]) {
-					t.Errorf("rule %q renders the annotations %v, and wants %v", rule.Alert, rule.Annotations, want[i])
-				}
-			}
-			written, err := group.Marshal()
-			if err != nil {
-				t.Fatalf("marshal: %v", err)
-			}
-			first, second := bytes.Index(written, []byte("alert: first\n")), bytes.Index(written, []byte("alert: second\n"))
-			at := bytes.Index(written, []byte("owner: "+owner+"\n"))
-			if first < 0 || second < 0 || at < first || at > second || bytes.Count(written, []byte("owner:")) != 1 {
-				t.Errorf("the rules file does not write the owner annotation %q in the first rule alone:\n%s", owner, written)
-			}
-		})
-	}
-	for _, blank := range []string{`""`, `"  "`} {
-		_, err := alertrules.Parse([]byte(strings.Replace(twoRules, "    for: 0s\n", "    for: 0s\n    owner: "+blank+"\n", 1)))
-		requireRefused(t, err, "second", "owner")
-	}
-}
-
-// A Values entry for a rule's for renders that duration, in seconds, in place of the file's, beside
-// the rule's thresholds, and a rule with no such entry renders the file's for. A for that is
-// negative, not a number, infinite or finer than a millisecond is refused, naming its rule, and so
-// is a parameter named for, the key that sets a rule's for.
-func TestTheRenderTakesEachRulesFor(t *testing.T) {
-	t.Parallel()
-	f, err := alertrules.Parse([]byte(twoRules))
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	for _, row := range []struct {
-		name   string
-		values alertrules.Values
-		fors   []string
-		exprs  []string
-	}{
-		{"no entry renders each rule's committed for", nil, []string{"5m", "0s"}, []string{"sum(first_total) > 10 and sum(first_total) < 1000", "max(second_seconds) > 2.5"}},
-		{"30 seconds for the first rule", alertrules.Values{"first": {alertrules.For: 30}}, []string{"30s", "0s"}, []string{"sum(first_total) > 10 and sum(first_total) < 1000", "max(second_seconds) > 2.5"}},
-		{"an hour for the second rule beside its threshold", alertrules.Values{"second": {alertrules.For: 3600, "count": 7}}, []string{"5m", "1h"}, []string{"sum(first_total) > 10 and sum(first_total) < 1000", "max(second_seconds) > 7"}},
-		{"hours, minutes, seconds and milliseconds", alertrules.Values{"first": {alertrules.For: 3723.5}}, []string{"1h2m3s500ms", "0s"}, []string{"sum(first_total) > 10 and sum(first_total) < 1000", "max(second_seconds) > 2.5"}},
-		{"zero", alertrules.Values{"first": {alertrules.For: 0}}, []string{"0s", "0s"}, []string{"sum(first_total) > 10 and sum(first_total) < 1000", "max(second_seconds) > 2.5"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := f.Render(row.values)
-			if err != nil {
-				t.Fatalf("render: %v", err)
-			}
-			requireRender(t, f, got, row.exprs...)
-			for i, r := range got.Rules {
-				if r.For != row.fors[i] {
-					t.Errorf("rule %q renders the for %q, and wants %q", r.Alert, r.For, row.fors[i])
-				}
-			}
-			written, err := got.Marshal()
-			if err != nil {
-				t.Fatalf("marshal: %v", err)
-			}
-			if want := "for: " + row.fors[0] + "\n"; !bytes.Contains(written, []byte(want)) {
-				t.Errorf("the rules file does not write %q:\n%s", want, written)
-			}
-		})
-	}
-	for _, row := range []struct {
-		name    string
-		seconds float64
-	}{
-		{"a negative for", -30},
-		{"a for that is not a number", math.NaN()},
-		{"an infinite for", math.Inf(1)},
-		{"a for finer than a millisecond", 0.0005},
-	} {
-		t.Run("refuses "+row.name, func(t *testing.T) {
-			t.Parallel()
-			_, err := f.Render(alertrules.Values{"first": {alertrules.For: row.seconds}})
-			requireRefused(t, err, "first", "for", "whole number of milliseconds")
-		})
-	}
-	t.Run("refuses a parameter named for", func(t *testing.T) {
-		t.Parallel()
-		_, err := alertrules.Parse([]byte(strings.NewReplacer("${ceiling}", "${for}", "      ceiling:\n", "      for:\n").Replace(twoRules)))
-		requireRefused(t, err, `"for"`, "first", "alertrules.For")
-	})
 }
 
 // A file outside the schema is refused, naming what is wrong: a key the schema does not have, a

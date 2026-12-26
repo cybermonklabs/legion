@@ -8,7 +8,7 @@ TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval at its acquisition
 
 --- a/packages/envoy/internal/fanout/scan/owed.go
 +++ b/packages/envoy/internal/fanout/scan/owed.go
-@@ -170,6 +170,11 @@
+@@ -129,6 +129,11 @@ func (p *Partition) oldestOwed(ctx context.Context) (bus.StreamStatus, uint64, b
  		}
  		status = &read
  	}
@@ -17,6 +17,6 @@ TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval at its acquisition
 +	taken := *status
 +	taken.LastSequence = max(min(taken.LastSequence, p.decided()), p.checkpoint.SourceSeq)
 +	status = &taken
- 	seq, owed, err := store.OldestOwedSeq(p.owedCheckpoint(), *status, func(seq uint64) store.SeqState {
+ 	seq, owed, err := store.OldestOwedSeq(p.checkpoint, *status, func(seq uint64) store.SeqState {
  		msg, err := p.client.NextBySubject(ctx, bus.Stream, ">", seq)
  		switch {

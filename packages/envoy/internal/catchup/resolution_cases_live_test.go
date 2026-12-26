@@ -79,7 +79,7 @@ func acceptingRegistration(t *testing.T, r *rig, c *contextClient, topics ...str
 	for _, digest := range accepted {
 		touches = append(touches, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: true}})
 	}
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
 	if err != nil {
 		t.Fatal(err)
 	}

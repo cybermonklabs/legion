@@ -42,8 +42,8 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/role_claim_generated.go` (a role claim's request and answer, from
   `schemas/role-claim.schema.json`),
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
-  `token_generated.go`, `role_chain_generated.go`, `roles_generated.go` and `marks_generated.go`
-  (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
+  `token_generated.go`, `role_chain_generated.go` and `roles_generated.go` (the words and bounds of
+  `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
   `listenerwire/catchup_generated.go` (the catch-up wire's types, field tables and constants, from
   `src/envoy-catchup.ts` and `src/envoy-catchup-shapes.ts`),
   `listenerwire/testdata/catchup/CatchupResolutionVector.json` (the registration resolver's shared

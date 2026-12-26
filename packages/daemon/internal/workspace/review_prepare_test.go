@@ -308,21 +308,15 @@ func TestReviewPreparationRepairsHolesLeftByAnEarlierDepthLimitedFetch(t *testin
 			t.Parallel()
 			h := newReviewHistoryFixture(t, commits, 1)
 			pack := filepath.Join(h.ws.Clone, ".git", "objects", "pack")
-			var main strings.Builder
+			var main []string
+			n := h.base
 			for i := range tc.moved {
-				parent := ""
-				if i == 0 {
-					parent = h.base
-				}
-				name := fmt.Sprintf("n%d", i+1)
-				reviewImportCommit(&main, "refs/heads/main", 0, parent, commits+10+i, name, "probe/"+name+".txt", name+"\n")
+				n = addReviewOriginCommit(t, h, "refs/heads/main", n, fmt.Sprintf("n%d", i+1), commits+10+i)
+				main = append(main, n)
 			}
-			h.importStream(t, main.String())
-			tipNew := h.fixture.Run(h.origin, h.git, "--git-dir="+h.origin, "rev-parse", "refs/heads/main")
+			tipNew := main[tc.moved-1]
 			if tc.fork != 0 {
-				from := fmt.Sprintf("refs/heads/main~%d", tc.moved-tc.fork)
-				fork := h.fixture.Run(h.origin, h.git, "--git-dir="+h.origin, "rev-parse", from)
-				head1 := addReviewOriginCommit(t, h, "refs/heads/review-1", fork, "review1", commits+200)
+				head1 := addReviewOriginCommit(t, h, "refs/heads/review-1", main[tc.fork-1], "review1", commits+200)
 				if err := PrepareReviewObjects(t.Context(), h.run, h.ws.Dir, tipNew, head1, h.originRead()); err != nil {
 					t.Fatalf("review 1: %v", err)
 				}

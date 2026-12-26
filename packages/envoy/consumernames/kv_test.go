@@ -271,12 +271,11 @@ type consumerCreateSpy struct {
 	mu      sync.Mutex
 	creates []string
 	deletes []string
-	changed chan struct{}
 }
 
 func spyOnConsumerCalls(t *testing.T, conn *natsgo.Conn) *consumerCreateSpy {
 	t.Helper()
-	spy := &consumerCreateSpy{changed: make(chan struct{}, 1)}
+	spy := &consumerCreateSpy{}
 	sub, err := conn.Subscribe("$JS.API.CONSUMER.>", func(msg *natsgo.Msg) {
 		tokens := strings.Split(msg.Subject, ".")
 		spy.mu.Lock()
@@ -288,10 +287,6 @@ func spyOnConsumerCalls(t *testing.T, conn *natsgo.Conn) *consumerCreateSpy {
 			spy.creates = append(spy.creates, tokens[6])
 		case len(tokens) >= 6 && tokens[3] == "DELETE":
 			spy.deletes = append(spy.deletes, tokens[5])
-		}
-		select {
-		case spy.changed <- struct{}{}:
-		default:
 		}
 	})
 	if err != nil {
@@ -330,17 +325,12 @@ func (s *consumerCreateSpy) count() int {
 
 func (s *consumerCreateSpy) awaitCreates(t *testing.T, n int) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
+	deadline := time.Now().Add(10 * time.Second)
 	for s.count() < n {
-		select {
-		case <-s.changed:
-		case <-ctx.Done():
-			if got := s.count(); got < n {
-				t.Fatalf("the spy saw %d creates, want %d", got, n)
-			}
-			return
+		if time.Now().After(deadline) {
+			t.Fatalf("the spy saw %d creates, want %d", s.count(), n)
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

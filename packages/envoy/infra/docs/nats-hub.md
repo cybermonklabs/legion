@@ -1140,8 +1140,9 @@ this test decides is checked by a reviewer.
   release, so a cybermonklabs/legion pull request moves the module to that release first, back as
   well as forward. It edits `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s
   nats-server and the `go.mod` and `go.sum` files that `go work sync` changes;
-  `testnats.HubImage`; `testnats.Image`; and the release `lastseqfault.Run` requires of the server
-  it links. No test holds those images to the module's release, so the
+  `testnats.HubImage` and its row in `.github/ci-images.yaml`; the `services:` NATS image of
+  `ci.yaml`'s test legs; `testnats.Image` and its row; and the release `lastseqfault.Run` requires
+  of the server it links. No test holds those images and rows to the module's release, so the
   moving pull request makes these edits together and its reviewer checks them. It also ports the
   hooks to the release (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates
   the fault cases' expected outcomes, dropping the earlier declarations on the run that links the
@@ -1153,15 +1154,13 @@ this test decides is checked by a reviewer.
   service on a list of patched builds that names only the patched build, a rollback to a stock
   release fails closed for that service, which refuses the hub until a release it passes runs
   again.
-- The regression run: the module pull request's merge-group run of the `lastseqfault_*` and
-  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`), and a run of
-  `packages/envoy/scripts/lastseqfault-outside.sh` at that pull request's head, whose report its
-  reviewer reads. The pin pull request is approved only once that pull request merged with clean
-  runs of both. Where the run's linked nats-server is at or above the rule's minimum, or, with no
-  minimum set, at or above a release that a shipped-fix record in
-  `packages/envoy/internal/lastseqfault/asks` names, the judge fails every harm, a declared one and
-  a varying trial's included, since a fixed release has none to declare. On harm there, the pin
-  does not move: the release goes on the rule's refused list instead, and that refused version
+- The regression run: the module pull request's merge-group run of `lastseqfault_test` and
+  `lastseqfault_listener_test`. The pin pull request is approved only once that pull request
+  merged with a clean run. Where the run's linked nats-server is at or above the rule's minimum,
+  or, with no minimum set, at or above a release that a shipped-fix record in
+  `packages/envoy/internal/lastseqfault/asks` names, the judge fails every harm, a declared one
+  and a varying trial's included, since a fixed release has none to declare. On harm there, the
+  pin does not move: the release goes on the rule's refused list instead, and that refused version
   reaches each service's release from `main` before any later pin move, so a running check
   refuses it before the hub can run it. Below the minimum, or with none set and no shipped-fix
   record naming a release at or below the run's, every release still has the fault, so the

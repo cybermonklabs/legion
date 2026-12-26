@@ -11,10 +11,11 @@
 bazel test --config=ci //scripts:stage1_skeleton_test
 ```
 
-Bazel runs the `legion` binary it built, with a declared tmux, the pinned `psql`, and its own PostgreSQL service that requires passwords over TCP.
+Bazel runs the `legion` binary it built, with a declared tmux, the pinned `psql` and a PostgreSQL service of its own.
 It does not need a checkout at runtime, a job database, Docker or a host Go compiler.
 The host's Python and libpq read the service's URL ([`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)).
 
+The hosted end-to-end workflow also runs `bash scripts/e2e/stage1-skeleton.sh` directly.
 A direct run needs a checkout, Go, jq, curl, Python 3, tmux, and `psql` with libpq, the PostgreSQL client library.
 It builds `legion` and checks its revision against the checkout.
 If tmux on `PATH` is a mise shim, the script resolves the real binary before changing `HOME`.
@@ -102,3 +103,10 @@ The container's setup can answer on its Unix socket before it listens on TCP.
 
 - The "never the password" assertion is written `grep -q … && exit 1`, not `! grep -q …`:
   `set -e` ignores a negated pipeline (shellcheck SC2251), so the negated form could never fail the run.
+
+## In CI
+
+The `test-x86_64` job in `.github/workflows/ci.yaml` runs the Bazel test with Bazel's own PostgreSQL service, which requires passwords over TCP.
+The separate `.github/workflows/e2e.yaml` workflow invokes the script directly with its job's PostgreSQL server.
+The workflow's PostgreSQL service also requires passwords over TCP.
+That workflow supplies tmux and Go for the direct run, and its runner supplies `psql` and libpq.

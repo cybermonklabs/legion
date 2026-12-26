@@ -22,13 +22,13 @@ It must fail TestTheAgentInputCutDecidesEachCase, its row whose stored times run
  }
 --- a/packages/envoy/internal/fanout/protocol/protocol.go
 +++ b/packages/envoy/internal/fanout/protocol/protocol.go
-@@ -457,6 +457,9 @@
+@@ -324,6 +324,9 @@
  	owed map[ContextKey]uint64
  	// order is every context key in ascending order, rebuilt after a context is added.
  	order []ContextKey
 +	// cutAt is the newest stored time of a family source at or below the cut (control
 +	// compare-stored-times).
 +	cutAt time.Time
- 	// now is the active-owner stream time of the last tick.
- 	now time.Time
- 	// The mark state, which State leaves out, so the checkpoint's shape does not change: each marked
+ }
+ 
+ // held is a source a Pending holds.

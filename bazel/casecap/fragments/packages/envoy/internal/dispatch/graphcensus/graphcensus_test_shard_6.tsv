@@ -1,0 +1,13 @@
+["TestARowMadeAgainAtAnAddressTakesNoVisibilityOfTheRowBefore"]	300
+["TestARowWhoseNodeStandsInAnotherProjectHoldsBackNoOtherRow"]	300
+["TestAStatusPatchAndACommentOfOneSessionCommitAtOnce"]	300
+["TestIssueResolvedEqualsTheWalkAfterEveryWriteKind"]	300
+["TestSizingKeepsSizesAndProjectionsWithoutAMigrationGate"]	300
+["TestTheBackfillRefusesToRunOverAnInvalidIndex"]	300
+["TestTheBackfillRetractsThePreventedByOfChecksNobodyRuns"]	300
+["TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot"]	300
+["TestTheCensusReadsAReadingInACopyAsTheCopysChildOnlyWhereTheCopyNamesItsAsk"]	300
+["TestTheHeldBlockRefReadProbesEachRowsBlockNode"]	300
+["TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime"]	300
+["TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode"]	300
+["TestTheOrphanSweepLosesNothingOfACreateItRacesWith"]	300

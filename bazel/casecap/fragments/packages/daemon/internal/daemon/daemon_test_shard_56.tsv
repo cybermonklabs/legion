@@ -1,0 +1,15 @@
+["TestABootRefusesADaemonOnTheSharedBearer"]	120
+["TestALaunchWhilePausedKeepsThePodForASiblingInADecision"]	120
+["TestAMergeReadStopsAfterThreeStageFailures"]	120
+["TestANoticeToALiveClaimThatHearsNothingKeepsItsSchedule"]	120
+["TestAPlanReviewRoleLaunchesWithTheCommitsItReviews"]	120
+["TestAReviewHoldEndsWithItsDeliveryAndANewHoldDatesItsOwnWait"]	120
+["TestARoleFilesModeIsReadAtLoadAndAnUnknownOneIsRefused"]	120
+["TestAStepsAgentLeavesOutTextOutsideTheForm"]	120
+["TestAWatchedRunIsReplacedOnlyByANewerRunOfAnEntrysEventThatStartedBeforeItEnded"]	120
+["TestBlockerMergeReadsDistinguishTickDeadlineFromReadFailures"]	120
+["TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask"]	120
+["TestProjectReleaseArmsAgainTheBackstopOfATakenOverReleaseAfterAnArmThatFailed"]	120
+["TestTheBootsCredentialFixUpWithNoPaneUserStopsAtWhatItStoppedAt"]	120
+["TestTheIntakeGaveUpNoticeReachesTheControllersRoleTopic"]	120
+["TestTheRootArchitectsSummaryReachesItAtTheEntryItsRowNames"]	120

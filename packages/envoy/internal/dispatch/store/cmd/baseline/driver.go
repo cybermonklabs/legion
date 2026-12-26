@@ -19,10 +19,17 @@ import (
 
 const migrationsPath = "packages/envoy/internal/dispatch/store/migrations"
 
+// mainRef is the ref a commit must be an ancestor of to be one of main: every CI leg fetches
+// main's history into it (.github/scripts/fetch-main-history.sh), as a clone's fetch does.
 const mainRef = "refs/remotes/origin/main"
 
+// driverPath is where buildDriver adds the driver to a commit's archive: inside the module, so it
+// may import the commit's internal packages.
 const driverPath = "packages/envoy/internal/dispatch/store/cmd/baselinedriver"
 
+// driverMain is the driver's one file: it migrates, with the runner of the commit it is built
+// from, the database whose URL is the first line of its standard input, which keeps the URL out of
+// the process's arguments. It calls only store.Open and Migrate, which every release has.
 const driverMain = `// Command baselinedriver migrates, with this commit's runner, the database whose URL is the first
 // line of its standard input.
 package main
@@ -104,8 +111,14 @@ func main() {
 }
 `
 
+// A test can cut several sets at once, but its child Go builds share the pod's memory.
 var driverBuildMu sync.Mutex
 
+// buildDriver builds the driver of commit, a commit of the checkout repo, in dir, and answers the
+// binary's path. It builds from git archive of the commit's packages/envoy, as
+// packages/envoy/scripts/build-dispatch-build.sh builds an earlier commit, so it makes no worktree
+// and changes no ref. Go selects the needed toolchain and builds with the historical module's
+// dependencies, with no workspace. The archive is removed once the binary is built.
 func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
 	return buildDriverMain(ctx, repo, commit, dir, driverMain, "auto")
 }
@@ -142,6 +155,9 @@ func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain str
 	return binary, nil
 }
 
+// runDriver migrates the database databaseURL names with the driver at driver, handing it the URL
+// on its standard input. The driver's own output names no URL: store.Open names the server alone
+// (pgdsn.ConnectError).
 func runDriver(ctx context.Context, driver, databaseURL string) error {
 	cmd := exec.CommandContext(ctx, driver)
 	cmd.Stdin = strings.NewReader(databaseURL + "\n")
@@ -173,6 +189,9 @@ func archivedSet(ctx context.Context, repo, commit, dir string) (fs.FS, error) {
 	return os.DirFS(dir), nil
 }
 
+// extractArchive extracts git archive of paths of treeish, from the checkout repo, into dir. No
+// file it writes runs: the archive's modes are not kept. A link stays a link, and an entry that is
+// no file, directory or link, or that names a path outside dir, is refused.
 func extractArchive(ctx context.Context, repo, treeish string, paths []string, dir string) error {
 	var stderr bytes.Buffer
 	archive := exec.CommandContext(ctx, "git", append([]string{"-C", repo, "archive", "--format=tar", treeish, "--"}, paths...)...)
@@ -185,6 +204,7 @@ func extractArchive(ctx context.Context, repo, treeish string, paths []string, d
 		return fmt.Errorf("git archive of %s: %w", treeish, err)
 	}
 	extracted := extractTar(out, dir)
+	// The rest of the stream is read so that git does not block on a full pipe after a refusal.
 	_, _ = io.Copy(io.Discard, out)
 	if err := archive.Wait(); err != nil {
 		return fmt.Errorf("git archive of %s in %s: %w\n%s", treeish, repo, err, stderr.String())
@@ -256,6 +276,8 @@ func resolveCommit(ctx context.Context, repo, flag, commit string) (string, erro
 	return strings.TrimSpace(string(out)), nil
 }
 
+// onMain refuses commit unless the checkout repo's main holds it (mainRef): each commit a
+// baseline pins is one of main, so every later head's proof reads it.
 func onMain(ctx context.Context, repo, commit string) error {
 	ancestor, err := isAncestor(ctx, repo, commit, mainRef)
 	if err != nil {

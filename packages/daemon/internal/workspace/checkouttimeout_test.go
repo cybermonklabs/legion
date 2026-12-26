@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	checkoutDelay  = 2 * time.Second
-	checkoutBudget = 500 * time.Millisecond
+	checkoutDelay  = 8 * time.Second
+	checkoutBudget = 5 * time.Second
 )
 
 func slowCheckoutTools(t *testing.T, delay time.Duration) map[string]string {

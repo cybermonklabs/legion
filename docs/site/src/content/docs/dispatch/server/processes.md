@@ -857,8 +857,8 @@ That commit is a constant of the BUILD file, `1111111111111111111111111111111111
 The receipt of a declared component names the builder `bazel`, carries `declared: true`, the runfile's path and directory and that commit, and no tree status: it reads no checkout, and the sources it was built from are the target's inputs, which Bazel's key for the target holds.
 The same pairing there reads `dispatch_current_build`, this tree's build in `build-dispatch-build.sh`'s layout, stamped with the same commit, so this tree's server again runs unstamped beside it as the same-source control.
 Only those targets write declared receipts.
-`dispatch_twobuild_previous_test` uses a declared build of the checked-in previous release.
-To compare against a different release, pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` to Bazel.
+The release route uses `dispatch_twobuild_previous_test`.
+It reads the declared release build selected by `TWO_BUILDS_PREVIOUS`; without that override it uses the checked-in pin.
 Release N+1, which the two next-release rows boot (`nextRelease`), is declared there too: `DISPATCH_NEXT_RELEASE_BUILDS` names `dispatch_next_release_builds`, this tree's `envoy-dispatch` built offline with each set's migrations edited and each baseline that covers an edited file left out, beside the edited files and the list of those baselines, which the row compares with its own edit and its own list before it boots the binary.
 With no such variable, a native Go test run builds N+1 itself with `go build -overlay` in the checkout, leaving out the same baselines.
 The two rows that plant a migration of their own (`candidateWithLaneMigration`) are declared the same way: `DISPATCH_PLANTED_MIGRATION_BUILDS` names `dispatch_planted_migration_builds`, this tree's `envoy-dispatch` built offline with each planted file added to the store's migrations, beside the file, which the row compares with its own SQL before it runs the binary, and with no such variable the row builds it with `go build -overlay` in the checkout.

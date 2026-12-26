@@ -28,9 +28,10 @@ description: >-
   caller holds it and public-only where it does not. It runs that shell script, tar and mkdir and
   nothing else, so it brings no dependency code into the job that calls it
   (.github/scripts/check-release-credentials.sh reads these steps).
-  The production publisher passes the downloaded package directory and the term list
-  from the release environment. It scans the Claude, Codex, and Pi Legion tarballs
-  before publishing them.
+  release.yaml's claude_envoy_names calls it with artifact and the list from the release
+  Environment. It checks the Claude tarball, then the Codex tarball with package codex-envoy.
+  pi_legion_names calls it the same way with package pi-legion. No caller passes directory.
+  Each caller keeps its own needs, conditions, permissions and checkout.
 
 inputs:
   package:
@@ -43,7 +44,8 @@ inputs:
     default: claude-envoy
   artifact:
     description: >-
-      The name of the artifact that holds the packed tarball. Give this or directory, not both.
+      The name of the artifact that holds the packed tarball, for a job that did not pack it
+      (release.yaml's names jobs). Give this or directory, not both.
     required: false
     default: ""
   directory:

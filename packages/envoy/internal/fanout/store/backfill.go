@@ -147,9 +147,9 @@ func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (p
 		}
 		if slices.ContainsFunc(pending.Subjects, func(subject string) bool { return protocol.TopicHolds(subject, msg.Subject) }) {
 			src := b.source(pending, msg)
-			if protocol.ReadsHeaderBlock(protocol.Classify(msg.Subject)) {
+			if protocol.OnWriterLane(protocol.Classify(msg.Subject)) {
 				if src, err = (LaneBlocks{Client: b.owner.h.client}).withBlock(ctx, src); err != nil {
-					return protocol.Read{}, fmt.Errorf("store: read again the header block of the backfill's source at %d: %w", msg.Sequence, err)
+					return protocol.Read{}, fmt.Errorf("store: read again the header block of the backfill's source at %d on a writer's lane: %w", msg.Sequence, err)
 				}
 			}
 			b.sources[msg.Sequence] = src

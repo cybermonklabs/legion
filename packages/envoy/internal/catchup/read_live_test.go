@@ -991,7 +991,7 @@ func (ic *indexCase) caseN() (n *client, older, current, index uint64) {
 // readerN is case (n)'s N: a public-scope context whose token lists public project A.
 func (ic *indexCase) readerN() *client {
 	ic.t.Helper()
-	ctx, err := native.ContextID(rigSession, native.NewContextAuthority(native.ProjectScopePublic, false, []string{closingListed}, "", 0))
+	ctx, err := native.ContextID(rigSession, native.ProjectScopePublic, false, []string{closingListed})
 	if err != nil {
 		ic.t.Fatalf("the context id of N: %v", err)
 	}

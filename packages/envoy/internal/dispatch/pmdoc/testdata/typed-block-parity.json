@@ -4873,7 +4873,7 @@
     {
       "case": "R2 order: a typed block of an undeclared type, then a footnote definition holding a bullet list, inside 1 typed block",
       "markdown": ":::bogus{}\ny\n:::\n\n:::callout{#d1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n",
-      "refusal": "unknown typed block \"bogus\" (known types: ask, callout, check, component, conclusion, decision, plan_role, plan_task, reading, requirement)",
+      "refusal": "unknown typed block \"bogus\" (known types: ask, callout, check, decision, plan_role, plan_task, reading, requirement)",
       "readOnly": "f2afeb437b3c6c887f03259628e5a229ebaae9731ed1e2505b9e60d2ac8e2d4a",
       "live": "f2afeb437b3c6c887f03259628e5a229ebaae9731ed1e2505b9e60d2ac8e2d4a"
     },

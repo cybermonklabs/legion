@@ -47,5 +47,5 @@ export PATH="$path" TMPDIR="$tmp" HOME=/nonexistent XDG_CACHE_HOME=/nonexistent 
   ENVOY_MACHINE_ID="$machine_id" ENVOY_LISTEN_HOST=127.0.0.1 PORT=0 \
   ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true ENVOY_GITHUB_CI_COPIES=on
 if [ -n "$bodies" ]; then export ENVOY_GITHUB_BODIES="$bodies"; fi
-"$provisioner" -url "$nats_urls" -ci-evidence >&2
+"$provisioner" -url "$nats_urls" >&2
 exec "$listener_bin"

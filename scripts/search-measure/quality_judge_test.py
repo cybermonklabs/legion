@@ -56,11 +56,13 @@ The item is a parcel record.
 '''
 EXTRA_A = "issue:ACME-2"
 EXTRA_B = "issue:ACME-3"
+KEY_ENV = "PARCEL_TEST_GATEWAY_KEY"
 
 STAND_IN = '''import json, os, pathlib, sys
 root = pathlib.Path(os.environ["ARTIFACTS"])
 args = sys.argv[1:]
 assert args[0] == "artifact" and "--force" in args
+assert "PARCEL_TEST_GATEWAY_KEY" not in os.environ
 with (root / "writes.jsonl").open("a") as log:
     log.write(json.dumps({"argv": args, "stdin": sys.stdin.read()}) + "\\n")
 name = args[args.index("--name") + 1]
@@ -76,8 +78,6 @@ class JudgeTest(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.issue = ISSUE
         self.key = "sentinel-" + uuid4().hex
-        self.token_file = Path(self.enterContext(tempfile.TemporaryDirectory())) / "token"
-        self.token_file.write_text(self.key, encoding="utf-8")
         self.calls = []
         self.reads = []
         self.held_id = next(qid for n in range(4, 20) if held_out(qid := f"A{n:03d}"))
@@ -163,7 +163,7 @@ class JudgeTest(unittest.TestCase):
         self.env = {**os.environ, "DISPATCH_URL": self.url, "DISPATCH_TOKEN_FILE": "",
                     "DISPATCH_TOKEN": "stand-in-dispatch", "DISPATCH_BIN": str(executable),
                     "ARTIFACTS": str(self.directory), "TMPDIR": str(self.directory), "NO_PROXY": "127.0.0.1",
-                    "no_proxy": "127.0.0.1", "ANTHROPIC_BASE_URL": self.url}
+                    "no_proxy": "127.0.0.1", "ANTHROPIC_BASE_URL": self.url, KEY_ENV: self.key}
 
     def set_bytes(self):
         rows = [agent(qid, pool={ITEM: 1 if qid == "A002" else 3}, opened=[ITEM])
@@ -208,8 +208,8 @@ class JudgeTest(unittest.TestCase):
         tested = [word for model in models for word in ("--model-under-test", model)]
         saving = [] if save else ["--no-save"]
         return self.command("score", "--set-issue", ISSUE, "--run", f"trial={path}", "--cache",
-                            str(self.directory / "cache"), "--gateway-token-file", str(self.token_file), *saving,
-                            *tested, *args, expected=expected)
+                            str(self.directory / "cache"), "--gateway-key-env", KEY_ENV, *saving, *tested, *args,
+                            expected=expected)
 
     def written(self):
         path = self.directory / "writes.jsonl"
@@ -564,7 +564,7 @@ class JudgeTest(unittest.TestCase):
         options = ("score", "--set-issue", ISSUE, "--run", f"main={main}", "--run", f"change={change}",
                    "--compare", "main", "change", "--model-under-test", "gemini-2", "--judge-model", OTHER_MODEL,
                    "--second-judge", SET_MODEL,
-                   "--gateway-token-file", str(self.token_file), "--cache", str(self.directory / "cache"), "--no-save")
+                   "--gateway-key-env", KEY_ENV, "--cache", str(self.directory / "cache"), "--no-save")
         out, _ = self.command(*options)
         _, change_report = out.split("change: degraded")
         tuning = next(line for line in change_report.splitlines() if line.startswith("Part (a) tuning:"))
@@ -802,7 +802,7 @@ class KeptJudgmentsTest(unittest.TestCase):
             def read_judgments(self, name):
                 return published, "sha256:published"
 
-        store = quality_judge.KeptJudgments(quality_judge.IssueJudgments(Artifacts()), self.directory)
+        store = quality_judge.KeptJudgments(quality_judge.IssueJudgments(Artifacts(), KEY_ENV), self.directory)
         saved, token = store.read(self.judge)
         self.assertEqual({item: saved["A001", item] for item in (EXTRA_A, EXTRA_B, ITEM)},
                          {EXTRA_A: self.row(EXTRA_A, 3), EXTRA_B: self.row(EXTRA_B, 2), ITEM: self.row(ITEM, 0)})

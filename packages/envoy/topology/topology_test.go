@@ -8,7 +8,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -106,22 +105,6 @@ func TestDedicatedCICopiesRefuseAnInteriorDelete(t *testing.T) {
 	}
 	if got, err := js.GetMsg(stream, 2); err != nil || got.Sequence != 2 || !bytes.Equal(got.Data, []byte{1}) {
 		t.Fatalf("refused delete did not preserve sequence 2: %v, %v", got, err)
-	}
-}
-
-// A copy leaves its stream before the receipt that records it, so a copy lost unread is still
-// proved from its receipt, and the receipt stream keeps each receipt for the whole receipt TTL.
-func TestTheReceiptTTLOutlivesCopiesAndFitsTheReceiptStream(t *testing.T) {
-	t.Parallel()
-	copies := rowNamed(t, topology.CICopiesStream).Config().MaxAge
-	receipts := rowNamed(t, topology.CIReceiptsStream).Config().MaxAge
-	if copies >= contracts.GitHubCIReceiptTTL {
-		t.Errorf("%s MaxAge %s is not shorter than contracts.GitHubCIReceiptTTL %s",
-			topology.CICopiesStream, copies, contracts.GitHubCIReceiptTTL)
-	}
-	if contracts.GitHubCIReceiptTTL > receipts {
-		t.Errorf("contracts.GitHubCIReceiptTTL %s is longer than %s MaxAge %s",
-			contracts.GitHubCIReceiptTTL, topology.CIReceiptsStream, receipts)
 	}
 }
 

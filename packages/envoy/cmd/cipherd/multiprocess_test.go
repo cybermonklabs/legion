@@ -730,7 +730,7 @@ func TestTwoBrokers(t *testing.T) {
 			t.Fatalf("open the transaction that holds the grant's row: %v", err)
 		}
 		defer func() {
-			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare())
+			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
 			defer cancel()
 			_ = holder.Rollback(cleanup)
 		}()

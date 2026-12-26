@@ -121,19 +121,6 @@ func (c *CatchupCallout) answerExpiry(mode CatchupAnswerMode, iat, tokenExpiry t
 	return tokenExpiry
 }
 
-// CatchupKindGrant is the grant a callout gives a CONNECT as one of catch-up's kinds, by its user:
-// CatchupStorageGrant to natscred.CatchupStoreUser and CatchupAnswererGrant to
-// natscred.CatchupAnswerUser; false for any other user.
-func CatchupKindGrant(user string) (Grant, bool) {
-	switch user {
-	case natscred.CatchupStoreUser:
-		return CatchupStorageGrant(), true
-	case natscred.CatchupAnswerUser:
-		return CatchupAnswererGrant(), true
-	}
-	return Grant{}, false
-}
-
 // serve answers the members' authorization requests until the test ends: a connection on each
 // member as the callout's service user, in one queue group, so each member's requests are taken by
 // its own responder, and by another's while its own reconnects.
@@ -194,22 +181,22 @@ func (c *CatchupCallout) answer(msg *natsgo.Msg, cluster *CatchupCluster, issuer
 		return
 	}
 	token, tokenExpiry := cluster.token()
-	grant, kind := CatchupKindGrant(request.User)
 	var (
+		grant   Grant
 		expires time.Time
 		refusal string
 	)
 	switch {
 	case request.Token != token || !time.Now().Before(tokenExpiry):
 		refusal = "the password is not the catch-up cluster's live token"
-	case !kind:
-		refusal = "the user is no kind of catch-up's"
+	case request.User == natscred.CatchupStoreUser:
+		grant, expires = CatchupStorageGrant(), tokenExpiry
 	case request.User == natscred.CatchupAnswerUser && mode == AnswerRefused:
 		refusal = "the catch-up callout refuses every answering dial"
 	case request.User == natscred.CatchupAnswerUser:
-		expires = c.answerExpiry(mode, request.IssuedAt, tokenExpiry)
+		grant, expires = CatchupAnswererGrant(), c.answerExpiry(mode, request.IssuedAt, tokenExpiry)
 	default:
-		expires = tokenExpiry
+		refusal = "the user is no kind of catch-up's"
 	}
 	request.Admitted = refusal == ""
 	c.record(request)

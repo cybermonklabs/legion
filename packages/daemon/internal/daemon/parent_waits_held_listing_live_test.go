@@ -12,9 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -129,10 +127,6 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 		r.board.ServeHTTP(w, req)
 	}))
 	t.Cleanup(server.Close)
-	var releaseRetry func()
-	if retry {
-		releaseRetry = r.holdFirstListingRetry()
-	}
 	consumerName := "legion-go-" + r.cfg.Project + "-dispatch"
 	var target uint64
 	r.restart(func() {
@@ -156,9 +150,6 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 	})
 	t.Cleanup(r.releaseClose)
 	testwait.Receive(t, "the unrelated event's preparation to hold delivery outside the fact transaction", deliveryBlocked)
-	if releaseRetry != nil && historyReads.Load() > 0 {
-		releaseRetry()
-	}
 	held := []string{"issue=" + r.child, "status=testing", fmt.Sprintf("dispatch=%d", r.seq)}
 	testwait.Eventually(t, "admission to retain the original prepared listing behind the consumer", func() bool {
 		logged := daemonLogged(t)
@@ -251,7 +242,6 @@ func closeBeforeTheFirstRetry(t *testing.T, personRoundTrip bool) (*parentWaitsC
 		r.board.ServeHTTP(w, req)
 	}))
 	t.Cleanup(server.Close)
-	releaseRetry := r.holdFirstListingRetry()
 	r.restart(func() { r.listVerifyingChild(personRoundTrip, server.URL) })
 	t.Cleanup(r.releaseClose)
 	testwait.Eventually(t, "the boot to leave the child out of admission on its history read's HTTP 503", func() bool {
@@ -271,28 +261,10 @@ func closeBeforeTheFirstRetry(t *testing.T, personRoundTrip bool) (*parentWaitsC
 	r.note("the boot left %s out on HTTP 503, and its real checks close committed before the first retry pass: done, generation %d, retro at 1",
 		r.child, child.Generation)
 	refusing.Store(false)
-	releaseRetry()
 	testwait.Eventually(t, "the first retry pass after the checks close to commit", func() bool {
 		return matchingLogLine(daemonLogged(t), retryCommittedLine) != ""
 	})
 	return r, before, mark
-}
-
-func (r *parentWaitsCloseLive) holdFirstListingRetry() func() {
-	clock := clocktest.New(time.Now())
-	tune := r.tune
-	r.tune = func(o *overrides) {
-		tune(o)
-		o.refreshClock = clock
-	}
-	delay := productionRepositoryReads().retry.Initial
-	due := clock.Now().Add(delay)
-	return func() {
-		r.t.Helper()
-		clock.AwaitArmedAt(r.t, "the repository refresher to arm its first listing retry", due)
-		r.note("the repository refresher armed its first listing retry; advancing its clock by %s", delay)
-		clock.Set(due)
-	}
 }
 
 func daemonLogged(t *testing.T) string {

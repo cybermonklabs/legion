@@ -180,8 +180,8 @@ func (store *reviewObjectStore) importChanges(ctx context.Context, before, after
 func (store *reviewObjectStore) parseTree(oid string, tree []byte) (map[string]reviewEntry, error) {
 	entries := make(map[string]reviewEntry)
 	for len(tree) != 0 {
-		if store.entries++; store.entries > store.limits.treeEntries {
-			return nil, reviewTooLarge("the tree entries this read parses", int64(store.limits.treeEntries), "entries")
+		if store.entries++; store.entries > reviewLimits.treeEntries {
+			return nil, reviewTooLarge("the tree entries this read parses", int64(reviewLimits.treeEntries), "entries")
 		}
 		name, mode, objectID, rest, err := nextReviewEntry(tree)
 		if err != nil {
@@ -201,10 +201,10 @@ func (store *reviewObjectStore) render(ctx context.Context, before, after string
 	if before == after {
 		return nil, nil
 	}
-	result, err := store.gitOKBounded(ctx, store.own(), "", store.limits.patchBytes, "-c", "core.quotePath=false", "-c", "core.bigFileThreshold="+strconv.FormatInt(store.limits.textBytes, 10),
+	result, err := store.gitOKBounded(ctx, store.own(), "", reviewLimits.patchBytes, "-c", "core.quotePath=false", "-c", "core.bigFileThreshold="+strconv.FormatInt(reviewLimits.textBytes, 10),
 		"diff-tree", "-r", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", before, after, "--")
 	if errors.Is(err, errCommandStdoutTooLarge) {
-		return nil, reviewTooLarge("the rendered diff's bytes", store.limits.patchBytes, "bytes")
+		return nil, reviewTooLarge("the rendered diff's bytes", reviewLimits.patchBytes, "bytes")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("render the verified diff: %w", err)

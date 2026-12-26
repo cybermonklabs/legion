@@ -514,7 +514,7 @@ func TestARestartAfterAControlStoreRestoreDecidesNothingByItsRecoveredPass(t *te
 // declares it would, and requires the next owner's commits each to write it back unchanged
 // (listenerwire.FanoutCheckpoint), so a rollback to this release keeps what the later one wrote.
 func TestACheckpointKeepsTheFieldsThisReleaseDoesNotKnowThroughItsOwnersCommits(t *testing.T) {
-	const name, value = "later_release_position", `{"seq":7,"stream_id":"notifications-a"}`
+	const name, value = "ends_frontier_at", `{"seq":7,"stream_id":"notifications-a"}`
 	ctx := testnats.Context(t)
 	w := startWorld(t, 1, fanouttest.Options{})
 	sid := w.sessionIn(t, "ses_unknown", 0)

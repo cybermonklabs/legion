@@ -200,5 +200,5 @@ By default, the run makes a fresh directory under `TMPDIR`, keeps it and prints 
 It holds the files that [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) lists, and Dispatch's `dispatch.log`.
 `joined-first-need-only` always uses a fresh evidence directory, under `TASKS_EVIDENCE_DIR` if set, so a refusal from an earlier run cannot satisfy it.
 On a failure, `proof.log` also holds what the rig saw: tasks, starts, directories, commits, launches, pull requests and the end of the daemon's log.
-Run the proof normally with no `TASKS_CONTROL`.
-Set it explicitly to exercise a control.
+[A GitHub-hosted runner](./github-hosted-runner.md) runs the script with no `TASKS_CONTROL`.
+A run with a control is made by hand.

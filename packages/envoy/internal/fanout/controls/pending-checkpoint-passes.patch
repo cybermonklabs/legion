@@ -4,7 +4,7 @@ It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRet
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1668,7 +1668,8 @@
+@@ -1623,7 +1623,8 @@
  // enqueue queues o behind the decided sources, or, with none unsettled before it, nothing to store
  // and no pending view holding the checkpoint below it, settles it at once.
  func (p *Partition) enqueue(o *owed) {
@@ -12,9 +12,9 @@ It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRet
 +	// Control pending-checkpoint-passes: the checkpoint passes a pending mark.
 +	if len(p.queue) == 0 && len(o.writes) == 0 {
  		p.settled = o.src.Seq
- 		p.storeOwedWakes(o)
  		return
-@@ -1760,7 +1761,7 @@
+ 	}
+@@ -1714,7 +1715,7 @@
  			break
  		}
  	}

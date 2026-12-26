@@ -557,7 +557,72 @@ go_test(
         "-test.skip",
         anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
+    case_caps = {
+        "docs_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
+        "docs_test_shard_10": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_10.tsv",
+        "docs_test_shard_11": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_11.tsv",
+        "docs_test_shard_12": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_12.tsv",
+        "docs_test_shard_13": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_13.tsv",
+        "docs_test_shard_14": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_14.tsv",
+        "docs_test_shard_15": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_15.tsv",
+        "docs_test_shard_16": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_16.tsv",
+        "docs_test_shard_17": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_17.tsv",
+        "docs_test_shard_18": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_18.tsv",
+        "docs_test_shard_19": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_19.tsv",
+        "docs_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_2.tsv",
+        "docs_test_shard_20": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_20.tsv",
+        "docs_test_shard_21": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_21.tsv",
+        "docs_test_shard_22": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_22.tsv",
+        "docs_test_shard_23": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_23.tsv",
+        "docs_test_shard_24": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_24.tsv",
+        "docs_test_shard_25": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_25.tsv",
+        "docs_test_shard_26": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_26.tsv",
+        "docs_test_shard_27": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_27.tsv",
+        "docs_test_shard_28": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_28.tsv",
+        "docs_test_shard_29": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_29.tsv",
+        "docs_test_shard_3": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_3.tsv",
+        "docs_test_shard_30": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_30.tsv",
+        "docs_test_shard_31": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_31.tsv",
+        "docs_test_shard_32": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_32.tsv",
+        "docs_test_shard_33": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_33.tsv",
+        "docs_test_shard_34": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_34.tsv",
+        "docs_test_shard_35": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_35.tsv",
+        "docs_test_shard_36": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_36.tsv",
+        "docs_test_shard_37": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_37.tsv",
+        "docs_test_shard_38": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_38.tsv",
+        "docs_test_shard_39": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_39.tsv",
+        "docs_test_shard_4": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_4.tsv",
+        "docs_test_shard_40": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_40.tsv",
+        "docs_test_shard_41": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_41.tsv",
+        "docs_test_shard_42": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_42.tsv",
+        "docs_test_shard_43": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_43.tsv",
+        "docs_test_shard_44": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_44.tsv",
+        "docs_test_shard_45": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_45.tsv",
+        "docs_test_shard_46": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_46.tsv",
+        "docs_test_shard_47": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_47.tsv",
+        "docs_test_shard_48": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_48.tsv",
+        "docs_test_shard_49": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_49.tsv",
+        "docs_test_shard_5": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_5.tsv",
+        "docs_test_shard_50": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_50.tsv",
+        "docs_test_shard_51": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_51.tsv",
+        "docs_test_shard_52": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_52.tsv",
+        "docs_test_shard_53": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_53.tsv",
+        "docs_test_shard_54": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_54.tsv",
+        "docs_test_shard_55": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_55.tsv",
+        "docs_test_shard_56": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_56.tsv",
+        "docs_test_shard_57": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_57.tsv",
+        "docs_test_shard_58": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_58.tsv",
+        "docs_test_shard_59": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_59.tsv",
+        "docs_test_shard_6": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_6.tsv",
+        "docs_test_shard_60": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_60.tsv",
+        "docs_test_shard_61": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_61.tsv",
+        "docs_test_shard_62": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_62.tsv",
+        "docs_test_shard_63": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_63.tsv",
+        "docs_test_shard_64": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_64.tsv",
+        "docs_test_shard_7": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_7.tsv",
+        "docs_test_shard_8": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_8.tsv",
+        "docs_test_shard_9": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_9.tsv",
+    },
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
@@ -573,10 +638,6 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres"],  # keep
-    shard_check_tags = [
-        "cpu:6",
-        "resources:memory:384",
-    ],  # keep
     shards = 64,  # keep
     tags = [
         "resources:memory:3900",
@@ -740,10 +801,7 @@ go_test_part(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_edit_rebuild_test.tsv",
     deadline = 120,
-    tags = [
-        "cpu:3",
-        "resources:memory:1024",
-    ],
+    tags = [],
 )
 
 # keep

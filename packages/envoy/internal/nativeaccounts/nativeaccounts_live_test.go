@@ -4,7 +4,6 @@ package nativeaccounts_test
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -57,85 +55,6 @@ func TestALayoutThatPutsFanoutInAJetStreamAccountIsRefused(t *testing.T) {
 	}
 	if want := `"` + nativeaccounts.FanoutAccount + "\" {\n    jetstream: disabled\n"; !strings.Contains(accounts, want) {
 		t.Fatalf("the layout renders %s without JetStream disabled: %s", nativeaccounts.FanoutAccount, accounts)
-	}
-}
-
-// A Placement that puts envoy_context_records in a serving account asks for a crossing from that
-// serving account into the store account of ENVOY_NOTIFICATIONS, the bucket's source into the
-// stream (contextSource): Accounts renders no configuration, and its refusal names that crossing,
-// JetStream's API from ServingAccount into NotificationsAccount, among every crossing it refuses.
-func TestCrossRefusesACrossingFromAServingAccountIntoAStoreAccount(t *testing.T) {
-	t.Parallel()
-	l := layout(t, nativeaccounts.FanoutAccount)
-	l.Placement = nativeaccounts.Placement{store.ContextRecordsStream: nativeaccounts.ServingAccount}
-	accounts, err := nativeaccounts.Accounts(l)
-	want := "$JS.API.> crosses from " + nativeaccounts.ServingAccount + " into " + nativeaccounts.NotificationsAccount
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("envoy_context_records placed in %s: Accounts answered %v and a configuration of %d bytes; want a refusal naming the crossing %q", nativeaccounts.ServingAccount, err, len(accounts), want)
-	}
-}
-
-// The rig's rows of catch-up are INFRA-7057 spec v24's, with v43's response threshold, and no more,
-// the Addition rows left out: catch-up's answering identity sits in the Serving account, where v24
-// line 230 puts catch-up's RPC, and its storage identity, for now, in the store account, as
-// catch-up's own rig keeps it; the Session account imports catch-up's session verbs from the Serving
-// account (v24 lines 230 and 398) with catch-up's response threshold R, 30 minutes (v43 line 441),
-// and the live frames that identity sends (v24 line 231); and each session user publishes its own
-// session verbs and no other subject of catch-up's (v24 line 230).
-func TestTheCatchupAccountsImportsAreExactlyTheLayoutsRows(t *testing.T) {
-	t.Parallel()
-	for user, want := range map[string]string{natscred.CatchupAnswerUser: nativeaccounts.ServingAccount, natscred.CatchupStoreUser: nativeaccounts.StoreAccount} {
-		if got, ok := nativeaccounts.CatchupAccount(user); !ok || got != want {
-			t.Errorf("catch-up's %s is placed in %q, %t; want %s", user, got, ok, want)
-		}
-	}
-	if got, ok := nativeaccounts.CatchupAccount("catchup-other"); ok {
-		t.Errorf("a user that is no kind of catch-up's is placed in %s", got)
-	}
-
-	rows := []nativeaccounts.Crossing{
-		{Into: nativeaccounts.SessionAccount, From: nativeaccounts.ServingAccount, Subject: "envoy.catchup.v1.*.session.>", Served: true, ResponseThreshold: 30 * time.Minute},
-		{Into: nativeaccounts.SessionAccount, From: nativeaccounts.ServingAccount, Subject: "envoy.live.session.>", Delivered: true, Served: true},
-	}
-	var got []nativeaccounts.Crossing
-	for _, c := range nativeaccounts.Crossings(nativeaccounts.FanoutAccount, nil, 0, nil) {
-		if !c.Addition && (c.From == nativeaccounts.ServingAccount || strings.HasPrefix(c.Subject, "envoy.catchup.")) {
-			got = append(got, c)
-		}
-	}
-	if !slices.Equal(got, rows) {
-		t.Errorf("the rig's catch-up crossings are %+v, want exactly %+v", got, rows)
-	}
-
-	const sid = "ses_catchup_rows"
-	publish, _ := nativeaccounts.SessionGrant(sid)
-	var verbs []string
-	for _, subject := range publish {
-		if strings.HasPrefix(subject, "envoy.catchup.") {
-			verbs = append(verbs, subject)
-		}
-	}
-	if want := []string{"envoy.catchup.v1.*.session." + sid + ".>"}; !slices.Equal(verbs, want) {
-		t.Errorf("session %s's grant publishes %v of catch-up's subjects, want exactly %v", sid, verbs, want)
-	}
-
-	l := layout(t, nativeaccounts.FanoutAccount)
-	_, key := testnats.User(t)
-	l.Sessions = []nativeaccounts.Session{{ID: sid, NKey: key}}
-	accounts, err := nativeaccounts.Accounts(l)
-	if err != nil {
-		t.Fatalf("render the rig's layout: %v", err)
-	}
-	for _, line := range []string{
-		`{ service: "envoy.catchup.v1.*.session.>", accounts: ["` + nativeaccounts.SessionAccount + `"], response_threshold: "30m0s" }`,
-		`{ service: { account: "` + nativeaccounts.ServingAccount + `", subject: "envoy.catchup.v1.*.session.>" }, to: "envoy.catchup.v1.*.session.>" }`,
-		`{ stream: "envoy.live.session.>", accounts: ["` + nativeaccounts.SessionAccount + `"] }`,
-		`{ stream: { account: "` + nativeaccounts.ServingAccount + `", subject: "envoy.live.session.>" } }`,
-		`"envoy.catchup.v1.*.session.` + sid + `.>"`,
-	} {
-		if !strings.Contains(accounts, line) {
-			t.Errorf("the rendered layout holds no %s:\n%s", line, accounts)
-		}
 	}
 }
 

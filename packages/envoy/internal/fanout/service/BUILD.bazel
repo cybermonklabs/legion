@@ -8,10 +8,7 @@ go_library(
     srcs = [
         "fault_envoyfanoutfault.go",
         "hooks.go",
-        "marks.go",
-        "marks_series.go",
         "moveback.go",
-        "moveback_handler.go",
         "service.go",
         "settings.go",
         "visibility.go",
@@ -23,7 +20,6 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/fanout/marksobject",
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/fanout/store",
@@ -42,20 +38,11 @@ go_library(
 go_test(
     name = "service_test",
     srcs = [
-        "marks_gate_live_test.go",
-        "marks_hooks_live_test.go",
-        "marks_rig_live_test.go",
-        "marks_series_live_test.go",
-        "marks_standing_live_test.go",
-        "marks_testhooks_live_test.go",
-        "marks_waiting_live_test.go",
-        "moveback_handler_test.go",
         "moveback_live_test.go",
         "ops_live_test.go",
         "resolver_live_test.go",
         "rig_live_test.go",
     ],
-    data = ["testdata/served-series.txt"],  # keep
     deadline = 600,  # keep
     # Every test file of the package is //go:build natslive, so the target is the natslive build of
     # them (go_test's tagged): without the tag it holds no test.
@@ -67,17 +54,14 @@ go_test(
     ],  # keep
     deps = [
         ":service",
-        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
-        "//packages/envoy/internal/fanout/marksobject",
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/fanout/store",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/nativeaccounts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
@@ -85,12 +69,5 @@ go_test(
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
-        "@org_golang_google_api//option",
     ],
-)
-
-# keep
-exports_files(
-    ["testdata/served-series.txt"],
-    visibility = ["//packages/envoy/alerts:__pkg__"],
 )

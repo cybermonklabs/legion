@@ -19,7 +19,6 @@ go_library(
         "role_claim.go",
         "role_claim_generated.go",
         "role_lane_exception.go",
-        "stored_header_block.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
@@ -35,7 +34,6 @@ go_test(
     srcs = [
         "catchup_live_test.go",
         "expects_reply_test.go",
-        "fanout_frontier_test.go",
         "fanout_live_test.go",
         "fixtures_test.go",
         "health_live_test.go",
@@ -43,13 +41,11 @@ go_test(
         "legion_handoff_test.go",
         "moveback_sender_natslive_test.go",
         "moveback_sender_test.go",
-        "moveback_sender_vectors_test.go",
         "notice_bodies_test.go",
         "outage_test.go",
         "recovery_live_test.go",
         "role_claim_test.go",
         "role_read_wire_test.go",
-        "stored_header_block_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_role_notices_any",  # keep
@@ -66,7 +62,6 @@ go_test(
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/fanout/marks",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",

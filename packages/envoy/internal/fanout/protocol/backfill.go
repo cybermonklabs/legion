@@ -250,8 +250,8 @@ func (p *Partition) authorityAt(item backfillItem, c chains, read Read) (githubD
 }
 
 // finishBackfill owes the held backfill's writes in stored order, each repository's event as
-// decisions decide it, then the registration's marker, one wake of an absent session and a copy
-// wake of a marked one, and stores the registration's context.
+// decisions decide it, then the registration's marker and one wake of an absent session, and
+// stores the registration's context.
 func (p *Partition) finishBackfill(decisions map[uint64]githubDecision) (Result, error) {
 	h := p.held
 	key, st := h.key, h.context
@@ -296,13 +296,6 @@ func (p *Partition) finishBackfill(decisions map[uint64]githubDecision) (Result,
 		result.Writes = append(result.Writes, Write{Kind: WriteWake, Session: key.Session, Source: h.source.Position(), Projects: slices.Compact(slices.Sorted(slices.Values(wake)))})
 	}
 	p.storeContext(key, st, false, h.source)
-	if p.ages[key.Session] != nil {
-		sources := make(map[uint64]Source, len(h.items))
-		for _, item := range h.items {
-			sources[item.src.Seq] = item.src
-		}
-		result.Writes = append(result.Writes, p.copyWakes(result.Writes, func(w Write) Source { return sources[w.Source.Seq] }, h.source.StoredAt)...)
-	}
 	p.held = nil
 	p.state.Applied = h.source.Position()
 	return result, nil

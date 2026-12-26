@@ -73,7 +73,7 @@ func TestTheSweepReadsARolesLaneHeadsHoldingNoGuard(t *testing.T) {
 func TestASweepHandoverStartedFromAStaleLaneHeadHandsNoCopyOverAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name        string
+		name string
 		writtenBack bool
 		want        int
 	}{

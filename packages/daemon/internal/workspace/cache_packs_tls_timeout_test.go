@@ -49,14 +49,9 @@ func TestTheBucketDownloadClientRecordsATLSHandshakeTimeout(t *testing.T) {
 		}
 		return err
 	}
-	transport := bucketClient.Transport.(*http.Transport).Clone()
-	t.Cleanup(transport.CloseIdleConnections)
-	transport.TLSHandshakeTimeout = 100 * time.Millisecond
-	client := *bucketClient
-	client.Transport = transport
 	bare := make(chan error, 1)
-	go func() { bare <- download(&client) }()
-	recorded := download(bucketFillClient(&client, stream))
+	go func() { bare <- download(bucketClient) }()
+	recorded := download(bucketFillClient(stream))
 	unrecorded := testwait.Receive(t, "the download through bucketClient", bare)
 	if !tlstimeout.IsTimeout(recorded) || unrecorded == nil || recorded.Error() != unrecorded.Error() {
 		t.Errorf("the download answered %v, want net/http's TLS handshake timeout, as bucketClient answered: %v", recorded, unrecorded)

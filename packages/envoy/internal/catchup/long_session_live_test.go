@@ -41,7 +41,7 @@ func TestTheLongestSessionsContextRegistersInPartsFollowsUnfollowsAndRetires(t *
 		projects[i] = fmt.Sprintf("P%09d", i)
 	}
 	c := r.contextClient(2, longest, native.ProjectScopePerson, projects...)
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, projects)
 	if err != nil || len(parts) < 2 {
 		t.Fatalf("the authority has %d parts (%v), want more than one", len(parts), err)
 	}

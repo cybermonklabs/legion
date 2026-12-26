@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -162,65 +161,48 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 	}
 }
 
-type handlerTransport struct{ http.Handler }
-
-func (transport handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	defer req.Body.Close()
-	recorder := httptest.NewRecorder()
-	transport.ServeHTTP(recorder, req)
-	return recorder.Result(), nil
-}
-
 func TestAStalledReplaySendsWhatItHeldUpAndRecordsHowLate(t *testing.T) {
 	const secret = "stall-test-secret"
-	for _, tc := range []struct {
-		name  string
-		stall time.Duration
-		fails bool
-	}{
-		{"a stall of 300 ms", 300 * time.Millisecond, false},
-		{"a stall longer than maxLateness", maxLateness + 300*time.Millisecond, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				listener := &fakeListener{secret: secret}
-				var sent bytes.Buffer
-				out := bufio.NewWriter(&sent)
-				r := &replayer{
-					url: "http://listener.invalid", secret: secret,
-					client: &http.Client{Transport: handlerTransport{listener}}, heads: &heads{},
-					slots: make(chan struct{}, 8), out: out, counts: map[string]*classCount{},
-				}
-				r.enc = json.NewEncoder(out)
-				s := stream{name: "check_run", rate: 20, pick: func(n int) delivery {
-					if n == 3 {
-						synctest.Sleep(tc.stall)
-					}
-					return delivery{Event: "check_run", Action: "completed", Body: []byte(`{"action": "completed", "check_run": {"id": 7}}`)}
-				}}
-				c := &classCount{name: s.name, rate: s.rate, scheduled: 10}
-				r.counts[s.name] = c
-				r.schedule(t.Context(), time.Now(), s)
-				r.inflight.Wait()
-				var printed strings.Builder
-				err := r.report(&printed, []stream{s})
-
-				if c.issued != 10 || c.missed != 0 || c.answered2xx != 10 {
-					t.Fatalf("issued %d, missed %d, accepted %d; want all 10 received and accepted:\n%s", c.issued, c.missed, c.answered2xx, printed.String())
-				}
-				if c.late == 0 || c.maxLate != tc.stall {
-					t.Errorf("late %d, largest lateness %s; want the held-up sends counted late with a maximum of %s:\n%s", c.late, c.maxLate, tc.stall, printed.String())
-				}
-				if tc.fails {
-					if err == nil || !strings.Contains(err.Error(), "could not hold its rates") {
-						t.Fatalf("error %v; want the replay to fail as unable to hold its rates:\n%s", err, printed.String())
-					}
-				} else if err != nil {
-					t.Fatalf("error %v; want a successful replay:\n%s", err, printed.String())
-				}
-			})
-		})
+	listener := &fakeListener{secret: secret}
+	server := httptest.NewServer(listener)
+	defer server.Close()
+	run := func(t *testing.T, stall time.Duration) (*classCount, string, error) {
+		var sent bytes.Buffer
+		out := bufio.NewWriter(&sent)
+		r := &replayer{url: server.URL, secret: secret, client: server.Client(), heads: &heads{},
+			slots: make(chan struct{}, 8), out: out, counts: map[string]*classCount{}}
+		r.enc = json.NewEncoder(out)
+		s := stream{name: "check_run", rate: 20, pick: func(n int) delivery {
+			if n == 3 {
+				time.Sleep(stall)
+			}
+			return delivery{Event: "check_run", Action: "completed", Body: []byte(`{"action": "completed", "check_run": {"id": 7}}`)}
+		}}
+		r.counts[s.name] = &classCount{name: s.name, rate: s.rate, scheduled: 10}
+		r.schedule(context.Background(), time.Now(), s)
+		r.inflight.Wait()
+		var printed strings.Builder
+		err := r.report(&printed, []stream{s})
+		return r.counts[s.name], printed.String(), err
 	}
+	t.Run("a stall of 300 ms", func(t *testing.T) {
+		c, printed, err := run(t, 300*time.Millisecond)
+		if err != nil || c.issued != 10 || c.missed != 0 {
+			t.Fatalf("issued %d, missed %d, error %v; want all 10 sent and no error:\n%s", c.issued, c.missed, err, printed)
+		}
+		if c.late == 0 || c.maxLate < 250*time.Millisecond || c.maxLate > maxLateness {
+			t.Errorf("late %d, largest lateness %s; want the held-up sends counted late, the largest about 300 ms:\n%s", c.late, c.maxLate, printed)
+		}
+	})
+	t.Run("a stall longer than maxLateness", func(t *testing.T) {
+		c, printed, err := run(t, maxLateness+300*time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "could not hold its rates") {
+			t.Fatalf("error %v; want the replay to fail as unable to hold its rates:\n%s", err, printed)
+		}
+		if c.issued != 10 || c.missed != 0 {
+			t.Errorf("issued %d, missed %d; want every held-up send still made", c.issued, c.missed)
+		}
+	})
 }
 
 func TestTheSignatureControlBreaksOneRequestAlone(t *testing.T) {

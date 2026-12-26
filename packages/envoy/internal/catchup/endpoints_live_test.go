@@ -106,7 +106,7 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 	const sid = "ses_catchup_bodies"
 	const token = "infra"
 	const identity = "catchup-bodies"
-	ctx, err := native.ContextID(sid, native.NewContextAuthority("project", false, []string{"INFRA"}, "", 0))
+	ctx, err := native.ContextID(sid, "project", false, []string{"INFRA"})
 	if err != nil {
 		t.Fatalf("the context id of %s: %v", sid, err)
 	}

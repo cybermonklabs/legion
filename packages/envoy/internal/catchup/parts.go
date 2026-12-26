@@ -165,38 +165,39 @@ func (s *Service) manifestTexts(ctx context.Context, conn *bus.Client, sid, cid 
 	return topics, nil
 }
 
-// stagedAuthority is the authority that request's staged authority parts encode, read in order at
-// the leader: authority_missing where a part is not held, and authority_mismatch where they do not
-// hash to the context. It stores nothing: the registration's step 1 stores the authority parts,
-// whose bytes are the staged parts', since the encoding of an authority into its parts is fixed.
-func (s *Service) stagedAuthority(ctx context.Context, conn *bus.Client, sid, cid string, request native.ContextManifest) (native.ContextAuthority, error) {
+// stagedAuthority is the scope, read_only and projects that request's staged authority parts
+// encode, read in order at the leader: authority_missing where a part is not held, and
+// authority_mismatch where they do not hash to the context. It stores nothing: the registration's
+// step 1 stores the authority parts, whose bytes are the staged parts', since the encoding of an
+// authority into its parts is fixed.
+func (s *Service) stagedAuthority(ctx context.Context, conn *bus.Client, sid, cid string, request native.ContextManifest) (string, bool, []string, error) {
 	var parts [][]byte
 	// Read until the first absent part rather than allocating the untrusted manifest count.
 	for n := uint64(0); n < request.Parts; n++ {
 		key, err := native.ContextStagedKeySubject(sid, cid, request.Change, n)
 		if err != nil {
-			return native.ContextAuthority{}, err
+			return "", false, nil, err
 		}
 		msg, held, err := s.keyValue(ctx, conn, contextRecordsStream, key)
 		if err != nil {
-			return native.ContextAuthority{}, err
+			return "", false, nil, err
 		}
 		if !held {
-			return native.ContextAuthority{}, contextRule(native.ContextRefusalAuthorityMissing)
+			return "", false, nil, contextRule(native.ContextRefusalAuthorityMissing)
 		}
 		parts = append(parts, msg.Data)
 	}
-	authority, err := listenerwire.DecodeCatchupAuthorityParts(sid, cid, parts)
+	scope, readOnly, projects, err := listenerwire.DecodeCatchupAuthorityParts(sid, cid, parts)
 	if err != nil {
-		return native.ContextAuthority{}, contextRule(native.ContextRefusalAuthorityMismatch)
+		return "", false, nil, contextRule(native.ContextRefusalAuthorityMismatch)
 	}
-	return authority, nil
+	return scope, readOnly, projects, nil
 }
 
-// manifestRequest is request with the authority and topics of manifest, a registration's, read from
-// what its part requests stored (stagedAuthority, manifestTexts).
+// manifestRequest is request with the scope and topics of manifest, a registration's, read from what
+// its part requests stored (stagedAuthority, manifestTexts).
 func (s *Service) manifestRequest(ctx context.Context, conn *bus.Client, sid, cid string, request listenerwire.CatchupRegisterRequest, manifest native.ContextManifest) (listenerwire.CatchupRegisterRequest, error) {
-	authority, err := s.stagedAuthority(ctx, conn, sid, cid, manifest)
+	scope, readOnly, projects, err := s.stagedAuthority(ctx, conn, sid, cid, manifest)
 	if err != nil {
 		return request, err
 	}
@@ -204,16 +205,13 @@ func (s *Service) manifestRequest(ctx context.Context, conn *bus.Client, sid, ci
 	if err != nil {
 		return request, err
 	}
-	if err := request.SetAuthority(authority); err != nil {
-		return request, err
-	}
-	request.Topics = topics
+	request.Scope, request.ReadOnly, request.Projects, request.Topics = scope, readOnly, projects, topics
 	return request, nil
 }
 
 // contextManifest commits the change request's manifest names, the last request of a change in
 // parts. A registration's is register's, which reads its topics and authority once the class lets
-// it go on, so a manifest that meets a recovery state copies no staged part and stores no text.
+// it commit, so a manifest that meets a recovery state copies no staged part and stores no text.
 // A follow's and an unfollow's first read decides a context with no registration as unregistered
 // does, and answers a change it finds committed; a read fence that a newer head refused reads the
 // head again. A follow then reads its texts, and both commit through their step 2 (changeTopics,

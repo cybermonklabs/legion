@@ -186,6 +186,7 @@ const keptUnitGuard = 10 * time.Second
 func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) {
 	t.Parallel()
 	t.Run("a statement past its statement_timeout", func(t *testing.T) {
+		t.Parallel()
 		w := newKeptWorld(t)
 		w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'a-held-writer', 'ask', $1, 'mentions')`, w.ids.ask)
 		holder, err := w.pools[1].Begin(w.ctx)
@@ -210,6 +211,7 @@ func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) 
 		w.countOnward(worker, "once the count's lock was free")
 	})
 	t.Run("a client stall past its transaction_timeout", func(t *testing.T) {
+		t.Parallel()
 		w := newKeptWorld(t)
 		w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'a-stalled-writer', 'ask', $1, 'mentions')`, w.ids.ask)
 		worker := &KeptCounts{Pool: w.pools[0]}

@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The pinned images that the aws:Dispatch script tests load through Bazel.
+// The images aws:Dispatch's scripts run in, as the CI package holds them (.github/ci-images.yaml).
 // PgvectorImage is PostgreSQL 16.15 with pgvector, the server; PostgresClientImage is
 // postgres:16.11-alpine and AWSCLIImage the AWS CLI image, each at the digest the component's
 // containers name (requireRenderedImage holds them to it).

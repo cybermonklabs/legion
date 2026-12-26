@@ -7,7 +7,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -81,35 +80,10 @@ type registered struct {
 	err          error
 }
 
-type admissionClock struct {
-	*clocktest.Fake
-	retrying chan struct{}
-}
-
-func newAdmissionClock() *admissionClock {
-	return &admissionClock{Fake: clocktest.New(time.Now()), retrying: make(chan struct{}, 1)}
-}
-
-func (c *admissionClock) Sleep(ctx context.Context, delay time.Duration) error {
-	timer := c.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case c.retrying <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	select {
-	case <-timer.C():
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
 // startRegister runs Register for a process holding setting on a goroutine of its own, its
 // registry's timers on fake, and sends what Register returned on results. A process it admits is
 // deregistered when the test ends.
-func startRegister(t *testing.T, database *store.Store, fake *admissionClock, commit, setting string, results chan<- registered) {
+func startRegister(t *testing.T, database *store.Store, fake *clocktest.Fake, commit, setting string, results chan<- registered) {
 	t.Helper()
 	instance := instanceHolding(t, commit, setting, fake)
 	go func() {
@@ -118,33 +92,42 @@ func startRegister(t *testing.T, database *store.Store, fake *admissionClock, co
 	}()
 }
 
-// awaitTry waits for Register to return or to arm its next retry.
-// Heartbeats on the same clock arm timers but never call Sleep.
-func awaitTry(t *testing.T, fake *admissionClock, results <-chan registered) (registered, bool) {
+// awaitTry waits until the Register that sends on results has either returned, which it reports
+// with what Register returned, or armed the timer of its next try on fake. beside is how many
+// timers on fake are not that Register's: the heartbeats of registrations already admitted on it,
+// each of which keeps one tick armed. Register arms a timer of its own only between a refused try
+// and the next, so more than beside armed while it has not returned is its next try waiting on
+// fake. Register starts the heartbeat of a process it admits before it returns, and that tick can
+// be read as a next try just before what Register returned is sent; the move the caller then makes
+// fires that tick alone, and the next read finds what Register returned.
+func awaitTry(t *testing.T, fake *clocktest.Fake, beside int, results <-chan registered) (registered, bool) {
 	t.Helper()
-	ctx := testwait.Context(t)
-	select {
-	case got := <-results:
-		return got, true
-	case <-fake.retrying:
-		return registered{}, false
-	case <-ctx.Done():
-		t.Fatalf("Register neither returned nor armed its next try: %v", ctx.Err())
-		return registered{}, false
-	}
+	var got registered
+	returned := false
+	testwait.Until(t, "Register to return, or to arm its next try on the fake clock", func() (string, bool) {
+		select {
+		case got = <-results:
+			returned = true
+			return "Register returned", true
+		default:
+		}
+		armed := fake.Armed()
+		return fmt.Sprintf("Register has not returned, and %d timers are armed on the fake beside %d heartbeats: %v",
+			len(armed)-beside, beside, armed), len(armed) > beside
+	})
+	return got, returned
 }
 
-// driveRegister moves the fake one HeartbeatInterval at a time, after each
-// retry is armed, until Register returns. The refusing peer stays live by
-// the database's clock regardless of how far the fake moves.
-func driveRegister(t *testing.T, fake *admissionClock, beside int, results <-chan registered) registered {
+// driveRegister moves fake one HeartbeatInterval at a time, each move once the Register that sends
+// on results has armed its next try there (awaitTry, whose beside this is), until that Register
+// returns, and returns what it returned. The fake moves only here, and Register's wait runs on it
+// alone, so a refusing peer that is live by the database's now() stays live through the wait
+// however far the fake moves, and the wait ends at its give-up without the test waiting for it.
+func driveRegister(t *testing.T, fake *clocktest.Fake, beside int, results <-chan registered) registered {
 	t.Helper()
 	for {
-		if got, returned := awaitTry(t, fake, results); returned {
+		if got, returned := awaitTry(t, fake, beside, results); returned {
 			return got
-		}
-		if beside > 0 {
-			fake.AwaitArmed(t, "the admission retry and the other registration's heartbeat", beside+1)
 		}
 		fake.Advance(HeartbeatInterval)
 	}
@@ -254,10 +237,11 @@ func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestRegistrationWritesNothingWhileItsPreconditionFails(t *testing.T) {
-	t.Parallel()
+	setInterval(t, &HeartbeatInterval, time.Hour)
 	db := storetest.Open(t)
-	peer := mustRegisterHolding(t, db, "peer", "K1", clocktest.New(time.Now()))
+	peer := mustRegister(t, db, "peer", "K1")
 	seedEarlierDashboard(t, db, "candidate")
 	first, last := dashboardStarts(t, db, "candidate")
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -417,14 +401,15 @@ func liveProcess(t *testing.T, database *store.Store, id string) Process {
 // write, its embedder's identity, whether it stores files in a bucket and whether it reads the
 // excerpts a document owes from the document's owed row - read back as the process registered
 // them, and again after a heartbeat writes a pruned row back.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Now())
+	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
 	seedEarlierDashboard(t, database, "build-c1")
 	registration, err := Register(context.Background(), database.Pool, Instance{
 		Commit: "c1", DashboardBuild: "build-c1", SigningKeys: fingerprints(t, "K0"),
-		SchemaVersion: 3, SchemaCreatable: 2, EmbedderIdentity: "azure:example.openai.azure.com/embed", FileStore: true, Clock: fake,
+		SchemaVersion: 3, SchemaCreatable: 2, EmbedderIdentity: "azure:example.openai.azure.com/embed", FileStore: true,
 	}, nil)
 	if err != nil {
 		t.Fatalf("register: %v", err)
@@ -440,7 +425,7 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	want("the registered row", liveProcess(t, database, registration.ID))
 
 	underRegistryLock(t, database, func(tx pgx.Tx) { prunedRow(t, tx, registration.ID) })
-	requireLiveAfterHeartbeat(t, database, registration.ID, fake, "a process whose row was pruned")
+	waitForLive(t, database, registration.ID, "a process whose row was pruned")
 	want("the row written again after a prune", liveProcess(t, database, registration.ID))
 }
 
@@ -448,13 +433,14 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 // socket admission reads them, and a row written again after a prune carries the refreshed numbers
 // rather than the ones the process registered with. A refresh to the numbers it last wrote writes
 // nothing: the process's own record of its row is what it compares with, not the row.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestARefreshWritesTheSchemaNumbersTheProcessServesNow(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Now())
+	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
 	ctx := context.Background()
 	registration, err := Register(ctx, database.Pool, Instance{
-		Commit: "c1", SigningKeys: fingerprints(t, "K0"), SchemaVersion: 3, SchemaCreatable: 3, Clock: fake,
+		Commit: "c1", SigningKeys: fingerprints(t, "K0"), SchemaVersion: 3, SchemaCreatable: 3,
 	}, nil)
 	if err != nil {
 		t.Fatalf("register: %v", err)
@@ -473,7 +459,7 @@ func TestARefreshWritesTheSchemaNumbersTheProcessServesNow(t *testing.T) {
 	numbers("the row after a refresh to version 4", 4, 3)
 
 	underRegistryLock(t, database, func(tx pgx.Tx) { prunedRow(t, tx, registration.ID) })
-	requireLiveAfterHeartbeat(t, database, registration.ID, fake, "a process whose row was pruned after a refresh")
+	waitForLive(t, database, registration.ID, "a process whose row was pruned after a refresh")
 	numbers("the row written again after a prune", 4, 3)
 
 	// A refresh to the numbers it last wrote writes nothing, so a row changed behind the
@@ -548,12 +534,12 @@ func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(
 // Live is measured on the database's clock: a heartbeat 14 seconds before the database's now() is
 // live, one 16 seconds before it is not, whatever this process's clock says.
 //
-//nolint:paralleltest // the 14-second-old row has one real second to be read as live.
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock(t *testing.T) {
+	setInterval(t, &HeartbeatInterval, time.Hour)
 	database := storetest.Open(t)
-	fake := clocktest.New(time.Now())
-	fresh := mustRegisterHolding(t, database, "c1", "K0", fake)
-	stale := mustRegisterHolding(t, database, "c1", "K0", fake)
+	fresh := mustRegister(t, database, "c1", "K0")
+	stale := mustRegister(t, database, "c1", "K0")
 	ageHeartbeat(t, database, fresh.ID, 14*time.Second)
 	ageHeartbeat(t, database, stale.ID, 16*time.Second)
 
@@ -564,33 +550,36 @@ func TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock(t *testing.T
 
 // The heartbeat keeps a registered process live: a row the database dates past the live window
 // is live again within a heartbeat, since no live process disagrees with its key set.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestTheHeartbeatKeepsARegisteredProcessLive(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Now())
+	setInterval(t, &HeartbeatInterval, 100*time.Millisecond)
 	database := storetest.Open(t)
-	registration := mustRegisterHolding(t, database, "c1", "K0", fake)
+	registration := mustRegister(t, database, "c1", "K0")
 	ageHeartbeat(t, database, registration.ID, time.Hour)
 
-	requireLiveAfterHeartbeat(t, database, registration.ID, fake, "a registered process aged past the live window")
+	deadline := time.Now().Add(10 * time.Second)
+	for !slices.Contains(liveIDs(t, database), registration.ID) {
+		if time.Now().After(deadline) {
+			t.Fatal("a registered process aged past the live window was not live again within 10 s of heartbeats")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // Deregister deletes the row and the process's registration rows, its row in
 // server_process_version_forms among them, and stops the heartbeat, so the process is neither live
 // nor written again.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestDeregisterDeletesTheRow(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Now())
+	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
-	registration := mustRegisterHolding(t, database, "c1", "K0", fake)
+	registration := mustRegister(t, database, "c1", "K0")
 	if err := registration.Deregister(context.Background()); err != nil {
 		t.Fatalf("deregister: %v", err)
 	}
-	select {
-	case <-registration.stopped:
-	default:
-		t.Fatal("Deregister returned before the heartbeat stopped")
-	}
-	fake.Advance(4 * HeartbeatInterval)
+	time.Sleep(200 * time.Millisecond)
 	if rowExists(t, database, registration.ID) {
 		t.Error("the deregistered process's row is still in the registry")
 	}
@@ -608,35 +597,35 @@ func TestDeregisterDeletesTheRow(t *testing.T) {
 // The prune loop deletes the rows whose heartbeat the database dates more than ten minutes ago,
 // each with the process's registration rows, its row in server_process_version_forms among them,
 // and keeps every newer one, live or not, with its rows there.
+//
+//nolint:paralleltest // it writes the package variables HeartbeatInterval and PruneInterval (setInterval), which every registration's heartbeat and every prune loop read.
 func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
-	t.Parallel()
+	setInterval(t, &HeartbeatInterval, time.Hour)
+	setInterval(t, &PruneInterval, 200*time.Millisecond)
 	database := storetest.Open(t)
 	leases := storetest.Leases(t, database.Pool)
-	held := clocktest.New(time.Now())
-	old := mustRegisterHolding(t, database, "c1", "K0", held)
-	recent := mustRegisterHolding(t, database, "c1", "K0", held)
-	live := mustRegisterHolding(t, database, "c1", "K0", held)
+	old := mustRegister(t, database, "c1", "K0")
+	recent := mustRegister(t, database, "c1", "K0")
+	live := mustRegister(t, database, "c1", "K0")
 	ageHeartbeat(t, database, old.ID, 10*time.Minute+time.Second)
 	ageHeartbeat(t, database, recent.ID, 9*time.Minute)
 
-	fake := clocktest.New(time.Now())
-	first := fake.Now().Add(PruneInterval)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runPruneOn(ctx, database.Pool, leases, fake)
+		RunPrune(ctx, database.Pool, leases)
 	}()
 	defer func() {
 		cancel()
 		<-done
 	}()
-	wait := processWaitWithin(t, 10*time.Second)
-	fake.AwaitArmedAt(wait, "the first prune pass", first)
-	fake.Set(first)
-	fake.AwaitArmedAt(wait, "the next prune tick after the first pass", first.Add(PruneInterval))
-	if rowExists(t, database, old.ID) {
-		t.Fatal("the prune loop did not delete a row whose heartbeat is ten minutes and a second old")
+	deadline := time.Now().Add(10 * time.Second)
+	for rowExists(t, database, old.ID) {
+		if time.Now().After(deadline) {
+			t.Fatal("the prune loop did not delete a row whose heartbeat is ten minutes and a second old within 10 s")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	if processestest.ExcerptRegistrationExists(t, database, old.ID) {
 		t.Error("the prune loop left the pruned process's row in server_process_excerpts_owed_by_document")
@@ -803,7 +792,7 @@ func TestRegisterRefusesAKeySetALivePeerDoesNotShare(t *testing.T) {
 			if c.stale {
 				ageHeartbeat(t, database, peer.ID, LiveWindow+time.Second)
 			}
-			fake := newAdmissionClock()
+			fake := clocktest.New(time.Now())
 			results := make(chan registered, 1)
 			startRegister(t, database, fake, "c2", c.mine, results)
 			got := driveRegister(t, fake, 0, results)
@@ -853,7 +842,7 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 		t.Fatalf("hold the registry: %v", err)
 	}
 
-	fake := newAdmissionClock()
+	fake := clocktest.New(time.Now())
 	pending := make(chan registered, 2)
 	for _, setting := range []string{"K0", "K1"} {
 		startRegister(t, database, fake, "c1", setting, pending)
@@ -906,13 +895,14 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 	var dead string
 	underRegistryLock(t, database, func(tx pgx.Tx) { dead = livePeer(t, tx, "K9") })
 
-	fake := newAdmissionClock()
+	fake := clocktest.New(time.Now())
 	// The row was written at the database's now() just before, so its last beat stands where
 	// Register's clock starts.
 	lastBeat := fake.Now()
 	// admittedBeside reads whether the registry holds a row beside the dead one. A refused try
-	// records nothing, so a try after which Register armed another, with the
-	// dead row alone in the registry, was refused.
+	// records nothing, and a try that admits writes its row before Register starts the admitted
+	// process's heartbeat, whose first tick awaitTry can read as a next try armed: so a try after
+	// which Register armed another, with the dead row alone in the registry, was refused.
 	admittedBeside := func() bool {
 		t.Helper()
 		var rows int
@@ -924,7 +914,7 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 	}
 	results := make(chan registered, 1)
 	startRegister(t, database, fake, "c2", "K0", results)
-	if got, returned := awaitTry(t, fake, results); returned {
+	if got, returned := awaitTry(t, fake, 0, results); returned {
 		t.Fatalf("a process beside a row still live returned %v from its first try; want it refused, and waiting for the row to lapse", got.err)
 	}
 	if admittedBeside() {
@@ -940,7 +930,7 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 		// that clock is short of LiveWindow, and lapsed from the try at LiveWindow on.
 		ageHeartbeat(t, database, dead, fake.Now().Add(HeartbeatInterval).Sub(lastBeat))
 		fake.Advance(HeartbeatInterval)
-		next, returned := awaitTry(t, fake, results)
+		next, returned := awaitTry(t, fake, 0, results)
 		if returned {
 			got = next
 			break
@@ -980,7 +970,7 @@ func TestARefusalBesideAPeerThatStaysLiveStandsAfterTheWait(t *testing.T) {
 	peer := mustRegisterHolding(t, database, "c1", "K9", clocktest.New(time.Now()))
 	heartbeatADayAhead(t, database, peer.ID)
 
-	waits := newAdmissionClock()
+	waits := clocktest.New(time.Now())
 	started := waits.Now()
 	results := make(chan registered, 1)
 	startRegister(t, database, waits, "c2", "K0", results)
@@ -1132,40 +1122,15 @@ func livePeer(t *testing.T, tx pgx.Tx, setting string) string {
 	return id
 }
 
-type processWait struct {
-	testing.TB
-	end time.Time
-}
-
-func (w processWait) Deadline() (time.Time, bool) { return w.end, true }
-
-func processWaitWithin(t *testing.T, span time.Duration) testing.TB {
-	end := time.Now().Add(span)
-	if cutoff, ok := testwait.GiveUpAt(t); ok && cutoff.Before(end) {
-		end = cutoff
-	}
-	return processWait{TB: t, end: testwait.DeadlineGivingUpAt(end)}
-}
-
-func fireHeartbeat(t testing.TB, fake *clocktest.Fake) time.Time {
+// waitForLive waits up to 10 s of heartbeats for id to be live again.
+func waitForLive(t *testing.T, database *store.Store, id, what string) {
 	t.Helper()
-	tick := fake.Now().Add(HeartbeatInterval)
-	fake.AwaitArmedAt(t, "the heartbeat's tick", tick)
-	fake.Set(tick)
-	return tick.Add(HeartbeatInterval)
-}
-
-func finishHeartbeat(t testing.TB, fake *clocktest.Fake) {
-	t.Helper()
-	next := fireHeartbeat(t, fake)
-	fake.AwaitArmedAt(t, "the next tick after the heartbeat finished", next)
-}
-
-func requireLiveAfterHeartbeat(t *testing.T, database *store.Store, id string, fake *clocktest.Fake, what string) {
-	t.Helper()
-	finishHeartbeat(processWaitWithin(t, 10*time.Second), fake)
-	if !slices.Contains(liveIDs(t, database), id) {
-		t.Fatalf("%s was not live again after its heartbeat", what)
+	deadline := time.Now().Add(10 * time.Second)
+	for !slices.Contains(liveIDs(t, database), id) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s was not live again within 10 s of heartbeats", what)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -1179,18 +1144,20 @@ func requireNotLost(t *testing.T, registration *Registration, what string) {
 	}
 }
 
-// requireRefusal drives the next heartbeat and checks its refusal, its stop,
-// and that nothing made the process live again five intervals later.
-func requireRefusal(t *testing.T, database *store.Store, registration *Registration, fake *clocktest.Fake, peer, what string) {
+// requireRefusal waits for the registration's heartbeat to report a refusal naming the peer and
+// the rotation advice, then requires that, a few heartbeats later, nothing made the process live
+// again. If no refusal comes, the shared wait's failure names the live processes (liveAtGiveUp).
+func requireRefusal(t *testing.T, database *store.Store, registration *Registration, peer, what string) {
 	t.Helper()
-	fireHeartbeat(t, fake)
-	ctx := testwait.Context(t)
 	var refusal error
-	select {
-	case refusal = <-registration.Lost():
-	case <-ctx.Done():
-		t.Fatalf("%s did not report a refusal from its heartbeat: %v; live = %v", what, ctx.Err(), liveIDs(t, database))
-	}
+	testwait.Until(t, what+" to report a refusal from its heartbeat", func() (liveAtGiveUp, bool) {
+		select {
+		case refusal = <-registration.Lost():
+			return liveAtGiveUp{}, true
+		default:
+			return liveAtGiveUp{t, database}, false
+		}
+	})
 	if !errors.Is(refusal, ErrKeySetMismatch) {
 		t.Fatalf("%s reported %v, want ErrKeySetMismatch", what, refusal)
 	}
@@ -1199,18 +1166,28 @@ func requireRefusal(t *testing.T, database *store.Store, registration *Registrat
 			t.Errorf("the refusal %q does not say %q", refusal, part)
 		}
 	}
-	testwait.Receive(t, "the refused heartbeat loop to stop", registration.stopped)
-	fake.Advance(5 * HeartbeatInterval)
+	time.Sleep(5 * HeartbeatInterval)
 	if got := liveIDs(t, database); slices.Contains(got, registration.ID) || !slices.Equal(got, []string{peer}) {
 		t.Errorf("live = %v after %s was refused, want the peer %s alone", got, what, peer)
 	}
 }
 
+// liveAtGiveUp is the reading requireRefusal's wait prints when it gives up: the live processes,
+// read from the database when the failure is written (String), not at each poll.
+type liveAtGiveUp struct {
+	t        *testing.T
+	database *store.Store
+}
+
+func (l liveAtGiveUp) String() string { return fmt.Sprintf("live = %v", liveIDs(l.t, l.database)) }
+
 // A process whose heartbeat lapsed beside a process registered meanwhile with a key set it does
 // not share is refused by its next heartbeat, which reports it (Lost) and records nothing; beside a
 // process that shares its keys it rejoins, and its row is the one it registered.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestALapsedHeartbeatChecksTheKeysAgainBeforeTheProcessCountsAsLive(t *testing.T) {
-	t.Parallel()
+	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	for _, c := range []struct {
 		name, peer string
 		refused    bool
@@ -1221,23 +1198,21 @@ func TestALapsedHeartbeatChecksTheKeysAgainBeforeTheProcessCountsAsLive(t *testi
 		{name: "beside a peer in the rotation's middle", peer: "K0 K1"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			fake := clocktest.New(time.Now())
 			database := storetest.Open(t)
-			registration := mustRegisterHolding(t, database, "c1", "K1 K0", fake)
+			registration := mustRegister(t, database, "c1", "K1 K0")
 			var peer string
 			underRegistryLock(t, database, func(tx pgx.Tx) {
 				lapse(t, tx, registration.ID)
 				peer = livePeer(t, tx, c.peer)
 			})
 			if c.refused {
-				requireRefusal(t, database, registration, fake, peer, "a lapsed process beside a peer holding "+c.peer)
+				requireRefusal(t, database, registration, peer, "a lapsed process beside a peer holding "+c.peer)
 				if !rowExists(t, database, registration.ID) {
 					t.Error("the refused process's lapsed row is gone; the refusal must record nothing")
 				}
 				return
 			}
-			requireLiveAfterHeartbeat(t, database, registration.ID, fake, "a lapsed process beside a peer holding "+c.peer)
+			waitForLive(t, database, registration.ID, "a lapsed process beside a peer holding "+c.peer)
 			requireNotLost(t, registration, "a lapsed process beside a peer holding "+c.peer)
 			live, err := Live(context.Background(), database.Pool)
 			if err != nil {
@@ -1255,18 +1230,18 @@ func TestALapsedHeartbeatChecksTheKeysAgainBeforeTheProcessCountsAsLive(t *testi
 // A process whose row was pruned is written again by its next heartbeat, as it registered, when no
 // live process disagrees with its key set; beside one that does, the heartbeat reports the refusal
 // and writes nothing.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys(t *testing.T) {
-	t.Parallel()
+	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	t.Run("no live peer disagrees", func(t *testing.T) {
-		t.Parallel()
-		fake := clocktest.New(time.Now())
 		database := storetest.Open(t)
-		registration := mustRegisterHolding(t, database, "c1", "K1 K0", fake)
+		registration := mustRegister(t, database, "c1", "K1 K0")
 		underRegistryLock(t, database, func(tx pgx.Tx) {
 			prunedRow(t, tx, registration.ID)
 			livePeer(t, tx, "K0 K1")
 		})
-		requireLiveAfterHeartbeat(t, database, registration.ID, fake, "a process whose row was pruned")
+		waitForLive(t, database, registration.ID, "a process whose row was pruned")
 		requireNotLost(t, registration, "a process whose row was pruned")
 		live, err := Live(context.Background(), database.Pool)
 		if err != nil {
@@ -1280,16 +1255,14 @@ func TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys(t *testing.T
 		}
 	})
 	t.Run("a live peer does not share the keys", func(t *testing.T) {
-		t.Parallel()
-		fake := clocktest.New(time.Now())
 		database := storetest.Open(t)
-		registration := mustRegisterHolding(t, database, "c1", "K1 K0", fake)
+		registration := mustRegister(t, database, "c1", "K1 K0")
 		var peer string
 		underRegistryLock(t, database, func(tx pgx.Tx) {
 			prunedRow(t, tx, registration.ID)
 			peer = livePeer(t, tx, "K9")
 		})
-		requireRefusal(t, database, registration, fake, peer, "a process whose row was pruned, beside a peer with a key of its own")
+		requireRefusal(t, database, registration, peer, "a process whose row was pruned, beside a peer with a key of its own")
 		if rowExists(t, database, registration.ID) {
 			t.Error("the refused process's row was written again")
 		}
@@ -1302,11 +1275,12 @@ func TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys(t *testing.T
 // A live row's heartbeat stamps it and checks nothing: the keys were checked when the process
 // registered, and every process registered since checked its own against them. A peer that
 // disagrees, written past Register's check, refuses nothing while this process's row stays live.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestALiveRowsHeartbeatChecksNoPeer(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Now())
+	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
-	registration := mustRegisterHolding(t, database, "c1", "K1 K0", fake)
+	registration := mustRegister(t, database, "c1", "K1 K0")
 	underRegistryLock(t, database, func(tx pgx.Tx) { livePeer(t, tx, "K9") })
 
 	heartbeat := func() time.Time {
@@ -1319,14 +1293,16 @@ func TestALiveRowsHeartbeatChecksNoPeer(t *testing.T) {
 	}
 	// Three heartbeats stamped after the peer was written.
 	last := heartbeat()
-	wait := processWaitWithin(t, 10*time.Second)
-	for stamped := range 3 {
-		finishHeartbeat(wait, fake)
-		at := heartbeat()
-		if !at.After(last) {
-			t.Fatalf("the live process's heartbeat stamped its row %d times, want 3: heartbeat %v is not after %v", stamped, at, last)
+	deadline := time.Now().Add(10 * time.Second)
+	for stamped := 0; stamped < 3; {
+		if time.Now().After(deadline) {
+			t.Fatalf("the live process's heartbeat stamped its row %d times in 10 s, want 3", stamped)
 		}
-		last = at
+		if at := heartbeat(); at.After(last) {
+			last = at
+			stamped++
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	requireNotLost(t, registration, "a live process beside a disagreeing peer")
 }
@@ -1342,12 +1318,12 @@ func TestALiveRowsHeartbeatChecksNoPeer(t *testing.T) {
 // The interleaving is arranged, not raced for: the refresh is held inside the function that
 // reads the numbers, which it calls under the lock, and the heartbeat is started and given the
 // pool's connection before the refresh is let go.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestARefreshAndALapsedHeartbeatAtOnceBothFinish(t *testing.T) {
-	t.Parallel()
+	setInterval(t, &HeartbeatInterval, time.Hour)
 	database := storetest.Open(t)
-	gate := storetest.NewStatementGate()
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, gate, nil)}
-	registration := mustRegisterHolding(t, traced, "c1", "K0", clocktest.New(time.Now()))
+	registration := mustRegister(t, database, "c1", "K0")
 	// The heartbeat's own goroutine is stopped, so the two runs below are the only callers of
 	// the registry's pool and the test drives renew itself. Deregister stops it again, which
 	// costs nothing, and closes the pool.
@@ -1362,8 +1338,6 @@ func TestARefreshAndALapsedHeartbeatAtOnceBothFinish(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	reading, release := make(chan struct{}), make(chan struct{})
-	letGo := sync.OnceFunc(func() { close(release) })
-	defer letGo()
 	refreshed := make(chan error, 1)
 	go func() {
 		refreshed <- registration.RefreshSchema(ctx, func() (int, int) {
@@ -1372,32 +1346,17 @@ func TestARefreshAndALapsedHeartbeatAtOnceBothFinish(t *testing.T) {
 			return 7, 7
 		})
 	}()
-	select {
-	case <-reading:
-	case err := <-refreshed:
-		t.Fatalf("the refresh returned %v before reading the schema numbers", err)
-	case <-ctx.Done():
-		t.Fatalf("the refresh did not reach the schema numbers: %v", ctx.Err())
-	}
-	beganRenewal := make(chan struct{})
-	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "begin" }, func(context.Context, *pgx.Conn) {
-		close(beganRenewal)
-	})
+	<-reading
 	renewed := make(chan error, 1)
 	go func() {
 		refusal, err := registration.renew(ctx)
 		renewed <- errors.Join(refusal, err)
 	}()
-	// If the refresh doesn't already hold the connection, wait until the
-	// heartbeat takes it to begin its transaction before releasing the refresh.
-	if registration.pool.Stat().AcquiredConns() == 0 {
-		select {
-		case <-beganRenewal:
-		case <-ctx.Done():
-			t.Fatal("the registry's one connection was taken by neither run within five seconds")
-		}
-	}
-	letGo()
+	// What the heartbeat holds before it asks for the other: the pool's one connection, which
+	// it takes for its transaction. Where the refresh already holds it, this reads so at once,
+	// which is the order that cannot deadlock.
+	waitForConnectionHeld(t, registration)
+	close(release)
 
 	started := time.Now()
 	bound := time.NewTimer(time.Second)
@@ -1418,6 +1377,19 @@ func TestARefreshAndALapsedHeartbeatAtOnceBothFinish(t *testing.T) {
 	}
 	if got := liveProcess(t, database, registration.ID); got.SchemaVersion != 7 || got.SchemaCreatable != 7 {
 		t.Errorf("the row after both ran holds schema version %d and creatable %d, want 7 and 7", got.SchemaVersion, got.SchemaCreatable)
+	}
+}
+
+// waitForConnectionHeld waits until the registry's pool has its one connection out, which is
+// what renew holds from the moment its transaction begins.
+func waitForConnectionHeld(t *testing.T, registration *Registration) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for registration.pool.Stat().AcquiredConns() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the registry's one connection was taken by neither run within five seconds")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -1484,11 +1456,12 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 // server_process_version_forms, and registers it again each time it is admitted again: after its
 // heartbeat lapsed, over the row that is there, and after a prune, which deleted that row. A
 // process of an earlier build, whose registration names no such table, has no row there.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestAProcessRecordsThatItReadsDeltaRows(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Now())
+	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
-	registration := mustRegisterHolding(t, database, "c1", "K0", fake)
+	registration := mustRegister(t, database, "c1", "K0")
 	requireRegistered := func(what string) {
 		t.Helper()
 		if forms, registered := versionFormsRow(t, database, registration.ID); !registered || forms != VersionForms {
@@ -1507,7 +1480,7 @@ func TestAProcessRecordsThatItReadsDeltaRows(t *testing.T) {
 			t.Fatalf("set the lapsed process's version_forms to 0: %v", err)
 		}
 	})
-	requireLiveAfterHeartbeat(t, database, registration.ID, fake, "a lapsed process re-admitted")
+	waitForLive(t, database, registration.ID, "a lapsed process re-admitted")
 	requireNotLost(t, registration, "a lapsed process re-admitted")
 	requireRegistered("the process admitted again after its heartbeat lapsed")
 
@@ -1516,7 +1489,7 @@ func TestAProcessRecordsThatItReadsDeltaRows(t *testing.T) {
 	underRegistryLock(t, database, func(tx pgx.Tx) {
 		prunedRow(t, tx, registration.ID)
 	})
-	requireLiveAfterHeartbeat(t, database, registration.ID, fake, "a pruned process re-admitted")
+	waitForLive(t, database, registration.ID, "a pruned process re-admitted")
 	requireNotLost(t, registration, "a pruned process re-admitted")
 	requireRegistered("the process admitted again after a prune")
 

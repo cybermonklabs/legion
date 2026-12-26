@@ -8,7 +8,7 @@ fi
 case "$1" in
 run)
 	if ! command -v gotestsum >/dev/null; then
-		echo 'race-unit.sh: gotestsum is not on PATH. Install the release pinned by the gotestsum row of .github/ci-tools.yaml.' >&2
+		echo 'race-unit.sh: gotestsum is not on PATH. Use .github/actions/install-gotestsum in CI or install the release in the gotestsum row of .github/ci-tools.yaml.' >&2
 		exit 127
 	fi
 	flags=(-json -count=1)

@@ -5,15 +5,19 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 
 # Builds the documentation site (docs/site) on each push to main, and
 # publishes it to GitHub Pages, at the address .github/scripts/repo-paths.sh derives from the
-# repository this runs in. docs-site.yaml builds the site from its Bazel test outputs.
+# repository this runs in (https://cybermonklabs.github.io/legion/ today). The build is docs-site.yaml's,
+# which holds those steps once. In merge groups and trains ci.yaml's test legs run the site's
+# Bazel targets (//docs/site:typecheck and //docs/site:build); this workflow is main's half.
 #
 # A `workflow_dispatch` run starts this workflow on any branch. The build job runs as it does on
 # main, with the `upload-pages-artifact` step that no other caller of docs-site.yaml asks for, so
 # a dispatch of a branch proves that step before the merge. The deploy job runs on main alone (the
 # `ref` job's exact test of the ref), so a dispatch of a branch deploys nothing to the live site.
 #
-# A push to main needs this workflow to publish the site. The CI test job publishes no Pages site.
-# Of the pushes waiting in the group below, only the newest builds and publishes.
+# A workflow of its own, so a push to main builds and deploys the site at all: ci.yaml has no
+# `push:` trigger, and its test legs build the site without publishing it. Of the pushes
+# waiting in the group below only the newest builds, and the site loses nothing by that: each
+# build covers the whole tree, so the site still ends at the newest commit.
 #
 # The push carries no paths: list: Bazel's graph is the one record of what the site reads, so
 # the site builds on each push to main.
@@ -56,7 +60,8 @@ jobs:
     # GITHUB_TOKEN permissions, not this file's block (GitHub's reusable-workflow reference,
     # "Supported keywords for jobs that call a reusable workflow"), so the scopes docs-site.yaml
     # needs are declared here. `contents: read` is its `actions/checkout` step's, and that step
-    # is the whole of what this call asks the token for.
+    # is the whole of what this call asks the token for: every other step reads the checkout,
+    # the Actions cache or the artifact service.
     permissions:
       contents: read
     uses: ./.github/workflows/docs-site.yaml
@@ -78,8 +83,12 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
           echo "main=$main" >> "$GITHUB_OUTPUT"
 
-  # The build checks public rules without secrets. On main, this separate job checks the
-  # deployment's term list without running the site's dependencies.
+  # The built site, checked for the deployment's own term list before it deploys. docs-site.yaml's
+  # build job checks the site public-only for pull requests too, whose own workflow files can
+  # change it, so it holds no secret and checks the rules the script spells alone. This job runs on
+  # main alone, from main's workflow file, reads the list from the private-names Environment, which
+  # admits main alone, and runs main's script over the site the build job uploaded, with no
+  # dependency code.
   site_names:
     needs: [build, ref]
     if: needs.ref.outputs.main == 'true'

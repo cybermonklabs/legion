@@ -1,0 +1,12 @@
+["TestACacheFollowsARenamedDefaultBranch"]	300
+["TestACacheKeepsTheSnapshotAnEarlierReleaseRecorded"]	300
+["TestACheckOfTheWholeHistoryHoldsNoReadiness"]	300
+["TestAFailedRepackIsTriedAgainOnlyARepackEveryLater"]	300
+["TestALeftHistoryCheckIsRemovedUnderTheRootAlone"]	300
+["TestAReplacementCloneStartsItsOwnRepackClock"]	300
+["TestATarPastTheStreamBoundWaitsForAStreamToEnd"]	300
+["TestAnIssuePodTakesNothingFromAnotherRepositorysCache"]	300
+["TestCacheNarrowsAnOldFullVolumeBeforeServing"]	300
+["TestCacheRefusesToMarkACloneWhoseHeadRefIsMissing"]	300
+["TestReapExitedReapsOrphans"]	300
+["TestSignedPackFetchMatchesTar"]	300

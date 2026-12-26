@@ -1,0 +1,17 @@
+["TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot"]	120
+["TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne"]	120
+["TestANewsOnlyStartIsWeighedAgainstTheEntryOfItsOwnStep"]	120
+["TestAParallelRetroWaitsOnItsOwnRun"]	120
+["TestARetiredClaimsOwedPauseStopHoldsAndCoversTheRoundsPod"]	120
+["TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds"]	120
+["TestAWakeAfterAReleaseThatGaveUpClosesTheResumeItLeftOpenAndTakesItsOwn"]	120
+["TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder"]	120
+["TestAnOlderDispatchWithoutTheWebhookAppRouteIsNamed"]	120
+["TestAnOutboxStartTheReleaseRefusesAtTheRuntimeLogsNoError"]	120
+["TestRateReadingWritesALineForEachHeldInstallationOfARefusedList"]	120
+["TestTheDaemonClientNamesItselfToScratchDispatch"]	120
+["TestTheHeldTaskOfAnEarlierReleaseNamesNoApprovalOfTheDecisionsStepWhenItIsNarrowed"]	120
+["TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest"]	120
+["TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy"]	120
+["TestTheRepositoryCacheReachesTheSandboxRuntime"]	120
+["TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles"]	120

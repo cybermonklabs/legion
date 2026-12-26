@@ -233,7 +233,6 @@ const KINDS: Record<CatchupFieldType["of"], string> = {
   text: "catchupText",
   word: "catchupWord",
   segment: "catchupSegment",
-  context_owner: "catchupContextOwner",
   project: "catchupProject",
   repository_owner: "catchupRepositoryOwner",
   repository_name: "catchupRepositoryName",
@@ -289,7 +288,7 @@ function comment(text: string, indent = ""): string {
 }
 
 const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
-  body: "Compatibility: a field added later is optional, except a field added before any sender of the body deployed, which the body's doc names required, and a decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a later service's body.",
+  body: "Compatibility: a field added later is optional, and a decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a later service's body.",
   record:
     "Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another protocol and a field it does not know, as native's presence, position and transfer decoders do; a record that gains a field takes a new protocol version, which may require that field, since a decoder of an earlier protocol refuses the record.",
   context_value:

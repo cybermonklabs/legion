@@ -7,19 +7,19 @@ TestARoutedOwnerHandsTheDecisionHookEachSourceItsCoreDecides:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1520,6 +1520,7 @@
+@@ -1479,6 +1479,7 @@
  		before = &snapshot{state: p.core.State(), presence: p.presenceAt}
  	}
  	src.ControlStreamID = p.control
 +	p.report(src, protocol.Result{Class: cls.Class})
- 	var marked marks.Pending
- 	if cls.Class == protocol.ClassMark {
- 		marked = p.core.MarkPending(cls.Session)
-@@ -1545,7 +1546,6 @@
+ 	var result protocol.Result
+ 	var err error
+ 	if protocol.OnWriterLane(cls) {
+@@ -1500,7 +1501,6 @@
  	if !p.rebuilding && result.Class == protocol.ClassSenderNotice && result.Unreadable != nil {
  		p.refusedSenderNotices.Add(1)
  	}
 -	p.report(src, result)
- 	for _, w := range result.Writes {
- 		if w.Kind == protocol.WriteMark {
- 			p.stepMark(src, marked, w)
+ 	if result.Pending != nil {
+ 		p.held = &heldSource{src: src, before: before}
+ 		return p.resolve(ctx)

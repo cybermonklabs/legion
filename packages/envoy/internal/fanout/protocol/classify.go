@@ -23,8 +23,8 @@ const (
 	// ClassCutBarrier is the agent-input cut's barrier, which copies nothing.
 	ClassCutBarrier Class = "cut_barrier"
 	// ClassOwnRecord is a record fan-out writes itself: a copy or marker, a fence, the authority
-	// index, a key of its state bucket or liveness bucket, a wake, a readiness report or a message on
-	// an owner lane. It is never routed.
+	// index, a key of its state bucket or liveness bucket, a wake or a readiness report. It is never
+	// routed.
 	ClassOwnRecord Class = "own_record"
 	// ClassServiceRecord is another service's record that is no session's mail: a role mailbox's
 	// copy, a dead letter, a transfer key, the sync record of envoy_context_records, catch-up's
@@ -62,9 +62,6 @@ const (
 	// ClassTopic is every other notification: each registered context whose scope sees its project
 	// and whose accepted topics hold it.
 	ClassTopic Class = "topic"
-	// ClassMark is an owner's mark of a session, notifications.envoy.mark.owner.<owner>.<sid>: decided
-	// at its own position as a WriteMark, which sets its session's mark view pending.
-	ClassMark Class = "mark"
 	// ClassUnroutable is a subject no row names, or one a row names whose form it does not take:
 	// copied nowhere.
 	ClassUnroutable Class = "unroutable"
@@ -84,8 +81,7 @@ type Classification struct {
 	// for a subject of no project.
 	Project string
 	// Key is a GitHub source's or an authority change record's repository key, <owner>.<repo> in the
-	// GitHub producers' lower-case encoding, and a mark's owner and session, <owner>.<sid>, as its
-	// subject names them.
+	// GitHub producers' lower-case encoding.
 	Key string
 	// Reason is why an agent-input subject is malformed, or a row did not take a subject's form.
 	Reason string
@@ -152,16 +148,6 @@ var classRows = []classRow{
 	{native.CopyFencePrefix + ">", classOnly(ClassOwnRecord)},
 	// A partition owner's retirement requests, which catch-up reads and fan-out never copies.
 	{native.RetirePrefix + ">", classOnly(ClassOwnRecord)},
-	// An owner's marks, of the owner form alone (native.ParseMarkSubject), and the owner lanes, which
-	// fan-out answers on: its own record, never a writer's lane.
-	{native.MarkOwnerPrefix + ">", func(subject string, _ []string) Classification {
-		owner, sid, err := native.ParseMarkSubject(subject)
-		if err != nil {
-			return unroutable(err.Error())
-		}
-		return Classification{Class: ClassMark, Session: sid, Key: owner + "." + sid}
-	}},
-	{native.OwnerWakePrefix + ">", classOnly(ClassOwnRecord)},
 	{native.CatchupVisibilitySubject, classOnly(ClassServiceRecord)},
 	{native.CatchupWitnessSubject, classOnly(ClassServiceRecord)},
 	{native.DeadLetterPrefix + ">", classOnly(ClassServiceRecord)},

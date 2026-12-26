@@ -9,6 +9,8 @@ import (
 
 const Poll = pace
 
+const Margin = margin
+
 const PastTheRun = 24 * time.Hour
 
 func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read func() (T, bool)) T {

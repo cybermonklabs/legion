@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -57,11 +56,13 @@ func TestTheRepositoryCorrectionAppliesAfterEveryHigherVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	baseline := slices.DeleteFunc(all, func(migration migrations.Migration) bool {
-		return migration.Version == repositoryCorrectionVersion
-	})
-	if _, err := store.migrate(ctx, baseline); err != nil {
-		t.Fatalf("migrate the baseline without the repository correction: %v", err)
+	for _, migration := range all {
+		if migration.Version == repositoryCorrectionVersion {
+			continue
+		}
+		if _, err := store.apply(ctx, migration); err != nil {
+			t.Fatalf("apply %s before the repository correction: %v", migration.Name, err)
+		}
 	}
 	if _, err := store.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch, github_repo)
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'planning', 1, 'in_progress', 'A', 1, 'acme/widgets', 'main', 'Acme/Widgets')`); err != nil {

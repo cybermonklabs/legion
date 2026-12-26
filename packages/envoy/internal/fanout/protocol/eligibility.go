@@ -13,16 +13,12 @@ import (
 
 // Scope is a context's token answer as its context id hashes it: the canonical scope, whether it is
 // read-only or approve-only, and its projects, each once. The core holds no rule of what a scope
-// permits: it asks Config.ScopePermits at each decision. Authority is the verified decode of the
-// context's authority parts it was read from, nil where the head adapter holds none; the context
-// id is the SHA-256 of the whole authority, so it holds for its session and context id at every
-// head revision, and the mark step reads the owner and binding from it.
+// permits: it asks Config.ScopePermits at each decision.
 type Scope struct {
 	Scope       string
 	ReadOnly    bool
 	ApproveOnly bool
 	Projects    []string
-	Authority   *native.ContextAuthority
 }
 
 // VisibilityReader reads a project's visibility from Dispatch's project record: the core reads it

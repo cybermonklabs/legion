@@ -232,11 +232,6 @@ func TestEnsureKeyValueRaisesAnR1BucketToThreeCopiesChangingNothingElse(t *testi
 	if got := testnats.AwaitSettledStream(t, js, "KV_"+bucket).Config.Replicas; got != 3 {
 		t.Fatalf("bucket replicas = %d after a start at one copy, want 3", got)
 	}
-	// A member that stops first can leave a surviving replica in catch-up during shutdown.
-	// Delete this fixture bucket while the cluster still has quorum.
-	if err := js.DeleteStream("KV_"+bucket, nats.Context(testnats.Context(t))); err != nil {
-		t.Fatalf("delete the test bucket before stopping the cluster: %v", err)
-	}
 }
 
 func TestTheStreamTakesTheDeploymentsByteLimitAndKeepsADeployedOne(t *testing.T) {

@@ -198,19 +198,6 @@ func storeRequestWaitOr(bound time.Duration) time.Duration {
 	return bound
 }
 
-var sessionPullExpiresBuild string
-
-func sessionPullExpiresOptions() []bus.ConnectOption {
-	if sessionPullExpiresBuild == "" {
-		return nil
-	}
-	expires, err := time.ParseDuration(sessionPullExpiresBuild)
-	if err != nil || expires <= 0 {
-		panic("main.sessionPullExpiresBuild is " + strconv.Quote(sessionPullExpiresBuild) + ", which is no positive duration")
-	}
-	return []bus.ConnectOption{bus.WithPullExpires(expires)}
-}
-
 func warnIgnoredEnv(logger *logging.Logger, name string, reason string) {
 	value, set := os.LookupEnv(name)
 	if !set {
@@ -1443,7 +1430,6 @@ func main() {
 		os.Exit(1)
 	}
 	relays.setLog(relayLog)
-	relays.markFamilyWithheld = newMarkFamilyWithheldCounter(met)
 	var sockets *relaySockets
 	if edge != nil {
 		options := append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection())
@@ -1542,10 +1528,6 @@ func main() {
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 	}
-	markFamilies := &markFamilyCleanup{d: ready, owed: relays.markRefilters, clock: ready.clk(), logger: logger}
-	met.NewGaugeFunc(markFamiliesPrivateMetric,
-		"1 while this listener's own copy of the interests is complete and healthy, no stored interest row reaches a private mark family (notifications.envoy.mark.owner.> or notifications.envoy.ownerwake.>), and it owes no session consumer a confirmed repair of its filter; 0 otherwise. A listener without the session-consumer grant repairs nothing and reports its own view",
-		markFamilies.private)
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 
 	observeBeforeBind(stopping)
@@ -1640,8 +1622,6 @@ func main() {
 		sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), sessionConsumerSweepInterval)))
 
 	kvLoopsDone = append(kvLoopsDone, registry.StartInterestMarkerCollector(kvLoopsCtx, client.JS, 5*time.Minute))
-
-	kvLoopsDone = append(kvLoopsDone, markFamilies.start(kvLoopsCtx))
 
 	summaryCtx, summaryCancel := context.WithCancel(context.Background())
 	if ciStore != nil {

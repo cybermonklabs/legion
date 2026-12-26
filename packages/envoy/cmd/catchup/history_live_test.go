@@ -46,7 +46,7 @@ func TestTheProgramsHistoryBindingAnswersEveryNativeRegistrationUnavailable(t *t
 	var registrations []registration
 	for _, sid := range sessions {
 		for _, projects := range [][]string{{catchuptest.CopyProject}, {catchuptest.CopyProject, "OTHER"}} {
-			ctx, err := native.ContextID(sid, native.NewContextAuthority("person", false, projects, "", 0))
+			ctx, err := native.ContextID(sid, "person", false, projects)
 			if err != nil {
 				t.Fatalf("the context id: %v", err)
 			}

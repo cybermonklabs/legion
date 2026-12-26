@@ -9,8 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -25,26 +23,6 @@ import (
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
-
-func TestIntakeImageInventoryExcludesTheListener(t *testing.T) {
-	t.Parallel()
-	image, root := os.Getenv("INTAKE_IMAGE"), os.Getenv("TEST_SRCDIR")
-	if image == "" || root == "" {
-		t.Fatal("run this test with Bazel: the inventory check needs a declared image and runfiles")
-	}
-	runfile := func(name string) string {
-		value := os.Getenv(name)
-		if value == "" {
-			t.Fatalf("Bazel did not set %s", name)
-		}
-		return filepath.Join(root, value)
-	}
-	cmd := exec.CommandContext(t.Context(), "bash", runfile("INTAKE_INVENTORY_HARNESS"),
-		image, runfile("INTAKE_INVENTORY_CHECKER"), runfile("INTAKE_LISTENER"))
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("check the receiver inventory: %v\n%s", err, output)
-	}
-}
 
 func TestIntakeImageHelpDoesNotNeedServiceSettings(t *testing.T) {
 	t.Parallel()

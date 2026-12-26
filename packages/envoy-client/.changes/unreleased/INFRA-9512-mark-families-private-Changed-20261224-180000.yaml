@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  `PRIVATE_STREAM_SUBJECTS` gains the mark's two families, `notifications.envoy.mark.owner.>` and
-  `notifications.envoy.ownerwake.>`, so the client treats a topic under either as private, as the
-  listener does, which refuses to subscribe a session to one.
-time: 2026-12-24T18:00:00Z
-custom:
-    Issue: INFRA-9512

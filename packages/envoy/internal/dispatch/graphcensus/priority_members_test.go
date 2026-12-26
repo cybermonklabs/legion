@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -790,50 +789,28 @@ func holdOlderTransaction(t *testing.T, database *store.Store) pgx.Tx {
 	return tx
 }
 
-type fillWaitLog struct {
-	slog.Handler
-	line string
-	seen func()
-}
-
-func (l fillWaitLog) Handle(_ context.Context, record slog.Record) error {
-	if record.Message == l.line {
-		l.seen()
-	}
-	return nil
-}
-
-func startFillUntilWaiting(t *testing.T, fill func(context.Context) (int64, error), waitingLine, what string) (chan error, bool, error) {
+func startFillUntilWaiting(t *testing.T, fill func(context.Context) (int64, error), waitingLine, what string) (fillResult chan error, returned bool, returnedErr error) {
 	t.Helper()
-	waiting := make(chan struct{})
-	logtest.SetDefault(t, fillWaitLog{Handler: &logtest.Recorder{}, line: waitingLine, seen: sync.OnceFunc(func() { close(waiting) })})
-	fillResult := make(chan error, 1)
-	finished := make(chan struct{})
-	deadline := time.Now().Add(time.Minute)
-	if end, ok := t.Deadline(); ok {
-		if guard := end.Add(-time.Second); guard.Before(deadline) {
-			deadline = guard
-		}
-	}
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	fillResult = make(chan error, 1)
 	go func() {
-		defer close(finished)
 		_, err := fill(context.Background())
 		fillResult <- err
 	}()
-	select {
-	case <-waiting:
-		return fillResult, false, nil
-	case <-finished:
-		select {
-		case <-waiting:
-			return fillResult, false, nil
-		default:
-			return fillResult, true, <-fillResult
+	testwait.Eventually(t, what, func() bool {
+		for _, record := range records.Records() {
+			if record.Message == waitingLine {
+				return true
+			}
 		}
-	case <-timer.C:
-		t.Fatalf("timed out waiting for %s", what)
-		return nil, false, nil
-	}
+		select {
+		case returnedErr = <-fillResult:
+			returned = true
+			return true
+		default:
+			return false
+		}
+	})
+	return fillResult, returned, returnedErr
 }

@@ -258,9 +258,9 @@ esac
 	})
 }
 
-func TestNonModelToolChangeDoesNotSelectModels(t *testing.T) {
+func TestRouterOnlyInputsDoNotSelectModelLegs(t *testing.T) {
 	models := []Model{{Model: catalog()[0]}, {Model: catalog()[1]}}
-	for _, path := range []string{"bazel/change-base.sh"} {
+	for _, path := range []string{".github/scripts/edited-migrations-base.sh"} {
 		if got := Changed(t.Context(), moduleRoot(t), models, []string{path}, nil, io.Discard); len(got) != 0 {
 			t.Errorf("%s selected %v", path, got)
 		}

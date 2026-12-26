@@ -13,29 +13,7 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-func relativeToWorkingDir(t *testing.T, path string) string {
-	t.Helper()
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	wd, err = filepath.EvalSymlinks(wd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path, err = filepath.EvalSymlinks(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	relative, err := filepath.Rel(wd, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return relative
-}
-
 func TestOnReadsThePATHItIsGiven(t *testing.T) {
-	t.Parallel()
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -46,8 +24,12 @@ func TestOnReadsThePATHItIsGiven(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(bin, "dir"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	absBin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(absBin, "tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+	workdir := t.TempDir()
+	t.Chdir(workdir)
+	if err := os.MkdirAll(filepath.Join(workdir, "relative", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workdir, "relative", "bin", "tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	fifos := t.TempDir()
@@ -57,8 +39,7 @@ func TestOnReadsThePATHItIsGiven(t *testing.T) {
 	if err := os.Chmod(filepath.Join(fifos, "tool"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	relBin := relativeToWorkingDir(t, absBin)
-	searchPath := relBin + ":" + fifos + ":" + bin
+	searchPath := "relative/bin:" + fifos + ":" + bin
 	if got, ok := On(searchPath, "tool"); !ok || got != filepath.Join(bin, "tool") {
 		t.Errorf("On(tool) = %q, %t, want %s", got, ok, filepath.Join(bin, "tool"))
 	}
@@ -70,9 +51,10 @@ func TestOnReadsThePATHItIsGiven(t *testing.T) {
 	if _, ok := On("", "tool"); ok {
 		t.Error("On found tool on an empty PATH")
 	}
-	if got, ok := On(relBin, "tool"); ok {
-		t.Errorf("On(%s) = %q, %t, want none: a relative PATH element alone is skipped even though it resolves", relBin, got, ok)
+	if got, ok := On("relative/bin", "tool"); ok {
+		t.Errorf("On(relative/bin) = %q, %t, want none: a relative PATH element alone is skipped even though it resolves", got, ok)
 	}
+	absBin := filepath.Join(workdir, "relative", "bin")
 	if got, ok := On(absBin, "tool"); !ok || got != filepath.Join(absBin, "tool") {
 		t.Errorf("On(%s) = %q, %t, want %s", absBin, got, ok, filepath.Join(absBin, "tool"))
 	}
@@ -93,7 +75,6 @@ func TestOnPrefersTheFirstMatchingElement(t *testing.T) {
 }
 
 func TestOthersListsEveryExecutableOutsideOneDirectory(t *testing.T) {
-	t.Parallel()
 	own, first, second, plain := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	for _, dir := range []string{own, first, second} {
 		if err := os.WriteFile(filepath.Join(dir, "tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -107,17 +88,20 @@ func TestOthersListsEveryExecutableOutsideOneDirectory(t *testing.T) {
 	if err := os.Symlink(own, alias); err != nil {
 		t.Fatal(err)
 	}
-	relDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(relDir, "tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+	workdir := t.TempDir()
+	t.Chdir(workdir)
+	if err := os.MkdirAll(filepath.Join(workdir, "rel"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rel := relativeToWorkingDir(t, relDir)
-	found, ownAt := Others(first+"::"+alias+":"+plain+":"+own+":"+rel+":"+second, "tool", own)
+	if err := os.WriteFile(filepath.Join(workdir, "rel", "tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	found, ownAt := Others(first+"::"+alias+":"+plain+":"+own+":rel:"+second, "tool", own)
 	var got []string
 	for _, f := range found {
 		got = append(got, strconv.Itoa(f.Index)+" "+f.Path)
 	}
-	want := []string{"0 " + first + "/tool", "5 " + filepath.Join(rel, "tool"), "6 " + second + "/tool"}
+	want := []string{"0 " + first + "/tool", "5 rel/tool", "6 " + second + "/tool"}
 	if !slices.Equal(got, want) || ownAt != 2 {
 		t.Errorf("Others = %q, own at %d; want %q, own at 2", got, ownAt, want)
 	}

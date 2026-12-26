@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,26 +26,6 @@ const imageClientPort nat.Port = "4222/tcp"
 const imageConfigPath = "/etc/nats/nats-server.conf"
 
 const imageStartTries = 5
-
-// hubImageEnv names the tag under which a requires-docker target loads HubImage's pull, the entry
-// of //bazel/images:ci_nats_2_15_4_alpine in bazel/images/tags.bzl, which the target passes in env.
-const hubImageEnv = "LEGION_TEST_NATS_HUB_IMAGE"
-
-// LoadedHubImage is the image a test starts for HubImage: the tag hubImageEnv names where it is
-// set, since a target's Docker cannot pull and a loaded image records no registry digest, and
-// HubImage otherwise. It fails t on a tag that does not end in the first eight hex digits of
-// HubImage's digest, which bazel/images/tags.bzl gives a tag of another pull.
-func LoadedHubImage(t testing.TB) string {
-	t.Helper()
-	loaded := os.Getenv(hubImageEnv)
-	if loaded == "" {
-		return HubImage
-	}
-	if want := "-" + HubImage[strings.LastIndex(HubImage, ":")+1:][:8]; !strings.HasSuffix(loaded, want) {
-		t.Fatalf("%s is %s, which does not end in %s, the start of HubImage's digest: the target loads another image than HubImage (%s)", hubImageEnv, loaded, want, HubImage)
-	}
-	return loaded
-}
 
 func startImage(t testing.TB, image, config string, serverArgs []string) string {
 	t.Helper()

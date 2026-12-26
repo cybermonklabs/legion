@@ -1,7 +1,6 @@
-# The rule of each alert on the listener's registration and consumer series, on the delivery
-# probe's series and on fan-out's mark series. packages/envoy/alerts/README.md describes the
-# schema, each rule, the reason of each production value and the runbook of each mark rule;
-# github.com/sjawhar/envoy/alertrules loads this file and renders it.
+# The rule of each alert on the listener's registration and consumer series and on the delivery
+# probe's series. packages/envoy/alerts/README.md describes the schema, each rule and the reason of
+# each production value; github.com/sjawhar/envoy/alertrules loads this file and renders it.
 # A change here commits its render, delivery.rules.rendered.yaml, in the same change
 # (TestTheCommittedRenderIsAFreshRender).
 rules:
@@ -49,53 +48,3 @@ rules:
       seconds:
         value: 120
         reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.
-
-  - name: envoy_marks_copy_unhandled_hour
-    summary: A copy at a marked session, or a pending copy age read, has waited an hour unhandled, or fan-out's series of that age has gone.
-    expr: max(envoy_marks_copy_unhandled_age_seconds) > ${seconds} or max(absent_over_time(envoy_marks_copy_unhandled_age_seconds[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds[20h]))
-    for: 0s
-    owner: marks
-    params:
-      seconds:
-        value: 3600
-        reason: Fan-out wakes a marked session's owner when a copy waits and again each re-wake interval, and a running owner resumes the agent that handles it, so a copy unhandled for an hour, or a copy age read still pending an hour after its partition's activation, is an owner that is stopped or that reads its wakes and does not resume its agent (spec component 7, the unhandled-copy alert at one hour).
-
-  - name: envoy_marks_restored_untouched
-    summary: Restored mark records that no owner's mark or end has touched have stood for the restored-record window, or fan-out's series of them has gone.
-    expr: sum(envoy_marks_restored_untouched) > ${records} or max(absent_over_time(envoy_marks_restored_untouched[10m]) and on () count_over_time(envoy_marks_restored_untouched[20h]))
-    for: 60m
-    owner: marks
-    params:
-      records:
-        value: 0
-        reason: A running owner reads the restore wake within seconds, so any restored standing record that no owner's mark or end has touched for the restored-record window, the 60 minutes of the rule's for, belongs to an owner that is down or gone, or is a record whose end (b) or move back a loss of both stores lost (spec Decision 4, rule (3)); the window is a whole number of minutes, since a Cloud Monitoring PromQL condition takes its duration in minutes.
-
-  - name: envoy_marks_reconcile_held
-    summary: A reconcile hold or a held session has stood for an hour, or fan-out's series of them has gone.
-    expr: sum(envoy_marks_reconcile_held) > ${held} or sum(envoy_marks_held_sessions) > ${held} or max(absent_over_time(envoy_marks_reconcile_held[10m]) and on () count_over_time(envoy_marks_reconcile_held[20h])) or max(absent_over_time(envoy_marks_held_sessions[10m]) and on () count_over_time(envoy_marks_held_sessions[20h]))
-    for: 1h
-    owner: marks
-    params:
-      held:
-        value: 0
-        reason: While a reconcile hold or a held session stands, fan-out takes no end that it holds, so any one that has stood for the hour of the rule's for needs an operator; the copy rules have one rule for both, and either series fires it where the other is absent (spec component 7).
-
-  - name: envoy_marks_guard_failing
-    summary: A fan-out partition's start guard has refused its probe of envoy_session_marks for 5 minutes, or fan-out's series of it has gone.
-    expr: max(envoy_marks_start_guard_failing) > ${failing} or max(absent_over_time(envoy_marks_start_guard_failing[10m]) and on () count_over_time(envoy_marks_start_guard_failing[20h]))
-    for: 5m
-    owner: marks
-    params:
-      failing:
-        value: 0
-        reason: The series is 1 while a partition's start guard has its probe of envoy_session_marks refused, and the partition applies no mark meanwhile, so any partition refused for the 5 minutes of the rule's for needs an operator (spec component 7, the start guard's alert after 5 minutes).
-
-  - name: envoy_marks_fanout_lag
-    summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
-    expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m])))) > ${seconds} or max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m])))) > ${seconds} or count(count by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h]))) < max(last_over_time(envoy_marks_partitions_configured[24h])) or absent_over_time(envoy_fanout_partition_lag_seconds[24h])
-    for: 0s
-    owner: marks
-    params:
-      seconds:
-        value: 172800
-        reason: 48 hours, so that an operator can act before catch-up's keep of a retired context's head, 72 to 74 hours, runs out, after which an own-retirement end (c) that fan-out has not reached will not apply and its mark stands (R5, R18).

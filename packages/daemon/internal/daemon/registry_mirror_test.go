@@ -33,63 +33,45 @@ func newRegistryListener(t *testing.T) *registryListener {
 	t.Helper()
 	l := &registryListener{}
 	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if l.serveRegistryWrite(w, r) {
-			return
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/legion/agents/sessions/"):
+			var entry listenerwire.LegionAgentEntry
+			if err := json.Unmarshal(body, &entry); err != nil {
+				http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+				return
+			}
+			l.mu.Lock()
+			l.entries = append(l.entries, entry)
+			l.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(entry)
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/legion/agents":
+			var batch listenerwire.LegionAgentBatch
+			if err := json.Unmarshal(body, &batch); err != nil {
+				http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+				return
+			}
+			l.mu.Lock()
+			l.entries = append(l.entries, batch.Entries...)
+			l.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(batch)
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/legion/projects/"):
+			var beat listenerwire.LegionProjectRequest
+			if err := json.Unmarshal(body, &beat); err != nil {
+				http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+				return
+			}
+			l.mu.Lock()
+			l.beats = append(l.beats, beat)
+			l.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(beat)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "no holder for role " + strings.TrimPrefix(r.URL.Path, "/v1/roles/"), "reason": "unclaimed"})
 		}
-		w.WriteHeader(http.StatusNotFound)
-		_ = json.NewEncoder(w).Encode(map[string]any{"error": "no holder for role " + strings.TrimPrefix(r.URL.Path, "/v1/roles/"), "reason": "unclaimed"})
 	}))
 	t.Cleanup(l.Close)
 	return l
-}
-
-func (l *registryListener) serveRegistryWrite(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodPut {
-		return false
-	}
-	var stored any
-	switch {
-	case strings.HasPrefix(r.URL.Path, "/v1/legion/agents/sessions/"):
-		var entry listenerwire.LegionAgentEntry
-		if !decodeRegistryWrite(w, r, &entry) {
-			return true
-		}
-		l.mu.Lock()
-		l.entries = append(l.entries, entry)
-		l.mu.Unlock()
-		stored = entry
-	case r.URL.Path == "/v1/legion/agents":
-		var batch listenerwire.LegionAgentBatch
-		if !decodeRegistryWrite(w, r, &batch) {
-			return true
-		}
-		l.mu.Lock()
-		l.entries = append(l.entries, batch.Entries...)
-		l.mu.Unlock()
-		stored = batch
-	case strings.HasPrefix(r.URL.Path, "/v1/legion/projects/"):
-		var beat listenerwire.LegionProjectRequest
-		if !decodeRegistryWrite(w, r, &beat) {
-			return true
-		}
-		l.mu.Lock()
-		l.beats = append(l.beats, beat)
-		l.mu.Unlock()
-		stored = beat
-	default:
-		return false
-	}
-	_ = json.NewEncoder(w).Encode(stored)
-	return true
-}
-
-func decodeRegistryWrite(w http.ResponseWriter, r *http.Request, record any) bool {
-	body, _ := io.ReadAll(r.Body)
-	if err := json.Unmarshal(body, record); err != nil {
-		http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
-		return false
-	}
-	return true
 }
 
 func (l *registryListener) entryOf(session string) (listenerwire.LegionAgentEntry, bool) {

@@ -313,12 +313,7 @@ func startAtBranch(run func(args ...string) (string, error), jj, workspace, book
 	if _, err := run(append(fetch, "--ignore-working-copy", startFetchKeeps, "-R", workspace)...); err != nil {
 		return StartedAt{}, err
 	}
-	listRows := func() (string, error) {
-		return listBookmarkRows(func(template string) (string, error) {
-			return run(jj, "bookmark", "list", "--all-remotes", exactName(bookmark), "-T", template, "--ignore-working-copy", "--color=never", "-R", workspace)
-		})
-	}
-	printed, err := listRows()
+	printed, err := run(jj, "bookmark", "list", "--all-remotes", exactName(bookmark), "-T", bookmarkRowTemplate, "--ignore-working-copy", "--color=never", "-R", workspace)
 	if err != nil {
 		return StartedAt{}, err
 	}
@@ -330,7 +325,7 @@ func startAtBranch(run func(args ...string) (string, error), jj, workspace, book
 		if _, err := run(jj, "bookmark", "track", originRow(bookmark), "--ignore-working-copy", "--color=never", "-R", workspace); err != nil {
 			return StartedAt{}, err
 		}
-		printed, err = listRows()
+		printed, err = run(jj, "bookmark", "list", "--all-remotes", exactName(bookmark), "-T", bookmarkRowTemplate, "--ignore-working-copy", "--color=never", "-R", workspace)
 		if err != nil {
 			return StartedAt{}, err
 		}

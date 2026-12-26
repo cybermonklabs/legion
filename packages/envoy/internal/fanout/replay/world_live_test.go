@@ -84,7 +84,7 @@ func topicOf(topic string) string {
 // contextID is the id of model context c.
 func contextID(t testing.TB, c string) string {
 	t.Helper()
-	ctx, err := native.ContextID(sessionOf[c], native.NewContextAuthority(native.ProjectScopePerson, false, projectsOf[c], "", 0))
+	ctx, err := native.ContextID(sessionOf[c], native.ProjectScopePerson, false, projectsOf[c])
 	if err != nil {
 		t.Fatalf("the id of context %s: %v", c, err)
 	}

@@ -8,10 +8,6 @@ export CLICKHOUSE_ACCESS="$dir/access/"
 export CLICKHOUSE_KEEPER_LOG="$dir/keeper/log"
 export CLICKHOUSE_KEEPER_SNAPSHOTS="$dir/keeper/snapshots"
 mkdir -p "$dir/config.d" "$dir/users.d"
-if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
-  cp -RL "$runfiles/$CLICKHOUSE_STATE/." "$dir/"
-  chmod -R u+w "$dir"
-fi
 cp "$runfiles/$CLICKHOUSE_CONFIG" "$dir/config.xml"
 cp "$runfiles/$CLICKHOUSE_BASE_USERS" "$dir/users.xml"
 cp "$runfiles/$CLICKHOUSE_FIXTURE_CONFIG" "$dir/config.d/legion.xml"

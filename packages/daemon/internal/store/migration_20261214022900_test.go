@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -25,11 +24,13 @@ func TestTheCarriedTaskComesEmptyAndItsWayBackLetsItComeAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	baseline := slices.DeleteFunc(all, func(migration migrations.Migration) bool {
-		return migration.Version == carriedTaskVersion
-	})
-	if _, err := st.migrate(ctx, baseline); err != nil {
-		t.Fatalf("migrate the baseline without the carried-task migration: %v", err)
+	for _, migration := range all {
+		if migration.Version == carriedTaskVersion {
+			continue
+		}
+		if _, err := st.apply(ctx, migration); err != nil {
+			t.Fatalf("apply %s without the carried-task migration: %v", migration.Name, err)
+		}
 	}
 	exec := func(statement string, args ...any) {
 		t.Helper()

@@ -97,7 +97,7 @@ func newClosingCase(t *testing.T) *closingCase {
 	r := newRig(t, rigConfig{storeRoom: 8 << 20})
 	cc := &closingCase{t: t, r: r, identity: r.writer.MailboxIdentity(), passes: &passesApplied{}}
 	register := func(projects ...string) *client {
-		ctx, err := native.ContextID(rigSession, native.NewContextAuthority(native.ProjectScopePublic, false, projects, "", 0))
+		ctx, err := native.ContextID(rigSession, native.ProjectScopePublic, false, projects)
 		if err != nil {
 			t.Fatalf("the context id of a context listing %v: %v", projects, err)
 		}

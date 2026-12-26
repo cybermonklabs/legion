@@ -201,7 +201,7 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 				return
 			}
 			_ = command.Process.Kill()
-			timer := time.NewTimer(testwait.CleanupShare())
+			timer := time.NewTimer(testwait.CleanupShare)
 			defer timer.Stop()
 			select {
 			case <-ran:

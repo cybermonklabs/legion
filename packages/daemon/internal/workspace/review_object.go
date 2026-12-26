@@ -66,7 +66,6 @@ type reviewObjectStore struct {
 	shallow  string
 	objects  string
 	repo     ghrepo.Repository
-	limits   reviewBounds
 
 	verified    map[string]bool
 	commits     map[string]reviewCommit
@@ -127,7 +126,6 @@ func newReviewStore(ctx context.Context, run Runner, root string) (*reviewObject
 	}
 	store := &reviewObjectStore{
 		run: run, metadata: metadata, shallow: filepath.Join(metadata, "shallow"),
-		limits:   reviewLimits,
 		verified: make(map[string]bool), commits: make(map[string]reviewCommit),
 	}
 	if _, err := store.gitOK(ctx, store.own(), "", "init", "--quiet", "--bare", "--template=", "--object-format=sha1", metadata); err != nil {
@@ -225,7 +223,7 @@ func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids 
 	}
 	for start := 0; start < len(oids); {
 		end, chunkBytes := start, int64(0)
-		for end < len(oids) && end-start < reviewChunkObjects && (end == start || sizes[end] <= store.limits.objectBytes-chunkBytes) {
+		for end < len(oids) && end-start < reviewChunkObjects && (end == start || sizes[end] <= reviewLimits.objectBytes-chunkBytes) {
 			chunkBytes += sizes[end]
 			end++
 		}
@@ -276,20 +274,20 @@ func (store *reviewObjectStore) sizes(ctx context.Context, kind string, oids []s
 		if err != nil || size < 0 {
 			return nil, &reviewObjectError{kind, oid, fmt.Errorf("unexpected object size %q", fields[2])}
 		}
-		if size > store.limits.objectBytes {
-			return nil, &reviewObjectError{kind, oid, reviewTooLarge(fmt.Sprintf("its %d bytes", size), store.limits.objectBytes, "bytes")}
+		if size > reviewLimits.objectBytes {
+			return nil, &reviewObjectError{kind, oid, reviewTooLarge(fmt.Sprintf("its %d bytes", size), reviewLimits.objectBytes, "bytes")}
 		}
-		if size > store.limits.readBytes-total {
-			return nil, reviewTooLarge("the object bytes this read verifies", store.limits.readBytes, "bytes")
+		if size > reviewLimits.readBytes-total {
+			return nil, reviewTooLarge("the object bytes this read verifies", reviewLimits.readBytes, "bytes")
 		}
 		sizes[i] = size
 		total += size
 	}
-	if store.readObjects+len(oids) > store.limits.readObjects {
-		return nil, reviewTooLarge("the objects this read verifies", int64(store.limits.readObjects), "objects")
+	if store.readObjects+len(oids) > reviewLimits.readObjects {
+		return nil, reviewTooLarge("the objects this read verifies", int64(reviewLimits.readObjects), "objects")
 	}
-	if total > store.limits.readBytes-store.readBytes {
-		return nil, reviewTooLarge("the object bytes this read verifies", store.limits.readBytes, "bytes")
+	if total > reviewLimits.readBytes-store.readBytes {
+		return nil, reviewTooLarge("the object bytes this read verifies", reviewLimits.readBytes, "bytes")
 	}
 	store.readObjects += len(oids)
 	store.readBytes += total

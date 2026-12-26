@@ -52,7 +52,6 @@ func (g *rigGitHubCore) registerRoutes(routes *http.ServeMux, repo string) {
 	routes.HandleFunc("PATCH "+repo+"/git/refs/heads/{branch...}", g.updateRef)
 	routes.HandleFunc("POST "+repo+"/git/refs", g.createRef)
 	routes.HandleFunc("GET "+repo+"/collaborators/{user}/permission", g.permission)
-	routes.HandleFunc("GET "+repo+"/actions/workflows/{workflow}", g.workflow)
 	routes.HandleFunc("/", g.noRoute)
 }
 
@@ -81,21 +80,6 @@ func (g *rigGitHubCore) write(w http.ResponseWriter, status int, body any) {
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(encoded)
-}
-
-// rigWorkflows are the workflow files of the rig's repository: the ones the rigs' delivery
-// settings name, which Dispatch reads from GitHub before it saves them.
-var rigWorkflows = []string{".github/workflows/ci.yaml", ".github/workflows/deploy.yaml"}
-
-func (g *rigGitHubCore) workflow(w http.ResponseWriter, r *http.Request) {
-	path := r.PathValue("workflow")
-	for i, held := range rigWorkflows {
-		if path == held {
-			g.write(w, http.StatusOK, map[string]any{"id": i + 1, "path": held, "state": "active"})
-			return
-		}
-	}
-	g.noRoute(w, r)
 }
 
 func (g *rigGitHubCore) noRoute(w http.ResponseWriter, r *http.Request) {

@@ -72,7 +72,7 @@ type lostContext struct {
 
 func (r *keyReads) lostContext(t *testing.T, sid, subject string, mark func(*listenerwire.CatchupContextHead)) lostContext {
 	t.Helper()
-	ctx, err := native.ContextID(sid, native.NewContextAuthority(testScope.Scope, testScope.ReadOnly, testScope.Projects, "", 0))
+	ctx, err := native.ContextID(sid, testScope.Scope, testScope.ReadOnly, testScope.Projects)
 	if err != nil {
 		t.Fatalf("the context id of %s: %v", sid, err)
 	}

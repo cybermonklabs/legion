@@ -894,10 +894,10 @@ func (r *Router) routed(seq uint64, partitions []uint32) {
 
 // concerns are the partitions src concerns, in ascending order: a context head's session's,
 // which the index of contexts takes first; every partition for an authority change or pass record;
-// the session's for direct mail, an agent input, a sender notice, a merge-state copy or an owner's
-// mark; each partition with a registered context whose topics hold a topic's or a repository
-// event's subject (protocol.TopicHolds); and none for any other source. Whether a context's scope
-// permits a copy, or a cut or the authority withholds it, the owner's core decides.
+// the session's for direct mail, an agent input, a sender notice or a merge-state copy; each
+// partition with a registered context whose topics hold a topic's or a repository event's subject
+// (protocol.TopicHolds); and none for any other source. Whether a context's scope permits a copy,
+// or a cut or the authority withholds it, the owner's core decides.
 func (r *Router) concerns(ctx context.Context, src protocol.Source) ([]uint32, error) {
 	cls := protocol.Classify(src.Subject)
 	switch cls.Class {
@@ -912,7 +912,7 @@ func (r *Router) concerns(ctx context.Context, src protocol.Source) ([]uint32, e
 			all[p] = uint32(p)
 		}
 		return all, nil
-	case protocol.ClassDirect, protocol.ClassProjectlessDirect, protocol.ClassAgentInput, protocol.ClassSenderNotice, protocol.ClassMergeState, protocol.ClassMark:
+	case protocol.ClassDirect, protocol.ClassProjectlessDirect, protocol.ClassAgentInput, protocol.ClassSenderNotice, protocol.ClassMergeState:
 		return []uint32{native.FanoutPartition(cls.Session, r.cfg.Partitions)}, nil
 	case protocol.ClassTopic, protocol.ClassGitHub:
 		var out []uint32

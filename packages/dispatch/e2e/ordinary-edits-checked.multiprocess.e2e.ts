@@ -155,10 +155,7 @@ async function storedBlock(artifactId: string, blockId: string) {
 }
 
 async function editKind(browser: Browser, kind: string): Promise<string[]> {
-  const issue = await kindIssue(browser, kind, {
-    project: "ORDINARY",
-    title: `Ordinary edits of ${kind}`,
-  });
+  const issue = await kindIssue(kind, { project: "ORDINARY", title: `Ordinary edits of ${kind}` });
   const id = issue.primary_artifact_id;
   const body = `Edit the ${kind} body.`;
   const a = await openOn(browser, "a", issue.key, body, { clock: true });
@@ -341,7 +338,7 @@ test.beforeEach(async () => {
   expect(reset.status, "POST /_proxy/reset").toBe(204);
 });
 
-// SLOW(>=2s): eleven documents, each edited by two pages on two processes through up to eight
+// SLOW(>=2s): nine documents, each edited by two pages on two processes through up to eight
 test("each kind the manifest reads takes typing, a paste, inserted and deleted blocks and undo from a page on each process: each edit is stored and reaches the other page, and no page closes", async ({
   browser,
 }, testInfo) => {

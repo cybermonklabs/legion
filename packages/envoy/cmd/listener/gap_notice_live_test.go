@@ -4,13 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,8 +23,6 @@ import (
 type pacedBeat struct {
 	mu    sync.Mutex
 	beats map[string]pacedRegistration
-	done  chan struct{}
-	end   func()
 }
 
 type pacedRegistration struct {
@@ -37,15 +32,12 @@ type pacedRegistration struct {
 
 func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 	t.Helper()
+	b := &pacedBeat{beats: map[string]pacedRegistration{}}
 	ctx, stop := context.WithCancel(testwait.Context(t))
-	b := &pacedBeat{beats: map[string]pacedRegistration{}, done: make(chan struct{})}
-	b.end = sync.OnceFunc(func() {
-		stop()
-		testwait.Receive(t, "the paced heartbeats to end", b.done)
-	})
 	client := newListenerTestHTTPClient(t)
+	done := make(chan struct{})
 	go func() {
-		defer close(b.done)
+		defer close(done)
 		ticker := time.NewTicker(period)
 		defer ticker.Stop()
 		for {
@@ -63,55 +55,11 @@ func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 			b.mu.Unlock()
 		}
 	}()
-	t.Cleanup(b.end)
-	return b
-}
-
-// endFirst ends the beat before each cleanup that t holds now, such as the stop of a listener started
-// after the beat, which would otherwise run first while the beat still posts to that listener.
-func (b *pacedBeat) endFirst(t *testing.T) {
-	t.Cleanup(b.end)
-}
-
-// A paced beat still running when a listener started after it stops posts to that listener while it
-// stops, and reports the answer as a failure, as the outcomes rig's beat did at its cleanup to the
-// listeners its later steps start. endFirst, called for such a listener, ends the beat before that
-// listener's stop. The listener here is a server whose stop refuses each post from then on and holds
-// until the beat's second post since, which the beat sends only after it handled the first, or its
-// end, whichever comes first, so a beat that still runs in the stop is caught every time. Control: an
-// endFirst that registers nothing leaves the beat running in the stop, and the beat reports the
-// refused post.
-func TestAPacedBeatEndsBeforeTheStopOfAListenerStartedAfterIt(t *testing.T) {
-	t.Parallel()
-	beat := startPacedBeat(t, 10*time.Millisecond)
-	stopping, secondRefused := make(chan struct{}), make(chan struct{})
-	answered := make(chan struct{}, 1)
-	var refusals atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-stopping:
-			if refusals.Add(1) == 2 {
-				close(secondRefused)
-			}
-			http.Error(w, "the listener is stopping", http.StatusServiceUnavailable)
-		default:
-			select {
-			case answered <- struct{}{}:
-			default:
-			}
-		}
-	}))
 	t.Cleanup(func() {
-		close(stopping)
-		select {
-		case <-secondRefused:
-		case <-beat.done:
-		}
-		server.Close()
+		stop()
+		testwait.Receive(t, "the paced heartbeats to end", done)
 	})
-	beat.endFirst(t)
-	beat.set("ses_paced_beat", server.Listener.Addr().(*net.TCPAddr).Port, consumerRegistration("ses_paced_beat", "epoch-1"))
-	testwait.Receive(t, "the paced beat's first answered post", answered)
+	return b
 }
 
 func (b *pacedBeat) set(sessionID string, port int, body string) {
@@ -184,24 +132,7 @@ func stepPresence(t *testing.T, control *listenertest.Control) {
 	})
 }
 
-const gapRecordAge = 15 * time.Second
-
-func provisionRecordAge(t *testing.T, uri string, age time.Duration) {
-	t.Helper()
-	listenertest.Provision(t, uri, nil)
-	conn := testnats.Connect(t, uri)
-	defer conn.Close()
-	js, err := conn.JetStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, err := js.StreamInfo("KV_" + bus.SessionBucket)
-	if err != nil {
-		t.Fatalf("read the session bucket's stream: %v", err)
-	}
-	info.Config.MaxAge, info.Config.Duplicates = age, min(info.Config.Duplicates, age)
-	testnats.UpdateStream(t, js, info.Config)
-}
+const gapRecordAge = 2 * time.Minute
 
 const gapCompleted = 2
 
@@ -327,29 +258,13 @@ func gapAway(t *testing.T, control *listenertest.Control, publisher *bus.Client,
 	}
 }
 
-func startGapListener(t *testing.T) (string, *listenertest.Listener, *bus.Client, *pacedBeat) {
-	t.Helper()
-	_, uri := testnats.Start(t)
-	provisionRecordAge(t, uri, gapRecordAge)
-	listener := startMoveListener(t, uri, "gap-notices", false,
-		bus.SessionMaxAgeEnvVar+"="+gapRecordAge.String(),
-		"ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL="+reapWiringSweepInterval(t).String())
-	return uri, listener, connectPublisher(t, uri), startPacedBeat(t, gapRecordAge/5)
-}
-
-func gapPresenceCycle(t *testing.T, listener *listenertest.Listener) {
-	t.Helper()
-	stepPresence(t, listener.Control)
-	if removed := processSeries(t, listener, expirySeries(expiryStreamRemoved)); removed != 0 {
-		t.Errorf("the removed messages counted %g stream_removed expiries, want none", removed)
-	}
-}
-
-// G1, G2, G4 and G6 run on one listener of the observation build and one NATS server, each case
-// with a session of its own. Each session completes two messages, so its consumer's floor is above
-// 0, then its heartbeats stop and its record lapses out of the short-lived bucket while the
-// listener runs: the relay ends (session_gone) and the consumer stays. The messages then owed are
-// stored among messages on another subject, laid out so:
+// G1 to G6 run on one listener of the observation build and one NATS server, each case with a
+// session of its own, in two waves that share the stream. Each session completes two messages,
+// so its consumer's floor is above 0, then its heartbeats stop and its record lapses out of the
+// short-lived bucket while the listener runs: the relay ends (session_gone) and the consumer
+// stays. The messages then owed are stored among messages on another subject.
+//
+// The first wave is G1, G2, G4 and G6, laid out so:
 //
 //	G1 a1, G2 b1, G6 f1, f2 | G1 a2, G2 b2, G4 d1, d2, d3
 //	purged up to P          | kept, but G4's d2, deleted alone
@@ -358,20 +273,35 @@ func gapPresenceCycle(t *testing.T, listener *listenertest.Listener) {
 // to P then stores every consumer's floor at the stream's first sequence less 1, and G1, G2 and
 // G6 come back.
 //
+// The second wave, G3 and G5, registers only after that purge, so no purge reaches its sessions
+// or the messages they complete. Once their records lapse, c1 and e1 are stored, then c2 and e2.
+// DeleteMsg removes every sequence from the stream's first through e1, their completed messages
+// among them, fewer than 50 beyond the floor each consumer reports (so the server's own
+// correction of a floor 50 behind does not apply), which leaves each floor below the stream's
+// first sequence less 1; then G3 and G5 come back.
+//
 // Each case records its answer's delivery.gap, its first frame's Envoy-Gap and the gap count's
 // growth apart; then one presence cycle runs on the controlled clock, and no removed message
 // counts a stream_removed expiry.
-func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHasForAPurgeAndAnInteriorDeletion(t *testing.T) {
+func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas(t *testing.T) {
 	t.Parallel()
-	uri, listener, publisher, beat := startGapListener(t)
+	_, uri := testnats.Start(t)
+	listener := startMoveListener(t, uri, "gap-notices", false,
+		bus.SessionMaxAgeEnvVar+"="+gapRecordAge.String(),
+		"ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL="+reapWiringSweepInterval(t).String())
+	control := listener.Control
+	publisher := connectPublisher(t, uri)
 	g1 := &gapCase{name: "G1, a purged prefix and a resume point", id: "ses_gap_g1", resume: true, answer: true, count: 1}
 	g2 := &gapCase{name: "G2, a purged prefix and no resume point", id: "ses_gap_g2"}
+	g3 := &gapCase{name: "G3, deletes and no resume point", id: "ses_gap_g3", frame: true, count: 1}
 	g4 := &gapCase{name: "G4, an unframed interior deletion", id: "ses_gap_g4", resume: true}
+	g5 := &gapCase{name: "G5, deletes and a resume point", id: "ses_gap_g5", resume: true, answer: true, frame: true, count: 1}
 	g6 := &gapCase{name: "G6, one notice for one resume point", id: "ses_gap_g6", resume: true, answer: true, count: 1}
+	beat := startPacedBeat(t, gapRecordAge/5)
 	bystander := contracts.LegacyAgentSubject(gapBystander)
 
 	streamID := gapSetUp(t, listener, uri, publisher, beat, g1, g2, g4, g6)
-	gapAway(t, listener.Control, publisher, beat, g1, g2, g4, g6)
+	gapAway(t, control, publisher, beat, g1, g2, g4, g6)
 	g1.owe(t, publisher, "a1", false)
 	storeFor(t, publisher, bystander, "bystander 1")
 	g2.owe(t, publisher, "b1", false)
@@ -417,34 +347,11 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHasForAPurgeAndAnInteri
 	g6.answer, g6.count = false, 0
 	g6.comesBack(t, listener, uri, streamID)
 
-	gapPresenceCycle(t, listener)
-	if frames := g6.standIn.Frames(); frames != 0 {
-		t.Errorf("G6's session was sent %d frames, want none: the purge removed every message owed to it", frames)
+	gapSetUp(t, listener, uri, publisher, beat, g3, g5)
+	if g3.setup < purgeTo || g5.setup < purgeTo {
+		t.Fatalf("UNKNOWN: G3's and G5's completed messages from %d and %d are not after the purge up to %d", g3.setup, g5.setup, purgeTo)
 	}
-}
-
-// G3 and G5 run on one listener of the observation build and one NATS server that no purge
-// reaches, each case with a session of its own. Each session completes two messages, so its
-// consumer's floor is above 0, then its heartbeats stop and its record lapses out of the
-// short-lived bucket while the listener runs: the relay ends (session_gone) and the consumer
-// stays. Then c1 and e1 are stored among messages on another subject, then c2 and e2.
-// DeleteMsg removes every sequence from the stream's first through e1, their completed messages
-// among them, fewer than 50 beyond the floor each consumer reports (so the server's own
-// correction of a floor 50 behind does not apply), which leaves each floor below the stream's
-// first sequence less 1; then G3 and G5 come back.
-//
-// Each case records its answer's delivery.gap, its first frame's Envoy-Gap and the gap count's
-// growth apart; then one presence cycle runs on the controlled clock, and no removed message
-// counts a stream_removed expiry.
-func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHasForDeletesPastTheFloor(t *testing.T) {
-	t.Parallel()
-	uri, listener, publisher, beat := startGapListener(t)
-	g3 := &gapCase{name: "G3, deletes and no resume point", id: "ses_gap_g3", frame: true, count: 1}
-	g5 := &gapCase{name: "G5, deletes and a resume point", id: "ses_gap_g5", resume: true, answer: true, frame: true, count: 1}
-	bystander := contracts.LegacyAgentSubject(gapBystander)
-
-	streamID := gapSetUp(t, listener, uri, publisher, beat, g3, g5)
-	gapAway(t, listener.Control, publisher, beat, g3, g5)
+	gapAway(t, control, publisher, beat, g3, g5)
 	g3.owe(t, publisher, "c1", false)
 	storeFor(t, publisher, bystander, "bystander 5")
 	deleteThrough := g5.owe(t, publisher, "e1", false)
@@ -460,6 +367,9 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHasForDeletesPastTheFlo
 		}
 	}
 	for seq := from; seq <= deleteThrough; seq++ {
+		if seq == interior {
+			continue
+		}
 		if err := publisher.JS().DeleteMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t))); err != nil {
 			t.Fatalf("delete the message at %d: %v", seq, err)
 		}
@@ -473,5 +383,11 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHasForDeletesPastTheFlo
 	g3.comesBack(t, listener, uri, streamID)
 	g5.comesBack(t, listener, uri, streamID)
 
-	gapPresenceCycle(t, listener)
+	stepPresence(t, control)
+	if removed := processSeries(t, listener, expirySeries(expiryStreamRemoved)); removed != 0 {
+		t.Errorf("the removed messages counted %g stream_removed expiries, want none", removed)
+	}
+	if frames := g6.standIn.Frames(); frames != 0 {
+		t.Errorf("G6's session was sent %d frames, want none: the purge removed every message owed to it", frames)
+	}
 }

@@ -57,7 +57,7 @@ func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the transfer key subject: %v", err)
 	}
-	ctx, err := native.ContextID(sid, native.NewContextAuthority(native.ProjectScopePerson, false, []string{"INFRA"}, "", 0))
+	ctx, err := native.ContextID(sid, native.ProjectScopePerson, false, []string{"INFRA"})
 	if err != nil {
 		t.Fatalf("the context id: %v", err)
 	}

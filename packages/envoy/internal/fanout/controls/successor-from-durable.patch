@@ -2,18 +2,18 @@ Control successor-from-durable of fanout-v-ops-replay: a successor whose checkpo
 reader's position goes on from the reader durable's own position rather than resetting it to the
 checkpoint, so it misses the writes its predecessor took and never committed (p1).
 It must fail TestASuccessorResetsBothReadersToTheCheckpointAndTakesBothWrites in both arms:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 170s -run '^TestASuccessorResetsBothReadersToTheCheckpointAndTakesBothWrites$' ./internal/fanout/scan/ ./internal/fanout/router/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestASuccessorResetsBothReadersToTheCheckpointAndTakesBothWrites$' ./internal/fanout/scan/ ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/store/readers.go
 +++ b/packages/envoy/internal/fanout/store/readers.go
-@@ -182,7 +182,9 @@
- 		start: start, restarted: restarted, identity: status.ID, from: from, replayFrom: replayFrom, at: cmp.Or(replayFrom, from) - 1, maxAge: status.MaxAge,
+@@ -151,7 +151,9 @@
+ 		start: start, restarted: restarted, identity: status.ID, from: from, at: from - 1,
  		checkAt: o.clock.Now().Add(bucketCheckEvery), stop: make(chan struct{}),
  	}
--	if err := r.reset(ctx, cmp.Or(replayFrom, from)); err != nil {
+-	if err := r.reset(ctx, from); err != nil {
 +	if delivered := consumer.CachedInfo().Delivered; recorded.StreamID == status.ID { // Control successor-from-durable: under a checkpoint the reader goes on from the durable's own position.
 +		r.from, r.at, r.delivered = delivered.Stream+1, delivered.Stream, delivered.Consumer // Control successor-from-durable: no reset to the checkpoint.
-+	} else if err := r.reset(ctx, cmp.Or(replayFrom, from)); err != nil { // Control successor-from-durable: the reset only with no checkpoint.
++	} else if err := r.reset(ctx, from); err != nil { // Control successor-from-durable: the reset only with no checkpoint.
  		return nil, err
  	}
  	return r, nil

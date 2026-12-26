@@ -16,7 +16,6 @@ from pathlib import Path
 from bazel_patterns import RuleGraph, flag_value, path_of, values
 from casecap.graph import (
     HEADER,
-    case_owners,
     compact,
     env_of,
     fragment_text,
@@ -327,10 +326,6 @@ def census(args):
     rigs = json.loads(args.go_rigs.read_text()) if args.go_rigs else {}
     probe_env = json.loads(args.bun_env.read_text()) if args.bun_env else {}
     fixtures = rig_binaries(graph)
-    owners = case_owners(graph)
-    shards = collections.defaultdict(list)
-    for shard, owner in owners.items():
-        shards[owner].append(shard)
     go, bun, errors = {}, {}, []
     args.reports.mkdir(parents=True, exist_ok=True)
     with args.output.open("w") as out:
@@ -338,7 +333,7 @@ def census(args):
             if requested and label not in requested:
                 continue
             ceiling = min(caps[budget.timeout], budget.deadline or caps[budget.timeout])
-            if ceiling <= 60 or label in fixtures or label in owners:
+            if ceiling <= 60 or label in fixtures:
                 continue
             chain = route(graph, label)
             is_bun = bun_route(graph, chain) is not None
@@ -350,19 +345,12 @@ def census(args):
                             for rig in rigs[label]
                         ]
                     else:
-                        requests = (
-                            []
+                        request = (
+                            None
                             if is_bun
-                            else [
-                                request
-                                for member in (label, *sorted(shards[label]))
-                                if (
-                                    request := go_request(
-                                        graph, member, route(graph, member), args.arch
-                                    )
-                                )
-                            ]
+                            else go_request(graph, label, chain, args.arch)
                         )
+                        requests = [request] if request else []
                     if requests:
                         go[label] = (ceiling, requests)
                 except (KeyError, ValueError) as error:
@@ -414,8 +402,7 @@ def census(args):
                 result.stdout.rstrip("\n").split("\n") if result.stdout else ()
             )
             for label, (cap, requests) in go.items():
-                names = (name for _ in requests for name in json.loads(next(results)))
-                cases = [[name] for name in dict.fromkeys(names)]
+                cases = [[name] for _ in requests for name in json.loads(next(results))]
                 out.write(compact([label, "go", cap, cases]) + "\n")
             if next(results, None) is not None:
                 raise ValueError("Go census returned unexpected extra output")

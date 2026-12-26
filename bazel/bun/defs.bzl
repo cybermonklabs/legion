@@ -32,8 +32,8 @@ their build copy.
 
 A test with `tools` (bazel/tools/defs.bzl's TOOLS) runs the runner under
 //bazel/tools:with-tools.sh, which puts each declared tool first on PATH and sets its variables to
-absolute paths before the runner copies anything. The macros declare tar when the runner stages
-a copy with exclusions (including case-cap files) or extracts the install archive.
+absolute paths before the runner copies anything. A test that needs tar for the copy or to
+extract the install archive declares it too.
 A test with `services` (bazel/go/services.bzl) is built by
 bazel/sh/defs.bzl's service_runner_test, as harness_test's are: the public rules_itest
 service_test (or a timed_service_test around `<name>_service`, with a deadline) of `<name>_inner`,
@@ -236,7 +236,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
 
-    if not checkout and "tar" not in tools and (junit or store_in_copy or overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
+    if not checkout and "tar" not in tools and (store_in_copy or overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
         tools = tools + ["tar"]
     if junit:
         for key in ["LEGION_CASE_CAPS", "LEGION_CASE_CAP_TARGET"]:
@@ -254,7 +254,6 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     if not install:
         tags.append("bun-no-install")
     run_directory = (directory if directory != None else native.package_name()) or "."
-
     # The manifest of the directory the command runs in, where it is one of the install's.
     manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
     install_file = _INSTALL_ARCHIVE if store_in_copy else _INSTALL_MEMBERS
@@ -450,7 +449,6 @@ def bun_script_test(
         overlay = None,
         tools = [],
         images = [],
-        git_index = None,
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -472,16 +470,15 @@ def bun_script_test(
         browser spec group's inputs, packages/dispatch/e2e/import-closure.bzl), copied onto the
         copy's root in place of the directory itself; it joins data.
       tools: names of bazel/tools/defs.bzl's TOOLS the step runs, as bun_test's.
-      images: the registered Docker image loaders of the containers the step starts, with the
-        tag requires-docker, as in bun_test.
-      git_index: index the declared source files in the copy for a script that runs git ls-files.
+      images: the oci_load targets (bazel/images) of the containers the step starts, with the tag
+        requires-docker, as bun_test's.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, git_index = git_index, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, **kwargs)
 
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}

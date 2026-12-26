@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 )
 
@@ -27,46 +26,6 @@ type MarksHooks struct {
 	// BeforeStoredTime runs before the stored-time read of seq (Partition.StoredTimeAt): an error
 	// fails the read.
 	BeforeStoredTime func(ctx context.Context, partition uint32, seq uint64) error
-	// BeforeMarkDecision runs in a mark's job before it decides the mark of session sid, which
-	// waits until it returns while the partition and the loop go on.
-	BeforeMarkDecision func(sid string)
-	// HoldViews runs on the partition's goroutine before it serves the marks loop's views hand-off.
-	HoldViews func(partition uint32)
-	// MarkWakeDecided takes each marked session's wake the core decides (protocol.WriteMarkWake),
-	// and changes nothing.
-	MarkWakeDecided func(w protocol.Write)
-	// ProjectWakeDecided takes each project wake (protocol.WriteWake) a decided source owes, which
-	// stays on its project path and never reaches an owner lane, and changes nothing.
-	ProjectWakeDecided func(w protocol.Write)
-	// MarkStore wraps the partition's marks store adapter, for a test's fake answers.
-	MarkStore func(partition uint32, s MarkStore) MarkStore
-	// BeforeAnsweredWalk runs in the ends step immediately before each listing of the partition's
-	// answered keys, initial true for the walk at the start or takeover, which comes before any end
-	// is answered.
-	BeforeAnsweredWalk func(partition uint32, initial bool)
-	// BeforeTakeoverEndC runs in the ends step once at the start or takeover, before it derives
-	// each marked session's end (c).
-	BeforeTakeoverEndC func(partition uint32)
-	// BeforeTombstonePurge runs in the ends step after it read session sid's tombstone, past its
-	// keep, and before it purges it at that read's revision.
-	BeforeTombstonePurge func(sid string)
-	// AtZeroStep runs in partition 0's tasks immediately before each of its steps, step one of
-	// "wake-key-create", "restore-wake", "flag-clear", "marks-reconciled" and "ends-identity", which
-	// waits until it returns, for a crash or a second owner's race at that step.
-	AtZeroStep func(step string)
-	// BeforeMarkcopyListing runs in the reconcile before its listing of the partition's markcopy.*
-	// keys returns, which waits until it returns.
-	BeforeMarkcopyListing func()
-	// BeforeReconcileSession runs in the reconcile after that listing and before it sends the read
-	// of listed session sid's keys, so before it settles the session's copy.
-	BeforeReconcileSession func(sid string)
-	// ReconcileSettled runs once the reconcile has settled listed session sid: its skip, write-back
-	// or forward write done.
-	ReconcileSettled func(sid string)
-	// BeforeCreateMarkheld runs in the reconcile before its create of session sid's markheld.<sid>,
-	// which comes before that of held.<sid>, and BeforeCreateHeld between the two creates.
-	BeforeCreateMarkheld func(sid string)
-	BeforeCreateHeld     func(sid string)
 }
 
 // OwedOutcome is what a read of a partition's oldest owed source found.
@@ -170,7 +129,7 @@ func (p *Partition) oldestOwed(ctx context.Context) (bus.StreamStatus, uint64, b
 		}
 		status = &read
 	}
-	seq, owed, err := store.OldestOwedSeq(p.owedCheckpoint(), *status, func(seq uint64) store.SeqState {
+	seq, owed, err := store.OldestOwedSeq(p.checkpoint, *status, func(seq uint64) store.SeqState {
 		msg, err := p.client.NextBySubject(ctx, bus.Stream, ">", seq)
 		switch {
 		case err != nil:
@@ -210,11 +169,9 @@ func (p *Partition) readOwedIfDue(ctx context.Context, now time.Time) {
 		return
 	}
 	p.owedAt = now.Add(p.lagReadEvery())
-	read, err := p.ReadOwedNow(ctx)
-	if err != nil {
+	if _, err := p.ReadOwedNow(ctx); err != nil {
 		p.log.Warn("the owner could not read its oldest owed source; the partition lag is unknown until a read answers", "error", err)
 	}
-	p.moveFrontier(ctx, read, err)
 }
 
 func (p *Partition) lagReadEvery() time.Duration {

@@ -21,6 +21,8 @@ exports_files(
 exports_files(
     ["gofmt-check.sh"],
     visibility = [
+        "//.github/actions:__pkg__",
+        "//.github/actions/setup-bazel:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy/checks/gofmt:__pkg__",
         "//packages/envoy/infra/scripts:__pkg__",
@@ -31,26 +33,8 @@ exports_files(
 )
 
 exports_files(
-    [
-        "go-vet-tool.sh",
-        "go_build_tags.py",
-        "go_name_lists.py",
-    ],
-    visibility = ["//visibility:public"],
-)
-
-# keep
-tool_harness_test(
-    name = "go_name_lists_test",
-    size = "small",
-    src = "go-name-lists.test.sh",
-    data = [
-        "go_build_tags.py",
-        "go_name_lists.py",
-        "//bazel:bazel_patterns.py",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = ["go"],
+    ["defs.bzl"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 alias(
@@ -63,6 +47,7 @@ alias(
     visibility = ["//visibility:public"],
 )
 
+# Race builds omit !race test declarations that Envoy's rules inspect in the non-race vet.
 config_setting(
     name = "race",
     flag_values = {"@rules_go//go/config:race": "true"},
@@ -70,7 +55,6 @@ config_setting(
 
 _COMMON_VET = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS] + [
     "//packages/envoy/testwait/analyzer",
-    "//packages/daemon/internal/daemon/barriercensus",
     "//packages/daemon/internal/platform/pg/gatewalk",
 ]
 
@@ -182,10 +166,12 @@ go_sdk_command(
     name = "test2json",
     command = "cmd/test2json",
     visibility = [
+        "//.github/scripts:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//tools/bazelci/cmd/ci-test-results:__pkg__",
     ],
 )
 

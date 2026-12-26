@@ -22,7 +22,6 @@ WEB_READS = WEB_WIDE_READS | {
     "../test-fixtures/src/remove-trees.ts": [],
     "../test-fixtures/src/row-clock.ts": [],
     "../test-fixtures/src/temporary-directories.ts": [],
-    "../test-fixtures/src/timer-record.ts": [],
     "web/src/__tests__/pmdoc-fixtures.ts": [
         _PMDOC + "fixtures.json",
         _PMDOC + "task-form-live.json",
@@ -36,15 +35,10 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/doc/decision-blocks.test.ts": ["../contracts/fixtures/decision-blocks/"],
     "web/src/features/inbox/AskCard.test.tsx": ["../contracts/fixtures/decision-blocks/"],
     "web/src/features/inbox/inbox-counts.test.ts": [_API + "inbox-counts.json"],
-    "web/src/features/issue-page/plan-filter/gantt-chart.test.ts": [
-        "web/src/features/issue-page/plan-filter/plan-chart-fixture.json",
-        "web/src/features/issue-page/plan-filter/steps-fixtures/",
-    ],
     "web/src/features/issue-page/words-scroll-fixtures.ts": _STYLES,
     "web/src/features/issue/parent-status/status-change-fixtures.ts": [_API + "status-change/"],
     "web/src/features/issue/useIssueDrafts.exploration.test.ts": [],
     "web/src/features/push/browser-push.ts": ["web/public/push-label.js"],
-    "web/src/features/refs/code-highlighting-engines.test.ts": ["web/src/features/refs/__fixtures__/code/"],
     "web/src/features/refs/head-refs.test.ts": ["../envoy/internal/dispatch/text/testdata/head-refs.json"],
     "web/src/fonts/inter/subset-script.ts": ["web/src/fonts/inter/subset.sh"],
     "web/src/fonts/inter/subset.test.ts": _STYLES,

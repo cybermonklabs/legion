@@ -148,8 +148,6 @@ func (p *Partition) Turn(ctx context.Context) error {
 	if err := p.stopped(ctx); err != nil {
 		return err
 	}
-	p.serveMarks()
-	p.observeFrontier(ctx)
 	if err := p.recoverAfterHold(ctx); err != nil {
 		return err
 	}
@@ -212,35 +210,28 @@ func (p *Partition) CommitThrough(ctx context.Context, through uint64) error {
 }
 
 // CheckAbsence is the owner's check of absence at now on its stream-time clock, which Run makes
-// once each checkpoint interval: it serves the marks loop's views hand-off, applies the presence
-// its reader read and has the core weigh each context's absence (store.PresenceReader.CheckAbsence),
-// gives the core its marked contexts' handled positions and oldest waiting copies (readAges), and
-// acts on what the core owes by kind (dispatchAbsence): it requests the retirement of each context
-// absent for the core's bound (Config.AbsenceBound, protocol.AbsenceLimit by default), naming the
-// revision of the head the core applied for it (store.Owner.RequestRetirement). Fan-out writes no
-// retirement commit: catch-up commits one while the head key still holds that revision. The owner's
-// retirement requests whose answer did not come, and those stored whose retirement has not landed,
-// it resolves at most hourly
+// once each checkpoint interval: it applies the presence its reader read and has the core weigh
+// each context's absence (store.PresenceReader.CheckAbsence), then requests the retirement of
+// each context absent for protocol.AbsenceLimit, naming the revision of the head the core applied
+// for it (store.Owner.RequestRetirement). Fan-out writes no retirement commit: catch-up commits
+// one while the head key still holds that revision. The owner's retirement requests whose answer
+// did not come, and those stored whose retirement has not landed, it resolves at most hourly
 // (store.Owner.ResolveRetirements), and requests again each the resolution answers. A request the
 // owner could not store, a full stream's refusal among the causes, is requested again at the next
-// check. Each is requested again only while the core still owes it (dispatchAbsence), and an
-// absence request of a session whose view is pending (SetPending) at each check until one after
-// EndPending. The core's state holds from then on each presence the reader took, which the next
-// checkpoint names (Partition.presenceAt).
+// check. Each is requested again only while the core still owes it
+// (protocol.Partition.RetirementOwed): the context registered at that revision, and no presence of
+// its session since. A request of a session whose view is pending (SetPending) is requested again
+// at each check until one after EndPending. The core's state holds from then on each presence the
+// reader took, which the next checkpoint names (Partition.presenceAt).
 func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 	if !p.started {
 		return errNotStarted
 	}
-	p.serveMarks()
-	p.observeFrontier(ctx)
-	p.marks.loadViews(ctx)
 	owed, err := p.presence.CheckAbsence(ctx, p.core, now)
 	if err != nil {
 		return err
 	}
 	p.presenceAt = p.presence.Applied()
-	p.readAges(ctx)
-	p.noteCopyAges()
 	again, err := p.owner.ResolveRetirements(ctx, now)
 	if err != nil {
 		if stop := p.stopped(ctx); stop != nil {
@@ -248,5 +239,24 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 		}
 		p.log.Warn("the owner could not resolve its kept retirement requests; it resolves them again at its next check", "error", err)
 	}
-	return p.dispatchAbsence(ctx, now, owed, again)
+	requests := append(append(p.retirements, owed...), again...)
+	p.retirements = nil
+	for _, w := range requests {
+		if !p.core.RetirementOwed(w.Session, w.Context, w.Revision) {
+			continue
+		}
+		if _, pending := p.pending[w.Session]; pending {
+			p.retirements = append(p.retirements, w)
+			continue
+		}
+		if _, err := p.owner.RequestRetirement(ctx, w.Session, w.Context, w.Revision); err != nil {
+			if stop := p.stopped(ctx); stop != nil {
+				return stop
+			}
+			p.log.Warn("the owner could not store a retirement request; it requests it again at its next check",
+				"session", w.Session, "context", w.Context, "revision", w.Revision, "error", err)
+			p.retirements = append(p.retirements, w)
+		}
+	}
+	return nil
 }

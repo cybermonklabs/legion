@@ -81,7 +81,6 @@ func TestTheAbsenceClockDecidesEachCase(t *testing.T) {
 	}
 	rows := []struct {
 		name string
-		cfg  protocol.Config
 		ops  []func(*absenceRun)
 		want []string
 	}{
@@ -141,17 +140,11 @@ func TestTheAbsenceClockDecidesEachCase(t *testing.T) {
 				register(0), retire(1), tail, tick(1), tick(200),
 			},
 		},
-		{
-			name: "a configured bound of 3 seconds owes the retirement at that bound and not before",
-			cfg:  protocol.Config{AbsenceBound: 3 * time.Second},
-			ops:  []func(*absenceRun){register(0), presence(0), tail, tick(0), tick(2.9 / 3600), tick(3.0 / 3600), tick(1)},
-			want: []string{timeAndSeq(3.0/3600, 1)},
-		},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				run := &absenceRun{t: t, p: onePartition(t, row.cfg), h: newContext(t, sid, ctx, scope("INFRA"))}
+				run := &absenceRun{t: t, p: onePartition(t, protocol.Config{}), h: newContext(t, sid, ctx, scope("INFRA"))}
 				for _, op := range row.ops {
 					op(run)
 				}
@@ -221,8 +214,7 @@ func timeAndSeq(h float64, seq uint64) string {
 
 // A copy to a session that has had no presence for 60 seconds owes one wake of that session, after
 // the source's copies, on the lane of each project its copies carry; a session present within the
-// 60 seconds owes none. A marked session's copy owes its project wake as ever and a mark wake
-// beside it: every mark wake carries its payload, and no project wake does.
+// 60 seconds owes none.
 func TestACopyToASessionWithNoPresenceForSixtySecondsOwesOneWake(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := onePartition(t, protocol.Config{})
@@ -230,31 +222,14 @@ func TestACopyToASessionWithNoPresenceForSixtySecondsOwesOneWake(t *testing.T) {
 		step(t, p, registration(t, 1, "ses_a", ctxID(1), scope("INFRA"), "notifications.dispatch.>"))
 		step(t, p, registration(t, 2, "ses_a", ctxID(2), scope("INFRA", "LEGION"), "notifications.dispatch.>"))
 		step(t, p, registration(t, 3, "ses_b", ctxID(3), scope("INFRA", "LEGION")))
-		setMarked(t, p, "ses_b", protocol.Standing{Record: markRecord(1, 1, 9, at(0))})
 		p.Presence("ses_a", at(100))
 		p.PresenceTailRead()
 
-		markWakes := 0
-		payloads := func(writes []protocol.Write) {
-			t.Helper()
-			for _, w := range writes {
-				switch {
-				case w.Kind == protocol.WriteMarkWake && w.MarkWake == nil:
-					t.Errorf("a mark wake carries no payload: %+v", w)
-				case w.Kind == protocol.WriteMarkWake:
-					markWakes++
-				case w.MarkWake != nil:
-					t.Errorf("a %s write carries a mark wake's payload: %+v", w.Kind, w)
-				}
-			}
-		}
 		present := step(t, p, source(10, topic, at(159)))
-		payloads(present.Writes)
 		if wakes := writesOf(present.Writes, protocol.WriteWake); len(wakes) != 0 {
 			t.Fatalf("a copy 59 s after the session's presence owes wakes %+v, want none", wakes)
 		}
 		absent := step(t, p, source(11, topic, at(160)))
-		payloads(absent.Writes)
 		wakes := writesOf(absent.Writes, protocol.WriteWake)
 		if len(wakes) != 1 || wakes[0].Session != "ses_a" || !slices.Equal(wakes[0].Projects, []string{"INFRA"}) {
 			t.Fatalf("two copies 60 s after the session's presence owe wakes %+v, want one of ses_a on INFRA's lane", wakes)
@@ -263,13 +238,9 @@ func TestACopyToASessionWithNoPresenceForSixtySecondsOwesOneWake(t *testing.T) {
 			t.Errorf("the wake is owed before the copies: %+v", absent.Writes)
 		}
 		never := step(t, p, source(12, contracts.AgentSubject(contracts.NoProject, "ses_b"), at(161)))
-		payloads(never.Writes)
 		wakes = writesOf(never.Writes, protocol.WriteWake)
 		if len(wakes) != 1 || wakes[0].Session != "ses_b" || !slices.Equal(wakes[0].Projects, []string{"INFRA", "LEGION"}) {
 			t.Fatalf("a project-less copy to a session never present owes wakes %+v, want one of ses_b on each project's lane", wakes)
-		}
-		if markWakes != 1 {
-			t.Errorf("the copies owe %d mark wakes, want one, of marked ses_b", markWakes)
 		}
 	})
 }

@@ -15,7 +15,6 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/fanout/marksobject"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/serviceboot"
@@ -36,11 +35,6 @@ const (
 	HolderSetting = "ENVOY_FANOUT_HOLDER"
 	// MarksSetting is whether fan-out keeps the session marks.
 	MarksSetting = "ENVOY_FANOUT_MARKS"
-	// MarksOnObjectSetting names the stack's marks-on object (marksobject.ParseSetting).
-	MarksOnObjectSetting = "ENVOY_MARKS_ON_OBJECT"
-	// OwnerLanesSetting is the owner tokens whose marks fan-out takes, each owner with a lane of its
-	// own (scan.MarksLoopConfig.OwnerLanes).
-	OwnerLanesSetting = "ENVOY_FANOUT_OWNER_LANES"
 	// SourceCheckSetting is whether each owner's core checks the publisher each envelope names
 	// against the contracts' lane table before it copies a source (scan.Config.SourceCheck).
 	SourceCheckSetting = "ENVOY_FANOUT_SOURCE_CHECK"
@@ -93,9 +87,7 @@ func Settings() []serviceboot.Setting {
 		{Name: CredentialsFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a user nkey seed", Required: "always", Description: "fan-out's storage identity"},
 		{Name: HTTPPortSetting, Type: "port", Default: strconv.Itoa(defaultHTTPPort), RuleText: "1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 		{Name: HolderSetting, Type: "string", Default: "none", RuleText: "nonempty, no white space", Required: "always", Description: "the replica's name, its pod's, the holder of its owner records"},
-		{Name: MarksSetting, Type: "word", Default: off, RuleText: off + " or " + on, Description: "whether each owner applies a new mark; the mark work goes on either way once wake-key reads"},
-		{Name: MarksOnObjectSetting, Type: "object", Default: "unset, a failed read", RuleText: marksobject.SettingNone + " or gs://<bucket>/<name>; empty or unset is a failed read, under which no mark applies", Description: "the stack's marks-on object, which fan-out reads before it takes envoy_fanout's mark-family keys as its own"},
-		{Name: OwnerLanesSetting, Type: "list", Default: "empty, every mark refused off", RuleText: fmt.Sprintf("comma-separated owner tokens, each 1 to %d bytes of [a-z0-9-]", native.MarkOwnerMaxBytes), Description: "the owners whose marks fan-out applies, each on an account of its own that imports its notifications.envoy.mark.owner.<owner>.* subjects"},
+		{Name: MarksSetting, Type: "word", Default: off, RuleText: off + "; " + on + " is refused, since this release carries no mark work", Description: "whether fan-out keeps the session marks"},
 		{Name: SourceCheckSetting, Type: "word", Default: off, RuleText: off + " or " + on, Description: "whether each owner's core withholds a source whose envelope names a publisher the contracts' lane table refuses on its subject"},
 		{Name: PartitionsSetting, Type: "integer", Default: "none", RuleText: fmt.Sprintf("whole number from 1 to %d", listenerwire.FanoutMaxPartitions), Required: "always", Description: "the partition count"},
 		{Name: BatchSetting, Type: "integer", Default: "none", RuleText: "whole number, at least 1", Required: "always", Description: "the most decided sources each partition holds above its committed checkpoint at once"},
@@ -128,12 +120,6 @@ type Values struct {
 	// AgentInputAfter is the agent-input cut; nil routes no agent-input source.
 	AgentInputAfter *protocol.Position
 	DrainLimit      time.Duration
-	Marks           bool
-	// MarksOnObject is the marks-on object's setting as written, "" for a failed read
-	// (marksobject.New).
-	MarksOnObject string
-	// OwnerLanes are the owner tokens whose marks fan-out applies, none for every mark refused off.
-	OwnerLanes []string
 }
 
 // ReadSettings takes fan-out's settings from environ, the process environment as os.Environ writes
@@ -181,22 +167,8 @@ func ReadSettings(environ []string) (Values, error) {
 	if strings.ContainsFunc(v.Holder, unicode.IsSpace) {
 		return Values{}, fmt.Errorf("invalid %s %q: want a name with no white space", HolderSetting, v.Holder)
 	}
-	if raw, ok := set[MarksSetting]; ok {
-		switch raw {
-		case on:
-			v.Marks = true
-		case off:
-		default:
-			return Values{}, fmt.Errorf("invalid %s %q: want %s or %s", MarksSetting, raw, off, on)
-		}
-	}
-	if v.MarksOnObject = set[MarksOnObjectSetting]; v.MarksOnObject != "" {
-		if _, err := marksobject.ParseSetting(v.MarksOnObject); err != nil {
-			return Values{}, fmt.Errorf("invalid %s %q: want %s or gs://<bucket>/<name>", MarksOnObjectSetting, v.MarksOnObject, marksobject.SettingNone)
-		}
-	}
-	if v.OwnerLanes, err = readOwnerLanes(set[OwnerLanesSetting]); err != nil {
-		return Values{}, err
+	if raw, ok := set[MarksSetting]; ok && raw != off {
+		return Values{}, fmt.Errorf("invalid %s %q: want %s, since this release carries no mark work", MarksSetting, raw, off)
 	}
 	if raw, ok := set[SourceCheckSetting]; ok {
 		switch raw {
@@ -365,23 +337,6 @@ func readProjects(set map[string]string) ([]string, error) {
 			ProjectsSetting, len(projects), listenerwire.FanoutWakeProjectsMax)
 	}
 	return projects, nil
-}
-
-var ownerToken = regexp.MustCompile(fmt.Sprintf(`^[a-z0-9-]{1,%d}$`, native.MarkOwnerMaxBytes))
-
-// readOwnerLanes reads raw, the value of OwnerLanesSetting: none where it is empty, and otherwise
-// each comma-separated entry an owner token, the mark subject's <owner>.
-func readOwnerLanes(raw string) ([]string, error) {
-	if raw == "" {
-		return nil, nil
-	}
-	owners := strings.Split(raw, ",")
-	for i, owner := range owners {
-		if !ownerToken.MatchString(owner) {
-			return nil, fmt.Errorf("invalid %s entry %d %q: want 1 to %d bytes of [a-z0-9-]", OwnerLanesSetting, i+1, owner, native.MarkOwnerMaxBytes)
-		}
-	}
-	return owners, nil
 }
 
 // readPosition reads raw, the value of AgentInputAfterSetting, as <source stream id>:<sequence>.

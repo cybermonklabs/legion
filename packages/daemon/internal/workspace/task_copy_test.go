@@ -3,7 +3,6 @@ package workspace
 import (
 	"context"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -11,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -502,24 +500,13 @@ const (
 	helperHoldCheckoutEnv = "LEGION_TEST_TASK_COPY_HOLD_CHECKOUT"
 )
 
-type helperRun struct {
-	log, release, issue string
-	letGoOnce           func() error
-}
+type helperRun struct{ log, release, issue string }
 
 func newHelperRun(t *testing.T, issue string) helperRun {
 	t.Helper()
 	scratch := t.TempDir()
 	h := helperRun{log: filepath.Join(scratch, "log"), release: filepath.Join(scratch, "release"), issue: issue}
-	if err := unix.Mkfifo(h.release, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	held, err := os.OpenFile(h.release, os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.letGoOnce = sync.OnceValue(held.Close)
-	t.Cleanup(func() { _ = h.letGoOnce() })
+	t.Cleanup(func() { _ = os.WriteFile(h.release, nil, 0o600) })
 	return h
 }
 
@@ -555,7 +542,7 @@ func (h helperRun) lines(t *testing.T) []string {
 
 func (h helperRun) letGo(t *testing.T) {
 	t.Helper()
-	if err := h.letGoOnce(); err != nil {
+	if err := os.WriteFile(h.release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -855,24 +842,22 @@ func (p prunedWorkingCopy) requireOnItsRewrittenCommit(t *testing.T) {
 	if diff := strings.TrimSpace(runSetup(t, p.dir, "jj", "diff", "-r", "@", "--summary", "--ignore-working-copy")); diff != "A change.txt" {
 		t.Errorf("the working copy's @ changes %q, want its change alone, A change.txt", diff)
 	}
-	// The restore writes the Git HEAD jj's view records for the workspace (p.head, recordedGitHead),
-	// and the jj command above updates the stale working copy onto its rebased change. jj 0.46 left
-	// Git HEAD where the restore wrote it. jj 0.48 exports Git HEAD when it imports and snapshots a
-	// colocated working copy (jj ef15b1280, "cli: don't export Git HEAD and refs from non-head
-	// operations"), so Git HEAD ends at @-, main@origin, not at the parent the rebase moved off.
-	if git := strings.TrimSpace(runSetup(t, p.dir, "git", "rev-parse", "HEAD")); git != p.base {
-		t.Errorf("git HEAD in the restored working copy = %s, want its @-, main@origin %s, which jj exports once the working copy is updated (it stood at %s before the prune)", git, p.base, p.head)
+	if git := strings.TrimSpace(runSetup(t, p.dir, "git", "rev-parse", "HEAD")); git != p.head {
+		t.Errorf("git HEAD in the restored working copy = %s, want %s, where jj left it and its view records it", git, p.head)
 	}
 }
 
 func TestHelperProvision(t *testing.T) {
-	t.Parallel()
 	role := os.Getenv(helperRoleEnv)
 	if role == "" {
 		t.Skip("the child process of the rows of task_copy_test.go that start processes")
 	}
-	env := merge(os.Environ(), fixtureenv.Home(os.Getenv(helperHomeEnv)))
-	env = merge(env, []string{"JJ_USER=Legion test", "JJ_EMAIL=legion-test@example.invalid"})
+	for _, entry := range fixtureenv.Home(os.Getenv(helperHomeEnv)) {
+		key, value, _ := strings.Cut(entry, "=")
+		t.Setenv(key, value)
+	}
+	t.Setenv("JJ_USER", "Legion test")
+	t.Setenv("JJ_EMAIL", "legion-test@example.invalid")
 	log := os.Getenv(helperLogEnv)
 	issue, branch := os.Getenv(helperIssueEnv), os.Getenv(helperBranchEnv)
 	clone, err := locationOf(issue)
@@ -922,7 +907,7 @@ func TestHelperProvision(t *testing.T) {
 			}
 			tools[name] = wrapper
 		}
-		if _, err := ProvisionTask(context.Background(), context.Background(), NewRunnerIn(procgroup.NoReaper, env, testTimeout, tools), issue, branch, logged); err != nil {
+		if _, err := ProvisionTask(context.Background(), context.Background(), NewRunner(procgroup.NoReaper, testTimeout, tools), issue, branch, logged); err != nil {
 			appendLine(t, log, who+" failed: "+err.Error())
 			t.Fatalf("ProvisionTask: %v", err)
 		}
@@ -934,18 +919,16 @@ func TestHelperProvision(t *testing.T) {
 
 func holdUntilReleased(t *testing.T, log string, letGo func()) {
 	t.Helper()
-	gate, err := os.OpenFile(os.Getenv(helperReleaseEnv), os.O_RDONLY|unix.O_NONBLOCK, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer gate.Close()
-	if err := gate.SetReadDeadline(time.Now().Add(5 * time.Minute)); err != nil {
-		t.Fatal(err)
-	}
 	appendLine(t, log, "first holds")
-	var unused [1]byte
-	if _, err := gate.Read(unused[:]); !errors.Is(err, io.EOF) {
-		t.Fatalf("no release came: %v", err)
+	deadline := time.Now().Add(5 * time.Minute)
+	for {
+		if _, err := os.Stat(os.Getenv(helperReleaseEnv)); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no release came")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	appendLine(t, log, "first lets go")
 	letGo()

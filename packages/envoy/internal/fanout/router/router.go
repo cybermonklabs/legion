@@ -23,10 +23,10 @@
 // with the same source, which the owner's copy ids make idempotent. A source concerns: for a data
 // source, the partitions of the contexts it may reach (its session's for direct mail, an agent
 // input or a sender notice; for a topic or a repository's event, each partition with a registered
-// context that follows it, from the router's own index of contexts); a context's head and an
-// owner's mark of a session, the session's partition; an authority change or pass record, every
-// partition; and nothing else. The index takes each head through the head-record adapter in source
-// order and starts from its own checkpointed routing view, never partition context keys.
+// context that follows it, from the router's own index of contexts); a context's head, its
+// session's partition; an authority change or pass record, every partition; and nothing else. The
+// index takes each head through the head-record adapter in source order and starts from its own
+// checkpointed routing view, never partition context keys.
 //
 // # A source's two steps
 //

@@ -3,9 +3,9 @@ body: >-
     Pull requests and merge groups do not build the worker image.
     `release.yaml` builds, pushes and attests main's image.
     To check a branch's image without publishing it, run
-    `gh workflow run worker-image-build.yaml --ref <branch> -f publish=false`.
-    Leave out `-f publish=false` to publish the branch's `test-<commit>` tag without a release attestation.
-    The kind end-to-end proofs build the image for their checkout before using it.
+    `gh workflow run worker-image.yaml --ref <branch> -f publish=false`.
+    Leave out `-f publish=false` to publish the branch's `sha-` tag.
+    The kind end-to-end proofs that run their own head's image dispatch the publishing build before they start.
 time: 2026-12-05T22:46:49.556623011Z
 custom:
     Issue: pr7366

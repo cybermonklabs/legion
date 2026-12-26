@@ -127,5 +127,5 @@ built_image_loader(
 # keep
 exports_files(
     ["Dockerfile"],
-    visibility = ["//visibility:private"],
+    visibility = ["//.github/scripts:__pkg__"],
 )

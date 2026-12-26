@@ -15,8 +15,7 @@ usage: bash scripts/red-at-base.sh --base <commit> --list <file>
 Runs each test of the list at the base commit, and prints RED, BUILD-FAILED, GREEN or NO-TEST for
 each line. A line is <kind> <dir> <test regex or case> <file>..., its kind one of go, bun and e2e,
 or cmd <dir> <name> [<file>...] -- <command> [<argument>...].
-Each file of a line comes from the checkout or, if missing there, from its last version on
-HEAD's first-parent history. A missing file with no version in that history is refused.
+The header of this script says how each kind runs and how each verdict is read.
 exit: 0 every line is red (RED or BUILD-FAILED), 1 a line is not, 2 a refused argument or list
 EOF
 }
@@ -69,27 +68,6 @@ safe_path() {
   [[ -n $2 && $2 != /* && /$2/ != */../* ]] || refuse "line $1 of $list: $2 is no path inside the checkout"
 }
 
-at_base() {
-  [[ "$(git -C "$repo" cat-file -t "${base_commit}:$2" 2>/dev/null)" == "$1" ]]
-}
-
-last_file() {
-  local path=$1 commit=HEAD entry=
-  entry=$(git --literal-pathspecs -C "$repo" ls-tree --format='%(objectmode) %(objectname)' "$commit" -- "$path") ||
-    return 1
-  if [[ -z $entry ]]; then
-    commit=$(git --literal-pathspecs -C "$repo" rev-list --first-parent -1 HEAD -- "$path") ||
-      return 1
-    [[ -n $commit ]] || return 1
-    commit=$commit^1
-    entry=$(git --literal-pathspecs -C "$repo" ls-tree --format='%(objectmode) %(objectname)' "$commit" -- "$path" 2>/dev/null) ||
-      return 1
-  fi
-  [[ $entry =~ ^100(644|755)\ [0-9a-f]+$ ]] || return 1
-  printf '%s\n' "$entry"
-}
-
-declare -A historical_files=()
 line_numbers=()
 kinds=()
 dirs=()
@@ -123,16 +101,17 @@ while IFS= read -r raw || [[ -n $raw ]]; do
     ((${#command_words[@]} > 0)) || refuse "line $number of $list: nothing follows the field --, so the line names no command"
   fi
   safe_path "$number" "$dir"
+  for path in "${files[@]}"; do
+    safe_path "$number" "$path"
+    [[ -f ${repo}/${path} ]] || refuse "line $number of $list: $path is no file of the checkout"
+  done
   case $kind in
   go | bun | cmd)
-    [[ -d ${repo}/${dir} ]] || at_base tree "$dir" ||
-      refuse "line $number of $list: $dir is no directory of the checkout, nor of the base $base_commit"
+    [[ -d ${repo}/${dir} ]] || refuse "line $number of $list: $dir is no directory of the checkout"
     ;;
   e2e)
-    [[ $dir == *.sh ]] || refuse "line $number of $list: $dir is no e2e script (a .sh file)"
-    if [[ ! -f ${repo}/${dir} && " ${files[*]} " != *" $dir "* ]]; then
-      files+=("$dir")
-    fi
+    [[ $dir == *.sh && -f ${repo}/${dir} ]] ||
+      refuse "line $number of $list: $dir is no e2e script (a .sh file) of the checkout"
     [[ $test =~ ^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$ ]] ||
       refuse "line $number of $list: $test is no case name, nor several with commas between them"
     ;;
@@ -140,13 +119,6 @@ while IFS= read -r raw || [[ -n $raw ]]; do
     refuse "line $number of $list: $kind is no kind; a kind is go, bun, e2e or cmd"
     ;;
   esac
-  for path in "${files[@]}"; do
-    safe_path "$number" "$path"
-    if [[ ! -f ${repo}/${path} ]]; then
-      historical_files[$path]=$(last_file "$path") ||
-        refuse "line $number of $list: $path has no regular file in the checkout or its first-parent history"
-    fi
-  done
   bun_files=''
   if [[ $kind == bun ]]; then
     for path in "${files[@]}"; do
@@ -236,25 +208,14 @@ inside() {
 }
 
 copy_files() {
-  local number=$1 path mode blob
+  local number=$1 path
   shift
   for path in "$@"; do
     inside "${wt}/${path}" ||
       refuse "line $number of $list: $path leads out of the worktree of the base, through a symlink of the base"
     mkdir -p -- "$(dirname -- "${wt}/${path}")"
-    if [[ -n ${historical_files[$path]:-} ]]; then
-      read -r mode blob <<<"${historical_files[$path]}"
-      if [[ -L ${wt}/${path} ]]; then
-        rm -- "${wt}/${path}"
-      fi
-      git -C "$repo" cat-file blob "$blob" >"${wt}/${path}" ||
-        refuse "line $number of $list: cannot read $path from history"
-      chmod "${mode#100}" -- "${wt}/${path}"
-      echo "   copied $path from history ($blob)" >&2
-    else
-      cp -p -- "${repo}/${path}" "${wt}/${path}"
-      echo "   copied $path" >&2
-    fi
+    cp -p -- "${repo}/${path}" "${wt}/${path}"
+    echo "   copied $path" >&2
   done
 }
 

@@ -65,7 +65,7 @@ trap cleanup EXIT
 
 worker_image() {
   kind_sandbox_worker_image "$1" ||
-    fail "No worker image for $1. Dispatch worker-image-build.yaml on a ref at that commit."
+    fail "ghcr.io/cybermonklabs/legion-worker has no sha-${1:0:12}, the worker image of $1; run worker-image.yaml on a branch at that commit (gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>)"
 }
 
 github_tip() {

@@ -768,27 +768,6 @@ func PrivateStreamSubjects() []string {
 	return slices.Clone(privateStreamSubjects)
 }
 
-// privateNativeSubjects are the native families no session may follow, beside privateStreamSubjects:
-// the mark sources, which an owner publishes and fan-out alone reads, and the owner lanes, which
-// fan-out answers on and the owner alone reads. ENVOY_NOTIFICATIONS carries both by provisioning's
-// declaration, not the listener's (streamSubjects), so neither is a subject of the listener's
-// stream configuration.
-var privateNativeSubjects = []string{native.MarkOwnerPrefix + ">", native.OwnerWakePrefix + ">"}
-
-// PrivateNativeSubjects returns a copy of the private native families (privateNativeSubjects).
-func PrivateNativeSubjects() []string {
-	return slices.Clone(privateNativeSubjects)
-}
-
-// IsPrivateNativeSubject reports whether subject, a literal stored subject, lies under a private
-// native family; a topic holding a wildcard is no stored subject and answers false.
-func IsPrivateNativeSubject(subject string) bool {
-	if strings.ContainsAny(subject, "*>") {
-		return false
-	}
-	return slices.ContainsFunc(privateNativeSubjects, func(family string) bool { return SubjectContains(family, subject) })
-}
-
 // ControllerNoticeRole reports the Legion role token whose holder topic's notices are for, and
 // whether topic is a controller notice lane at all: project <p>'s lane is
 // contracts.LegionNoticeTopicPrefix + <p> + contracts.ControllerNoticeSuffix and its role token
@@ -885,13 +864,11 @@ func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
 }
 
 // OverlapsPrivateStreamSubject reports whether topic overlaps a private stream subject
-// (privateStreamSubjects) or a private native family (privateNativeSubjects) under NATS wildcard
-// rules, whoever's that subject is: the first question ReachesPrivateStreamSubject asks, so a topic
-// it answers false for reaches no session's private subject, whatever session or roles a caller
-// would weigh it for.
+// (privateStreamSubjects) under NATS wildcard rules, whoever's that subject is: the first question
+// ReachesPrivateStreamSubject asks, so a topic it answers false for reaches no session's private
+// subject, whatever session or roles a caller would weigh it for.
 func OverlapsPrivateStreamSubject(topic string) bool {
-	overlaps := func(private string) bool { return subjectsOverlap(topic, private) }
-	return slices.ContainsFunc(privateStreamSubjects, overlaps) || slices.ContainsFunc(privateNativeSubjects, overlaps)
+	return slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) })
 }
 
 // StreamSubjects reports the notification subjects the stream carries, excluding the role lanes

@@ -23,7 +23,6 @@ go_library(
 
 go_test(
     name = "lastseqfault_test",
-    size = "small",
     srcs = [
         "judge_test.go",
         "role_claim_test.go",

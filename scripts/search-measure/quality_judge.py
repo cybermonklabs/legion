@@ -18,11 +18,11 @@ from urllib.request import Request, build_opener
 
 from dispatch_read import NoRedirect, SEARCH_USER_AGENT
 from quality_dispatch import write_artifact
-from quality_run import read_search_token, standing_request, valid_server_url
+from quality_run import standing_request, valid_server_url
 from quality_score import TOP, ScoreRefused, merge_candidate, weighted_kappa
 from quality_set import REFERENCE_SET_ISSUE, item_key, jsonl_object_lines
 
-DEFAULT_TOKEN_FILE = "/var/run/operator/token"
+DEFAULT_KEY_ENV = "LEGION_GATEWAY_KEY_INFRA"
 DEFAULT_WORKERS = 4
 SECOND_JUDGE = "openai/gpt-6.2-sol"
 OPENAI_SECOND_JUDGE = "claude-opus-5-5"
@@ -127,7 +127,7 @@ def add_judge_arguments(parser):
     parser.add_argument("--model-under-test", action="append", metavar="MODEL",
                         help="required: repeat for each model under test, or use none when testing no model")
     parser.add_argument("--gateway-url", help="default: ANTHROPIC_BASE_URL")
-    parser.add_argument("--gateway-token-file", metavar="PATH", help=f"default: {DEFAULT_TOKEN_FILE}")
+    parser.add_argument("--gateway-key-env", default=DEFAULT_KEY_ENV, metavar="NAME")
     parser.add_argument("--judge-workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--no-judge", action="store_true", help="score known grades only, without calling the gateway")
 
@@ -295,20 +295,18 @@ def _score_answer(choice):
 @dataclass(frozen=True)
 class _Gateway:
     url: str
-    token_file: str
-
-    def token(self):
-        """Read the token at each call: the pod's projected token is replaced before it expires."""
-        return read_search_token(self.token_file, "--gateway-token-file")
+    key: str = field(repr=False)
+    key_env: str
 
 
-def _gateway_settings(gateway_url, token_file):
+def _gateway_settings(gateway_url, key_env):
     url = gateway_url or os.environ.get("ANTHROPIC_BASE_URL", "")
+    key = os.environ.get(key_env)
     if not valid_server_url(url):
         raise ScoreRefused("give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL")
-    gateway = _Gateway(url, token_file or DEFAULT_TOKEN_FILE)
-    gateway.token()
-    return gateway
+    if not key or not all("!" <= character <= "~" for character in key):
+        raise ScoreRefused(f"set the gateway key environment variable {key_env}")
+    return _Gateway(url, key, key_env)
 
 
 def _write_judgments(path, judgments):
@@ -327,8 +325,9 @@ def _write_judgments(path, judgments):
 class IssueJudgments:
     """Each judge's grades on the set's issue: read with the file's token, written as a new version."""
 
-    def __init__(self, artifacts):
+    def __init__(self, artifacts, omit_env):
         self.artifacts = artifacts
+        self.omit_env = omit_env
 
     def read(self, judge):
         data, token = self.artifacts.read_judgments(judge.filename)
@@ -341,7 +340,7 @@ class IssueJudgments:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / judge.filename
             _write_judgments(path, judgments)
-            write_artifact(self.artifacts.issue, judge.filename, path, token=token)
+            write_artifact(self.artifacts.issue, judge.filename, path, token=token, omit_env=self.omit_env)
 
 
 class KeptJudgments:
@@ -387,7 +386,7 @@ class JudgingSetup:
 
 
 def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, second_judge=None, models_under_test,
-                  no_judge=False, gateway_url=None, gateway_token_file=None, workers=DEFAULT_WORKERS,
+                  no_judge=False, gateway_url=None, gateway_key_env=DEFAULT_KEY_ENV, workers=DEFAULT_WORKERS,
                   sample_data=None, set_issue=None):
     """Resolve judging before a search, item read, or write.
 
@@ -427,9 +426,9 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
         sample = {}
 
     sample = _selected_pairs(query_set, sample)
-    gateway = None if no_judge else _gateway_settings(gateway_url, gateway_token_file)
+    gateway = None if no_judge else _gateway_settings(gateway_url, gateway_key_env)
     return JudgingSetup(model, set_judge, second_model, sample, second_uses_pool, prompt, gateway, workers,
-                        IssueJudgments(artifacts))
+                        IssueJudgments(artifacts, gateway_key_env))
 
 
 def _gateway_grade(judge, user, gateway_url, key):
@@ -549,7 +548,7 @@ def _grade(judge, store, items, queries, candidates, stored, gateway, workers, *
             verdict, calls = {"grade": None, "unjudged": "item unavailable"}, 0
         else:
             prompt = judge.prompt.fill(queries[qid], text)
-            verdict, calls = _gateway_grade(judge, prompt, gateway.url, gateway.token())
+            verdict, calls = _gateway_grade(judge, prompt, gateway.url, gateway.key)
         row = {"query": qid, "item": key, **verdict, "model": judge.model,
                "prompt": judge.prompt.hash, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         return pair, row, calls

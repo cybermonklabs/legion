@@ -44,21 +44,22 @@ func (r *ciLossRig) lose(t *testing.T, prefix string, call func() error) error {
 	held := r.hold.Hold(prefix)
 	answered := make(chan error, 1)
 	go func() { answered <- call() }()
-	select {
-	case <-held.Withheld():
-	case err := <-answered:
-		t.Fatalf("the call answered %v before the hold withheld a reply on %s", err, prefix)
-	case <-r.ctx.Done():
-		t.Fatalf("wait for a withheld reply on %s: %v", prefix, r.ctx.Err())
-	}
+	testwait.Until(t, "the hold to withhold the reply of a request on "+prefix, func() (struct{}, bool) {
+		select {
+		case <-held.Withheld():
+			return struct{}{}, true
+		case err := <-answered:
+			t.Fatalf("the call answered %v before the hold withheld a reply on %s", err, prefix)
+		default:
+		}
+		return struct{}{}, false
+	})
 	r.hold.Cut()
 	err := testwait.Receive(t, "the answer of the call whose reply on "+prefix+" the drop lost", answered)
-	reconnected := r.conn.StatusChanged(natsgo.CONNECTED)
-	defer r.conn.RemoveStatusListener(reconnected)
 	r.hold.Restore()
-	if status := testwait.Receive(t, "the client to reconnect once the hold was restored", reconnected); status != natsgo.CONNECTED || !r.conn.IsConnected() {
-		t.Fatalf("the client reported %s after restore, current status %s; want connected", status, r.conn.Status())
-	}
+	testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
+		return r.conn.Status().String(), r.conn.IsConnected()
+	})
 	return err
 }
 

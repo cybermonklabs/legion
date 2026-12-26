@@ -88,7 +88,10 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 				t.Fatalf("block A of the way back of %s holds no %q to take off: no statement of it names the project that rolls back", ownerToldRelease,
 					ownerStepsProjectPredicate)
 			}
-			store := migratedStore(t)
+			store := emptyStore(t)
+			if _, err := store.Migrate(ctx); err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
 			type queuedRow struct {
 				project string
 				queued

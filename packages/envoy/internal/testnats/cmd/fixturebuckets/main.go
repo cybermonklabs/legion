@@ -27,13 +27,13 @@ import (
 )
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout, os.Getenv); err != nil {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "fixturebuckets: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string, stdout io.Writer, getenv func(string) string) error {
+func run(args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("fixturebuckets", flag.ContinueOnError)
 	url := flags.String("url", "", "the fixture's own NATS server, on loopback (FIXTUREBUCKETS_URL when not given)")
 	replicas := flags.Int("replicas", 1, "the copies each bucket is created with")
@@ -47,7 +47,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 		return fmt.Errorf("-ci-evidence-max-bytes must be positive")
 	}
 	if *url == "" {
-		*url = getenv("FIXTUREBUCKETS_URL")
+		*url = os.Getenv("FIXTUREBUCKETS_URL")
 	}
 	if *url == "" || flags.NArg() > 0 {
 		return fmt.Errorf("usage: fixturebuckets -url nats://127.0.0.1:<port> [-replicas N] [-private-projects] [-ci-evidence], or FIXTUREBUCKETS_URL in place of -url")
@@ -61,7 +61,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	}
 	options := []nats.Option{nats.Name("fixturebuckets")}
 	const seedFile = "FIXTUREBUCKETS_NKEY_SEED_FILE"
-	if file := getenv(seedFile); file != "" {
+	if file := os.Getenv(seedFile); file != "" {
 		option, err := nats.NkeyOptionFromSeed(file)
 		if err != nil {
 			return fmt.Errorf("%s must name a readable NATS user seed file", seedFile)

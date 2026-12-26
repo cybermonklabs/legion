@@ -1,0 +1,17 @@
+["TestABootWaitsOutARateLimitOnTheAppKeyProofAndServesAfterTheReset"]	120
+["TestADaemonThatBootsAgainWritesNoSecondLineOfACaseStillOpen"]	120
+["TestAForgedDispatchEventAppliesNothing"]	120
+["TestAPhaseEndedMessageFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound"]	120
+["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectIsInATurn"]	120
+["TestARepositoryCorrectionMovesEachTasksPullRequest"]	120
+["TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch"]	120
+["TestPodUpdateTellsTheIssueNothingWhenTheReplacementTimesOutAfterItsSuspensionLanded"]	120
+["TestProjectReleaseAsksARoleWhoseSessionTakesItsTopicLate"]	120
+["TestRecordMatchesStateForCarriedAndEndedClaims"]	120
+["TestReplayLaunchesSendsItsReadOfTheProjectsLaunches"]	120
+["TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion"]	120
+["TestTheControllerReadsNothingOfGitHubBetweenPushes"]	120
+["TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember"]	120
+["TestTheDaemonServesItsStateToTheReadOnlyBearerItBootedWith"]	120
+["TestTheImageProbeRequiresTheRolePromptsReferences"]	120
+["TestTheRecreatedWorkspaceSentenceNamesTheClaimsOwnBranch"]	120

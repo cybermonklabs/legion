@@ -105,19 +105,14 @@ kind_sandbox_on_kind() {
 }
 
 kind_sandbox_worker_image() {
-  local token digest tag
+  local token digest
   token=$(curl -fsS "https://ghcr.io/token?scope=repository:cybermonklabs/legion-worker:pull" | jq -er .token) ||
     fail "no anonymous pull token for ghcr.io/cybermonklabs/legion-worker"
-  for tag in "test-$1" "sha-${1:0:12}"; do
-    digest=$(printf 'Authorization: Bearer %s\n' "$token" | curl -fsSI -H @- \
-      -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-      "https://ghcr.io/v2/cybermonklabs/legion-worker/manifests/$tag" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}') || continue
-    if [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-      printf 'ghcr.io/cybermonklabs/legion-worker@%s\n' "$digest"
-      return 0
-    fi
-  done
-  return 1
+  digest=$(printf 'Authorization: Bearer %s\n' "$token" | curl -fsSI -H @- \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+    "https://ghcr.io/v2/cybermonklabs/legion-worker/manifests/sha-${1:0:12}" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}') || true
+  [[ $digest == sha256:* ]] || return 1
+  echo "ghcr.io/cybermonklabs/legion-worker@$digest"
 }
 
 kind_sandbox_teardown() {

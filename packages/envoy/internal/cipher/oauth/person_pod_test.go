@@ -42,8 +42,7 @@ type personPodFixture struct {
 func newPersonPodFixture(t *testing.T, adjust func(*oauth.Config)) *personPodFixture {
 	t.Helper()
 	central := oidctest.New(t)
-	centralKey := fixtureKey(t, "central-key")
-	central.Publish(centralKey)
+	centralKey := central.PublishKey(t, "central-key")
 	cluster := podpersontest.New()
 	rosters := groupstest.New()
 	rosters.Set("engineering@example.com", person)

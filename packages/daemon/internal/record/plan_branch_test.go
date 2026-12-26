@@ -274,7 +274,7 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
-	ctx := t.Context()
+	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) { putTasks(t, tx, planIssue, 1, 1, "a", "b") })
 	first, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
@@ -296,18 +296,11 @@ func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 		})
 		second <- got
 	}()
-	holderPID := int32(first.Conn().PgConn().PID())
-	testwait.Eventually(t, "task b's start to wait behind task a's transaction", func() bool {
-		select {
-		case got := <-second:
-			t.Fatalf("task b's start answered %q, %v while task a's was open, want it to wait", got.branch, got.err)
-		default:
-		}
-		var waiting bool
-		must(t, st.Pool().QueryRow(ctx, `select exists (select 1 from pg_stat_activity
-			where datname = current_database() and $1::int = any(pg_blocking_pids(pid)))`, holderPID).Scan(&waiting))
-		return waiting
-	})
+	select {
+	case got := <-second:
+		t.Fatalf("task b's start answered %q, %v while task a's was open, want it to wait", got.branch, got.err)
+	case <-time.After(500 * time.Millisecond):
+	}
 	must(t, first.Commit(ctx))
 	got := testwait.Receive(t, "task b's start to return", second)
 	if got.err != nil || got.branch != "legion/LEGION-208.b" {

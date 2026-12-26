@@ -11,13 +11,11 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
 )
 
 // The readers of envoy_presence and envoy_session_positions: one pull durable for each partition on
@@ -52,52 +50,6 @@ func ProvisionReaders(t testing.TB, ops Operators, partitions uint32) {
 		if _, err := ops.JetStream(c.Stream).CreateConsumer(testnats.Context(t), c.Stream, c.Config); err != nil {
 			t.Fatalf("make the reader durable %s on %s as provisioning does: %v", c.Config.Durable, c.Stream, err)
 		}
-	}
-}
-
-// EndReaderConsumers are the end durables of each partition below partitions on
-// envoy_session_ends (scan.EndReaderConsumerConfig), which the rig makes where Options.Marks is set
-// (ProvisionEndReaders); a durable of that bucket is no row of nativeaccounts.ReaderBuckets, since
-// every rig makes those.
-func EndReaderConsumers(partitions uint32) []ReaderConsumer {
-	var out []ReaderConsumer
-	for p := range partitions {
-		out = append(out, ReaderConsumer{Stream: "KV_" + topology.SessionEndsBucket, Config: scan.EndReaderConsumerConfig(p)})
-	}
-	return out
-}
-
-// ProvisionEndReaders makes the end durables of each partition below partitions
-// (EndReaderConsumers), as the operator of the store account that holds envoy_session_ends.
-func ProvisionEndReaders(t testing.TB, ops Operators, partitions uint32) {
-	t.Helper()
-	for _, c := range EndReaderConsumers(partitions) {
-		if _, err := ops.JetStream(c.Stream).CreateConsumer(testnats.Context(t), c.Stream, c.Config); err != nil {
-			t.Fatalf("make the end durable %s on %s as provisioning does: %v", c.Config.Durable, c.Stream, err)
-		}
-	}
-}
-
-// OwnerLaneConsumer is the lane durable of owner's owner on ENVOY_NOTIFICATIONS
-// (nativeaccounts.OwnerLaneDurable), filtered to its lane alone, every message acknowledged one
-// by one, from the stream's first message.
-func OwnerLaneConsumer(owner string) jetstream.ConsumerConfig {
-	return jetstream.ConsumerConfig{
-		Durable:       nativeaccounts.OwnerLaneDurable(owner),
-		FilterSubject: native.OwnerWakePrefix + owner,
-		DeliverPolicy: jetstream.DeliverAllPolicy,
-		AckPolicy:     jetstream.AckExplicitPolicy,
-	}
-}
-
-// ProvisionOwnerLane makes owner's lane durable (OwnerLaneConsumer) as the operator of
-// ENVOY_NOTIFICATIONS' account, which the rig makes for each of its owners where Options.Marks is
-// set: the owner's grant reads through it and creates no consumer.
-func ProvisionOwnerLane(t testing.TB, ops Operators, owner string) {
-	t.Helper()
-	config := OwnerLaneConsumer(owner)
-	if _, err := ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, config); err != nil {
-		t.Fatalf("make the owner's lane durable %s as provisioning does: %v", config.Durable, err)
 	}
 }
 

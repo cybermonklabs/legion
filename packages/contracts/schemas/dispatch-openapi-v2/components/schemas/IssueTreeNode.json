@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "ask": {
+      "$ref": "#/components/schemas/IssueTreeAsk"
+    },
     "attributes": {
       "additionalProperties": {
         "type": "string"
@@ -27,6 +30,9 @@
     },
     "converted": {
       "type": "boolean"
+    },
+    "decision": {
+      "$ref": "#/components/schemas/IssueTreeDecision"
     },
     "deleted_at": {
       "format": "date-time",

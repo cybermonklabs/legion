@@ -1,3 +1,25 @@
+// Package containerhelper is the lifecycle an image helper command serves: Go's net/rpc, in JSON
+// (net/rpc/jsonrpc), over the process's standard input and output, which are the test binary's
+// pipes to it. Its one service, Helper, has three methods:
+//
+//	Helper.Start(args) reply
+//	Helper.Act(args) reply
+//	Helper.Stop(id) bool
+//
+// Start runs args with the Starter Run was given, Act does args' action to what a start ran and
+// still runs, with the Actor RunActing was given (a server of it stopped, killed or started
+// again), and Stop removes what one start ran. When the process's standard input ends, because
+// the test binary closed it or ended, or when the process is signalled, Run removes everything a
+// start ran, that of starts still running then among it once they end, and answers a non-zero
+// exit code if a removal failed. A reply it can no longer write, its test binary gone, does not
+// stop that.
+//
+// A test binary that starts itself again cannot link testcontainers-go, whose package init each
+// start would pay (.github/scripts/testcontainers_links.py), so an image helper command links it
+// instead and the test binary calls the command. This package imports no testcontainers, so the
+// packages of the commands' arguments (internal/testnats/cmd/natsimage/helper,
+// internal/eventstoreimage/helper), which the test binaries import, link none either. Each
+// command gives Run its arguments' and reply's types and the Starter that runs its containers.
 package containerhelper
 
 import (
@@ -14,23 +36,34 @@ import (
 	"syscall"
 )
 
+// Args is what one start runs: LogPath is the file its output goes to, "" for none, and What
+// names what it runs, for the errors of its start.
 type Args interface {
 	LogPath() string
 	What() string
 }
 
+// Reply is what one start ran: StartID is the id Helper.Stop takes.
 type Reply interface {
 	StartID() string
 }
 
+// Starter runs args, its output going to log (nil where args name no log file), and answers the
+// reply and the removal of what it ran; on an error it has removed whatever it started.
 type Starter[A Args, R Reply] func(ctx context.Context, args A, log *os.File) (R, func() error, error)
 
+// Actor does args' action to what a start ran and still runs, and answers the reply. It starts
+// nothing Stop or the end of the process would have to remove beyond what that start ran.
 type Actor[A Args, R Reply] func(ctx context.Context, args A) (R, error)
 
+// Run serves Helper, starting with start, over this process's standard input and output until the
+// input ends or the process is signalled, then removes everything a start ran, and answers the
+// exit code. command names the command in what it writes to standard error. Its Act refuses.
 func Run[A Args, R Reply](command string, start Starter[A, R]) int {
 	return run(command, start, nil, nil)
 }
 
+// RunActing is Run whose Act does its args' action with act.
 func RunActing[A Args, R Reply](command string, start Starter[A, R], act Actor[A, R]) int {
 	return run(command, start, act, nil)
 }
@@ -69,6 +102,11 @@ func (stdio) Close() error                { return errors.Join(os.Stdin.Close(),
 
 var _ io.ReadWriteCloser = stdio{}
 
+// Helper is the service: what this process's starts ran, which removeAll ends. A start's run stays
+// in running until its removal succeeds, so one whose removal failed at Stop is removed again by
+// removeAll when the process ends: with no reaper, nothing else would remove it. Once removeAll has
+// begun (closed), a Start and an Act refuse, and one already running puts its run in running, or
+// ends its action, before removeAll, which waits for those (starting), removes what running holds.
 type Helper[A Args, R Reply] struct {
 	ctx        context.Context
 	start      Starter[A, R]
@@ -89,6 +127,9 @@ type running struct {
 	removed bool
 }
 
+// Start runs args and answers once it runs. Everything a start ran goes into running, a start that
+// ends after the removal began among it, so removeAll's drain, which waits for such starts, removes
+// it and answers its failure: there is one path that removes what this process started.
 func (h *Helper[A, R]) Start(args A, reply *R) error {
 	h.mu.Lock()
 	if h.closed {
@@ -123,6 +164,8 @@ func (h *Helper[A, R]) Start(args A, reply *R) error {
 	return nil
 }
 
+// Act does args' action to what a start ran and still runs, and answers once it is done. A helper
+// Run serves, given no Actor, refuses every action.
 func (h *Helper[A, R]) Act(args A, reply *R) error {
 	if h.act == nil {
 		return fmt.Errorf("this helper does no action, so it does not act on %s", args.What())
@@ -143,6 +186,7 @@ func (h *Helper[A, R]) Act(args A, reply *R) error {
 	return nil
 }
 
+// Stop removes what the start that answered id ran. It forgets it only once the removal succeeds.
 func (h *Helper[A, R]) Stop(id string, removed *bool) error {
 	h.mu.Lock()
 	r, ok := h.running[id]

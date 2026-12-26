@@ -262,18 +262,12 @@ type HeadContext struct {
 // it stores at once.
 func (h *Heads) Context(sid, scope string, readOnly bool, projects ...string) *HeadContext {
 	h.t.Helper()
-	return h.ContextOf(sid, native.NewContextAuthority(scope, readOnly, slices.Sorted(slices.Values(projects)), "", 0))
-}
-
-// ContextOf is session sid's context of auth, its owner and binding among it, whose authority parts
-// it stores at once.
-func (h *Heads) ContextOf(sid string, auth native.ContextAuthority) *HeadContext {
-	h.t.Helper()
-	ctx, err := native.ContextID(sid, auth)
+	projects = slices.Sorted(slices.Values(projects))
+	ctx, err := native.ContextID(sid, scope, readOnly, projects)
 	if err != nil {
 		h.t.Fatalf("the context id of %s: %v", sid, err)
 	}
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, auth)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, scope, readOnly, projects)
 	if err != nil {
 		h.t.Fatalf("the authority parts of %s/%s: %v", sid, ctx, err)
 	}

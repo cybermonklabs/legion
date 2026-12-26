@@ -9,7 +9,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
-import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerRequests } from "../../__tests__/network";
@@ -244,9 +244,6 @@ test("a `?comment=` written short resolves, selects the whole-id comment and rep
     }),
   });
   const listComments = spyOn(api, "listComments").mockResolvedValue([comment]);
-  const listCommentThreads = spyOn(api, "listCommentThreads").mockResolvedValue(
-    commentThreadPage([comment])
-  );
   const queryClient = documentClient(specArtifact);
   queryClient.setQueryData(["comments", issue.key], [comment]);
   const { view } = renderDocument({
@@ -269,7 +266,6 @@ test("a `?comment=` written short resolves, selects the whole-id comment and rep
   } finally {
     view.unmount();
     listComments.mockRestore();
-    listCommentThreads.mockRestore();
     getReferences.mockRestore();
   }
 });

@@ -16,7 +16,6 @@ exports_files(
         "prepush-strace/source.json",
         "race_memory.py",
         "tools.MODULE.bazel",
-        "test-docker.sh",
         "with-tools.sh",
         "zig-cc.sh",
     ],
@@ -59,6 +58,7 @@ go_sdk_command(
     visibility = ["//visibility:public"],
 )
 
+# The config reloader that the NATS chart uses. Its release publishes a container, not a binary.
 go_module_proxy(
     name = "nats_server_config_reloader_modules",
     srcs = ["//tools:pinned_nats_server_config_reloader"],
@@ -372,6 +372,7 @@ linux_tool(
     target = "bin/node",
 )
 
+# npm and npx are links into the pinned distribution's lib/node_modules.
 linux_tool(
     name = "node_tree",
     repository = "node",

@@ -29,16 +29,13 @@ const startBound = 30 * time.Second
 // unset is a malformed case that leaves its setting out of the environment.
 const unset = "\x00unset"
 
-// The cases of malformed and accepted that set writes: files, project lists by their length, and
-// owner tokens by theirs.
+// The cases of malformed and accepted that set writes: files, and project lists by their length.
 const (
 	emptyFile       = "<an empty file>"
 	accountSeed     = "<a file holding an account's nkey seed>"
 	notASeed        = "<a file holding no nkey seed>"
 	mostProjects    = "<as many projects as one session's wake key holds>"
 	tooManyProjects = "<one project more than one session's wake key holds>"
-	longestOwner    = "<an owner token of 64 bytes>"
-	tooLongOwner    = "<an owner token of 65 bytes>"
 )
 
 // malformed is each row's cases that stop the start naming the row: values its rule refuses, and
@@ -48,9 +45,7 @@ var malformed = map[string][]string{
 	service.CredentialsFileSetting:   {unset, "", "/nonexistent/fanout-seed", emptyFile, notASeed, accountSeed},
 	service.HTTPPortSetting:          {"", "0", "65536", "99999", "-1", "http"},
 	service.HolderSetting:            {unset, "", "replica a"},
-	service.MarksSetting:             {"", "maybe", "On"},
-	service.MarksOnObjectSetting:     {"None", "gs://", "gs://marks-on", "gs://marks-on/", "gs:///stack", "s3://marks-on/stack"},
-	service.OwnerLanesSetting:        {",", "theorem-session,", ",theorem-session", "theorem-session,,other", "Theorem-session", "theorem_session", "theorem session", tooLongOwner},
+	service.MarksSetting:             {"", "maybe", "on"},
 	service.SourceCheckSetting:       {"", "maybe"},
 	service.PartitionsSetting:        {unset, "", "0", strconv.Itoa(listenerwire.FanoutMaxPartitions + 1), "-1", "+3", "two"},
 	service.BatchSetting:             {unset, "", "0", "-1", "+4", "many"},
@@ -67,14 +62,12 @@ var malformed = map[string][]string{
 // accepted is values of a row that its rule takes, beside the valid environment's own: the bounds
 // of each ranged row, and each word a word row takes.
 var accepted = map[string][]string{
-	service.PartitionsSetting:    {"1", strconv.Itoa(listenerwire.FanoutMaxPartitions)},
-	service.ProjectsSetting:      {mostProjects},
-	service.ContextCapSetting:    {"2", "64"},
-	service.MarksSetting:         {unset, "off", "on"},
-	service.MarksOnObjectSetting: {unset, "", "none", "gs://marks-on/stack"},
-	service.OwnerLanesSetting:    {unset, "", "theorem-session", "theorem-session,other-owner-2", longestOwner},
-	service.SourceCheckSetting:   {unset, "off", "on"},
-	service.DrainLimitSetting:    {unset, "1s"},
+	service.PartitionsSetting:  {"1", strconv.Itoa(listenerwire.FanoutMaxPartitions)},
+	service.ProjectsSetting:    {mostProjects},
+	service.ContextCapSetting:  {"2", "64"},
+	service.MarksSetting:       {unset, "off"},
+	service.SourceCheckSetting: {unset, "off", "on"},
+	service.DrainLimitSetting:  {unset, "1s"},
 }
 
 // Every row of the table has a malformed case, and each case stops the start before it listens or
@@ -172,10 +165,6 @@ func set(t *testing.T, environ map[string]string, name, value string) {
 		environ[name] = projects(listenerwire.FanoutWakeProjectsMax)
 	case tooManyProjects:
 		environ[name] = projects(listenerwire.FanoutWakeProjectsMax + 1)
-	case longestOwner:
-		environ[name] = strings.Repeat("a", 64)
-	case tooLongOwner:
-		environ[name] = strings.Repeat("a", 65)
 	default:
 		environ[name] = value
 	}

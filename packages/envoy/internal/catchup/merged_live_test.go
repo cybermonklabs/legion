@@ -501,7 +501,7 @@ func TestTheMergedViewAgreesWithEverySharedScopeVector(t *testing.T) {
 		case vector.ApproveOnly:
 			continue
 		case vector.Scope == "":
-			if _, err := listenerwire.EncodeCatchupAuthorityParts(rigSession, native.NewContextAuthority(vector.Scope, vector.ReadOnly, vector.Projects, "", 0)); err == nil {
+			if _, err := listenerwire.EncodeCatchupAuthorityParts(rigSession, vector.Scope, vector.ReadOnly, vector.Projects); err == nil {
 				t.Fatalf("the vector %q names an empty scope, which a context's authority now holds: run it through the merged view", vector.Name)
 			}
 			continue
@@ -510,7 +510,7 @@ func TestTheMergedViewAgreesWithEverySharedScopeVector(t *testing.T) {
 		key := fmt.Sprintf("%q %t %q", vector.Scope, vector.ReadOnly, projects)
 		sc := contexts[key]
 		if sc == nil {
-			cid, err := native.ContextID(rigSession, native.NewContextAuthority(vector.Scope, vector.ReadOnly, projects, "", 0))
+			cid, err := native.ContextID(rigSession, vector.Scope, vector.ReadOnly, projects)
 			if err != nil {
 				t.Fatalf("the context of the vector %q: %v", vector.Name, err)
 			}

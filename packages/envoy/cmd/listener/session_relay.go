@@ -175,7 +175,6 @@ const (
 	relayRewindEdgeWithheld
 	relayRewindRoleTakenOver
 	relayRewindSendFailed
-	relayRewindPrivateWithheld
 )
 
 func (c relayRewindCause) String() string {
@@ -194,8 +193,6 @@ func (c relayRewindCause) String() string {
 		return "role_taken_over"
 	case relayRewindSendFailed:
 		return "send_failed"
-	case relayRewindPrivateWithheld:
-		return "private_withheld"
 	default:
 		return "unknown"
 	}
@@ -232,11 +229,6 @@ type sessionRelays struct {
 	reMarkMu          sync.Mutex
 	reMarking         map[string]bool
 	reMarkAgain       map[string]bool
-
-	markFamilyWithheld *metrics.Counter
-	markRefilters      *owedRefilters
-	markFamilyLogMu    sync.Mutex
-	markFamilyLogged   map[string]time.Time
 
 	ctx        context.Context
 	cancel     context.CancelCauseFunc
@@ -847,7 +839,6 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		restarts:          make(chan struct{}, relayRestartLimit),
 		frames:            map[string]*relayFrame{},
 		noticeFrames:      map[string]string{},
-		markRefilters:     &owedRefilters{},
 	}
 	m.reMark = m.reMarkWithheldGap
 	if err := delivery.consumers.SubscribeReplies(inbox+".>", m.onReply); err != nil {
@@ -2074,13 +2065,6 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	case probeUnknown:
 		return relayPaused, relayCancelUnknown
 	}
-	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
-		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
-	// The filter checks below would rewind a private probe as a filter change, its delivery left
-	// unanswered and uncounted, so the probe withholds it first.
-	if bus.IsPrivateNativeSubject(msg.Subject) {
-		return m.withholdPrivateFrame(run, frame.streamID, msg), relayCancelUnknown
-	}
 	if !matches(info.Config.FilterSubject) && !slices.ContainsFunc(info.Config.FilterSubjects, matches) {
 		return rewind(filterChanged)
 	}
@@ -2091,6 +2075,8 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if !slices.Equal(filter, run.filter) || !slices.ContainsFunc(filter, matches) {
 		return rewind(filterChanged)
 	}
+	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
+		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
 	verdict, taken := m.judgeFrame(callCtx, run.sessionID, msg, func() bool {
 		return m.reserveProbeTakeover(run, frame)
 	})
@@ -2303,9 +2289,6 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		m.endGiveBacks(sessionID, verdict)
 		msg.Data = verdict.data(msg.Data)
 		if err := m.publishFrame(ctx, run, msg, streamID, gap, gapReason, owed); err != nil {
-			if errors.Is(err, errPrivateFrameWithheld) {
-				return m.withholdPrivateFrame(run, streamID, msg)
-			}
 			if ctx.Err() != nil {
 				return relayEnded
 			}
@@ -2500,57 +2483,7 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 	return relayRetry
 }
 
-var errPrivateFrameWithheld = errors.New("the frame's stored subject lies under a private mark family, which no session is sent")
-
-const markFamilyLogEvery = time.Minute
-
-// withholdPrivateFrame ends the delivery of a message whose stored subject lies under a private
-// mark family, which publishFrame and sendFrame refuse and which only an older listener's filter
-// puts in a session's consumer. It acknowledges this delivery alone, through its own acker on this
-// session's consumer, so the stream keeps the message for the readers it is for, and returns
-// relayRewind: the run drops its old pull's prefetched and probe state and restarts at the ack floor
-// on a filter built from the stored row, which leaves both families out (storedRowFilter). A failed
-// acknowledgment leaves the message to the server's redelivery, which meets this guard again. The
-// session is owed a confirmed refilter (markFamilyCleanup) with no consumer call and no take of its
-// lock, which a probe holds.
-func (m *sessionRelays) withholdPrivateFrame(run *relayRun, streamID string, msg bus.SessionMessage) relayOutcome {
-	m.markFamilyWithheld.Inc()
-	m.markRefilters.owe(run.sessionID)
-	ackErr := msg.Ack()
-	if m.markFamilyLogDue(run.sessionID) {
-		attrs := []slog.Attr{slog.String("session_id", run.sessionID), slog.String("subject", msg.Subject), slog.String("stream_id", streamID),
-			slog.Uint64("stream_seq", msg.StreamSeq), slog.String("cause", relayRewindPrivateWithheld.String())}
-		if ackErr != nil {
-			attrs = append(attrs, slog.String("ack_error", ackErr.Error()))
-		}
-		m.logger.Warn("session relay withheld a message of a private mark family, which an older listener's filter delivered, and restarts at the ack floor on its stored row's filter; each session logs this at most once a minute", attrs...)
-	}
-	return relayRewind
-}
-
-func (m *sessionRelays) markFamilyLogDue(sessionID string) bool {
-	now := m.clk().Now()
-	m.markFamilyLogMu.Lock()
-	defer m.markFamilyLogMu.Unlock()
-	if at, logged := m.markFamilyLogged[sessionID]; logged && now.Sub(at) < markFamilyLogEvery {
-		return false
-	}
-	for logged, at := range m.markFamilyLogged {
-		if now.Sub(at) >= markFamilyLogEvery {
-			delete(m.markFamilyLogged, logged)
-		}
-	}
-	if m.markFamilyLogged == nil {
-		m.markFamilyLogged = map[string]time.Time{}
-	}
-	m.markFamilyLogged[sessionID] = now
-	return true
-}
-
 func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason bus.RelayGapReason, owed string) error {
-	if bus.IsPrivateNativeSubject(msg.Subject) {
-		return errPrivateFrameWithheld
-	}
 	attempt, publication := bus.DirectSendOnFrame(run.sessionID, streamID, msg)
 	proofReply := m.proofForFrame(ctx, run, relayReceiptPublication{attempt: attempt, publication: publication})
 	replySession := run.sessionID
@@ -2590,9 +2523,6 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 }
 
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame) error {
-	if bus.IsPrivateNativeSubject(msg.Subject) {
-		return errPrivateFrameWithheld
-	}
 	header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
 	if frame.proofReply != "" {
 		header.Set(relayHeaderFirstHandling, frame.proofEpoch)

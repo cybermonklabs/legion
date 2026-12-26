@@ -55,3 +55,14 @@ go_test(
         "//packages/envoy/testexec",
     ],
 )
+
+# keep
+exports_files(
+    [
+        "baseline.txt",
+        "dependency-order.yml",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)

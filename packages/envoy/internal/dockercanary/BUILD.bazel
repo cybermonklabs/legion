@@ -3,16 +3,17 @@ load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 go_test(
     name = "dockercanary_test",
-    size = "medium",
     srcs = ["canary_test.go"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dockercanary/dockercanary_test.tsv",
     env = {
         "LEGION_TEST_CANARY_IMAGE": IMAGE_TAGS["//bazel/images:ci_busybox"],
-        "LEGION_TEST_CANARY_UNDECLARED_IMAGE": "docker.io/library/alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f",
+        "LEGION_TEST_CANARY_UNDECLARED_IMAGE": "ghcr.io/cybermonklabs/legion/ci:postgres-3950ad7c",
     },
     images = ["//bazel/images:ci_busybox"],
     tags = [
+        "ci-step",
         "external",
+        "manual",
         "requires-docker",
     ],  # keep
     deps = [

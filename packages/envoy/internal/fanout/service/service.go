@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -79,45 +78,9 @@ type Options struct {
 	// Clock, which only a test sets, is the clock every owner's intervals run on; nil is the wall
 	// clock.
 	Clock clock.Clock
-	// AbsenceBound, which only a test sets, is each owner's absence bound (scan.Config.AbsenceBound):
-	// zero for the spec's protocol.AbsenceLimit.
-	AbsenceBound time.Duration
 	// HoldHooks, which only a test sets, are each owner's test seams of its session holds
 	// (scan.HoldHooks).
 	HoldHooks scan.HoldHooks
-	// LagReadHooks, which only a test sets, are each owner's test seams of its reads
-	// (scan.MarksHooks): the stored-time seam and every seam of the mark work.
-	LagReadHooks scan.MarksHooks
-	// Marks wires the mark rows: each partition's mark step, the four hooks, each registered before
-	// the arm runs, and the mark series. nil runs no mark step, registers no hook and serves no mark
-	// series; the program always sets it (ProgramOptions).
-	Marks *MarksOptions
-}
-
-// ProgramOptions are the options the program runs the service with on values: the replica's pinned
-// connection and logger, each of the spec's times at its constant, and the mark rows wired, reading
-// the marks-on object values' ENVOY_MARKS_ON_OBJECT names.
-func ProgramOptions(values Values, pinned *store.PinnedClient, logger *slog.Logger) Options {
-	return Options{
-		Settings:              values,
-		Pinned:                pinned,
-		Logger:                logger,
-		CopyTTL:               store.CopyTTL,
-		CheckpointEvery:       store.CheckpointEvery,
-		LivenessEvery:         store.LivenessEvery,
-		ContendEvery:          store.LivenessReadEvery,
-		FenceRefreshEvery:     store.FenceRefreshEvery,
-		AuthorityPassEvery:    store.AuthorityPassEvery,
-		AuthorityRewriteEvery: protocol.AuthorityRewriteInterval,
-		Marks: &MarksOptions{
-			RewakeInterval:       protocol.RewakeInterval,
-			EndKeyKeep:           scan.DefaultEndKeyKeep,
-			TombstoneKeep:        scan.DefaultTombstoneKeep,
-			UnreadablePurgeAfter: scan.DefaultUnreadablePurgeAfter,
-			RestoredRecordWindow: topology.RestoredRecordWindow,
-			RepairReportPoll:     topology.RepairReportPoll,
-		},
-	}
 }
 
 // check refuses options the service cannot run with, naming what is wrong: settings outside their
@@ -153,12 +116,6 @@ func (o Options) check() error {
 			return fmt.Errorf("service: Options.%s is %s: want a positive duration", t.name, t.value)
 		}
 	}
-	if o.AbsenceBound < 0 {
-		return fmt.Errorf("service: Options.AbsenceBound is %s: want zero for the spec's bound or a positive duration", o.AbsenceBound)
-	}
-	if o.Marks != nil {
-		return o.Marks.check()
-	}
 	return nil
 }
 
@@ -172,11 +129,10 @@ var omit func(subject string, seq uint64) bool
 // bucket's visibility; partition 0's authority writer reading the settings' projects from Cipher
 // and each project's visibility from Dispatch's membership answer, as the projected token each
 // token file holds; o's times; the pinned connection; the guard's unreadable subjects counted on
-// unreadable; the omitted-source fault's hook, omit; the replica's hooks, h; and each partition's
-// marks loop of m, none where m is nil.
-func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, h *hooks, m *marks) scan.Config {
+// unreadable; the omitted-source fault's hook, omit; and the replica's hooks, h.
+func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, h *hooks) scan.Config {
 	v := o.Settings
-	cfg := scan.Config{
+	return scan.Config{
 		Partitions:             v.Partitions,
 		Holder:                 v.Holder,
 		ContextCap:             v.ContextCap,
@@ -200,20 +156,14 @@ func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadab
 		FenceRefreshEvery: o.FenceRefreshEvery,
 		ContendEvery:      o.ContendEvery,
 		Clock:             o.Clock,
-		AbsenceBound:      o.AbsenceBound,
 		Logger:            logger,
 		Pinned:            o.Pinned,
 		Unreadable:        unreadable,
 		Omit:              omit,
 		HoldHooks:         o.HoldHooks,
-		MarksHooks:        o.LagReadHooks,
 		RetireEnd:         h.retire,
 		BatchBoundReached: h.batchBoundReached,
 	}
-	if m != nil {
-		cfg.Marks = m.loopConfig()
-	}
-	return cfg
 }
 
 // storeReadEvery is how long the service waits after a read of a store that failed before it
@@ -246,8 +196,6 @@ type Service struct {
 	err     error
 	hooks   hooks
 	failRun context.CancelCauseFunc
-	// marks is the mark wiring, nil where Options.Marks is.
-	marks *marks
 }
 
 // Run starts the service on conn, the replica's storage connection as fan-out's storage user
@@ -257,12 +205,7 @@ type Service struct {
 // with the guard's unreadable subjects exported at 0 for each stream fan-out guards
 // (store.RegisterUnreadableSeries) from its start. Its hooks (RegisterStandingMark,
 // RegisterMoveBack, RegisterRetireEnd, RegisterBatchBoundReached) register between Run's return and
-// the arm's run: a registration that fails stops the service, which Err then names. With
-// Options.Marks Run registers all four itself before it returns, whatever ENVOY_FANOUT_MARKS reads,
-// so any later registration fails: the standing-mark reader StandingMarks, the move back's
-// MoveBackHandler, and the retire-end and batch-bound hooks, each routed by session to the partition
-// the arm took, on that partition's goroutine; and it serves the mark series from its start and
-// reads the marks-on object each objectReadEvery.
+// the arm's run: a registration that fails stops the service, which Err then names.
 func Run(conn *nats.Conn, opts Options) (*Service, error) {
 	if err := opts.check(); err != nil {
 		return nil, err
@@ -280,30 +223,12 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 		registry: registry, stop: make(chan struct{}), done: make(chan struct{}),
 		health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the fan-out service has not read its stores yet"},
 	}
-	if opts.Marks != nil {
-		if s.marks, err = newMarks(opts); err != nil {
-			return nil, err
-		}
-	}
-	if s.arm, err = scan.New(conn, opts.armConfig(js, logger, unreadable, &s.hooks, s.marks)); err != nil {
-		if s.marks != nil && s.marks.ownsObject {
-			_ = s.marks.object.Close()
-		}
+	if s.arm, err = scan.New(conn, opts.armConfig(js, logger, unreadable, &s.hooks)); err != nil {
 		return nil, err
 	}
 	stopped, cancel := serviceboot.FromStop(context.Background(), s.stop)
 	ctx, failRun := context.WithCancelCause(stopped)
 	s.failRun = failRun
-	if s.marks != nil {
-		if err := s.registerMarks(); err != nil {
-			cancel()
-			return nil, err
-		}
-		s.registerMarkSeries()
-		go s.marks.readObject(ctx, func(err error) {
-			logger.Warn("fan-out could not read the marks-on object; it reads it again", "setting", MarksOnObjectSetting, "error", err)
-		})
-	}
 	go func() {
 		defer close(s.done)
 		defer cancel()

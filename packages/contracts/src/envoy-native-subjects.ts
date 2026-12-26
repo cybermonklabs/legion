@@ -28,8 +28,6 @@ export const ENVOY_CONTEXT_SYNC_SUBJECT =
   `${ENVOY_CONTEXT_PREFIX}${ENVOY_CONTEXT_SYNC_TOKEN}` as const;
 export const ENVOY_RETIRE_PREFIX = "notifications.envoy.retire." as const;
 export const ENVOY_COPY_FENCE_PREFIX = "notifications.envoy.fanout.owner." as const;
-export const ENVOY_MARK_OWNER_PREFIX = "notifications.envoy.mark.owner." as const;
-export const ENVOY_OWNER_WAKE_PREFIX = "notifications.envoy.ownerwake." as const;
 export const ENVOY_DEAD_LETTER_PREFIX = "notifications.envoy.deadletter." as const;
 export const ENVOY_ROLE_DEAD_LETTER_PREFIX = `${ENVOY_DEAD_LETTER_PREFIX}r.` as const;
 export const ENVOY_CATCHUP_PREFIX = "envoy.catchup.v1." as const;
@@ -431,8 +429,6 @@ export function envoyNativeFamilies(): string[] {
     ENVOY_CATCHUP_VISIBILITY_SUBJECT,
     ENVOY_CATCHUP_WITNESS_SUBJECT,
     `${ENVOY_RETIRE_PREFIX}>`,
-    `${ENVOY_MARK_OWNER_PREFIX}>`,
-    `${ENVOY_OWNER_WAKE_PREFIX}>`,
   ];
 }
 

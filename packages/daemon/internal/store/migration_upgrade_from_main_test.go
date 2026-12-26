@@ -72,15 +72,15 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	ours := thisBranchsMigrations(t, all)
-	baseline := make([]migrations.Migration, 0, len(all))
+	applied := 0
 	for _, migration := range all {
-		if !ours[migration.Version] {
-			baseline = append(baseline, migration)
+		if ours[migration.Version] {
+			continue
 		}
-	}
-	applied, err := store.migrate(ctx, baseline)
-	if err != nil {
-		t.Fatalf("migrate main's baseline: %v", err)
+		if _, err := store.apply(ctx, migration); err != nil {
+			t.Fatalf("apply %s as main's own run did: %v", migration.Name, err)
+		}
+		applied++
 	}
 	if applied == 0 {
 		t.Fatalf("main's run applied no migration, so this database is not main's")
@@ -154,11 +154,13 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	baseline := slices.DeleteFunc(all, func(migration migrations.Migration) bool {
-		return thisBranchsMigrationsMainLacks[migration.Version] || migration.Version > migrations.OutboxKinds
-	})
-	if _, err := store.migrate(ctx, baseline); err != nil {
-		t.Fatalf("migrate the baseline without the branch's migrations: %v", err)
+	for _, migration := range all {
+		if thisBranchsMigrationsMainLacks[migration.Version] || migration.Version > migrations.OutboxKinds {
+			continue
+		}
+		if _, err := store.apply(ctx, migration); err != nil {
+			t.Fatalf("apply %s as the baseline's run did: %v", migration.Name, err)
+		}
 	}
 	kinds := []string{"step_record", "plan_record", "conflict_confirm", "merge_forward", "design_changes",
 		"phase_ended", "pending_basis_seed", "reparent_seed"}

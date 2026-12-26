@@ -1,0 +1,15 @@
+["TestABaseBatchReadCarriesTheBaseCommitGitHubNames"]	120
+["TestACreateThatWaitsOnTheStoreHoldsNoOtherClaim"]	120
+["TestADeathRelaunchGoesAheadOfRelaunchesAfterEndsFromOutsideThePod"]	120
+["TestAHeldTaskIsNotToldItsPullRequestIsMissing"]	120
+["TestAPauseIsRefusedWhileAReleaseRuns"]	120
+["TestAPauseStopOwedThroughItsResumeHoldsThePodUnderTheNextPause"]	120
+["TestARecordedReleaseTellsAHeldWakeThatTheReleaseTookItsPod"]	120
+["TestAStartOfAnAgentWhosePodLacksItsSlotWaits"]	120
+["TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead"]	120
+["TestOperatorClaimListsMatchBeforeAndAfterEviction"]	120
+["TestPodReplacementPartialPreparationReleasesTheAttemptWithAnUnknownAcknowledgement"]	120
+["TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick"]	120
+["TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance"]	120
+["TestTheStartReadReadsAtOnceWhereTheStreamCannotBeRead"]	120
+["TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone"]	120

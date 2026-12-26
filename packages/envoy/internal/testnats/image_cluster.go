@@ -61,9 +61,7 @@ type ImageMember struct {
 // own container, so a Stop and a Start keep it, carries the CPU and memory limits every test
 // container does, and is removed with the network when the test ends. It returns once the cluster
 // is ready (AwaitReady): a config that declares users names a no_auth_user whose account has
-// JetStream, as for StartClusterConfig. Where the test's target loads the image (bazel/images),
-// image is the tag the target loads it under, as LoadedHubImage gives HubImage's, since that
-// target's Docker cannot pull.
+// JetStream, as for StartClusterConfig.
 //
 // Each member's client and monitoring ports are published as startImage publishes a lone image
 // server's: on a loopback address of the member's own where the Docker daemon is this machine,

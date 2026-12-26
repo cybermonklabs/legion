@@ -7,8 +7,8 @@ build_script="$script_dir/release-build-legion.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# shellcheck source=bazel/sh/test-lib.sh
-source "$script_dir/../../bazel/sh/test-lib.sh"
+# shellcheck source=.github/scripts/test-lib.sh
+source "$script_dir/test-lib.sh"
 
 fixture() {
   local root="$work/$1"

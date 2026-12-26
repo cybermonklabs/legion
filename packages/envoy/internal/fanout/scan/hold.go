@@ -253,12 +253,12 @@ func (p *Partition) settles(seq uint64) bool {
 
 // Retire is the retire step of session sid on this partition, on the partition's goroutine: it
 // publishes, through the absence retirement path under the copy fence, the retirement request of
-// each of the session's contexts that the partition's heads view holds registered, or unknown under
-// a loss mark, whether or not the session is pending, and once that view holds none of them
-// registered, it calls the replica's retire-end hook (Config.RetireEnd) with the session, which
-// decides from the stored heads. It reports done only once the view holds no context of the session
-// registered and the hook reports done; a context still registered, a hook that reports not done
-// and a request the stream refused leave it not done, for its caller to take the step again.
+// each of the session's contexts that the partition's heads view holds registered, whether or not
+// the session is pending, and once that view holds none of them registered, it calls the
+// replica's retire-end hook (Config.RetireEnd) with the session. It reports done only once the view
+// holds no context of the session registered and the hook reports done; a context still
+// registered, a hook that reports not done and a request the stream refused leave it not done, for
+// its caller to take the step again.
 func (p *Partition) Retire(ctx context.Context, sid string) (bool, error) {
 	state := p.core.State()
 	held, registered := false, false
@@ -268,10 +268,10 @@ func (p *Partition) Retire(ctx context.Context, sid string) (bool, error) {
 		}
 		held = true
 		st := state.Contexts[key]
-		if st.Status != listenerwire.FanoutContextStatusRegistered && st.Status != protocol.StatusLost {
+		if st.Status != listenerwire.FanoutContextStatusRegistered {
 			continue
 		}
-		registered = registered || st.Status == listenerwire.FanoutContextStatusRegistered
+		registered = true
 		if _, err := p.owner.RequestRetirement(ctx, sid, key.Context, st.Revision); err != nil {
 			if stop := p.stopped(ctx); stop != nil {
 				return false, stop

@@ -49,15 +49,6 @@ var expected = map[string][]string{
 
 func RequiredPackages() []string { return slices.Sorted(maps.Keys(expected)) }
 
-func Receipt() string {
-	var receipt strings.Builder
-	receipt.WriteString(Analyzer.Name + " validated\n")
-	for _, dir := range RequiredPackages() {
-		receipt.WriteString("packages/daemon/" + dir + "\n")
-	}
-	return receipt.String()
-}
-
 func run(pass *analysis.Pass) (any, error) {
 	dir, ok := strings.CutPrefix(pass.Pkg.Path(), Module+"/")
 	if !ok {
@@ -74,7 +65,7 @@ func Check(dir string, files []*ast.File, info *types.Info, fset *token.FileSet,
 	got := map[string][]token.Pos{}
 	var packagePos token.Pos
 	for _, file := range files {
-		if strings.HasSuffix(fset.File(file.FileStart).Name(), "_test.go") {
+		if strings.HasSuffix(fset.Position(file.Package).Filename, "_test.go") {
 			continue
 		}
 		packagePos = file.Package

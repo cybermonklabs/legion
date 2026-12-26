@@ -39,27 +39,21 @@ const documentPath = fileURLToPath(
   new URL("../../../contracts/schemas/dispatch-openapi.json", import.meta.url)
 );
 const document = JSON.parse(readFileSync(documentPath, "utf8")) as OpenApiDocument;
-const documentV2Path = fileURLToPath(
-  new URL("../../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url)
-);
-const documentV2 = JSON.parse(readFileSync(documentV2Path, "utf8")) as OpenApiDocument;
 
 const recordings = recordingsDirectory();
 
 const files = recordingsUnder(recordings);
 
-const routeTables = new Map(
-  [document, documentV2].map((held) => [
-    held,
-    Object.keys(held.paths).map((route) => ({ route, segments: route.split("/") })),
-  ])
-);
+const routeTable = Object.keys(document.paths).map((route) => ({
+  route,
+  segments: route.split("/"),
+}));
 
-function routeOf(path: string, held: OpenApiDocument = document): string | undefined {
+function routeOf(path: string): string | undefined {
   const wanted = path.split("/");
   let best: string | undefined;
   let bestLiterals = -1;
-  for (const { route, segments } of routeTables.get(held) ?? []) {
+  for (const { route, segments } of routeTable) {
     if (segments.length !== wanted.length) continue;
     let literals = 0;
     let matches = true;
@@ -159,7 +153,6 @@ withTrees.addSchema({ $id: "trees", ...demandedDocument });
 
 const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
 ajv.addSchema({ $id: "dispatch", ...document });
-ajv.addSchema({ $id: "dispatch-v2", ...documentV2 });
 
 interface ProxyContract {
   prefix: string;
@@ -571,17 +564,15 @@ describe("every committed recording answers what the generated contract declares
           checkGithubRead(entry, url, where);
           continue;
         }
-        const v2 = url.pathname.startsWith("/api/v2/");
-        if (!url.pathname.startsWith("/api/v1/") && !v2) {
+        if (!url.pathname.startsWith("/api/v1/")) {
           expect(url.pathname, `${where}: no contract covers this route`).toBe("/auth/whoami");
           continue;
         }
-        const held = v2 ? documentV2 : document;
-        const route = routeOf(url.pathname, held);
+        const route = routeOf(url.pathname);
         expect(route, `${where}: no route of the generated contract takes this path`).toBeDefined();
         if (route === undefined) continue;
         const method = entry.request.method.toLowerCase();
-        const operation = held.paths[route]?.[method];
+        const operation = document.paths[route]?.[method];
         expect(operation, `${where}: the route declares no such method`).toBeDefined();
         const status = String(entry.response.status);
         const declared = operation?.responses ?? {};
@@ -600,7 +591,7 @@ describe("every committed recording answers what the generated contract declares
         ) {
           continue;
         }
-        const pointer = schemaPointer(v2 ? "dispatch-v2" : "dispatch", route, method, code);
+        const pointer = schemaPointer("dispatch", route, method, code);
         const validate = ajv.getSchema(pointer);
         expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
         if (validate === undefined) continue;

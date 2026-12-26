@@ -305,11 +305,11 @@ func (s *Service) refreshTexts(ctx context.Context, conn *bus.Client, sid, cid s
 	return nil
 }
 
-// storeAuthority stores each authority part of context cid of session sid of authority a under the
-// head at headRevision (ensureKey), which hash to cid since the endpoint or the manifest checked
+// storeAuthority stores each authority part of context cid of session sid of scope, readOnly and
+// projects under the head at headRevision (ensureKey), which hash to cid since the endpoint checked
 // them, and answers their number.
-func (s *Service) storeAuthority(ctx context.Context, conn *bus.Client, sid, cid string, a native.ContextAuthority, headRevision uint64) (uint64, error) {
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, a)
+func (s *Service) storeAuthority(ctx context.Context, conn *bus.Client, sid, cid, scope string, readOnly bool, projects []string, headRevision uint64) (uint64, error) {
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, scope, readOnly, projects)
 	if err != nil {
 		return 0, err
 	}
@@ -325,12 +325,12 @@ func (s *Service) storeAuthority(ctx context.Context, conn *bus.Client, sid, cid
 	return uint64(len(parts)), nil
 }
 
-// restoreAuthority is step 2 over the authority parts of authority a of context cid of session sid:
-// it reads each at the leader, answers authority_missing where one holds no value and
-// authority_mismatch where they do not, in order, hash to cid, and stores again each one older than
-// textRestoreAge, from the bytes it read, under the head at headRevision (storeAgain).
-func (s *Service) restoreAuthority(ctx context.Context, conn *bus.Client, sid, cid string, a native.ContextAuthority, headRevision uint64) error {
-	encoded, err := listenerwire.EncodeCatchupAuthorityParts(sid, a)
+// restoreAuthority is step 2 over the authority parts of scope, readOnly and projects of context cid
+// of session sid: it reads each at the leader, answers authority_missing where one holds no value
+// and authority_mismatch where they do not, in order, hash to cid, and stores again each one older
+// than textRestoreAge, from the bytes it read, under the head at headRevision (storeAgain).
+func (s *Service) restoreAuthority(ctx context.Context, conn *bus.Client, sid, cid, scope string, readOnly bool, projects []string, headRevision uint64) error {
+	encoded, err := listenerwire.EncodeCatchupAuthorityParts(sid, scope, readOnly, projects)
 	if err != nil {
 		return err
 	}
@@ -350,7 +350,7 @@ func (s *Service) restoreAuthority(ctx context.Context, conn *bus.Client, sid, c
 		}
 		read[n], parts[n] = msg, msg.Data
 	}
-	if _, err := listenerwire.DecodeCatchupAuthorityParts(sid, cid, parts); err != nil {
+	if _, _, _, err := listenerwire.DecodeCatchupAuthorityParts(sid, cid, parts); err != nil {
 		return contextRule(native.ContextRefusalAuthorityMismatch)
 	}
 	for n, msg := range read {
@@ -372,9 +372,7 @@ func (s *Service) restoreAuthority(ctx context.Context, conn *bus.Client, sid, c
 // (readProfile) and captures the pair the registration keeps, the mailbox stream's identity and
 // tail and the service's time read just before them (captureTail), before its commit. A manifest,
 // where manifest is not nil, carries the registration's topics and authority in what its part
-// requests stored, which register reads once the class lets the registration go on and before it
-// answers one equal to the one in force, so a staged authority that does not hash to cid is refused
-// there too, as a single message's is.
+// requests stored, which register reads once the class lets the registration commit.
 //
 // Each turn of its loop is an attempt on the pinned connection standing at the turn's start, the
 // first turn on the one the capture read. An attempt passes the session's transfer gate
@@ -517,14 +515,14 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 				return listenerwire.CatchupRegisterResult{}, err
 			}
 		}
+		if !replacing && activated == nil && slices.Equal(h.value.Registration.Accepted, accepted) {
+			return s.registrationResult(ctx, conn, sid, cid, h.value.Registration.ID, h.revision, c.class.Pair, h.value.Registration)
+		}
 		if !read {
 			if request, err = s.manifestRequest(ctx, conn, sid, cid, request, *manifest); err != nil {
 				return listenerwire.CatchupRegisterResult{}, err
 			}
 			read = true
-		}
-		if !replacing && activated == nil && slices.Equal(h.value.Registration.Accepted, accepted) {
-			return s.registrationResult(ctx, conn, sid, cid, h.value.Registration.ID, h.revision, c.class.Pair, h.value.Registration)
 		}
 		topics := slices.Compact(slices.Sorted(slices.Values(request.Topics)))
 		if activated != nil {
@@ -647,20 +645,20 @@ func requestedDigests(request listenerwire.CatchupRegisterRequest, manifest *nat
 }
 
 // storeRegistration is a registration's step 1 under h: the text of each of topics with its index
-// keys (storeTexts) and each authority part of request's authority (storeAuthority), whose number
-// it answers, each stored only where its key holds no value and fenced on h's revision.
+// keys (storeTexts) and each authority part of request's scope (storeAuthority), whose number it
+// answers, each stored only where its key holds no value and fenced on h's revision.
 func (s *Service) storeRegistration(ctx context.Context, conn *bus.Client, h head, request listenerwire.CatchupRegisterRequest, topics []string) (uint64, error) {
 	if err := s.storeTexts(ctx, conn, h.sid, h.cid, topics, h.revision, false); err != nil {
 		return 0, err
 	}
-	return s.storeAuthority(ctx, conn, h.sid, h.cid, request.Authority(), h.revision)
+	return s.storeAuthority(ctx, conn, h.sid, h.cid, request.Scope, request.ReadOnly, request.Projects, h.revision)
 }
 
 // restoreRegistration is a registration's step 2 under h, the head its commit is conditional on,
 // before that commit: it stores again, where older than textRestoreAge, the text and index keys of
 // each of topics (storeTexts), the text of each topic h follows that accepted leaves out
-// (refreshTexts) and the authority parts of request's authority (restoreAuthority), each fenced on
-// h's revision.
+// (refreshTexts) and the authority parts of request's scope (restoreAuthority), each fenced on h's
+// revision.
 func (s *Service) restoreRegistration(ctx context.Context, conn *bus.Client, h head, request listenerwire.CatchupRegisterRequest, topics, accepted []string) error {
 	if err := s.storeTexts(ctx, conn, h.sid, h.cid, topics, h.revision, true); err != nil {
 		return err
@@ -671,7 +669,7 @@ func (s *Service) restoreRegistration(ctx context.Context, conn *bus.Client, h h
 			return err
 		}
 	}
-	return s.restoreAuthority(ctx, conn, h.sid, h.cid, request.Authority(), h.revision)
+	return s.restoreAuthority(ctx, conn, h.sid, h.cid, request.Scope, request.ReadOnly, request.Projects, h.revision)
 }
 
 // createHead stores the creation record in h's key, which holds no value, through the guard

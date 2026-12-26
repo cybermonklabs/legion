@@ -4,9 +4,10 @@ The source of the site GitHub Pages serves this repository at, <https://cybermon
 today and derived from the repository the build runs in (`repo-paths.ts`, from
 `.github/scripts/repo-paths.sh`): an [Astro Starlight](https://starlight.astro.build/)
 site covering Legion, Dispatch and the Secrets Broker.
-The `//docs/site:build` Bazel test builds the site.
-`.github/workflows/docs-pages.yaml` builds and publishes it on `main`.
-A manual run on another branch uploads a preview without deploying it.
+The test target `//docs/site:build`, which a leg of the `test-x86_64` job of `.github/workflows/ci.yaml` runs, builds it in every merge group and train.
+`.github/workflows/docs-pages.yaml` builds it on each push to `main` and publishes that build to GitHub Pages.
+The build runs with Bazel's PostgreSQL and Chromium, not the job's services.
+The publishing workflow sets `DOCS_SITE_KEEP_SITE=1` and reads the site, screenshots and screenshot timing data from `docs/site/build/test.outputs` under `bazel info bazel-testlogs`.
 
 Of the pushes to `main` waiting at once, only the newest builds: the workflow's runs share one concurrency group keyed on the ref, which runs one at a time, keeps one run waiting and replaces that waiting run with the next arrival.
 The site loses nothing by that, since each build covers the whole tree and so ends at the newest commit.
@@ -23,19 +24,15 @@ bun run docs:dev     # generate the reference pages, then serve with live reload
 bun run docs:build   # generate the reference pages, then build into docs/site/dist/
 ```
 
-To build the site and keep it and its screenshots in Bazel's test outputs:
-
-```sh
-bazel test --config=ci --nozip_undeclared_test_outputs \
-  --test_env=DOCS_SITE_KEEP_SITE=1 //docs/site:build
-```
-
-Bazel supplies Node.js, Chromium, Bun and a fresh PostgreSQL server.
-Under the directory printed by `bazel info --config=ci bazel-testlogs`, look in
-`docs/site/build/test.outputs/docs/site/` for `dist/`, `public/media/` and `media/.work/time-elements/`.
-
-Run `bazel test //docs/site:typecheck` to check the site's types.
-Run `bun run lint` in this directory to check formatting and lint rules.
+In this directory, CI runs `bun run typecheck` as the test target `//docs/site:typecheck`; `bun run lint`
+(Biome) is a person's to run, since CI's whole-tree `bunx biome check .`, the test target
+`//.github/scripts:check_biome_tree`, already covers these files and no CI target runs this script.
+That script is `biome check --error-on-warnings .`, while the whole-tree check carries no
+`--error-on-warnings` and passes on a warning: so a Biome warning in this directory fails this
+script and no longer fails CI, which is the strictness dispatch://INFRA-1413 gave up when it
+deleted the duplicate lint step (measured first: these files carry no Biome diagnostic at all).
+To scan the built site for private names, run `.github/scripts/check-private-names.sh docs/site/dist`
+from the repository root.
 
 ## Links between pages
 

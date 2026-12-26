@@ -1,3 +1,31 @@
+// Command eventstoreimage runs the event store's servers and its reader in containers for one test
+// binary, through Testcontainers, and removes them when that binary is done with them. The test
+// binaries of cmd/dispatch and cmd/listener start themselves again, so neither they nor
+// Dispatch's event store fixture (internal/dispatch/telemetry/telemetrytest), which they import,
+// link testcontainers-go, whose package init each start would pay
+// (.github/scripts/testcontainers_links.py says what it costs). This command links it instead,
+// and a test binary starts it at most once, on its first store, and keeps it until the binary ends
+// (telemetrytest, storeimage.go). It is internal/testnats/cmd/natsimage's shape for the store, and
+// both serve internal/containerhelper's lifecycle.
+//
+// It serves the helper package's service over its standard input and output, which removes every
+// container and network it started when that input ends or the command is signalled. A store is a
+// Docker network of its own with NATS (the start's configuration, half a CPU and 256 MiB) at
+// natsAlias and ClickHouse (the start's server and users configuration, capped at 1 GiB) at
+// clickHouseAlias; a start answers once ClickHouse answers /ping. A store of two replicas has two
+// ClickHouse servers, each at its own name (replicaNames) and at clickHouseAlias, which Docker's
+// DNS resolves to every one that runs, as the deployment's headless Service resolves to both its
+// replicas, and one Keeper at keeperAlias (the start's Keeper configuration, half a CPU and 256
+// MiB), which a stop or a kill of a server leaves running. An action (act) stops a server, kills
+// it, or starts it again on the disk it had, and kills a reader. A reader is Redpanda Connect on a
+// store's network or on the host's, its output written to the start's Log file as it comes. A
+// Postgres is the server a test of the store runs Dispatch on where its target names no Postgres
+// service (a requires-docker target takes none): internal/testpg's container (testpg.StartContainer)
+// with CI's connection settings (postgresCommand).
+//
+// It is a test fixture: nothing deployed runs it. It sits outside internal/dispatch, whose
+// packages use Envoy's public packages (the dispatchboundary analyzer), so
+// it starts testpg's Postgres rather than a copy of it.
 package main
 
 import (
@@ -24,9 +52,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-const Image = "docker.io/clickhouse/clickhouse-server:26.8.34.13@sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779"
+// Image is the ClickHouse server the store's tests run: ghcr.io/cybermonklabs/legion/ci, the copy
+// of clickhouse-server 26.8.34.13 (.github/ci-images.yaml), the release the transcript store runs.
+// keep it a single-line string constant: CI reads it.
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779"
 
-const ReaderImage = "docker.io/redpandadata/connect:4.123.0@sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e"
+// ReaderImage is the reader the store's tests run where no binary is given:
+// ghcr.io/cybermonklabs/legion/ci, the copy of redpandadata/connect 4.123.0 (.github/ci-images.yaml).
+// keep it a single-line string constant: CI reads it.
+const ReaderImage = "ghcr.io/cybermonklabs/legion/ci@sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e"
 
 const (
 	natsAlias       = "nats"

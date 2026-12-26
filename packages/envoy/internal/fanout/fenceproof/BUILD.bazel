@@ -1,9 +1,6 @@
 load("//bazel/go:defs.bzl", "go_test")
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # gazelle:build_tags natslive
-
-_HUB_IMAGE = "//bazel/images:ci_nats_2_15_4_alpine"
 
 go_test(
     name = "fenceproof_test",
@@ -11,14 +8,16 @@ go_test(
         "fenceproof_live_test.go",
         "rig_live_test.go",
     ],
+    # Its cluster is three HubImage containers, the clustered hub's server, which the test legs
+    # pull with the test container images; it reaches the runner's Docker outside the sandbox.
     deadline = 600,  # keep
-    env = {
-        "ENVOY_FANOUT_TEST_CLUSTER": "image",
-        "LEGION_TEST_NATS_HUB_IMAGE": IMAGE_TAGS[_HUB_IMAGE],
-    },  # keep
-    images = [_HUB_IMAGE],
+    env = {"ENVOY_FANOUT_TEST_CLUSTER": "image"},  # keep
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],  # keep
     tagged = "natslive",  # keep
-    tags = ["requires-docker"],  # keep
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",

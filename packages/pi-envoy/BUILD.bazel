@@ -358,7 +358,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 all_files()

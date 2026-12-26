@@ -117,7 +117,9 @@ publish() {
   local members=()
   mapfile -t members < "$deps/members.txt"
 
-  exec 9<"$root"
+  local lock
+  lock=$(printf '%s' "$root" | sha256sum)
+  exec 9>"$root/../.bun-checkout-${lock%% *}.lock"
   flock 9
 
   local workspace member expected
@@ -142,7 +144,7 @@ publish() {
     fi
   done
   if [ "${#missing[@]}" -gt 0 ]; then
-    staged=$(mktemp -d "$root/.bun-checkout.XXXXXX")
+    staged=$(mktemp -d "$root/../.bun-checkout.XXXXXX")
     trap 'rm -rf -- "$staged"' EXIT
     LC_ALL=C TAR_OPTIONS= tar -xpf "$install" -C "$staged"
     for member in "${missing[@]}"; do

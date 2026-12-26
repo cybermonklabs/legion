@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -21,28 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
-
-//nolint:paralleltest // The template must outlive all child processes that borrow it.
-func TestParentWaitsTemplate(t *testing.T) {
-	script := os.Getenv("LEGION_E2E_PARENT_WAITS_SCRIPT")
-	if script == "" {
-		t.Skip("parent-waits.sh owns this fixture")
-	}
-	args := []string{script}
-	if part := os.Getenv("LEGION_E2E_PARENT_WAITS_PART"); part != "" {
-		args = append(args, part)
-	}
-	cmd := exec.CommandContext(t.Context(), "bash", args...)
-	cmd.Env = append(os.Environ(), "LEGION_E2E_PARENT_WAITS_TEMPLATE="+testpg.PreparedName(t))
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("run parent waits cases: %v", err)
-	}
-}
 
 const (
 	parentWaitsBase       = "main"

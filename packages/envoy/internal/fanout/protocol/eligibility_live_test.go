@@ -44,7 +44,7 @@ func (memoryBucket) SourcePrefix(context.Context) (string, error) { return "", n
 // as the catch-up service stores them.
 func holdContext(t *testing.T, bucket memoryBucket, h *contextHeads) {
 	t.Helper()
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(h.sid, native.NewContextAuthority(h.sc.Scope, h.sc.ReadOnly, h.sc.Projects, "", 0))
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(h.sid, h.sc.Scope, h.sc.ReadOnly, h.sc.Projects)
 	if err != nil {
 		t.Fatalf("the authority parts: %v", err)
 	}
@@ -76,7 +76,7 @@ func holdContext(t *testing.T, bucket memoryBucket, h *contextHeads) {
 func TestTheRuleInForceDecidesEachCase(t *testing.T) {
 	const sid, topic, beta = "ses_a", "notifications.team.alpha", "notifications.team.beta"
 	sc := scope("INFRA")
-	ctx, err := native.ContextID(sid, native.NewContextAuthority(sc.Scope, sc.ReadOnly, sc.Projects, "", 0))
+	ctx, err := native.ContextID(sid, sc.Scope, sc.ReadOnly, sc.Projects)
 	if err != nil {
 		t.Fatal(err)
 	}

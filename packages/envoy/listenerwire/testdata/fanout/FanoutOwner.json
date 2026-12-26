@@ -33,25 +33,8 @@
       "encoded": "{\"term\":4,\"holder\":\"h\",\"phase\":\"active\",\"copy_fence_seq\":1,\"mailbox_fence_seq\":2,\"note\":\"a b\"}"
     },
     {
-      "name": "an active owner that recorded the gate once it settled its partition's sessions",
-      "value": "{\"term\":3,\"holder\":\"envoy-fanout-6d4f9-2xk7p\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"gate\":{\"marks_stream_id\":\"marks-1\",\"fanout_stream_id\":\"fanout-1\",\"reconcile_gen\":2,\"held_sessions\":5,\"term\":3}}"
-    },
-    {
-      "name": "a damaged owner that recorded the gate under its term at reconcile generation 0, holding no session",
-      "value": "{\"term\":4,\"holder\":\"envoy-fanout-0\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\",\"seq\":5120},\"gate\":{\"marks_stream_id\":\"marks-1\",\"fanout_stream_id\":\"fanout-1\",\"reconcile_gen\":0,\"held_sessions\":0,\"term\":4}}"
-    },
-    {
-      "name": "a gate recorded under another term than the owner key's, which the record keeps and partition 0 counts for nothing",
-      "value": "{\"term\":5,\"holder\":\"envoy-fanout-1\",\"phase\":\"acquiring\",\"copy_fence_seq\":0,\"mailbox_fence_seq\":0,\"gate\":{\"marks_stream_id\":\"marks-1\",\"fanout_stream_id\":\"fanout-1\",\"reconcile_gen\":2,\"held_sessions\":5,\"term\":4}}"
-    },
-    {
-      "name": "a gate of a later release, whose field this one does not know is kept after its own",
-      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"gate\":{\"seen\":1,\"marks_stream_id\":\"marks-1\",\"fanout_stream_id\":\"fanout-1\",\"reconcile_gen\":2,\"held_sessions\":5,\"term\":3}}",
-      "encoded": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"gate\":{\"marks_stream_id\":\"marks-1\",\"fanout_stream_id\":\"fanout-1\",\"reconcile_gen\":2,\"held_sessions\":5,\"term\":3,\"seen\":1}}"
-    },
-    {
-      "name": "an owner of a later release past FanoutOwnerMaxBytes only by a record this release does not know, each field at its longest",
-      "value": "{\"term\":9007199254740991,\"holder\":\"hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\",\"phase\":\"damaged\",\"copy_fence_seq\":9007199254740991,\"mailbox_fence_seq\":9007199254740991,\"control_fence_seq\":9007199254740991,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"seq\":9007199254740991},\"later_gate\":{\"fanout_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"reconcile_gen\":9007199254740991,\"held_sessions\":9007199254740991,\"marks_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"term\":9007199254740991}}"
+      "name": "an owner of a later release past FanoutOwnerMaxBytes only by its gate record, each field at its longest",
+      "value": "{\"term\":9007199254740991,\"holder\":\"hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\",\"phase\":\"damaged\",\"copy_fence_seq\":9007199254740991,\"mailbox_fence_seq\":9007199254740991,\"control_fence_seq\":9007199254740991,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"seq\":9007199254740991},\"gate\":{\"fanout_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"reconcile_gen\":9007199254740991,\"held_sessions\":9007199254740991,\"marks_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"term\":9007199254740991}}"
     }
   ],
   "refused": [
@@ -170,38 +153,6 @@
     {
       "name": "not JSON",
       "value": "{\"term\":1,"
-    },
-    {
-      "name": "a gate with no term",
-      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"gate\":{\"marks_stream_id\":\"marks-1\",\"fanout_stream_id\":\"fanout-1\",\"reconcile_gen\":2,\"held_sessions\":5}}"
-    },
-    {
-      "name": "a gate term of 0, which no owner holds",
-      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"gate\":{\"marks_stream_id\":\"marks-1\",\"fanout_stream_id\":\"fanout-1\",\"reconcile_gen\":2,\"held_sessions\":5,\"term\":0}}"
-    },
-    {
-      "name": "a gate with no count of held sessions",
-      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"gate\":{\"marks_stream_id\":\"marks-1\",\"fanout_stream_id\":\"fanout-1\",\"reconcile_gen\":2,\"term\":3}}"
-    },
-    {
-      "name": "a gate with no reconcile generation",
-      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"gate\":{\"marks_stream_id\":\"marks-1\",\"fanout_stream_id\":\"fanout-1\",\"held_sessions\":5,\"term\":3}}"
-    },
-    {
-      "name": "a gate with no envoy_session_marks identity",
-      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"gate\":{\"fanout_stream_id\":\"fanout-1\",\"reconcile_gen\":2,\"held_sessions\":5,\"term\":3}}"
-    },
-    {
-      "name": "a gate with no envoy_fanout identity",
-      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"gate\":{\"marks_stream_id\":\"marks-1\",\"reconcile_gen\":2,\"held_sessions\":5,\"term\":3}}"
-    },
-    {
-      "name": "a gate whose envoy_session_marks identity holds a space",
-      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"gate\":{\"marks_stream_id\":\"marks 1\",\"fanout_stream_id\":\"fanout-1\",\"reconcile_gen\":2,\"held_sessions\":5,\"term\":3}}"
-    },
-    {
-      "name": "a gate that lists the held sessions rather than counting them",
-      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"gate\":[\"ses_a\",\"ses_b\"]}"
     }
   ]
 }

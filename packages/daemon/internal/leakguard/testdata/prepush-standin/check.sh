@@ -36,7 +36,7 @@
 #   - SIGNALME, it writes signal-me in the run's directory and waits 300 s for a signal of the
 #     test's, which the test sends to the process group "process" names;
 #   - EXIT, it exits with the status the file holds;
-#   - HOLD, it signals readiness on fd 3 and waits for EOF on fd 4;
+#   - HOLD, it waits for the file PREPUSH_STANDIN_RELEASE names to be there;
 #   - NOGITFILE, it deletes its worktree's .git file, as a removal the bound's kill stopped part way
 #     leaves it;
 #   - STALL, it sleeps 300 s, ignoring SIGTERM where the tree also holds IGNORETERM and otherwise
@@ -59,7 +59,7 @@ stat=$(cat /proc/$$/stat)
 fields=${stat##*)}
 # shellcheck disable=SC2086 # the stat's fields after the command's name, one word each
 echo "$$ $(group $fields)" >"$run/process"
-echo "$run" >>"$PREPUSH_STANDIN_LOG/runs" || exit 97
+echo "$run" >>"$PREPUSH_STANDIN_LOG/runs"
 
 if [ -e PUSHLOCAL ]; then
   nested=$(mktemp -d) || exit 96
@@ -130,8 +130,9 @@ if [ -e EXIT ]; then
   exit "$(cat EXIT)"
 fi
 if [ -e HOLD ]; then
-  printf x >&3 || exit 97
-  read -r release <&4 || :
+  while [ ! -e "$PREPUSH_STANDIN_RELEASE" ]; do
+    sleep 0.2
+  done
 fi
 if [ -e NOGITFILE ]; then
   rm -f .git

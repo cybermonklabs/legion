@@ -1,0 +1,14 @@
+["TestABasePushDuringAClimbsFirstReadKeepsItsRead"]	120
+["TestAClaimedReviewerWhoseStepHasComeFailsAsOnMain"]	120
+["TestAHeadReadThatLagsTheFirstPushHeardIsNotLearned"]	120
+["TestANewsStartForTheRolesOwnClaimDoesNotCountForAKeyedHolder"]	120
+["TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound"]	120
+["TestAProjectReleaseStartTheStoreDoesNotAnswerGivesUpAtItsOwnDeadline"]	120
+["TestAReplacementReadsThePauseHoldsAgainAfterItsReadOfTheClaims"]	120
+["TestARoleTheIssueRunsNoStartOfOpensNoRound"]	120
+["TestARowCopyIsQueuedOnceAndAnUnreadableReportIsRefused"]	120
+["TestASetBackDroppedWhileItWaitsOnTheLockRunsNothing"]	120
+["TestAnEventMakesAReadBackedOffForAnHourRunNow"]	120
+["TestAnImplementerKeepsTheAttestationHeadFence"]	120
+["TestBlockerMergeConfirmsProvisionalSlotAfterReopenLive"]	120
+["TestPodUpdateRoundOpenAtTheDeployKeepsItsAnswerAndAsksOnlyTheUnanswered"]	120

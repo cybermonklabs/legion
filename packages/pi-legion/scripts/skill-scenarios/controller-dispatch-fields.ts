@@ -385,44 +385,6 @@ const SCOPED_BODY = [
       ["level line mode", "state or routing tags"]
     ),
   },
-  {
-    match: routes([
-      ["POST", "/api/v1/me/push-subscriptions"],
-      ["POST", "/api/v2/me/push-subscriptions"],
-    ]),
-    fields: exclusions([
-      "endpoint keys.auth keys.p256dh",
-      "the Web Push endpoint and keys the browser issued, not person-written prose",
-    ]),
-  },
-  {
-    match: routes([
-      ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
-      ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
-    ]),
-    fields: exclusions([
-      "first_handling",
-      "the listener's record of the attempt's first handoff, a proof token",
-    ]),
-  },
-  {
-    match: routes([
-      ["POST", "/api/v2/session-moves"],
-      ["POST", "/api/v2/session-moves/assign"],
-      ["POST", "/api/v2/session-moves/consume"],
-    ]),
-    fields: exclusions([
-      "generation person registration_proof sandbox_uid session_id",
-      "session move identifiers, proof, timestamp and owner login",
-    ]),
-  },
-  {
-    match: routes([
-      ["PUT", "/api/v1/projects/{key}/privacy-state/acks/{store}"],
-      ["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"],
-    ]),
-    fields: exclusions(["held", "state or routing tags (held or none)"]),
-  },
 ];
 
 const SESSION_QUERY = exclusions(["session", "caller session routing"]);

@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -204,101 +203,13 @@ func TestARefreshRefusedForRoomForADayAlerts(t *testing.T) {
 	}
 }
 
-// A gate the owner records while its fence refresh waits for room (Owner.RecordGate) keeps the
-// owner writing, once with ENVOY_NOTIFICATIONS full, which holds back the copy fence's store, and
-// once with ENVOY_MAILBOXES full, which holds back the mailbox fence's after the copy fence's has
-// landed, envoy_fanout uncapped each time. With the refresh seen waiting on a store refused for room
-// (10077), its retry armed on the owner's fake clock, RecordGate completes with no clock advance and
-// no room freed: the owner key holds the gate under the owner's term at a new revision, which is the
-// owner's, with its holder, phase and every fence sequence the refresh adopted so far unchanged, and
-// a checkpoint commits while the refresh still waits. Once the stream has room and the refresh
-// ends, the owner key holds the same gate beside every fence sequence the owner holds, and a second
-// checkpoint commits.
-func TestRecordGateKeepsTheOwnerWriting(t *testing.T) {
-	for _, full := range []struct {
-		name, stream string
-		fence        func(uint64) string
-	}{
-		{"with ENVOY_NOTIFICATIONS full", bus.Stream, native.CopyFenceSubject},
-		{"with ENVOY_MAILBOXES full", native.MailboxStream, native.MailboxFenceSubject},
-	} {
-		t.Run(full.name, func(t *testing.T) {
-			options := fanouttest.Options{Partitions: readerPartitions}
-			if full.stream == bus.Stream {
-				options.NotificationsMaxBytes = roomLimit
-			} else {
-				options.MailboxesMaxBytes = roomLimit
-			}
-			w := startWorldOf(t, options)
-			const p = 0
-			ctx := testnats.Context(t)
-			fake := clocktest.New(time.Now())
-			cfg := config(p, holderA)
-			cfg.Clock = fake
-			owner, _, proxy := w.acquire(t, 0, cfg)
-			first, second := w.source(t, p), w.source(t, p)
-			stores := proxy.RecordAnswers(full.fence(p), "")
-			w.fillStream(t, full.stream)
-			refreshed := make(chan error, 1)
-			go func() { refreshed <- owner.RefreshFences(ctx) }()
-			testwait.Until(t, "the refresh's fence store to be refused for room", func() (int, bool) {
-				n := refusedForRoom(stores.Answers())
-				return n, n >= 1
-			})
-			fake.AwaitArmed(t, "the refresh's wait for room", 1)
-			before, _ := w.ownerKey(t, p)
-			_, beforeRevision, _ := w.stateAt(t, store.OwnerKey(p))
-
-			gate := listenerwire.FanoutGate{MarksStreamID: "marks-1", FanoutStreamID: w.streamID(t, stateStream), ReconcileGen: 2, HeldSessions: 1}
-			if err := owner.RecordGate(ctx, gate); err != nil {
-				t.Fatalf("the owner records its gate while its refresh waits: %v", err)
-			}
-			want := gate
-			want.Term = owner.Term()
-			got, _ := w.ownerKey(t, p)
-			_, revision, _ := w.stateAt(t, store.OwnerKey(p))
-			if got.Gate == nil || !reflect.DeepEqual(*got.Gate, want) || revision <= beforeRevision || owner.Revision() != revision {
-				t.Fatalf("after RecordGate the owner key holds the gate %+v at %d and the owner's revision is %d, want %+v at the owner's revision, past %d",
-					got.Gate, revision, owner.Revision(), want, beforeRevision)
-			}
-			if got.Term != before.Term || got.Holder != before.Holder || got.Phase != before.Phase || got.Damaged != nil || namedFences(got) != heldFences(owner) {
-				t.Fatalf("RecordGate wrote the owner key %+v beside its gate, want the term, holder and phase of %+v with the fences the owner holds, %v", got, before, heldFences(owner))
-			}
-			w.advanceTo(t, owner, first)
-			select {
-			case err := <-refreshed:
-				t.Fatalf("the refresh ended (%v) with %s full", err, full.stream)
-			default:
-			}
-
-			w.makeRoomIn(t, full.stream)
-			fake.AwaitArmed(t, "the refresh's wait for room", 1)
-			fake.Advance(time.Second)
-			if err := testwait.Receive(t, "the refresh once the stream has room", refreshed); err != nil {
-				t.Fatalf("the refresh once the stream has room: %v", err)
-			}
-			after, _ := w.ownerKey(t, p)
-			if after.Gate == nil || !reflect.DeepEqual(*after.Gate, want) {
-				t.Fatalf("after the refresh the owner key holds the gate %+v, want %+v", after.Gate, want)
-			}
-			if namedFences(after) != heldFences(owner) {
-				t.Fatalf("after the refresh the owner key names the fences %v, want the owner's %v", namedFences(after), heldFences(owner))
-			}
-			w.advanceTo(t, owner, second)
-			if err := owner.Err(); err != nil {
-				t.Fatalf("the owner stopped: %v", err)
-			}
-		})
-	}
-}
-
 // A stop at damage the owner records while its fence refresh waits for room stands. With
 // ENVOY_NOTIFICATIONS full and the refresh seen waiting on a store refused for room, its retry
 // armed on the owner's fake clock, a skipped source that reads no message and that the stream's
 // deleted list does not name, read once and again DamageRecheck later (Owner.ReadSkipped), stops
 // the owner at damage, writing its owner key in the phase damaged. Once the stream has room and the
 // refresh ends, the owner key still holds the phase damaged with that damage beside the fences the
-// owner holds, and so does the owner's record, which a gate recorded after the refresh writes on.
+// owner holds.
 func TestADamageStopDuringARefreshStands(t *testing.T) {
 	w := startWorldOf(t, fanouttest.Options{Partitions: readerPartitions, NotificationsMaxBytes: roomLimit})
 	const p = 0
@@ -350,13 +261,6 @@ func TestADamageStopDuringARefreshStands(t *testing.T) {
 	}
 	if key := requireDamaged("after the refresh"); namedFences(key) != heldFences(owner) {
 		t.Fatalf("after the refresh the owner key names the fences %v, want the owner's %v", namedFences(key), heldFences(owner))
-	}
-	gate := listenerwire.FanoutGate{MarksStreamID: "marks-1", FanoutStreamID: w.streamID(t, stateStream), ReconcileGen: 1}
-	if err := owner.RecordGate(ctx, gate); err != nil {
-		t.Fatalf("the owner records a gate after the refresh: %v", err)
-	}
-	if key := requireDamaged("after a gate recorded from the owner's record"); key.Gate == nil {
-		t.Fatalf("the owner key holds no gate after RecordGate")
 	}
 }
 

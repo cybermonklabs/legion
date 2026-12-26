@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -186,47 +185,17 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 	}
 	patterns := []string{"ST-%", "SP-%", "SX-%", "RM-%", "EX-%", "CY-%", "DP-%", "ZZ-%", "FS-%", "ST-3", "DP-0", "EX-2"}
 	t.Run("Trees", func(t *testing.T) {
-		type comparison struct {
-			issues, at, scope, stored, live string
-			err                             error
-		}
-		var comparisons []*comparison
+		rows := 0
 		for _, scope := range []string{"all", "public"} {
 			for _, at := range ats {
 				for _, issues := range patterns {
-					comparisons = append(comparisons, &comparison{issues: issues, at: at, scope: scope})
-				}
-			}
-		}
-		answer := func(login telemetry.Login, query string) (string, error) {
-			got, err := store.Client(login).Query(t.Context(), query+" FORMAT TabSeparated")
-			return strings.TrimSuffix(got, "\n"), err
-		}
-		work := make(chan *comparison)
-		var readers sync.WaitGroup
-		for range 4 {
-			readers.Go(func() {
-				for c := range work {
-					if c.stored, c.err = answer(telemetrytest.DispatchReader, paths("events", c.issues, c.at, c.scope)); c.err == nil {
-						c.live, c.err = answer(telemetrytest.Admin, paths("control", c.issues, c.at, c.scope))
+					stored := read(t, telemetrytest.DispatchReader, paths("events", issues, at, scope))
+					if want := read(t, telemetrytest.Admin, paths("control", issues, at, scope)); stored != want {
+						t.Errorf("%s at %s, scope %s: stored %q, live %q", issues, at, scope, stored, want)
 					}
+					rows += strings.Count(stored, "\n") + min(len(stored), 1)
 				}
-			})
-		}
-		for _, c := range comparisons {
-			work <- c
-		}
-		close(work)
-		readers.Wait()
-		rows := 0
-		for _, c := range comparisons {
-			if c.err != nil {
-				t.Fatalf("%s at %s, scope %s: %v", c.issues, c.at, c.scope, c.err)
 			}
-			if c.stored != c.live {
-				t.Errorf("%s at %s, scope %s: stored %q, live %q", c.issues, c.at, c.scope, c.stored, c.live)
-			}
-			rows += strings.Count(c.stored, "\n") + min(len(c.stored), 1)
 		}
 		if rows < 500 {
 			t.Errorf("control: the stored views gave %d rows over the comparison, want at least 500", rows)

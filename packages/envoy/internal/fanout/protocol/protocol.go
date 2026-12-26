@@ -42,10 +42,6 @@ const (
 	// RetentionAge is ENVOY_NOTIFICATIONS' age (contracts.DeliveryDuplicateWindow): a record more
 	// than RetentionAge and contracts.ClockSkewBound old by fan-out's clock has left the stream.
 	RetentionAge = 72 * time.Hour
-	// RewakeInterval is how often a marked session's waiting copy owes its owner a wake again, and a
-	// held context's release is read again, below ENVOY_NOTIFICATIONS' age so a stopped owner always
-	// finds a stored wake.
-	RewakeInterval = 24 * time.Hour
 )
 
 // Position is a message's place in a stream: the stream's identity and the sequence.
@@ -75,11 +71,10 @@ type Source struct {
 	// adapter read it; nil on every other subject, and for a message on a head subject that is no
 	// record. Its sequence and stored time are the source's.
 	Context *ContextRecord
-	// HeaderBlock is the raw header block the stream stores for a source the core reads with its
-	// block (ReadsHeaderBlock), a writer's lane or a mark, as store.ReadLaneBlock read it again,
-	// empty for a message with no headers; nil where no reader read it, which copies such a source
-	// nowhere and withholds a mark. Header is nats.go's decoding of the block, which stops at the
-	// block's first empty line.
+	// HeaderBlock is the raw header block the stream stores for a source on a writer's lane, as
+	// store.ReadLaneBlock read it again, empty for a message with no headers; nil where no reader
+	// read it, which copies such a source nowhere. Header is nats.go's decoding of the block, which
+	// stops at the block's first empty line.
 	HeaderBlock []byte
 }
 
@@ -117,17 +112,6 @@ type Config struct {
 	// for the spec's FreshnessWindow. A model replay sets a shorter one, so the gaps between its
 	// server's stored times stand for the model's epochs of the clock.
 	FreshnessWindow time.Duration
-	// Marks is whether the partition's owner runs the mark step: its activation sets each marked
-	// session's view (SetMarked) and then calls MarksLoaded, and until it does the core owes no
-	// absence retirement in the partition, since a takeover's saved absence can already be past the
-	// bound. A core without it decides absence as one with no marked session does.
-	Marks bool
-	// RewakeInterval is how often a waiting copy owes its marked session a wake again, and a held
-	// context's release is read again, zero for the spec's RewakeInterval. A test sets a shorter one.
-	RewakeInterval time.Duration
-	// AbsenceBound is the absence after which a context owes its retirement request, zero for the
-	// spec's AbsenceLimit. A test sets a shorter one.
-	AbsenceBound time.Duration
 }
 
 // WriteKind is what a write is.
@@ -142,68 +126,22 @@ const (
 	WriteRetirement WriteKind = "retirement"
 	// WriteWake is a wake of a session that has had no presence for WakeAfter.
 	WriteWake WriteKind = "wake"
-	// WriteMark is an owner's mark of Session, the source at Source, P: its caller applies it
-	// through the mark core and settles the session's pending view (ResumeMark, SetMarked).
-	WriteMark WriteKind = "mark"
-	// WriteReadReleased asks whether a held context of a session with a standing mark goes by the
-	// absence rule: its caller weighs the context's decoded authority beside the session's record
-	// (marks.ReleasedBy) and answers Release where it does.
-	WriteReadReleased WriteKind = "read_released"
-	// WriteMarkWake is a wake of a marked session on its owner's lane, its payload in MarkWake.
-	WriteMarkWake WriteKind = "mark_wake"
 )
-
-// RetirementOrigin is what owes a retirement request: OriginAbsence, OriginEndB or OriginMoveBack.
-type RetirementOrigin string
-
-const (
-	// OriginAbsence is a context's absence past the bound (Partition.Tick).
-	OriginAbsence RetirementOrigin = "absence"
-	// OriginEndB is an end (b)'s snapshot.
-	OriginEndB RetirementOrigin = "end_b"
-	// OriginMoveBack is retire's move back.
-	OriginMoveBack RetirementOrigin = "move_back"
-)
-
-// WakeKind is why a marked session is woken: WakeCopy, WakeRewake or WakeLapse.
-type WakeKind string
-
-const (
-	// WakeCopy is a copy stored for the session.
-	WakeCopy WakeKind = "copy"
-	// WakeRewake is a copy still waiting a re-wake interval after the session's last wake.
-	WakeRewake WakeKind = "rewake"
-	// WakeLapse is the session's presence lapsing while a copy waits.
-	WakeLapse WakeKind = "lapse"
-)
-
-// MarkWake is a WriteMarkWake's payload: the owner and its lane, the session's oldest waiting copy
-// (OldestSeq, its mailbox sequence where a read of ENVOY_MAILBOXES found it, else its source's
-// sequence, and OldestAt its stored time), PresenceRev, the stream sequence of the newest presence
-// put read for the session, 0 where none was read, and WakeKind.
-type MarkWake struct {
-	Owner, Lane string
-	OldestSeq   uint64
-	OldestAt    time.Time
-	PresenceRev uint64
-	WakeKind    WakeKind
-}
 
 // Write is one write a source, a resumed read or a tick owes. Its store builds the message from
 // these fields and the source it names.
 type Write struct {
 	Kind    WriteKind
 	Session string
-	// Context is the context a copy, marker, retirement or release read is for; empty on a wake.
+	// Context is the context a copy, marker or retirement is for; empty on a wake.
 	Context string
 	// Mailbox is a copy's or marker's session mailbox subject (native.SessionMailboxSubject).
 	Mailbox string
 	// Source is the source a copy copies, the registration record a registration marker stands for,
-	// the source a repository_withheld marker withholds, the source a wake is for, a mark's source,
-	// or the source of the mark a mark wake is for, P.
+	// the source a repository_withheld marker withholds, or the source a wake is for.
 	Source Position
-	// OriginSubject is a copy's or a mark's stored source subject, and OriginProject a copy's origin
-	// project, empty for a source of no project.
+	// OriginSubject is a copy's stored source subject, and OriginProject its origin project, empty
+	// for a source of no project.
 	OriginSubject string
 	OriginProject string
 	// SessionContexts is a copy's Envoy-Session-Contexts: every context of the copy's session the
@@ -217,15 +155,10 @@ type Write struct {
 	RegistrationOrigin   string
 	RegistrationRevision uint64
 	// Revision is a retirement request's head-key revision, which catch-up must still read before
-	// committing the retirement, and the revision a release read's context was registered at.
-	// Fan-out never commits a retirement itself.
+	// committing the retirement. Fan-out never commits a retirement itself.
 	Revision uint64
-	// Origin is what owes a retirement request.
-	Origin RetirementOrigin
 	// Projects are the projects whose wake lanes a wake goes to, each once and in ascending order.
 	Projects []string
-	// MarkWake is a WriteMarkWake's payload, nil on every other write (markWakeWrite).
-	MarkWake *MarkWake
 }
 
 // WithheldReason is why a source was withheld from a context it would reach: a GitHub source by the
@@ -461,18 +394,6 @@ type Partition struct {
 	owed map[ContextKey]uint64
 	// order is every context key in ascending order, rebuilt after a context is added.
 	order []ContextKey
-	// now is the active-owner stream time of the last tick.
-	now time.Time
-	// The mark state, which State leaves out, so the checkpoint's shape does not change: each marked
-	// session's view, whether the activation's views are loaded (Config.Marks), each held context's
-	// release granted under its session's current view and when its release was last read, each
-	// marked session's copy ages and last wake, and each presence key's last entry.
-	views       map[string]MarkView
-	marksLoaded bool
-	released    map[ContextKey]time.Time
-	releaseRead map[ContextKey]time.Time
-	ages        map[string]*sessionAge
-	presence    presenceState
 }
 
 // held is a source a Pending holds.
@@ -511,22 +432,11 @@ func New(cfg Config, state State) (*Partition, error) {
 	if cfg.FreshnessWindow < 0 {
 		return nil, fmt.Errorf("protocol: a freshness window of %s is negative", cfg.FreshnessWindow)
 	}
-	if cfg.RewakeInterval < 0 {
-		return nil, fmt.Errorf("protocol: a re-wake interval of %s is negative", cfg.RewakeInterval)
-	}
-	if cfg.AbsenceBound < 0 {
-		return nil, fmt.Errorf("protocol: an absence bound of %s is negative", cfg.AbsenceBound)
-	}
 	p := &Partition{
-		cfg:         cfg,
-		state:       state.Clone(),
-		marks:       map[ContextKey]time.Time{},
-		owed:        map[ContextKey]uint64{},
-		views:       map[string]MarkView{},
-		released:    map[ContextKey]time.Time{},
-		releaseRead: map[ContextKey]time.Time{},
-		ages:        map[string]*sessionAge{},
-		presence:    newPresenceState(),
+		cfg:   cfg,
+		state: state.Clone(),
+		marks: map[ContextKey]time.Time{},
+		owed:  map[ContextKey]uint64{},
 	}
 	p.reorder()
 	return p, nil

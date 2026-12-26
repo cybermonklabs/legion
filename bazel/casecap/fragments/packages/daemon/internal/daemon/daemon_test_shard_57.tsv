@@ -1,0 +1,16 @@
+["TestAKnownMergeReadsMissingBranchMetadataOnce"]	120
+["TestALaunchsReadingOfTheStopsKeepsThePodForASiblingInADecisionWhilePaused"]	120
+["TestAPendingBasisOpensOnlyOnAPersonsApprovalThroughTheBus"]	120
+["TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat"]	120
+["TestARepairedParentStartsNoGeneration"]	120
+["TestAReviewersHeadIsThePullRequestHeadTheStoreRecords"]	120
+["TestAStepRunsCommitsReachDispatchThroughTheStepsRead"]	120
+["TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing"]	120
+["TestEachReviewHoldEndsWithItsOwnDelivery"]	120
+["TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits"]	120
+["TestProjectReleaseHoldsTheClaimOfAControllerWhosePodItLeaves"]	120
+["TestRoleHoldersExecutorRetriesARefusal"]	120
+["TestTheBootedDaemonsIntakeRoutesReachItsGiveUps"]	120
+["TestTheBootsCredentialFixUpWithNoPaneUserNamesItsBound"]	120
+["TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere"]	120
+["TestWhenACopyIsDueAtOnce"]	120

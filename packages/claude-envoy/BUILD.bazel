@@ -23,7 +23,7 @@ _BUILD_SOURCES = _PACKAGE + [
 ]
 
 _BUILD_DATA = _BUILD_SOURCES + [
-    "//:.github/scripts/release-push.sh",
+    "//.github/scripts:reads_claude_envoy_build",
 ]
 
 _ROOT_FILES = [
@@ -34,17 +34,9 @@ _ROOT_FILES = [
 
 _PACKS = ["//:bun_install_inputs"]
 
-_RELEASE_SCRIPTS = [
-    "//:.github/scripts/check-private-names.sh",
-    "//:.github/scripts/release-claude-envoy-check-packed.sh",
-    "//:.github/scripts/release-claude-envoy-manifest-repository.sh",
-    "//:.github/scripts/release-claude-envoy-version.sh",
-    "//:.github/scripts/release-codex-envoy-check-packed.sh",
-    "//:.github/scripts/repo-paths.sh",
-]
-
-_TEST_DATA = _BUILD_DATA + _ROOT_FILES + _RELEASE_SCRIPTS + [
-    "//:.github/actions/private-names-packed-plugin/action.yml",
+_TEST_DATA = _BUILD_DATA + _ROOT_FILES + [
+    "//.github/actions/private-names-packed-plugin:all_files",
+    "//.github/scripts:reads_claude_envoy",
     "//packages/contracts:reads_claude_envoy",
     "//packages/envoy-client:test_support",
     "//packages/pi-shared:test_support",
@@ -81,7 +73,7 @@ bun_script_test(
         "--max-diagnostics=none",
         "--config-path=biome.json",
     ],
-    data = _PACKAGE,
+    data = _PACKAGE + ["//:biome_sleep_plugin"],
     tools = ["node"],
 )
 
@@ -276,9 +268,10 @@ bun_script_test(
         "bash",
         "tests/pack-check.sh",
     ],
-    data = _BUILD_SOURCES + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + [
+    data = _BUILD_SOURCES + _ROOT_FILES + _PACKS + [
         ":built",
-        "//:.github/actions/private-names-packed-plugin/action.yml",
+        "//.github/actions/private-names-packed-plugin:all_files",
+        "//.github/scripts:reads_claude_envoy",
         "//scripts:daemon-contract.sh",
     ],
     env = _BUILT_ENV,
@@ -368,7 +361,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 all_files()

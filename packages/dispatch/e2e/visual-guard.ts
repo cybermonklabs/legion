@@ -27,25 +27,25 @@ const listedAuthReads: readonly string[] = shotList.auth;
 
 const AUTH_PREFIX = "/auth/";
 
-const OPENAPI_FILES = [
-  new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url),
-  new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
-];
-const getRoutes: readonly (readonly string[])[] = OPENAPI_FILES.flatMap((file) => {
-  const routes = Object.entries(
-    plainObject(plainObject(JSON.parse(readFileSync(file, "utf8")))?.paths) ?? {}
-  )
-    .filter(([, item]) => plainObject(item)?.get !== undefined)
-    .map(([route]) => route.split("/"));
-  if (routes.length === 0) {
-    throw new Error(`${file.pathname} names no GET route: every read would be one of no route`);
-  }
-  return routes;
-});
+const OPENAPI_FILE = new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url);
+const getRoutes: readonly (readonly string[])[] = Object.entries(
+  plainObject(plainObject(JSON.parse(readFileSync(OPENAPI_FILE, "utf8")))?.paths) ?? {}
+)
+  .filter(([, item]) => plainObject(item)?.get !== undefined)
+  .map(([route]) => route.split("/"));
+
+const meRoute = "/api/v2/me";
+
+if (getRoutes.length === 0) {
+  throw new Error(
+    `${OPENAPI_FILE.pathname} names no GET route: every read would be one of no route`
+  );
+}
 
 const isWildcard = (segment: string): boolean => segment.startsWith("{") && segment.endsWith("}");
 
 function routeOf(path: string): string | undefined {
+  if (path === meRoute) return meRoute;
   const segments = path.split("/");
   let best: readonly string[] | undefined;
   for (const route of getRoutes) {

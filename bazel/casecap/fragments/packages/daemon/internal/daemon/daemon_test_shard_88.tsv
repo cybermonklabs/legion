@@ -1,0 +1,14 @@
+["TestACancelAfterASettlementWakeTellsTheRoleTheSettlement"]	120
+["TestADeliveryHeldThroughAProjectReleaseReachesItsClaimAfterItsStart"]	120
+["TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay"]	120
+["TestAFailedFallbackApplyRemainsOwed"]	120
+["TestAPauseStopAfterTheUnownedReleasesCheckCancelsItsTeardown"]	120
+["TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft"]	120
+["TestAnIssueTheListingLeftOutIsOwedAgain"]	120
+["TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord"]	120
+["TestOutboxLeaseLetsOnlyOneRunnerExecuteDueRow"]	120
+["TestStallNoticeSynchronizeBurstReadsTheNewestHead"]	120
+["TestTheBootLineNamesTheImplementCredential"]	120
+["TestTheBootsRenamePassCountsUnderItsOwnKind"]	120
+["TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot"]	120
+["TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision"]	120

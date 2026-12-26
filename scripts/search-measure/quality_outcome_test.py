@@ -55,10 +55,9 @@ class OutcomeTest(unittest.TestCase):
         })
         bearer = self.directory / "bearer"
         bearer.write_text("stand-in-token\n", encoding="utf-8")
-        missing = self.directory / "missing-gateway-token"
         for gateway_env, message in (
             ({"ANTHROPIC_BASE_URL": "https://example.invalid"},
-             f"--gateway-token-file: cannot read bearer file {missing}"),
+             "set the gateway key environment variable PARCEL_KEY"),
         ):
             env = dict(gateway_env, DISPATCH_URL="https://example.invalid",
                        DISPATCH_TOKEN_FILE=str(bearer))
@@ -67,7 +66,7 @@ class OutcomeTest(unittest.TestCase):
                   patch("score_set.run_set", side_effect=RunRefused("unexpected search")) as search,
                   patch("score_set.write_artifact") as write):
                 out, err = self.invoke(["production", "--set-issue", ISSUE, "--model-under-test", "none",
-                                        "--gateway-token-file", str(missing)], expected=1)
+                                        "--gateway-key-env", "PARCEL_KEY"], expected=1)
                 search.assert_not_called()
                 write.assert_not_called()
                 self.assertEqual(out, "")
@@ -110,7 +109,7 @@ class OutcomeTest(unittest.TestCase):
         def record_pause(seconds):
             waits.append((seconds, len(server.requests)))
 
-        def upload(issue, name, path, *, token=None):
+        def upload(issue, name, path, *, omit_env, token=None):
             self.assertEqual(issue, ISSUE)
             saved = read_saved_run(path)
             self.assertEqual(name, names[saved.mode])

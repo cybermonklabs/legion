@@ -14,8 +14,8 @@
 bazel test //scripts:owner_steps_client_test
 ```
 
-Running `bash scripts/e2e/owner-steps-client.sh` also invokes this Bazel target.
-Bazel provides PostgreSQL, NATS, Dispatch and both client trees; the test does not fetch source or dependencies.
+Bazel provides PostgreSQL, NATS, Dispatch and the two client trees.
+The test runs with no Git checkout or download.
 The driver is `TestOwnerStepsClientLive` (`internal/daemon/owner_steps_client_live_test.go`, `-tags e2e`), on the rig of [`owner-steps.sh`](./owner-steps.md#owner-stepssh) (`ownerStepsRig`) over six issues of one project of the run's own, with the project's `default_steps` named so the state the client reads carries the key.
 Each call is one run of `scripts/e2e/owner-steps-client.ts` under bun:
 it imports `packages/pi-shared` from the tree it is given, makes the call as `packages/pi-legion/src/tools.ts` and `packages/pi-shared/src/legion-phase-ops.ts` make it, and prints what the client answered or threw as one JSON line.
@@ -33,25 +33,25 @@ Its `legion/<issue>` bookmark tracks a local bare origin, and `@-` is the same r
 That pull request is served mergeable and clean, with no review, as the rig's own pull requests are (`servedPullRead`).
 Each Bun client runs in that issue's working copy under `fixturegit.Isolated`, with its own `LEGION_ISSUE`, `LEGION_WORKSPACE` and Dispatch session settings; `executePhaseOp` receives that environment, so its normal step-working-copy and task-directory checks still run.
 The implementer's and tester's reports name the commit read from `@-` as their `head`, and each completion carries its report, which the phase op's real `paneHandoffReport` sends with that head as the commit.
-The pinned client's direct `handoffComplete` call sends the commit and report through that client's request schema.
+The release before's direct `handoffComplete` call sends that commit with the record its worker wrote to Dispatch, by id and version, where its contract is below the one-call completion (`api.DaemonAPIOneCallCompletion`), and with the report from that entry on.
 The phase runtime's branch-head lookup is the real `findPushedBranchHead`.
 
-The `dispatch_owner_source` release repository in `MODULE.bazel` pins the first commit on main's first-parent history that contains the runtime pod floor (`api.DaemonAPIFloor()`; see [Contract discipline](../../../docs/kubernetes/contract-discipline.md)).
-The fixture speaks contract 371: the first main build containing `20261218082828_one-call-completion` contains all seven entries in its squash, though the floor entry itself is numbered 365.
-The pin supplies the client's own source, contract schemas and frozen Bun install.
-The test checks the floor entry and the pinned client's contract separately; an ordinary increase to the daemon's current contract needs no pin update.
+The `dispatch_owner_source` release repository in `MODULE.bazel` pins the commit immediately before the newest contract entry.
+The test reads that client's own contract and requires it to be one less than the daemon's.
+The pinned tree uses its own frozen Bun install, not the current client's dependencies.
 
-If the floor changes, select the first main commit that contains the new entry, and update the pin and the expectations in `olderClient`.
-If the existing `packages/daemon/internal/daemon/owner_order.txt` prefix does not reach that commit, refresh it with `bash scripts/daemon-contract-order.sh <pinned-commit>` from a checkout with main's history.
-The driver stamps the saved first-parent prefix, then appends entries not in the prefix in ID order.
+`owner_order.txt` in `packages/daemon/internal/daemon` records the contract IDs in first-parent order.
+Refresh it with `bash scripts/daemon-contract-order.sh HEAD` on main when moving the pin.
+The repository rule retains the IDs in this checkout and appends new ones in ID order.
+Only this driver links that order; an unstamped driver fails the check.
 
 | check | driven by | read back as | its control, which must fail the check |
 | :--- | :--- | :--- | :--- |
-| `older-client-tree` | the pinned client archive and the driver's contract stamp | the floor is the pinned entry, and the archive reports the first main build's contract, at or above the floor and below the current daemon | an archive reporting another contract or a changed floor is refused |
+| `older-client-tree` | the pinned client archive | the client's own contract is exactly one below the daemon's | a two-contract gap fails with instructions to refresh the pin |
 | `control-client-plan-version-absent`, `client-register-plan` | `planRegister` with the architect's grant, version 1 of the first issue's `plan.md` | `200` with version 1 and one task `a` naming `implementer` and `tester` | the same call naming version 2, which Dispatch does not hold: `409 VERSION_NOT_IN_DISPATCH` |
 | `client-phase-worker-refused` | `planRegister` and `taskStop` with the implementer's grant | each `403 ARCHITECT_REQUIRED` | the architect's `200` above |
 | `client-return-to` | the tester's phase op `handoff_complete {verdict fail, return_to 1, report}` | taken; the issue stands in implementing and task `a`'s step 1 started a second time | `control-client-return-to-refused`: `return_to 2`, the tester's own place, is refused `409 RETURN_REFUSED` and the second issue stays in testing; its pass after that is taken |
-| `older-client-reads` | the fourth issue's tester, registered with the current daemon and recorded under the pinned client's contract before restart | the pinned client reads state using its own claim credential, exposes `planRegister` and `taskStop`, parses the held issue as held from testing, and gets `409 HANDOFF_NOT_CURRENT_PHASE` naming `held` on a stopped handoff; registration at its own contract is refused `409` | — |
+| `older-client-reads` | the fourth issue's tester registered at this contract, its claim's `plugin_contract` set to the release before's while no daemon runs, and the daemon restarted; that release's client | the state of the issue in testing; `planRegister` and `taskStop` among its calls exactly when its contract is `api.OwnerPlanContract` (219) or later, the contract they arrived at; for its report after the owner's stop, `400 HANDOFF_RECORD_RETIRED` where its contract is below the one-call completion, which names the record its worker wrote, else `409 HANDOFF_NOT_CURRENT_PHASE` naming the phase `held`; its read of the issue held `task-stopped` parsed by its own schema, held from testing, and, below `api.OwnerPlanContract`, with no hold reason that contract added; its own registration at its contract refused `409` | — |
 | `client-stop-task` | `taskStop` of task `a` with the architect's grant | `200 {}`, and the issue held `task-stopped` | task `zz`, which the plan does not hold: `404 TASK_NOT_FOUND` |
 | `client-stopped-report-refused` | the stopped task's tester's phase op `handoff_complete` | `409 HANDOFF_NOT_CURRENT_PHASE`, its message naming the phase `held` of the issue: the workflow core keeps no stopped state and reads a held task as a phase no role works | the second issue's taken pass |
 | `control-<host>-report-required` | the fifth issue (`omp`) or the sixth (`claude`), given the plan `implementer tester`, its gate opened and its pull request opened; the implementer's `handoff_complete` through the host's tool with no `report` | refused for want of its report: the issue stands in implementing, no tester was launched, and the record check of `<host>-one-call-completion` fails on it | — |
@@ -62,7 +62,7 @@ The driver stamps the saved first-parent prefix, then appends entries not in the
 
 Two things are stood in for, beside what [`step-records.sh`](./step-records.md#step-recordssh) stands in for:
 
-- no historical daemon registers the older pane: the current daemon refuses stale registrations but lets an already registered pane finish its turn before relaunching it, so the rig registers the pane before the restart and records the pinned client's contract on its claim;
+- no daemon of the release before registers the older pane: this daemon refuses a registration at any contract but its own and relaunches a pane of another contract once its turn ends, so the pane is one registered here whose claim the store records at the release before's contract, as that release leaves it;
 
 - no Oh My Pi and no Claude Code process runs: each host's tool and reminder run in the script's own bun process, one call at a time, and the driver plays the session, reading the settlement off the tester's role topic and handing its key to the host's reminder as the host hands a delivery it injected.
 

@@ -68,12 +68,12 @@ func (l *fakeLimiter) Wait(ctx context.Context) error {
 	now := l.now()
 	slot := max(now, l.next)
 	wait := slot - now
-	hold := time.Duration(float64(wait) / l.speedup)
-	if deadline, ok := ctx.Deadline(); ok && hold > time.Until(deadline) {
+	if deadline, ok := ctx.Deadline(); ok && wait > time.Until(deadline) {
 		l.mu.Unlock()
 		return errors.New("rate: Wait(n=1) would exceed context deadline")
 	}
 	l.next = slot + time.Duration(float64(time.Second)/l.qps)
+	hold := time.Duration(float64(wait) / l.speedup)
 	l.held = hold
 	l.mu.Unlock()
 	timer := time.NewTimer(hold)

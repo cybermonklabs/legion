@@ -464,18 +464,17 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	services := c.informers.kube.CoreV1().Services(r.namespace)
 	r.sandboxFeed.resource, r.podFeed.resource, r.serviceFeed.resource = "Sandbox", "pod", "Service"
 	project := labelProject + "=" + r.project
-	failed := make(chan struct{}, 1)
-	r.sandboxes = r.informer(&r.sandboxFeed, failed, c.informers.dyn, &unstructured.Unstructured{}, project, poolIssueIndexers(),
+	r.sandboxes = r.informer(&r.sandboxFeed, c.informers.dyn, &unstructured.Unstructured{}, project, poolIssueIndexers(),
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			return sandboxes.List(ctx, o)
 		},
 		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
 			return sandboxes.Watch(ctx, o)
 		})
-	r.pods = r.informer(&r.podFeed, failed, c.informers.kube, &corev1.Pod{}, project, nil,
+	r.pods = r.informer(&r.podFeed, c.informers.kube, &corev1.Pod{}, project, nil,
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) { return pods.List(ctx, o) },
 		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) { return pods.Watch(ctx, o) })
-	r.services = r.informer(&r.serviceFeed, failed, c.informers.kube, &corev1.Service{}, "", nil,
+	r.services = r.informer(&r.serviceFeed, c.informers.kube, &corev1.Service{}, "", nil,
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			return services.List(ctx, o)
 		},
@@ -495,27 +494,18 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	go r.sandboxes.RunWithContext(running)
 	go r.pods.RunWithContext(running)
 	go r.services.RunWithContext(running)
-	sandboxesSynced := r.sandboxes.HasSyncedChecker().Done()
-	podsSynced := r.pods.HasSyncedChecker().Done()
-	servicesSynced := r.services.HasSyncedChecker().Done()
-	for sandboxesSynced != nil || podsSynced != nil || servicesSynced != nil {
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for !r.synced() {
 		select {
-		case <-sandboxesSynced:
-			sandboxesSynced = nil
-		case <-podsSynced:
-			podsSynced = nil
-		case <-servicesSynced:
-			servicesSynced = nil
 		case <-ctx.Done():
 			stop()
 			return fmt.Errorf("sandbox runtime: the informers did not sync: %w", ctx.Err())
-		case <-failed:
-			if !r.synced() {
-				if err := errors.Join(r.sandboxFeed.check(), r.podFeed.check(), r.serviceFeed.check()); err != nil {
-					stop()
-					return fmt.Errorf("sandbox runtime: listing the namespace %s's Sandboxes, pods and Services failed before the stores synced: %w",
-						r.namespace, err)
-				}
+		case <-tick.C:
+			if err := errors.Join(r.sandboxFeed.check(), r.podFeed.check(), r.serviceFeed.check()); err != nil {
+				stop()
+				return fmt.Errorf("sandbox runtime: listing the namespace %s's Sandboxes, pods and Services failed before the stores synced: %w",
+					r.namespace, err)
 			}
 		}
 	}
@@ -523,31 +513,22 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	return nil
 }
 
-func (r *Runtime) informer(f *feed, failed chan<- struct{}, client any, example k8sruntime.Object, selector string,
-	indexers cache.Indexers, list cache.ListWithContextFunc, watchFn cache.WatchFuncWithContext,
+func (r *Runtime) informer(f *feed, client any, example k8sruntime.Object, selector string, indexers cache.Indexers,
+	list cache.ListWithContextFunc, watchFn cache.WatchFuncWithContext,
 ) cache.SharedIndexInformer {
 	selected := func(o metav1.ListOptions) metav1.ListOptions {
 		o.LabelSelector = selector
 		return o
 	}
-	record := func(err error) {
-		f.record(err, r.now())
-		if err != nil {
-			select {
-			case failed <- struct{}{}:
-			default:
-			}
-		}
-	}
 	lw := &cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			object, err := list(ctx, selected(o))
-			record(err)
+			f.record(err, r.now())
 			return object, err
 		},
 		WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
 			w, err := watchFn(ctx, selected(o))
-			record(err)
+			f.record(err, r.now())
 			return w, err
 		},
 	}

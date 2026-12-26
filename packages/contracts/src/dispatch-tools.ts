@@ -2322,9 +2322,9 @@ export const dispatchToolSpecs = [
             !Array.isArray(links) &&
             Object.values(links).every((link) => typeof link === "string"));
         return (
-          (args["spec_version"] !== undefined || args["verification_version"] !== undefined) &&
-          validMap(args["divides"], args["spec_version"]) &&
-          validMap(args["carries"], args["verification_version"])
+          (args.spec_version !== undefined || args.verification_version !== undefined) &&
+          validMap(args.divides, args.spec_version) &&
+          validMap(args.carries, args.verification_version)
         );
       },
       message:

@@ -165,7 +165,7 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
   Its extension directory must supply `vector`, contrib `btree_gin`, and `pg_textsearch` with default version **1.5.1**.
   `setup` checks their control files and shared libraries through that installation's own `pg_config`.
   It also checks `pg_textsearch--1.5.1.sql`.
-  The worker image recipe is `packages/daemon/docker/worker.Dockerfile`.
+  The image definitions are `packages/daemon/docker/worker.Dockerfile` and `.github/docker/browser.Dockerfile`.
   On another machine, install these server, client and extension files before setup.
   The harness installs or modifies none of them.
   It needs no Docker, Python, `uv`, extension compiler or wheel.
@@ -4831,10 +4831,19 @@ its cores and working set from `cgroup.json`. It also holds:
 
 ### An image for a commit
 
-`up --dispatch-commit` resolves `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest.
-If that production tag is missing, it tries `envoy:test-<full sha>`.
-To publish a branch image for a test, run `gh workflow run image-candidate-build.yaml --ref <branch>` on a branch other than `main`, then wait for its `Image Candidate` publisher.
-If neither tag is available, `up` refuses before creating resources and names the newest first-parent ancestor on `main` with an image.
+`up` resolves `--dispatch-commit` to `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest. A main
+commit that touches the image's inputs (`packages/envoy` among them) gets its image on push. A
+branch head gets one from:
+
+```bash
+gh workflow run release-envoy-listener.yaml --ref <branch>
+```
+
+That run builds and smoke-tests the branch head's images, pushes nothing itself and releases nothing
+off main. Once it ends green, `.github/workflows/image-candidate.yaml` pushes its image as
+`envoy:<sha>`, a few minutes later; the image carries no attestation. `up` refuses a commit with no
+image before it creates anything. It names the commit and the newest first-parent ancestor on main
+that has an image.
 
 ### Clean up after a killed run
 

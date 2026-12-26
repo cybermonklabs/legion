@@ -416,7 +416,7 @@ func TestAChangedPairComputesTheFirstWatermarkFromTheOriginalCaptures(t *testing
 				}
 				return 0, false
 			})
-			result := admitted(t, "R's registration again", c.register())
+			result := admitted(t, "R's registration again", c.registerWith(listenerwire.CatchupRegisterRequest{RequestID: newRequestID(), Change: newChangeID(), Scope: c.scope, Projects: c.projects, Topics: []string{}}))
 			if result.Commit.RegistrationSeq != relanded || result.Commit.RegistrationSeq <= later.Commit.RegistrationSeq {
 				t.Errorf("R's registration again answered the pair %d, want the changed pair %d after L's record %d", result.Commit.RegistrationSeq, relanded, later.Commit.RegistrationSeq)
 			}

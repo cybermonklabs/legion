@@ -557,11 +557,6 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 	if err != nil {
 		t.Fatalf("run the listing statement: %v", err)
 	}
-	finished := httptest.NewRecorder()
-	issues, ok := s.finishIssueListing(finished, httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil), issues, page != nil, "", nil)
-	if !ok {
-		t.Fatalf("finish the listing statement's rows as the listing handler does: %d %s", finished.Code, finished.Body)
-	}
 	response := httptest.NewRecorder()
 	if page != nil {
 		answer := page.holding(issues, total)

@@ -333,7 +333,7 @@ func TestCatchupStoresMadeFromTheFixedSettingsHoldTheirRules(t *testing.T) {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	sid := "ses_catchup_queue"
-	contextID, err := native.ContextID(sid, native.NewContextAuthority("project", false, []string{"INFRA"}, "", 0))
+	contextID, err := native.ContextID(sid, "project", false, []string{"INFRA"})
 	if err != nil {
 		t.Fatalf("the context id: %v", err)
 	}
@@ -356,7 +356,7 @@ func TestCatchupStoresMadeFromTheFixedSettingsHoldTheirRules(t *testing.T) {
 	if ack, err := js.Publish(ctx, subject, []byte("first"), jetstream.WithMsgID(first)); err != nil || !ack.Duplicate {
 		t.Fatalf("a retried store of the first request was answered %+v, %v; want a duplicate", ack, err)
 	}
-	otherContextID, err := native.ContextID(sid, native.NewContextAuthority("project", true, []string{"INFRA"}, "", 0))
+	otherContextID, err := native.ContextID(sid, "project", true, []string{"INFRA"})
 	if err != nil {
 		t.Fatalf("the other context id: %v", err)
 	}

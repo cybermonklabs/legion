@@ -15,10 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-func noFixtureEnv(string) string { return "" }
-
 func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
-	t.Parallel()
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
@@ -27,13 +24,13 @@ func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := run([]string{"-url", uri}, &out, noFixtureEnv); err != nil {
+	if err := run([]string{"-url", uri}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := js.StreamInfo("KV_envoy_private_projects"); !errors.Is(err, natsgo.ErrStreamNotFound) {
 		t.Fatalf("unrequested bucket: %v, want stream not found", err)
 	}
-	if err := run([]string{"-url", uri, "-private-projects"}, &out, noFixtureEnv); err != nil {
+	if err := run([]string{"-url", uri, "-private-projects"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	info, err := js.StreamInfo("KV_envoy_private_projects")
@@ -46,7 +43,6 @@ func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
 }
 
 func TestFixturebucketsProvisionsBothPrivateCIStreamsOnlyWhenAsked(t *testing.T) {
-	t.Parallel()
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
@@ -61,7 +57,7 @@ func TestFixturebucketsProvisionsBothPrivateCIStreamsOnlyWhenAsked(t *testing.T)
 		{"ENVOY_CI_COPIES", "envoy.ci.copies.>", 12 * time.Hour},
 		{"ENVOY_CI_RECEIPTS", "envoy.ci.receipts.>", 72 * time.Hour},
 	}
-	if err := run([]string{"-url", uri}, io.Discard, noFixtureEnv); err != nil {
+	if err := run([]string{"-url", uri}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	for _, stream := range streams {
@@ -69,7 +65,7 @@ func TestFixturebucketsProvisionsBothPrivateCIStreamsOnlyWhenAsked(t *testing.T)
 			t.Fatalf("unrequested %s must not exist: %v", stream.name, err)
 		}
 	}
-	if err := run([]string{"-url", uri, "-ci-evidence"}, io.Discard, noFixtureEnv); err != nil {
+	if err := run([]string{"-url", uri, "-ci-evidence"}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	for _, stream := range streams {
@@ -101,12 +97,11 @@ func withToken(hostPort, token string) string {
 
 // If this test fails because it is brittle, delete it.
 func TestFixturebucketsRefusesAListOfServers(t *testing.T) {
-	t.Parallel()
 	_, uri := testnats.Start(t)
 	own := strings.TrimPrefix(uri, "nats://")
 	list := withToken(own, "x") + "," + strings.TrimPrefix(withToken(own, "y"), "nats://")
 	var out bytes.Buffer
-	err := run([]string{"-url", list}, &out, noFixtureEnv)
+	err := run([]string{"-url", list}, &out)
 	const want = "names a list of servers"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("fixturebuckets answered %v and printed %q for a list of servers, want a refusal that %s", err, out.String(), want)
@@ -124,7 +119,6 @@ func TestFixturebucketsRefusesAListOfServers(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestFixturebucketsNamesItsServerWithoutTheURLsUserInfo(t *testing.T) {
-	t.Parallel()
 	rest := []string{"s3cret", "user", "nats://", "/a/path", "q=1", "frag", "db.example"}
 	held := func(message string) []string {
 		var found []string
@@ -139,7 +133,7 @@ func TestFixturebucketsNamesItsServerWithoutTheURLsUserInfo(t *testing.T) {
 		_, uri := testnats.Start(t)
 		server := strings.TrimPrefix(uri, "nats://")
 		var out bytes.Buffer
-		if err := run([]string{"-url", withPassword(t, uri)}, &out, noFixtureEnv); err != nil {
+		if err := run([]string{"-url", withPassword(t, uri)}, &out); err != nil {
 			t.Fatalf("provision %s: %v", server, err)
 		}
 		if found := held(out.String()); len(found) > 0 || !strings.Contains(out.String(), "provisioned the server at "+server+":") {
@@ -153,7 +147,7 @@ func TestFixturebucketsNamesItsServerWithoutTheURLsUserInfo(t *testing.T) {
 			"nats://user:s3cret" + string(rune(64)) + "[::1/a/path?q=1#frag",
 		} {
 			var out bytes.Buffer
-			err := run([]string{"-url", refused}, &out, noFixtureEnv)
+			err := run([]string{"-url", refused}, &out)
 			const want = "the URL names no server on this machine's loopback that fixturebuckets can read (127.0.0.1, localhost or ::1): a fixture provisions only its own server"
 			if err == nil || err.Error() != want || out.Len() > 0 {
 				t.Fatalf("fixturebuckets answered %v and printed %q, want the refusal %q and nothing printed", err, out.String(), want)
@@ -164,11 +158,10 @@ func TestFixturebucketsNamesItsServerWithoutTheURLsUserInfo(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestFixturebucketsReadsItsServersURLFromTheEnvironment(t *testing.T) {
-	t.Parallel()
 	_, uri := testnats.Start(t)
-	config := map[string]string{"FIXTUREBUCKETS_URL": withPassword(t, uri)}
+	t.Setenv("FIXTUREBUCKETS_URL", withPassword(t, uri))
 	var out bytes.Buffer
-	if err := run(nil, &out, func(name string) string { return config[name] }); err != nil {
+	if err := run(nil, &out); err != nil {
 		t.Fatalf("provision the server FIXTUREBUCKETS_URL names: %v", err)
 	}
 	if server := strings.TrimPrefix(uri, "nats://"); !strings.Contains(out.String(), "provisioned the server at "+server+":") {
@@ -183,9 +176,8 @@ func (refusedOutput) Write([]byte) (int, error) {
 }
 
 func TestFixturebucketsReportsOutputItCannotWrite(t *testing.T) {
-	t.Parallel()
 	_, uri := testnats.Start(t)
-	if err := run([]string{"-url", uri}, refusedOutput{}, noFixtureEnv); !errors.Is(err, io.ErrClosedPipe) {
+	if err := run([]string{"-url", uri}, refusedOutput{}); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("provision with refused output: got %v, want %v", err, io.ErrClosedPipe)
 	}
 }

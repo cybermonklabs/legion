@@ -1,3 +1,26 @@
+// Command dispatch-grant writes the NATS grant of Dispatch's user, natsgrant.Dispatch for the
+// machine id machineID names, as the JSON document dispatch-grant.json that each legion-envoy-v*
+// release carries beside its archives from the release that added this command on, and that
+// .github/workflows/dispatch-grant-backfill.yaml puts on earlier ones:
+//
+//	dispatch-grant [<path>]
+//
+// It writes the document to <path>, or to standard output when no path is given. The document is
+// an object with two keys, publish and subscribe, and each is an object with two keys, allow and
+// deny, each a list of strings: the Publish, PublishDeny, Subscribe and SubscribeDeny lists of
+// natsgrant.Permissions. Each list is sorted, each entry keeps the text the list holds (a
+// subscribe entry keeps its queue group after its space), and an empty list is written as [].
+// Go's encoder writes it with two-space indents and no HTML escaping, so a > stays as the grant
+// writes it, and one newline ends it. So one grant has one rendering, and two releases' documents
+// are equal exactly when their grants are.
+//
+// .github/workflows/release-envoy-listener.yaml renders it at the release's own commit, in its
+// dispatch_grant job. .github/workflows/dispatch-grant-backfill.yaml renders it for the releases
+// made before that job, each at its own commit, with this file put beside that commit's natsgrant.
+// So this file uses only natsgrant.Dispatch and natsgrant.Permissions, whose shapes those releases
+// share, and nothing else of the module.
+//
+// A usage error exits 2, and a failed write exits 1.
 package main
 
 import (

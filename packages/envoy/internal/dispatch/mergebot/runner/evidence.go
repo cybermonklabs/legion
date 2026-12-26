@@ -166,8 +166,8 @@ type NativeEvidence struct {
 	Event      string
 	HeadBranch string
 	Conclusion string
-	// Jobs holds each recorded job of a split run, once per matrix leg, or the standalone job
-	// selected by the run's event. Steps are labelled by the run's own ci.yaml.
+	// Jobs is each job of the run, a matrix job once for each leg, with its steps labelled by the
+	// run's own ci.yaml.
 	Jobs      []NativeJob
 	Selection Selection
 	Legs      []*NativeLeg
@@ -177,10 +177,9 @@ type NativeEvidence struct {
 	// CiOkNeeds is ci-ok's needs: list in the run's own ci.yaml, the jobs its judge reads.
 	CiOkNeeds []string
 
-	standaloneJob  string
-	affectedChecks bool
-	bazel          BazelRun
-	bazelErr       error
+	singleCI bool
+	bazel    BazelRun
+	bazelErr error
 }
 
 // NativeJob is one job, or one leg of a matrix job, of a GitHub run.
@@ -207,10 +206,9 @@ type NativeLeg struct {
 	Executed map[string]bool
 }
 
-const mainCacheJob = "main-cache"
-
-// LoadNative reads the recorded workflow and its artifacts. A standalone job can fail before
-// Bazel writes an artifact; that leaves the job result readable but supplies no test evidence.
+// LoadNative reads the run layout in testdata/native/README.md. A ci job can
+// fail before Bazel writes an artifact; that leaves the job result readable but
+// does not supply test evidence.
 func LoadNative(dir string) (NativeEvidence, error) {
 	var n NativeEvidence
 	var run struct {
@@ -233,27 +231,21 @@ func LoadNative(dir string) (NativeEvidence, error) {
 	if err != nil {
 		return n, fmt.Errorf("%s: %w", dir, err)
 	}
-	ciOk, ci, mainCache := workflow.Job(contracts.CIOKJob), workflow.Job(contracts.CIJob), workflow.Job(mainCacheJob)
-	switch {
-	case ciOk != nil:
+	ciOk := workflow.Job(contracts.CIOKJob)
+	ci := workflow.Job(contracts.CIJob)
+	switch contracts.CIVerdictJob(ciOk != nil, ci != nil) {
+	case contracts.CIOKJob:
 		if len(ciOk.Needs) == 0 {
 			return n, fmt.Errorf("%s: the run's ci.yaml has no ci-ok job with needs", dir)
 		}
 		n.CiOkNeeds = ciOk.Needs
-	case ci != nil && len(workflow.Jobs) == 1 && len(ci.Needs) == 0:
-		n.standaloneJob = contracts.CIJob
-	case ci != nil && mainCache != nil && len(workflow.Jobs) == 2 && len(ci.Needs) == 0 && len(mainCache.Needs) == 0:
-		n.affectedChecks = true
-		switch {
-		case run.Event == "pull_request":
-			n.standaloneJob = contracts.CIJob
-		case run.Event == "push" && run.HeadBranch == "main":
-			n.standaloneJob = mainCacheJob
-		default:
-			return n, fmt.Errorf("%s: ci and main-cache run only on pull requests and pushes to main, not %s on %q", dir, run.Event, run.HeadBranch)
+	case contracts.CIJob:
+		if len(workflow.Jobs) != 1 || len(ci.Needs) != 0 {
+			return n, fmt.Errorf("%s: the run's ci.yaml must have only ci when it has no ci-ok", dir)
 		}
+		n.singleCI = true
 	default:
-		return n, fmt.Errorf("%s: the run's ci.yaml must have ci-ok, a sole ci job or independent ci and main-cache jobs", dir)
+		return n, fmt.Errorf("%s: the run's ci.yaml has neither ci-ok nor ci", dir)
 	}
 	var jobs []struct {
 		Name       string `json:"name"`
@@ -268,32 +260,23 @@ func LoadNative(dir string) (NativeEvidence, error) {
 	if err := readJSON(filepath.Join(dir, "jobs.json"), &jobs); err != nil {
 		return n, err
 	}
-	if n.standaloneJob != "" && len(jobs) > len(workflow.Jobs) {
-		return n, fmt.Errorf("%s: jobs.json records too many jobs for the standalone workflow", dir)
+	if n.singleCI && (len(jobs) != 1 || jobs[0].Name != contracts.CIJob) {
+		return n, fmt.Errorf("%s: jobs.json must record the single ci job", dir)
 	}
 	for _, j := range jobs {
 		key, leg := jobKey(workflow, j.Name)
 		if key == "" {
 			return n, fmt.Errorf("%s: job %q is no job of the run's ci.yaml", dir, j.Name)
 		}
-		if n.standaloneJob != "" {
-			if n.affectedChecks && key != n.standaloneJob && j.Name == key &&
-				j.Status == "completed" && j.Conclusion == "skipped" && len(j.Steps) == 0 {
-				continue
-			}
-			if j.Name != n.standaloneJob || len(n.Jobs) != 0 {
-				return n, fmt.Errorf("%s: jobs.json must record only %s running, found %q", dir, n.standaloneJob, j.Name)
-			}
-		}
 		job := NativeJob{Job: key, Leg: leg, Conclusion: j.Conclusion}
-		if n.standaloneJob != "" && j.Status != "" && j.Status != "completed" {
+		if n.singleCI && j.Status != "" && j.Status != "completed" {
 			job.Conclusion = ""
 		}
 		var listed []NativeStep
 		for _, s := range j.Steps {
 			if !runnerStep(s.Name) {
 				conclusion := s.Conclusion
-				if n.standaloneJob != "" && s.Status != "" && s.Status != "completed" {
+				if n.singleCI && s.Status != "" && s.Status != "completed" {
 					conclusion = ""
 				}
 				listed = append(listed, NativeStep{Label: s.Name, Conclusion: conclusion})
@@ -313,10 +296,7 @@ func LoadNative(dir string) (NativeEvidence, error) {
 		}
 		n.Jobs = append(n.Jobs, job)
 	}
-	if n.standaloneJob != "" {
-		if len(n.Jobs) == 0 {
-			return n, fmt.Errorf("%s: jobs.json has no %s job", dir, n.standaloneJob)
-		}
+	if n.singleCI {
 		n.bazel, n.bazelErr = readNativeBEP(filepath.Join(dir, BazelBEPArtifact, BazelBEPFile))
 		return n, nil
 	}

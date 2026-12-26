@@ -36,7 +36,7 @@ func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 					if form.rooms {
 						rig.openRooms(t, url)
 					}
-					own, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, ownWaitSpare()))
+					own, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, ownWaitSpare))
 					defer cancel()
 					run(&stateCell{rig: rig, form: form, own: own}, t)
 				})

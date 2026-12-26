@@ -18,12 +18,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
-	fanoutmarks "github.com/sjawhar/envoy/internal/fanout/marks"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
-	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -40,9 +37,6 @@ const (
 	idNonced idForm = "envoy-fanout:, its marker id and a fresh nonce"
 	// idNone is no Nats-Msg-Id at all.
 	idNone idForm = "none"
-	// idLane is an owner lane's id: envoy-fanout:, its lane kind and the HMAC-SHA256 of its inputs,
-	// keyed by wake-key (native.LaneMsgID).
-	idLane idForm = "envoy-fanout:, its lane kind and its inputs' HMAC keyed by wake-key"
 )
 
 // writeKindRow is one write kind's row: the id form its writes carry and the one condition each
@@ -57,9 +51,6 @@ type writeKindRow struct {
 	write func(t *testing.T) (msg *bus.SubjectMessage, id, subject string, seq uint64)
 	// held says why no code writes the kind, where the plan holds its writer.
 	held string
-	// unconditioned says the write carries no condition at all: no
-	// Nats-Expected-Last-Subject-Sequence.
-	unconditioned bool
 }
 
 // Every kind of write fan-out makes, in its closed list (fanouttest.WriteKinds), has a row naming
@@ -69,22 +60,13 @@ type writeKindRow struct {
 // own mailbox subject's last sequence and adds a fresh nonce to its id. Fence records carry no
 // Nats-Msg-Id and expect their own subject's last sequence, as a validation record of an authority
 // subject does. Authority records, the authority index, pass records and retirement requests carry
-// no Nats-Msg-Id and expect the partition's copy fence. The mark's writes carry no Nats-Msg-Id: each
-// mark key of envoy_fanout, written through the owner, expects the owner key at the owner's revision
-// on the batch's commit; each key of envoy_session_marks expects its own subject's last sequence, 0
-// at a create; and fanout-fence, a plain put, expects nothing. A marked wake on an owner's lane, a
-// copy wake, a re-wake or a lapse wake, and the restore wake of a mark store's new identity, carry
-// their kind's lane id keyed by wake-key and expect nothing.
+// no Nats-Msg-Id and expect the partition's copy fence.
 func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
-	w := startWorldOf(t, fanouttest.Options{Marks: true})
+	w := startWorld(t)
 	const p = 0
 	cfg := config(p, holderA)
 	cfg.Pinned = w.rig.KeepPinned(t, w.rig.Servers[0].URL())
-	a, fanoutJS, _ := w.acquire(t, 0, cfg)
-	marks, openErr := store.OpenMarks(testnats.Context(t), cfg.Pinned, store.MarksConfig{Partition: p, Partitions: readerPartitions})
-	if openErr != nil {
-		t.Fatalf("open partition %d's marks store adapter: %v", p, openErr)
-	}
+	a, _, _ := w.acquire(t, 0, cfg)
 	cw := writerOf(t, a, 0)
 	sidB, ctxB := sid(p), ctxN(1)
 	mailbox := mailboxOf(t, sidB, ctxB)
@@ -158,69 +140,6 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 		}
 	}
 	const confirmationHeld = "its writer, which writes the head key again with the registration's position before the owner applies the registration, is not written yet"
-	// ownKey is a row of key, a mark key of envoy_fanout written through the owner
-	// (Owner.WriteOwnKey): the key's last message, the batch's commit, expects the owner key at the
-	// owner's revision.
-	ownKey := func(key string, value func(t *testing.T) []byte) writeKindRow {
-		return writeKindRow{
-			form: idNone, condition: "the owner key at the owner's revision, the key's own last sequence on the batch's first message",
-			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
-				revision := a.Revision()
-				if _, err := a.WriteOwnKey(testnats.Context(t), key, value(t), 0); err != nil {
-					t.Fatalf("write %s through the owner: %v", key, err)
-				}
-				msg := fanouttest.LastOn(t, w.ops.Leader(stateStream), stateStream, stateSubject(key))
-				return &msg, "", stateSubject(store.OwnerKey(p)), revision
-			},
-		}
-	}
-	// marksKey is a row of key, a key of envoy_session_marks created through the marks store
-	// adapter (write) and the expect-empty guard: it expects its own subject at 0.
-	marksKey := func(key string, write func(t *testing.T) (uint64, error)) writeKindRow {
-		return writeKindRow{
-			form: idNone, condition: "its own subject's last sequence, 0 at a create",
-			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
-				seq, err := write(t)
-				if err != nil {
-					t.Fatalf("write %s through the marks store adapter: %v", key, err)
-				}
-				return w.messageAt(t, marksStream, seq), "", "", 0
-			},
-		}
-	}
-	encoded := func(encode func() ([]byte, error)) func(t *testing.T) []byte {
-		return func(t *testing.T) []byte {
-			t.Helper()
-			value, err := encode()
-			if err != nil {
-				t.Fatalf("encode the value: %v", err)
-			}
-			return value
-		}
-	}
-	identity := encoded(func() ([]byte, error) {
-		return native.EncodeIdentityRecord(native.IdentityRecord{StreamID: notifications})
-	})
-	// laneWake is a row of a marked wake of kind, stored through scan.StoreMarkWake on the rig's
-	// owner's lane at now under wakeKey, whose id is id's: a plain publish, which expects nothing.
-	wakeKey := []byte(strings.Repeat("k", native.WakeKeyBytes))
-	lane := native.OwnerWakePrefix + nativeaccounts.RigOwner
-	now := time.Date(2026, 12, 24, 10, 30, 0, 0, time.UTC)
-	laneWake := func(kind protocol.WakeKind, id func(wake protocol.Write) string) writeKindRow {
-		return writeKindRow{
-			form: idLane, condition: "none: a plain publish, which ENVOY_NOTIFICATIONS' duplicate window merges with one stored under its id", unconditioned: true,
-			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
-				wake := protocol.Write{Kind: protocol.WriteMarkWake, Session: sidB, Source: protocol.Position{StreamID: notifications, Seq: 1}, MarkWake: &protocol.MarkWake{
-					Owner: nativeaccounts.RigOwner, Lane: lane, OldestSeq: source.Seq, OldestAt: source.StoredAt, PresenceRev: 7, WakeKind: kind,
-				}}
-				ack, err := scan.StoreMarkWake(testnats.Context(t), fanoutJS, wakeKey, now, protocol.RewakeInterval, wake)
-				if err != nil {
-					t.Fatalf("store the %s: %v", kind, err)
-				}
-				return w.messageAt(t, bus.Stream, ack.Sequence), id(wake), "", 0
-			},
-		}
-	}
 	rows := map[string]writeKindRow{
 		"session copy": {
 			form: idDerived, condition: "the partition's mailbox fence",
@@ -332,104 +251,6 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 				return nil, "", "", 0
 			},
 		},
-		"mark copy": {
-			form: idNone, condition: "the owner key at the owner's revision, the copy's own last sequence on the batch's first message",
-			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
-				const session = "ses_kind_copy"
-				revision := a.Revision()
-				rec := markAt(session, 1, w.termOf(t, a))
-				if result, err := marks.Write(testnats.Context(t), a, store.MarkWrite{Session: session, Copy: copyOf(t, rec), Record: encodedMark(t, rec)}); err != nil {
-					t.Fatalf("write %s's mark: %#v, %v", session, result, err)
-				}
-				msg := fanouttest.LastOn(t, w.ops.Leader(stateStream), stateStream, stateSubject(native.MarkCopyKeyPrefix+session))
-				return &msg, "", stateSubject(store.OwnerKey(p)), revision
-			},
-		},
-		"mark record": {
-			form: idNone, condition: "its own subject's last sequence, the record's revision its writer read",
-			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
-				const session = "ses_kind_record"
-				ctx := testnats.Context(t)
-				term := w.termOf(t, a)
-				first := markAt(session, 1, term)
-				result, err := marks.Write(ctx, a, store.MarkWrite{Session: session, Copy: copyOf(t, first), Record: encodedMark(t, first)})
-				created, ok := result.(store.Stored)
-				if err != nil || !ok {
-					t.Fatalf("create %s's mark: %#v, %v", session, result, err)
-				}
-				copied := fanouttest.LastOn(t, w.ops.Leader(stateStream), stateStream, stateSubject(native.MarkCopyKeyPrefix+session))
-				raise := markAt(session, 2, term)
-				result, err = marks.Write(ctx, a, store.MarkWrite{Session: session, Copy: copyOf(t, raise), CopyLast: copied.Sequence, Record: encodedMark(t, raise), RecordLast: created.Revision})
-				raised, ok := result.(store.Stored)
-				if err != nil || !ok {
-					t.Fatalf("raise %s's mark: %#v, %v", session, result, err)
-				}
-				return w.messageAt(t, marksStream, raised.Revision), "", "", created.Revision
-			},
-		},
-		"held key": marksKey(native.HeldKeyPrefix+"ses_kind_held", func(t *testing.T) (uint64, error) {
-			return marks.CreateHeld(testnats.Context(t), "ses_kind_held")
-		}),
-		"markheld key": ownKey(native.MarkHeldKeyPrefix+"ses_kind_markheld", encoded(func() ([]byte, error) {
-			return native.EncodeMarkHeld(native.MarkHeld{Changed: native.MarkHeldChangeMarks,
-				Before: native.MarkIdentities{Marks: notifications, Fanout: notifications}, After: native.MarkIdentities{Marks: mailboxes, Fanout: notifications}})
-		})),
-		"answered key": ownKey(native.AnsweredKeyPrefix+"legion.ses_kind_answered", encoded(func() ([]byte, error) {
-			return native.EncodeEndAnswered(native.EndAnswered{AnsweredAt: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC), EndSeq: 1, EndsStreamID: notifications})
-		})),
-		"fanout-fence": {
-			form: idNone, condition: "none: a plain put every owner makes", unconditioned: true,
-			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
-				seq, err := marks.PutFence(testnats.Context(t))
-				if err != nil {
-					t.Fatalf("put %s: %v", native.FanoutFenceKey, err)
-				}
-				return w.messageAt(t, marksStream, seq), "", "", 0
-			},
-		},
-		"reconcile-gen": marksKey(native.ReconcileGenKey, func(t *testing.T) (uint64, error) {
-			gen := encoded(func() ([]byte, error) { return native.EncodeReconcileGen(native.ReconcileGen{Generation: 1}) })
-			return marks.PutMarksKey(testnats.Context(t), native.ReconcileGenKey, gen(t), 0)
-		}),
-		"wake-key": ownKey(native.WakeKeyKey, encoded(func() ([]byte, error) {
-			return native.EncodeWakeKeyValue(native.WakeKeyValue{FirstWakeOwed: true})
-		})),
-		"marks-identity": ownKey(native.MarksIdentityKey, identity),
-		"fanout-identity": marksKey(native.FanoutIdentityKey, func(t *testing.T) (uint64, error) {
-			return marks.PutMarksKey(testnats.Context(t), native.FanoutIdentityKey, identity(t), 0)
-		}),
-		"ends-identity of envoy_session_marks": marksKey(native.EndsIdentityKey, func(t *testing.T) (uint64, error) {
-			return marks.PutMarksKey(testnats.Context(t), native.EndsIdentityKey, identity(t), 0)
-		}),
-		"ends-identity of envoy_fanout": ownKey(native.EndsIdentityKey, identity),
-		"marks-reconciled": ownKey(native.MarksReconciledKey, encoded(func() ([]byte, error) {
-			return native.EncodeMarksReconciled(native.MarksReconciled{MarksStreamID: mailboxes, FanoutStreamID: notifications, Generation: 1})
-		})),
-		"marks-repair of a partition": ownKey(native.MarksRepairKeyPrefix+"0", encoded(func() ([]byte, error) {
-			return native.EncodeMarksRepairPartition(native.MarksRepairPartition{MarksStreamID: mailboxes, WindowStart: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC), Restored: 1})
-		})),
-		"marks-repair": ownKey(native.MarksRepairKey, encoded(func() ([]byte, error) {
-			return native.EncodeMarksRepair(native.MarksRepair{MarksStreamID: mailboxes, Restored: 1, ClosedAt: time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)})
-		})),
-		"copy wake": laneWake(protocol.WakeCopy, func(wake protocol.Write) string {
-			return fanoutmarks.WakeID(wakeKey, wake.Session, lane, wake.Source.Seq, wake.MarkWake.OldestSeq)
-		}),
-		"re-wake": laneWake(protocol.WakeRewake, func(wake protocol.Write) string {
-			return fanoutmarks.RewakeID(wakeKey, wake.Session, lane, now.UnixNano()/int64(protocol.RewakeInterval))
-		}),
-		"lapse wake": laneWake(protocol.WakeLapse, func(wake protocol.Write) string {
-			return fanoutmarks.LapseWakeID(wakeKey, wake.Session, lane, wake.Source.Seq, wake.MarkWake.OldestSeq, wake.MarkWake.PresenceRev)
-		}),
-		"restore wake": {
-			form: idLane, condition: "none: a plain publish, which ENVOY_NOTIFICATIONS' duplicate window merges with one stored under its id", unconditioned: true,
-			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
-				ack, err := scan.StoreRestoreWake(testnats.Context(t), fanoutJS, wakeKey, nativeaccounts.RigOwner, native.MarksBucket, mailboxes)
-				if err != nil {
-					t.Fatalf("store the restore wake: %v", err)
-				}
-				return w.messageAt(t, bus.Stream, ack.Sequence), fanoutmarks.RestoreWakeID(wakeKey, nativeaccounts.RigOwner, native.MarksBucket, mailboxes), "", 0
-			},
-		},
 		// The repair copy's row plants the copy of a next pass of A's under A's control fence, as an
 		// owner that stopped before that pass's ENVOY_NOTIFICATIONS write leaves it, and B's takeover
 		// repairs it.
@@ -488,16 +309,8 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 				if hasID {
 					t.Errorf("the %s carries Nats-Msg-Id %q, want none", kind, msgID)
 				}
-			case idLane:
-				if !slices.Equal(msgID, []string{id}) {
-					t.Errorf("the %s carries Nats-Msg-Id %q, want %s", kind, msgID, id)
-				}
 			}
-			if row.unconditioned {
-				if got, named := msg.Header[jetstream.ExpectedLastSubjSeqHeader]; named {
-					t.Errorf("the %s expects the last sequence %q, want no condition (%s)", kind, got, row.condition)
-				}
-			} else if got := natsgo.Header(msg.Header).Get(jetstream.ExpectedLastSubjSeqHeader); got != native.FormatSequence(seq) {
+			if got := natsgo.Header(msg.Header).Get(jetstream.ExpectedLastSubjSeqHeader); got != native.FormatSequence(seq) {
 				t.Errorf("the %s expects the last sequence %q, want %d (%s)", kind, got, seq, row.condition)
 			}
 			gotSubject, named := msg.Header[jetstream.ExpectedLastSubjSeqSubjHeader]

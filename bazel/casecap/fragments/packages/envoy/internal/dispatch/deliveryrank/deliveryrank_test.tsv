@@ -18,6 +18,7 @@
 ["TestLoadAcrossExplanationTransitions"]	300
 ["TestLoadAcrossRefusesUnreadStackLenderRanks"]	300
 ["TestLoadCandidateLimit"]	300
+["TestLoadDependencyChainBeyondClosureLimit"]	300
 ["TestLoadEach"]	300
 ["TestLoadLongDependencyPathsAndCycles"]	300
 ["TestReadableByUsesTheExactVisibleProjects"]	300

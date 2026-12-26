@@ -1,20 +1,20 @@
 name: AWS provider
 
+# Builds the corrected Pulumi AWS plugin with packages/envoy/infra/aws-provider/build.sh: prepare
+# writes the corresponding source archive, one build job per target of
+# .github/envoy-infra-targets.json builds that target's plugin archive from the tree the source
+# archive records, one verify job per target runs that binary on a runner of its own platform, and
+# assemble hands the six files over as the aws-provider-assets artifact.
+# release-envoy-infra.yaml calls it when its aws-provider job decides to build, on main and on a
+# branch's workflow_dispatch; only main's run publishes what it hands over. No pull request runs it.
+# No job holds more than the read of the repository.
 on:
-  push:
-    branches: [main]
-    paths:
-      - packages/envoy/infra/aws-provider/**
-      - .github/envoy-infra-targets.json
-      - .github/workflows/aws-provider.yaml
-
-concurrency:
-  group: aws-provider-release
-  cancel-in-progress: false
+  workflow_call:
 
 permissions: {}
 
 env:
+  # release-envoy-infra.yaml's env says why `|direct`.
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
@@ -28,8 +28,6 @@ jobs:
     outputs:
       matrix: ${{ steps.targets.outputs.matrix }}
       version: ${{ steps.targets.outputs.version }}
-      identity: ${{ steps.identity.outputs.identity }}
-      action: ${{ steps.release.outputs.action }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,19 +35,6 @@ jobs:
           sparse-checkout: |
             .github
             packages/envoy/infra/aws-provider
-      - id: identity
-        run: packages/envoy/infra/aws-provider/build.sh identity >> "$GITHUB_OUTPUT"
-      - id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.identity.outputs.version }}
-          IDENTITY: ${{ steps.identity.outputs.identity }}
-        run: |
-          assets=("pulumi-resource-aws-v$VERSION-source.tar.gz")
-          targets=$(jq -er '.["envoy-infra"][]' .github/envoy-infra-targets.json)
-          for target in $targets; do assets+=("pulumi-resource-aws-v$VERSION-${target/\//-}.tar.gz"); done
-          .github/scripts/release-push.sh aws-provider-decision "envoy-infra-aws-v$VERSION" "$IDENTITY" \
-            "pulumi-resource-aws-v$VERSION-build.json" "${assets[@]}" >> "$GITHUB_OUTPUT"
       - id: targets
         run: |
           version=$(jq -er .version packages/envoy/infra/aws-provider/pins.json)
@@ -74,7 +59,6 @@ jobs:
 
   prepare:
     needs: targets
-    if: needs.targets.outputs.action == 'build' || needs.targets.outputs.action == 'finish'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -217,15 +201,3 @@ jobs:
           path: ${{ runner.temp }}/assets/
           if-no-files-found: error
           retention-days: 7
-
-  publish:
-    needs: [targets, assemble]
-    uses: ./.github/workflows/release-envoy-infra.yaml
-    permissions:
-      contents: write
-      packages: write
-      attestations: write
-      id-token: write
-    with:
-      provider_version: ${{ needs.targets.outputs.version }}
-      provider_identity: ${{ needs.targets.outputs.identity }}

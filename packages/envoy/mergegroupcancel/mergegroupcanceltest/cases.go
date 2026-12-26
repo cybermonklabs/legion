@@ -1,3 +1,7 @@
+// Package mergegroupcanceltest is what the tests of mergegroupcancel and of the merge-group cancel
+// worker share of .github/merge-group-cancels.cases.json, the table the bash decision and
+// mergegroupcancel answer alike: one case's schema (Case), the table's decoder (ReadCases) and the
+// parser of a removal case's ls-remote reads (ParseRead). No production code imports it.
 package mergegroupcanceltest
 
 import (
@@ -13,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/mergegroupcancel"
 )
 
+// Case is one case of .github/merge-group-cancels.cases.json, the table the bash decision
+// and mergegroupcancel answer alike.
 type Case struct {
 	Name   string `json:"name"`
 	Mode   string `json:"mode"`
@@ -42,6 +48,9 @@ type Case struct {
 	Cancels []int64  `json:"cancels"`
 }
 
+// ReadCases decodes the table at path, which the calling test names relative to its own package
+// directory, and fails t where the file cannot be read or does not decode, a field no Case names
+// among the causes.
 func ReadCases(t testing.TB, path string) []Case {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -61,6 +70,9 @@ func ReadCases(t testing.TB, path string) []Case {
 
 var queueBranch = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]{7,64}$`)
 
+// ParseRead reads git ls-remote's <sha>\t<ref> lines for removedRef and its base,
+// using the first line naming each exact refs/heads/ ref, as the bash decision
+// does. A missing ref leaves its tip empty. A non-queue removedRef is an error.
 func ParseRead(removedRef, lines string) (mergegroupcancel.Read, error) {
 	branch := queueBranch.FindStringSubmatch(removedRef)
 	if branch == nil {

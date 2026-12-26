@@ -59,7 +59,6 @@ const (
 	catchupText
 	catchupWord
 	catchupSegment
-	catchupContextOwner
 	catchupProject
 	catchupRepositoryOwner
 	catchupRepositoryName
@@ -846,8 +845,6 @@ func validCatchupText(field catchupField, text string) (string, bool) {
 			len(text) <= field.maxBytes && catchupWordPattern.MatchString(text)
 	case catchupSegment:
 		return "one subject token", native.ValidSubjectToken(text)
-	case catchupContextOwner:
-		return fmt.Sprintf("a session's owner, 1 to %d bytes of [a-z0-9-]", native.ContextOwnerMaxBytes), native.ValidContextOwner(text)
 	case catchupProject:
 		return "a project key", catchupProjectKeyPattern.MatchString(text)
 	case catchupRepositoryOwner:
@@ -1401,49 +1398,32 @@ func DecodeCatchupPatternIndex(key string, value []byte) (sid, ctx, topic string
 	return fields[0], fields[1], topic, nil
 }
 
-// Authority is the authority r names, the one the context id it registers must hash: its scope,
-// read_only, projects, owner ("" where it names none) and binding generation.
-func (r CatchupRegisterRequest) Authority() native.ContextAuthority {
-	return native.NewContextAuthority(r.Scope, r.ReadOnly, r.Projects, r.Owner, r.BindingGeneration)
-}
-
-// SetAuthority sets r's scope, read_only, projects, owner and binding generation to a's, which
-// leaves owner out where a names none. It refuses what a.Check refuses, and sets nothing then.
-func (r *CatchupRegisterRequest) SetAuthority(a native.ContextAuthority) error {
-	if err := a.Check(); err != nil {
-		return err
-	}
-	r.Scope, r.ReadOnly, r.Projects, r.Owner, r.BindingGeneration = a.Scope(), a.ReadOnly(), a.Projects(), a.Owner(), a.BindingGeneration()
-	return nil
-}
-
 // DecodeCatchupAuthorityParts is the authority of context ctx of session sid that its parts hold,
 // the values of <ckey>.authority.<n> in order (or of a change's staged parts,
 // <ckey>.staged.<change>.<n>, which hold the same bytes): bytes n × CatchupAuthorityPartMaxBytes up
 // to (n + 1) × CatchupAuthorityPartMaxBytes of the UTF-8 JSON text native.ContextID hashes,
-// ["envoy-context-v1", sid, scope, read_only, projects, owner, binding_generation]. It refuses no
-// part, an empty part, a part past CatchupAuthorityPartMaxBytes or one before the last short of it,
-// parts whose SHA-256 is not ctx, and any text but that array's one encoding with another session
-// or domain, a scope, read_only or projects a registration refuses, an owner that is neither ""
-// nor native.ValidContextOwner's, or a binding generation that is not a whole number from 0 to
-// native.JSONSequenceMax: the twin of decodeCatchupAuthorityParts in src/envoy-catchup-codec.ts.
-func DecodeCatchupAuthorityParts(sid, ctx string, parts [][]byte) (native.ContextAuthority, error) {
+// ["envoy-context-v1", sid, scope, read_only, projects]. It refuses no part, an empty part, a part
+// past CatchupAuthorityPartMaxBytes or one before the last short of it, parts whose SHA-256 is not
+// ctx, and any text but that array's one encoding with another session or domain, or a scope,
+// read_only or projects a registration refuses: the twin of decodeCatchupAuthorityParts in
+// src/envoy-catchup-codec.ts.
+func DecodeCatchupAuthorityParts(sid, ctx string, parts [][]byte) (scope string, readOnly bool, projects []string, err error) {
 	const what = "CatchupAuthorityParts"
 	switch {
 	case !native.ValidNativeSessionID(sid):
-		return native.ContextAuthority{}, catchupFail(what, "not a session id of the native path")
+		return "", false, nil, catchupFail(what, "not a session id of the native path")
 	case !native.ValidContextID(ctx):
-		return native.ContextAuthority{}, catchupFail(what, "not a context id")
+		return "", false, nil, catchupFail(what, "not a context id")
 	case len(parts) == 0:
-		return native.ContextAuthority{}, catchupFail(what, "no part")
+		return "", false, nil, catchupFail(what, "no part")
 	}
 	total := 0
 	for i, part := range parts {
 		if len(part) == 0 || len(part) > CatchupAuthorityPartMaxBytes {
-			return native.ContextAuthority{}, catchupFail(fmt.Sprintf("%s part %d", what, i), "not 1 to %d bytes", CatchupAuthorityPartMaxBytes)
+			return "", false, nil, catchupFail(fmt.Sprintf("%s part %d", what, i), "not 1 to %d bytes", CatchupAuthorityPartMaxBytes)
 		}
 		if i < len(parts)-1 && len(part) != CatchupAuthorityPartMaxBytes {
-			return native.ContextAuthority{}, catchupFail(fmt.Sprintf("%s part %d", what, i), "before the last part, not %d bytes", CatchupAuthorityPartMaxBytes)
+			return "", false, nil, catchupFail(fmt.Sprintf("%s part %d", what, i), "before the last part, not %d bytes", CatchupAuthorityPartMaxBytes)
 		}
 		total += len(part)
 	}
@@ -1452,59 +1432,45 @@ func DecodeCatchupAuthorityParts(sid, ctx string, parts [][]byte) (native.Contex
 		text = append(text, part...)
 	}
 	if sum := sha256.Sum256(text); hex.EncodeToString(sum[:]) != ctx {
-		return native.ContextAuthority{}, catchupFail(what, "the parts do not hash to the context id")
+		return "", false, nil, catchupFail(what, "the parts do not hash to the context id")
 	}
 	if err := native.CheckJSONText(text); err != nil {
-		return native.ContextAuthority{}, catchupFail(what, "%v", err)
+		return "", false, nil, catchupFail(what, "%v", err)
 	}
 	var members []json.RawMessage
-	if json.Unmarshal(text, &members) != nil || len(members) != 7 {
-		return native.ContextAuthority{}, catchupFail(what, "not the array [domain, sid, scope, read_only, projects, owner, binding_generation]")
+	if json.Unmarshal(text, &members) != nil || len(members) != 5 {
+		return "", false, nil, catchupFail(what, "not the array [domain, sid, scope, read_only, projects]")
 	}
 	if domain, _ := catchupString(members[0]); domain != native.ContextDomain {
-		return native.ContextAuthority{}, catchupFail(what, "not under %s", native.ContextDomain)
+		return "", false, nil, catchupFail(what, "not under %s", native.ContextDomain)
 	}
 	if named, _ := catchupString(members[1]); named != sid {
-		return native.ContextAuthority{}, catchupFail(what, "the authority of another session")
+		return "", false, nil, catchupFail(what, "the authority of another session")
 	}
-	// The authority's scope, read_only, projects and binding_generation keep a registration's rules
-	// for its fields of those names, read into a registration's own.
+	// The authority's scope, read_only and projects keep a registration's rules for its fields of
+	// those names, read into a registration's own.
 	var registration CatchupRegisterRequest
 	into := reflect.ValueOf(&registration).Elem()
 	fields := catchupShapes["CatchupRegisterRequest"].fields
-	for _, member := range []struct {
-		index int
-		name  string
-	}{{2, "scope"}, {3, "read_only"}, {4, "projects"}, {6, "binding_generation"}} {
-		field := fields[slices.IndexFunc(fields, func(f catchupField) bool { return f.json == member.name })]
-		if err := decodeCatchupValue(what+" "+member.name, field, members[member.index], into.FieldByName(field.goName)); err != nil {
-			return native.ContextAuthority{}, err
+	for i, name := range []string{"scope", "read_only", "projects"} {
+		field := fields[slices.IndexFunc(fields, func(f catchupField) bool { return f.json == name })]
+		if err := decodeCatchupValue(what+" "+name, field, members[2+i], into.FieldByName(field.goName)); err != nil {
+			return "", false, nil, err
 		}
 	}
-	// The owner takes its own rule, not a registration's: a registration leaves out an owner it has
-	// none of, where the hashed text writes "". ContextText refuses any other owner.
-	owner, ok := catchupString(members[5])
-	if !ok {
-		return native.ContextAuthority{}, catchupFail(what, "owner is not text")
+	canonical, err := native.ContextText(sid, registration.Scope, registration.ReadOnly, registration.Projects)
+	if err != nil || !bytes.Equal(canonical, text) {
+		return "", false, nil, catchupFail(what, "not the one encoding of its authority")
 	}
-	authority := native.NewContextAuthority(registration.Scope, registration.ReadOnly, registration.Projects, owner, registration.BindingGeneration)
-	canonical, err := native.ContextText(sid, authority)
-	if err != nil {
-		return native.ContextAuthority{}, catchupFail(what, "not the encoding of an authority: %v", err)
-	}
-	if !bytes.Equal(canonical, text) {
-		return native.ContextAuthority{}, catchupFail(what, "not the one encoding of its authority")
-	}
-	return authority, nil
+	return registration.Scope, registration.ReadOnly, registration.Projects, nil
 }
 
-// EncodeCatchupAuthorityParts is the authority parts of session sid's context of authority a, as
-// DecodeCatchupAuthorityParts reads them: every part but the last of CatchupAuthorityPartMaxBytes,
-// their bytes' SHA-256 the context id. It refuses what that decoder refuses, and an authority
-// native.NewContextAuthority did not make. Each part is a slice of its own capacity, so appending
-// to one never writes another.
-func EncodeCatchupAuthorityParts(sid string, a native.ContextAuthority) ([][]byte, error) {
-	text, err := native.ContextText(sid, a)
+// EncodeCatchupAuthorityParts is the authority parts of session sid's context of scope, readOnly
+// and projects, as DecodeCatchupAuthorityParts reads them: every part but the last of
+// CatchupAuthorityPartMaxBytes, their bytes' SHA-256 the context id. It refuses what that decoder
+// refuses. Each part is a slice of its own capacity, so appending to one never writes another.
+func EncodeCatchupAuthorityParts(sid, scope string, readOnly bool, projects []string) ([][]byte, error) {
+	text, err := native.ContextText(sid, scope, readOnly, projects)
 	if err != nil {
 		return nil, catchupFail("CatchupAuthorityParts", "%v", err)
 	}
@@ -1514,7 +1480,7 @@ func EncodeCatchupAuthorityParts(sid string, a native.ContextAuthority) ([][]byt
 		parts = append(parts, text[at:end:end])
 	}
 	sum := sha256.Sum256(text)
-	if _, err := DecodeCatchupAuthorityParts(sid, hex.EncodeToString(sum[:]), parts); err != nil {
+	if _, _, _, err := DecodeCatchupAuthorityParts(sid, hex.EncodeToString(sum[:]), parts); err != nil {
 		return nil, err
 	}
 	return parts, nil

@@ -83,8 +83,6 @@ const PRIVATE_STREAM_SUBJECTS = [
   "notifications.envoy.resume.>",
   "notifications.envoy.takeover.>",
   "envoy.private.direct_send.>",
-  "notifications.envoy.mark.owner.>",
-  "notifications.envoy.ownerwake.>",
 ];
 
 const CONTROLLER_NOTICE_SUFFIX = ".controller";

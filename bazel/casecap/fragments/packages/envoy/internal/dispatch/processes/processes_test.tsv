@@ -13,7 +13,11 @@
 ["TestDeregisterJoinsAHeartbeatCancelledBeforeRollback"]	300
 ["TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned"]	300
 ["TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned"]	300
+["TestEveryRegistrationSchemaHoldsNoRetiredIndex"]	300
 ["TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas"]	300
+["TestExcerptWritesRegistrationCheckPreservesCountFailureExitStatus"]	300
+["TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase"]	300
+["TestExcerptWritesRegistrationCheckScript"]	300
 ["TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive"]	300
 ["TestKeywordRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas"]	300
 ["TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock"]	300
@@ -24,6 +28,7 @@
 ["TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes"]	300
 ["TestRegisterRecordsTheProcessAsLive"]	300
 ["TestRegisterRefusesAKeySetALivePeerDoesNotShare"]	300
+["TestRegisterUsesTheStoreRegistryPoolSize"]	300
 ["TestRegistersWaitEndsWithItsContext"]	300
 ["TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback"]	300
 ["TestRegistersWaitEndsWithItsContextDuringAStatementsWrite"]	300

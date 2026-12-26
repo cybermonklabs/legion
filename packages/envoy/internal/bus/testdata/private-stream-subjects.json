@@ -280,49 +280,5 @@
     "sessionID": "ses_a",
     "topic": "envoy.private.direct_send.origin.ses_a.6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a.1",
     "want": true
-  },
-  {
-    "sessionID": "ses_a",
-    "topic": "notifications.envoy.mark.owner.owner-a.ses_a",
-    "want": true
-  },
-  {
-    "sessionID": "ses_a",
-    "topic": "notifications.envoy.mark.owner.owner-a.ses_a",
-    "want": true,
-    "roles": ["legion-ACME-controller", "reviewer"]
-  },
-  {
-    "sessionID": "owner-a",
-    "topic": "notifications.envoy.ownerwake.owner-a",
-    "want": true
-  },
-  {
-    "sessionID": "ses_a",
-    "topic": "notifications.envoy.ownerwake.owner-a",
-    "want": true,
-    "roles": ["legion-ACME-controller", "reviewer"]
-  },
-  {
-    "sessionID": "ses_a",
-    "topic": "notifications.envoy.mark.>",
-    "want": true
-  },
-  {
-    "sessionID": "ses_a",
-    "topic": "notifications.envoy.mark.>",
-    "want": true,
-    "roles": ["legion-ACME-controller", "reviewer"]
-  },
-  {
-    "sessionID": "ses_a",
-    "topic": "notifications.envoy.ownerwake.>",
-    "want": true
-  },
-  {
-    "sessionID": "ses_a",
-    "topic": "notifications.envoy.ownerwake.>",
-    "want": true,
-    "roles": ["legion-ACME-controller", "reviewer"]
   }
 ]

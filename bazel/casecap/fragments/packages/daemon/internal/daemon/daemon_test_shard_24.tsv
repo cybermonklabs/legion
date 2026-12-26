@@ -1,0 +1,15 @@
+["TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady"]	120
+["TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead"]	120
+["TestAPodHoldEndsWhenTheIssuesSuspensionDeletesThePod"]	120
+["TestAnEvictedStoppedClaimKeepsItsWaitingLaunchPlace"]	120
+["TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain"]	120
+["TestBootReconcileLeavesOutAnIssueWhoseOwnWriteLogCannotBeRead"]	120
+["TestControllerTickReadsChildrenOfAnotherProject"]	120
+["TestHeardRepositoriesKeepGitHubsSpellingOverThePairs"]	120
+["TestNoLaunchCarriesTheDaemonSeed"]	120
+["TestPodUpdateNamesOnlyTheRoundsOwnMembersAsHavingLostWork"]	120
+["TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake"]	120
+["TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence"]	120
+["TestTheBootWaitsOutARefusalOfItsServiceTokenThroughTheAuthService"]	120
+["TestTheFirstRateReadingStartsWithoutLiveRepositories"]	120
+["TestTheOwedReportsReachTheDaemonOnceTheRepairLands"]	120

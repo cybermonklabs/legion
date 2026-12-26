@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,11 +25,13 @@ func TestTheResultFloorComesAtZeroAndItsWayBackLetsItComeAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	baseline := slices.DeleteFunc(all, func(migration migrations.Migration) bool {
-		return migration.Version == resultFloorVersion
-	})
-	if _, err := st.migrate(ctx, baseline); err != nil {
-		t.Fatalf("migrate the baseline without the result-floor migration: %v", err)
+	for _, migration := range all {
+		if migration.Version == resultFloorVersion {
+			continue
+		}
+		if _, err := st.apply(ctx, migration); err != nil {
+			t.Fatalf("apply %s without the result-floor migration: %v", migration.Name, err)
+		}
 	}
 	exec := func(statement string, args ...any) {
 		t.Helper()

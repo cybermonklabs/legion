@@ -43,7 +43,7 @@ import (
 // answer is not done; and once replica-a has stopped serving, a retire gets no answer.
 func TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing(t *testing.T) {
 	const holding = uint32(1)
-	w := startHoldWorld(t, 2, fanouttest.Options{})
+	w := startHoldWorldOf(t, fanouttest.RigConfig{Clients: true}, 2, fanouttest.Options{})
 	sid, other := w.sessionIn(t, "ses_moving", holding), w.sessionIn(t, "ses_other", holding)
 
 	caller := newTurnCaller()
@@ -122,7 +122,7 @@ func TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing(t *testing.T)
 		t.Fatalf("replica-a runs %v, want no partition", owned)
 	}
 
-	operator := w.rig.ConnectClients(t, 0, fanouttest.OperatorEntry)
+	operator := w.rig.ConnectClient(t, 0, fanouttest.OperatorEntry)
 	retire := func(conn *natsgo.Conn, s string) string {
 		t.Helper()
 		msg, err := conn.RequestWithContext(testwait.Context(t), listenerwire.MoveBackSubject, []byte(s))
@@ -184,7 +184,7 @@ func TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing(t *testing.T)
 
 	before := handled.Load()
 	front.proxy.TakeSubjects(t)
-	client := w.rig.ConnectClients(t, 0, fanouttest.SessionClientName(other))
+	client := w.rig.ConnectClient(t, 0, fanouttest.SessionClient(other))
 	if answer := retire(client, other); answer != "" {
 		t.Fatalf("a retire that %s's client sent answered %q, want an answer with nothing done", other, answer)
 	}

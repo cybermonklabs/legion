@@ -54,14 +54,14 @@ func parseJJDryRun(stderr string) ([]string, error) {
 			if err := end(); err != nil {
 				return nil, err
 			}
-			nothing = nothing || line == "Nothing changed." || line == "Dry-run requested, not pushing."
+			nothing = nothing || line == "Nothing changed."
 		}
 	}
 	if err := end(); err != nil {
 		return nil, err
 	}
 	if blocks == 0 && !nothing {
-		return nil, errors.New("the dry run printed neither a block of changes nor `Nothing changed.` nor `Dry-run requested, not pushing.`")
+		return nil, errors.New("the dry run printed neither a block of changes nor `Nothing changed.`")
 	}
 	return sends, nil
 }

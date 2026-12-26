@@ -7,7 +7,7 @@ It must fail TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -930,7 +930,8 @@
+@@ -898,7 +898,8 @@
  	through, state := p.checkpointState()
  	identity, mailboxes := p.identity, ""
  	if k := p.kept; k != nil {
@@ -15,5 +15,5 @@ It must fail TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed:
 +		// Control commit-settles-restore: the commit names the identities the owner reads now.
 +		through, state = k.through, k.state
  	}
- 	p.observeAtCommit(through)
- 	frontier, _ := p.marks.EndsFrontierAt()
+ 	changed, next, err := p.changes(state.state, through)
+ 	if err != nil {

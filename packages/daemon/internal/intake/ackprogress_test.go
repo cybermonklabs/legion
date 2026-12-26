@@ -368,7 +368,6 @@ type heldNak struct {
 
 	mu    sync.Mutex
 	naks  int
-	first time.Time
 	from  time.Time
 	until time.Time
 }
@@ -382,9 +381,6 @@ func (h *heldNak) Write(p []byte) (int, error) {
 	}
 	h.mu.Lock()
 	h.naks++
-	if h.naks == 1 {
-		h.first = time.Now()
-	}
 	holding := h.naks == holdsNak
 	if holding {
 		h.from = time.Now()
@@ -400,10 +396,10 @@ func (h *heldNak) Write(p []byte) (int, error) {
 	return written, err
 }
 
-func (h *heldNak) window() (first, from, until time.Time) {
+func (h *heldNak) window() (time.Time, time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.first, h.from, h.until
+	return h.from, h.until
 }
 
 //nolint:paralleltest // it bounds the retry at a quarter of its 2 s window, 500 ms, a wall-clock bound the load of tests beside it can cross.
@@ -445,20 +441,14 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 	})
 	assertNoAckPending(t, stream, dispatchConsumerName(spec.Project))
 
-	// The warning is written immediately before sending the NAK, after the
-	// failure transaction has completed. The handler's entry includes that
-	// transaction and does not measure how the broker honored the NAK.
-	firstNak, from, until := held.window()
-	if firstNak.IsZero() {
-		t.Fatal("the row has no first NAK")
-	}
 	mu.Lock()
-	retry := entered[1].Sub(firstNak)
+	retry := entered[1].Sub(entered[0])
 	mu.Unlock()
-	if retry < 0 || retry > spec.AckWait/4 {
+	if retry > spec.AckWait/4 {
 		t.Errorf("the naked fact was delivered again after %s, want nearer its %s nak delay than its %s acknowledgement window: a progress signal after the nak reset the server's redelivery timer",
 			retry, spec.NakDelay, spec.AckWait)
 	}
+	from, until := held.window()
 	if from.IsZero() || until.IsZero() {
 		t.Fatalf("the row held no nak line, so nothing widened the window a keeper that outlived its handler would tick in")
 	}

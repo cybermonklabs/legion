@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type fakeStreamInfo struct {
@@ -3759,55 +3758,6 @@ func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T)
 			want := private(topic, sessionID)
 			if len(answer.Warnings) != 1 || answer.Warnings[0] != want {
 				t.Fatalf("warnings = %q, want only %q", answer.Warnings, want)
-			}
-		})
-	}
-}
-
-// A literal topic of either mark family, a mark source or an owner lane, is refused at subscribe:
-// the answer names it under the private rule, and neither the stored row nor the consumer filter
-// built from it holds it, so no session follows another owner's marks or answers.
-func TestTheMarkFamiliesAreRefusedAtSubscribe(t *testing.T) {
-	t.Parallel()
-	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := subscribeHandler(onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now())), "test-machine", logging.New("test"))
-	mark, err := native.MarkSubject("owner-a", "ses_marked_0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for index, topic := range []string{mark, native.OwnerWakePrefix + "owner-a"} {
-		t.Run(topic, func(t *testing.T) {
-			sessionID := fmt.Sprintf("ses_marked_%d", index)
-			encoded, err := json.Marshal(map[string]any{
-				"session_id": sessionID, "topics": []string{"notifications.team.kept", topic},
-				"self_subscribed": true, "delivery": map[string]any{"consumer": true, "epoch": "e"},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			recorder := httptest.NewRecorder()
-			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(string(encoded))))
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
-			}
-			var answer interestSubscribeAnswer
-			if err := json.NewDecoder(recorder.Body).Decode(&answer); err != nil {
-				t.Fatalf("decode the answer: %v", err)
-			}
-			want := fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
-				topic, contracts.LegacyAgentSubject(sessionID))
-			if !slices.Contains(answer.Warnings, want) {
-				t.Fatalf("warnings = %q, want %q among them", answer.Warnings, want)
-			}
-			stored, err := registry.Get(context.Background(), sessionID)
-			if err != nil {
-				t.Fatalf("read the stored interest: %v", err)
-			}
-			if slices.Contains(stored.Topics, topic) {
-				t.Errorf("stored topics = %v, want no %s", stored.Topics, topic)
-			}
-			if filter := sessionConsumerFilter(sessionID, stored.Topics); slices.Contains(filter, topic) {
-				t.Errorf("the consumer filter of the stored row = %v, want no %s", filter, topic)
 			}
 		})
 	}

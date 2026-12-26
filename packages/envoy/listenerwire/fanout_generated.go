@@ -115,10 +115,10 @@ const (
 // FanoutAuthorityStateMaxBytes bounds one project's authority state by its encoding rather than by
 // a count, and the encoder and the decoder refuse a longer one.
 const (
-	FanoutOwnerMaxBytes          = 857
+	FanoutOwnerMaxBytes          = 587
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
-	FanoutCheckpointMaxBytes     = 1832
+	FanoutCheckpointMaxBytes     = 1780
 	FanoutNonceMaxBytes          = 74
 	FanoutContextStateMaxBytes   = 34760
 	FanoutAuthorityStateMaxBytes = 1047552
@@ -128,15 +128,7 @@ const (
 // FanoutCheckpointCodecVersion is the version of FanoutCheckpoint's codec, which
 // fanoutread.CopiedThrough reads beside fan-out: 1, the first that ships, and each later change of
 // the codec raises it by one. Generated from FANOUT_CHECKPOINT_CODEC_VERSION.
-const FanoutCheckpointCodecVersion = 3
-
-// The standing-mark series each replica exports from its standing-mark reader: the count of
-// standing marks, and now less the oldest marked_at. Generated from FANOUT_STANDING_MARKS_SERIES and
-// FANOUT_STANDING_MARK_OLDEST_AGE_SERIES.
-const (
-	FanoutStandingMarksSeries         = "envoy_fanout_standing_marks"
-	FanoutStandingMarkOldestAgeSeries = "envoy_fanout_standing_mark_oldest_age_seconds"
-)
+const FanoutCheckpointCodecVersion = 2
 
 // The kinds of wake report on notifications.legion.wake, which the Legion daemon decodes,
 // taking a kind it does not know as no fact. Generated from WAKE_REPORT_KINDS, whose comment says
@@ -184,10 +176,10 @@ type WakeReport struct {
 // revision, and its state batches carry that revision as their condition. An owner that stops at
 // damage writes it so in the phase damaged, with its damaged record, before it stops; a replica
 // that takes the slot then writes its own term and holder and keeps the phase damaged and the
-// record in each write until a read finds the damage ended. Once the owner has settled its
-// partition's sessions, it records the gate in it. Compatibility: a field added later is optional;
-// a reader keeps each field it does not know in Unknown and writes it back unchanged after its own
-// fields when it writes the record again, and refuses a record that lacks a required field.
+// record in each write until a read finds the damage ended. Compatibility: a field added later is
+// optional; a reader keeps each field it does not know in Unknown and writes it back unchanged
+// after its own fields when it writes the record again, and refuses a record that lacks a required
+// field.
 type FanoutOwner struct {
 	// The owner's term: one more than the term it took the partition from.
 	Term uint64 `json:"term"`
@@ -207,10 +199,6 @@ type FanoutOwner struct {
 	ControlFenceSeq *uint64 `json:"control_fence_seq,omitempty"`
 	// The damage the owner stopped at, in the phase damaged and only then.
 	Damaged *FanoutDamage `json:"damaged,omitempty"`
-	// The gate the owner recorded once it settled its partition's sessions; absent before it records
-	// one. A takeover does not carry it: the new owner reconciles its partition again and records the
-	// gate again.
-	Gate *FanoutGate `json:"gate,omitempty"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -230,33 +218,6 @@ type FanoutDamage struct {
 	StreamID string `json:"stream_id"`
 	// The sequence of ENVOY_NOTIFICATIONS that the owner's durable skipped.
 	Seq uint64 `json:"seq"`
-	// Unknown is each field the value holds that this release does not know, kept.
-	Unknown FanoutUnknown `json:"-"`
-}
-
-// FanoutGate is the gate an owner records in its owner key once it has settled its partition's
-// sessions: the identities of envoy_session_marks and envoy_fanout it settled them under, the
-// reconcile generation that marks-reconciled names, its count of held sessions and its term. It is
-// this bounded record, never a list of held sessions. Partition 0 counts it only where both
-// identities and the generation are current and its term is the owner key's, and once every owner
-// key records such a gate it writes marks-identity, then fanout-identity, then marks-reconciled. An
-// owner whose gate differs reconciles its partition again and records the gate again; a replica
-// that holds its partition for damage records it too, under its term. Compatibility: that of the
-// record that holds it, which keeps a field it does not know.
-type FanoutGate struct {
-	// The identity of envoy_session_marks' stream that the owner settled its sessions under.
-	MarksStreamID string `json:"marks_stream_id"`
-	// The identity of envoy_fanout's stream that the owner settled its sessions under.
-	FanoutStreamID string `json:"fanout_stream_id"`
-	// The reconcile generation that marks-reconciled names, under which the owner settled its
-	// sessions.
-	ReconcileGen uint64 `json:"reconcile_gen"`
-	// The count of the partition's markheld keys when the owner recorded the gate, so a session found
-	// again is not counted twice.
-	HeldSessions uint64 `json:"held_sessions"`
-	// The owner term the gate was recorded under; a gate whose term is not the owner key's term counts
-	// for nothing.
-	Term uint64 `json:"term"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -285,15 +246,15 @@ type FanoutFence struct {
 // FanoutCheckpoint is the value of envoy_fanout's key checkpoint.<partition>: the last source of
 // the partition every copy of which is stored, the identities it was read and copied under, the
 // coverage position of its copies, the restore it last passed, the agent-input cut mapped to the
-// current source identity, the newest authority pass record the partition applied, the ends
-// frontier of its holds, its lowest held source, its first unlinked position and first withheld
-// source, and the position of each of its readers of envoy_presence and envoy_session_positions.
-// Each position is a stream identity with a sequence, written in the same batch as the state it
-// covers and compared only under its own identity. fanoutread.CopiedThrough reads it, with its
-// lowest held source, to answer whether fan-out has copied every source at or below a sequence.
-// Compatibility: a field added later is optional; a reader keeps each field it does not know in
-// Unknown and writes it back unchanged after its own fields when it writes the record again, and
-// refuses a record that lacks a required field.
+// current source identity, the newest authority pass record the partition applied, its lowest held
+// source, its first unlinked position and first withheld source, and the position of each of its
+// readers of envoy_presence and envoy_session_positions. Each position is a stream identity with a
+// sequence, written in the same batch as the state it covers and compared only under its own
+// identity. fanoutread.CopiedThrough reads it, with its lowest held source, to answer whether
+// fan-out has copied every source at or below a sequence. Compatibility: a field added later is
+// optional; a reader keeps each field it does not know in Unknown and writes it back unchanged
+// after its own fields when it writes the record again, and refuses a record that lacks a required
+// field.
 type FanoutCheckpoint struct {
 	// The identity of ENVOY_NOTIFICATIONS that source_seq is a sequence of.
 	SourceStreamID string `json:"source_stream_id"`
@@ -330,17 +291,6 @@ type FanoutCheckpoint struct {
 	LastPassSeq *uint64 `json:"last_pass_seq,omitempty"`
 	// That pass record's covered time (covered_at), which the authority rule's freshness reads.
 	LastPassAt time.Time `json:"last_pass_at,omitzero"`
-	// The ends frontier: a stored time at or before every source whose end checks the partition's
-	// holds defer, which every checkpoint commit writes from the mark core's state, in the same batch
-	// and under the same owner-key condition, and leaves out while the partition holds nothing. When
-	// the partition's first hold begins, it takes the stored time of the partition's oldest owed
-	// source, or the hold's start where the partition owes none; where that read fails, the time the
-	// partition's last answered read since its acquisition gave, and with no such read the earliest
-	// time the field holds, 0001-01-01T00:00:00.000000001Z, one nanosecond after Go's zero time, which
-	// the codec refuses. It is not moved while any hold of the partition remains, but for one move
-	// from the earliest time once a read answers, and it is cleared only once the partition holds
-	// nothing.
-	EndsFrontierAt time.Time `json:"ends_frontier_at,omitzero"`
 	// The identity of ENVOY_NOTIFICATIONS of the partition's lowest held source: the lowest hold
 	// position among the partition's held sessions, by sequence under the partition's current identity
 	// of the stream. Absent, with lowest_held_seq, when no source is held. fanoutread.CopiedThrough
@@ -581,20 +531,12 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "mailbox_fence_seq", goName: "MailboxFenceSeq", kind: fanoutSeq, min: 0},
 		{json: "control_fence_seq", goName: "ControlFenceSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "damaged", goName: "Damaged", kind: fanoutObject, shape: "FanoutDamage", optional: true},
-		{json: "gate", goName: "Gate", kind: fanoutObject, shape: "FanoutGate", optional: true},
 	}},
 	"FanoutDamage": {fields: []fanoutField{
 		{json: "kind", goName: "Kind", kind: fanoutEnum, list: "damage_kind"},
 		{json: "stream", goName: "Stream", kind: fanoutEnum, list: "damage_stream"},
 		{json: "stream_id", goName: "StreamID", kind: fanoutStreamID},
 		{json: "seq", goName: "Seq", kind: fanoutSeq, min: 1},
-	}},
-	"FanoutGate": {fields: []fanoutField{
-		{json: "marks_stream_id", goName: "MarksStreamID", kind: fanoutStreamID},
-		{json: "fanout_stream_id", goName: "FanoutStreamID", kind: fanoutStreamID},
-		{json: "reconcile_gen", goName: "ReconcileGen", kind: fanoutSeq, min: 0},
-		{json: "held_sessions", goName: "HeldSessions", kind: fanoutSeq, min: 0},
-		{json: "term", goName: "Term", kind: fanoutSeq, min: 1},
 	}},
 	"FanoutFence": {fields: []fanoutField{
 		{json: "term", goName: "Term", kind: fanoutSeq, min: 1},
@@ -615,7 +557,6 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "pass_control_stream_id", goName: "PassControlStreamID", kind: fanoutStreamID, optional: true},
 		{json: "last_pass_seq", goName: "LastPassSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "last_pass_at", goName: "LastPassAt", kind: fanoutTime, optional: true},
-		{json: "ends_frontier_at", goName: "EndsFrontierAt", kind: fanoutTime, optional: true},
 		{json: "lowest_held_stream_id", goName: "LowestHeldStreamID", kind: fanoutStreamID, optional: true},
 		{json: "lowest_held_seq", goName: "LowestHeldSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "unlinked_stream_id", goName: "UnlinkedStreamID", kind: fanoutStreamID, optional: true},

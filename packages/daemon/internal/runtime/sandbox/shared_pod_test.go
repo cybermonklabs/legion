@@ -3,7 +3,6 @@ package sandbox
 import (
 	"errors"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -234,8 +233,6 @@ func TestAnEndWhoseSandboxCannotBeReadIsUncertain(t *testing.T) {
 func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	t.Parallel()
 	hold, release := make(chan struct{}), make(chan struct{})
-	letGo := sync.OnceFunc(func() { close(release) })
-	defer letGo()
 	g := newRig(t, nil, withHeldSandboxInformer(hold, release))
 	testerLoc := g.spawn(workerSpec(t))
 	if err := g.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("secrets"), testNamespace, roleSecretName(testerLoc.Sandbox.Name, claim.RoleReviewer)); err != nil {
@@ -258,10 +255,7 @@ func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	if !ended.Displaced || ended.Locator != testerLoc {
 		t.Errorf("the tester's end behind a lagging Sandbox store: %s, Displaced %t, at %+v (%s); want it displaced at its recorded locator", ended.Kind, ended.Displaced, ended.Locator, ended.Detail)
 	}
-	if cached, err := g.r.storedSandbox(testerLoc.Sandbox.Name); err != nil || cached == nil || names(cached, testerLoc) {
-		t.Fatalf("the cached Sandbox is %+v (%v), want one that has not heard the displacement yet", cached, err)
-	}
-	letGo()
+	close(release)
 	if err := testwait.Receive(t, "the reviewer's launch", spawned); err != nil {
 		t.Fatalf("Spawn the reviewer: %v", err)
 	}

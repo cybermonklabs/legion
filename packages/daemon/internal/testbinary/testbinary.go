@@ -20,7 +20,7 @@ func LinksNoTestcontainers(t testing.TB) {
 	pkg := strings.TrimSuffix(info.Path, ".test")
 	for _, dep := range info.Deps {
 		if strings.HasPrefix(dep.Path, forbidden) {
-			t.Errorf("the test binary of %s links %s %s; `go list -deps -test -f '{{.ImportPath}} {{.Imports}}' %s` lists its imports", pkg, dep.Path, dep.Version, pkg)
+			t.Errorf("the test binary of %s links %s %s, and every start of it pays that module's package init; `go list -deps -test -f '{{.ImportPath}} {{.Imports}}' %s` names the package that imports it, and .github/scripts/testcontainers_links.py the whole chain", pkg, dep.Path, dep.Version, pkg)
 		}
 	}
 }

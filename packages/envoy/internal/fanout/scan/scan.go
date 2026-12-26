@@ -149,7 +149,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -210,15 +209,6 @@ func ReaderConsumerConfig(bucket string, partition uint32) jetstream.ConsumerCon
 	}
 }
 
-// EndReaderConsumerConfig is partition's end durable on envoy_session_ends as provisioning declares
-// it: its reader durable of that bucket (ReaderConsumerConfig), with its filter narrowed to the end
-// keys, end.<owner>.<sid> and their .op form, so the writer hold's barrier key there is never read.
-func EndReaderConsumerConfig(partition uint32) jetstream.ConsumerConfig {
-	config := ReaderConsumerConfig(topology.SessionEndsBucket, partition)
-	config.FilterSubject = "$KV." + topology.SessionEndsBucket + "." + native.EndKeyPrefix + ">"
-	return config
-}
-
 // Config is what a replica's scan arm, and each partition owner it runs, runs with.
 type Config struct {
 	// Partitions is the partition count (native.FanoutPartition), at least 1.
@@ -248,9 +238,6 @@ type Config struct {
 	// FreshnessWindow is the core's freshness window (protocol.Config.FreshnessWindow), zero for the
 	// spec's 60 s.
 	FreshnessWindow time.Duration
-	// AbsenceBound is the core's absence bound (protocol.Config.AbsenceBound), zero for the spec's
-	// protocol.AbsenceLimit; only a test sets it.
-	AbsenceBound time.Duration
 	// Authority is partition 0's authority writer's configuration: its projects, Cipher and
 	// account, and its reader of each project's visibility, required, and its intervals. The arm
 	// fills its Stored from the state partition 0's owner recovers, and runs a pass at once on taking
@@ -308,9 +295,6 @@ type Config struct {
 	// with each pending session (Partition.SetPending) whose mark's source the batch bound lets its
 	// checkpoint pass before EndPending, once for each pending view; nil does nothing.
 	BatchBoundReached func(sid string)
-	// Marks is each owner's marks loop's configuration (MarksLoopConfig); nil runs no mark step,
-	// refuses every mark off and reads presence and positions as an owner before the marks did.
-	Marks *MarksLoopConfig
 	// LagReadEvery is how often each owner reads its partition's oldest owed source again after its
 	// acquisition (Partition.ReadOwedNow), 0 for DefaultLagReadEvery.
 	LagReadEvery time.Duration

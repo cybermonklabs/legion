@@ -89,7 +89,7 @@ head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $roo
 image=${LEGION_E2E_IMAGE:-}
 if [ -z "$image" ]; then
   image=$(kind_sandbox_worker_image "$head") ||
-    fail "No worker image for $head. Dispatch worker-image-build.yaml on a ref at that commit or set LEGION_E2E_IMAGE to its image by digest."
+    fail "ghcr.io/cybermonklabs/legion-worker has no sha-${head:0:12}, the worker image of $head; run worker-image.yaml at that commit first (gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>), or name an image in LEGION_E2E_IMAGE"
 fi
 [[ $image == *@sha256:* ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>), got $image"
 note "checkout $head; the image the run starts from is $image; runs: ${runs[*]}"

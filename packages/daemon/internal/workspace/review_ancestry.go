@@ -327,7 +327,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	const staleBurst = 32
 	credit := staleBurst
 	staleLookahead := 0
-	wideStaleCredit := (store.limits.readObjects - store.readObjects) / 8
+	wideStaleCredit := (reviewLimits.readObjects - store.readObjects) / 8
 	var probe []string
 	resolveLiveHoles := func(incomplete *reviewIncompleteObjects) error {
 		needed := incomplete.ids

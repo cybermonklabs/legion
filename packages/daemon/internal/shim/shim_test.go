@@ -61,14 +61,14 @@ func TestMain(m *testing.M) {
 		}
 	}
 	fixtureenv.MustGuard()
-	tools, err := installFixtureTools()
+	recorder, err := installRecordingGit()
 	if err != nil {
-		_ = os.RemoveAll(tools)
+		_ = os.RemoveAll(recorder)
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
 	}
 	code := testwait.Run(m)
-	_ = os.RemoveAll(tools)
+	_ = os.RemoveAll(recorder)
 	os.Exit(code)
 }
 
@@ -133,16 +133,11 @@ func fakeOMP() int {
 	}()
 
 	if hold := os.Getenv("FAKE_OMP_HOLD_READY"); hold != "" {
-		conn, err := net.Dial("unix", hold)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "fake omp: dial the ready gate: %v\n", err)
-			return 3
-		}
-		_, err = io.Copy(io.Discard, conn)
-		_ = conn.Close()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "fake omp: wait for the ready gate: %v\n", err)
-			return 3
+		for {
+			if _, err := os.Stat(hold); err == nil {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
 	}
 	script, err := readScript(os.Getenv("FAKE_OMP_SCRIPT"))
@@ -1105,8 +1100,7 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 	const workspace = "/legion/workspaces/acme/widgets/widgets-7"
 	path := socketPath(t)
 	daemon := listen(t, path)
-	hold := socketPath(t)
-	ready := listen(t, hold)
+	hold := filepath.Join(t.TempDir(), "ready")
 	child := newOMP(t, "LEGION_WORKSPACE="+workspace, "FAKE_OMP_HOLD_READY="+hold)
 	var mu sync.Mutex
 	var warmed []string
@@ -1127,14 +1121,11 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 	p.expectHello(t)
 	p.send(t, shimwire.HelloAck{})
 	sh.log.await(t, "[worker-shim] spawned ", 1)
-	gate := ready.accept(t)
-	if !child.started() {
-		t.Fatal("the fake OMP reached the ready gate before recording that it started")
-	}
+	testwait.Eventually(t, "the fake OMP to start, held before its first line", child.started)
 	if got := calls(); len(got) != 0 {
 		t.Fatalf("the warm-up started at the spawn, before the child wrote anything: %v", got)
 	}
-	if err := gate.conn.Close(); err != nil {
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p.expectRaw(t, "fake_ready")

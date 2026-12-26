@@ -14,7 +14,6 @@ import (
 
 func TestFreshNamesRefuseUntilTheCutoverIsDone(t *testing.T) {
 	t.Parallel()
-	js, stream, _ := freshJetStream(t)
 	for _, tc := range []struct {
 		name   string
 		marker string
@@ -37,6 +36,7 @@ func TestFreshNamesRefuseUntilTheCutoverIsDone(t *testing.T) {
 			case tc.write:
 				cutover(t, pool, tc.marker)
 			}
+			js, stream, _ := freshJetStream(t)
 			calls := watchConsumerCalls(t, js.Conn())
 			logs := &lockedBuffer{}
 			spec := freshSpec(t, logs, js)
@@ -140,7 +140,6 @@ func TestTwoProjectsOnOneDatabaseReadOnlyTheirOwnSentinel(t *testing.T) {
 
 func TestADaemonStoreRefusesASentinelOfAnotherFamily(t *testing.T) {
 	t.Parallel()
-	js, stream, _ := freshJetStream(t)
 	for _, tc := range []struct {
 		name    string
 		family  string
@@ -153,6 +152,7 @@ func TestADaemonStoreRefusesASentinelOfAnotherFamily(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			plantSentinel(t, pool, consumernames.StoreState{Family: tc.family, Cutover: consumernames.CutoverDone, StreamID: sentinelStreamID})
+			js, stream, _ := freshJetStream(t)
 			logs := &lockedBuffer{}
 			spec := freshSpec(t, logs, js)
 			_, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)

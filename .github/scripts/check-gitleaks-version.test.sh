@@ -7,7 +7,7 @@
 # script into it, so the script under test is the file CI runs.
 #
 # Run from anywhere: .github/scripts/check-gitleaks-version.test.sh
-# CI runs it as the Bazel test //:check_gitleaks_version_test.
+# CI runs it as //.github/scripts:check_gitleaks_version_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -16,8 +16,8 @@ check_script="$script_dir/check-gitleaks-version.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# shellcheck source=bazel/sh/test-lib.sh
-source "$script_dir/../../bazel/sh/test-lib.sh"
+# shellcheck source=.github/scripts/test-lib.sh
+source "$script_dir/test-lib.sh"
 
 fixture() {
   local root="$work/$1"

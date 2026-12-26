@@ -157,8 +157,6 @@ func init() {
 		{family: native.CatchupVisibilitySubject, read: noProject},
 		{family: native.CatchupWitnessSubject, read: noProject},
 		{family: native.RetirePrefix + ">", read: noProject},
-		{family: native.MarkOwnerPrefix + ">", read: noProject},
-		{family: native.OwnerWakePrefix + ">", read: noProject},
 		{family: "$KV." + native.TransfersBucket + ".>", read: noProject},
 	}
 }

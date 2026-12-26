@@ -84,7 +84,7 @@ func (a *partitionArm) Process(ctx context.Context, src protocol.Source) error {
 	}
 	var result protocol.Result
 	var err error
-	if protocol.ReadsHeaderBlock(protocol.Classify(src.Subject)) {
+	if protocol.OnWriterLane(protocol.Classify(src.Subject)) {
 		result, err = store.DecideLaneSource(ctx, a.blocks, a.core, src)
 	} else {
 		result, err = a.core.Step(src)

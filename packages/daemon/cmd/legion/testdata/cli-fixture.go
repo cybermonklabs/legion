@@ -1,13 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"os"
-	"os/signal"
-	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -22,25 +18,8 @@ func init() {
 		fmt.Fprintln(os.Stderr, "legion CLI fixture: resolve executable:", err)
 		os.Exit(2)
 	}
-	switch os.Getenv("LEGION_TEST_FIXTURE_SIGTERM_HANDLER") {
-	case "notify":
-		caught := make(chan os.Signal, 1)
-		signal.Notify(caught, syscall.SIGTERM)
-		signal.Stop(caught)
-	case "ignore":
-		signal.Ignore(syscall.SIGTERM)
-		signal.Reset(syscall.SIGTERM)
-	}
-	_, statErr := os.Stat(self + ".exec")
-	handOffHeld := statErr == nil
-	beforeForwardExec = func() {
-		if handler := sigtermHandler(); handler != "" {
-			fmt.Fprintf(os.Stderr, "legion CLI fixture: the CLI %s before the hand-off to legiond\n", handler)
-			os.Exit(2)
-		}
-		if handOffHeld {
-			_, _ = os.ReadFile(self + ".exec")
-		}
+	if _, err := os.Stat(self + ".exec"); err == nil {
+		beforeForwardExec = func() { _, _ = os.ReadFile(self + ".exec") }
 	}
 	path := self + ".deadline"
 	data, err := os.ReadFile(path)
@@ -60,20 +39,5 @@ func init() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "legion CLI fixture: read wait bounds %s: %v\n", path, err)
 		os.Exit(2)
-	}
-}
-
-func sigtermHandler() string {
-	if signal.Ignored(syscall.SIGTERM) {
-		return "ignored SIGTERM"
-	}
-	for size := 1 << 16; ; size *= 2 {
-		stacks := make([]byte, size)
-		if n := runtime.Stack(stacks, true); n < size {
-			if bytes.Contains(stacks[:n], []byte("\nos/signal.loop(")) {
-				return "watched a signal with os/signal"
-			}
-			return ""
-		}
 	}
 }

@@ -381,7 +381,7 @@ func (h *HeadRecords) scope(ctx context.Context, sid, cid string, parts uint64, 
 		}
 		values = append(values, value)
 	}
-	authority, err := listenerwire.DecodeCatchupAuthorityParts(sid, cid, values)
+	scope, readOnly, projects, err := listenerwire.DecodeCatchupAuthorityParts(sid, cid, values)
 	if err != nil {
 		if needed {
 			return nil, fmt.Errorf("store: the authority parts of %s/%s: %w", sid, cid, err)
@@ -392,7 +392,7 @@ func (h *HeadRecords) scope(ctx context.Context, sid, cid string, parts uint64, 
 	// hashes none, and no Envoy verifier admits an approve-only token as a session's: a context's
 	// scope is never approve-only, as catch-up reads every record's scope too (internal/catchup's
 	// scopeOfRecord).
-	return &protocol.Scope{Scope: authority.Scope(), ReadOnly: authority.ReadOnly(), ApproveOnly: false, Projects: authority.Projects(), Authority: &authority}, nil
+	return &protocol.Scope{Scope: scope, ReadOnly: readOnly, ApproveOnly: false, Projects: projects}, nil
 }
 
 // topic is the text of sid's context cid's topic of digest for the head at revision, and false where

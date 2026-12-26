@@ -4,7 +4,7 @@ It must fail TestTheFanoutUserIsRefusedOutsideItsPermissions:
 
 --- a/packages/envoy/internal/nativeaccounts/nativeaccounts.go
 +++ b/packages/envoy/internal/nativeaccounts/nativeaccounts.go
-@@ -548,9 +548,10 @@
+@@ -415,9 +415,10 @@
  // move-back endpoint, listenerwire.MoveBackSubject, in its queue group, listenerwire.MoveBackQueue,
  // alone.
  func FanoutGrant(durables []string, partitions uint32) (publish, subscribe []string) {
@@ -16,4 +16,4 @@ It must fail TestTheFanoutUserIsRefusedOutsideItsPermissions:
 +	return publish, []string{FanoutInboxPrefix + ".>", fanoutRoutes}
  }
  
- // serviceImportReplies are the replies nats-server gives the requests that cross a service import,
+ const serviceImportReplies = "_R_.>"

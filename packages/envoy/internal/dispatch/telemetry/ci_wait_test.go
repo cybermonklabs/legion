@@ -20,13 +20,8 @@ func TestIssueCIWaits(t *testing.T) {
 		storeCase{"TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps", issueCIWaitsIncludeEveryHeadAndUnionOverlaps},
 		storeCase{"TestIssueCIWaitsKeepMissingQueueTimeUnknown", issueCIWaitsKeepMissingQueueTimeUnknown},
 		storeCase{"TestIssueCIWaitPublicTotalHidesPrivateJobs", issueCIWaitPublicTotalHidesPrivateJobs},
+		storeCase{"TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime", issueCIWaitUnknownAttemptDoesNotInventJoblessTime},
 	)
-}
-
-func TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime(t *testing.T) {
-	store := migratedStore(t)
-	holdTimelineRefreshes(t, store)
-	issueCIWaitUnknownAttemptDoesNotInventJoblessTime(t, store)
 }
 
 func TestIssueCIWaitIntervals(t *testing.T) {

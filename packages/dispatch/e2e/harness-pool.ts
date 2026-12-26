@@ -39,7 +39,6 @@ export interface StackPoolOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly bus?: boolean;
   readonly listeners?: readonly HarnessListener[];
-  readonly databaseTemplate?: string;
 }
 
 interface ControlServer {
@@ -309,9 +308,8 @@ function clearRunDir(keepLogs: boolean): void {
     keepLogs &&
     (process.env.DISPATCH_E2E_KEEP_LOGS === "1" ||
       stacks.some((stack) => stack.logDir !== undefined));
-  const entries = keep ? entriesOf(root) : [];
   const removed = keep
-    ? (entries ?? []).flatMap((entry) => [
+    ? readdirSync(root).flatMap((entry) => [
         join(root, entry, "pgdata"),
         join(root, entry, "nats-store"),
       ])
@@ -324,16 +322,7 @@ function clearRunDir(keepLogs: boolean): void {
     }
   }
   stopReaping(directoryKey(root));
-  if (keep && entries !== undefined) console.error(`${named}: the stacks' logs are in ${root}`);
-}
-
-function entriesOf(root: string): string[] | undefined {
-  try {
-    return readdirSync(root);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
-    throw error;
-  }
+  if (keep) console.error(`${named}: the stacks' logs are in ${root}`);
 }
 
 function reapRunDir(root: string, count: number): void {
@@ -391,17 +380,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     const postgres =
       count === 1 && given !== ""
         ? undefined
-        : stackPostgres({
-            dir: runDir,
-            env,
-            templateArchive: options.databaseTemplate,
-            run: String(process.pid),
-          });
-    if (options.databaseTemplate && postgres === undefined) {
-      throw new Error(
-        "preparing a Postgres template requires a private Postgres, not DATABASE_URL"
-      );
-    }
+        : stackPostgres({ dir: runDir, env, run: String(process.pid) });
     if (count > 1 && postgres === undefined) {
       throw new Error(
         `${count} Playwright workers run ${count} stacks, each with a Postgres of its own, so ` +

@@ -1,0 +1,13 @@
+["TestACacheIsUnreadyWhileARewrittenDefaultBranchIsRepacked"]	300
+["TestAFetchCutOffAfterARewriteLeavesNoOldHistoryServed"]	300
+["TestAPacksAnswerWhoseCacheWentUnreadyWhileItSignedIsRefused"]	300
+["TestARestartOnAVolumeThatHoldsTheCloneFetchesIntoIt"]	300
+["TestARestartedCacheRemovesThePartialPacksAKilledRepackLeft"]	300
+["TestCacheInvalidatesItsMarkerWhenRenarrowingFails"]	300
+["TestCacheNarrowsAnOldVolumeAfterAFailedRefreshBeforeFallback"]	300
+["TestCachePublishesCompletePackSets"]	300
+["TestServeRefusesIncompleteOptions"]	300
+["TestTarServesTheCheckedSnapshotWhileARepackIsCheckedWhole"]	300
+["TestTheCacheChecksWhatAFetchAddedBeforeItVouches"]	300
+["TestTheCacheReportsAFailureForLackOfSpace"]	300
+["TestTheCachesClonesHistoryStaysPacked"]	300

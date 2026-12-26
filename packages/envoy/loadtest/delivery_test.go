@@ -63,15 +63,15 @@ func TestJoinDelivery(t *testing.T) {
 	if got.WriteErrors.Transport != 1 || got.WriteErrors.Non2xx != 1 {
 		t.Errorf("write errors %+v, want 1 transport and 1 non-2xx", got.WriteErrors)
 	}
-	wantSent := stat{N: 7, P50: 310, P90: 610, P95: 610, P99: 610, Max: 610}
+	wantSent := stat{N: 7, P50: 310, P90: 610, P99: 610, Max: 610}
 	if got.DeliveryMsFromSent != wantSent {
 		t.Errorf("delivery from sent %+v, want %+v", got.DeliveryMsFromSent, wantSent)
 	}
-	wantArrival := stat{N: 7, P50: 300, P90: 600, P95: 600, P99: 600, Max: 600}
+	wantArrival := stat{N: 7, P50: 300, P90: 600, P99: 600, Max: 600}
 	if got.DeliveryMsFromArrival != wantArrival {
 		t.Errorf("delivery from arrival %+v, want %+v", got.DeliveryMsFromArrival, wantArrival)
 	}
-	wantCommit := stat{N: 7, P50: 100, P90: 150, P95: 150, P99: 150, Max: 250}
+	wantCommit := stat{N: 7, P50: 100, P90: 150, P99: 150, Max: 250}
 	if got.DeliveryMsFromCommit != wantCommit {
 		t.Errorf("delivery from commit %+v, want %+v", got.DeliveryMsFromCommit, wantCommit)
 	}

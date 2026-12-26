@@ -13,9 +13,7 @@
     "notifications.envoy.agentinput.cut",
     "notifications.envoy.control.catchup.visibility",
     "notifications.envoy.control.catchup.witness",
-    "notifications.envoy.retire.>",
-    "notifications.envoy.mark.owner.>",
-    "notifications.envoy.ownerwake.>"
+    "notifications.envoy.retire.>"
   ],
   "builders": [
     {

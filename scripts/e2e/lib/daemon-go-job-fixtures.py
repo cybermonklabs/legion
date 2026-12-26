@@ -9,7 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[3]
-sys.path[:0] = [str(TOOLS / "bazel"), str(TOOLS / "bazel/go")]
+sys.path[:0] = [str(TOOLS / "bazel"), str(TOOLS / ".github/scripts"), str(TOOLS / ".github/scripts/ci-targets")]
 from bazel_patterns import QueryFailed, RuleGraph, values  # noqa: E402
 from daemon_go_job_test_selection import select, selectors  # noqa: E402
 

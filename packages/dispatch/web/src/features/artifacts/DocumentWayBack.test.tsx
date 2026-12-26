@@ -65,21 +65,18 @@ function toolbar(): DocumentToolbar {
 
 test("Name version says it is busy while the version is named", () => {
   const artifact = document({ primary: true });
-  const client = new QueryClient();
   const header = (isNamingVersion: boolean) => (
-    <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <ArtifactHeader
-          artifact={artifact}
-          highlight={false}
-          showVersionPicker={false}
-          toolbar={{ ...toolbar(), isNamingVersion }}
-          version={undefined}
-        >
-          {null}
-        </ArtifactHeader>
-      </MemoryRouter>
-    </QueryClientProvider>
+    <MemoryRouter>
+      <ArtifactHeader
+        artifact={artifact}
+        highlight={false}
+        showVersionPicker={false}
+        toolbar={{ ...toolbar(), isNamingVersion }}
+        version={undefined}
+      >
+        {null}
+      </ArtifactHeader>
+    </MemoryRouter>
   );
   const view = render(header(false));
   try {

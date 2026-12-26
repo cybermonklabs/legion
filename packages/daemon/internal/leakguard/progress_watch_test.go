@@ -237,8 +237,34 @@ func TestAnotherWorktreesFetchHoldsNothingUp(t *testing.T) {
 	const bound = 2 * time.Minute
 	for _, row := range []struct {
 		name  string
-		short bool
-	}{{"a fetch of 0.5 s every 6 s", true}, {"a fetch of 5 minutes", false}} {
+		fetch func(packs *fakePacks, read context.Context, began time.Time)
+	}{
+		{"a fetch of 0.5 s every 6 s", func(packs *fakePacks, read context.Context, began time.Time) {
+			const every, lives = 6 * time.Second, 500 * time.Millisecond
+			for i := 1; time.Since(began) < 10*time.Minute; i++ {
+				select {
+				case <-read.Done():
+					return
+				case <-time.After(time.Until(began.Add(time.Duration(i)*every - lives/2))):
+				}
+				name := fmt.Sprintf("tmp_pack_foreign%d", i)
+				packs.writeForeign(name, time.Now())
+				time.Sleep(lives)
+				packs.remove(name)
+			}
+		}},
+		{"a fetch of 5 minutes", func(packs *fakePacks, read context.Context, began time.Time) {
+			for time.Since(began) < 5*time.Minute {
+				packs.writeForeign("tmp_pack_foreign", time.Now())
+				select {
+				case <-read.Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
+			}
+			packs.remove("tmp_pack_foreign")
+		}},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
@@ -249,30 +275,7 @@ func TestAnotherWorktreesFetchHoldsNothingUp(t *testing.T) {
 				fetched := make(chan struct{})
 				go func() {
 					defer close(fetched)
-					if row.short {
-						const every, lives = 6 * time.Second, 500 * time.Millisecond
-						for i := 1; time.Since(began) < 10*time.Minute; i++ {
-							select {
-							case <-read.Done():
-								return
-							case <-time.After(time.Until(began.Add(time.Duration(i)*every - lives/2))):
-							}
-							name := fmt.Sprintf("tmp_pack_foreign%d", i)
-							packs.writeForeign(name, time.Now())
-							time.Sleep(lives)
-							packs.remove(name)
-						}
-						return
-					}
-					for time.Since(began) < 5*time.Minute {
-						packs.writeForeign("tmp_pack_foreign", time.Now())
-						select {
-						case <-read.Done():
-							return
-						case <-time.After(2 * time.Second):
-						}
-					}
-					packs.remove("tmp_pack_foreign")
+					row.fetch(packs, read, began)
 				}()
 				testwait.ReceiveWithin(t, testwait.DefaultSpan, "the watch's end of the read", watchNeverEnded, read.Done())
 				ended := time.Since(began)

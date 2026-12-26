@@ -5,8 +5,8 @@ It must fail TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing:
 --- a/packages/envoy/internal/fanout/scan/hold.go
 +++ b/packages/envoy/internal/fanout/scan/hold.go
 @@ -260,6 +260,12 @@
- // registered and the hook reports done; a context still registered, a hook that reports not done
- // and a request the stream refused leave it not done, for its caller to take the step again.
+ // registered, a hook that reports not done and a request the stream refused leave it not done, for
+ // its caller to take the step again.
  func (p *Partition) Retire(ctx context.Context, sid string) (bool, error) {
 +	// Control end-hook-before-heads-view: the retire-end hook is called before the heads view is read.
 +	if end := p.cfg.RetireEnd; end != nil {

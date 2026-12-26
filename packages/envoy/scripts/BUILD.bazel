@@ -9,7 +9,14 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
-load(":lastseqfault.bzl", "lastseqfault_tests")
+
+exports_files(
+    [
+        "code-rules-vet.sh",
+        "database-skips.sh",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
+)
 
 sh_binary(
     name = "e2e_local_runner",
@@ -185,6 +192,16 @@ exports_files(
         "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
         "//tools/models/internal/runner:__pkg__",
+    ],
+)
+
+exports_files(
+    [
+        "forced-order-prepare.sh",
+        "forced-order.sh",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
     ],
 )
 
@@ -484,105 +501,65 @@ hooked_test_binaries(
     packages = ["./cmd/listener/"],
 )
 
-hooked_test_binaries(
-    name = "lastseqfault_marks_binaries",
-    testonly = True,
-    srcs = [
-        "forced-order.sh",
-        ":lastseqfault_marks_go_srcs",
-        "//:go_work",
-        "//packages/envoy/internal/testnats:all_files",
+# keep
+harness_test(
+    name = "lastseqfault_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-binaries",
+        "$(rootpath :lastseqfault_binaries)",
+        "-tests",
+        "TestLastSeqFault",
+        "-timeout",
+        "12m",
+        "./internal/lastseqfault/",
     ],
-    module = "packages/envoy",
-    packages = ["./internal/fanout/store/"],
-)
-
-_LASTSEQFAULT_AFTER_LANDING = [
-    "leader-copy/before-reads/envoy",
-    "leader-copy/before-reads/planted-success",
-    "leader-copy/after-reads/envoy",
-    "leader-copy/after-reads/planted-success",
-    "every-copy/before-reads/envoy",
-    "every-copy/before-reads/planted-success",
-    "every-copy/after-reads/envoy",
-    "every-copy/after-reads/planted-success",
-    "transient/envoy",
-    "transient/planted-no-gate",
-    "transient/faulted-read",
-]
-
-_LASTSEQFAULT_BEFORE_LANDING = [
-    "leader-copy/after-reads/envoy",
-    "leader-copy/after-reads/planted-success",
-    "every-copy/after-reads/envoy",
-    "every-copy/after-reads/planted-success",
-    "transient/envoy",
-    "transient/planted-no-gate",
-    "transient/faulted-read",
-]
-
-lastseqfault_tests(
-    name = "lastseqfault",
-    binaries = ":lastseqfault_binaries",
-    cases = {
-        "TestLastSeqFaultTheRoleClaim": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultTheRoleClaimBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
-    },
-    data = ["//packages/envoy/internal/lastseqfault:all_files"],
-    outside = [
-        "TestLastSeqFaultTheRoleClaim/every-copy/before-reads/envoy",
-        "TestLastSeqFaultTheRoleClaim/every-copy/before-reads/planted-success",
-        "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/envoy",
-        "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/planted-success",
-    ],
-    package = "./internal/lastseqfault/",
-)
-
-lastseqfault_tests(
-    name = "lastseqfault_listener",
-    binaries = ":lastseqfault_listener_binaries",
-    cases = {
-        "TestLastSeqFaultTheHandoverRecord": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultTheHandoverRecordInFlight": _LASTSEQFAULT_BEFORE_LANDING,
-        "TestLastSeqFaultTheKeptRoleCursor": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultTheKeptRoleCursorBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
-        "TestLastSeqFaultTheTakeoverRecord": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultTheTakeoverRecordInFlight": _LASTSEQFAULT_BEFORE_LANDING,
-    },
+    checkout = True,
     data = [
+        ":all_files",
+        ":lastseqfault_binaries",
+        "//packages/envoy/internal/lastseqfault:all_files",
+    ],
+    deadline = 900,
+    env = {"LASTSEQFAULT_REQUIRE": "1"},
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+    ],
+)
+
+# keep
+harness_test(
+    name = "lastseqfault_listener_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-binaries",
+        "$(rootpath :lastseqfault_listener_binaries)",
+        "-tests",
+        "TestLastSeqFault",
+        "-timeout",
+        "12m",
+        "./cmd/listener/",
+    ],
+    checkout = True,
+    data = [
+        ":all_files",
+        ":lastseqfault_listener_binaries",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/internal/lastseqfault:all_files",
     ],
-    package = "./cmd/listener/",
-)
-
-lastseqfault_tests(
-    name = "lastseqfault_marks",
-    binaries = ":lastseqfault_marks_binaries",
-    cases = {
-        "TestLastSeqFaultC12": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC13": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC14": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC15": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC16": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC17": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC18": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC19": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC20": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC21": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC22": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC23": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC24": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC25": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC27": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultC7": _LASTSEQFAULT_AFTER_LANDING,
-    },
-    data = [
-        "//packages/envoy/internal/fanout/store:all_files",
-        "//packages/envoy/internal/lastseqfault:all_files",
+    deadline = 900,
+    env = {"LASTSEQFAULT_REQUIRE": "1"},
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
     ],
-    outside = ["TestLastSeqFaultC27/every-copy/before-reads/planted-success"],
-    package = "./internal/fanout/store/",
 )
 
 # keep
@@ -597,13 +574,6 @@ go_srcs(
     name = "lastseqfault_listener_go_srcs",
     testonly = True,
     deps = ["//packages/envoy/cmd/listener:listener_test"],
-)
-
-# keep
-go_srcs(
-    name = "lastseqfault_marks_go_srcs",
-    testonly = True,
-    deps = ["//packages/envoy/internal/fanout/store:store_test"],
 )
 
 # keep
@@ -690,7 +660,6 @@ bun_script_test(
         "packages/envoy/scripts/count-filters/run.ts",
     ],
     data = _COUNT_FILTERS_DATA + ["//packages/envoy:envoy_stack_binaries"],
-    deadline = 60,
     directory = "",
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
@@ -722,6 +691,7 @@ filegroup(
         "dispatch-build-prepare.sh",
     ],
     visibility = [
+        "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
@@ -808,7 +778,6 @@ exports_files(
     [
         "pack-envoy-binaries.sh",
         "squawk-migrations.sh",
-        "test-intake-receiver-image.sh",
     ],
     visibility = ["//packages/envoy:__pkg__"],
 )
@@ -825,7 +794,7 @@ harness_test(
     src = "squawk-migrations.test.sh",
     data = [
         "squawk-migrations.sh",
+        "//.github/scripts:test-lib.sh",
         "//bazel:change-base.sh",
-        "//bazel/sh:test-lib.sh",
     ],
 )

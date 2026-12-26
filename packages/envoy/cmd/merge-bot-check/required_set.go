@@ -38,10 +38,10 @@ var cutoverChecks = map[string]cutoverCheck{
 	checknames.DispatchVerificationCheck: {app: dispatchAppID},
 }
 
-var pullRequestCutoverChecks = map[string]cutoverCheck{
+var oneJobCutoverChecks = map[string]cutoverCheck{
 	mergebot.CICheck:                     {app: githubActionsAppID, required: true},
-	mergebot.PrivateNamesCheck:           {app: githubActionsAppID},
-	checknames.MergeBotCheck:             {app: legionAppID},
+	"private-names":                      {app: githubActionsAppID},
+	checknames.MergeBotCheck:             {app: legionAppID, required: true},
 	checknames.DispatchVerificationCheck: {app: dispatchAppID},
 }
 
@@ -146,21 +146,15 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		}
 	}
 	top, workflowErr := readWorkflow(r.CIWorkflow.Text)
-	var triggers []string
-	var pushTrigger *yaml.Node
+	var singleJob bool
 	if workflowErr == nil {
-		triggers, pushTrigger, workflowErr = workflowTriggers(top)
+		singleJob, workflowErr = oneJobCIWorkflow(top)
 	}
-	var jobs mapping
-	if workflowErr == nil {
-		jobs, workflowErr = workflowJobs(top)
-	}
-	hasCIJob := jobs.values[mergebot.CICheck] != nil
 	var want map[string]cutoverCheck
 	if workflowErr == nil {
 		want = cutoverChecks
-		if hasCIJob {
-			want = pullRequestCutoverChecks
+		if singleJob {
+			want = oneJobCutoverChecks
 		}
 	}
 	rulesetRequiresVerification := checkCutoverSet(&out, "ruleset", rulesetChecks, want)
@@ -185,11 +179,23 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		out.unread("%s: %v", ciWorkflowPath, workflowErr)
 		return out
 	}
+	triggers, err := workflowTriggers(top)
+	if err != nil {
+		out.unread("%s: %v", ciWorkflowPath, err)
+		return out
+	}
 	out.summary = append(out.summary, fmt.Sprintf("%s at %s (blob %s) triggers: %s", ciWorkflowPath, r.CIWorkflow.Ref, r.CIWorkflow.SHA, strings.Join(triggers, ", ")))
-	if hasCIJob {
-		checkPullRequestWorkflow(&out, jobs, triggers, pushTrigger)
+	if singleJob {
+		for _, event := range []string{"pull_request", "push"} {
+			if !slices.Contains(triggers, event) {
+				out.fail("%s has no %s trigger", ciWorkflowPath, event)
+			}
+		}
+		if slices.Contains(triggers, "merge_group") {
+			out.fail("%s has a merge_group trigger; the one-job merge train uses push", ciWorkflowPath)
+		}
 	} else if !slices.Contains(triggers, "merge_group") {
-		out.fail("%s has no merge_group trigger for the recorded split workflow", ciWorkflowPath)
+		out.fail("%s has no merge_group trigger, which the rollback to GitHub's merge queue needs", ciWorkflowPath)
 	}
 	return out
 }
@@ -333,94 +339,30 @@ func readWorkflow(text string) (mapping, error) {
 	return mappingPairs(&doc)
 }
 
-func workflowJobs(top mapping) (mapping, error) {
+func oneJobCIWorkflow(top mapping) (bool, error) {
 	node, found := top.values["jobs"]
 	if !found {
-		return mapping{}, nil
+		return false, nil
 	}
 	jobs, err := mappingPairs(node)
 	if err != nil {
-		return mapping{}, fmt.Errorf("its jobs: %w", err)
+		return false, fmt.Errorf("its jobs: key %w", err)
 	}
-	return jobs, nil
+	if len(jobs.keys) != 1 || jobs.keys[0].Value != mergebot.CICheck {
+		return false, nil
+	}
+	fields, err := mappingPairs(jobs.values[mergebot.CICheck])
+	if err != nil {
+		return false, fmt.Errorf("its %s job %w", mergebot.CICheck, err)
+	}
+	name, named := fields.values["name"]
+	return !named || name.Kind == yaml.ScalarNode && name.Value == mergebot.CICheck, nil
 }
 
-func checkPullRequestWorkflow(out *result, jobs mapping, triggers []string, pushTrigger *yaml.Node) {
-	var hasPullRequest, hasPush bool
-	for _, event := range triggers {
-		switch event {
-		case "pull_request":
-			hasPullRequest = true
-		case "push":
-			hasPush = true
-			if !pushOnMainOnly(pushTrigger) {
-				out.fail("%s has a push trigger not restricted to main", ciWorkflowPath)
-			}
-		default:
-			out.fail("%s has a %s trigger; the pull-request workflow permits only pull_request and main pushes", ciWorkflowPath, event)
-		}
-	}
-	if !hasPullRequest {
-		out.fail("%s has no pull_request trigger", ciWorkflowPath)
-	}
-
-	const mainCache = "main-cache"
-	if hasPush && jobs.values[mainCache] == nil {
-		out.fail("%s has a push trigger but no %s job", ciWorkflowPath, mainCache)
-	}
-	for _, key := range jobs.keys {
-		job := key.Value
-		fields, err := mappingPairs(jobs.values[job])
-		if err != nil {
-			out.unread("%s job %q: %v", ciWorkflowPath, job, err)
-			continue
-		}
-		if fields.values["needs"] != nil {
-			out.fail("%s job %q must not depend on other jobs", ciWorkflowPath, job)
-		}
-		switch job {
-		case mergebot.CICheck:
-			if name := fields.values["name"]; name != nil && !yamlStringIs(name, mergebot.CICheck) {
-				out.fail("%s job %q must keep the check name %q", ciWorkflowPath, job, mergebot.CICheck)
-			}
-			if hasPush && !yamlStringIs(fields.values["if"], "github.event_name == 'pull_request'") {
-				out.fail("%s job %q must run only on pull_request", ciWorkflowPath, job)
-			}
-		case mainCache:
-			const condition = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-			if !hasPush || !yamlStringIs(fields.values["if"], condition) {
-				out.fail("%s job %q must run only on main push with if: %s", ciWorkflowPath, job, condition)
-			}
-			if name := fields.values["name"]; name != nil && !yamlStringIs(name, mainCache) {
-				out.fail("%s job %q must keep the check name %q", ciWorkflowPath, job, mainCache)
-			}
-		default:
-			out.fail("%s has unexpected job %q; only ci may run on pull_request", ciWorkflowPath, job)
-		}
-	}
-}
-
-func pushOnMainOnly(push *yaml.Node) bool {
-	if push == nil {
-		return false
-	}
-	filters, err := mappingPairs(push)
-	if err != nil || len(filters.keys) != 1 {
-		return false
-	}
-	branches := filters.values["branches"]
-	return branches != nil && branches.Kind == yaml.SequenceNode && len(branches.Content) == 1 &&
-		yamlStringIs(resolved(branches.Content[0]), "main")
-}
-
-func yamlStringIs(node *yaml.Node, want string) bool {
-	return node != nil && node.Kind == yaml.ScalarNode && node.ShortTag() == "!!str" && node.Value == want
-}
-
-func workflowTriggers(top mapping) (triggers []string, push *yaml.Node, err error) {
+func workflowTriggers(top mapping) ([]string, error) {
 	on, found := top.values["on"]
 	if !found {
-		return nil, nil, errors.New("it has no on: key")
+		return nil, errors.New("it has no on: key")
 	}
 	var events []*yaml.Node
 	switch on.Kind {
@@ -431,26 +373,25 @@ func workflowTriggers(top mapping) (triggers []string, push *yaml.Node, err erro
 	case yaml.MappingNode:
 		pairs, err := mappingPairs(on)
 		if err != nil {
-			return nil, nil, fmt.Errorf("its on: key %w", err)
+			return nil, fmt.Errorf("its on: key %w", err)
 		}
 		events = pairs.keys
-		push = pairs.values["push"]
 	}
 	if len(events) == 0 {
-		return nil, nil, errors.New("its on: key names no event")
+		return nil, errors.New("its on: key names no event")
 	}
-	triggers = make([]string, 0, len(events))
+	triggers := make([]string, 0, len(events))
 	for _, event := range events {
 		event = resolved(event)
 		if event.Kind != yaml.ScalarNode || event.ShortTag() != "!!str" || strings.TrimSpace(event.Value) == "" {
-			return nil, nil, errors.New("its on: key names an event that is not a non-empty string")
+			return nil, errors.New("its on: key names an event that is not a non-empty string")
 		}
 		if event.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
-			return nil, nil, errors.New("its on: key names an event as a block scalar")
+			return nil, errors.New("its on: key names an event as a block scalar")
 		}
 		triggers = append(triggers, event.Value)
 	}
-	return triggers, push, nil
+	return triggers, nil
 }
 
 type mapping struct {

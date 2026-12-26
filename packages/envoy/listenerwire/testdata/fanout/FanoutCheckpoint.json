@@ -35,16 +35,8 @@
       "encoded": "{\"source_stream_id\":\"src-1\",\"source_seq\":3,\"mailbox_stream_id\":\"mbx-2026a\",\"batch\":{\"at\":3}}"
     },
     {
-      "name": "a partition that holds a session, its ends frontier the stored time of its oldest owed source",
-      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\",\"ends_frontier_at\":\"2026-12-12T03:58:01.25Z\",\"lowest_held_stream_id\":\"src-1\",\"lowest_held_seq\":702}"
-    },
-    {
-      "name": "a partition whose ends frontier holds the earliest time the field holds, one nanosecond after Go's zero time",
-      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"ends_frontier_at\":\"0001-01-01T00:00:00.000000001Z\",\"lowest_held_stream_id\":\"src-1\",\"lowest_held_seq\":702}"
-    },
-    {
-      "name": "a checkpoint of a later release past FanoutCheckpointMaxBytes only by a field this release does not know, each field at its longest",
-      "value": "{\"source_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"source_seq\":9007199254740991,\"mailbox_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"covered_copy_seq\":9007199254740991,\"recovery_id\":\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\",\"restored_through\":9007199254740991,\"cut_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"cut_seq\":9007199254740991,\"pass_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"pass_control_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"last_pass_seq\":9007199254740991,\"last_pass_at\":\"2999-12-31T23:59:59.123456789Z\",\"lowest_held_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"lowest_held_seq\":9007199254740991,\"unlinked_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"unlinked_seq\":9007199254740991,\"withheld_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"withheld_seq\":9007199254740991,\"presence_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"presence_seq\":9007199254740991,\"positions_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"positions_seq\":9007199254740991,\"later_frontier_at\":\"2999-12-31T23:59:59.123456789Z\"}"
+      "name": "a checkpoint of a later release past FanoutCheckpointMaxBytes only by ends_frontier_at, each field at its longest",
+      "value": "{\"source_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"source_seq\":9007199254740991,\"mailbox_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"covered_copy_seq\":9007199254740991,\"recovery_id\":\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\",\"restored_through\":9007199254740991,\"cut_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"cut_seq\":9007199254740991,\"pass_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"pass_control_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"last_pass_seq\":9007199254740991,\"last_pass_at\":\"2999-12-31T23:59:59.123456789Z\",\"lowest_held_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"lowest_held_seq\":9007199254740991,\"unlinked_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"unlinked_seq\":9007199254740991,\"withheld_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"withheld_seq\":9007199254740991,\"presence_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"presence_seq\":9007199254740991,\"positions_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"positions_seq\":9007199254740991,\"ends_frontier_at\":\"2999-12-31T23:59:59.123456789Z\"}"
     }
   ],
   "refused": [
@@ -159,22 +151,6 @@
     {
       "name": "a source stream identity holding a space",
       "value": "{\"source_stream_id\":\"src 1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\"}"
-    },
-    {
-      "name": "an ends frontier at Go's zero time, which the field never holds",
-      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"ends_frontier_at\":\"0001-01-01T00:00:00Z\",\"lowest_held_stream_id\":\"src-1\",\"lowest_held_seq\":702}"
-    },
-    {
-      "name": "an ends frontier in another zone than UTC",
-      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"ends_frontier_at\":\"2026-12-12T05:58:01.25+02:00\",\"lowest_held_stream_id\":\"src-1\",\"lowest_held_seq\":702}"
-    },
-    {
-      "name": "an ends frontier with ten fraction digits",
-      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"ends_frontier_at\":\"2026-12-12T03:58:01.1234567891Z\",\"lowest_held_stream_id\":\"src-1\",\"lowest_held_seq\":702}"
-    },
-    {
-      "name": "an ends frontier that is a number, not a time",
-      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"ends_frontier_at\":1765511881,\"lowest_held_stream_id\":\"src-1\",\"lowest_held_seq\":702}"
     }
   ]
 }

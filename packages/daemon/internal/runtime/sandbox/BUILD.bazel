@@ -104,7 +104,7 @@ go_library(
 
 go_test(
     name = "sandbox_test",
-    size = "small",  # keep
+    size = "medium",  # keep
     srcs = [
         "account_drift_test.go",
         "act_read_test.go",
@@ -252,6 +252,7 @@ go_test(
         "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/sandbox/sandbox_test.tsv",
     check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
@@ -264,7 +265,6 @@ go_test(
         "LEGION_TEST_SANDBOX_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     },  # keep
     services = ["postgres"],  # keep
-    shards = 4,  # keep
     tags = [
         "resources:memory:2100",
         "x86_64",

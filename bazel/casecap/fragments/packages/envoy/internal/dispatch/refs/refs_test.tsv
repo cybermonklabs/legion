@@ -46,6 +46,7 @@
 ["TestAMentionLeftOwedAnExcerptNotifies"]	900
 ["TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple"]	900
 ["TestAMovedOwedRowStaysOwedAndIsNotIndexed"]	900
+["TestANewItemPlanBoundToAnItemIsThePlanOfThatItem"]	900
 ["TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved"]	900
 ["TestAPassOverSeveralVersionsDatesATextChangeToTheVersionThatMadeIt"]	900
 ["TestAPassTheFenceRefusesCommitsNothing"]	900

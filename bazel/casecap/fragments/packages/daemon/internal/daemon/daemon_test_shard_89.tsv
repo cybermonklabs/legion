@@ -1,0 +1,11 @@
+["TestADecisionThatFailedOnTheReleasesWaitAloneIsLoggedBelowError"]	120
+["TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady"]	120
+["TestALaunchThatFailedBeforeItsSuspensionLeavesOneNoticeOfTheReplacement"]	120
+["TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks"]	120
+["TestAReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest"]	120
+["TestARoundReplacesAPodAPauseStoppedARoleInOnlyOverACleanReadOfEveryHead"]	120
+["TestASpecDecisionThatNamesNoPersonIsNotRelayed"]	120
+["TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing"]	120
+["TestEachGitHubClientOfATreeRecordedBeforeItsTransferAddressesTheRepositoryGitHubServes"]	120
+["TestStallNoticeBasePushDebtIgnoresEqualButNotOlderCommits"]	120
+["TestTheReadRebuildsAPushLostWhateverTheActivityCallsIt"]	120

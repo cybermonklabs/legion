@@ -1,8 +1,8 @@
-// Package check holds the alert rules' expression tests. They read a fresh render of
-// packages/envoy/alerts/delivery.rules.yaml with Prometheus's own PromQL parser, of the release
-// whose promtool runs the rule tests, and the rule tests and their parts. packages/envoy/alerts/
-// README.md, "The check module", says why they are a module of their own, and
-// packages/envoy/alerts/test-rules.sh runs the five of them by name with GOWORK=off.
+// Package check holds the alert rules' expression tests. Each parses every rule of a fresh render
+// of packages/envoy/alerts/delivery.rules.yaml with Prometheus's own PromQL parser, of the release
+// whose promtool runs the rule tests. packages/envoy/alerts/README.md, "The check module", says why
+// they are a module of their own, and packages/envoy/alerts/test-rules.sh runs the four of them by
+// name with GOWORK=off.
 package check
 
 import (
@@ -10,7 +10,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -27,36 +26,20 @@ import (
 )
 
 var (
-	rulesFile     = filepath.Join("..", "delivery.rules.yaml")
-	ruleTestsFile = filepath.Join("..", "delivery.rules.test.yaml")
-	ruleTestParts = filepath.Join("..", "rule-test-parts.txt")
-	ciTools       = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
+	rulesFile      = filepath.Join("..", "delivery.rules.yaml")
+	ruleTestsFile  = filepath.Join("..", "delivery.rules.test.yaml")
+	listenerSeries = filepath.Join("..", "..", "cmd", "listener", "testdata", "served-series.txt")
+	probeSeries    = filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt")
+	ciTools        = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
 
 const renderedFile = "delivery.rules.rendered.yaml"
 
-const evaluationInterval = 30 * time.Second
-
-// program is a program whose series the rules read: its served-series list, which its own test
-// writes under -update, and the interval at which its PodMonitoring scrapes it.
-type program struct {
-	name, file string
-	interval   time.Duration
-}
-
-var programs = []program{
-	{"the listener", filepath.Join("..", "..", "cmd", "listener", "testdata", "served-series.txt"), time.Minute},
-	{"the probe", filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt"), 10 * time.Second},
-	{"fan-out", filepath.Join("..", "..", "internal", "fanout", "service", "testdata", "served-series.txt"), 30 * time.Second},
-}
-
-// waitingSeries are the series a rule reads that their program does not serve yet, each with the
-// program that will serve it and the piece it waits on. The checks read each as that program's,
-// and TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter skips its check that the
-// program serves it, naming the piece.
-var waitingSeries = map[string]struct{ program, piece string }{
-	"envoy_fanout_partition_lag_seconds": {"fan-out", "INFRA-8633's gauge envoy_fanout_partition_lag_seconds, which fan-out's service does not export yet"},
-}
+const (
+	evaluationInterval = 30 * time.Second
+	probeInterval      = 10 * time.Second
+	listenerInterval   = time.Minute
+)
 
 var targetLabels = []string{"pod", "instance"}
 
@@ -90,15 +73,17 @@ func freshRender(t *testing.T) (alertrules.File, []rule) {
 	return file, rules
 }
 
-// servedSeries are the sample names each program serves, by its list, and each waiting series as
-// its program's.
-func servedSeries(t *testing.T) map[string]program {
+type servedBy struct {
+	program, file string
+}
+
+func servedSeries(t *testing.T) map[string]servedBy {
 	t.Helper()
-	series := make(map[string]program)
-	for _, p := range programs {
-		raw, err := os.ReadFile(p.file)
+	series := make(map[string]servedBy)
+	for _, list := range []servedBy{{"listener", listenerSeries}, {"probe", probeSeries}} {
+		raw, err := os.ReadFile(list.file)
 		if err != nil {
-			t.Fatalf("read %s: %v", p.file, err)
+			t.Fatalf("read %s: %v", list.file, err)
 		}
 		for line := range strings.Lines(string(raw)) {
 			if line = strings.TrimSpace(line); line == "" {
@@ -106,23 +91,16 @@ func servedSeries(t *testing.T) map[string]program {
 			}
 			fields := strings.Fields(line)
 			if len(fields) != 4 || fields[0] != "#" || fields[1] != "TYPE" {
-				t.Fatalf("%s: %q is no `# TYPE <name> <type>` line", p.file, line)
+				t.Fatalf("%s: %q is no `# TYPE <name> <type>` line", list.file, line)
 			}
 			names := []string{fields[2]}
 			if fields[3] == "histogram" {
 				names = []string{fields[2] + "_bucket", fields[2] + "_sum", fields[2] + "_count"}
 			}
 			for _, name := range names {
-				series[name] = p
+				series[name] = list
 			}
 		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(waitingSeries)) {
-		if p, ok := series[name]; ok {
-			t.Fatalf("%s now serves %s (%s), which waitingSeries still lists: delete its entry", p.name, name, p.file)
-		}
-		i := slices.IndexFunc(programs, func(p program) bool { return p.name == waitingSeries[name].program })
-		series[name] = programs[i]
 	}
 	return series
 }
@@ -139,51 +117,10 @@ func metricName(vs *parser.VectorSelector) string {
 	return ""
 }
 
-// Each series a rule's expression names is one a program serves, and each rule's thresholds are its
-// parameters, each compared at its production value; a comparison of two series, with no number,
-// is no threshold. The check that a program serves each of waitingSeries is skipped, naming the
-// piece it waits on.
+// Each series a rule's expression names is one the listener or the probe serves, and each rule's
+// thresholds are its parameters, each compared at its production value.
 func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T) {
 	t.Parallel()
-	for _, name := range slices.Sorted(maps.Keys(waitingSeries)) {
-		t.Run(name+" is served", func(t *testing.T) {
-			t.Skipf("waits on %s", waitingSeries[name].piece)
-		})
-	}
-	for _, row := range []struct {
-		name, expr string
-		thresholds []string
-		problem    string
-	}{
-		{"a comparison of two series, with no threshold, beside one with a parameter", "count(count by (partition) (last_over_time(a[24h]))) < max(last_over_time(b[24h])) or max(a) > ${n}", []string{"n"}, ""},
-		{"a number written into the expression", "max(a) > 5 or max(b) > ${n}", []string{"n"}, "a number written into the expression"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			file, err := alertrules.Parse([]byte("rules:\n  - name: row\n    summary: A row.\n    expr: '" + row.expr + "'\n    for: 0s\n    params:\n      n:\n        value: 1\n        reason: A row's threshold.\n"))
-			if err != nil {
-				t.Fatalf("parse: %v", err)
-			}
-			group, err := file.Render(nil)
-			if err != nil {
-				t.Fatalf("render: %v", err)
-			}
-			expr, err := promql.ParseExpr(group.Rules[0].Expr)
-			if err != nil {
-				t.Fatalf("%s does not parse: %v", group.Rules[0].Expr, err)
-			}
-			found, problems := thresholds(file, rule{source: file.Rules[0], expr: expr})
-			var params []string
-			for _, th := range found {
-				params = append(params, th.param)
-			}
-			if !slices.Equal(params, row.thresholds) {
-				t.Errorf("thresholds of %s are those of %q, and want %q", row.expr, params, row.thresholds)
-			}
-			if got := strings.Join(problems, "\n"); row.problem == "" && got != "" || !strings.Contains(got, row.problem) {
-				t.Errorf("thresholds of %s reports %q, and wants a report naming %q", row.expr, got, row.problem)
-			}
-		})
-	}
 	file, rules := freshRender(t)
 	served := servedSeries(t)
 	var problems []string
@@ -198,7 +135,7 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 			case name == "":
 				problems = append(problems, fmt.Sprintf("%s: the selector %s names no series", r.source.Name, vs))
 			case !ok:
-				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which no program's served-series list holds (%s)", r.source.Name, name, servedLists()))
+				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which neither the listener (%s) nor the probe (%s) serves", r.source.Name, name, listenerSeries, probeSeries))
 			}
 			return nil
 		})
@@ -210,51 +147,10 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 	}
 }
 
-func servedLists() string {
-	lists := make([]string, len(programs))
-	for i, p := range programs {
-		lists[i] = p.name + ": " + p.file
-	}
-	return strings.Join(lists, ", ")
-}
-
 // Each rule's expression aggregates away the scrape's target labels: no result of it carries pod
-// or instance, as far as targetLabelsKept can show from the expression's syntax. A row for each
-// form the rules write shows that targetLabelsKept reads it, and a row beside it that it refuses
-// the same form where a target label survives.
+// or instance, as far as targetLabelsKept can show from the expression's syntax.
 func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		form, expr string
-		keeps      bool
-	}{
-		{"and on () between two aggregated vectors", `max(absent_over_time(a[10m])) and on () max(count_over_time(a[20h]))`, false},
-		{"and on () with one side not aggregated", `absent_over_time(a[10m]) and on () count_over_time(a[20h])`, true},
-		{"the guard term, and on () under an aggregation", `max(absent_over_time(a[10m]) and on () count_over_time(a[20h]))`, false},
-		{"or between two aggregated comparisons", `sum(a) > 0 or sum(b) > 0`, false},
-		{"count_over_time of a selector under an aggregation", `max(count_over_time(a[20h]))`, false},
-		{"count_over_time of a selector alone", `count_over_time(a[20h])`, true},
-		{"a subquery of timestamp of a selector under an aggregation by partition", `max by (partition) (max_over_time(timestamp(a)[24h55m:1m]))`, false},
-		{"a subquery of timestamp of a selector alone", `max_over_time(timestamp(a)[24h55m:1m])`, true},
-		{"last_over_time of a selector under an aggregation by partition", `max by (partition) (last_over_time(a[24h55m]) + time())`, false},
-		{"last_over_time of a selector alone", `last_over_time(a[24h55m]) + time()`, true},
-		{"a comparison on (partition) group_left against an aggregation by partition, under one", `max by (partition) (a and (n == on (partition) group_left max by (partition) (n)))`, false},
-		{"a comparison on (partition) group_left against an aggregation by partition alone", `n == on (partition) group_left max by (partition) (n)`, true},
-		{"count of a count by (partition) compared with max of another series", `count(count by (partition) (last_over_time(a[24h]))) < max(last_over_time(b[24h]))`, false},
-		{"a count by pod compared with max of another series", `count by (pod) (last_over_time(a[24h])) < max(last_over_time(b[24h]))`, true},
-		{"absent_over_time of a selector with no guard", `absent_over_time(a[24h])`, false},
-		{"absent_over_time of a selector that names a pod", `absent_over_time(a{pod="envoy-fanout-0"}[24h])`, true},
-	} {
-		t.Run(row.form, func(t *testing.T) {
-			expr, err := promql.ParseExpr(row.expr)
-			if err != nil {
-				t.Fatalf("%s does not parse: %v", row.expr, err)
-			}
-			if kept := targetLabelsKept(expr); (kept != nil) != row.keeps {
-				t.Errorf("targetLabelsKept(%s) = %v, and wants a refusal %v", row.expr, kept, row.keeps)
-			}
-		})
-	}
 	_, rules := freshRender(t)
 	var problems []string
 	for _, r := range rules {
@@ -267,8 +163,8 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 	}
 }
 
-// The rule tests name the committed render and evaluate every 30 s, each group gives one program's
-// series at that program's scrape interval, and each rule has a group whose input passes its
+// The rule tests name the committed render and evaluate every 30 s, each group gives the listener's
+// series every 60 s or the probe's every 10 s, and each rule has a group whose input passes its
 // production threshold, where its alert fires after an empty alert list at every evaluation
 // before, and a group whose input stands at that threshold, where its alert list is empty. A
 // group shows where its input stands by a promql_expr_test of the expression the rule compares
@@ -347,69 +243,6 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	}
 	if len(problems) > 0 {
 		t.Fatalf("the rule tests of %s:\n%s", ruleTestsFile, strings.Join(problems, "\n"))
-	}
-}
-
-// Each group of the rule tests runs in exactly one part of rule-test-parts.txt, whose regular
-// expression of promtool's --run matches its name as promtool matches it, and each part runs a
-// group, so running the rule tests as parts leaves no group out and runs none twice.
-func TestEveryRuleTestGroupRunsInOnePart(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile(ruleTestParts)
-	if err != nil {
-		t.Fatalf("read %s: %v", ruleTestParts, err)
-	}
-	type part struct {
-		name string
-		run  *regexp.Regexp
-	}
-	var parts []part
-	var problems []string
-	for line := range strings.Lines(string(raw)) {
-		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		name, expr, ok := strings.Cut(line, " ")
-		run, err := regexp.Compile(expr)
-		switch {
-		case !ok:
-			problems = append(problems, fmt.Sprintf("%q is no `<part> <regular expression>` line", line))
-		case err != nil:
-			problems = append(problems, fmt.Sprintf("part %s: %q is no regular expression: %v", name, expr, err))
-		case slices.ContainsFunc(parts, func(p part) bool { return p.name == name }):
-			problems = append(problems, fmt.Sprintf("two parts are named %s", name))
-		default:
-			parts = append(parts, part{name, run})
-		}
-	}
-	raw, err = os.ReadFile(ruleTestsFile)
-	if err != nil {
-		t.Fatalf("read %s: %v", ruleTestsFile, err)
-	}
-	var tests ruleTests
-	if err := yaml.Unmarshal(raw, &tests); err != nil {
-		t.Fatalf("decode %s: %v", ruleTestsFile, err)
-	}
-	runs := make(map[string]int, len(parts))
-	for _, g := range tests.Tests {
-		var in []string
-		for _, p := range parts {
-			if p.run.MatchString(g.Name) {
-				in = append(in, p.name)
-				runs[p.name]++
-			}
-		}
-		if len(in) != 1 {
-			problems = append(problems, fmt.Sprintf("group %q runs in the parts %q, and a group runs in exactly one part", g.Name, in))
-		}
-	}
-	for _, p := range parts {
-		if runs[p.name] == 0 {
-			problems = append(problems, fmt.Sprintf("part %s runs no group", p.name))
-		}
-	}
-	if len(problems) > 0 {
-		t.Fatalf("the parts of %s in %s:\n%s", ruleTestsFile, ruleTestParts, strings.Join(problems, "\n"))
 	}
 }
 
@@ -622,10 +455,12 @@ func targetLabelsKept(e parser.Expr) parser.Expr {
 			}
 		}
 	case *parser.BinaryExpr:
-		if kept := targetLabelsKept(n.LHS); kept != nil {
-			return kept
+		if n.Op == parser.LOR || n.LHS.Type() == parser.ValueTypeScalar || n.RHS.Type() == parser.ValueTypeScalar {
+			if kept := targetLabelsKept(n.LHS); kept != nil {
+				return kept
+			}
+			return targetLabelsKept(n.RHS)
 		}
-		return targetLabelsKept(n.RHS)
 	}
 	return e
 }
@@ -665,10 +500,10 @@ type testGroup struct {
 	values map[string]map[time.Duration][]float64
 }
 
-func readGroup(g ruleTestGroup, served map[string]program, ruleNames map[string]bool) (testGroup, []string) {
+func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string]bool) (testGroup, []string) {
 	group := testGroup{name: g.Name, alerts: map[string]map[time.Duration]bool{}, values: map[string]map[time.Duration][]float64{}}
 	var problems []string
-	given := map[string]program{}
+	programs := map[string]bool{}
 	for _, s := range g.InputSeries {
 		series, _, err := promql.ParseSeriesDesc(s.Series + " " + s.Values)
 		if err != nil {
@@ -676,25 +511,23 @@ func readGroup(g ruleTestGroup, served map[string]program, ruleNames map[string]
 			continue
 		}
 		name := series.Get(labels.MetricName)
-		p, ok := served[name]
+		by, ok := served[name]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("group %q: its input series %s is in no program's served-series list (%s)", g.Name, name, servedLists()))
+			problems = append(problems, fmt.Sprintf("group %q: its input series %s is served by neither the listener nor the probe", g.Name, name))
 			continue
 		}
-		given[p.name] = p
+		programs[by.program] = true
 	}
 	interval, err := duration(g.Interval)
 	switch {
 	case err != nil:
 		problems = append(problems, fmt.Sprintf("group %q: its interval %q is no duration: %v", g.Name, g.Interval, err))
-	case len(given) != 1:
-		problems = append(problems, fmt.Sprintf("group %q: its input series are those of %q, and a group gives one program's series, at that program's scrape interval", g.Name, slices.Sorted(maps.Keys(given))))
-	default:
-		for _, p := range given {
-			if interval != p.interval {
-				problems = append(problems, fmt.Sprintf("group %q: it gives %s's series every %s, and %s is scraped every %s", g.Name, p.name, model.Duration(interval), p.name, model.Duration(p.interval)))
-			}
-		}
+	case len(programs) != 1:
+		problems = append(problems, fmt.Sprintf("group %q: its input series are those of %q, and a group gives one program's series, at that program's scrape interval", g.Name, slices.Sorted(maps.Keys(programs))))
+	case programs["probe"] && interval != probeInterval:
+		problems = append(problems, fmt.Sprintf("group %q: it gives the probe's series every %s, and the probe is scraped every %s", g.Name, model.Duration(interval), model.Duration(probeInterval)))
+	case programs["listener"] && interval != listenerInterval:
+		problems = append(problems, fmt.Sprintf("group %q: it gives the listener's series every %s, and the listener is scraped every %s", g.Name, model.Duration(interval), model.Duration(listenerInterval)))
 	}
 	for _, a := range g.AlertRuleTests {
 		at, err := duration(a.EvalTime)

@@ -48,7 +48,6 @@ go_test(
     ],
     args = ["-test.v=false"],
     check = ":case_cap_check",
-    deps = ["//packages/envoy/testwait"],
 )
 
 sh_binary(
@@ -62,8 +61,7 @@ go_tagged_inner(
     tag = "casecap_clock",
 )
 
-# Two concurrent runs, with different fixture caps, of a real Go binary whose TestMain runs its
-# suite twice; the case takes 1.2 s in the second run only.
+# Two concurrent 1.2 s runs of a real Go case, with different fixture caps.
 sh_test(
     name = "case_cap_clock_test",
     size = "small",

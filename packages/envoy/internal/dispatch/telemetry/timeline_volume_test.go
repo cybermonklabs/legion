@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestTimelineRefreshKeepsFullBatchMemoryBounded(t *testing.T) {
-	store := seedTimelineVolume(t)
-	fillTimelineVolume(t, store.Client(telemetrytest.Admin), timelineRefreshLoad...)
-	_, firstPeak := measureTimelineVolumeRefreshes(t, store)
-	if firstPeak < refreshPeakBound/2 {
-		t.Errorf("the full batch used only %d bytes at its peak, want at least %d: the fixture no longer loads the refresh", firstPeak, refreshPeakBound/2)
-	}
-}
-
 func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	store := seedTimelineVolume(t)
 	admin := store.Client(telemetrytest.Admin)
@@ -213,6 +204,15 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 		t.Errorf("events.issue_pull_requests of TL-1 read %d bytes, the join over the raw deliveries %d: want under a tenth", pruned.bytes, raw.bytes)
 	}
 	t.Logf("checking reads and scan controls took %s", time.Since(readStarted))
+}
+
+func TestTimelineRefreshKeepsFullBatchMemoryBounded(t *testing.T) {
+	store := seedTimelineVolume(t)
+	fillTimelineVolume(t, store.Client(telemetrytest.Admin), timelineRefreshLoad...)
+	_, firstPeak := measureTimelineVolumeRefreshes(t, store)
+	if firstPeak < refreshPeakBound/2 {
+		t.Errorf("the full batch used only %d bytes at its peak, want at least %d: the fixture no longer loads the refresh", firstPeak, refreshPeakBound/2)
+	}
 }
 
 func seedTimelineVolume(t *testing.T) *telemetrytest.Store {

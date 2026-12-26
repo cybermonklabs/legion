@@ -357,7 +357,7 @@ func contextProjects(t *testing.T, n string) []string {
 // contextOf is the id of session sid's context named n.
 func contextOf(t *testing.T, sid, n string) string {
 	t.Helper()
-	ctx, err := native.ContextID(sid, native.NewContextAuthority(native.ProjectScopePerson, false, contextProjects(t, n), "", 0))
+	ctx, err := native.ContextID(sid, native.ProjectScopePerson, false, contextProjects(t, n))
 	if err != nil {
 		t.Fatalf("the id of %s's context %s: %v", sid, n, err)
 	}

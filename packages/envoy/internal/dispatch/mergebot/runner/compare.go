@@ -10,19 +10,28 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// Verdict is a group run's verdict and the reasons it is not green.
 type Verdict struct {
 	Green   bool
 	Reasons []string
 }
 
+// Comparison is a runner run held against a GitHub group run of the same staging.
 type Comparison struct {
-	Native  Verdict
-	Runner  string
-	Checks  []CheckComparison
+	Native Verdict
+	Runner string
+	// Checks compares the overall verdict for ci, or each check recorded by
+	// the ci-ok workflow and its runner counterpart.
+	Checks []CheckComparison
+	// Targets compares ci-ok's per-architecture test results, excluding the
+	// Docker and Postgres contract tests accounted for in Checks.
 	Targets []TargetComparison
-	Agree   bool
+	// Agree says every check row and every target row agrees.
+	Agree bool
 }
 
+// CheckComparison is one check's outcome on each side. A check the runner owes nothing for
+// (NotNeeded) agrees whatever GitHub's outcome.
 type CheckComparison struct {
 	ID     string
 	Owed   bool
@@ -31,6 +40,8 @@ type CheckComparison struct {
 	Agree  bool
 }
 
+// TargetComparison is one target's result on each side; nil where that side has none. Keys are
+// kept as each side recorded them and never compared across the routes.
 type TargetComparison struct {
 	Label  string
 	Arch   string
@@ -39,14 +50,16 @@ type TargetComparison struct {
 	Agree  bool
 }
 
+// CompareGroup compares only outcomes the two routes record independently.
 func CompareGroup(native NativeEvidence, runner RunnerEvidence) Comparison {
-	if native.standaloneJob != "" {
-		n, outcome := native.standaloneVerdict()
+	if native.singleCI {
+		// The single job does not record the per-leg facts the runner compares.
+		n, outcome := native.singleCIVerdict()
 		r := runnerJudge(runner)
 		agree := outcome != Missing && outcome == r
 		return Comparison{
 			Native: n, Runner: runner.Verdict, Agree: agree,
-			Checks: []CheckComparison{{ID: native.standaloneJob, Owed: true, Native: outcome, Runner: r, Agree: agree}},
+			Checks: []CheckComparison{{ID: contracts.CIJob, Owed: true, Native: outcome, Runner: r, Agree: agree}},
 		}
 	}
 	c := Comparison{Native: NativeVerdict(native), Runner: runner.Verdict, Agree: true}
@@ -91,6 +104,7 @@ func CompareGroup(native NativeEvidence, runner RunnerEvidence) Comparison {
 	return c
 }
 
+// Disagreements names each row that does not agree, one line each.
 func (c Comparison) Disagreements() []string {
 	var out []string
 	for _, row := range c.Checks {
@@ -143,6 +157,8 @@ func byTarget(results []TargetResult) map[string]*TargetResult {
 	return out
 }
 
+// NativeTargets is each test result of a GitHub run's legs, from each leg's build events: its
+// summary status, and cached where no result of it executed. The GitHub legs record no key.
 func NativeTargets(n NativeEvidence) []TargetResult {
 	var out []TargetResult
 	for _, leg := range n.Legs {
@@ -154,6 +170,8 @@ func NativeTargets(n NativeEvidence) []TargetResult {
 	return out
 }
 
+// conclusionOutcome reads a step's conclusion by cievidence's table: a step with no conclusion has
+// no result, a step GitHub skipped is owed nothing, a pass passes, and every other conclusion fails.
 func conclusionOutcome(conclusion string) Outcome {
 	switch c := cievidence.Conclusion(conclusion); {
 	case c == "":
@@ -176,6 +194,12 @@ func (j NativeJob) step(label string) (NativeStep, bool) {
 	return NativeStep{}, false
 }
 
+// jobOutcomes is each check ID's outcome in one job of a GitHub run, read from its steps'
+// conclusions; for a test leg whose selection says docker, a canary step that did not run is
+// missing. A step that the run's own ci.yaml does not have (LoadNative labels the steps by it) was
+// owed by no run of that file, so an entry the table gained after the run reads not owed. A leg's
+// verdict is its own "Judge this leg" step, bazel-cache verdict as ci-leg.sh reads it; the
+// comparison reads it and never judges the leg again.
 func (n NativeEvidence) jobOutcomes(job NativeJob) map[string]Outcome {
 	out := map[string]Outcome{}
 	for _, check := range RequiredChecks {
@@ -206,6 +230,7 @@ func (n NativeEvidence) jobOutcomes(job NativeJob) map[string]Outcome {
 	return out
 }
 
+// nativeCheckOutcomes folds only the checks that belong to the ci-ok comparison.
 func nativeCheckOutcomes(n NativeEvidence) map[string]Outcome {
 	out := map[string]Outcome{}
 	for _, job := range n.Jobs {
@@ -219,9 +244,11 @@ func nativeCheckOutcomes(n NativeEvidence) map[string]Outcome {
 	return out
 }
 
+// NativeVerdict reads the selected job's verdict. Ci-ok can admit a failed
+// test leg only when its untouched step explicitly admitted the failure.
 func NativeVerdict(n NativeEvidence) Verdict {
-	if n.standaloneJob != "" {
-		v, _ := n.standaloneVerdict()
+	if n.singleCI {
+		v, _ := n.singleCIVerdict()
 		return v
 	}
 	var v Verdict
@@ -327,9 +354,9 @@ func NativeVerdict(n NativeEvidence) Verdict {
 	return v
 }
 
-func (n NativeEvidence) standaloneVerdict() (Verdict, Outcome) {
-	if len(n.Jobs) != 1 || n.Jobs[0].Job != n.standaloneJob || n.Jobs[0].Leg != "" {
-		return Verdict{Reasons: []string{fmt.Sprintf("the run has no single %s job", n.standaloneJob)}}, Missing
+func (n NativeEvidence) singleCIVerdict() (Verdict, Outcome) {
+	if len(n.Jobs) != 1 || n.Jobs[0].Job != contracts.CIJob || n.Jobs[0].Leg != "" {
+		return Verdict{Reasons: []string{"the run has no single ci job"}}, Missing
 	}
 	job := n.Jobs[0]
 	out := conclusionOutcome(job.Conclusion)
@@ -338,7 +365,7 @@ func (n NativeEvidence) standaloneVerdict() (Verdict, Outcome) {
 	}
 	var v Verdict
 	if out != Passed {
-		v.Reasons = append(v.Reasons, fmt.Sprintf("%s concluded %q", job.Job, job.Conclusion))
+		v.Reasons = append(v.Reasons, fmt.Sprintf("ci concluded %q", job.Conclusion))
 	}
 	add := func(outcome Outcome, reason string) {
 		out = worse(out, outcome)
@@ -355,20 +382,18 @@ func (n NativeEvidence) standaloneVerdict() (Verdict, Outcome) {
 		if !cievidence.Conclusion(step.Conclusion).Ended() || o == NotOwed {
 			o = Missing
 		}
-		add(o, fmt.Sprintf("%s: step %q %s", job.Job, step.Label, o))
+		add(o, fmt.Sprintf("ci: step %q %s", step.Label, o))
 	}
 	if !buildSeen {
-		add(Missing, fmt.Sprintf("%s: missing step %q", job.Job, BazelBuildStep))
+		add(Missing, fmt.Sprintf("ci: missing step %q", BazelBuildStep))
 	}
 	switch {
 	case n.bazelErr != nil:
 		add(Missing, n.bazelErr.Error())
 	case n.bazel.Command != "test":
-		add(Missing, fmt.Sprintf("%s: bazel-bep records command %q, not test", job.Job, n.bazel.Command))
-	case n.affectedChecks && n.bazel.ExitCode == 4 && len(n.bazel.Summaries) == 0:
-		// The current Build and test step accepts Bazel's no-tests-found exit.
+		add(Missing, fmt.Sprintf("ci: bazel-bep records command %q, not test", n.bazel.Command))
 	case n.bazel.ExitCode != 0:
-		add(Failed, fmt.Sprintf("%s: bazel test exited %d", job.Job, n.bazel.ExitCode))
+		add(Failed, fmt.Sprintf("ci: bazel test exited %d", n.bazel.ExitCode))
 	}
 	var failed []string
 	for label, status := range n.bazel.Summaries {
@@ -378,7 +403,7 @@ func (n NativeEvidence) standaloneVerdict() (Verdict, Outcome) {
 	}
 	slices.Sort(failed)
 	for _, label := range failed {
-		add(Failed, fmt.Sprintf("%s: %s %s", job.Job, label, n.bazel.Summaries[label]))
+		add(Failed, fmt.Sprintf("ci: %s %s", label, n.bazel.Summaries[label]))
 	}
 	v.Green = out == Passed
 	return v, out
@@ -391,6 +416,9 @@ func (j NativeJob) name() string {
 	return fmt.Sprintf("%s (%s)", j.Job, j.Leg)
 }
 
+// The runner's side of each owed check that is read from its run rather than recorded.
+
+// runnerCIStep: each architecture whose selection holds a docker leg owes the canary's result.
 func runnerCIStep(r RunnerEvidence) Outcome {
 	arches := r.Selection.dockerArches()
 	if len(arches) == 0 {
@@ -403,6 +431,7 @@ func runnerCIStep(r RunnerEvidence) Outcome {
 	return out
 }
 
+// runnerServiceSettings: the Postgres contract test, owed where a host leg has work.
 func runnerServiceSettings(r RunnerEvidence) Outcome {
 	out := NotOwed
 	for _, t := range r.Targets {
@@ -416,6 +445,8 @@ func runnerServiceSettings(r RunnerEvidence) Outcome {
 	return out
 }
 
+// runnerPrepare: a test left out by MERGE_BOT_RUNNER_EXCLUDE_TAGS is a preparation the runner has
+// not taken over, so the run owes it and has no result.
 func runnerPrepare(r RunnerEvidence) Outcome {
 	if len(r.ExcludedTags) > 0 {
 		return Missing
@@ -423,10 +454,15 @@ func runnerPrepare(r RunnerEvidence) Outcome {
 	return Passed
 }
 
+// runnerTests: the runner's bazel test of the union of the parts ran to its end. As ci-leg.sh's
+// ordinary step, which succeeds unless its run was cut, it fails only on a cut run; a failed test
+// is the verdict's.
 func runnerTests(r RunnerEvidence) Outcome {
 	return recorded("tests")(r)
 }
 
+// runnerVerdict: the runner's record of bazel-cache verdict over each architecture's BEP and its
+// requested labels, and each requested label with a PASSED result among its targets.
 func runnerVerdict(r RunnerEvidence) Outcome {
 	out := recorded("verdict")(r)
 	for arch, labels := range r.Selection.Requested() {

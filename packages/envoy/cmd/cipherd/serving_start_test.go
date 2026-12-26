@@ -38,7 +38,7 @@ func TestABrokerThatDiesBeforeServingRecordsNoServingBeat(t *testing.T) {
 		t.Fatalf("begin the transaction that holds the OAuth secret: %v", err)
 	}
 	t.Cleanup(func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare())
+		cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
 		defer cancel()
 		_ = holder.Rollback(cleanup)
 	})

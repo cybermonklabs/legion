@@ -7,14 +7,9 @@ import "github.com/sjawhar/envoy/listenerwire"
 // copy-fence and mailbox-fence records, the control records of ENVOY_NOTIFICATIONS (a key's
 // authority record, the validation record of an authority subject, the authority index, a pass
 // record and an absent context's retirement request), the registration confirmation and the
-// witness record, each a conditional update of a context's head key in envoy_context_records,
+// witness record, each a conditional update of a context's head key in envoy_context_records, and
 // partition 0's writes of ENVOY_CONTROL (its control-fence record, a leading pass copy and the
-// validation record of its pass subject), the mark's writes (the copy markcopy.<sid>, the record
-// mark.<sid>, held.<sid>, markheld.<sid>, an answered.* key, fanout-fence, reconcile-gen, wake-key,
-// marks-identity, fanout-identity, the ends-identity of each of envoy_session_marks and envoy_fanout,
-// marks-reconciled, marks-repair.<partition> and marks-repair), the marked wakes on an owner's lane
-// (a copy wake, a re-wake and a lapse wake), the restore wake partition 0 stores on each owner's lane
-// for a mark store's new identity, and the repair copy a takeover stores in
+// validation record of its pass subject) with the repair copy a takeover stores in
 // ENVOY_NOTIFICATIONS. Each inventory of write kinds walks it and fails for a kind it has no row
 // for: the id form and condition of each, and its admission class. The repair copy is last: its row
 // takes partition 0 over.
@@ -26,11 +21,7 @@ func WriteKinds() []string {
 		}
 	}
 	return append(kinds, "copy-fence record", "mailbox-fence record", "authority change", "validation record", "authority index", "pass record", "retirement request", "registration confirmation",
-		"witness record", "control-fence record", "pass copy", "control validation record",
-		"mark copy", "mark record", "held key", "markheld key", "answered key", "fanout-fence", "reconcile-gen", "wake-key", "marks-identity", "fanout-identity",
-		"ends-identity of envoy_session_marks", "ends-identity of envoy_fanout", "marks-reconciled", "marks-repair of a partition", "marks-repair",
-		"copy wake", "re-wake", "lapse wake", "restore wake",
-		"repair copy")
+		"witness record", "control-fence record", "pass copy", "control validation record", "repair copy")
 }
 
 // NotWrittenYet are the marker kinds of listenerwire.FanoutMarkerKinds that no code of fan-out

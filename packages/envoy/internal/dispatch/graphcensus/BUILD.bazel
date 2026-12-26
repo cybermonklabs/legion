@@ -116,7 +116,16 @@ go_test(
         "waiting_copies_test.go",
         "writers_rig_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphcensus/graphcensus_test.tsv",
+    case_caps = {
+        "graphcensus_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphcensus/graphcensus_test.tsv",
+        "graphcensus_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphcensus/graphcensus_test_shard_2.tsv",
+        "graphcensus_test_shard_3": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphcensus/graphcensus_test_shard_3.tsv",
+        "graphcensus_test_shard_4": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphcensus/graphcensus_test_shard_4.tsv",
+        "graphcensus_test_shard_5": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphcensus/graphcensus_test_shard_5.tsv",
+        "graphcensus_test_shard_6": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphcensus/graphcensus_test_shard_6.tsv",
+        "graphcensus_test_shard_7": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphcensus/graphcensus_test_shard_7.tsv",
+        "graphcensus_test_shard_8": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphcensus/graphcensus_test_shard_8.tsv",
+    },
     data = [
         "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep

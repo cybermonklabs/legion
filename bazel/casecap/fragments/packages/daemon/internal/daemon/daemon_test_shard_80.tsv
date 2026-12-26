@@ -1,0 +1,17 @@
+["TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary"]	120
+["TestABootTakesItsHoldBeforeItChecksItsClaims"]	120
+["TestABurstOfLaunchWordsIsQueuedInFull"]	120
+["TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent"]	120
+["TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain"]	120
+["TestALeftoverLinkReadEndsAfterItsTwentyFourthFailedAttempt"]	120
+["TestALostDoneClosesTheIssueInTheDaemonsRecord"]	120
+["TestANoticeOfAChildMovedUnderAnotherTreesSubArchitectStaysWithItsOwnTree"]	120
+["TestAPodUpdateRoundSendsTheMergedHeadsAndItsKeepNamesThem"]	120
+["TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot"]	120
+["TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession"]	120
+["TestAnEntryZeroResumeForAnotherAgentStartsTheClaimInANewSession"]	120
+["TestAnIssueMovedWhileBootListsIsStillAdmitted"]	120
+["TestAnUnownedPassCountsOnlyTheReleasesItsTransactionsAnswered"]	120
+["TestCatchUpAttemptRetriesOnlyItsOwnBound"]	120
+["TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot"]	120
+["TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause"]	120

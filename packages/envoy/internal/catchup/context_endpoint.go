@@ -103,7 +103,7 @@ func (s *Service) singleContextChange(ctx context.Context, sid, cid string, verb
 			}
 			return "", nil, refusedWith(listenerwire.CatchupRefusalBadRequest)
 		}
-		if hashed, err := native.ContextID(sid, request.Authority()); err != nil || hashed != cid {
+		if hashed, err := native.ContextID(sid, request.Scope, request.ReadOnly, request.Projects); err != nil || hashed != cid {
 			return request.Change, nil, contextRule(native.ContextRefusalAuthorityMismatch)
 		}
 		if refusal := topicRefusal(sid, request.Topics); refusal != nil {

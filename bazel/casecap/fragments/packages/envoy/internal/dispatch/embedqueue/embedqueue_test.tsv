@@ -82,6 +82,7 @@
 ["TestProcessBatchNeverDeadLettersAThrottledBatchHoweverManyTimesItRecurs"]	900
 ["TestProcessBatchNeverDeadLettersAUniformNonThrottledFailureHoweverManyTimesItRecurs"]	900
 ["TestProcessBatchNeverMarksARowPermanentWhenItsContextEndsMidBisection"]	900
+["TestProcessBatchQualsFlappingProbeNeverWronglyConfirms"]	900
 ["TestProcessBatchRefusesToMarkStaleContentEmbedded"]	900
 ["TestProcessBatchRetriesWithBackoffOnEmbedFailure"]	900
 ["TestProcessBatchRevRound6ProbeStillGreen"]	900

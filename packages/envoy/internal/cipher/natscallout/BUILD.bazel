@@ -1,23 +1,6 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
-
-# keep
-POSTGRES = [
-    "TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget",
-    "TestAMissingHoldRowFailsClosed",
-    "TestAPostgresOutageRefusesOnlyWhileItLasts",
-    "TestAnUnsignedOrReplayedHoldRowReadsUnknown",
-]
-
-# keep
-CLUSTER = [
-    "TestTheBarrierIsAStream",
-    "TestTheHeldOperatorGetsTheFullList",
-    "TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort",
-    "TestThePrepareOperatorReadsEveryProtectedStream",
-    "TestTheReleasedOperatorReadsAndBacksUp",
-]
 
 go_library(
     name = "natscallout",
@@ -99,13 +82,9 @@ go_test(
         "stream_owners_test.go",
         "tokens_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(POSTGRES + CLUSTER),
-        "-test.parallel=4",
-    ],  # keep
     embed = [":natscallout"],
     race = "on",  # keep
+    services = ["postgres"],  # keep
     tags = ["resources:memory:1800"],  # keep
     deps = [
         "//packages/envoy/internal/testnats",
@@ -555,32 +534,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-)
-
-# keep
-go_test_part(
-    name = "natscallout_postgres_test",
-    size = "small",
-    of = "natscallout_test",
-    args = [
-        "-test.run",
-        anchored(POSTGRES),
-    ],
-    race = "on",
-    services = ["postgres"],
-)
-
-# keep
-go_test_part(
-    name = "natscallout_cluster_test",
-    size = "small",
-    of = "natscallout_test",
-    args = [
-        "-test.run",
-        anchored(CLUSTER),
-        "-test.parallel=5",
-    ],
-    race = "on",
 )
 
 # keep

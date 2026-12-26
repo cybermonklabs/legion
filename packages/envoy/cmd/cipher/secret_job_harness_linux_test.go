@@ -170,7 +170,7 @@ func helperTimeout(t *testing.T) string {
 	if !ok {
 		return ""
 	}
-	return " -test.timeout=" + max(time.Until(deadline)-waitMargin(), time.Millisecond).String()
+	return " -test.timeout=" + max(time.Until(deadline)-waitMargin, time.Millisecond).String()
 }
 
 func (s *promptShell) start(wrapper bool, background bool) bool {

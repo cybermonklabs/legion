@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const ownershipEvidenceWait = pacedSessionAckWait + 5*time.Second
+const ownershipEvidenceWait = 65 * time.Second
 
 // A loss followed by a gain before the relay loop drains still ends the lost binding's relays.
 // The package rows cover returned runs and repeated callbacks. The executable row holds the loop
@@ -116,7 +116,7 @@ func ownershipTimingRows(t *testing.T) {
 func ownershipLossBeforeDrain(t *testing.T) {
 	uri := testnats.URL(t)
 	const machine, sessionID, initialSession = "ownership-coalesced", "ses_ownership_coalesced", "ses_ownership_initial"
-	listener := startMoveListenerOf(t, pacedMoveListenerBinary(t), uri, machine, false, config.RelayLogEnvVar+"=1")
+	listener := startMoveListener(t, uri, machine, false, config.RelayLogEnvVar+"=1")
 	control := listener.Control
 	health := control.Arm(t, barrierListenerBeforeHealthCheck, listenertest.Selector{})
 	publisher := connectPublisher(t, uri)
@@ -176,8 +176,8 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	var request struct {
 		Expires time.Duration `json:"expires"`
 	}
-	if err := json.Unmarshal(wire[len(wire)-1].Data, &request); err != nil || request.Expires != pacedPullExpires {
-		t.Fatalf("actual renewal %s has expiry %s, %v; want the paced build's %s", wire[len(wire)-1].Data, request.Expires, err, pacedPullExpires)
+	if err := json.Unmarshal(wire[len(wire)-1].Data, &request); err != nil || request.Expires != 30*time.Second {
+		t.Fatalf("actual renewal %s has expiry %s, %v; want the production 30 s", wire[len(wire)-1].Data, request.Expires, err)
 	}
 	oldHold := control.Arm(t, barrierRelayBeforePull, listenertest.Selector{RelayID: first.RelayID})
 	held := control.AwaitReached(t, renewal.Seq, oldHold)

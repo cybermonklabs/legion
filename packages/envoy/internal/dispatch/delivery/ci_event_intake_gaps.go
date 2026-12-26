@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -48,6 +49,7 @@ type ciPosition struct {
 	lastAppliedPublishedAt time.Time
 	consumerCreated        int64
 	behindSince            time.Time
+	receiptCoverageAlarmed bool
 }
 
 type ciGap struct {
@@ -59,12 +61,13 @@ type ciGap struct {
 }
 
 type ciGapFinding struct {
-	position         ciPosition
-	first            bool
-	recreated        bool
-	gaps             []ciGap
-	recoveryUnknown  string
-	recoveryFirstSeq uint64
+	position             ciPosition
+	first                bool
+	recreated            bool
+	gaps                 []ciGap
+	recoveryUnknown      string
+	recoveryFirstSeq     uint64
+	coverageUnknownSince time.Time
 }
 
 func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGapFinding {
@@ -205,6 +208,9 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 			return ciGapFinding{}, nil, err
 		}
 		counted = append(gaps, rows...)
+		if err := noteCIReceiptCoverage(ctx, tx, stored, reading, &finding, counted); err != nil {
+			return ciGapFinding{}, nil, err
+		}
 	}
 	if watchLoss && reading.quiet {
 		closedAt := reading.now
@@ -226,20 +232,51 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 			finding.position.consumerCreated, finding.position.behindSince)
 	} else if finding.position != stored {
 		_, err = tx.Exec(ctx, `update ci_event_positions set stream_epoch = $2, fetched_seq = $3, last_applied_seq = $4,
-			consumer_created = $5, behind_since = $6,
-			last_applied_published_at = case when $8 or $9 then $7 else last_applied_published_at end,
+			consumer_created = $5, behind_since = $6, receipt_coverage_alarmed = $9,
+			last_applied_published_at = case when $8 or $10 then $7 else last_applied_published_at end,
 			fetched_published_at = case when $8 then $7 else fetched_published_at end,
 			oldest_open_published_at = case when $8 then null else oldest_open_published_at end,
-			last_commit_at = case when $8 or $9 then $7 else last_commit_at end
+			last_commit_at = case when $8 or $10 then $7 else last_commit_at end
 			where durable = $1 and worker = 0`,
 			positionKey, finding.position.epoch, int64(finding.position.fetchedSeq), int64(finding.position.lastAppliedSeq),
 			finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated,
-			ackAdvance)
+			finding.position.receiptCoverageAlarmed, ackAdvance)
 	}
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
 	return finding, counted, tx.Commit(ctx)
+}
+
+func noteCIReceiptCoverage(ctx context.Context, tx pgx.Tx, stored ciPosition,
+	reading ciStreamReading, finding *ciGapFinding, counted []ciGap) error {
+	if !stored.stored || stored.epoch == 0 || finding.recreated {
+		return nil
+	}
+	cutoff := reading.ruleNow.Add(-contracts.GitHubCIReceiptTTL)
+	if reading.ruleNow.IsZero() || stored.behindSince.IsZero() || stored.behindSince.After(cutoff) {
+		return nil
+	}
+	stillUncovered := !finding.position.behindSince.After(cutoff)
+	finding.position.receiptCoverageAlarmed = stored.receiptCoverageAlarmed && stillUncovered
+	if stored.receiptCoverageAlarmed || reading.lastSeq <= stored.lastAppliedSeq {
+		return nil
+	}
+	var active, openGap bool
+	if err := tx.QueryRow(ctx, `select
+			coalesce((select op = 'activate' and recorded_at <= $1 from ci_lane_controls order by generation desc limit 1), false),
+			exists (select 1 from ci_event_gaps where stream_epoch = $2 and closed_at is null)`,
+		cutoff, stored.epoch).Scan(&active, &openGap); err != nil {
+		return err
+	}
+	if !active {
+		return nil
+	}
+	finding.position.receiptCoverageAlarmed = stillUncovered
+	if reading.firstSeq <= stored.lastAppliedSeq+1 && !openGap && len(counted) == 0 {
+		finding.coverageUnknownSince = stored.behindSince
+	}
+	return nil
 }
 
 const ciGapRecordedOutside = "recorded_outside_the_intake"
@@ -324,7 +361,7 @@ func countCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int
 
 const (
 	ciPositionRead = `select coalesce(stream_epoch, 0), coalesce(fetched_seq, last_applied_seq), last_applied_seq,
-		last_applied_published_at, coalesce(consumer_created, 0), coalesce(behind_since, last_applied_published_at)
+		last_applied_published_at, coalesce(consumer_created, 0), coalesce(behind_since, last_applied_published_at), receipt_coverage_alarmed
 		from ci_event_positions where durable = $1 and worker = 0`
 	ciPositionReadForUpdate = ciPositionRead + ` for update`
 )
@@ -339,7 +376,7 @@ func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpd
 	var position ciPosition
 	var fetched, applied int64
 	err := row.Scan(&position.epoch, &fetched, &applied, &position.lastAppliedPublishedAt,
-		&position.consumerCreated, &position.behindSince)
+		&position.consumerCreated, &position.behindSince, &position.receiptCoverageAlarmed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ciPosition{}, nil
 	}

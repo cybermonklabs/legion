@@ -50,6 +50,7 @@ go_library(
 # keep
 TLS_TIMEOUT_TESTS = [
     "TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout",
+    "TestControllerStartsMachineIdentityExchangeRecordsATLSHandshakeTimeout",
 ]
 
 go_test(

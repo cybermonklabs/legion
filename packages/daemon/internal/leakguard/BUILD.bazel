@@ -151,7 +151,11 @@ go_test(
         "-test.skip",
         PREPUSH_STEP_HARNESS,
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/leakguard/leakguard_test.tsv",
+    case_caps = {
+        "leakguard_test": "//bazel/casecap/fragments:packages/daemon/internal/leakguard/leakguard_test.tsv",
+        "leakguard_test_shard_2": "//bazel/casecap/fragments:packages/daemon/internal/leakguard/leakguard_test_shard_2.tsv",
+        "leakguard_test_shard_3": "//bazel/casecap/fragments:packages/daemon/internal/leakguard/leakguard_test_shard_3.tsv",
+    },
     data = glob(["testdata/**"]) + [
         "//packages/daemon:files_docker_all",  # keep
         "//packages/daemon/cmd/legion:testdata/gh-help/api.txt",  # keep
@@ -261,7 +265,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored(PREPUSH_BOUND_TESTS),
-        "-test.parallel=18",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/daemon:files_docker_all",

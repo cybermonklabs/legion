@@ -414,7 +414,7 @@ func recordingGit(t *testing.T) (record, env string) {
 
 const gitRecordEnv = "SHIM_TEST_GIT_RECORD"
 
-func installFixtureTools() (string, error) {
+func installRecordingGit() (string, error) {
 	real, err := exec.LookPath("git")
 	if err != nil {
 		return "", err
@@ -422,16 +422,13 @@ func installFixtureTools() (string, error) {
 	if strings.Contains(real, "'") {
 		return "", fmt.Errorf("%s cannot be quoted in the recording git", real)
 	}
-	dir, err := os.MkdirTemp("", "shim-test-tools-")
+	dir, err := os.MkdirTemp("", "shim-test-git-")
 	if err != nil {
 		return "", err
 	}
 	script := "#!/bin/sh\nif [ -n \"$" + gitRecordEnv + "\" ]; then printf '%s\\n' \"$*\" >>\"$" + gitRecordEnv + "\"; fi\nexec '" + real + "' \"$@\"\n"
 	if err := testexec.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
 		return dir, fmt.Errorf("write the recording git: %w", err)
-	}
-	if err := installHangingJJ(dir); err != nil {
-		return dir, fmt.Errorf("write the fixture jj: %w", err)
 	}
 	return dir, os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }

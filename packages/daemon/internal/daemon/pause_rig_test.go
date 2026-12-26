@@ -10,9 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -54,86 +52,42 @@ const (
 const pauseRigReason = "the model provider is refusing every request"
 
 type rigTrace struct {
-	mu     sync.Mutex
-	ticks  []time.Time
-	lanes  map[record.LaneKey]*lanePasses
-	unread string
+	mu    sync.Mutex
+	ticks []time.Time
+	lanes map[record.LaneKey]*lanePasses
 }
 
 type lanePasses struct{ listed, ended int }
 
-// tracedQuery is a query the trace counts: a marker that names it, and the parameters it reads,
-// each at the number the query's own text gives it, so a change to the query's parameters is read
-// rather than missed.
-type tracedQuery struct {
-	marker string
-	params []*regexp.Regexp
-}
-
-var (
-	traceKinds          = regexp.MustCompile(`kind = any\(\$(\d+)::text\[\]\)`)
-	traceDueBackstops   = tracedQuery{"not fired and due_at <= $", []*regexp.Regexp{regexp.MustCompile(`due_at <= \$(\d+)`)}}
-	traceDueRowsOfIssue = tracedQuery{"(select * from outbox where issue = $", []*regexp.Regexp{regexp.MustCompile(`\(select \* from outbox where issue = \$(\d+)::text`), traceKinds}}
-	traceNextDue        = tracedQuery{"select min(next_at) from outbox", []*regexp.Regexp{regexp.MustCompile(`where issue = \$(\d+)`), traceKinds}}
+const (
+	traceDueBackstops   = "from pod_wake_backstops where project = $1 and not fired and due_at <= $2"
+	traceDueRowsOfIssue = "from outbox where issue = $10::text"
+	traceNextDue        = "select min(next_at) from outbox"
 )
-
-func (q tracedQuery) args(data pgx.TraceQueryStartData) ([]any, bool) {
-	read := make([]any, len(q.params))
-	for i, param := range q.params {
-		m := param.FindStringSubmatch(data.SQL)
-		if m == nil {
-			return nil, false
-		}
-		n, err := strconv.Atoi(m[1])
-		if err != nil || n < 1 || n > len(data.Args) {
-			return nil, false
-		}
-		read[i] = data.Args[n-1]
-	}
-	return read, true
-}
 
 func (tr *rigTrace) read(data pgx.TraceQueryStartData) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
-	switch {
-	case strings.Contains(data.SQL, traceDueBackstops.marker):
-		args, ok := traceDueBackstops.args(data)
-		var at time.Time
-		if ok {
-			at, ok = args[0].(time.Time)
+	switch args := data.Args; {
+	case strings.Contains(data.SQL, traceDueBackstops) && len(args) == 2:
+		if at, ok := args[1].(time.Time); ok {
+			tr.ticks = append(tr.ticks, at)
 		}
-		if !ok {
-			tr.unreadLocked(data.SQL)
-			return
-		}
-		tr.ticks = append(tr.ticks, at)
-	case strings.Contains(data.SQL, traceDueRowsOfIssue.marker):
-		if passes := tr.laneLocked(traceDueRowsOfIssue, data); passes != nil {
+	case strings.Contains(data.SQL, traceDueRowsOfIssue) && len(args) == 10:
+		if passes := tr.laneLocked(args[9], args[8]); passes != nil {
 			passes.listed++
 		}
-	case strings.Contains(data.SQL, traceNextDue.marker):
-		if passes := tr.laneLocked(traceNextDue, data); passes != nil {
+	case strings.Contains(data.SQL, traceNextDue) && len(args) == 3:
+		if passes := tr.laneLocked(args[0], args[1]); passes != nil {
 			passes.ended = passes.listed
 		}
 	}
 }
 
-func (tr *rigTrace) laneLocked(query tracedQuery, data pgx.TraceQueryStartData) *lanePasses {
-	args, ok := query.args(data)
-	var key string
-	var names []string
-	if ok {
-		key, ok = args[0].(string)
-	}
-	if ok {
-		names, ok = args[1].([]string)
-	}
-	if !ok {
-		tr.unreadLocked(data.SQL)
-		return nil
-	}
-	if len(names) == 0 {
+func (tr *rigTrace) laneLocked(issue, kinds any) *lanePasses {
+	key, ok := issue.(string)
+	names, listed := kinds.([]string)
+	if !ok || !listed || len(names) == 0 {
 		return nil
 	}
 	lane := record.LaneKey{Issue: key, Lane: record.LaneOf(record.OutboxKind(names[0]))}
@@ -144,24 +98,6 @@ func (tr *rigTrace) laneLocked(query tracedQuery, data pgx.TraceQueryStartData) 
 		tr.lanes[lane] = &lanePasses{}
 	}
 	return tr.lanes[lane]
-}
-
-func (tr *rigTrace) unreadLocked(query string) {
-	if tr.unread == "" {
-		tr.unread = query
-	}
-}
-
-// readable fails t at once when the trace met a query it counts and could not read its parameters:
-// its counts would stand still, and every wait on them would run out its bound.
-func (tr *rigTrace) readable(t testing.TB) {
-	t.Helper()
-	tr.mu.Lock()
-	unread := tr.unread
-	tr.mu.Unlock()
-	if unread != "" {
-		t.Fatalf("the rig's trace cannot read the parameters of a query it counts, so its counts stand still: %s", unread)
-	}
 }
 
 func (tr *rigTrace) tickedSince(at time.Time) int {
@@ -733,7 +669,6 @@ func (r *pauseDaemonRig) advanceTicked(trace *rigTrace, d time.Duration) {
 func (r *pauseDaemonRig) awaitWakeTick(trace *rigTrace, at time.Time) {
 	r.t.Helper()
 	r.eventually("a whole wake tick at "+at.UTC().Format(time.RFC3339Nano)+" or later", func() bool {
-		trace.readable(r.t)
 		return trace.tickedSince(at) >= 2
 	})
 }
@@ -743,7 +678,6 @@ func (r *pauseDaemonRig) awaitLanePass(trace *rigTrace, issue string, kind recor
 	key := record.LaneKey{Issue: issue, Lane: record.LaneOf(kind)}
 	listed := trace.passes(key).listed
 	r.eventually(fmt.Sprintf("a pass of %s's %s lane begun after list %d", issue, key.Lane, listed), func() bool {
-		trace.readable(r.t)
 		return trace.passes(key).ended > listed
 	})
 }

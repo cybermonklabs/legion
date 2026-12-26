@@ -149,15 +149,13 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *
  * - FanoutOwner: a term, a holder and three fence sequences, every one at its longest, in the phase
  *   `damaged` with its damaged record at its longest: the kind `skipped_sequence`, the stream
- *   ENVOY_NOTIFICATIONS, a stream identity of STREAM_ID_MAX_BYTES and a sequence; and its gate at
- *   its longest: two stream identities of STREAM_ID_MAX_BYTES and three sequences.
+ *   ENVOY_NOTIFICATIONS, a stream identity of STREAM_ID_MAX_BYTES and a sequence.
  * - FanoutFence: a term, a holder, a phase and a fence sequence, every one at its longest.
  * - FanoutLiveness: a holder and a term, each at its longest.
  * - FanoutCheckpoint: ten stream identities of STREAM_ID_MAX_BYTES each (the source, the
  *   mailboxes, the cut, the applied pass's two, the lowest held source, the first unlinked
- *   position, the first withheld source and both readers' buckets), ten sequences, a last pass
- *   time, an ends frontier time and a recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one
- *   JSON writes as two.
+ *   position, the first withheld source and both readers' buckets), ten sequences, a last pass time
+ *   and a recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two.
  * - FanoutNonce: a 32-character nonce and a settling sequence at its longest.
  * - FanoutContextState: the status `registered`, a change id, a cut, a retirement sequence, a
  *   revision, an epoch and a count of authority parts, FANOUT_LIMITS.context_topics accepted and
@@ -170,10 +168,10 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   PROJECT_KEY_MAX_BYTES, the kind `followed_topic` and a sequence. It stays within the 4,099 value
  *   bytes that envoy_fanout's wake-key capacity row counts for a key.
  */
-export const FANOUT_OWNER_MAX_BYTES = 857;
+export const FANOUT_OWNER_MAX_BYTES = 587;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
-export const FANOUT_CHECKPOINT_MAX_BYTES = 1832;
+export const FANOUT_CHECKPOINT_MAX_BYTES = 1780;
 export const FANOUT_NONCE_MAX_BYTES = 74;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34760;
 export const FANOUT_WAKE_MAX_BYTES = 3990;
@@ -182,18 +180,9 @@ export const FANOUT_WAKE_MAX_BYTES = 3990;
  * The version of FanoutCheckpoint's codec, which fanoutread.CopiedThrough reads beside fan-out:
  * version 1, the first that ships, declares every pair the checkpoint holds, the lowest held
  * source's among them, and each later change of the codec raises it by one. Version 2 adds
- * pass_control_stream_id. Version 3 adds ends_frontier_at.
+ * pass_control_stream_id.
  */
-export const FANOUT_CHECKPOINT_CODEC_VERSION = 3;
-
-/**
- * The standing-mark series each fan-out replica exports from its standing-mark reader: the count of
- * standing marks, and now less the oldest marked_at, 0 with none. Each carries no label beyond the
- * scrape's and reads the same on every replica, and a scrape whose reader fails exports neither.
- */
-export const FANOUT_STANDING_MARKS_SERIES = "envoy_fanout_standing_marks";
-export const FANOUT_STANDING_MARK_OLDEST_AGE_SERIES =
-  "envoy_fanout_standing_mark_oldest_age_seconds";
+export const FANOUT_CHECKPOINT_CODEC_VERSION = 2;
 
 /**
  * The largest encoded authority state, one project's state on one partition. The state is one KV
@@ -321,7 +310,7 @@ export const FANOUT_SHAPES = {
   FanoutOwner: {
     kind: "record",
     heldWhen: [{ field: "phase", word: "damaged", fields: ["damaged"] }],
-    doc: "The value of envoy_fanout's owner key owner.<partition>: the partition's owner, its phase, and the sequences of the fences it installed, which each of its copies, markers, control records and pass copies names in its publish condition: the copy fence, the mailbox fence and, for partition 0, the control fence. An owner writes it by compare-and-set on the key's revision, and its state batches carry that revision as their condition. An owner that stops at damage writes it so in the phase damaged, with its damaged record, before it stops; a replica that takes the slot then writes its own term and holder and keeps the phase damaged and the record in each write until a read finds the damage ended. Once the owner has settled its partition's sessions, it records the gate in it.",
+    doc: "The value of envoy_fanout's owner key owner.<partition>: the partition's owner, its phase, and the sequences of the fences it installed, which each of its copies, markers, control records and pass copies names in its publish condition: the copy fence, the mailbox fence and, for partition 0, the control fence. An owner writes it by compare-and-set on the key's revision, and its state batches carry that revision as their condition. An owner that stops at damage writes it so in the phase damaged, with its damaged record, before it stops; a replica that takes the slot then writes its own term and holder and keeps the phase damaged and the record in each write until a read finds the damage ended.",
     fields: [
       term,
       holder,
@@ -351,13 +340,6 @@ export const FANOUT_SHAPES = {
         type: { of: "object", shape: "FanoutDamage" },
         optional: true,
         doc: "The damage the owner stopped at, in the phase damaged and only then.",
-      },
-      {
-        name: "gate",
-        go: "Gate",
-        type: { of: "object", shape: "FanoutGate" },
-        optional: true,
-        doc: "The gate the owner recorded once it settled its partition's sessions; absent before it records one. A takeover does not carry it: the new owner reconciles its partition again and records the gate again.",
       },
     ],
   },
@@ -391,42 +373,6 @@ export const FANOUT_SHAPES = {
       },
     ],
   },
-  FanoutGate: {
-    kind: "record_part",
-    doc: "The gate an owner records in its owner key once it has settled its partition's sessions: the identities of envoy_session_marks and envoy_fanout it settled them under, the reconcile generation that marks-reconciled names, its count of held sessions and its term. It is this bounded record, never a list of held sessions. Partition 0 counts it only where both identities and the generation are current and its term is the owner key's, and once every owner key records such a gate it writes marks-identity, then fanout-identity, then marks-reconciled. An owner whose gate differs reconciles its partition again and records the gate again; a replica that holds its partition for damage records it too, under its term.",
-    fields: [
-      {
-        name: "marks_stream_id",
-        go: "MarksStreamID",
-        type: { of: "stream_id" },
-        doc: "The identity of envoy_session_marks' stream that the owner settled its sessions under.",
-      },
-      {
-        name: "fanout_stream_id",
-        go: "FanoutStreamID",
-        type: { of: "stream_id" },
-        doc: "The identity of envoy_fanout's stream that the owner settled its sessions under.",
-      },
-      {
-        name: "reconcile_gen",
-        go: "ReconcileGen",
-        type: seq(0),
-        doc: "The reconcile generation that marks-reconciled names, under which the owner settled its sessions.",
-      },
-      {
-        name: "held_sessions",
-        go: "HeldSessions",
-        type: seq(0),
-        doc: "The count of the partition's markheld keys when the owner recorded the gate, so a session found again is not counted twice.",
-      },
-      {
-        name: "term",
-        go: "Term",
-        type: seq(1),
-        doc: "The owner term the gate was recorded under; a gate whose term is not the owner key's term counts for nothing.",
-      },
-    ],
-  },
   FanoutFence: {
     kind: "record",
     doc: "The body of a fence record: the copy fence on notifications.envoy.fanout.owner.<partition> in ENVOY_NOTIFICATIONS and the mailbox fence on notifications.envoy.mailbox.fence.<partition> in ENVOY_MAILBOXES. Its owner stores it under the condition that fence_seq is still the subject's last sequence, and each write the fence guards expects the sequence it was stored at.",
@@ -454,7 +400,7 @@ export const FANOUT_SHAPES = {
       ["presence_stream_id", "presence_seq"],
       ["positions_stream_id", "positions_seq"],
     ],
-    doc: "The value of envoy_fanout's key checkpoint.<partition>: the last source of the partition every copy of which is stored, the identities it was read and copied under, the coverage position of its copies, the restore it last passed, the agent-input cut mapped to the current source identity, the newest authority pass record the partition applied, the ends frontier of its holds, its lowest held source, its first unlinked position and first withheld source, and the position of each of its readers of envoy_presence and envoy_session_positions. Each position is a stream identity with a sequence, written in the same batch as the state it covers and compared only under its own identity. fanoutread.CopiedThrough reads it, with its lowest held source, to answer whether fan-out has copied every source at or below a sequence.",
+    doc: "The value of envoy_fanout's key checkpoint.<partition>: the last source of the partition every copy of which is stored, the identities it was read and copied under, the coverage position of its copies, the restore it last passed, the agent-input cut mapped to the current source identity, the newest authority pass record the partition applied, its lowest held source, its first unlinked position and first withheld source, and the position of each of its readers of envoy_presence and envoy_session_positions. Each position is a stream identity with a sequence, written in the same batch as the state it covers and compared only under its own identity. fanoutread.CopiedThrough reads it, with its lowest held source, to answer whether fan-out has copied every source at or below a sequence.",
     fields: [
       {
         name: "source_stream_id",
@@ -536,13 +482,6 @@ export const FANOUT_SHAPES = {
         type: { of: "time" },
         optional: true,
         doc: "That pass record's covered time (covered_at), which the authority rule's freshness reads.",
-      },
-      {
-        name: "ends_frontier_at",
-        go: "EndsFrontierAt",
-        type: { of: "time" },
-        optional: true,
-        doc: "The ends frontier: a stored time at or before every source whose end checks the partition's holds defer, which every checkpoint commit writes from the mark core's state, in the same batch and under the same owner-key condition, and leaves out while the partition holds nothing. When the partition's first hold begins, it takes the stored time of the partition's oldest owed source, or the hold's start where the partition owes none; where that read fails, the time the partition's last answered read since its acquisition gave, and with no such read the earliest time the field holds, 0001-01-01T00:00:00.000000001Z, one nanosecond after Go's zero time, which the codec refuses. It is not moved while any hold of the partition remains, but for one move from the earliest time once a read answers, and it is cleared only once the partition holds nothing.",
       },
       {
         name: "lowest_held_stream_id",
@@ -895,7 +834,6 @@ export interface FanoutOwner extends Kept {
   readonly mailbox_fence_seq: number;
   readonly control_fence_seq?: number;
   readonly damaged?: FanoutDamage;
-  readonly gate?: FanoutGate;
 }
 
 export interface FanoutDamage extends Kept {
@@ -903,14 +841,6 @@ export interface FanoutDamage extends Kept {
   readonly stream: FanoutDamageStream;
   readonly stream_id: string;
   readonly seq: number;
-}
-
-export interface FanoutGate extends Kept {
-  readonly marks_stream_id: string;
-  readonly fanout_stream_id: string;
-  readonly reconcile_gen: number;
-  readonly held_sessions: number;
-  readonly term: number;
 }
 
 export interface FanoutFence extends Kept {
@@ -933,7 +863,6 @@ export interface FanoutCheckpoint extends Kept {
   readonly pass_control_stream_id?: string;
   readonly last_pass_seq?: number;
   readonly last_pass_at?: string;
-  readonly ends_frontier_at?: string;
   readonly lowest_held_stream_id?: string;
   readonly lowest_held_seq?: number;
   readonly unlinked_stream_id?: string;

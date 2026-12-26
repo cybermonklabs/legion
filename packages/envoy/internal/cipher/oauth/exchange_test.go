@@ -155,29 +155,10 @@ type exchangeFixture struct {
 	config       oauth.ExchangeConfig
 }
 
-var fixtureKeys = struct {
-	sync.Mutex
-	byKid map[string]*oidctest.Key
-}{byKid: map[string]*oidctest.Key{}}
-
-func fixtureKey(t *testing.T, kid string) *oidctest.Key {
-	t.Helper()
-	fixtureKeys.Lock()
-	defer fixtureKeys.Unlock()
-	key, ok := fixtureKeys.byKid[kid]
-	if !ok {
-		key = oidctest.NewKey(t, kid)
-		fixtureKeys.byKid[kid] = key
-	}
-	return key
-}
-
 func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...func(*identities)) *exchangeFixture {
 	t.Helper()
 	cluster, ghIssuer := oidctest.New(t), oidctest.New(t)
-	clusterKey, githubKey := fixtureKey(t, "cluster-key"), fixtureKey(t, "github-key")
-	cluster.Publish(clusterKey)
-	ghIssuer.Publish(githubKey)
+	clusterKey, githubKey := cluster.PublishKey(t, "cluster-key"), ghIssuer.PublishKey(t, "github-key")
 	arm := testwait.BoundArm(t)
 	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL(), oidc.WithWaitArm(arm))
 	if err != nil {

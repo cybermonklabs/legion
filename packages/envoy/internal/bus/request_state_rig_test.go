@@ -44,7 +44,7 @@ func newStateRig(t *testing.T, url string) *stateRig {
 	t.Cleanup(proxy.Restore)
 	t.Cleanup(hold.Restore)
 	conn := client.Connection()
-	js, err := conn.JetStream(nats.MaxWait(testwait.Remaining(t, ownWaitSpare())))
+	js, err := conn.JetStream(nats.MaxWait(testwait.Remaining(t, ownWaitSpare)))
 	if err != nil {
 		t.Fatalf("open JetStream on the client's connection: %v", err)
 	}

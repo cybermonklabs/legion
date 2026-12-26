@@ -17,7 +17,6 @@ const (
 	ReceiptsSubjectPrefix  = "envoy.ci.receipts."
 	ReceiptsSubjects       = ReceiptsSubjectPrefix + ">"
 	ReceiptsDurable        = "dispatch-ci-receipts"
-	NotificationsDurable   = "dispatch-ci-notifications"
 )
 
 const askKeyPrefix = "ci.ask."

@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -40,12 +38,20 @@ func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == treeFenceVersion })
-	if at < 0 {
-		t.Fatalf("no embedded migration is version %d", treeFenceVersion)
+	var fence migrations.Migration
+	for _, migration := range all {
+		if migration.Version >= treeFenceVersion {
+			if migration.Version == treeFenceVersion {
+				fence = migration
+			}
+			break
+		}
+		if _, err := st.apply(ctx, migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
 	}
-	if _, err := st.migrate(ctx, all[:at]); err != nil {
-		t.Fatalf("migrate to the release before the fence: %v", err)
+	if fence.Version == 0 {
+		t.Fatalf("no embedded migration is version %d", treeFenceVersion)
 	}
 	other, err := Open(ctx, dsn)
 	if err != nil {
@@ -61,7 +67,7 @@ func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	if _, err := writer.Exec(ctx, `insert into listener_reports (project, ready_at) values ('OTHER', now())`); err != nil {
 		t.Fatalf("the other writer's insert: %v", err)
 	}
-	return st, all[at], writer
+	return st, fence, writer
 }
 
 func fenceTriggers(t *testing.T, st *Store) int {
@@ -76,48 +82,27 @@ func fenceTriggers(t *testing.T, st *Store) int {
 
 func TestTheTreeFenceMigrationWaitsOutAWriterWithinItsBudget(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
+	ctx := context.Background()
 	st, fence, writer := fenceWriterStore(t)
-	writerPID := int32(writer.Conn().PgConn().PID())
-	type outcome struct {
-		ran bool
-		err error
-	}
-	applied := make(chan outcome, 1)
+	const held = 2 * time.Second
+	released := make(chan error, 1)
 	go func() {
-		ran, err := st.apply(ctx, fence)
-		applied <- outcome{ran: ran, err: err}
+		time.Sleep(held)
+		released <- writer.Commit(context.Background())
 	}()
-	var firstWait time.Time
-	testwait.WithinPolling(t, treeFenceLockBudget, testwait.Poll, "the fence migration to retry its lock on listener_reports", func() bool {
-		select {
-		case got := <-applied:
-			t.Fatalf("the fence migration ended while the writer held listener_reports: applied %t, %v", got.ran, got.err)
-		default:
-		}
-		var wait time.Time
-		err := st.Pool().QueryRow(ctx, `
-			select waitstart from pg_locks
-			where locktype = 'relation' and relation = 'listener_reports'::regclass
-			  and database = (select oid from pg_database where datname = current_database())
-			  and not granted and waitstart is not null and $1::int = any(pg_blocking_pids(pid))`, writerPID).Scan(&wait)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false
-		}
-		if err != nil {
-			t.Fatalf("observe the fence migration waiting on its writer: %v", err)
-		}
-		if firstWait.IsZero() {
-			firstWait = wait
-		}
-		return !wait.Equal(firstWait)
-	})
-	if err := writer.Commit(ctx); err != nil {
+	start := time.Now()
+	ran, err := st.apply(ctx, fence)
+	elapsed := time.Since(start)
+	if err := <-released; err != nil {
 		t.Fatalf("the other writer's commit: %v", err)
 	}
-	if got := testwait.Receive(t, "the fence migration after the writer commits", applied); got.err != nil || !got.ran {
-		t.Fatalf("the fence migration after its writer ended: applied %t, %v; want it applied", got.ran, got.err)
+	if err != nil || !ran {
+		t.Fatalf("the fence migration, beside a writer that holds listener_reports for %s: applied %v, %v after %s; want it applied once the writer commits", held, ran, err, elapsed)
 	}
+	if elapsed < held {
+		t.Errorf("the fence migration ended after %s, before the writer that held listener_reports committed at %s", elapsed, held)
+	}
+	t.Logf("the fence migration created its triggers %s after it began, beside a writer that held listener_reports for %s", elapsed, held)
 	if got := fenceTriggers(t, st); got != treeFenceTriggers {
 		t.Errorf("the fence migration created %d fence triggers, want %d", got, treeFenceTriggers)
 	}

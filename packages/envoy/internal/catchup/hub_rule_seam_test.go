@@ -81,7 +81,7 @@ func requireServesAStoredRead(t *testing.T, cluster *testnats.CatchupCluster, se
 	if code := readyz(service); code != http.StatusOK {
 		t.Errorf("the serving replica's /readyz answers %d, want 200", code)
 	}
-	ctx, err := native.ContextID(sid, native.NewContextAuthority("person", false, []string{catchuptest.CopyProject}, "", 0))
+	ctx, err := native.ContextID(sid, "person", false, []string{catchuptest.CopyProject})
 	if err != nil {
 		t.Fatalf("the context id: %v", err)
 	}

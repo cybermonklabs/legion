@@ -48,7 +48,6 @@ func TestRoundReadBudgetReachesTheRoleShim(t *testing.T) {
 	t.Parallel()
 	for _, dirty := range []bool{false, true} {
 		t.Run(map[bool]string{false: "clean", true: "dirty"}[dirty], func(t *testing.T) {
-			t.Parallel()
 			f := newOriginFixture(t)
 			if dirty {
 				if err := os.WriteFile(filepath.Join(f.ws, "seed.txt"), []byte("uncommitted edit\n"), 0o644); err != nil {
@@ -535,25 +534,18 @@ func newRemoteFixture(t *testing.T, files ...string) *originFixture {
 	f.run.Run(root, fixturegit.InitBare(f.remote, "main")...)
 	f.run.Run(root, fixturegit.InitWorkTree(f.seed, "main")...)
 	for _, file := range files {
-		f.commitMain(file)
-	}
-	if len(files) != 0 {
-		f.git(f.seed, "push", "--quiet", f.remote, "main")
+		f.pushMain(file)
 	}
 	return f
 }
 
-func (f *originFixture) pushMain(file string) {
-	f.t.Helper()
-	f.commitMain(file)
-	f.git(f.seed, "push", "--quiet", f.remote, "main")
-}
-
-func (f *originFixture) commitMain(file string) {
+func (f *originFixture) pushMain(file string) string {
 	f.t.Helper()
 	f.write(f.seed, file)
 	f.git(f.seed, "add", "-A")
 	f.git(f.seed, "commit", "--quiet", "-m", file)
+	f.git(f.seed, "push", "--quiet", f.remote, "main")
+	return f.git(f.seed, "rev-parse", "HEAD")
 }
 
 func (f *originFixture) cloneAndAdd(rev string, args ...string) {

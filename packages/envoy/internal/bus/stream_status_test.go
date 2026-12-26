@@ -80,65 +80,6 @@ func TestStreamStatusDecodesDenyDeleteAndAllowMsgTTL(t *testing.T) {
 	}
 }
 
-// StreamStatus takes the stream's max_age from the first page's configuration, JetStream's
-// nanoseconds, 0 for an explicit 0 and for an answer that names none, and a filtered read of several
-// pages keeps the first page's age beside its identity and tail.
-func TestStreamStatusDecodesMaxAge(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, config string
-		want         time.Duration
-	}{
-		{"30 seconds", `{"max_age":30000000000}`, 30 * time.Second},
-		{"an explicit 0", `{"max_age":0}`, 0},
-		{"none named", `{}`, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			var page subjectsPage
-			if err := json.Unmarshal([]byte(`{"config":`+row.config+`,"state":{"first_seq":1,"last_seq":2}}`), &page); err != nil {
-				t.Fatalf("decode the answer: %v", err)
-			}
-			if got := page.status().MaxAge; got != row.want {
-				t.Fatalf("the max age of %s = %v, want %v", row.config, got, row.want)
-			}
-		})
-	}
-	t.Run("a filtered read of two pages", func(t *testing.T) {
-		t.Parallel()
-		created := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
-		pages := map[int]subjectsPage{
-			0: agedStatusPage(t, created, 30*time.Second, 7, "presence.a", "presence.b"),
-			1: agedStatusPage(t, created, time.Minute, 9, "presence.b", "presence.c"),
-		}
-		status, err := streamStatusOf("presence.>", func(offset int) (subjectsPage, error) {
-			page, ok := pages[offset]
-			if !ok {
-				return subjectsPage{}, fmt.Errorf("no page scripted at offset %d", offset)
-			}
-			return page, nil
-		})
-		if err != nil || status.MaxAge != 30*time.Second || status.ID != "stream-1" || status.LastSequence != 7 {
-			t.Fatalf("the status = %+v, %v; want the first page's age 30s with its identity stream-1 and tail 7", status, err)
-		}
-	})
-}
-
-// agedStatusPage is statusPage's answer of stream-1 whose configuration names maxAge.
-func agedStatusPage(t *testing.T, created time.Time, maxAge time.Duration, last uint64, subjects ...string) subjectsPage {
-	t.Helper()
-	page := statusPage(t, created, "stream-1", last, subjects...)
-	config, err := json.Marshal(map[string]any{"name": "PRESENCE", "max_age": maxAge.Nanoseconds(), "metadata": page.Config.Metadata})
-	if err != nil {
-		t.Fatalf("render the scripted configuration: %v", err)
-	}
-	page.Config = nil
-	if err := json.Unmarshal(config, &page.Config); err != nil {
-		t.Fatalf("decode the scripted configuration: %v", err)
-	}
-	return page
-}
-
 // statusPage is one STREAM.INFO answer as streamStatusPageAt decodes it, from the leader of a stream
 // created at created, carrying the identity id and holding messages through last: the page that
 // lists subjects, one message each, of the three subjects under the read's filter.

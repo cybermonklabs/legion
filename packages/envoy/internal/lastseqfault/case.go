@@ -60,9 +60,9 @@
 //
 // Each run's outcome is logged, and appended as one JSON line (Outcome) to the report's file with
 // the commit the run is at (reportPath, reportHead). Where no report is named, or as root, the
-// cases skip; the CI targets of each package (packages/envoy/scripts/lastseqfault.bzl), each a
-// slice of one case's trials, set LASTSEQFAULT_REQUIRE=1, which makes a skip fail. A run of a
-// package's TestForcedOrder rows never selects them.
+// cases skip; the CI targets of each package, in packages/envoy/scripts/BUILD.bazel, set
+// LASTSEQFAULT_REQUIRE=1, which makes a skip fail. A run of a package's TestForcedOrder rows never
+// selects them.
 package lastseqfault
 
 import (

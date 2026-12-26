@@ -308,16 +308,13 @@ func rowsAtTheSameValues(kind rowKind, r storedRecord) int {
 // The writes: partition 0's owner key and checkpoint as the owner key's creation stores them, its
 // three fences' installs, its owner key's activation, a renewal of its liveness key, a copy's nonce
 // key and the purge marker its settling checkpoint stores, a context state and an authority state
-// in a state batch, as the scanning arm writes them, a witnessed checkpoint, an own mark key of the
-// owner's (Owner.WriteOwnKey), its purge's marker and the owner key that purge's batch commits
-// (Owner.PurgeOwnKey), the owner key a recorded gate writes (Owner.RecordGate), the marker of a
-// purge of an unreadable key (Owner.PurgeUnreadableKey), one authority pass (its copy and validation
-// record in ENVOY_CONTROL, its pass record, a key's authority record, the index and their validation
-// records in ENVOY_NOTIFICATIONS), a retirement request, and the router slot's owner key,
-// checkpoint, liveness key, copy fence and a context view. Each record is read whole at its stream's
-// leader, but each purge marker, which its one-second Nats-TTL can remove before such a read,
-// reaches an ordered consumer started before its write. The test prints each record's stored bytes
-// beside the rows' count at the same values.
+// in a state batch, as the scanning arm writes them, a witnessed checkpoint, one authority pass (its
+// copy and validation record in ENVOY_CONTROL, its pass record, a key's authority record, the index
+// and their validation records in ENVOY_NOTIFICATIONS), a retirement request, and the router slot's
+// owner key, checkpoint, liveness key, copy fence and a context view. Each record is read whole at
+// its stream's leader, but the purge marker, which its one-second Nats-TTL can remove before such a
+// read, reaches an ordered consumer started before its write. The test prints each record's stored
+// bytes beside the rows' count at the same values.
 func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -352,7 +349,6 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 		"envoy_fanout authority state":           {rowStateEntry(), entry(ownerSubject)},
 		"envoy_fanout context state":             {rowStateEntry(), entry(ownerSubject)},
 		"envoy_fanout nonce key":                 {rowStateBatch(), batch(ownerSubject)},
-		"envoy_fanout mark key":                  {rowStateBatch(), batch(ownerSubject)},
 		"envoy_fanout purge marker":              {rowPurge(), purge},
 		"envoy_fanout router owner key":          {rowOwnerKeyBatch(), ownerKey},
 		"envoy_fanout router checkpoint":         {rowWitnessed(), witnessed(routerSubject)},
@@ -427,35 +423,6 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 		t.Fatalf("witness the checkpoint: %v", err)
 	}
 	last("envoy_fanout checkpoint", "the witnessed write", stateStream, stateSubject(listenerwire.CheckpointKey(p)))
-
-	markKey := native.MarkCopyKeyPrefix + sid(p)
-	markLast, err := owner.WriteOwnKey(ctx, markKey, copyOf(t, markAt(sid(p), 1, w.termOf(t, owner))), 0)
-	if err != nil {
-		t.Fatalf("an own-key write of %s: %v", markKey, err)
-	}
-	last("envoy_fanout mark key", "an own-key write", stateStream, stateSubject(markKey))
-	markMarkers := w.deliveries(t, stateStream, stateSubject(markKey))
-	if _, err := owner.PurgeOwnKey(ctx, markKey, markLast); err != nil {
-		t.Fatalf("an own-key purge of %s at %d: %v", markKey, markLast, err)
-	}
-	records = append(records, delivered(t, markMarkers, "envoy_fanout purge marker", "an own-key purge", stateStream))
-	last("envoy_fanout owner key", "an own-key purge's commit", stateStream, ownerSubject)
-	if err := owner.RecordGate(ctx, listenerwire.FanoutGate{MarksStreamID: "marks-1", FanoutStreamID: w.streamID(t, stateStream), ReconcileGen: 1}); err != nil {
-		t.Fatalf("record a gate: %v", err)
-	}
-	last("envoy_fanout owner key", "a recorded gate", stateStream, ownerSubject)
-	wakeKey, err := native.EncodeWakeKeyValue(native.WakeKeyValue{FirstWakeOwed: true})
-	if err != nil {
-		t.Fatalf("encode a wake-key value: %v", err)
-	}
-	if _, err := owner.WriteOwnKey(ctx, native.WakeKeyKey, wakeKey, 0); err != nil {
-		t.Fatalf("an own-key write of %s: %v", native.WakeKeyKey, err)
-	}
-	wakeMarkers := w.deliveries(t, stateStream, stateSubject(native.WakeKeyKey))
-	if _, err := owner.PurgeUnreadableKey(ctx, native.WakeKeyKey); err != nil {
-		t.Fatalf("a purge of %s as unreadable: %v", native.WakeKeyKey, err)
-	}
-	records = append(records, delivered(t, wakeMarkers, "envoy_fanout purge marker", "a purge of an unreadable key", stateStream))
 
 	before := w.lastSeq(t)
 	cipher := startCipher(t, "P01")

@@ -265,16 +265,15 @@ type FanoutPersistedKind struct {
 // FanoutPersistedKinds is every kind of key and record that fan-out persists, in one closed list,
 // each with its capacity term: in FanoutStateBucket each partition's owner key and checkpoint, each
 // context's state, each project's authority state on each partition, each nonce key and its purge
-// marker, each wake key, the router slot's owner key and checkpoint, and the mark core's keys
-// (fanoutMarkPersistedKinds); in FanoutLivenessBucket each partition's key and the router slot's;
-// both fences of each partition and the router slot's copy fence; mailbox markers in
-// ENVOY_MAILBOXES; authority records and pass records, each beside
+// marker, each wake key, and the router slot's owner key and checkpoint; in FanoutLivenessBucket
+// each partition's key and the router slot's; both fences of each partition and the router slot's
+// copy fence; mailbox markers in ENVOY_MAILBOXES; authority records and pass records, each beside
 // the validation records of its subject and the pass subject beside a takeover's repair copy, the
 // authority index and owners' retirement requests in ENVOY_NOTIFICATIONS; and partition 0's control
 // fence and its pass copies, beside the validation records of their subject, in ENVOY_CONTROL. Each
 // call returns fresh values, which a caller may change.
 func FanoutPersistedKinds() []FanoutPersistedKind {
-	return append([]FanoutPersistedKind{
+	return []FanoutPersistedKind{
 		{
 			Store: FanoutStateBucket, Form: "owner.<partition>", Count: FanoutPerPartition, MaxBytes: listenerwire.FanoutOwnerMaxBytes,
 			Source: "listenerwire.FanoutOwner at FanoutOwnerMaxBytes, measured by TestTheLargestFanoutOwnerEncodesWithinItsStatedBytes; one owner key for each partition",
@@ -377,7 +376,7 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 			Counts: map[string]FanoutCount{"pass copy": FanoutPerControlPass, "validation record": FanoutPerControlValidation},
 			Source: "a pass copy is listenerwire.CatchupPassRecord at its encoded maximum, 53,350 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor, one for each pass of partition 0's authority writer, one each store.AuthorityPassEvery; a validation record has an empty body and a header line of 50 bytes at the largest sequence (listenerwire.CatchupAuthorityValidationHeader), one in each owner term of partition 0 and one for each in-place change of ENVOY_CONTROL's identity; each kept for ENVOY_CONTROL's 48-hour age; V is unmeasured: the deciding run's takeovers of partition 0 and the in-place restores of ENVOY_CONTROL",
 		},
-	}, fanoutMarkPersistedKinds()...)
+	}
 }
 
 func fanoutMailboxMarkerStoredMaxBytes(contextCap int) (int, error) {

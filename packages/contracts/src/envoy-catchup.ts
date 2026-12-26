@@ -492,14 +492,13 @@ export const CATCHUP_IMPORT_REPLY_PREFIX = "_R_." as const;
 /**
  * The encoding of a registration whose topics are at their bounds, CATCHUP_LIMITS.topics topics of
  * CATCHUP_LIMITS.topic_bytes each, every byte one JSON writes as two, with its request id and
- * change id, its token answer's scope, read_only and projects at the size its committed vector
- * uses, since no bound of their own is stated, its owner at ENVOY_CONTEXT_OWNER_MAX_BYTES and its
- * binding generation at JSON_SEQUENCE_MAX, and `acknowledges` at the largest native binding, 509
- * bytes. Measured by `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` in
+ * change id, its token answer's fields (scope, read_only, projects) at the size its committed
+ * vector uses, since no bound of their own is stated, and `acknowledges` at the largest native
+ * binding, 509 bytes. Measured by `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` in
  * packages/envoy/listenerwire/catchup_live_test.go, which fails when the encoding grows. It is
  * past NATS's 1 MiB max payload.
  */
-export const CATCHUP_REQUEST_MAX_BYTES = 2062402;
+export const CATCHUP_REQUEST_MAX_BYTES = 2062289;
 
 /**
  * The largest encoded queued request, measured with the real encoders: an inherited read with no

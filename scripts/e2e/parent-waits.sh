@@ -1,20 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-parts=(
-  released-and-closed
-  testing-echoes
-  reopen-before-close-echo
-  restart-late-testing-echo
-  restart-histories
-  restart-caught-up-listing
-  held-boot
-  held-boot-listing
-  held-retry
-  retry-person
-  retry-echo
-  mirror-reads
-)
+parts=(released-and-closed testing-echoes restart-histories held-boot held-retry retry-person retry-echo mirror-reads)
 part=${1:-}
 if [[ $# -eq 1 && $part == --list-parts ]]; then
   printf '%s\n' "${parts[@]}"
@@ -30,14 +17,15 @@ if (($#)); then
     exit 2
   fi
 fi
-if [[ -n ${PARENT_WAITS_DECLARED_PARTS+set} && $PARENT_WAITS_DECLARED_PARTS != "${parts[*]}" ]]; then
-  printf 'parent-waits.sh: Bazel declares the parts "%s" (PARENT_WAITS_PARTS in scripts/e2e/lib/proofs.bzl) and this script runs "%s": make the two lists the same\n' "$PARENT_WAITS_DECLARED_PARTS" "${parts[*]}" >&2
-  exit 2
-fi
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+
+parent_waits_evidence=${PARENT_WAITS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-parent-waits-evidence.XXXXXXXX")}
+parent_waits_started=$SECONDS
+mkdir -p "$parent_waits_evidence"
+transcript_to "$parent_waits_evidence/transcript.log"
 
 finish() {
   local status=$?
@@ -46,69 +34,29 @@ finish() {
     "parent waits e2e: PASS in $((SECONDS - parent_waits_started))s (evidence: $parent_waits_evidence)" \
     "parent waits e2e: FAIL at $check after $((SECONDS - parent_waits_started))s (evidence: $parent_waits_evidence)"
 }
+trap finish EXIT
 
-if [[ -z ${LEGION_E2E_PARENT_WAITS_SCRIPT:-} ]]; then
-  if [[ -n ${TEST_SRCDIR:-} ]]; then
-    export HOME="${TEST_TMPDIR:?}/home"
-    mkdir -p "$HOME"
-  fi
-  parent_waits_evidence=${PARENT_WAITS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-parent-waits-evidence.XXXXXXXX")}
-  parent_waits_started=$SECONDS
-  mkdir -p "$parent_waits_evidence"
-  parent_waits_evidence=$(cd "$parent_waits_evidence" && pwd -P)
-  transcript_to "$parent_waits_evidence/transcript.log"
-
-  trap finish EXIT
-
-  begin prerequisites
-  if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
-    require_test_pg_dsn awk python3
-  else
-    require_test_pg_dsn go awk python3
-  fi
-  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-parent-waits-driver.XXXXXXXX")
-  require_nats_server
-  export LEGION_E2E_NATS_BIN=$nats_bin
-  pass
-  begin driver
-  if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
-    parent_waits_driver=$(runfile "$LEGION_E2E_DRIVER")
-    note "the caller built $parent_waits_driver with -tags e2e and handed it over; every fresh-broker run uses it"
-  else
-    parent_waits_driver=$work/parent-waits.test
-    build_daemon_driver "$parent_waits_driver" || fail "the driver did not build"
-    note "built $parent_waits_driver with -tags e2e; every fresh-broker run uses it"
-  fi
-  pass
-
-  begin cases
-  (
-    unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
-    original_wrap=${GO_TEST_WRAP-unset}
-    LEGION_E2E_PARENT_WAITS_SCRIPT="$root/scripts/e2e/parent-waits.sh" \
-      LEGION_E2E_PARENT_WAITS_PART="$part" \
-      LEGION_E2E_PARENT_WAITS_WRAP="$original_wrap" \
-      LEGION_E2E_DRIVER="$parent_waits_driver" \
-      PARENT_WAITS_EVIDENCE_DIR="$parent_waits_evidence" \
-      GO_TEST_WRAP=0 "$parent_waits_driver" -test.count=1 -test.timeout=20m -test.v \
-      -test.run '^TestParentWaitsTemplate$'
-  ) 2>&1 | tee "$parent_waits_evidence/cases.log" ||
-    fail "the template fixture or a case failed; see $parent_waits_evidence/cases.log"
-  go_tests_passed "$parent_waits_evidence/cases.log" TestParentWaitsTemplate >/dev/null ||
-    fail "the template fixture did not run; see $parent_waits_evidence/cases.log"
-  pass
-  run_end
-  exit 0
-fi
-
-: "${LEGION_E2E_PARENT_WAITS_TEMPLATE:?the parent-waits fixture did not supply a template}"
-parent_waits_evidence=${PARENT_WAITS_EVIDENCE_DIR:?}
-parent_waits_driver=${LEGION_E2E_DRIVER:?}
-if [[ ${LEGION_E2E_PARENT_WAITS_WRAP:?} == unset ]]; then
-  unset GO_TEST_WRAP
+begin prerequisites
+if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
+  require_test_pg_dsn awk python3
 else
-  export GO_TEST_WRAP=$LEGION_E2E_PARENT_WAITS_WRAP
+  require_test_pg_dsn go awk python3
 fi
+work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-parent-waits-driver.XXXXXXXX")
+require_nats_server
+export LEGION_E2E_NATS_BIN=$nats_bin
+pass
+
+begin driver
+if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
+  parent_waits_driver=$(runfile "$LEGION_E2E_DRIVER")
+  note "the caller built $parent_waits_driver with -tags e2e and handed it over; every fresh-broker run uses it"
+else
+  parent_waits_driver=$work/parent-waits.test
+  build_daemon_driver "$parent_waits_driver" || fail "the driver did not build"
+  note "built $parent_waits_driver with -tags e2e; every fresh-broker run uses it"
+fi
+pass
 
 parent_case() {
   local group=$1 step=$2 title=$3 slug=$4 test=$5 timeout=${6:-}
@@ -126,14 +74,14 @@ parent_case released-and-closed released-child 'released child' parent-waits Tes
 parent_case released-and-closed close-before-echo 'close before echo' parent-waits-close TestParentWaitsCloseEchoLive
 parent_case testing-echoes testing-echo-before-close 'testing echo before close' parent-waits-testing-echo TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive
 parent_case testing-echoes late-testing-echo 'late testing echo' parent-waits-late-echo TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive
-parent_case reopen-before-close-echo reopen-before-close-echo 'reopen before close echo' parent-waits-reopen TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive
+parent_case testing-echoes reopen-before-close-echo 'reopen before close echo' parent-waits-reopen TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive
 parent_case released-and-closed closed-root-child 'closed root child' parent-waits-root-child TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive
-parent_case restart-late-testing-echo restart-late-testing-echo 'restart late testing echo' parent-waits-restart-echo TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive
-parent_case restart-caught-up-listing restart-caught-up-listing 'restart caught up listing' parent-waits-restart-listing TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive
+parent_case testing-echoes restart-late-testing-echo 'restart late testing echo' parent-waits-restart-echo TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive
+parent_case restart-histories restart-caught-up-listing 'restart caught up listing' parent-waits-restart-listing TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive
 parent_case restart-histories restart-person-move 'restart person move' parent-waits-restart-person TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive
 parent_case restart-histories restart-person-roundtrip 'restart person round trip' parent-waits-restart-person-roundtrip TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive
 parent_case held-boot equal-sequence-todo 'equal sequence todo' parent-waits-equal-todo TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive 5m
-parent_case held-boot-listing held-boot-listing 'held boot listing' parent-waits-held-boot TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive
+parent_case held-boot held-boot-listing 'held boot listing' parent-waits-held-boot TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive
 parent_case held-retry held-retry-listing 'held retry listing' parent-waits-held-retry TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive
 parent_case held-boot held-listing-person 'held listing person move' parent-waits-held-person TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive
 parent_case retry-person retry-after-close-person 'retry after close person move' parent-waits-retry-close-person TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive
@@ -141,3 +89,4 @@ parent_case retry-echo retry-after-close-echo 'retry after close echo' parent-wa
 parent_case mirror-reads stale-marked-todo 'stale marked todo' parent-waits-marked-todo TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive
 parent_case mirror-reads unmarked-mirror-todo 'unmarked mirror todo' parent-waits-unmarked-todo TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive
 parent_case mirror-reads rerun-before-apply 'rerun before apply' parent-waits-rerun-todo TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive
+run_end

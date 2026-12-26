@@ -197,7 +197,7 @@ func TestAHeadWithNoBackPointerFailsClosed(t *testing.T) {
 	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	r.writer.Register(catchuptest.Registration{
-		SessionID: c.sid, ContextID: c.ctx, Authority: c.authority, Topics: []string{alphaTopic},
+		SessionID: c.sid, ContextID: c.ctx, Scope: c.scope, Projects: c.projects, Topics: []string{alphaTopic},
 		Watermark:       listenerwire.CatchupHeadWatermark{MailboxStreamID: r.writer.MailboxIdentity(), ContextWatermark: native.ContextWatermark{Seq: r.writer.MailboxTail(), At: time.Now()}},
 		OmitBackPointer: true,
 	})

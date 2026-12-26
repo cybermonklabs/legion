@@ -1,0 +1,18 @@
+Control marks-on-accepted: the settings table takes an ENVOY_FANOUT_MARKS of on, so a stack could turn
+marks on with a release that carries no mark work.
+It must fail the on rows of the startup and settings tests:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestStartupRefusesEachMalformedSettingByName$/^ENVOY_FANOUT_MARKS=on$' ./cmd/fanout/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestEverySettingRefusesAMalformedValueByName$/^ENVOY_FANOUT_MARKS=on$' ./cmd/fanout/
+
+--- a/packages/envoy/internal/fanout/service/settings.go
++++ b/packages/envoy/internal/fanout/service/settings.go
+@@ -168,7 +168,8 @@
+ 	if strings.ContainsFunc(v.Holder, unicode.IsSpace) {
+ 		return Values{}, fmt.Errorf("invalid %s %q: want a name with no white space", HolderSetting, v.Holder)
+ 	}
+-	if raw, ok := set[MarksSetting]; ok && raw != off {
++	// Control marks-on-accepted: the table takes on beside off.
++	if raw, ok := set[MarksSetting]; ok && raw != off && raw != on {
+ 		return Values{}, fmt.Errorf("invalid %s %q: want %s, since this release carries no mark work", MarksSetting, raw, off)
+ 	}
+ 	if raw, ok := set[SourceCheckSetting]; ok {

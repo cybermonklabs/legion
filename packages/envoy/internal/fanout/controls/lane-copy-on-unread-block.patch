@@ -2,12 +2,12 @@ Control lane-copy-on-unread-block of fanout-v-eligibility: DecideLaneSource deci
 decoded Header when its block's read fails, so the writer's wake is copied while the read is
 refused.
 It must fail TestAPlantedLaneAnswerIsRefusedOnItsRawHeaderBlock:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAPlantedLaneAnswerIsRefusedOnItsRawHeaderBlock$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAPlantedLaneAnswerIsRefusedOnItsRawHeaderBlock$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/lane.go
 +++ b/packages/envoy/internal/fanout/store/lane.go
-@@ -36,7 +36,8 @@
- 	case errors.Is(err, bus.ErrNoMessage), err != nil && protocol.Classify(src.Subject).Class == protocol.ClassMark:
+@@ -33,7 +33,8 @@
+ 	case errors.Is(err, bus.ErrNoMessage):
  		block = nil
  	case err != nil:
 -		return protocol.Source{}, err

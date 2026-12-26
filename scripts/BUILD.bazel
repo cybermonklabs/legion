@@ -10,48 +10,6 @@ live_proofs()
 # gazelle:exclude nats-census
 # gazelle:exclude red-at-base
 
-bun_script_test(
-    name = "check_biome_design",
-    size = "small",
-    command = [
-        "bash",
-        "scripts/check-biome-design.sh",
-    ],
-    data = [
-        "check-biome-design.sh",
-        "//:.gitignore",
-        "//:biome.design.jsonc",
-        "//packages/dispatch:design_lint_sources",
-        "//packages/proof-editor:design_lint_sources",
-        "@design_lint_base//:base",
-    ] + glob(["biome-design/*.grit"]),
-    directory = "",
-    env = {"DESIGN_LINT_BASE_STATE": "$(rlocationpath @design_lint_base//:base)"},
-    tools = [
-        "git",
-        "node",
-    ],
-)
-
-bun_script_test(
-    name = "check_biome_design_test",
-    size = "small",
-    command = [
-        "bash",
-        "scripts/check-biome-design.test.sh",
-    ],
-    data = [
-        "check-biome-design.sh",
-        "check-biome-design.test.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    directory = "",
-    tools = [
-        "git",
-        "node",
-    ],
-)
-
 # keep
 tool_harness_test(
     name = "stage1_skeleton_test",
@@ -72,32 +30,6 @@ tool_harness_test(
     services = ["postgres"],
     tags = ["x86_64"],
     tools = [
-        "jq",
-        "postgresql",
-        "tmux",
-    ],
-)
-
-tool_harness_test(
-    name = "epoch_gate_two_daemons_test",
-    size = "small",
-    src = "e2e/epoch-gate-two-daemons.sh",
-    data = [
-        "//packages/daemon/cmd/legion",
-        "//packages/daemon/cmd/legiond",
-        "//packages/envoy/scripts:lib/pg-url.sh",
-        "//packages/pi-envoy:package.json",
-        "//packages/pi-legion:package.json",
-        "//scripts/e2e/lib:reads_stage1_skeleton",
-    ],
-    deadline = 60,
-    env = {
-        "LEGION_EPOCH_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
-        "LEGION_EPOCH_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
-    },
-    services = ["postgres"],
-    tools = [
-        "jj",
         "jq",
         "postgresql",
         "tmux",
@@ -138,18 +70,6 @@ harness_test(
     data = [
         "daemon-contract-order.sh",
         "//bazel/go:contract-order-status.sh",
-    ],
-)
-
-harness_test(
-    name = "daemon_api_contract_checker_test",
-    size = "small",
-    src = "check-daemon-api-contract.test.sh",
-    cacheable = True,
-    data = [
-        "check-daemon-api-contract.sh",
-        "//bazel:fetch-main-history.sh",
-        "//bazel/sh:test-lib.sh",
     ],
 )
 
@@ -305,27 +225,9 @@ exports_files(
 )
 
 filegroup(
-    name = "fetch_ci_tool",
-    srcs = [
-        "fetch-ci-tool.sh",
-        "//:.github/ci-tools.yaml",
-        "//:.github/scripts/ci-tools.sh",
-    ],
-    visibility = ["//visibility:public"],
-)
-
-tool_harness_test(
-    name = "fetch_ci_tool_test",
-    size = "small",
-    src = "fetch-ci-tool.test.sh",
-    data = [
-        ":fetch_ci_tool",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = [
-        "pyyaml",
-        "tar",
-    ],
+    name = "e2e_proofs",
+    srcs = glob(["e2e/*.sh"]),
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 exports_files(
@@ -338,7 +240,6 @@ exports_files(
     visibility = [
         "//docs/site:__pkg__",
         "//packages/claude-envoy:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
@@ -358,11 +259,6 @@ exports_files(
 
 exports_files(
     ["package.json"],
-    visibility = ["//:__pkg__"],
-)
-
-exports_files(
-    ["daemon-contract-order.sh"],
     visibility = ["//:__pkg__"],
 )
 
@@ -412,6 +308,19 @@ exports_files(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
+# keep
+exports_files(
+    [
+        "e2e/automatic-upgrade-kind.sh",
+        "e2e/broker-boot-recovery.sh",
+        "e2e/issue-pod-start-kind.sh",
+        "e2e/role-profile-kind.sh",
+        "e2e/stage1-skeleton.sh",
+        "e2e/tar-pin.sh",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 all_files()
 
 workspace_sources(name = "tree")
@@ -423,7 +332,7 @@ exports_files(
         "go-third-party-notices.sh",
     ],
     visibility = [
-        "//packages/daemon:__pkg__",
+        "//.github/scripts:__pkg__",
         "//packages/envoy:__pkg__",
     ],
 )

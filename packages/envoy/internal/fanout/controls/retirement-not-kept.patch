@@ -5,12 +5,12 @@ the stream accepts again.
 It must fail TestAnOwnerRequestsTheRetirementOfAContextAbsentPastTheLimit:
   go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestAnOwnerRequestsTheRetirementOfAContextAbsentPastTheLimit$' ./internal/fanout/scan/
 
---- a/packages/envoy/internal/fanout/scan/marks_absence.go
-+++ b/packages/envoy/internal/fanout/scan/marks_absence.go
-@@ -58,7 +58,7 @@
+--- a/packages/envoy/internal/fanout/scan/routed.go
++++ b/packages/envoy/internal/fanout/scan/routed.go
+@@ -173,7 +173,7 @@
  			}
  			p.log.Warn("the owner could not store a retirement request; it requests it again at its next check",
- 				"session", w.Session, "context", w.Context, "revision", w.Revision, "origin", w.Origin, "error", err)
+ 				"session", w.Session, "context", w.Context, "revision", w.Revision, "error", err)
 -			p.retirements = append(p.retirements, w)
 +			// Control retirement-not-kept: a refused retirement request is dropped.
  		}

@@ -101,7 +101,7 @@ func writeFollowsIndexes(t *testing.T, r *rig, sid, cid string, topics ...string
 func followsFixture(t *testing.T, r *rig, sid string, topics ...string) string {
 	t.Helper()
 	cid := newContext()
-	r.writer.Register(catchuptest.Registration{SessionID: sid, ContextID: cid, Authority: native.NewContextAuthority("public", false, nil, "", 0), Topics: topics, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: r.writer.MailboxIdentity(), ContextWatermark: native.ContextWatermark{At: time.Now()}}})
+	r.writer.Register(catchuptest.Registration{SessionID: sid, ContextID: cid, Scope: "public", Topics: topics, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: r.writer.MailboxIdentity(), ContextWatermark: native.ContextWatermark{At: time.Now()}}})
 	h := r.writer.Head(sid, cid)
 	value := *h.Value
 	registrationRevision := uint64(0)

@@ -245,13 +245,6 @@ function sessionOf(requests: readonly Request[]): string {
 
 export const COLD_PANE_GUARD_MS = 300_000;
 
-/**
- * The 60 s case cap of a row that bazel/test-case-exceptions.tsv does not list. The row passes
- * the literal 60_000 as Bun's guard, as the cap's timeout check requires; its shared waits give up
- * by name 3 s before it, far inside bun_test_plugin's 300 s Bazel deadline.
- */
-export const PANE_ROW_GUARD_MS = 60_000;
-
 export function usePhaseStallPane() {
   const { skip, setup } = ompNatsGuard();
   const cleanup: Cleanup = [];

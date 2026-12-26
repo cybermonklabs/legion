@@ -56,8 +56,7 @@ pane_rig_flood_mark='pane-rig flood line'
 pane_rig_long_version_bytes=$((1 << 20))
 pane_rig_long_version_mark='pane-rig long version'
 
-nats_version=v2.15.4
-nats_envoy=$root/packages/envoy
+pane_rig_nats_version=v2.15.4
 
 # shellcheck source-path=SCRIPTDIR source=run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
@@ -175,45 +174,23 @@ pane_rig_teardown() {
 }
 
 pane_rig_prerequisites() {
-  local tool pg_host go_built=yes go_note=''
+  local tool pg_host
   begin prerequisites
-  if [ -n "${LEGION_TEST_BUILD_LEGION:-}" ] && [ -z "${LEGION_TEST_BUILD_LEGIOND:-}" ]; then
-    refuse "LEGION_TEST_BUILD_LEGION names the legion to run, and LEGION_TEST_BUILD_LEGIOND names no legiond for it to exec"
-  fi
-  if [ -n "${LEGION_TEST_BUILD_LEGION:-}" ] && [ -n "${LEGION_E2E_NATS_BIN:-}" ]; then go_built=''; fi
-  for tool in python3 jq tmux psql curl ${go_built:+go}; do
+  for tool in go python3 jq tmux psql curl; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
-  [ -z "${TEST_SRCDIR:-}" ] || LEGION_E2E_PG_DSN=${LEGION_TEST_PG_DSN:-}
   [ -n "${LEGION_E2E_PG_DSN:+set}" ] ||
     refuse "LEGION_E2E_PG_DSN is required: it names the PostgreSQL server this run creates its own database on (postgres://<user>@<host>:<port>/<database>). This script starts no database."
   unset PGHOSTADDR PGSERVICE PGSERVICEFILE
   require_loopback_env pg_host LEGION_E2E_PG_DSN "this run creates and drops a database there" ||
     refuse "$pg_host"
   tmux_bin=$(command -v tmux)
-  [ -z "$go_built" ] || go_note="go $(go version | awk '{print $3}'), "
-  note "$go_note$("$tmux_bin" -V) at $tmux_bin, store LEGION_E2E_PG_DSN on $pg_host (set; not printed)"
+  note "go $(go version | awk '{print $3}'), $("$tmux_bin" -V) at $tmux_bin, store LEGION_E2E_PG_DSN on $pg_host (set; not printed)"
   pass
-}
-
-pane_rig_take_build() {
-  local runfile=${!1}
-  case $runfile in /*) ;; *) runfile=${TEST_SRCDIR:+$TEST_SRCDIR/}$runfile ;; esac
-  [ -x "$runfile" ] || fail "$1 names $runfile, which is no executable"
-  cp -L -- "$runfile" "$2" || fail "$runfile, which $1 names, could not be copied to $2"
-  note "$(basename "$2"): $runfile ($1), sha256 $(sha256sum "$2" | cut -d' ' -f1)"
 }
 
 pane_rig_build() {
   begin build
-  if [ -n "${LEGION_TEST_BUILD_LEGION:-}" ]; then
-    legion=$work/bin/legion
-    pane_rig_take_build LEGION_TEST_BUILD_LEGION "$legion"
-    pane_rig_take_build LEGION_TEST_BUILD_LEGIOND "$work/bin/legiond"
-    note "Bazel built both from this tree and the target handed them over, so this check builds nothing and reads no VCS stamp"
-    pass
-    return
-  fi
   if [ -n "$pane_rig_legion" ]; then
     [ -x "$pane_rig_legion" ] || fail "pane_rig_legion is $pane_rig_legion, which is no executable"
     legion=$pane_rig_legion
@@ -233,8 +210,11 @@ pane_rig_build() {
 pane_rig_services() {
   local nats_bin nats_port
   begin services
-  require_nats_server
-  [ -z "${LEGION_E2E_NATS_BIN:-}" ] || note "the nats-server is $nats_bin, which LEGION_E2E_NATS_BIN names; this check builds none"
+  nats_bin=$work/bin/nats-server
+  note "building nats-server $pane_rig_nats_version, the module packages/envoy/go.mod links, into $work/bin"
+  build_nats_server "$root/packages/envoy" "$pane_rig_nats_version" "$nats_bin" ||
+    fail "nats-server $pane_rig_nats_version, the module packages/envoy/go.mod links, did not build"
+  note "$("$nats_bin" --version)"
   mkdir -p "$work/nats-store"
   start_process natsd "$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
   await_start natsd "$natsd_pid" 180 "the nats-server to be ready" \

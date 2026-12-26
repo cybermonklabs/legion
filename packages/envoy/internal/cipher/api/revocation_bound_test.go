@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -112,133 +113,126 @@ type presentation struct {
 	err error
 }
 
-func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveAtOnce(t *testing.T) {
-	revokedTokenIsLastAcceptedWithinTenSeconds(t, 0)
-}
-
-func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveThreeSecondsLate(t *testing.T) {
-	revokedTokenIsLastAcceptedWithinTenSeconds(t, 3*time.Second)
-}
-
-func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArrive4900MillisecondsLate(t *testing.T) {
-	revokedTokenIsLastAcceptedWithinTenSeconds(t, 4900*time.Millisecond)
-}
-
-func revokedTokenIsLastAcceptedWithinTenSeconds(t *testing.T, delay time.Duration) {
-	b := newHoldBroker(t)
-	access, gate := secondGate(b.testServer, b.dispatch.URL, &brokerAccount{bearer: b.dispatch.Token})
-	second := b.replica(t, func(c *oauth.Config) {
-		c.Exchange.Projects, c.Exchange.Hold = access, gate
-		c.IntrospectionNow = func() time.Time { return time.Now().Add(time.Second) }
-	}, gate)
-	m := b.login(t, servedBob, "revocation-bound-host")
-	token := b.exchangeFor(t, m, "ses-revocation-bound")
-	base := &http.Transport{}
-	t.Cleanup(base.CloseIdleConnections)
-	release := make(chan struct{})
-	allowAnswer := sync.OnceFunc(func() { close(release) })
-	transport := &delayedAnswers{t: t, base: base, delay: delay, answered: make(chan struct{}), release: release}
-	holder, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL:    second,
-		Account:      projectaccesstest.StaticAccount(b.uiToken),
-		Origins:      []string{holderOrigin},
-		Replay:       &memoryProofs{spent: map[string]bool{}},
-		Address:      func(*http.Request) string { return "203.0.113.9" },
-		AddressLimit: ratelimit.Limit{Every: time.Millisecond, Burst: 1000},
-		HTTP:         &http.Client{Transport: transport},
-	})
-	if err != nil {
-		t.Fatalf("build the holder: %v", err)
-	}
-	signer := ciphertokentest.NewCallerWith(t, m.key)
-
-	var mu sync.Mutex
-	var results []presentation
-	var checks sync.WaitGroup
-	t.Cleanup(func() {
-		allowAnswer()
-		checks.Wait()
-	})
-	present := func() {
-		request := signer.Signed(t, http.MethodGet, holderOrigin+"/resource", token)
-		checks.Add(1)
-		go func() {
-			defer checks.Done()
-			_, err := holder.Verify(t.Context(), request)
-			mu.Lock()
-			results = append(results, presentation{at: time.Now(), err: err})
-			mu.Unlock()
-		}()
-	}
-	accepted := func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, p := range results {
-			if p.err == nil {
-				return true
+func TestARevokedTokenIsLastAcceptedWithinTenSecondsWithCipherOneSecondAhead(t *testing.T) {
+	// Not parallel: this measures the ten-second wall-clock bound with a 4.9 s response delay.
+	for _, delay := range []time.Duration{0, 3 * time.Second, 4900 * time.Millisecond} {
+		t.Run(fmt.Sprintf("answers arriving %s after the broker gave them", delay), func(t *testing.T) {
+			b := newHoldBroker(t)
+			access, gate := secondGate(b.testServer, b.dispatch.URL, &brokerAccount{bearer: b.dispatch.Token})
+			second := b.replica(t, func(c *oauth.Config) {
+				c.Exchange.Projects, c.Exchange.Hold = access, gate
+				c.IntrospectionNow = func() time.Time { return time.Now().Add(time.Second) }
+			}, gate)
+			m := b.login(t, servedBob, "revocation-bound-host")
+			token := b.exchangeFor(t, m, "ses-revocation-bound")
+			base := &http.Transport{}
+			t.Cleanup(base.CloseIdleConnections)
+			release := make(chan struct{})
+			allowAnswer := sync.OnceFunc(func() { close(release) })
+			transport := &delayedAnswers{t: t, base: base, delay: delay, answered: make(chan struct{}), release: release}
+			holder, err := ciphertoken.New(ciphertoken.Options{
+				BrokerURL:    second,
+				Account:      projectaccesstest.StaticAccount(b.uiToken),
+				Origins:      []string{holderOrigin},
+				Replay:       &memoryProofs{spent: map[string]bool{}},
+				Address:      func(*http.Request) string { return "203.0.113.9" },
+				AddressLimit: ratelimit.Limit{Every: time.Millisecond, Burst: 1000},
+				HTTP:         &http.Client{Transport: transport},
+			})
+			if err != nil {
+				t.Fatalf("build the holder: %v", err)
 			}
-		}
-		return false
-	}
+			signer := ciphertokentest.NewCallerWith(t, m.key)
 
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	bound := time.Now().Add(time.Minute)
-	var revokeStart, revokeEnd time.Time
-	armed := false
-checking:
-	for {
-		<-ticker.C
-		present()
-		switch {
-		case time.Now().After(bound):
-			t.Fatalf("the row ran past a minute: accepted before the revocation %t, revoked at %v", accepted(), revokeStart)
-		case !armed && accepted():
-			transport.armed.Store(true)
-			armed = true
-		case armed && revokeStart.IsZero():
-			select {
-			case <-transport.answered:
-				revokeStart = time.Now()
-				if status, body := b.ui(t, http.MethodPost, "/v1/launcher-credentials/"+m.credential+"/revoke-by-approver", map[string]any{"approver": servedBob}); status != http.StatusOK {
-					t.Fatalf("revoke %s's machine login = %d: %s", servedBob, status, body)
-				}
-				revokeEnd = time.Now()
+			var mu sync.Mutex
+			var results []presentation
+			var checks sync.WaitGroup
+			t.Cleanup(func() {
 				allowAnswer()
-			default:
+				checks.Wait()
+			})
+			present := func() {
+				request := signer.Signed(t, http.MethodGet, holderOrigin+"/resource", token)
+				checks.Add(1)
+				go func() {
+					defer checks.Done()
+					_, err := holder.Verify(t.Context(), request)
+					mu.Lock()
+					results = append(results, presentation{at: time.Now(), err: err})
+					mu.Unlock()
+				}()
 			}
-		case !revokeStart.IsZero() && time.Since(revokeEnd) > 12*time.Second:
-			break checking
-		}
-	}
-	checks.Wait()
+			accepted := func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				for _, p := range results {
+					if p.err == nil {
+						return true
+					}
+				}
+				return false
+			}
 
-	var last time.Time
-	acceptedAfter, refusedAfter := 0, 0
-	for _, p := range results {
-		switch {
-		case p.err == nil:
-			if p.at.After(last) {
-				last = p.at
+			ticker := time.NewTicker(100 * time.Millisecond)
+			defer ticker.Stop()
+			bound := time.Now().Add(time.Minute)
+			var revokeStart, revokeEnd time.Time
+			armed := false
+		checking:
+			for {
+				<-ticker.C
+				present()
+				switch {
+				case time.Now().After(bound):
+					t.Fatalf("the row ran past a minute: accepted before the revocation %t, revoked at %v", accepted(), revokeStart)
+				case !armed && accepted():
+					transport.armed.Store(true)
+					armed = true
+				case armed && revokeStart.IsZero():
+					select {
+					case <-transport.answered:
+						revokeStart = time.Now()
+						if status, body := b.ui(t, http.MethodPost, "/v1/launcher-credentials/"+m.credential+"/revoke-by-approver", map[string]any{"approver": servedBob}); status != http.StatusOK {
+							t.Fatalf("revoke %s's machine login = %d: %s", servedBob, status, body)
+						}
+						revokeEnd = time.Now()
+						allowAnswer()
+					default:
+					}
+				case !revokeStart.IsZero() && time.Since(revokeEnd) > 12*time.Second:
+					break checking
+				}
 			}
-			if p.at.After(revokeEnd) {
-				acceptedAfter++
+			checks.Wait()
+
+			var last time.Time
+			acceptedAfter, refusedAfter := 0, 0
+			for _, p := range results {
+				switch {
+				case p.err == nil:
+					if p.at.After(last) {
+						last = p.at
+					}
+					if p.at.After(revokeEnd) {
+						acceptedAfter++
+					}
+				case p.at.After(revokeEnd) && errors.Is(p.err, ciphertoken.ErrNotActive):
+					refusedAfter++
+				}
+				if p.at.After(revokeStart.Add(10*time.Second)) && !errors.Is(p.err, ciphertoken.ErrNotActive) {
+					t.Errorf("a check %s after the revocation was asked for answered %v, want ErrNotActive", p.at.Sub(revokeStart), p.err)
+				}
 			}
-		case p.at.After(revokeEnd) && errors.Is(p.err, ciphertoken.ErrNotActive):
-			refusedAfter++
-		}
-		if p.at.After(revokeStart.Add(10*time.Second)) && !errors.Is(p.err, ciphertoken.ErrNotActive) {
-			t.Errorf("a check %s after the revocation was asked for answered %v, want ErrNotActive", p.at.Sub(revokeStart), p.err)
-		}
-	}
-	if took := last.Sub(revokeStart); took > 10*time.Second {
-		t.Fatalf("the revoked token was last accepted %s after its revocation was asked for, want at most 10s", took)
-	}
-	if acceptedAfter == 0 {
-		t.Fatalf("no check accepted the token after the revocation committed: the answer on its way across the commit, or the one kept from before it, was never used")
-	}
-	if refusedAfter == 0 {
-		t.Fatalf("no check refused the token as not live after the revocation committed")
+			if took := last.Sub(revokeStart); took > 10*time.Second {
+				t.Fatalf("the revoked token was last accepted %s after its revocation was asked for, want at most 10s", took)
+			}
+			if acceptedAfter == 0 {
+				t.Fatalf("no check accepted the token after the revocation committed: the answer on its way across the commit, or the one kept from before it, was never used")
+			}
+			if refusedAfter == 0 {
+				t.Fatalf("no check refused the token as not live after the revocation committed")
+			}
+		})
 	}
 }
 

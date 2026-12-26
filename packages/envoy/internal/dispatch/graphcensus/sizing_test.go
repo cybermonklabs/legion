@@ -1117,7 +1117,6 @@ func publishAFallbackCopy(t *testing.T, database *store.Store) {
 // stops it and waits for it to stop, so nothing it writes lands after this returns.
 func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 	t.Helper()
-	commits := watchOutboxCommits(t, database)
 	ctx, cancel := context.WithCancel(context.Background())
 	holders := newCensusRoles(time.Now())
 	done := make(chan struct{})
@@ -1132,19 +1131,13 @@ func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 		cancel()
 		testwait.Receive(t, "the outbox to stop once its context ended", done)
 	}()
-	wait := testwait.Context(t)
-	for {
+	testwait.Until(t, "the outbox to "+what, func() (bool, bool) {
 		var ok bool
-		if err := database.Pool.QueryRow(wait, settled).Scan(&ok); err != nil {
+		if err := database.Pool.QueryRow(context.Background(), settled).Scan(&ok); err != nil {
 			t.Fatalf("read whether the outbox did %s: %v", what, err)
 		}
-		if ok {
-			return
-		}
-		if _, err := commits.WaitForNotification(wait); err != nil {
-			t.Fatalf("wait for the outbox to %s: %v", what, err)
-		}
-	}
+		return ok, ok
+	})
 }
 
 // The sizing counts every tuple the writers append, term by term: rows a day is the sum over the

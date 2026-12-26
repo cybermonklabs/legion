@@ -1074,28 +1074,7 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	forwardAnswered(t, client, base, []conflicts.ForwardMergePair{{From: to, To: to}})
 
 	dir := t.TempDir()
-	ended, fifo := filepath.Join(dir, "ended"), filepath.Join(dir, "go-ahead")
-	signals := filepath.Join(dir, "signals")
-	if err := syscall.Mkfifo(signals, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	events, err := os.OpenFile(signals, os.O_RDWR|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = events.Close() })
-	if deadline, ok := testwait.GiveUpAt(t); ok {
-		if err := events.SetReadDeadline(deadline); err != nil {
-			t.Fatal(err)
-		}
-	}
-	awaitSignal := func(want byte, what string) {
-		t.Helper()
-		var got [1]byte
-		if _, err := io.ReadFull(events, got[:]); err != nil || got[0] != want {
-			t.Fatalf("%s: got signal %q, %v; want %q", what, got[0], err, want)
-		}
-	}
+	started, ended, fifo := filepath.Join(dir, "started"), filepath.Join(dir, "ended"), filepath.Join(dir, "go-ahead")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1106,8 +1085,7 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	letGo := sync.OnceFunc(func() { _ = hold.Close() })
 	t.Cleanup(letGo)
 	stub := filepath.Join(dir, "upload-pack")
-	script := fmt.Sprintf("#!/bin/sh\nprintf S > %s\nread -r line < %s\n: > %s\nprintf E > %s\nexit 1\n",
-		shellword.Word(signals), shellword.Word(fifo), shellword.Word(ended), shellword.Word(signals))
+	script := fmt.Sprintf("#!/bin/sh\n: > %s\nread -r line < %s\n: > %s\nexit 1\n", shellword.Word(started), shellword.Word(fifo), shellword.Word(ended))
 	if err := testexec.WriteFile(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1121,7 +1099,10 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 
 	deadline := workerArrival.Add(deadlineAhead)
 	called := forwardWithDeadline(t, client, base, []conflicts.ForwardMergePair{pair}, deadline)
-	awaitSignal('S', "the re-merge's lazy fetch to start its upload-pack, which holds git merge-tree's output")
+	testwait.Until(t, "the re-merge's lazy fetch to start its upload-pack, which holds git merge-tree's output", func() (string, bool) {
+		_, err := os.Stat(started)
+		return fmt.Sprint(err), err == nil
+	})
 	respondBy := deadline.Add(-conflicts.DeadlineMargin)
 	fake.AwaitArmedAt(t, "the pair work's deadline, the request's less the margin", respondBy)
 	meter := testwait.StartStallMeter(t)
@@ -1146,7 +1127,10 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	}
 	requireLateAnswer(t, got.res.Answers[0], pair, deadline)
 	letGo()
-	awaitSignal('E', "the stub, let go, to end")
+	testwait.Until(t, "the stub, let go, to end", func() (string, bool) {
+		_, err := os.Stat(ended)
+		return fmt.Sprint(err), err == nil
+	})
 	o.Git(t, clone, "config", "--unset", "remote.origin.uploadpack")
 	again := forwardAnswered(t, client, base, []conflicts.ForwardMergePair{pair})
 	if a := again[0]; !a.ForwardMergeOnly || len(a.ConflictMerges) != 0 {

@@ -4,9 +4,7 @@ package fanouttest
 
 import (
 	"maps"
-	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -22,24 +20,15 @@ import (
 // in the shared form (listenerwire.CatchupRecoveryRecord under
 // listenerwire.CatchupRecoveryMetadataPrefix), before any writer resumes, as a restore does.
 
-// BucketSnapshot is a snapshot of a bucket's stream, and when the writer hold it was taken under
-// started, which a repair of envoy_session_marks alone bounds (RestoreMarks).
-type BucketSnapshot struct {
-	Stream    testnats.StreamSnapshot
-	HoldStart time.Time
-}
-
-// SnapshotBucket is a snapshot of bucket's stream, taken as the operator of its account under a
-// writer hold that starts as it does.
-func SnapshotBucket(t testing.TB, ops Operators, bucket string) BucketSnapshot {
+// SnapshotBucket is a snapshot of bucket's stream, taken as the operator of its account.
+func SnapshotBucket(t testing.TB, ops Operators, bucket string) testnats.StreamSnapshot {
 	t.Helper()
 	stream := "KV_" + bucket
-	start := time.Now()
 	snap, err := testnats.SnapshotStream(testnats.Context(t), ops.Conn(stream), stream)
 	if err != nil {
 		t.Fatalf("snapshot %s: %v", stream, err)
 	}
-	return BucketSnapshot{Stream: snap, HoldStart: start}
+	return snap
 }
 
 // RestoreBucket deletes bucket's stream and restores snap in its place, as the operator of its
@@ -48,13 +37,13 @@ func SnapshotBucket(t testing.TB, ops Operators, bucket string) BucketSnapshot {
 // the restored stream's last sequence as restored_through, with identity as the stream's identity;
 // and makes the reader durables of the partitions below partitions again. It returns the record as
 // a link of the stream's chain.
-func RestoreBucket(t testing.TB, ops Operators, bucket string, snap BucketSnapshot, partitions uint32, identity, recoveryID string) listenerwire.RecoveryLink {
+func RestoreBucket(t testing.TB, ops Operators, bucket string, snap testnats.StreamSnapshot, partitions uint32, identity, recoveryID string) listenerwire.RecoveryLink {
 	t.Helper()
 	stream := "KV_" + bucket
 	if err := ops.JetStream(stream).DeleteStream(testnats.Context(t), stream); err != nil {
 		t.Fatalf("delete %s before its restore: %v", stream, err)
 	}
-	if err := testnats.RestoreStream(testnats.Context(t), ops.Conn(stream), stream, snap.Stream); err != nil {
+	if err := testnats.RestoreStream(testnats.Context(t), ops.Conn(stream), stream, snap); err != nil {
 		t.Fatalf("restore %s: %v", stream, err)
 	}
 	awaitCopies(t, ops, stream)
@@ -145,11 +134,10 @@ func awaitCopies(t testing.TB, ops Operators, stream string) {
 }
 
 // provisionReadersOf makes the reader durables on stream of the partitions below partitions
-// (ReaderConsumers), and on envoy_session_ends the end durables (EndReaderConsumers), as the
-// operator of the store account that holds it.
+// (ReaderConsumers), as the operator of the store account that holds it.
 func provisionReadersOf(t testing.TB, ops Operators, stream string, partitions uint32) {
 	t.Helper()
-	for _, c := range slices.Concat(ReaderConsumers(partitions), EndReaderConsumers(partitions)) {
+	for _, c := range ReaderConsumers(partitions) {
 		if c.Stream != stream {
 			continue
 		}

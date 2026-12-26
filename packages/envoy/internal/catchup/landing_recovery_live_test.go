@@ -272,7 +272,7 @@ func TestEachLandingWaitCountsUnderThePathThatWaits(t *testing.T) {
 func unconfirmedRegistration(t *testing.T, r *rig, c *contextClient) (listenerwire.CatchupRegisterRequest, uint64, uint64) {
 	t.Helper()
 	request := c.registerRequest()
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
 	if err != nil {
 		t.Fatal(err)
 	}

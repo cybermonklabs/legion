@@ -7,16 +7,14 @@ import { call, type Request } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { span } from "@legion/test-fixtures/wait";
-import { reminderTimesAfter } from "../test/activity-wakes";
 import {
   ASKS_ROUTE,
   COLD_PANE_GUARD_MS,
   COMPLETE,
   calls,
   NEVER,
-  noWakeAfterNewestTurn,
   OWED_ROUTE,
-  PANE_ROW_GUARD_MS,
+  SETTLED_WITH_NO_WAKE,
   STALL_WORK,
   stallCounts,
   toolNames,
@@ -178,15 +176,12 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-const REPORTED_WAKE_SLACK_MS = 1_000;
-
 test.skipIf(skip)(
   "a real declaration stays quiet across a daemon prompt until real Envoy news ends the wait",
   async () => {
-    useRowGuard(PANE_ROW_GUARD_MS);
+    useRowGuard(COLD_PANE_GUARD_MS);
     const delay = 300;
     let wait: LegionOwed["wait"];
-    let declaredWake = Number.NaN;
     const news: Record<string, unknown>[] = [];
     const pane = await stallPane(
       setup(),
@@ -214,15 +209,7 @@ test.skipIf(skip)(
           LEGION_STALL_RESUME_MS: String(delay),
         },
         settledWhen: {
-          what: "the newest turn's settle, and an activity report after that turn that names the declared wait's wake while the wait stands, or no reminder wake once Envoy news ended the wait",
-          done: (progress) => {
-            if (wait === undefined) return noWakeAfterNewestTurn(progress);
-            const reminderAt = reminderTimesAfter(progress, progress.turns().length).at(-1);
-            return (
-              typeof reminderAt === "number" &&
-              Math.abs(reminderAt - declaredWake) <= REPORTED_WAKE_SLACK_MS
-            );
-          },
+          ...SETTLED_WITH_NO_WAKE,
           quiet: {
             ms: 3 * delay,
             why: "the declaration must stay quiet beyond the real child process's reminder delay",
@@ -232,8 +219,6 @@ test.skipIf(skip)(
           if (url.pathname === "/legion/v1/claims/wait") {
             expect(body.waitingOn).toBe("the check result");
             const declared = new Date();
-            const wakeAt = new Date(declared.getTime() + 3_600_000);
-            declaredWake = wakeAt.getTime();
             wait = {
               id: "real-host-wait",
               issue: "STALL-2",
@@ -245,7 +230,7 @@ test.skipIf(skip)(
               claim: String(body.claimToken),
               waitingOn: String(body.waitingOn),
               declaredAt: declared.toISOString(),
-              wakeAt: wakeAt.toISOString(),
+              wakeAt: new Date(declared.getTime() + 3_600_000).toISOString(),
               takenEntry: 1,
             };
             return Response.json({ wait });
@@ -282,16 +267,6 @@ test.skipIf(skip)(
       pane.turns().some((turn) => userText(turn).includes(`Your turn ended with ${STALL_WORK}`))
     ).toBe(true);
     expect(pane.completions()).toHaveLength(1);
-    for (const turn of [2, 3]) {
-      const named = reminderTimesAfter(pane, turn, turn + 1).filter(
-        (reminderAt): reminderAt is number => reminderAt !== null
-      );
-      expect(named.length).toBeGreaterThan(0);
-      for (const reminderAt of named) {
-        expect(Math.abs(reminderAt - declaredWake)).toBeLessThanOrEqual(REPORTED_WAKE_SLACK_MS);
-      }
-    }
-    expect(reminderTimesAfter(pane, pane.turns().length).at(-1)).toBeNull();
   },
-  60_000
+  COLD_PANE_GUARD_MS
 );

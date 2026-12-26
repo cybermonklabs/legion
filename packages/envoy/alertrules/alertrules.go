@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -28,14 +27,12 @@ type File struct {
 
 // Rule is one rule of the file: the name of its alert, the line a person reads when it fires, its
 // PromQL expression with a ${<parameter>} placeholder for each threshold, the Prometheus duration
-// its expression must hold before the alert fires, its parameters by name, and the owner whose
-// runbook answers it, empty where the file names none.
+// its expression must hold before the alert fires, and its parameters by name.
 type Rule struct {
 	Name    string
 	Summary string
 	Expr    string
 	For     string
-	Owner   string
 	Params  map[string]Param
 }
 
@@ -45,14 +42,9 @@ type Param struct {
 	Reason string
 }
 
-// Values are a caller's values, by rule name and then by parameter name: two rules may name a
-// parameter alike, and a value sets the parameter of one rule alone. The key For sets the rule's
-// for, in seconds, in place of the duration the file gives it.
+// Values are a caller's parameter values, by rule name and then by parameter name: two rules may
+// name a parameter alike, and a value sets the parameter of one rule alone.
 type Values map[string]map[string]float64
-
-// For is the key of a rule's Values that sets its for, in seconds, so a test configuration shortens
-// a rule's hold as it shortens a threshold. No parameter takes this name.
-const For = "for"
 
 // Group is a render: one Prometheus rule group, each rule an alerting rule.
 type Group struct {
@@ -61,8 +53,8 @@ type Group struct {
 }
 
 // AlertingRule is one rule of a Group as Prometheus reads it: the rule's name as `alert`, its
-// expression with each placeholder replaced by a value, its `for`, its summary as the `summary`
-// annotation, and its owner, where it has one, as the `owner` annotation.
+// expression with each placeholder replaced by a value, its `for`, and its summary as the
+// `summary` annotation.
 type AlertingRule struct {
 	Alert       string            `yaml:"alert"`
 	Expr        string            `yaml:"expr"`
@@ -85,7 +77,6 @@ type (
 		Summary string               `yaml:"summary"`
 		Expr    string               `yaml:"expr"`
 		For     string               `yaml:"for"`
-		Owner   *string              `yaml:"owner"`
 		Params  map[string]paramYAML `yaml:"params"`
 	}
 	paramYAML struct {
@@ -109,9 +100,8 @@ func Load(path string) (File, error) {
 
 // Parse reads a rules file, one YAML document, and refuses it, naming each problem, where it holds
 // a key the schema does not have, no rule, a rule with a field missing or a name another rule has,
-// an owner that is present but blank, a placeholder that names no parameter of its rule, a
-// parameter no placeholder of its rule uses, a parameter with no value or with an empty reason, or
-// anything after its one document.
+// a placeholder that names no parameter of its rule, a parameter no placeholder of its rule uses,
+// a parameter with no value or with an empty reason, or anything after its one document.
 func Parse(data []byte) (File, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
@@ -150,19 +140,10 @@ func Parse(data []byte) (File, error) {
 			problems = append(problems, fmt.Errorf("rule %q has no params: each threshold of its expression is a parameter", name))
 		}
 		rule := Rule{Name: r.Name, Summary: r.Summary, Expr: r.Expr, For: r.For, Params: make(map[string]Param, len(r.Params))}
-		if r.Owner != nil {
-			if strings.TrimSpace(*r.Owner) == "" {
-				problems = append(problems, fmt.Errorf("rule %q has an empty owner: name the owner or leave the field out", name))
-			}
-			rule.Owner = *r.Owner
-		}
 		for _, param := range slices.Sorted(maps.Keys(r.Params)) {
 			p := r.Params[param]
 			if !parameterName.MatchString(param) {
 				problems = append(problems, fmt.Errorf("rule %q has a parameter named %q, and a parameter's name is a lower-case letter or an underscore, then lower-case letters, digits or underscores", name, param))
-			}
-			if param == For {
-				problems = append(problems, fmt.Errorf("rule %q has a parameter named %q, the name of alertrules.For, the key of a rule's alertrules.Values that sets its for", name, param))
 			}
 			if p.Value == nil {
 				problems = append(problems, fmt.Errorf("parameter %q of rule %q has no value", param, name))
@@ -197,10 +178,9 @@ func Parse(data []byte) (File, error) {
 }
 
 // Render is the file as one Prometheus rule group, each placeholder replaced by its parameter's
-// production value, or by the value values gives that parameter of that rule, and each rule's for
-// the file's, or the one values gives the rule under For. It refuses, naming each, a value for a
-// rule the file does not have, a value for a parameter its rule does not have, whatever another
-// rule names, and a for that is no whole number of milliseconds, 0 or more.
+// production value, or by the value values gives that parameter of that rule. It refuses, naming
+// each, a value for a rule the file does not have and a value for a parameter its rule does not
+// have, whatever another rule names.
 func (f File) Render(values Values) (Group, error) {
 	var problems []error
 	for _, ruleName := range slices.Sorted(maps.Keys(values)) {
@@ -210,12 +190,6 @@ func (f File) Render(values Values) (Group, error) {
 			continue
 		}
 		for _, param := range slices.Sorted(maps.Keys(values[ruleName])) {
-			if param == For {
-				if _, ok := promDuration(values[ruleName][For]); !ok {
-					problems = append(problems, fmt.Errorf("rule %q's for is %v seconds, and a for is a whole number of milliseconds, 0 or more", ruleName, values[ruleName][For]))
-				}
-				continue
-			}
 			if _, ok := f.Rules[i].Params[param]; !ok {
 				problems = append(problems, fmt.Errorf("a value for parameter %q of rule %q, which that rule does not have", param, ruleName))
 			}
@@ -230,19 +204,11 @@ func (f File) Render(values Values) (Group, error) {
 		if err != nil {
 			return Group{}, err
 		}
-		annotations := map[string]string{"summary": r.Summary}
-		if r.Owner != "" {
-			annotations["owner"] = r.Owner
-		}
-		hold := r.For
-		if seconds, ok := values[r.Name][For]; ok {
-			hold, _ = promDuration(seconds)
-		}
 		g.Rules = append(g.Rules, AlertingRule{
 			Alert:       r.Name,
 			Expr:        expr,
-			For:         hold,
-			Annotations: annotations,
+			For:         r.For,
+			Annotations: map[string]string{"summary": r.Summary},
 		})
 	}
 	return g, nil
@@ -282,32 +248,6 @@ func (r Rule) expand(values map[string]float64) (string, error) {
 	}
 	b.WriteString(r.Expr[last:])
 	return b.String(), nil
-}
-
-// promDuration writes seconds as a Prometheus duration in hours, minutes, seconds and
-// milliseconds, the finest unit Prometheus reads; it refuses seconds that are negative, not a
-// number or no whole number of milliseconds, and any past 2^53 milliseconds, where a float64 no
-// longer holds each whole number.
-func promDuration(seconds float64) (string, bool) {
-	ms := seconds * 1000
-	if !(ms >= 0 && ms < 1<<53) || ms != math.Trunc(ms) {
-		return "", false
-	}
-	left := int64(ms)
-	if left == 0 {
-		return "0s", true
-	}
-	var b strings.Builder
-	for _, u := range []struct {
-		name string
-		ms   int64
-	}{{"h", 3_600_000}, {"m", 60_000}, {"s", 1000}, {"ms", 1}} {
-		if n := left / u.ms; n > 0 {
-			b.WriteString(strconv.FormatInt(n, 10) + u.name)
-			left -= n * u.ms
-		}
-	}
-	return b.String(), true
 }
 
 type placeholder struct {

@@ -151,8 +151,9 @@ func TestAProbeWhoseRoleClaimTheListenerLostClaimsItAgain(t *testing.T) {
 // heartbeat holds no role claim until then, so the listener keeps its first role messages and
 // delivers them only at that claim, more than 60 s after their sends: the probe counts them
 // overdue, and envoy_probe_delivery_overdue fires though the listener delivered at once. The probe
-// runs with its production interval (15 s) and receipt bound (60 s); a gate in front of the
-// listener refuses the first registration of each session and forwards everything else.
+// runs with its production interval (15 s) and receipt bound (60 s) on the real clock; a gate in
+// front of the listener refuses the first registration of each session and forwards everything
+// else.
 func TestAProbeWhoseFirstRegistrationIsRefusedCountsNoMessageOverdue(t *testing.T) {
 	t.Parallel()
 	s := startStack(t, "probe-refused-first")
@@ -188,15 +189,9 @@ func TestAProbeWhoseFirstRegistrationIsRefusedCountsNoMessageOverdue(t *testing.
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 
-	options := s.probeOn(t, probeBinary(t, true), "ses_probe_refused_first", true)
+	options := s.probeOn(t, probeBinary(t, false), "ses_probe_refused_first", false)
 	options.listenerURL = "http://" + listener.Addr().String()
 	p := startProbe(t, options)
-	start := p.clock(t).Now
-	retries := p.armedBetween(t, "the retries of both refused registrations", start.Add(probe.DefaultInterval), start.Add(probe.DefaultReceiptBound), 2)
-	p.step(t, start.Add(probe.DefaultInterval))
-	for _, at := range retries {
-		p.step(t, at)
-	}
 	line := p.await(t, "the receipt of role 1", received(probe.PathRole, 1))
 	mu.Lock()
 	refusals := refused
@@ -225,8 +220,9 @@ func TestAProbeWhoseFirstRegistrationIsRefusedCountsNoMessageOverdue(t *testing.
 // next 90-second heartbeat holds no role claim until then, so the listener keeps its first role
 // messages and delivers them only at that claim, more than 60 s after their sends: the probe
 // counts them overdue, and envoy_probe_delivery_overdue fires though the listener delivered at
-// once. The probe runs with its production interval (15 s) and receipt bound (60 s); a gate in
-// front of the listener refuses the probe's first role claim and forwards everything else.
+// once. The probe runs with its production interval (15 s) and receipt bound (60 s) on the real
+// clock; a gate in front of the listener refuses the probe's first role claim and forwards
+// everything else.
 func TestAProbeWhoseFirstRoleClaimIsRefusedCountsNoMessageOverdue(t *testing.T) {
 	t.Parallel()
 	s := startStack(t, "probe-refused-claim")
@@ -262,13 +258,9 @@ func TestAProbeWhoseFirstRoleClaimIsRefusedCountsNoMessageOverdue(t *testing.T) 
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 
-	options := s.probeOn(t, probeBinary(t, true), "ses_probe_refused_claim", true)
+	options := s.probeOn(t, probeBinary(t, false), "ses_probe_refused_claim", false)
 	options.listenerURL = "http://" + listener.Addr().String()
 	p := startProbe(t, options)
-	start := p.clock(t).Now
-	retries := p.armedBetween(t, "the retry of the refused claim", start.Add(probe.DefaultInterval), start.Add(probe.DefaultReceiptBound), 1)
-	p.step(t, start.Add(probe.DefaultInterval))
-	p.step(t, retries[0])
 	line := p.await(t, "the receipt of role 1", received(probe.PathRole, 1))
 	mu.Lock()
 	refusals := refused

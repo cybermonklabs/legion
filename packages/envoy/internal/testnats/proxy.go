@@ -154,31 +154,11 @@ func (p *Proxy) RecordPublishes(prefix string) *RecordedPublishes {
 	return r
 }
 
-// DropPublishes keeps each publish whose subject begins with prefix as RecordPublishes does, and
-// drops it, so the server stores none of them and their senders read no answer, until Release.
-func (p *Proxy) DropPublishes(prefix string) *RecordedPublishes {
-	r := &RecordedPublishes{prefix: []byte(prefix), drop: true}
-	r.rule = &Withheld{proxy: p, publishes: r}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.withholds = append(slices.Clip(p.withholds), r.rule)
-	return r
-}
-
 type RecordedPublishes struct {
 	prefix []byte
-	drop   bool
-	rule   *Withheld
 
 	mu        sync.Mutex
 	publishes []Publish
-}
-
-// Release stops DropPublishes' dropping; publishes it already dropped stay dropped.
-func (r *RecordedPublishes) Release() {
-	if r.rule != nil {
-		r.rule.proxy.stopWithholding(r.rule)
-	}
 }
 
 type Publish struct {
@@ -1194,9 +1174,6 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) []
 		if w.publishes != nil {
 			if w.on(subject, s.to) {
 				w.publishes.keep(subject, body[:s.headers])
-				if w.publishes.drop {
-					crosses, decided = nil, true
-				}
 			}
 			continue
 		}

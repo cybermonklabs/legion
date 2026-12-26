@@ -197,40 +197,17 @@ export function placeInBoardCache(
 ): MoveReceipt {
   const touched: BoardCellAddress[] = [];
   const restores: (() => void)[] = [];
-  const cells = addressSet(scope).map((cell) => ({
-    cell,
-    pagesKey: boardPageQuery(scope.project, scope.filters, cell).queryKey,
-    countKey: boardCountQuery(scope.project, scope.filters, cell).queryKey,
-  }));
-  const home = new Map<string, string>();
-  for (const { cell, pagesKey } of cells) {
-    for (const card of cardsInPages(client.getQueryData<BoardPages>(pagesKey))) {
-      home.set(card.key, boardCellId(cell));
-    }
-  }
-  const prior = new Map(previous.map((issue) => [issue.key, issue]));
-  const inCell = (cell: BoardCellAddress, issue: IssueSummary) =>
-    issue.status === cell.status &&
-    (cell.lane === undefined || issuePriority(issue).level === cell.lane);
-  const stays = (issue: IssueSummary) => {
-    const was = prior.get(issue.key);
-    return (
-      was !== undefined &&
-      was.status === issue.status &&
-      issuePriority(was).level === issuePriority(issue).level
-    );
-  };
-  for (const { cell, pagesKey, countKey } of cells) {
-    const id = boardCellId(cell);
-    const belongs = (issue: IssueSummary) => {
-      const held = home.get(issue.key);
-      return held !== undefined && stays(issue) ? held === id : inCell(cell, issue);
-    };
+  for (const cell of addressSet(scope)) {
+    const belongs = (issue: IssueSummary) =>
+      issue.status === cell.status &&
+      (cell.lane === undefined || issuePriority(issue).level === cell.lane);
     const before = previous.filter(belongs);
     const after = next.filter(belongs);
     if (before.length === after.length && before.every((row, index) => row === after[index]))
       continue;
     touched.push(cell);
+    const pagesKey = boardPageQuery(scope.project, scope.filters, cell).queryKey;
+    const countKey = boardCountQuery(scope.project, scope.filters, cell).queryKey;
     const pages = client.getQueryData<BoardPages>(pagesKey);
     const count = client.getQueryData(countKey);
     const change = after.length - before.length;

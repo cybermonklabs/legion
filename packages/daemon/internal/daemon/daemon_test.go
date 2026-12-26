@@ -77,12 +77,7 @@ func testDSN(t *testing.T) string {
 	if clone, ok := testClones.Load(t); ok {
 		return clone.(string)
 	}
-	var clone string
-	if fixture := os.Getenv("LEGION_E2E_PARENT_WAITS_TEMPLATE"); fixture != "" {
-		clone = testpg.ClonePrepared(t, "legion_daemon_run", fixture)
-	} else {
-		clone = testpg.Clone(t, "legion_daemon_run")
-	}
+	clone := testpg.Clone(t, "legion_daemon_run")
 	testClones.Store(t, clone)
 	t.Cleanup(func() { testClones.Delete(t) })
 	return clone

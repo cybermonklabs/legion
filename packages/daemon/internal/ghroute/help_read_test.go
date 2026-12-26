@@ -17,17 +17,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+//nolint:paralleltest // it sets the package variable helpTimeout.
 func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
-	t.Parallel()
 	if _, err := os.ReadFile("/proc/self/cmdline"); err != nil {
 		t.Fatalf("/proc does not answer (%v): this row reads from it whether gh's helper is still running", err)
 	}
-	read := func(t *testing.T, parent context.Context, gh string, run func(context.Context, string, []string, []string) (string, error)) (<-chan error, context.CancelFunc) {
+	read := func(t *testing.T, parent context.Context, gh string) (<-chan error, context.CancelFunc) {
 		ctx, cancel := context.WithCancel(parent)
 		answered, ended := make(chan error, 1), make(chan struct{})
 		go func() {
 			defer close(ended)
-			_, err := run(ctx, gh, os.Environ(), []string{"pr"})
+			_, err := ReadHelp(ctx, gh, os.Environ(), []string{"pr"})
 			answered <- err
 		}()
 		t.Cleanup(func() {
@@ -37,7 +37,6 @@ func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
 		return answered, cancel
 	}
 	t.Run("a gh that never answers is stopped at the timeout", func(t *testing.T) {
-		t.Parallel()
 		dir := t.TempDir()
 		gh, ghPid := filepath.Join(dir, "gh"), filepath.Join(dir, "gh.pid")
 		const ghSeconds = "86398"
@@ -45,10 +44,11 @@ func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
 			t.Fatal(err)
 		}
 		ghroutetest.KillRecordedHelper(t, ghPid, ghSeconds)
+		timeout := helpTimeout
+		helpTimeout = 48 * time.Hour
+		t.Cleanup(func() { helpTimeout = timeout })
 		deadline := testwait.NewPassedDeadline()
-		answered, _ := read(t, deadline, gh, func(ctx context.Context, gh string, env, path []string) (string, error) {
-			return readHelp(ctx, gh, env, path, 48*time.Hour)
-		})
+		answered, _ := read(t, deadline, gh)
 		testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "gh to start", func() bool {
 			_, running := ghroutetest.RecordedHelper(ghPid, ghSeconds)
 			return running
@@ -60,15 +60,15 @@ func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
 		}
 	})
 	t.Run("a timeout that passed before gh started is said as the timeout", func(t *testing.T) {
-		t.Parallel()
 		dir := t.TempDir()
 		gh, ran := filepath.Join(dir, "gh"), filepath.Join(dir, "ran")
 		if err := execfile.Write(gh, []byte("#!/bin/sh\n: >"+shellprefix.Literal(ran)+"\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		answered, _ := read(t, context.Background(), gh, func(ctx context.Context, gh string, env, path []string) (string, error) {
-			return readHelp(ctx, gh, env, path, 0)
-		})
+		timeout := helpTimeout
+		helpTimeout = 0
+		t.Cleanup(func() { helpTimeout = timeout })
+		answered, _ := read(t, context.Background(), gh)
 		err := testwait.Receive(t, "the help read whose timeout has passed to end", answered)
 		if want := "gh did not answer its help within 0s: the time passed before gh started"; err == nil || err.Error() != want {
 			t.Fatalf("ReadHelp under a timeout that passed before gh started = %v; want %q", err, want)
@@ -78,7 +78,6 @@ func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
 		}
 	})
 	t.Run("the stop reaches the helper gh started", func(t *testing.T) {
-		t.Parallel()
 		dir := t.TempDir()
 		gh, ghPid, helperPid := filepath.Join(dir, "gh"), filepath.Join(dir, "gh.pid"), filepath.Join(dir, "helper.pid")
 		const ghSeconds, helperSeconds = "86400", "86399"
@@ -88,7 +87,7 @@ func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
 		}
 		ghroutetest.KillRecordedHelper(t, helperPid, helperSeconds)
 		ghroutetest.KillRecordedHelper(t, ghPid, ghSeconds)
-		answered, stop := read(t, context.Background(), gh, ReadHelp)
+		answered, stop := read(t, context.Background(), gh)
 		var pid int
 		testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "gh to record the helper it starts", func() bool {
 			var running bool

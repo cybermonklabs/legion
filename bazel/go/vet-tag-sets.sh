@@ -6,7 +6,7 @@ shift 3
 if [ "$goarch" = host ]; then
   goarch=$(go env GOARCH)
 fi
-actual=$(python3 "$(dirname "$0")/go_build_tags.py" . "$goos" "$goarch")
+actual=$(python3 "$(dirname "$0")/../../.github/scripts/go_build_tags.py" . "$goos" "$goarch")
 expected=$(printf -- '-tags=%s\n' "$@")
 if [ "$actual" != "$expected" ]; then
   {
