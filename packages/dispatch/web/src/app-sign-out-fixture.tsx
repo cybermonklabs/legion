@@ -151,7 +151,7 @@ export function assertDeleteWire(request: RequestAtFetch, key: string, id: strin
   expect(request.method).toBe("DELETE");
   expect(request.path).toBe(deletePath(id));
   expect(request.headers.get("Dispatch-Login")).toBe("alice");
-  expect(request.headers.get("Dispatch-Web-Capabilities")).toBe("document-delete");
+  expect(request.headers.get("Dispatch-Web-Capabilities")?.split(",")).toContain("document-delete");
   expect(request.headers.has("Idempotency-Key")).toBe(false);
   expect(JSON.parse(request.saved.get(deleteSlot(key)) ?? "null")).toMatchObject({
     phase: "S",

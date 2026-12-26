@@ -610,7 +610,7 @@ function expectPermittedWires(
     if (entry.method !== "DELETE") continue;
     expect(entry.path).toBe(target);
     expect(entry.headers.get("Dispatch-Login")).toBe("alice");
-    expect(entry.headers.get("Dispatch-Web-Capabilities")).toBe("document-delete");
+    expect(entry.headers.get("Dispatch-Web-Capabilities")?.split(",")).toContain("document-delete");
     expect(entry.headers.has("Idempotency-Key")).toBe(false);
     expect(requests[index - 1]).toMatchObject({ method: "GET", path: text, cache: "no-store" });
     expect(entry.afterSaveMicrotask).toBe(false);

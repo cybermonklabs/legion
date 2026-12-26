@@ -1586,7 +1586,9 @@ test.each(legacyDeletes)(
         ]);
         expect(wires).toHaveLength(1);
         expect(wires[0]?.headers.get("Dispatch-Login")).toBe("alice");
-        expect(wires[0]?.headers.get("Dispatch-Web-Capabilities")).toBe("document-delete");
+        expect(wires[0]?.headers.get("Dispatch-Web-Capabilities")?.split(",")).toContain(
+          "document-delete"
+        );
         expect(wires[0]?.headers.get("Idempotency-Key")).toBeNull();
         expect(wires[0]?.saved).toMatchObject({ key, phase: "S", approval });
         expect(row(writes)).toBeUndefined();

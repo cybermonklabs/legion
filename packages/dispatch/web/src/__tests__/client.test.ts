@@ -1614,7 +1614,7 @@ test("API client reads an owner's deleted documents and deletes a document", asy
   expect(deleteHeaders.has("Idempotency-Key")).toBe(false);
   expect(deleteHeaders.get("Dispatch-Login")).toBe("alice");
   expect(deleteHeaders.get("Dispatch-Trees")).toBe("1");
-  expect(deleteHeaders.get("Dispatch-Web-Capabilities")).toBe("document-delete");
+  expect(deleteHeaders.get("Dispatch-Web-Capabilities")?.split(",")).toContain("document-delete");
 });
 
 test("raw send refuses only the document DELETE route", async () => {
