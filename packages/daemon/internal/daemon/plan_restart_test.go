@@ -626,7 +626,7 @@ func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.
 			r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}),
 				issues, config.Project{DefaultSteps: steps})
 			if held {
-				r.restartWith(func() { r.cfg.AdmissionCap = 1 })
+				r.restartWith(func() { r.cfg.AdmissionCap = 2 })
 				r.waitBoots(2)
 			}
 			r.givePlan("implementer", "reviewer")
