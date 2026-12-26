@@ -324,6 +324,7 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 			if p := h.pending(); p.ID != resent || p.ConfirmedAt.IsZero() || p.MarkedBy != marked {
 				t.Fatalf("pending once the turn started = %+v, want %s confirmed under the mark of %s's send %s", p, resent, marking, marked)
 			}
+			before := h.pending()
 
 			if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: resent, Error: "Agent is busy", Replayed: true,
 				ConnSequence: gated.Sequence(), SendID: marked}); err != nil {
@@ -331,11 +332,11 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 			}
 
 			p := h.pending()
-			if p.ID != resent || p.ConfirmedAt.IsZero() {
+			if p.ID != resent || !p.ConfirmedAt.Equal(before.ConfirmedAt) {
 				t.Fatalf("pending after the replayed refusal = %+v, want %s still confirmed by the turn working it", p, resent)
 			}
-			if !p.DeliveredAt.IsZero() || p.MarkedBy != "" {
-				t.Fatalf("pending after the replayed refusal = %+v, want %s's mark cleared: the refusal names the prompt that set it", p, marking)
+			if !p.DeliveredAt.Equal(before.DeliveredAt) || p.MarkedBy != before.MarkedBy {
+				t.Fatalf("pending after the replayed refusal = %+v, want the pre-refusal mark unchanged from %+v", p, before)
 			}
 			gated.release <- struct{}{}
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)

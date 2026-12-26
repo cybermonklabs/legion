@@ -111,7 +111,7 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 	}
 	if contract-1 < resumeInCWD {
 		t.Fatalf("D-1 is %d, below the task-branch adoption contract %d: the runtime refuses a Resume into a pod on another image that records it (resumeDirectoryUnknown), "+
-			"so older-contract and operator-resume would start a fresh agent in place of their Resume", contract-1, resumeInCWD)
+			"so older-contract would start a fresh agent in place of its Resume", contract-1, resumeInCWD)
 	}
 	bun, err := exec.LookPath("bun")
 	if err != nil {
@@ -734,7 +734,7 @@ func (r *contractProofRow) quietAfterFailure() {
 		settled := false
 		if response.StatusCode == http.StatusOK && json.NewDecoder(response.Body).Decode(&listed) == nil && len(listed.Claims) == 1 {
 			held := listed.Claims[0]
-			settled = held.Pending == nil && (held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle))
+			settled = held.Pending == nil && (claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil))
 		}
 		switch {
 		case !settled:
@@ -798,7 +798,7 @@ func (r *contractProofRow) settle(token claim.Token) api.OperatorClaim {
 		held, found = r.claim(token)
 		switch {
 		case !found || held.Pending != nil ||
-			(held.State != string(supervise.StateReady) && held.State != string(supervise.StateIdle)):
+			(!claimHeldIn(held, supervise.StateReady, nil) && !claimHeldIn(held, supervise.StateIdle, nil)):
 			since = time.Time{}
 		case since.IsZero():
 			since = time.Now()

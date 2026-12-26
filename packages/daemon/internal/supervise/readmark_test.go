@@ -326,14 +326,15 @@ func TestAStaleRefusalLeavesARunningTurnsRun(t *testing.T) {
 	if p := h.pending(); p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending after the re-send's turn started = %+v, want it confirmed", p)
 	}
+	before := h.pending()
 
 	if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: "the model provider refused the request",
 		SendID: first.SendID}); err != nil {
 		t.Fatal(err)
 	}
 
-	if p := h.pending(); p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
-		t.Fatalf("pending after the stale refusal = %+v, want the running turn's confirmation kept and the given-up prompt's mark gone", p)
+	if p := h.pending(); !p.ConfirmedAt.Equal(before.ConfirmedAt) || !p.DeliveredAt.Equal(before.DeliveredAt) || p.MarkedBy != before.MarkedBy {
+		t.Fatalf("pending after the stale refusal = %+v, want the running turn's confirmation and pre-refusal mark unchanged from %+v", p, before)
 	}
 	if run := h.claim().ServingRun(); run != 7 {
 		t.Fatalf("the claim serves run %d, want the running turn's 7", run)

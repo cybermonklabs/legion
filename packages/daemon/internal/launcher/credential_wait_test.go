@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -196,6 +197,65 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 			t.Fatalf("the start = %+v, want it started on the configured directory's credential", got)
 		}
 	})
+}
+
+func TestCredentialRefreshUpdatesOnlyTheConfiguredGitHubDirectory(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	configured := filepath.Join(root, "tester", "gh")
+	sibling := filepath.Join(root, "reviewer", "gh")
+	writeHosts(t, configured, "ghs_before_refresh", "review")
+	writeHosts(t, sibling, "ghs_sibling", "review")
+	before := filesUnder(t, sibling)
+	g := newSessionRig(t, Config{GHDir: configured})
+	refresh := shimwire.LauncherRefreshGitHub{ID: "refresh-configured", GH: map[string]string{
+		"sjawhar/hosts.yml":  ghconfig.Hosts("ghs_after_refresh"),
+		"sjawhar/config.yml": "git_protocol: https\n",
+	}}
+	if answer, ok := g.answer(refresh).(shimwire.LauncherRefreshGitHubResult); !ok || !answer.OK || answer.ID != refresh.ID {
+		t.Fatalf("credential refresh = %+v, want the configured directory updated", answer)
+	}
+	if token, err := ghconfig.DirToken(filepath.Join(configured, "sjawhar")); err != nil || token != "ghs_after_refresh" {
+		t.Fatalf("the configured directory's token = %q, %v, want the refreshed credential", token, err)
+	}
+	if config, err := os.ReadFile(filepath.Join(configured, "sjawhar", "config.yml")); err != nil || string(config) != "git_protocol: https\n" {
+		t.Fatalf("the configured directory's config.yml = %q, %v, want the refreshed configuration", config, err)
+	}
+	if after := filesUnder(t, sibling); !maps.Equal(after, before) {
+		t.Fatal("the configured directory's credential refresh changed its sibling's files")
+	}
+	marker := filepath.Join(t.TempDir(), "started")
+	start := g.childStart(1, marker, nil)
+	start.Env = append(start.Env, "LEGION_GH_OWNERS_DIR="+sibling)
+	start.GitHubCredential = credentialFor("ghs_after_refresh", 10*time.Second)
+	if answer := g.start(start); !answer.OK {
+		t.Fatalf("the start gated on the configured directory's refreshed credential = %+v, want it started", answer)
+	}
+	published(t, marker)
+	g.stop(1)
+}
+
+//nolint:paralleltest // it changes the process's working directory to a credential-root decoy.
+func TestCredentialRefreshWithoutAKnownRootRefusesACWDDecoy(t *testing.T) {
+	t.Chdir(t.TempDir())
+	decoy := filepath.Join("tester", RoleGHDir)
+	writeHosts(t, decoy, "ghs_decoy", "review")
+	before := filesUnder(t, decoy)
+	m := &manager{role: "tester"}
+	refresh := shimwire.LauncherRefreshGitHub{ID: "refresh-without-root", GH: map[string]string{
+		"sjawhar/hosts.yml": ghconfig.Hosts("ghs_after_refresh"),
+	}}
+	answer := m.refreshGitHub(refresh)
+	if answer.OK || answer.Error == "" || answer.ID != refresh.ID {
+		t.Fatalf("credential refresh = %+v, want refusal without a known root", answer)
+	}
+	if after := filesUnder(t, decoy); !maps.Equal(after, before) {
+		t.Fatal("a credential refresh without a known root changed the working directory's decoy")
+	}
+	refresh.ID, refresh.GH = "empty-refresh-without-root", nil
+	if answer := m.refreshGitHub(refresh); !answer.OK || answer.ID != refresh.ID {
+		t.Fatalf("empty credential refresh = %+v, want a no-op", answer)
+	}
 }
 
 func TestAStopEndsTheWaitOfItsGenerationsStartForItsCredential(t *testing.T) {

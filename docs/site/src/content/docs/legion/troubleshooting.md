@@ -1797,6 +1797,21 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   out failed, or waited out the probe interval after a refused claim write: no prompt went out, and
   the task is sent at a later sweep once the store takes the write. A daemon started after a send reads
   the send from that record, so it counts the send's first answer and no repeat of it.
+
+- **A delayed answer has not raised the task's failure notice.**
+  Read `pending_task_deliveries.answered_failures` for the claim and the current `delivery_id`.
+  Its JSON holds `delivery`, `failures`, `told` and `sends`; each send holds `request`, `generation` and an optional `answered`.
+  A missing `answered` means unresolved.
+  Every unresolved send of the current delivery and claim generation remains eligible after newer attempts and a daemon restart; only answered history is capped at 32, in answer-consumption order.
+  The send's generation is the claim's launch generation, not the workflow generation stored on the delivery.
+  A known older first refusal or no-turn result counts once without clearing a newer send's mark or changing its original turn-wait deadline.
+  A busy first answer consumes the identity without raising `failures`; a repeated answer changes nothing.
+  Replies with no retained identity cannot raise the count.
+  Correlate `claim`, `delivery` and `send` in the surrounding log lines, including `supervise: the answer repeats one this daemon read already for the same send; it changes nothing`.
+  The claim API's `pending.sendFailures` is not this answered-failure count.
+  If the answer's write failed, the documented claim-write failure and refused-write diagnostics still apply: without a replay, an answer can remain uncounted.
+  Retaining unresolved sends does not recover such an answer, and a rollback to an earlier daemon can again discard unresolved identities.
+
 - **`supervise: the process speaks another plugin contract, so this daemon refuses its every legion
   call; the task waits for the process the refresh lane's relaunch starts`** (INFO) names, once per
   held task, a delivery the stale-plugin gate holds until the refresh lane relaunches the process

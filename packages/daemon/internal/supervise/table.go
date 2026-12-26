@@ -1139,8 +1139,8 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 func (m *Machine) takeAck(ev Event) *Delivery {
 	m.helloDuringSend, m.heldSend, m.unansweredPrompt = false, "", unansweredSend{}
 	p := m.claim.Pending
-	m.awaitResult(p.ID)
 	if a, ok := ev.(PromptAcked); ok {
+		m.awaitResult(p.ID, a.SendID)
 		m.notePrompt(p.ID, a.SendID, true)
 	}
 	return p
@@ -1159,6 +1159,10 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) (err error) {
 func refused(m *Machine, ctx context.Context, ev Event) (err error) {
 	r := ev.(PromptRefused)
 	defer m.readRefusedEarly(ctx, m.takeRefusedEarly(r.SendID), &err)
+	a, repeat := m.answerOf(r.DeliveryID, r.SendID)
+	if repeat {
+		return nil
+	}
 	held := m.heldSend == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
 	m.heldSend = ""
 	if held {
@@ -1181,6 +1185,9 @@ func refused(m *Machine, ctx context.Context, ev Event) (err error) {
 		m.doubtConfirmation(p.ID, doubtEventUnanswered)
 	case !m.awaitsResult():
 		cleared, handshakeMoved = m.takeBackConfirmation(p)
+		if at := m.issuedAt(p.ID, p.MarkedBy); at >= 0 && m.issued[at].Answered {
+			m.clearReadMark(p)
+		}
 		untold = m.untellBy(p.ID)
 		m.disownTurn()
 	}
@@ -1224,14 +1231,10 @@ func refused(m *Machine, ctx context.Context, ev Event) (err error) {
 		}
 		return nil
 	}
-	a, repeat := m.answerOf(r.DeliveryID, r.SendID)
 	a.failed = outcome != runtime.OutcomeAgentBusy
 	var turn error
 	if !a.failed {
 		turn = m.recordBusyTurn(ctx)
-	}
-	if repeat {
-		return turn
 	}
 	return errors.Join(turn, m.settleAnswer(ctx, a))
 }
@@ -1367,6 +1370,10 @@ func refusedUnprompted(m *Machine, ctx context.Context, ev Event) error {
 	}
 	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
 	a.failed = outcome != runtime.OutcomeAgentBusy
+	if m.answerAccountingOnly(a) {
+		a.why = "refused: " + r.Error
+		return m.settleAnswer(ctx, a)
+	}
 	if done, err := refusedElsewhere(m, ctx, r, a, outcome); done {
 		return err
 	}
@@ -1385,6 +1392,10 @@ func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 	}
 	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
 	a.failed = outcome != runtime.OutcomeAgentBusy
+	if m.answerAccountingOnly(a) {
+		a.why = "refused: " + r.Error
+		return m.settleAnswer(ctx, a)
+	}
 	m.noteSendAnswered(a, m.answersAnEarlierSend(r) || m.readSend(r))
 	if done, err := refusedElsewhere(m, ctx, r, a, outcome); done {
 		return err
@@ -1602,6 +1613,10 @@ func (m *Machine) noTurnResulted(ctx context.Context, r StreamPromptResult) erro
 	}
 	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
 	a.failed = outcome != runtime.OutcomeAgentBusy
+	if m.answerAccountingOnly(a) {
+		a.why = r.Error
+		return m.settleAnswer(ctx, a)
+	}
 	m.noteSendAnswered(a, false)
 	if m.unansweredPrompt.delivery == r.DeliveryID {
 		m.unansweredPrompt = unansweredSend{}
