@@ -231,6 +231,10 @@ TOOLS = {
     "squawk": struct(path = ["//bazel/tools:squawk"]),
     "tar": struct(path = ["@tar//:tar"]),
     "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
+    "unzip": struct(
+        path = ["//bazel/tools:unzip"],
+        files = {"LEGION_UNZIP_BUSYBOX": "@prepush_strace_source//:busybox"},
+    ),
     "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),
     "watchman": struct(path = ["//bazel/tools:watchman"]),
     "weed": struct(path = ["//bazel/seaweedfs:weed"]),

@@ -283,6 +283,7 @@ tool_harness_test(
     tools = [
         "jq",
         "tar",
+        "unzip",
     ],
 )
 
@@ -301,6 +302,7 @@ tool_harness_test(
     tools = [
         "jq",
         "tar",
+        "unzip",
     ],
 )
 
