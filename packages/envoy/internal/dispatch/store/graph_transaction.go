@@ -74,8 +74,8 @@ const (
 // or dropped since the process started is read as it is. Every group is IMMEDIATE from that
 // statement on, so the events a flushed trigger queues in another group fire at that trigger's
 // statement end, still before the seal. The head update comes first, so the flush also fires any
-// deferred work the update queues. The read starts from the few deferrable triggers, not from
-// pg_constraint, which holds a row for every key, check and not-null constraint of the schema.
+// deferred work the update queues. The read collects distinct constraint OIDs from the
+// deferrable triggers before looking up their constraints.
 const (
 	graphOpenStatement  = `select public.graph_tx_open($1::jsonb, $2::text[], $3::text[], $4::text[], $5::text[])::text`
 	graphLockStatement  = `select public.graph_tx_lock_nodes($1::text[], $2::text[])`
@@ -110,10 +110,11 @@ begin
 	from (
 		select distinct n.nspname::pg_catalog.text collate pg_catalog."C" as schema_name,
 			c.conname::pg_catalog.text collate pg_catalog."C" as constraint_name
-		from pg_catalog.pg_trigger t
-		join pg_catalog.pg_constraint c on c.oid = t.tgconstraint
+		from pg_catalog.pg_constraint c
 		join pg_catalog.pg_namespace n on n.oid = c.connamespace
-		where t.tgdeferrable
+		where c.oid = any (array(
+			select distinct t.tgconstraint from pg_catalog.pg_trigger t where t.tgdeferrable
+		))
 			and not pg_catalog.pg_is_other_temp_schema(n.oid)
 			and not (n.nspname = 'public' and c.conname = 'graph_transactions_close')
 	) g;
