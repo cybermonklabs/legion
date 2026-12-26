@@ -3408,3 +3408,49 @@ test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"]
     }
   }
 );
+
+// Opening a Change box loads that box's data. The issue's every-ask read belongs to the reader
+// reaching for the margin's own list, which this row proves still happens on the Comments tab.
+test("opening a Change box in the margin reads no ask the box does not draw", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, [
+    askRow(unanchoredAsk),
+  ]);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
+  const getAsk = answerAskThreads(unanchoredAsk);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([askRow(unanchoredAsk)]);
+  const everyAskReads = () =>
+    listIssueAsks.mock.calls.filter(
+      ([, state, document]) => state === "all" && document === undefined
+    );
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const card = await marginAskCard(unanchoredAsk.id, "needs-you");
+    await user.click(within(card).getByRole("radio", { name: "Ship" }));
+    expect(everyAskReads(), "a press inside a card read the issue's every ask").toEqual([]);
+
+    await user.click(
+      within(screen.getByTestId("margin-sheet")).getByRole("tab", { name: "Comments" })
+    );
+    await waitFor(() => expect(everyAskReads()).toHaveLength(1));
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    getIssue.mockRestore();
+    listIssueAsks.mockRestore();
+  }
+});
