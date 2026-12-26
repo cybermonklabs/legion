@@ -9,6 +9,7 @@ import type {
   AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
+  type AgentStreamBackgroundJob,
   agentStreamDeliveredHeading,
   compareAgentStreamHistoryPosition,
   completedShellOutput,
@@ -16,6 +17,7 @@ import {
   isAgentStreamEventId,
   isAgentStreamHistoryTie,
   isAgentStreamPiCardId,
+  readAgentStreamBackgroundJob,
   readAgentStreamDeliveredMessage,
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
@@ -325,6 +327,7 @@ export interface AgentEventData {
   readonly source: string;
   readonly body: string;
   readonly code: boolean;
+  readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
 }
 
 function fencedCardWords(text: string): string | undefined {
@@ -374,7 +377,18 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
       const words = body === "" ? rest : [fenced ?? body, ...rest];
       data = { body: words.join("\n"), code: fenced !== undefined, source: heading };
     } else {
-      data = { body: rest.join("\n"), code: false, source: first || "Conversation event:" };
+      const backgroundJobs =
+        message.id.startsWith("e:omp:") &&
+        first === "Oh My Pi background result:" &&
+        Array.isArray(message.backgroundJobs)
+          ? message.backgroundJobs.flatMap((job) => readAgentStreamBackgroundJob(job) ?? [])
+          : undefined;
+      data = {
+        body: rest.join("\n"),
+        code: false,
+        source: first || "Conversation event:",
+        ...(backgroundJobs === undefined ? {} : { backgroundJobs }),
+      };
     }
   }
   return [{ data, name: AGENT_EVENT_PART, type: "data" }];

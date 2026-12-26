@@ -29,6 +29,7 @@ import {
   isTypableCommandName,
 } from "@legion/contracts";
 import { actorName } from "@legion/contracts/actor-label";
+import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
@@ -64,6 +65,7 @@ export interface AgentStreamEvent {
   readonly id: string;
   readonly timestamp: number | undefined;
   readonly origin: string;
+  readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
   readonly content?: unknown;
 }
 
@@ -92,6 +94,7 @@ interface HostMessage {
   readonly details?: unknown;
   readonly id?: unknown;
   readonly origin?: unknown;
+  readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
   readonly delivered?: unknown;
 }
 
@@ -340,6 +343,7 @@ function detachedEvent(host: HostMessage): HostMessage {
     id: host.id,
     origin: host.origin,
     timestamp: host.timestamp,
+    ...(host.backgroundJobs === undefined ? {} : { backgroundJobs: host.backgroundJobs }),
     content: kept,
   };
 }
@@ -636,7 +640,14 @@ function frameFor(
         ...(blocks?.rest ?? []),
       ];
     }
-    return fillEventParts(parts, texts, room) ? frame : undefined;
+    if (!fillEventParts(parts, texts, room)) return undefined;
+    const jobs = message.role === "event" ? message.host.backgroundJobs : undefined;
+    if (jobs === undefined) return frame;
+    const withJobs = { ...frame, message: { ...frame.message, backgroundJobs: jobs } };
+    if (jsonBytes(withJobs) <= budget) return withJobs;
+    const summaries = jobs.map(({ command: _command, ...job }) => job);
+    const withoutCommands = { ...frame, message: { ...frame.message, backgroundJobs: summaries } };
+    return jsonBytes(withoutCommands) <= budget ? withoutCommands : frame;
   }
   return {
     kind: "message",
@@ -1254,6 +1265,20 @@ export class AgentStreamPublisher {
       inTranscript.add(key);
       drafts.delete(key);
       const held = this.#history.get(key);
+      const jobs = message.role === "event" ? message.host.backgroundJobs : undefined;
+      const keptJobs = held?.message.host.backgroundJobs;
+      if (
+        held !== undefined &&
+        keptJobs !== undefined &&
+        jobs?.some(
+          ({ command }, index) => command !== undefined && keptJobs[index]?.command === undefined
+        )
+      ) {
+        this.#history.set(key, {
+          ...held,
+          message: { ...held.message, host: { ...held.message.host, backgroundJobs: jobs } },
+        });
+      }
       if (held !== undefined && held.seq <= this.#observedThrough) {
         order.count({ at: placed.get(key) ?? held.at, key });
         continue;

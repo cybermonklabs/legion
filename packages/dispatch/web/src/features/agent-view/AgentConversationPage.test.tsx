@@ -1610,6 +1610,99 @@ test("runtime events and Pi cards name their senders and keep their full folded 
   expect(bodyOf(longRow).textContent).toBe(longPreview);
 });
 
+test.each(["live", "on replay", "in earlier turns"])(
+  "Oh My Pi background results remain compact %s",
+  async (where) => {
+    const source = "Oh My Pi background result:";
+    const originalCommand = `printf 'build output %s' '${"x".repeat(420)}'`;
+    const body = [
+      "<system-notice>",
+      "3 background jobs have completed. Resume your work using the results below.",
+      "",
+      `── Job bg_9 (${originalCommand.slice(0, 200)}…${originalCommand.slice(-200)}) ──`,
+      "build output",
+      "── Job bg_10 (printf 'build error'; exit 7) ──",
+      "build error",
+      "Command exited with code 7",
+      "── Job bg_11 ──",
+      "last result",
+      "</system-notice>",
+    ].join("\n");
+    const base = userFrame(1, 101, "");
+    const result = {
+      ...base,
+      message: {
+        ...base.message,
+        backgroundJobs: [
+          {
+            command: originalCommand,
+            durationMs: 8_712,
+            jobId: "bg_9",
+            status: "completed",
+            toolName: "bash",
+          },
+          { jobId: "bg_10", status: "failed", toolName: "bash" },
+          { jobId: "bg_11" },
+        ] as const,
+        id: "e:omp:result",
+        parts: [
+          { text: source, type: "text" as const },
+          { text: body, type: "text" as const },
+        ],
+      },
+    };
+    const pasted = userFrame(2, 102, `${source}\n${body}`);
+    const user = userEvent.setup();
+    if (where === "live") {
+      answeringView([pasted]).frame(result);
+    } else if (where === "on replay") {
+      answeringView([result, pasted]);
+    } else {
+      const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+        frames: [result],
+        kind: "history",
+        session_id: SESSION,
+        v: 1,
+      });
+      spies.push(read);
+      answeringView();
+      const socket = sockets.latest();
+      act(() =>
+        socket.receive({
+          type: "agent",
+          sub: agentSubscription(socket),
+          event: "replay",
+          data: { earlier: "before pasted", frames: [pasted], session_id: SESSION, v: 1 },
+        })
+      );
+      await user.click(await screen.findByRole("button", { name: "Load earlier turns" }));
+      expect(read.mock.calls.map((call) => call[1])).toEqual(["before pasted"]);
+    }
+
+    const row = await screen.findByTestId("agent-message-event");
+    const chat = screen.getByTestId("agent-message-user");
+    expect(row.compareDocumentPosition(chat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(chat.textContent).toContain("Command exited with code 7");
+    expect(within(chat).queryByRole("button", { name: /Background job/ })).toBeNull();
+    expect(within(row).getByTestId("agent-event-source").textContent).toBe(source);
+    const toggle = within(row).getByRole("button", {
+      name: /Background job completed \[bash\] bg_9 \(8\.7s\).*Background job failed \[bash\] bg_10.*Background job result bg_11/,
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(row.textContent).not.toContain("printf");
+    expect(row.textContent).not.toContain("<system-notice>");
+    const detail = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+    expect(detail).not.toBeVisible();
+
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(detail).toBeVisible();
+    await waitFor(() => expect(within(row).getByTestId("agent-event-body").textContent).toBe(body));
+    expect(within(row).getByText(originalCommand)).toBeVisible();
+  }
+);
+
 test("the live thread keeps the transcript's order when it merges stored messages", async () => {
   const at = Date.parse("2026-09-27T21:16:15.120Z");
   const first = userFrame(1, at, "Context first");

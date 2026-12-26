@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
+import { until } from "@legion/test-fixtures/wait";
 import {
   DISPATCH_FIRST_ENTRY,
   journalMessageFingerprint,
@@ -82,6 +83,161 @@ for (const [customType, origin] of [
     );
   });
 }
+
+test("native async results carry recorded jobs and their original words to the stream", async () => {
+  const timestamp = "2026-12-04T07:30:00.000Z";
+  const at = Date.parse(timestamp);
+  const prefix = `printf '%s' '${"x".repeat(420)}`;
+  const firstCommand = `${prefix} first'; printf ready`;
+  const secondCommand = `${prefix} second'; exit 7`;
+  const unrelatedCommand = `${prefix} unrelated'; exit 8`;
+  const label = `${prefix.slice(0, 117)}...`;
+  const clipped = (command: string) => `${command.slice(0, 200)}…${command.slice(-200)}`;
+  const content = [
+    "<system-notice>",
+    "2 background jobs have completed. Resume your work using the results below.",
+    "",
+    `── Job bg_9 (${clipped(firstCommand)}) ──`,
+    "ready",
+    `── Job bg_10 (${clipped(secondCommand)}) ──`,
+    "Command exited with code 7",
+    "</system-notice>",
+  ].join("\n");
+  const native = {
+    attribution: "agent",
+    content,
+    customType: "async-result",
+    details: {
+      jobs: [
+        { durationMs: 8_700, jobId: "bg_9", label, status: "completed", type: "bash" },
+        { jobId: "bg_10", label, status: "failed", type: "bash" },
+      ],
+      meta: { source: { type: "report", value: "background job delivery" } },
+    },
+    display: true,
+    id: "native",
+    timestamp,
+    type: "custom_message",
+  };
+  const noDetails = { ...native, details: undefined, id: "no-details" };
+  const calls = {
+    id: "launch",
+    message: {
+      content: [firstCommand, secondCommand, unrelatedCommand].map((command, index) => ({
+        arguments: { async: true, command },
+        id: `call-${index + 1}`,
+        name: "bash",
+        type: "toolCall",
+      })),
+      role: "assistant",
+      timestamp: at - 10_000,
+    },
+    type: "message",
+  };
+  const starts = [
+    ["bg_10", "call-2"],
+    ["bg_9", "call-1"],
+    ["bg_other", "call-3"],
+  ].map(([jobId, toolCallId], index) => ({
+    id: `start-${jobId}`,
+    message: {
+      content: [{ text: `Background job ${jobId} started.`, type: "text" }],
+      details: { async: { jobId, state: "running", type: "bash" } },
+      role: "toolResult",
+      timestamp: at - 9_000 + index,
+      toolCallId,
+      toolName: "bash",
+    },
+    type: "message",
+  }));
+  const pasted = {
+    id: "pasted",
+    message: { content, role: "user", timestamp: Date.parse(timestamp) + 2 },
+    type: "message",
+  };
+  const subject = "agentstream.s1.frames";
+  const published: unknown[] = [];
+  const publisher = new AgentStreamPublisher({
+    journalOrder: true,
+    now: () => Date.parse(timestamp) + 3,
+    publish: (_subject, payload) => published.push(JSON.parse(payload)),
+  });
+  publisher.noteViewer();
+  const launch = [calls, ...starts];
+  const branch = [...launch, native, noDetails, pasted];
+  const projection = keptBranchProjection(() => undefined);
+  const previous = projection.messages(launch, 0, () => undefined).length;
+  for (const message of projection.messages(branch, 0, () => undefined).slice(previous)) {
+    publisher.record(subject, message, false);
+  }
+
+  const expected = [
+    expect.objectContaining({
+      kind: "message",
+      message: expect.objectContaining({
+        backgroundJobs: [
+          {
+            command: firstCommand,
+            durationMs: 8_700,
+            jobId: "bg_9",
+            status: "completed",
+            toolName: "bash",
+          },
+          { command: secondCommand, jobId: "bg_10", status: "failed", toolName: "bash" },
+        ],
+        id: "e:omp:native",
+        parts: [
+          { text: "Oh My Pi background result:", type: "text" },
+          { text: content, type: "text" },
+        ],
+      }),
+    }),
+    expect.objectContaining({
+      kind: "message",
+      message: expect.objectContaining({ backgroundJobs: [], id: "e:omp:no-details" }),
+    }),
+    expect.objectContaining({
+      kind: "message",
+      message: expect.not.objectContaining({ backgroundJobs: expect.anything() }),
+    }),
+  ];
+  expect(published).toEqual(expected);
+  expect(publisher.replay("s1").frames).toEqual(expected);
+
+  for (const retainResult of [true, false]) {
+    const restored = new AgentStreamPublisher({
+      journalOrder: true,
+      now: () => at + 3,
+      publish: () => undefined,
+    });
+    const recent = retainResult ? [native, noDetails, pasted] : [pasted];
+    const whole = keptBranchProjection(() => undefined);
+    restored.attachHistory(
+      "s1",
+      {
+        read: () => ({
+          messages: whole.messages(branch, 0, () => undefined),
+          withMessageBodies: (use) => use(async (message) => message),
+        }),
+      },
+      () => true
+    );
+    restored.restore(transcriptMessages(branch, recent).messages, undefined, () =>
+      whole.read(branch, 0, () => undefined)
+    );
+    restored.noteViewer();
+    await until("the whole journal to arm replay", () => restored.watched);
+    const replay = restored.replay("s1");
+    if (retainResult) {
+      expect(replay.frames).toEqual(expected);
+    } else {
+      expect(replay.frames).toEqual([expected[2]]);
+      if (typeof replay.earlier !== "string") throw new Error("Expected a page of earlier turns");
+      const earlier = await restored.history("s1", replay.earlier);
+      expect(earlier?.frames).toContainEqual(expected[0]);
+    }
+  }
+});
 
 test("a user turn the transcript holds with no time reaches the live view a millisecond after the row before it", () => {
   const daemonTurn = { content: "Go on.", role: "user" };
