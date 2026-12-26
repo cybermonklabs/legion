@@ -63,6 +63,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - When changing Bun or a pinned release tool, update its version and digest together.
 
+- A change that moves the jj pin, the `jj` or `jj-aarch64` row of `.github/ci-tools.yaml`, keeps the row's `signer_workflow` and `source_ref` and commits each archive's attestation bundle as `.github/ci-tools-attestations/sha256-<archive sha256>.jsonl`:
+  the `ci` job's Bazel test `//:jj_pin_attestation` verifies each moved archive offline against that bundle, held to that workflow and ref, and refuses an archive with no bundle, naming the command that writes it.
+  The check reads `.github/ci-tools-attestations/trusted-root.jsonl` from the base commit, so a change to that root lands in a pull request of its own, before the one that moves the pin.
+  The check also refuses a pull request that moves the pin together with the `gh`, `gh-aarch64`, `jq`, `jq-aarch64` or `pyyaml` row or the `registry:` line, which supply the tools it runs, so a change to those lands in a pull request of its own, before the one that moves the pin.
+
 - To rebuild the pinned Dispatch test inputs, run **Publish Dispatch CI input archives** on `main`.
   Leave `publish` off to build and scan the archives without creating a release.
   With `publish` on, the workflow creates a single non-latest prerelease named `dispatch-ci-inputs-<commit>`.

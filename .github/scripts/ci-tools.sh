@@ -109,6 +109,11 @@
 #   ci_tools_field <row> <field>          one field of that row of the manifest, and the
 #                                         manifest's own `registry` under that name. A field
 #                                         the manifest leaves null reads as an empty string.
+#   ci_tools_row <row>                    reads that row of the manifest once in a shell, and
+#                                         prints nothing: that shell and each command
+#                                         substitution it starts after the read take every field
+#                                         of the row from it. It refuses what ci_tools_field
+#                                         refuses.
 #   ci_tools_digest <row>                 that row's pinned digest.
 #   ci_tools_check_quint_pairing <manifest>
 #                                         each Quint pairing mismatch as row, field and message,
@@ -162,10 +167,6 @@
 #                                         which no other address cures. Where the row names a
 #                                         `primary_member`, what reaches <dest> is that member
 #                                         of the primary's archive.
-#   ci_tools_fetch_primary <row> <dest>   the primary alone, and the archive rather than the
-#                                         member: the bytes that URL serves, held to the row's
-#                                         `primary_digest` where it names one and to its own
-#                                         `digest` where it does not. It reads no second source.
 #   ci_tools_fetch_fallback <row> <dest>  the second source alone, for a row whose primary bytes a
 #                                         third party fetches: setup-bun fetches Bun's zip, so
 #                                         there is no primary here to try.
@@ -200,6 +201,15 @@
 #   primary_member     the member to take out of the primary's archive, by the suffix rule
 #                      above, before the row's own `digest` is checked, so the digest answers
 #                      for the member and the archive reaches no destination. "" where unused.
+#
+# THE PUBLIC VARIABLE.
+#
+#   ci_tools_line_reader   Python for `exec` that imports nothing outside the standard library:
+#                          bazel_rows(text) is each row under `tools:` as (its first line's
+#                          number, {field: value}), and bazel_registry(text) the `registry:`
+#                          value, as bazel/ci_tools.bzl's ci_tools_row and ci_tools_registry read
+#                          them, over the file's bytes as Latin-1 characters; as_written(value) is
+#                          such a value as the file writes it.
 #
 # THE FIVE SEAMS, each read with a default, so a CI job sets none of them:
 #
@@ -240,7 +250,7 @@ ci_tools__damaged_archive=4
 # the live shape of it, since runners fill up, and a fetch that meets it reads no second source,
 # since no other address serves a file this runner will not let it write.
 # ci_tools__curl_report below writes the one sentence for it and hands this number back, and
-# ci_tools_fetch, ci_tools__second_source and ci_tools_fetch_primary read it to refuse.
+# ci_tools_fetch and ci_tools__second_source read it to refuse.
 ci_tools__write_error=23
 
 # ci_tools__manifest: the manifest this call reads.
@@ -254,6 +264,151 @@ ci_tools__manifest() {
   printf '%s\n' "$here/../ci-tools.yaml"
 }
 
+# ci_tools_line_reader: every reader below runs it first, and jj-pin-attestation.sh runs it alone,
+# under python3 -I, so that no PyYAML is imported where it decides what moved.
+IFS= read -r -d '' ci_tools_line_reader <<'PY' || true
+import re
+
+BAZEL_WHITESPACE = "\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f "
+
+
+def as_bazel_reads(text):
+    return text.encode("utf-8").decode("latin-1")
+
+
+def as_written(value):
+    return value.encode("latin-1").decode("utf-8", "backslashreplace")
+
+
+def bazel_lines(text):
+    return re.split("\r\n|\r|\n", as_bazel_reads(text))
+
+
+def bazel_rows(text):
+    rows = []
+    in_tools = False
+    for number, line in enumerate(bazel_lines(text), 1):
+        if line.startswith("tools:"):
+            in_tools = True
+            continue
+        if not in_tools:
+            continue
+        if line and not line.startswith(" ") and not line.startswith("#"):
+            break
+        if line.startswith("  - ") or line.rstrip(BAZEL_WHITESPACE) == "  -":
+            rows.append((number, {}))
+            line = "    " + line[len("  - "):]
+        if not rows:
+            continue
+        stripped = line.strip(BAZEL_WHITESPACE)
+        if not line.startswith("    ") or stripped.startswith("#") or ":" not in stripped:
+            continue
+        key, _, value = stripped.partition(":")
+        rows[-1][1][key.strip(BAZEL_WHITESPACE)] = value.strip(BAZEL_WHITESPACE).strip("\"")
+    return rows
+
+
+def bazel_registry(text):
+    for line in bazel_lines(text):
+        if line.startswith("registry:"):
+            return line[len("registry:"):].strip(BAZEL_WHITESPACE).strip("\"") or None
+    return None
+PY
+
+IFS= read -r -d '' ci_tools__yaml_reader <<'PY' || true
+import sys
+
+import yaml
+
+
+def refuse(who, why):
+    sys.stderr.write(f"::error::ci-tools: {who}{why}\n")
+    raise SystemExit(1)
+
+
+def control(text):
+    return any(ord(character) < 0x20 or ord(character) == 0x7F for character in text)
+
+
+def field_text(value):
+    return "" if value is None else str(value)
+
+
+def shown(text):
+    return repr(as_written(text))
+
+
+def reading(fields, field):
+    if field in fields:
+        return f"the field {shown(field)} as {shown(fields[field])}"
+    return f"no field {shown(field)}"
+
+
+def read_manifest(path, who):
+    def unread(node_or_event, what):
+        refuse(who, f"line {node_or_event.start_mark.line + 1} of {path} holds {what}, which a line reader of the manifest does not read as YAML does")
+
+    class LineReadable(yaml.SafeLoader):
+        def compose_node(self, parent, index):
+            event = self.peek_event()
+            if isinstance(event, yaml.AliasEvent):
+                unread(event, "an alias")
+            if event.anchor is not None:
+                unread(event, "an anchor")
+            if getattr(event, "tag", None) is not None:
+                unread(event, f"the explicit tag {event.tag}")
+            return super().compose_node(parent, index)
+
+        def construct_mapping(self, node, deep=False):
+            seen = set()
+            for key, _ in node.value:
+                if not isinstance(key, yaml.ScalarNode):
+                    unread(key, "a key that is a collection")
+                if key.style is not None:
+                    unread(key, f"the quoted key {key.value!r}")
+                if key.value == "<<":
+                    unread(key, "a merge key")
+                if key.value in seen:
+                    unread(key, f"the key {key.value} a second time in its mapping")
+                seen.add(key.value)
+            return super().construct_mapping(node, deep)
+
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except (OSError, ValueError) as error:
+        refuse(who, f"this run cannot read {path} ({error})")
+    for character in "\u0085\u2028\u2029":
+        if character in text:
+            line = text.count("\n", 0, text.index(character)) + 1
+            refuse(who, f"line {line} of {path} holds U+{ord(character):04X}, which YAML reads as a line break and a line reader does not")
+    try:
+        document = yaml.load(text, Loader=LineReadable) or {}
+    except yaml.YAMLError as error:
+        refuse(who, f"{path} is not YAML ({error})")
+    registry = as_bazel_reads(field_text(document.get("registry") if isinstance(document, dict) else None))
+    starlark_registry = bazel_registry(text) or ""
+    if starlark_registry != registry:
+        refuse(who, f"{path}'s registry: line reads as {shown(starlark_registry)} to Bazel's line reader (bazel/ci_tools.bzl) and as {shown(registry)} to YAML")
+    tools = document.get("tools") if isinstance(document, dict) else None
+    rows = tools if isinstance(tools, list) else []
+    bazel = bazel_rows(text)
+    if len(rows) != len(bazel):
+        refuse(who, f"{path} holds {len(rows)} rows under tools as YAML reads it and {len(bazel)} as Bazel's line reader (bazel/ci_tools.bzl) reads it")
+    names = set()
+    for row, (number, starlark) in zip(rows, bazel):
+        fields = {as_bazel_reads(str(field)): as_bazel_reads(field_text(value)) for field, value in (row.items() if isinstance(row, dict) else ())}
+        for field in [*starlark, *(field for field in fields if field not in starlark)]:
+            if starlark.get(field) != fields.get(field):
+                refuse(who, f"line {number} of {path} starts a row where Bazel's line reader (bazel/ci_tools.bzl) reads {reading(starlark, field)} and YAML reads {reading(fields, field)}")
+        if "name" in fields:
+            if fields["name"] in names:
+                refuse(who, f"line {number} of {path} starts a second row named {shown(fields['name'])}: Bazel's line reader (bazel/ci_tools.bzl) takes the first row of a name, and this file the last")
+            names.add(fields["name"])
+    return document
+PY
+ci_tools__reader=$ci_tools_line_reader$ci_tools__yaml_reader
+
 # The rows this process has already read, keyed by the manifest's path and the row's name, and
 # the fields of the row the last read answered with.
 # It is the memory of one process and not a file: a cache on disk would be one more thing that
@@ -261,7 +416,7 @@ ci_tools__manifest() {
 declare -gA ci_tools__row_cache=()
 ci_tools__row_fields=''
 
-# ci_tools__row <row>: every field of that row as `<field><TAB><value>` lines in
+# ci_tools_row <row>: every field of that row as `<field><TAB><value>` lines in
 # ci_tools__row_fields, with the manifest's own `registry` among them, since a ghcr row's second
 # source is a blob in that package.
 # A successful read is kept for the rest of this process: the file is small, but a full PyYAML
@@ -271,7 +426,11 @@ ci_tools__row_fields=''
 # CI_TOOLS_MANIFEST seam reads the file it named.
 # It answers in a variable and not on stdout because a command substitution is a process of its
 # own: the row a reader read inside one is a row the shell that asked for it never learns.
-ci_tools__row() {
+ci_tools_row() {
+  if [ "$#" -ne 1 ]; then
+    ci_tools__error "ci_tools_row takes a row, and this call gave $#"
+    return 1
+  fi
   local row=$1 manifest key
   manifest=$(ci_tools__manifest) || return 1
   key="$manifest"$'\t'"$row"
@@ -279,20 +438,16 @@ ci_tools__row() {
     ci_tools__row_fields=${ci_tools__row_cache[$key]}
     return 0
   fi
-  ci_tools__row_fields=$(CI_TOOLS_ROW="$row" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+  ci_tools__row_fields=$(CI_TOOLS_ROW="$row" CI_TOOLS_FILE="$manifest" CI_TOOLS_READER="$ci_tools__reader" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 import os
+import re
 import sys
 
-import yaml
+exec(os.environ["CI_TOOLS_READER"])
 
 path = os.environ["CI_TOOLS_FILE"]
 want = os.environ["CI_TOOLS_ROW"]
-try:
-    with open(path) as handle:
-        document = yaml.safe_load(handle) or {}
-except OSError as error:
-    sys.stderr.write(f"::error::ci-tools: {want}: this run cannot read {path} ({error})\n")
-    raise SystemExit(1)
+document = read_manifest(path, f"{want}: ")
 rows = {row.get("name"): row for row in document.get("tools") or []}
 row = rows.get(want)
 if row is None:
@@ -302,10 +457,22 @@ if row is None:
     )
     raise SystemExit(1)
 registry = document.get("registry") or ""
-print(f"registry\t{registry}")
+FIELD_NAME = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def line(field, value):
+    if not isinstance(field, str) or not FIELD_NAME.fullmatch(field):
+        refuse(f"{want}: ", f"the field name {field!r} in {path} is not {FIELD_NAME.pattern}, the form every field name takes")
+    text = field_text(value)
+    if control(text):
+        refuse(f"{want}: ", f"the value of the field {field!r} in {path} holds a control character (U+0000 to U+001F, or U+007F), which no field may hold")
+    return f"{field}\t{text}"
+
+
+print(line("registry", registry))
 # Treat a null manifest field as empty, not as the literal word None.
 for field, value in row.items():
-    print(f"{field}\t{'' if value is None else value}")
+    print(line(field, value))
 PY
   ) || return 1
   ci_tools__row_cache[$key]=$ci_tools__row_fields
@@ -317,7 +484,7 @@ PY
 # and the cache above, so the second field of a row this process already read costs nothing.
 ci_tools__read() {
   local __variable=$1 __row=$2 __field=$3 __key __value __held=''
-  ci_tools__row "$__row" || return 1
+  ci_tools_row "$__row" || return 1
   while IFS=$'\t' read -r __key __value; do
     if [ "$__key" = "$__field" ]; then
       printf -v "$__variable" '%s' "$__value"
@@ -340,17 +507,16 @@ ci_tools_field() {
 }
 
 ci_tools_check_quint_pairing() {
-  python3 -B - "$1" <<'PY'
+  CI_TOOLS_READER="$ci_tools__reader" python3 -B - "$1" <<'PY'
+import os
 import re
 import sys
-from pathlib import Path
 
-import yaml
+exec(os.environ["CI_TOOLS_READER"])
 
-manifest = Path(sys.argv[1])
 try:
-    rows = {row["name"]: row for row in yaml.safe_load(manifest.read_text(encoding="utf-8"))["tools"]}
-except (OSError, ValueError, yaml.YAMLError, KeyError, TypeError) as error:
+    rows = {row["name"]: row for row in read_manifest(sys.argv[1], "")["tools"]}
+except (KeyError, TypeError) as error:
     print(error, file=sys.stderr)
     sys.exit(1)
 
@@ -435,7 +601,7 @@ ci_tools_source_name() {
     second) ci_tools__read word "$row" second_source || return 1 ;;
     *)
       # The row first, so a call that names no row of the manifest is refused by its own name.
-      ci_tools__row "$row" || return 1
+      ci_tools_row "$row" || return 1
       ci_tools__error "ci_tools_source_name reads the primary or the second source of a row, and this call asked for '$which'"
       return 1
       ;;
@@ -462,20 +628,14 @@ ci_tools_rows() {
   fi
   local manifest names
   manifest=$(ci_tools__manifest) || return 1
-  names=$(CI_TOOLS_SECOND="${1:-}" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+  names=$(CI_TOOLS_SECOND="${1:-}" CI_TOOLS_FILE="$manifest" CI_TOOLS_READER="$ci_tools__reader" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 import os
-import sys
 
-import yaml
+exec(os.environ["CI_TOOLS_READER"])
 
 path = os.environ["CI_TOOLS_FILE"]
 want = os.environ["CI_TOOLS_SECOND"]
-try:
-    with open(path) as handle:
-        document = yaml.safe_load(handle) or {}
-except OSError as error:
-    sys.stderr.write(f"::error::ci-tools: this run cannot read {path} ({error})\n")
-    raise SystemExit(1)
+document = read_manifest(path, "")
 for row in document.get("tools") or []:
     name = row.get("name")
     if not name:
@@ -510,13 +670,12 @@ ci_tools__hold() {
   return 0
 }
 
-# ci_tools__verify_as <row> <file> <source> <digest> <what that digest is of>: that comparison
-# and the line that names <source>. ci_tools_verify below answers a row's own `digest` with it,
-# ci_tools__place writes the line of every fetch with it, and ci_tools_fetch_primary names the
-# primary's own digest through it, so one spelling of that line serves every exit.
+# ci_tools__verify_as <row> <file> <source> <digest>: that comparison and the line that names
+# <source>. ci_tools_verify below answers a row's own `digest` with it, and ci_tools__place
+# writes the line of every fetch with it, so one spelling of that line serves every exit.
 ci_tools__verify_as() {
-  local row=$1 file=$2 source=$3 want=$4 of=$5
-  ci_tools__hold "$row" "$file" "$source" "$want" "$of" || return 1
+  local row=$1 file=$2 source=$3 want=$4
+  ci_tools__hold "$row" "$file" "$source" "$want" '' || return 1
   printf 'ci-tools: %s: %s served the bytes, sha256 %s\n' "$row" "$source" "$want"
 }
 
@@ -530,7 +689,7 @@ ci_tools_verify() {
   fi
   local row=$1 file=$2 source=$3 want
   ci_tools__read want "$row" digest || return 1
-  ci_tools__verify_as "$row" "$file" "$source" "$want" ''
+  ci_tools__verify_as "$row" "$file" "$source" "$want"
 }
 
 ci_tools__tempfile() {
@@ -554,23 +713,14 @@ ci_tools__tempfile() {
 # ladder — eight attempts of `--max-time` 60 s plus a back-off of 1, 2, 4, 8, 16, 32 and 64 s —
 # which is about ten minutes for one row, while many CI jobs of this repository carry
 # `timeout-minutes: 10`.
-# Against a source that answers 504 at once, the shape of the 2026-11-08 outage, it buys almost
-# nothing: the back-off alone reaches the minute, so the ladder is one attempt shorter.
-# This issue's tester measured both shapes at the manifest's `max_time` of 60. Against a source
-# that refuses at once, as a 504 does, the bound makes 7 attempts. Their back-off is
-# 1+2+4+8+16+32, so that ladder costs 63 s. Without the bound the same source makes 8 attempts,
-# which is that back-off plus 64 s, or 127 s. The 63 s was measured twice. One such ladder
-# against a port that refuses at once took 1m3.064s and exited 7. And in job 129743677408, the
-# tool-fallback job of a run of ci.yaml then, the two kinds of step are apart by a factor of two: seven of the
-# eight negative controls each drive two ladders, because their primary meets the fault and
-# their second source is a dead port, and measured 126 to 127 s, while seven of the head's own
-# installs and seven of the second-source cases each drive one and measured 63 to 65 s (73 s
-# and 72 s for jj, whose install then ran mise as well, 10 s of it). So 126 s is two ladders and
-# not one.
-# The eighth of each is Bun, whose primary oven-sh/setup-bun fetches as a Node action and not
-# through this function: its negative control drives one ladder, against the dead port, after
-# that action's own failed download, and measured 104 s, while its head install and its
-# second-source case drive none, because npm answers, and measured 23 s and 30 s.
+# Against a source that answers 504 at once it buys almost nothing: the back-off alone reaches
+# the minute, so the ladder is one attempt shorter.
+# At the manifest's `max_time` of 60, a source that refuses at once, as a 504 does, makes 7
+# attempts with the bound, whose back-off is 1+2+4+8+16+32, so that ladder costs 63 s; without
+# the bound it makes 8, that back-off plus 64 s, or 127 s. A step whose primary meets the fault
+# and whose second source is a dead port drives two ladders, so 126 s is two ladders and not one.
+# Bun's primary, oven-sh/setup-bun, fetches as a Node action and not through this function, so
+# its install drives at most the one ladder of its second source.
 # The hang is the other shape. It costs 124 s with the bound, where the ladder without the
 # bound costs about ten minutes. So a row's primary costs about one minute before the second
 # source is read against a source that refuses at once, and about two minutes against a host
@@ -691,19 +841,17 @@ ci_tools__seamed_url() {
   printf '%s%s\n' "${base%/}" "$path"
 }
 
-# ci_tools__place <row> <file> <dest> <source> [<digest> [<what that digest is of>]]: the one end
-# of a successful fetch. It verifies the digest before the bytes reach <dest>, so a mismatch
-# leaves nothing there, and it removes <file> on every path that does not move it.
-# With no digest it is the row's own, which is the digest every fetch of a row's bytes places
-# them under. ci_tools_fetch_primary names the primary's own digest instead, because the archive
-# it places is not the file that row's `digest` is of.
+# ci_tools__place <row> <file> <dest> <source>: the one end of a successful fetch. It verifies
+# the row's own `digest`, the digest every fetch of a row's bytes places them under, before the
+# bytes reach <dest>, so a mismatch leaves nothing there, and it removes <file> on every path
+# that does not move it.
 ci_tools__place() {
-  local row=$1 file=$2 dest=$3 source=$4 digest=${5:-} of=${6:-}
-  if [ -z "$digest" ] && ! ci_tools__read digest "$row" digest; then
+  local row=$1 file=$2 dest=$3 source=$4 digest
+  if ! ci_tools__read digest "$row" digest; then
     rm -f -- "$file"
     return 1
   fi
-  if ! ci_tools__verify_as "$row" "$file" "$source" "$digest" "$of"; then
+  if ! ci_tools__verify_as "$row" "$file" "$source" "$digest"; then
     rm -f -- "$file"
     return 1
   fi
@@ -1232,30 +1380,6 @@ ci_tools__second_source() {
   ci_tools__place "$row" "$file" "$dest" "$source"
 }
 
-# ci_tools__primary_digest <row> <digest variable> <prose variable>: the digest the bytes the
-# primary serves are held to, and the prose saying what it is of, into those two variables.
-# A row whose `primary_digest` is not empty pins the archive there, because its own `digest` is
-# of something inside that archive: uv's `digest` is of the binary, which GitHub's tarball and
-# PyPI's wheel each hold, so the bytes GitHub serves have a digest of their own and that field
-# is it. A row that leaves it empty is served exactly the bytes it pins, so the digest of what
-# the primary serves is the row's own `digest` and the prose is empty.
-# It is the one statement of that rule, and ci_tools_fetch_primary is its one caller: that is
-# the fetch whose destination holds the archive itself, so it is the one place the fallback to
-# the row's own `digest` is needed. ci_tools__primary_open below holds the archive to the
-# `primary_digest` a row names and to nothing where a row names none, since a row that names
-# none has nothing to take out either.
-ci_tools__primary_digest() {
-  local __row=$1 __digest=$2 __of=$3 __named
-  ci_tools__read __named "$__row" primary_digest || return 1
-  if [ -n "$__named" ]; then
-    printf -v "$__digest" '%s' "$__named"
-    ci_tools__read "$__of" "$__row" primary_digest_of || return 1
-    return 0
-  fi
-  printf -v "$__of" '%s' ''
-  ci_tools__read "$__digest" "$__row" digest
-}
-
 # ci_tools__primary_open <row> <file> <url> <the primary's word>: what stands between the bytes
 # the primary served and the digest check of the row, for a row that names one or both of two
 # fields. <url> is the address those bytes came from: it decides how an archive is read, and it
@@ -1379,7 +1503,7 @@ except (OSError, ValueError, KeyError, TypeError):
       return 1
     fi
   fi
-  if ! ci_tools__verify_as "$row" "$file" ar-remote "$digest" '' >/dev/null 2>&1; then
+  if ! ci_tools__verify_as "$row" "$file" ar-remote "$digest" >/dev/null 2>&1; then
     printf 'remote bytes failed digest verification\n'
     return 1
   fi
@@ -1459,44 +1583,6 @@ ci_tools_fetch() {
   printf 'ci-tools: %s: %s did not serve the bytes (%s); trying the second source\n' \
     "$row" "$word" "$report"
   ci_tools__second_source "$row" "$dest" "$word" "$report"
-}
-
-# ci_tools_fetch_primary <row> <dest>: the row's primary bytes at <dest>, as the primary serves
-# them: the archive and not the member, held to the row's `primary_digest` where it names one
-# and to its own `digest` where it does not, and fetched through whichever word the row's
-# `primary_source` names. It reads no second source, because the question it answers is what
-# that one URL served.
-ci_tools_fetch_primary() {
-  if [ "$#" -ne 2 ]; then
-    ci_tools__error "ci_tools_fetch_primary takes a row and a destination, and this call gave $#"
-    return 1
-  fi
-  local row=$1 dest=$2 primary word fetch max_time digest of file report status=0
-  ci_tools__read primary "$row" primary || return 1
-  if [ -z "$primary" ]; then
-    ci_tools__error "$row: a third party fetches this row's primary bytes, so this file has no primary URL to read them from — refusing"
-    return 1
-  fi
-  ci_tools__read word "$row" primary_source || return 1
-  ci_tools__read max_time "$row" max_time || return 1
-  ci_tools__source_fetch "$row" primary "$word" fetch || return 1
-  ci_tools__primary_digest "$row" digest of || return 1
-  file=$(ci_tools__tempfile "$row") || {
-    ci_tools__error "$row: this run could not make a temporary file to fetch into"
-    return 1
-  }
-  report=$("$fetch" "$row" primary "$max_time" "$file") || status=$?
-  if [ "$status" -ne 0 ]; then
-    rm -f -- "$file"
-    [ -n "$report" ] || report="the fetch failed (exit $status)"
-    if [ "$status" -eq "$ci_tools__write_error" ]; then
-      ci_tools__error "$row: $report — refusing"
-      return 1
-    fi
-    ci_tools__error "$row: $word did not serve the bytes ($report) — refusing"
-    return 1
-  fi
-  ci_tools__place "$row" "$file" "$dest" "$word" "$digest" "$of"
 }
 
 # ci_tools_fetch_fallback <row> <dest>: the second source alone, for the rows whose primary bytes a

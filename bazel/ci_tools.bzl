@@ -9,8 +9,13 @@ ci_tools_archive: a row's asset, from each source the row names, in the row's or
   the row's one digest, as .github/scripts/ci-tools.sh holds every install a CI job makes: an hour
   of 504s on GitHub's release assets otherwise holds every merge. An archive is extracted (tar.gz,
   tgz, tar.xz, tar.zst or zip); a single-file asset, or the member of an archive a row's digest is
-  of (jj), is written as one executable. An archive a member is taken out of is first held to the
-  row's `primary_digest`, so no unverified archive is extracted.
+  of (jj), is written as one executable. Before a member is taken out of the primary's archive,
+  that archive is held to the row's `primary_digest`; a second source's archive is extracted as it
+  is served, and only the member taken out of it is held to `digest`. jj-pin-attestation.sh's
+  pin_fields lists the row fields this fetch reads, and the two change together.
+ci_tools_primary_archive: a row's primary asset whole, as its primary serves it, held to the row's
+  `primary_digest`: the release archive a test reads as a file (//:jj_pin_attestation verifies the
+  jj archives against their attestations), where ci_tools_archive keeps only the member.
 pinned_release_archive: an asset that a pin file of its own names and a Dockerfile ARG holds the
   digest of (Oh My Pi: .omp-pin and ARG OMP_SHA256), whose one source is the release.
 npm_pinned_tarball: an npm package at the version a pin file names (Claude Code's .claude-code-pin,
@@ -27,7 +32,9 @@ def ci_tools_row(text, name):
     and holds flat `key: value` lines indented four spaces; its `name:` may sit on the dash line or
     below it, as the manifest's first row, which opens with a comment, has it. Starlark has no YAML
     reader, and a row of another shape fails its caller's fetch by name. ci_tools_excerpt
-    (bazel/ci_tools_excerpt.bzl) reads a row in this shape too.
+    (bazel/ci_tools_excerpt.bzl) reads a row in this shape too. ci_tools_line_reader in
+    .github/scripts/ci-tools.sh is its Python copy, //:jj_pin_attestation decides pin moves with
+    it, and the two change together.
     """
     rows = []
     in_tools = False
@@ -58,7 +65,9 @@ def ci_tools_registry(text):
     """The value of the top-level `registry:` line of .github/ci-tools.yaml, or None.
 
     The manifest names the package every ghcr-mirror copy lives in once for all its rows
-    (ghcr.io/cybermonklabs/legion/ci).
+    (ghcr.io/cybermonklabs/legion/ci). ci_tools_line_reader in .github/scripts/ci-tools.sh is its
+    Python copy, //:jj_pin_attestation compares the base's and the head's with it, and the two
+    change together.
     """
     for line in text.splitlines():
         if line.startswith("registry:"):
@@ -238,6 +247,29 @@ ci_tools_archive = repository_rule(
         "strip_prefix": attr.string(doc = "For an archive: the directory of it whose contents are extracted, none by default; each {version} is the row's version."),
     },
     doc = "A row's asset, from each source .github/ci-tools.yaml names for it, held to the row's digest and laid out: an archive extracted, one file written executable.",
+)
+
+def _ci_tools_primary_archive_impl(rctx):
+    name = rctx.attr.row
+    row = ci_tools_row(rctx.read(rctx.attr.ci_tools), name)
+    if row == None:
+        fail("ci_tools_primary_archive: .github/ci-tools.yaml has no row %s" % name)
+    primary = row.get("primary", "")
+    digest = row.get("primary_digest", "")
+    if row.get("primary_source") not in _URL_SOURCES or not primary or not digest:
+        fail("ci_tools_primary_archive: the row %s of .github/ci-tools.yaml names no primary at an address (%s) with a primary_digest, the archive this rule keeps" % (name, ", ".join(_URL_SOURCES)))
+    asset = _base_name(primary)
+    rctx.download(url = primary, output = asset, sha256 = digest)
+    rctx.file("ci_tools_row.txt", "%s %s %s\n" % (name, row.get("version", ""), digest))
+    rctx.file("BUILD.bazel", 'filegroup(name = "archive", srcs = [%r], visibility = ["//visibility:public"])\n' % asset + _ROW_EXPORT)
+
+ci_tools_primary_archive = repository_rule(
+    implementation = _ci_tools_primary_archive_impl,
+    attrs = {
+        "ci_tools": attr.label(allow_single_file = True, mandatory = True, doc = "The tool manifest whose row holds the primary and its digest: //:.github/ci-tools.yaml."),
+        "row": attr.string(mandatory = True, doc = "The name of that row."),
+    },
+    doc = "A row's primary asset, whole, held to the row's primary_digest, as the target :archive.",
 )
 
 def _pinned_release_archive_impl(rctx):

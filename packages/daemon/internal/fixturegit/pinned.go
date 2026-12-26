@@ -52,7 +52,7 @@ func PinnedJJ(tb testing.TB) string {
 	if len(passed) == 0 {
 		passed = append(passed, "none")
 	}
-	tb.Fatalf("PATH holds no jj whose sha256 is %s, the jj %s that .github/ci-tools.yaml (row %s) pins: this test tests that binary, and .github/actions/install-jj installs it. The jj on PATH: %s", digest, version, row, strings.Join(passed, ", "))
+	tb.Fatalf("PATH holds no jj whose sha256 is %s, the jj %s that .github/ci-tools.yaml (row %s) pins: this test tests that binary, which a Bazel test that declares the tool jj (bazel/tools/defs.bzl) has first on PATH. The jj on PATH: %s", digest, version, row, strings.Join(passed, ", "))
 	return ""
 }
 

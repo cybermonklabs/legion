@@ -461,6 +461,15 @@ change_base(
 )
 
 change_base(
+    name = "jj_pin_base",
+    base_kind = True,
+    paths = [
+        ".github/ci-tools-attestations/trusted-root.jsonl",
+        ".github/ci-tools.yaml",
+    ],
+)
+
+change_base(
     name = "pmdoc_base",
     archive = True,
     paths = [

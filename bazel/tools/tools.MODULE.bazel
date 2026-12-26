@@ -198,6 +198,20 @@ ci_tools_archive(
     row = "jj-aarch64",
 )
 
+ci_tools_primary_archive = use_repo_rule("//bazel:ci_tools.bzl", "ci_tools_primary_archive")
+
+ci_tools_primary_archive(
+    name = "jj_archive_linux_amd64",
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "jj",
+)
+
+ci_tools_primary_archive(
+    name = "jj_archive_linux_arm64",
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "jj-aarch64",
+)
+
 ci_tools_archive(
     name = "jq_linux_amd64",
     build_file_content = 'exports_files(["jq"])',

@@ -215,10 +215,13 @@ tools:
   # jj, the fork the worker image ships, pinned by `ARG JJ_TOOL`. The version is the part of it in
   # packages/daemon/docker/worker.Dockerfile after the `@`, and the release tag carries a leading
   # `v` that tool spec does not.
-  # .github/actions/install-jj fetches `primary` with .github/scripts/ci-tools.sh, as the worker
-  # image's tools stage fetches the same archive. The image holds it to its own `ARG JJ_SHA256`,
-  # which is this row's `primary_digest`: the digest of the tarball the primary serves, which the
-  # helper and bazel/ci_tools.bzl each check before they take `primary_member` out.
+  # bazel/ci_tools.bzl fetches `primary`, as the worker image's tools stage fetches the same
+  # archive: ci_tools_archive keeps its `primary_member` for the tests that run jj, and
+  # ci_tools_primary_archive keeps it whole for //:jj_pin_attestation, which verifies a moved pin's
+  # archives against their committed attestations, held to `signer_workflow` and `source_ref`.
+  # The image holds it to its own `ARG JJ_SHA256`, which is this row's `primary_digest`: the digest
+  # of the tarball the primary serves, which bazel/ci_tools.bzl and .github/scripts/ci-tools.sh
+  # each check before they take `primary_member` out.
   # The digest is of that member, the binary itself, so the primary and the second source are held
   # to one literal; `mirror_from` is the same asset, and `mirror_member` is the binary inside it,
   # which is what the copy holds.
@@ -235,6 +238,8 @@ tools:
     max_time: 60
     mirror_from: https://github.com/sjawhar/jj/releases/download/v0.48.0-sami.20261222-110855/jj-v0.48.0-sami.20261222-110855-x86_64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
+    signer_workflow: .github/workflows/sami-build.yml
+    source_ref: refs/heads/sami
 
   # jj for an arm64 runner: the same fork release, the aarch64 musl build. As on the row above, the
   # digest is of the `./jj` member of the tarball `primary` names; `primary_digest` is the
@@ -252,6 +257,8 @@ tools:
     max_time: 60
     mirror_from: https://github.com/sjawhar/jj/releases/download/v0.48.0-sami.20261222-110855/jj-v0.48.0-sami.20261222-110855-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
+    signer_workflow: .github/workflows/sami-build.yml
+    source_ref: refs/heads/sami
 
   # watchman, which the worker image ships as jj's filesystem monitor, pinned by
   # `packages/daemon/docker/worker.Dockerfile#ARG WATCHMAN_TOOL`. The version is the part of it after the `@`, and the
