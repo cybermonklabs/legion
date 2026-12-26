@@ -251,6 +251,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Under Kubernetes, one pod per issue runs the shared roles in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   A launch that places its task in a pod of its own runs it in a Sandbox named from a hash of the executing issue and the placement's branch. The Sandbox has the executing issue and tree labels so the tree sweep removes it with the issue's pod.
+  A task pod has its own drift check and update round, separate from the issue's shared pod. Waiting for that round does not count as a launch failure.
   The pod's volume holds the clones, workspaces, `$TMPDIR` and caches; home and `/tmp` go with the pod.
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
 
