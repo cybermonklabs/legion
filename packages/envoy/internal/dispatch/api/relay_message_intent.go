@@ -171,8 +171,12 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 		}
 		if held {
 			m.pending = renewed
-			outcome, answer.cutoff = m.s.queueForUnknownSession(
-				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+			if failure := m.s.searchIntakeFailure(ctx, m.intent, m.pending.resolved.attemptSessionID); failure != "" {
+				outcome = sendOutcome{failure: failure}
+			} else {
+				outcome, answer.cutoff = m.s.queueForUnknownSession(
+					ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+			}
 		}
 		answer.handOn = held
 	}

@@ -77,7 +77,8 @@ type mentionDeliveries struct {
 	sessions mentionOutcomes
 	// targets is keyed by each attempt's target as written, for a route suppressed by that string
 	// alone (payloadSuppressedRouteTarget).
-	targets mentionOutcomes
+	targets         mentionOutcomes
+	unpinnedTargets map[string]struct{}
 	// fallbackKeys is keyed like sessions, and holds for each session with a failed attempt - or
 	// an abandoned one, which the outbox settles failed before it publishes the copy - the dedupe
 	// key that attempt's send went under (contracts.AgentSendDedupeKey of
@@ -1406,6 +1407,14 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 		}
 		return full, false, false
 	}
+	controllerPolicy, err := loadHeldControllerRecipients(ctx, deps, copies, events)
+	if err != nil {
+		slog.Error("dispatch outbox: read the recipients of fallback copies", "error", err)
+		for _, held := range copies {
+			fail(held)
+		}
+		return full, false, false
+	}
 	type sentCopy struct {
 		held   fallbackCopy
 		out    fallbackSend
@@ -1434,7 +1443,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			fail(held)
 			continue
 		}
-		decision, out, err := decideFallbackCopy(ctx, deps, held, event)
+		decision, out, err := decideFallbackCopy(ctx, deps, held, event, controllerPolicy)
 		if decision != fallbackWaitsForAnEarlierEvent || err != nil {
 			deps.held.forget(held)
 		}
@@ -1588,7 +1597,7 @@ func (s fallbackSend) send(ctx context.Context, deps Deps, sender bus.Sender, ha
 // What doubles still is a session this read named as a role's holder and the sender pinned
 // another mention to, the residual resolveUnpinnedRoleMentions holds.
 func decideFallbackCopy(
-	ctx context.Context, deps Deps, held fallbackCopy, event fallbackEvent,
+	ctx context.Context, deps Deps, held fallbackCopy, event fallbackEvent, controllerPolicy *lookups,
 ) (fallbackDecision, fallbackSend, error) {
 	deliveries, err := mentionDeliveriesOf(ctx, deps.Store.Pool, held.commentID)
 	if err != nil {
@@ -1627,10 +1636,23 @@ func decideFallbackCopy(
 	if key, ok := keys[held.key]; ok {
 		item.DedupeKey = key
 	}
+	forward := fallbackRoleForward(ctx, deps, item, held.destination)
+	destination, err := controllerPolicy.heldControllerDestination(held, event.event, deliveries, forward)
+	if err != nil {
+		return 0, fallbackSend{}, err
+	}
+	if destination == "" {
+		return fallbackSettles, fallbackSend{}, nil
+	}
+	if destination != held.destination {
+		item.Topic, forward = destination, nil
+		if deliveries.holds().liveUnnamed() {
+			return fallbackWaits, fallbackSend{}, nil
+		}
+	}
 	if err := item.Validate(); err != nil {
 		return 0, fallbackSend{}, fmt.Errorf("validate envelope: %w", err)
 	}
-	forward := fallbackRoleForward(ctx, deps, item, held.destination)
 	if forward != nil {
 		forward.mentionKeys, forward.settledKeys = deliveries.fallbackKeys, deliveries.settledKeys
 		if forward.keptFor == "" {
@@ -1667,7 +1689,7 @@ func decideFallbackCopy(
 	// reaches the session before it. The row waits as one whose mention is still being sent does,
 	// and holds nothing of its own back: the owner's later events go on. The pass counts and
 	// reports what it waits on (heldCopies).
-	key := fallbackCopyKey(held.destination, forward)
+	key := fallbackCopyKey(destination, forward)
 	if by, err := copyHolder(ctx, deps, held.eventID, key, strings.TrimPrefix(key, contracts.AgentTopicPrefix)); err != nil {
 		return 0, fallbackSend{}, err
 	} else if by != nil {

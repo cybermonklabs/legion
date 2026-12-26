@@ -58,6 +58,17 @@ func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if set.Session != "" && s.deps.ControllerHolders != nil {
+		holders, err := s.deps.ControllerHolders(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("read controller claims: %w", err))
+			return
+		}
+		if _, controller := holders[set.Session]; controller {
+			set.Session = ""
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	WriteJSON(w, http.StatusOK, set)
 }
 

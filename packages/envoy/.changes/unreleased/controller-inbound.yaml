@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch stops sending project controllers copies based only on issue routes, claims, document credit, thread participation, or ask follows.
+  Search still files the issue when the intake session is a controller.
+  Dispatch checks the recipient's role before sending an automatic search message.
+  People and agents can still address the controller directly, mention it, or reply to its threads.
+time: 2026-12-26T07:01:05Z
+custom:
+  Issue: INFRA-9487

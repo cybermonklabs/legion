@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { api } from "../../api/client";
 import { newIssueSettingsQuery } from "../../api/queries";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { useWrites, type Writes } from "../writes/write-store";
@@ -52,20 +53,22 @@ export function useNewIssueOffer({
   }
   const filed = here?.kind === "made" ? here.filed : undefined;
   const accept = () => {
-    const settled = settings.data;
     setState({ kind: "making", words });
-    file(writes, { project, settings: settled, words }).then(
-      (made) => {
-        void queryClient.invalidateQueries({ queryKey: ["issues"] });
-        setState({ filed: made, kind: "made", words });
-        if (made !== undefined && made.session !== "" && made.refused === undefined) {
-          onOpen(made.issue.key);
+    api
+      .getNewIssueSettings()
+      .then((fresh) => file(writes, { project, settings: fresh, words }))
+      .then(
+        (made) => {
+          void queryClient.invalidateQueries({ queryKey: ["issues"] });
+          setState({ filed: made, kind: "made", words });
+          if (made !== undefined && made.session !== "" && made.refused === undefined) {
+            onOpen(made.issue.key);
+          }
+        },
+        (error: unknown) => {
+          setState(unconfirmedPress(error, words, "the write did not reach Dispatch."));
         }
-      },
-      (error: unknown) => {
-        setState(unconfirmedPress(error, words, "the write did not reach Dispatch."));
-      }
-    );
+      );
   };
   const openRow: OfferRow | undefined =
     filed === undefined

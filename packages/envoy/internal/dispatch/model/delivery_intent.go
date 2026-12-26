@@ -91,10 +91,13 @@ const (
 // Why a delivery intent's post goes to its addressee (DeliveryIntent.Reason): a comment's mention,
 // a direct message to a session or a role, and one recipient's copy of a broadcast.
 const (
-	IntentReasonMention   = "mention"
-	IntentReasonDirect    = "direct"
-	IntentReasonBroadcast = "broadcast"
+	IntentReasonMention      = "mention"
+	IntentReasonDirect       = "direct"
+	IntentReasonBroadcast    = "broadcast"
+	IntentReasonSearchIntake = "search-intake"
 )
+
+const SearchIntakeRelayTokenPrefix = "search-intake-v1:"
 
 // The states of a delivery intent (DeliveryIntent.State). IntentPending is every intent the relay
 // has not settled; the others are the outcome it settled on: sent, queued for a session that is
@@ -114,7 +117,7 @@ const (
 // TestEveryEnumerationCheckMatchesItsGoSet holds to these sets.
 var (
 	IntentPostKinds = []string{IntentPostComment, IntentPostMessage, IntentPostBroadcast}
-	IntentReasons   = []string{IntentReasonMention, IntentReasonDirect, IntentReasonBroadcast}
+	IntentReasons   = []string{IntentReasonMention, IntentReasonDirect, IntentReasonBroadcast, IntentReasonSearchIntake}
 	IntentStates    = []string{IntentPending, IntentSent, IntentQueued, IntentKept, IntentFailed, IntentRefused}
 )
 
