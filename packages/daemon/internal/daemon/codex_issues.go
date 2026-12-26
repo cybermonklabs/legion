@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -62,9 +63,10 @@ func (s codexAdmissionRecords) keepAdmission(ctx context.Context, tx pgx.Tx, iss
 }
 
 type codexIssuePolicy struct {
-	cfg    config.Config
-	pool   *store.Pool
-	atBoot []string
+	cfg       config.Config
+	pool      *store.Pool
+	atBoot    []string
+	sinceBoot sync.Map
 }
 
 func readCodexIssuePolicy(ctx context.Context, cfg config.Config, pool *store.Pool) (*codexIssuePolicy, error) {
@@ -88,9 +90,21 @@ func (p *codexIssuePolicy) wasAdmitted(ctx context.Context, issue string) (bool,
 	if !p.cfg.CodexIssue(issue) {
 		return false, nil
 	}
-	return store.ReadOnly(ctx, p.pool, "read the scoped Codex admission of "+issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
+	kept, err := store.ReadOnly(ctx, p.pool, "read the scoped Codex admission of "+issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return record.NewStore().Processed(ctx, tx, codexAdmissionSource(p.cfg.Project), issue)
 	})
+	if err == nil && kept {
+		p.sinceBoot.Store(issue, struct{}{})
+	}
+	return kept, err
+}
+
+func (p *codexIssuePolicy) knowsAdmission(issue string) bool {
+	if _, kept := slices.BinarySearch(p.atBoot, issue); kept {
+		return true
+	}
+	_, kept := p.sinceBoot.Load(issue)
+	return kept
 }
 
 func (p *codexIssuePolicy) admitted(ctx context.Context, issue string) (bool, error) {
@@ -101,10 +115,19 @@ func (p *codexIssuePolicy) admitted(ctx context.Context, issue string) (bool, er
 	if kept == p.cfg.CodexIssue(issue) {
 		return kept, nil
 	}
-	if kept {
-		return false, fmt.Errorf("%s was admitted for scoped Codex; restore its key to codex_issues to launch or replace its pod", issue)
+	return false, &codexAdmissionMismatch{issue: issue, admitted: kept}
+}
+
+type codexAdmissionMismatch struct {
+	issue    string
+	admitted bool
+}
+
+func (e *codexAdmissionMismatch) Error() string {
+	if e.admitted {
+		return fmt.Sprintf("%s was admitted for scoped Codex; restore its key to codex_issues to launch or replace its pod", e.issue)
 	}
-	return false, fmt.Errorf("%s has no fresh Legion admission for codex_issues; remove its key to keep the existing backend and workspace", issue)
+	return fmt.Sprintf("%s has no fresh Legion admission for codex_issues; remove its key to keep the existing backend and workspace", e.issue)
 }
 
 func (p *codexIssuePolicy) checkClaim(ctx context.Context, c supervise.Claim) (bool, error) {

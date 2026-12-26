@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -422,7 +424,6 @@ func TestScopedCodexIssueKeepsItsDiskFromArchitectThroughPodReplacement(t *testi
 	if err := g.r.ReplaceIssuePod(g.ctx, testTree, resumed.Sandbox.PodUID, stillDue); err != nil {
 		t.Fatal(err)
 	}
-	// The old Sandbox must hold the disk choice across a daemon restart as well as pod replacement.
 	secondRuntime(t, g, scopedCodexOptions)()
 	architect = nextGeneration(architect, 2)
 	architect.KeepIssueVolume = false
@@ -534,6 +535,114 @@ func TestScopedCodexIssueLeavesOhMyPiOverlaysWithOhMyPiRoles(t *testing.T) {
 	if files, present := startEnv(lastStart(t, g, implementer.Claim))["PI_CONFIG_FILES"]; present {
 		t.Errorf("the Codex implementer's launcher inherited PI_CONFIG_FILES=%q from the kept pod", files)
 	}
+}
+
+func TestScopedCodexIssueAttributesOnlyCarriedExperimentArms(t *testing.T) {
+	const instructions = "Include the observed result in your handoff."
+	instructionPath := filepath.Join(t.TempDir(), "guidance.md")
+	writeFile(t, instructionPath, instructions+"\n")
+	variants := []runtime.Variant{alphaArms()[0], {Experiment: "guidance", Name: "on"}}
+	cfg := config.Config{
+		WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendOmp},
+		CodexIssues:    []string{testTree},
+	}
+	logs := &lockedLog{}
+	g := newRig(t, nil, withOptions(func(opts *Options) {
+		scopedCodexOptions(opts)
+		operatorTells(opts, sharedOverlay)
+		mountOverlay(opts, "operator-overlay", sharedOverlay, "overlay.yml")
+		mountOverlay(opts, "experiment-overlay", armOverlay, "alpha.yml")
+		opts.ExperimentVariants = variants
+		opts.Log = slogTo(logs)
+	}))
+	specFor := func(role claim.Role) runtime.SpawnSpec {
+		spec := scopedIssueSpec(t, testTree, role)
+		spec.Backend = cfg.BackendForIssue(spec.Issue, role)
+		spec.KeepIssueVolume = cfg.CodexIssue(spec.Issue)
+		spec.Variants = variants
+		spec.Prompt.VariantInstructions = []runtime.VariantInstruction{
+			{Experiment: "guidance", Arm: "on", Path: instructionPath},
+		}
+		return spec
+	}
+	implementer, architect := specFor(claim.RoleImplementer), specFor(claim.RoleArchitect)
+	checkCodex := func(t *testing.T, loc runtime.Locator) {
+		t.Helper()
+		start := lastStart(t, g, loc.Claim)
+		if start.Generation != loc.Sandbox.Generation || !slices.Contains(start.Argv, "codex-bridge") {
+			t.Fatalf("missing native Codex start for generation %d", loc.Sandbox.Generation)
+		}
+		env := startEnv(start)
+		attrs := env[runtime.SpendAttributesVariable]
+		t.Run("instruction-only", func(t *testing.T) {
+			_, arms, _ := strings.Cut(attrs, ",legion.arms=")
+			if !slices.Contains(strings.Split(arms, "%2C"), "guidance%3Aon") {
+				t.Errorf("Codex spend attributes = %q, want guidance:on", attrs)
+			}
+			if prompt := start.Files[runtime.SystemPromptFile]; !strings.HasSuffix(prompt, "\n\n"+instructions) {
+				t.Errorf("Codex prompt = %q, want the instruction-only arm's text at the end", prompt)
+			}
+		})
+		t.Run("overlay-arm", func(t *testing.T) {
+			if files, present := env["PI_CONFIG_FILES"]; present {
+				t.Errorf("Codex start has PI_CONFIG_FILES=%q, want it absent", files)
+			}
+			const want = "legion.issue=" + testTree + ",legion.role=implementer,legion.arms=guidance%3Aon"
+			if attrs != want {
+				t.Errorf("Codex spend attributes = %q, want %q without the alpha overlay arm", attrs, want)
+			}
+			generation := fmt.Sprintf("generation=%d ", start.Generation)
+			exclusions := slices.DeleteFunc(linesHolding(logs.String(), "notCarried="), func(line string) bool {
+				return !strings.Contains(line, "role=implementer ") || !strings.Contains(line, generation)
+			})
+			if len(exclusions) != 1 || !strings.Contains(exclusions[0], "notCarried=[alpha/on]") ||
+				!strings.Contains(exclusions[0], "pod="+loc.Sandbox.PodUID) || !strings.Contains(exclusions[0], armOverlay) {
+				t.Errorf("Codex generation %d exclusions = %q, want one record for pod %s naming notCarried=[alpha/on] and %s",
+					start.Generation, exclusions, loc.Sandbox.PodUID, armOverlay)
+			}
+		})
+	}
+	checkArchitect := func(t *testing.T, loc, codex runtime.Locator) {
+		t.Helper()
+		start := lastStart(t, g, loc.Claim)
+		if loc.Sandbox.PodUID != codex.Sandbox.PodUID || start.Generation != loc.Sandbox.Generation || start.AgentExecutable == "" {
+			t.Fatal("the Oh My Pi architect did not start in the selected issue's pod")
+		}
+		env := startEnv(start)
+		if got, want := env["PI_CONFIG_FILES"], sharedOverlay+":"+armOverlay; got != want {
+			t.Errorf("Oh My Pi PI_CONFIG_FILES = %q, want %q", got, want)
+		}
+		const want = "legion.issue=" + testTree + ",legion.role=architect,legion.arms=alpha%3Aon%2Cguidance%3Aon"
+		if got := env[runtime.SpendAttributesVariable]; got != want {
+			t.Errorf("Oh My Pi spend attributes = %q, want %q", got, want)
+		}
+	}
+
+	first := g.spawn(implementer)
+	t.Run("first-pod", func(t *testing.T) { checkCodex(t, first) })
+	owner := g.spawn(architect)
+	t.Run("oh-my-pi", func(t *testing.T) { checkArchitect(t, owner, first) })
+
+	implementer = nextGeneration(implementer, 2)
+	implementer.ResumeSessionID = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
+	implementer.ResumeSessionFile = "/legion/scratch/state/implementer/codex/" + string(implementer.Claim) +
+		"/1/sessions/rollout-2026-01-01T12-00-00-" + implementer.ResumeSessionID + ".jsonl"
+	kept, err := g.r.Resume(g.ctx, &first, implementer)
+	if err != nil || kept.Sandbox.PodUID != first.Sandbox.PodUID {
+		t.Fatalf("resume in the kept pod: %+v, err=%v", kept, err)
+	}
+	t.Run("kept-pod", func(t *testing.T) { checkCodex(t, kept) })
+
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, kept.Sandbox.PodUID, stillDue); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := g.r.Resume(g.ctx, &kept, nextGeneration(implementer, 3))
+	if err != nil || replacement.Sandbox.PodUID == kept.Sandbox.PodUID {
+		t.Fatalf("resume in the replacement pod: %+v, err=%v", replacement, err)
+	}
+	t.Run("replacement-pod", func(t *testing.T) { checkCodex(t, replacement) })
+	owner = g.spawn(nextGeneration(architect, 2))
+	t.Run("oh-my-pi-on-replacement", func(t *testing.T) { checkArchitect(t, owner, replacement) })
 }
 
 func TestScopedCodexIssueRefusesAnExistingEphemeralSandboxBeforeWriting(t *testing.T) {

@@ -249,8 +249,22 @@ A fact passes through one pipeline:
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.
 
+- First admission fixes whether an issue uses the exact-issue Codex opt-in.
+  Later selection changes cannot switch an admitted issue's implementer backend.
+  A selection conflict can end an open update round while keeping the issue's pod.
+  The first scoped role launch fixes ownership of the retained volume.
+  An incompatible storage class or size blocks recovery while that disk remains retained.
+  If a replacement detects this mismatch before taking the pod, the update round ends and frees its slot for other issues.
+  Automatic updates wait for compatible storage before opening another round.
+  Cleanup of an old tree preserves the scoped disk when the issue has another live home.
+  Task text follows the receiving pod's recorded checkout.
+  Before displacing a live pod that needs a new clone, the daemon checks the destination repository cache. This includes replacement for a changed worker stream and relabelling a carried issue for its new tree.
+  A role that needs a different checkout waits for that pod's update round before it starts.
+
 - An admitted issue keeps its pod until a person or the controller changes its status: no pod is released for idle time.
-  The daemon closes the pod of a child that left the workflow while its tree runs on only once a read of the workspace finds no unpushed work; the close deletes the pod and its volume, so durable work belongs in pushed commits or Dispatch.
+  If a child leaves the workflow while its tree runs on, the daemon closes its pod only after a workspace check finds no unpushed work.
+  Closing removes the volume unless the scoped-disk rule above applies.
+  Work that must survive volume deletion belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take stays with the claim's machine, and a rebuild of the machine keeps it.
   The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.

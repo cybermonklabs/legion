@@ -201,6 +201,9 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 		}
 		return err
 	})
+	if err == nil && task != "" && s.claimTaskWorkingCopy != nil {
+		task, err = s.claimTaskWorkingCopy(r.Context(), c, task)
+	}
 	if err != nil {
 		if ended() {
 			return
