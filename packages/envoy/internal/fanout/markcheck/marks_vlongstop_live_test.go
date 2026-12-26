@@ -1284,6 +1284,7 @@ func TestMarksVLongStop6(t *testing.T) {
 	}}}
 	h.restart(t, opts)
 	awaitPendingWrittenBack("the restarted replica to keep A's view pending")
+	h.requireSixthEarlyFiring(t)
 	frontier := awaitFrontier(t, r, "the running owner to carry the ends frontier", 0)
 
 	cpWatch := &KeyWatch{}
