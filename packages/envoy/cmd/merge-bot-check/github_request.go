@@ -16,6 +16,11 @@ import (
 var errGitHubRedirectOrigin = errors.New("refusing GitHub's redirect to another origin")
 
 func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
+	b, headers, _, err := c.requestWithStatus(ctx, method, path, body)
+	return b, headers, err
+}
+
+func (c *apiClient) requestWithStatus(ctx context.Context, method, path string, body any) ([]byte, http.Header, int, error) {
 	client := *c.http
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		first := via[0].URL
@@ -32,14 +37,14 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any) 
 	}
 	resp, sent, err := c.respond(ctx, &client, method, path, body)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
 	if err != nil || len(b) > inputLimit {
-		return nil, nil, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", sent, inputLimit)
+		return nil, nil, resp.StatusCode, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", sent, inputLimit)
 	}
-	return b, resp.Header, nil
+	return b, resp.Header, resp.StatusCode, nil
 }
 
 func (c *apiClient) respond(ctx context.Context, client *http.Client, method, path string, body any) (*http.Response, string, error) {
@@ -82,9 +87,14 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 			var answer struct {
 				Message string `json:"message"`
 			}
-			_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&answer)
+			const errorBodyLimit = 1 << 16
+			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit+1))
+			if readErr != nil || len(raw) > errorBodyLimit {
+				raw = nil
+			}
+			_ = json.Unmarshal(raw, &answer)
 			_ = resp.Body.Close()
-			return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
+			return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message, body: raw}
 		}
 		return resp, req.URL.Path, nil
 	}

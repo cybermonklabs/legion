@@ -20,6 +20,7 @@ const inputLimit = 64 << 20
 type statusError struct {
 	method, path, message string
 	status                int
+	body                  json.RawMessage
 }
 
 func (e *statusError) Error() string {
@@ -81,6 +82,10 @@ func (c *apiClient) get(ctx context.Context, path string, dst any) error {
 		return fmt.Errorf("GitHub %s: invalid JSON", strings.Split(path, "?")[0])
 	}
 	return nil
+}
+
+func readMainProtection(ctx context.Context, c *apiClient, repo string) (branchProtection, error) {
+	return readBranchProtection(ctx, c, repo, "main")
 }
 
 func (c *apiClient) send(ctx context.Context, method, path string, body, dst any) error {

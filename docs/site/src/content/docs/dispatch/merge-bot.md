@@ -956,10 +956,21 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
-- `required-set --profile <profile> --before <record>` checks ruleset 12331919 and the rules
-  GitHub applies to `main` against one profile, which names the write's one change. `cutover`:
-  the write replaced `ci` from GitHub Actions (App 15368) with `merge-bot` from App 5341240, and
-  `ci.yaml`'s push trigger for `automation/merge-bot/**` stays. `trigger-removed`: the same
+- `required-set` checks the selected ruleset, the rules GitHub applies to the selected branch,
+  and the workflow file at that branch. For a live read, pass `--repo`, `--profile`, `--before`,
+  `--workflow`, `--ci-app-id` and `--merge-bot-app-id`. `--branch` defaults to the repository's
+  default branch, and `--ruleset-id` defaults to the ID in the before record.
+  The summary and recording use GitHub's canonical repository name and identify the expected App IDs.
+  Replay returns UNKNOWN for missing or inconsistent identity evidence, ambiguous keys,
+  unknown keys in the recording envelope, target, or workflow descriptor, and conflicting target flags.
+  GitHub can add fields to its responses. Each saved branch response names the repository and
+  branch from its request. The saved workflow also names its repository and branch.
+  The before and current snapshots must name the selected ruleset ID and target `branch`.
+  A repository-owned ruleset observation must corroborate the exact repository.
+  Organization sources corroborate the owner alone, and enterprise sources cannot corroborate
+  the repository. Capture complete evidence with `--record` if a recording lacks these fields.
+  `cutover` checks that the write replaced `ci` with `merge-bot` and that the workflow's push trigger
+  for `automation/merge-bot/**` stays. `trigger-removed` checks the same
   change, with no push trigger. `cutover-rollback`: the write replaced `merge-bot` with `ci`, and
   the trigger stays. `cutover-rollback-unwritten`: no write; the ruleset must equal the
   `--before` record, which must have been taken (`--before-taken`) no later than the rollback
@@ -968,10 +979,10 @@ retains the collected evidence, including an unsuccessful check.
   the ruleset's JSON taken before the write. Its required checks must be the profile's starting
   set, and the ruleset's must be that set with the one change. Its name, target, enforcement,
   conditions, bypass list, rules and each rule's parameters must equal the ruleset's. Every rule
-  GitHub applies to `main` must come from ruleset 12331919 and equal its rules.
+  GitHub applies to the branch must come from the selected ruleset and equal its rules.
   The ruleset must require one approving review with or without
   `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
-  With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
+  With zero approving reviews, both the ruleset and the rules GitHub applies to the branch
   must require the check from the App that `DISPATCH_APP_ID` names.
   The `pull_request` rule must require code-owner review in either case.
   `require_code_owner_review: false` fails; a missing setting gives UNKNOWN.
@@ -979,7 +990,7 @@ retains the collected evidence, including an unsuccessful check.
   Admin role in bypass mode `always`. It checks for `deletion`, `non_fast_forward` and linear
   history rules, squash-only merges, no approval of the last push, no
   strict up-to-date policy, no `merge_queue` or `workflows` rule, and no required status checks
-  from classic branch protection. It verifies `ci.yaml` on `main` by its Git blob hash. The
+  from classic branch protection. It verifies the selected workflow by its Git blob hash. The
   workflow must trigger on pull requests and, under every profile but `trigger-removed`, on
   pushes to `automation/merge-bot/**` alone, and
   `ci` must be its one job, since GitHub lists a skipped job in a run and the bot judges a staging
@@ -988,12 +999,11 @@ retains the collected evidence, including an unsuccessful check.
   not drafts. A draft's skipped `ci` job carries no check named `ci`, since GitHub evaluates the
   job's name expression only when the job runs. The check refuses a `ci` job that could pass a
   skipped run as `ci`, or never start at a staging push or a head of a pull request that is not a
-  draft: any `if` but `main`'s draft condition under `main`'s name expression, or none; the draft
-  condition under the name `ci`; and `pull_request` types that leave out `opened`, `synchronize`
-  or `reopened`, or, for the job that skips drafts, `ready_for_review`. `ci` must run for every
-  pull request into `main`, so the check refuses any `branches`, `branches-ignore`, `paths` or
-  `paths-ignore` filter on the `pull_request` trigger, whatever its value, without reading its
-  patterns.
+  draft. The check accepts the prescribed draft condition and job name together, or an unconditional job.
+  The draft condition under the name `ci` fails, as do `pull_request` types that leave out
+  `opened`, `synchronize` or `reopened`, or `ready_for_review` for the job that skips drafts.
+  `ci` must run for every pull request into the selected branch, so any branch or path filter
+  on the `pull_request` trigger fails.
 - `staging` checks the bound ref and commit, attempt-1 jobs and shared-cache evidence of a
   GitHub Actions staging push.
 - `github-stack` changes a separately named scratch repository to test how the bot lands a group of
