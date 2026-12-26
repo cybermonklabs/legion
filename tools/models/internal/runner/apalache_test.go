@@ -45,6 +45,15 @@ func TestConcurrentTranspilesShareTheRunsOneApalacheServer(t *testing.T) {
 	s, m := searchFixture(t)
 	servers := withFakeServers(t, s)
 	s.env["QUINT_HOME"] = "/quint-home"
+	s.env["JVM_ARGS"] = "-Dlegion.fixture=true"
+	start := s.StartServer
+	s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
+		want := []string{"-Dlegion.fixture=true", fmt.Sprintf("-Xmx%dg", manifest.TranspileHeapGiB), "-Xss16m", statisticsOptInDomain}
+		if got := strings.Fields(c.Env["JVM_ARGS"]); !slices.Equal(got, want) {
+			t.Errorf("Apalache JVM arguments = %q, want %q", got, want)
+		}
+		return start(ctx, c, port)
+	}
 	s.options.Jobs = 2
 	m.Properties = append(m.Properties, manifest.Property{Name: "reached", Kind: "witness"})
 	for _, name := range []string{"first", "second"} {
@@ -274,12 +283,12 @@ func TestTranspileBoundStartsOnceItHoldsItsSlot(t *testing.T) {
 			time.Sleep(300 * time.Millisecond)
 			return transpiledFrom(t, c)
 		}
-		if err := s.slots.acquire(t.Context(), 1); err != nil {
+		if err := s.slots.acquire(t.Context(), 1, false); err != nil {
 			t.Fatal(err)
 		}
 		go func() {
 			time.Sleep(5 * time.Second)
-			s.slots.release(1)
+			s.slots.release(1, false)
 		}()
 		dir := filepath.Join(s.work, "tree")
 		_, out, err := q.transpile(t.Context(), dir, filepath.Join(dir, "model.qnt"), "main", time.Second)

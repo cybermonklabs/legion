@@ -59,6 +59,7 @@ func (p *noSourceRunProbe) ApplyJudged(ctx context.Context, subject, key string,
 // Both are taken: the failure stands as a defect and the task goes on. A defect with no source run
 // says so.
 func TestMainFailureCompletionWithNoSourceRun(t *testing.T) {
+	t.Parallel()
 	const reportRecord = "(record handoff-LEGION-208-test-v1"
 	const noRun = ", no run of the step was open"
 	for _, tc := range []struct {
@@ -233,6 +234,7 @@ func loadedPull(s coreworkflow.State) string {
 // The fault it catches is the defect written with the completion's empty commit, which the
 // defects table refuses, failing the completion 500 FACT_APPLY_FAILED.
 func TestMainFailureCompletionWithNoCommit(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, commit, head string
 	}{

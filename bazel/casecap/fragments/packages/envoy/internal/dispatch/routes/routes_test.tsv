@@ -115,7 +115,6 @@
 ["TestStaticHandlerServesBuiltAssets"]	300
 ["TestStaticHandlerServesDistDirectorySpelledThroughDotDot"]	300
 ["TestStaticHandlerServesFaviconIcoAsSvg"]	300
-["TestStaticHandlerServesIndexAtRoot"]	300
 ["TestStaticHandlerServesSpaShellForBrowserDeepLink"]	300
 ["TestStaticHandlerServesSpaShellForUnknownRoute"]	300
 ["TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemoryCap"]	300
