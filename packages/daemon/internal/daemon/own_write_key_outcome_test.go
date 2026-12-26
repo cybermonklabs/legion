@@ -31,8 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-const scratchAgentKeyLogin = "agent-token"
-
 const expireScratchKey = `update request_keys set created_at = now() - interval '25 hours'
 	where login = $1 and idempotency_key = $2`
 
@@ -55,7 +53,7 @@ func readScratchKey(ctx context.Context, database, key string) (scratchKeyRow, e
 	var row scratchKeyRow
 	var status *int
 	if err := conn.QueryRow(ctx, `select status, committed_at is not null, created_at < now() - interval '24 hours'
-		from request_keys where login = $1 and idempotency_key = $2`, scratchAgentKeyLogin, key).Scan(&status, &row.committed, &row.expired); err != nil {
+		from request_keys where login = $1 and idempotency_key = $2`, scratchBrokerOperator, key).Scan(&status, &row.committed, &row.expired); err != nil {
 		return scratchKeyRow{}, fmt.Errorf("read the row of the key %s: %w", key, err)
 	}
 	if status != nil {
@@ -70,7 +68,7 @@ func updateScratchKey(ctx context.Context, database, statement, key string) (int
 		return 0, fmt.Errorf("connect to Dispatch's database: %w", err)
 	}
 	defer conn.Close(ctx)
-	tag, err := conn.Exec(ctx, statement, scratchAgentKeyLogin, key)
+	tag, err := conn.Exec(ctx, statement, scratchBrokerOperator, key)
 	if err != nil {
 		return 0, fmt.Errorf("update the row of the key %s: %w", key, err)
 	}
