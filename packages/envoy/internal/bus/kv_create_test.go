@@ -36,28 +36,29 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	for index, row := range []struct {
 		name   string
 		config func(bucket string) *nats.KeyValueConfig
+		held   bool
 	}{
 		{"the fields a start sets", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, TTL: time.Hour, Storage: nats.MemoryStorage, Replicas: 1}
-		}},
+		}, false},
 		{"every scalar field, a short age among them", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, Description: "described", History: 5, TTL: 30 * time.Second, MaxBytes: 1 << 20, MaxValueSize: 1024, Storage: nats.FileStorage, Compression: true}
-		}},
+		}, false},
 		{"a republish", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, RePublish: &nats.RePublish{Source: ">", Destination: "republished." + bucket + ".>"}}
-		}},
+		}, false},
 		{"a mirror", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Mirror: &nats.StreamSource{Name: bucket + "_origin", OptStartTime: &start}}
-		}},
+		}, false},
 		{"sources", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Sources: []*nats.StreamSource{{Name: bucket + "_one"}, {Name: "KV_" + bucket + "_two"}}}
-		}},
-		{"a placement the server cannot meet", func(bucket string) *nats.KeyValueConfig {
+		}, false},
+		{"a placement, on subjects another stream holds", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Placement: &nats.Placement{Cluster: "nowhere"}}
-		}},
+		}, true},
 		{"a history past the most nats.go takes", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, History: nats.KeyValueMaxHistory + 1}
-		}},
+		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			bucket := fmt.Sprintf("envoy_create_as_natsgo_%d", index)
@@ -74,10 +75,20 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 				t.Fatalf("flush the watcher: %v", err)
 			}
 			t.Cleanup(func() { _ = js.DeleteStream(stream) })
+			if row.held {
+				holder := &nats.StreamConfig{Name: bucket + "_holder", Subjects: []string{"$KV." + bucket + ".>"}, Storage: nats.MemoryStorage}
+				if _, err := js.AddStream(holder); err != nil {
+					t.Fatalf("add the stream that holds %s's subjects: %v", bucket, err)
+				}
+				t.Cleanup(func() { _ = js.DeleteStream(holder.Name) })
+			}
 
 			_, natsFirst := js.CreateKeyValue(row.config(bucket))
 			_, ours := createBucketStream(t.Context(), conn, js, row.config(bucket))
 			_, natsSecond := js.CreateKeyValue(row.config(bucket))
+			if row.held && natsFirst == nil {
+				t.Fatalf("the server took the create of %s, whose subjects another stream holds; want it refused", bucket)
+			}
 			awaitRequestMarker(t, conn, watcher)
 
 			if natsFirst == nil {

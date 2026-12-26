@@ -31,9 +31,9 @@ type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
 // WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
-// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait
-// and WithRedialWait. Dial's name and environment are its parameters, so WithName and
-// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithKeeperClock,
+// WithReconnectWait and WithRedialWait. Dial's name and environment are its parameters, so WithName
+// and WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
 // (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
@@ -103,6 +103,7 @@ type connectOpts struct {
 	credential                  nats.Option
 	clock                       clock.Clock
 	dialClock                   clock.Clock
+	keeperClock                 clock.Clock
 	reconnectWait               time.Duration
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
@@ -297,6 +298,17 @@ func WithDialClock(c clock.Clock) DialOption {
 	return func(o *connectOpts) { o.dialClock = c }
 }
 
+// WithKeeperClock replaces the clock a service token's keeper reads and waits on, the process's
+// (clock.Real), with c: its wait for the renewal of the token a connection presented and its waits
+// between tries (natscred.KeepingOn, keepAlongside). Nothing else runs on it. nil keeps clock.Real.
+// A test hands it a clocktest.Fake, which reports each wait the keeper arms, and moves the fake
+// past a wait once the keeper has armed it, rather than wait it out. It is exported for the tests
+// of the programs that connect through this package, as WithDialClock is: no deployment sets it,
+// and no caller outside a test may.
+func WithKeeperClock(c clock.Clock) DialOption {
+	return func(o *connectOpts) { o.keeperClock = c }
+}
+
 func WithReconnectWait(d time.Duration) DialOption {
 	return func(o *connectOpts) { o.reconnectWait = d }
 }
@@ -479,7 +491,7 @@ type Client struct {
 // returns the connection before it has connected (a core subscription made on it before then is
 // sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
 // WithInboxPrefix, WithLogger, WithReconnectErrClock, and, for a test, WithClock, WithDialClock,
-// WithReconnectWait and WithRedialWait.
+// WithKeeperClock, WithReconnectWait and WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.

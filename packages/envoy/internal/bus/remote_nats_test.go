@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testsocks5"
@@ -64,8 +65,8 @@ func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T
 	before := streamConfig(t, js)
 	remote := remoteLookingURL(t, uri)
 
-	err := refusedAtOnce(t, func() error {
-		client, err := bus.ConnectOwningStream([]string{remote})
+	err := refusedBeforeAnyDial(t, func(dialClock bus.DialOption) error {
+		client, err := bus.ConnectOwningStream([]string{remote}, dialClock)
 		if err == nil {
 			client.Close()
 		}
@@ -103,8 +104,8 @@ func TestDialRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	uri := testnats.URL(t)
 	remote := remoteLookingURL(t, uri)
 
-	err := refusedAtOnce(t, func() error {
-		conn, err := bus.Dial("relay", []string{remote}, os.LookupEnv)
+	err := refusedBeforeAnyDial(t, func(dialClock bus.DialOption) error {
+		conn, err := bus.Dial("relay", []string{remote}, os.LookupEnv, dialClock)
 		if err == nil {
 			conn.Close()
 		}
@@ -130,8 +131,8 @@ func TestConnectRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	uri := testnats.URL(t)
 	remote := remoteLookingURL(t, uri)
 
-	err := refusedAtOnce(t, func() error {
-		client, err := bus.Connect([]string{remote})
+	err := refusedBeforeAnyDial(t, func(dialClock bus.DialOption) error {
+		client, err := bus.Connect([]string{remote}, dialClock)
 		if err == nil {
 			client.Close()
 		}
@@ -273,17 +274,29 @@ func remoteLookingURL(t *testing.T, uri string) string {
 	return remote
 }
 
-const refusalBound = 5 * time.Second
-
-func refusedAtOnce(t *testing.T, connect func() error) error {
+func refusedBeforeAnyDial(t *testing.T, connect func(dialClock bus.DialOption) error) error {
 	t.Helper()
+	dialClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	answer := make(chan error, 1)
-	go func() { answer <- connect() }()
-	err, returned := testwait.Within(answer, refusalBound)
-	if !returned {
-		t.Fatalf("the connect had not returned %s after it began, want a refusal, which dials nothing and returns at once", refusalBound)
+	go func() { answer <- connect(bus.WithDialClock(dialClock)) }()
+	type outcome struct {
+		err      error
+		returned bool
+		armed    []time.Time
 	}
-	return err
+	got := testwait.Until(t, "the connect to return, or to arm its wait after a failed dial", func() (outcome, bool) {
+		select {
+		case err := <-answer:
+			return outcome{err: err, returned: true}, true
+		default:
+		}
+		armed := dialClock.Armed()
+		return outcome{armed: armed}, len(armed) > 0
+	})
+	if !got.returned {
+		t.Fatalf("the connect dialled: it armed its wait after a failed dial, due at %v, want a refusal, which dials nothing", got.armed)
+	}
+	return got.err
 }
 
 func reachThroughTestProxy(t *testing.T, uri string) *testsocks5.Server {

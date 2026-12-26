@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,6 +29,7 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 			t.Parallel()
 			owner, consumers := sessionConsumersOnStream(t)
 			consumers.pullExpires = pastTheDeadline(t)
+			consumers.pullClock = clocktest.New(time.Now())
 			ctx := testwait.Context(t)
 			subjects := [...]string{contracts.LegacyAgentSubject(scanSession), contracts.AgentSubject("INFRA", scanSession)}
 			register := func() *SessionPull {

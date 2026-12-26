@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -18,7 +19,25 @@ const (
 	ServiceGoogleAudienceEnvVar = "NATS_SERVICE_GOOGLE_AUDIENCE"
 )
 
-func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, error) {
+type Option func(*fromEnvironment)
+
+type fromEnvironment struct {
+	keeperClock clock.Clock
+}
+
+// KeepingOn has a service credential's Keeper read the time from c and wait on c: its wait for a
+// token's renewal and its waits between tries. It is for a test, which hands it a fake
+// (clocktest), reads what the Keeper has armed on it and moves the fake past a wait rather than
+// wait it out. nil, like no KeepingOn, is the process's clock (clock.Real). No deployment sets it.
+func KeepingOn(c clock.Clock) Option {
+	return func(e *fromEnvironment) { e.keeperClock = c }
+}
+
+func FromEnvironment(lookup func(string) (string, bool), options ...Option) (nats.Option, Keeper, error) {
+	var with fromEnvironment
+	for _, option := range options {
+		option(&with)
+	}
 	set := func(names ...string) []string {
 		var named []string
 		for _, name := range names {
@@ -43,14 +62,14 @@ func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, e
 		if _, err := reader.Read(); err != nil {
 			return nil, nil, err
 		}
-		option, keeper := Service(reader)
+		option, keeper := serviceCredentialOf(reader, ServiceUser, with.keeperClock)
 		return option, keeper, nil
 	}
 	if audience, ok := lookup(ServiceGoogleAudienceEnvVar); ok {
 		if strings.TrimSpace(audience) == "" {
 			return nil, nil, fmt.Errorf("%s is set but empty", ServiceGoogleAudienceEnvVar)
 		}
-		option, keeper := Service(ServiceGoogle(strings.TrimSpace(audience), ServiceGoogleAudienceEnvVar))
+		option, keeper := serviceCredentialOf(ServiceGoogle(strings.TrimSpace(audience), ServiceGoogleAudienceEnvVar), ServiceUser, with.keeperClock)
 		return option, keeper, nil
 	}
 	option, err := nkeyCredential(lookup)

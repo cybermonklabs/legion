@@ -5,6 +5,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -15,8 +16,8 @@ const (
 	ServiceGoogleAudienceEnvVar = natscred.ServiceGoogleAudienceEnvVar
 )
 
-func credential(lookup func(string) (string, bool)) (nats.Option, error) {
-	option, keeper, err := natscred.FromEnvironment(lookup)
+func credential(lookup func(string) (string, bool), keeperClock clock.Clock) (nats.Option, error) {
+	option, keeper, err := natscred.FromEnvironment(lookup, natscred.KeepingOn(keeperClock))
 	if err != nil || keeper == nil {
 		return option, err
 	}
@@ -62,7 +63,7 @@ func (o connectOpts) connectCredential(environment func(string) (string, bool)) 
 	if o.credential != nil {
 		return o.credential, nil
 	}
-	return credential(environment)
+	return credential(environment, o.keeperClock)
 }
 
 var HoldsSeed = natscred.HoldsSeed

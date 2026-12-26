@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -102,14 +104,16 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		return labels
 	}
 
-	first = unsignedToken(time.Now().Add(natscred.ServiceRenewBefore + 2*time.Second))
+	start := time.Unix(time.Now().Unix(), 0)
+	keeperClock := clocktest.New(start)
+	first = unsignedToken(start.Add(natscred.ServiceRenewBefore + 2*time.Second))
 	tokenFile := write("token", first)
 	environment := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
 	logs := captureBusLogs()
 	nc, err := bus.Dial("service-token-test", []string{url}, func(name string) (string, bool) {
 		value, set := environment[name]
 		return value, set
-	}, bus.WithLogger(logs.logger))
+	}, bus.WithLogger(logs.logger), bus.WithKeeperClock(keeperClock))
 	require.NoError(t, err)
 	defer nc.Close()
 	t.Cleanup(func() {
@@ -118,23 +122,85 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		}
 	})
 	require.True(t, nc.IsConnected())
-	name := nc.Opts.Name
-	events := func() (cuts, returns int) {
-		return logs.count(name, "envoy nats disconnected"), logs.count(name, "envoy nats reconnected")
+	var events []string
+	note := func(event string) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, event)
 	}
-
-	later = unsignedToken(time.Now().Add(50 * time.Minute))
-	require.NoError(t, os.WriteFile(tokenFile, []byte(later), 0o600))
-	testwait.Until(t, "the connection to come back from the keeper's cut", func() (string, bool) {
-		cuts, returns := events()
-		return fmt.Sprintf("%d cut(s), %d return(s), %s, presented %v", cuts, returns, nc.Status(), presentations()), returns >= 1 && nc.IsConnected()
+	recorded := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(events)
+	}
+	disconnected, reconnected, closed := nc.DisconnectErrHandler(), nc.ReconnectHandler(), nc.ClosedHandler()
+	nc.SetDisconnectErrHandler(func(c *nats.Conn, err error) {
+		note("cut")
+		if disconnected != nil {
+			disconnected(c, err)
+		}
 	})
-	require.Never(t, func() bool {
-		cuts, returns := events()
-		return cuts > 1 || returns > 1
-	}, 3*time.Second, 100*time.Millisecond, "the connection was cut again once it was back")
-	cuts, returns := events()
-	require.Equal(t, [2]int{1, 1}, [2]int{cuts, returns}, "the connection's cuts and returns")
+	nc.SetReconnectHandler(func(c *nats.Conn) {
+		note("return")
+		if reconnected != nil {
+			reconnected(c)
+		}
+	})
+	closedRan := make(chan struct{})
+	nc.SetClosedHandler(func(c *nats.Conn) {
+		if closed != nil {
+			closed(c)
+		}
+		note("close")
+		close(closedRan)
+	})
+	name := nc.Opts.Name
+	reconnecting := nc.StatusChanged(nats.RECONNECTING)
+	defer nc.RemoveStatusListener(reconnecting)
+	wait := testwait.Context(t)
+	if _, bounded := wait.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		wait, cancel = context.WithTimeout(wait, testwait.PastTheRun)
+		defer cancel()
+	}
+	giveUp, _ := wait.Deadline()
+
+	later = unsignedToken(start.Add(50 * time.Minute))
+	require.NoError(t, os.WriteFile(tokenFile, []byte(later), 0o600))
+	renewal := start.Add(50*time.Minute - natscred.ServiceRenewBefore)
+	if !testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
+		armed := keeperClock.Armed()
+		select {
+		case <-reconnecting:
+			return true
+		default:
+		}
+		if len(armed) > 0 {
+			keeperClock.Set(armed[0])
+		}
+		return false
+	}) {
+		t.Fatalf("the keeper started no reconnect before the give-up; callbacks %v, %s, presented %v", recorded(), nc.Status(), presentations())
+	}
+	testwait.Until(t, "the connection to come back from the keeper's cut", func() (string, bool) {
+		got := recorded()
+		return fmt.Sprintf("callbacks %v, %s, presented %v", got, nc.Status(), presentations()), slices.Contains(got, "return") && nc.IsConnected()
+	})
+	var armed []time.Time
+	pollDrained := false
+	if !testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
+		armed = keeperClock.Armed()
+		if slices.ContainsFunc(armed, renewal.Equal) {
+			return true
+		}
+		if len(armed) > 0 && !pollDrained {
+			keeperClock.Set(armed[0])
+			pollDrained = true
+		}
+		return false
+	}) {
+		t.Fatalf("the keeper armed %v at %v; want the later token's renewal at %v after its reconnect poll", armed, keeperClock.Now(), renewal)
+	}
 	var record []string
 	for _, connection := range server.Connections(t) {
 		if connection.Name != name && connection.Name != name+" probe" {
@@ -147,10 +213,33 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		record = append(record, connection.Name+" ("+state+")")
 	}
 	t.Logf("the hub took the connection's and its probes' CONNECTs as %q", record)
+	labels := presentations()
+
+	nc.Close()
+	select {
+	case <-closedRan:
+	case <-wait.Done():
+		select {
+		case <-closedRan:
+		default:
+			t.Fatal("the connection's close callback did not run; nats.go runs it after every callback it queued before it")
+		}
+	}
+	got := recorded()
+	before := got[:len(got)-1]
+	if n := len(before); n >= 2 && before[n-1] == "cut" && before[n-2] == "return" {
+		before = before[:n-1]
+	}
+	cuts := 0
+	for _, event := range before {
+		if event == "cut" {
+			cuts++
+		}
+	}
+	require.Equal(t, []string{"cut", "return"}, before, "the connection was cut %d times by the time the keeper armed the later token's renewal (its callbacks up to its close: %v), want once, and back once", cuts, got)
 	probed := slices.IndexFunc(record, func(each string) bool { return strings.HasPrefix(each, name+" probe (") })
 	require.True(t, probed >= 0 && record[len(record)-1] == name+" (open)",
 		"the hub took the connection's and its probes' CONNECTs as %q; want the connection's reconnect last and open, after a probe", record)
-	labels := presentations()
 	moved := slices.Index(labels, "later")
 	require.True(t, moved >= 1 && len(labels)-moved >= 2 && !slices.Contains(labels[moved:], "first") && !slices.Contains(labels, "another"),
 		"the auth service was presented %v; want the first token, then the later one at least twice (the admitted probe and the reconnect), and nothing else", labels)

@@ -185,12 +185,12 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
 	t.Helper()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	owner, err := ConnectOwningStream([]string{uri}, AnsweredUnderAnyTimeout(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, owner) })
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, AnsweredUnderAnyTimeout(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
@@ -246,7 +246,7 @@ func fixedName(t *testing.T, sessionID string) string {
 
 func next(t *testing.T, pull *SessionPull) SessionMessage {
 	t.Helper()
-	msg, err := pull.Next(testwait.Context(t))
+	msg, err := pull.Next(rowWait(t))
 	if err != nil {
 		t.Fatalf("the next message of consumer %s: %v", pull.name, err)
 	}
@@ -262,6 +262,17 @@ func pastTheDeadline(t *testing.T) time.Duration {
 	return time.Until(deadline) + time.Hour
 }
 
+// AnsweredUnderAnyTimeout is answered, and under -timeout 0, where answered sets nothing, it sets
+// the bus's request wait (10 s) and start guard (36 s) to pastTheDeadline's year: there a request
+// answered after the bus's own bound would fail a correct row. It is exported for the rows of
+// package bus_test.
+func AnsweredUnderAnyTimeout(t *testing.T, options ...ConnectOption) []ConnectOption {
+	if _, bounded := testwait.GiveUpAt(t); bounded {
+		return answered(t, options...)
+	}
+	wait := pastTheDeadline(t)
+	return append([]ConnectOption{WithStartHangGuard(wait), WithRequestWait(wait)}, options...)
+}
 func consumerInfo(t *testing.T, consumers *SessionConsumers, sessionID string) *jetstream.ConsumerInfo {
 	t.Helper()
 	ctx := rowWait(t)

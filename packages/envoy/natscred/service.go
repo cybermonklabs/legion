@@ -33,15 +33,15 @@ type TokenReader interface {
 }
 
 func Service(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, ServiceUser)
+	return serviceCredentialOf(reader, ServiceUser, nil)
 }
 
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, StepDownUser)
+	return serviceCredentialOf(reader, StepDownUser, nil)
 }
 
-func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
-	credential := &serviceCredential{user: user, reader: reader}
+func serviceCredentialOf(reader TokenReader, user string, keeperClock clock.Clock) (nats.Option, Keeper) {
+	credential := &serviceCredential{user: user, reader: reader, clock: keeperClock}
 	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
 }
 
