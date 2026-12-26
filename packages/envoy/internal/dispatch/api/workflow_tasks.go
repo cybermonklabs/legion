@@ -904,6 +904,10 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	}
 	checking := reviewing || a.Definition.Checking()
 	if checking && !a.Definition.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
+		if liveSubmission && !historical && role == "reviewer" && !a.Definition.Testing() &&
+			a.Report == nil && workflow.InputsCurrent(a) {
+			return "", 0, nil, errorf(apicode.RunReportInput, "the reviewer report must name the commit bound to this launch")
+		}
 		return "", 0, nil, errReportStale
 	}
 	if checking && !a.Definition.Testing() && facts.Verdict == "" {

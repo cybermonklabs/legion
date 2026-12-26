@@ -17,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"A new report summary follows the item block limits and cannot contain an ask block. " +
 			"A task may report its result pull request with the exact commit. " +
 			"A planner, implementer, tester or reviewer must send its handoff in body as one JSON object written as text; other roles send no body. " +
+			"Fields shown as Markdown, including text entries in proof, obey the body limits and cannot contain an ask block. " +
 			"Dispatch writes an accepted receipt, any handoff, and one workflow.report.accepted event together. " +
 			"A closed task or retired task launch can submit an authenticated historical report. A retired step launch cannot submit a fresh report. " +
 			"An identical retry returns its original receipt in its current disposition. A correction names the latest returned receipt for the same launch in after_receipt.",
