@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -837,52 +838,61 @@ func TestGitFactsFirstApprovalReadsTheBackfilledOneUntilItIsDismissed(t *testing
 	}
 }
 
-func TestGitFactsPairsTheOpenPullRequestsOfATreeRoot(t *testing.T) {
+func TestAScheduledGitFactsRunTestsNoPairOfPullRequests(t *testing.T) {
 	t.Parallel()
-	t.Run("PairsUnderOneRoot", func(t *testing.T) {
-		t.Parallel()
-		h := buildFactsHistory(t)
-		h.store.rootsAvailable = true
-		h.store.roots = []pullRoot{{survivalRepo, 1, "EXAMPLE-1"}, {survivalRepo, 2, "EXAMPLE-1"}, {survivalRepo, 3, "EXAMPLE-1"},
-			{"example-org/other", 4, "EXAMPLE-1"}}
-		stamp := h.run(3)
-		want := []gitPairConflictRow{
-			{Repo: survivalRepo, Root: "EXAMPLE-1", RunAt: stamp, PRA: 1, PRB: 2, Files: []string{}, OpenPRs: 3},
-			{Repo: survivalRepo, Root: "EXAMPLE-1", RunAt: stamp, PRA: 1, PRB: 3, Files: []string{}, OpenPRs: 3},
-			{Repo: survivalRepo, Root: "EXAMPLE-1", RunAt: stamp, PRA: 2, PRB: 3, Conflicted: 1, Files: []string{"shared.txt"}, OpenPRs: 3},
+	h := buildFactsHistory(t)
+	if !h.remote.handMergeTree(h.p2, h.m3) {
+		t.Fatal("control: #2 and #3 do not conflict by hand, so a pair test would find nothing")
+	}
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(t.TempDir(), "git-calls")
+	wrapper := filepath.Join(t.TempDir(), "git")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + calls + "'\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.git = wrapper
+	stamp := h.run(3)
+
+	heads := map[string]bool{}
+	for _, row := range h.store.runsAt(stamp) {
+		heads[row.HeadSHA] = true
+	}
+	if len(heads) != 3 || !heads[h.p2] || !heads[h.m3] {
+		t.Fatalf("the run recorded the heads %v, want #1's, #2's and #3's", heads)
+	}
+	logged, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergeTrees := 0
+	for line := range strings.Lines(string(logged)) {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != "merge-tree" {
+			continue
 		}
-		if !reflect.DeepEqual(h.store.pairs, want) {
-			t.Fatalf("git_pair_conflicts = %+v, want %+v", h.store.pairs, want)
+		mergeTrees++
+		if a, b := fields[len(fields)-2], fields[len(fields)-1]; heads[a] && heads[b] {
+			t.Errorf("the scheduled run ran git merge-tree on %s and %s, two pull requests' heads", a, b)
 		}
-		if !h.remote.handMergeTree(h.p2, h.m3) || h.remote.handMergeTree(h.m1, h.p2) {
-			t.Fatal("control: #2 and #3 do not conflict by hand, or #1 and #2 do")
-		}
-	})
-	t.Run("ATreeOverTheLimitReadsUnknown", func(t *testing.T) {
-		t.Parallel()
-		h := buildFactsHistory(t)
-		h.store.rootsAvailable = true
-		h.pairLimit = 2
-		for n := 100; n <= 100+h.pairLimit; n++ {
-			h.remote.pull(n, h.p1)
-			h.github.addPull(n, factsAt(0.9), "open")
-			h.store.roots = append(h.store.roots, pullRoot{survivalRepo, uint64(n), "EXAMPLE-2"})
-		}
-		stamp := h.run(3)
-		want := []gitPairConflictRow{{Repo: survivalRepo, Root: "EXAMPLE-2", RunAt: stamp, Files: []string{}, OpenPRs: uint32(h.pairLimit + 1)}}
-		if !reflect.DeepEqual(h.store.pairs, want) {
-			t.Fatalf("git_pair_conflicts = %+v, want one row over the limit", h.store.pairs)
-		}
-	})
-	t.Run("NoTreeWritesNoPairs", func(t *testing.T) {
-		t.Parallel()
-		h := buildFactsHistory(t)
-		h.store.roots = []pullRoot{{survivalRepo, 2, "EXAMPLE-1"}, {survivalRepo, 3, "EXAMPLE-1"}}
-		h.run(3)
-		if len(h.store.pairs) != 0 || len(h.store.runs) != 1 || h.store.runs[0].OK != 1 {
-			t.Fatalf("with no tree: pairs %+v, runs %+v; want no pair and an ok run", h.store.pairs, h.store.runs)
-		}
-	})
+	}
+	if mergeTrees == 0 {
+		t.Fatal("control: the log holds no git merge-tree call, so it would not show a pair test either")
+	}
+
+	conflicts := h.store.conflictsAt(stamp)
+	if len(conflicts) != 3 || conflicts[2].Conflicted != 1 || conflicts[1].Conflicted != 0 || conflicts[3].Conflicted != 0 {
+		t.Errorf("git_conflicts of the run = %+v, want a row for each open pull request and only #2 conflicting with the base", conflicts)
+	}
+	if len(h.store.mergeRows) == 0 {
+		t.Error("the run wrote no git_merges row: the other facts did not advance")
+	}
+	if len(h.store.runs) != 1 || h.store.runs[0].OK != 1 || h.store.runs[0].RunAt != stamp {
+		t.Fatalf("git_runs = %+v, want one ok run at %s", h.store.runs, stamp)
+	}
 }
 
 func TestGitFactsWritesNoPullRequestRunWhenItsMergesAreRefused(t *testing.T) {
@@ -1075,8 +1085,6 @@ func TestGitFactsReadsPathsWithQuotesBackslashesTabsAndNewlinesExactly(t *testin
 	x.github.addPull(5, factsAt(0.4), "open")
 	x.github.addPull(6, factsAt(0.45), "open")
 	x.store.items = []storedItem{reviewOf(5, 51, "submitted", "changes_requested", h0, reviewerLogin, factsAt(0.55))}
-	x.store.rootsAvailable = true
-	x.store.roots = []pullRoot{{survivalRepo, 5, "EXAMPLE-1"}, {survivalRepo, 6, "EXAMPLE-1"}}
 	if names := r.git(r.work, nil, "diff", "--name-only", h0, h1); !strings.Contains(names, `\t`) {
 		t.Fatalf("control: git quotes none of the odd names: %q", names)
 	}
@@ -1090,9 +1098,6 @@ func TestGitFactsReadsPathsWithQuotesBackslashesTabsAndNewlinesExactly(t *testin
 	}
 	if got := x.store.conflictsAt(stamp)[5]; got.Conflicted != 1 || !slices.Equal(got.Files, files) {
 		t.Errorf("#5's conflict row = %#v, want it conflicted on %q", got, files)
-	}
-	if len(x.store.pairs) != 1 || x.store.pairs[0].Conflicted != 1 || !slices.Equal(x.store.pairs[0].Files, files) {
-		t.Errorf("git_pair_conflicts = %#v, want #5 and #6 conflicted on %q", x.store.pairs, files)
 	}
 	if got, ok := x.store.fixRow(stamp, 51); !ok || got.LineCountKind != exactLines || got.Documents != 4 || got.Tests != 1 || got.Comments+got.Production != 0 {
 		t.Errorf("the fix after review 51 = %+v, %v; want exactly 4 document lines and 1 test line", got, ok)

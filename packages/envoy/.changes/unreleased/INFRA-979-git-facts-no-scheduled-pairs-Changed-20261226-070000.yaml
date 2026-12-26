@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The scheduled git-facts run no longer tests pairs of open pull requests against each other. It
+  stops reading `events.git_pull_roots` and writes no `events.git_pair_conflicts` row. Every other
+  fact it writes is unchanged: each open pull request against the default branch's tip in
+  `events.git_conflicts` with its files and onset commit, merges, base commits, return fixes,
+  approvals and each pull request's run row. Whether two pull requests conflict is to be answered
+  on demand from their recorded heads with `git merge-tree`, which reports a missing head or
+  object as unknown.
+time: 2026-12-26T07:00:00Z
+custom:
+  Issue: INFRA-979
