@@ -2181,6 +2181,9 @@ at teardown, naming the request (e2e/stub/stub-test.ts). `e2e/stub-engines.stub.
 the layer's own rows, which read the engine the page runs in against the one `stubProjects`
 names; `nav.stub.e2e.ts`'s phone badge row also runs in `stub-webkit-iphone`; and
 `e2e/stub-engines.test.ts` holds each project to the rows it lists.
+The listing checks share each row's 35 s guard rather than a separate subprocess timeout.
+They preserve Playwright's exit errors and 4 MiB per-stream output limit.
+When the listing finishes or fails, closing its process-group lifeline stops remaining descendants in that group.
 
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is

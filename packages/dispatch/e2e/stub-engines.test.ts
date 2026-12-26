@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { groupWatchedBy } from "@legion/envoy-client/process-group";
+import { markRow, useRowGuard } from "@legion/test-fixtures/deadline";
+import { hostTool } from "@legion/test-fixtures/host-tools";
+import { settled } from "@legion/test-fixtures/wait";
 
 import {
   chromiumStubProjectNames,
@@ -19,30 +23,85 @@ import { stubSelection } from "./stub/selection";
 import { stackDeclaration } from "./stub/stack-declaration";
 
 const dispatch = fileURLToPath(new URL("..", import.meta.url));
+const environmentCommand = hostTool("env");
 
-function listRows(projects: readonly string[], files: readonly string[]) {
-  const result = spawnSync(
+async function listRows(projects: readonly string[], files: readonly string[]) {
+  if (environmentCommand === null) throw new Error("the Playwright listing needs env on PATH");
+  const environment = { HOME: process.env.HOME, PATH: process.env.PATH };
+  const [command, ...args] = groupWatchedBy([
+    environmentCommand,
+    "-i",
+    ...Object.entries(environment).flatMap(([name, value]) =>
+      value === undefined ? [] : [`${name}=${value}`]
+    ),
     "bunx",
-    [
-      "playwright",
-      "test",
-      "--config=e2e/playwright.config.ts",
-      ...projects.map((project) => `--project=${project}`),
-      ...files.map((file) => `e2e/${file}`),
-      "--list",
-      "--reporter=json",
-    ],
-    {
-      cwd: dispatch,
-      encoding: "utf8",
-      env: { HOME: process.env.HOME, PATH: process.env.PATH },
-      maxBuffer: 4 * 1024 * 1024,
-      timeout: 30_000,
+    "playwright",
+    "test",
+    "--config=e2e/playwright.config.ts",
+    ...projects.map((project) => `--project=${project}`),
+    ...files.map((file) => `e2e/${file}`),
+    "--list",
+    "--reporter=json",
+  ]);
+  const child = spawn(command, args, {
+    cwd: dispatch,
+    env: environment,
+    detached: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const completion = Promise.withResolvers<number | null>();
+  child.on("error", completion.reject);
+  child.stdin?.on("error", completion.reject);
+  const stdout: Buffer[] = [];
+  const stderr: Buffer[] = [];
+  const maxBuffer = 4 * 1024 * 1024;
+  for (const [name, stream, chunks] of [
+    ["stdout", child.stdout, stdout],
+    ["stderr", child.stderr, stderr],
+  ] as const) {
+    let bytes = 0;
+    stream?.on("data", (chunk: Buffer) => {
+      if (bytes > maxBuffer) return;
+      bytes += chunk.byteLength;
+      if (bytes <= maxBuffer) {
+        chunks.push(chunk);
+        return;
+      }
+      const overflow = new Error(`bunx ${name} exceeded maxBuffer of ${maxBuffer} bytes`);
+      completion.reject(Object.assign(overflow, { code: "ENOBUFS" }));
+    });
+    stream?.on("error", completion.reject);
+  }
+  child.once("close", completion.resolve);
+  let outcome: { rows: ListedRow[] } | { error: unknown };
+  try {
+    const status = await settled("the real Playwright JSON listing to finish", completion.promise);
+    const result = {
+      status,
+      stdout: Buffer.concat(stdout).toString("utf8"),
+      stderr: Buffer.concat(stderr).toString("utf8"),
+    };
+    expect(result.status, result.stderr || result.stdout).toBe(0);
+    outcome = { rows: rowsOfListing(JSON.parse(result.stdout) as Listing) };
+  } catch (error) {
+    outcome = { error };
+  }
+  const cleanupErrors: unknown[] = [];
+  for (const stream of [child.stdin, child.stdout, child.stderr]) {
+    try {
+      stream?.destroy();
+    } catch (error) {
+      cleanupErrors.push(error);
     }
-  );
-  if (result.error) throw result.error;
-  expect(result.status, result.stderr || result.stdout).toBe(0);
-  return rowsOfListing(JSON.parse(result.stdout) as Listing);
+  }
+  if (cleanupErrors.length > 0) {
+    throw new AggregateError(
+      [...("error" in outcome ? [outcome.error] : []), ...cleanupErrors],
+      "the Playwright listing could not close its owned pipes"
+    );
+  }
+  if ("error" in outcome) throw outcome.error;
+  return outcome.rows;
 }
 
 const specs = ["stub-engines.stub.e2e.ts", "nav.stub.e2e.ts"];
@@ -63,8 +122,10 @@ function rowsIn(rows: readonly ListedRow[], project: string): string[] {
     .sort();
 }
 
-test("each twin lists its own engine's rows, and no Chromium project lists an @engine-only row", () => {
-  const rows = listRows(["stub", "stub-phone", ...engineProjects], specs);
+test("each twin lists its own engine's rows, and no Chromium project lists an @engine-only row", async () => {
+  markRow();
+  useRowGuard(35_000);
+  const rows = await listRows(["stub", "stub-phone", ...engineProjects], specs);
   const desktop = rowsIn(rows, "stub");
   const rowsFor = (project: string) => rowsIn(rows, project);
   expect(new Set(desktop.map((row) => row.split(" › ")[0])), desktop.join(" | ")).toEqual(
@@ -96,10 +157,12 @@ function engineOnlyTitles(): { file: string; title: string }[] {
     );
 }
 
-test("every @engine-only row of a stubbed spec runs in a twin and in no Chromium project", () => {
+test("every @engine-only row of a stubbed spec runs in a twin and in no Chromium project", async () => {
+  markRow();
+  useRowGuard(35_000);
   const tagged = engineOnlyTitles();
   expect(tagged.length).toBeGreaterThan(0);
-  const listed = listRows(stubProjectNames, [...new Set(tagged.map((row) => row.file))]);
+  const listed = await listRows(stubProjectNames, [...new Set(tagged.map((row) => row.file))]);
   for (const { file, title } of tagged) {
     const projects = listed
       .filter((row) => row.file === file && row.title.includes(title))
