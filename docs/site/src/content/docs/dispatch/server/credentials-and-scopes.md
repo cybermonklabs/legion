@@ -7,7 +7,7 @@ title: Credentials and scopes
 Agents normally authenticate with a personal `dsp_` token minted in Settings, sent as `Authorization: Bearer <token>`.
 `DISPATCH_AGENT_TOKEN` remains the shared devbox fallback and does not attribute callers to an owner.
 
-With `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` set, Dispatch also accepts a Kubernetes pod's projected service-account token as a bearer credential.
+With `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` set, Dispatch can verify a Kubernetes pod's projected service-account token.
 `DISPATCH_OIDC_ISSUER` names one issuer, or one named issuer for each Kubernetes cluster Dispatch trusts; the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) gives its form.
 At boot the server starts fetching each issuer's discovery document in the background.
 It retries discovery with backoff and rate-limits failure logs.
@@ -15,15 +15,13 @@ Once discovery succeeds, Dispatch verifies a JWT-shaped bearer against the keys 
 Until that issuer's discovery succeeds, Dispatch answers its JWT-shaped bearer with `503 OIDC_ISSUER_UNAVAILABLE` and continues to serve other credentials.
 Startup rejects either setting without the other and names the missing variable.
 With neither setting, the server does not enable this credential.
-A verified caller acts as the `session` it names in the request body, and every actor it writes carries `service`, the token's verified subject (`system:serviceaccount:<namespace>:<name>`)
-— set from the token, never from the body.
 A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
 `DISPATCH_PROJECT_REPOSITORY_READERS` grants the repository read, `DISPATCH_ACCESS_ACCOUNTS` grants the project membership and person access reads, and `DISPATCH_PRIVACY_STORES` grants the privacy-state and acknowledgement routes.
 `DISPATCH_SESSION_MOVE_CONSUMERS` grants the session-move consume and assign routes.
-When any of those settings lists an entry, a verified service token can only call routes granted by its own entries.
-Dispatch refuses it on every other API route and on `GET /ws/live` with `401 UNAUTHORIZED`.
-When none lists an entry, a token from one unnamed issuer keeps its existing access to other routes, but no service token can call a privacy-store route.
-A named issuer's token requires an entry because two trusted clusters can each run a service account with the same subject.
+Verification alone grants no route, even with all lists empty.
+Dispatch refuses a verified service token on every other API route and on `GET /ws/live` with `401 UNAUTHORIZED`.
+On the repository, membership, and person access routes, a verified token not listed for that route gets its route-specific `403` refusal.
+Privacy-store and session-move tokens must be listed for their own routes before the request can reach the handler.
 Beside named issuers, a repository or access-account entry is `<subject>=<issuer name>`.
 A privacy-store entry is `<store>/<subject>=<issuer name>`, or `<store>/<subject>` beside one unnamed issuer.
 The access log names a caller from a named issuer as `<issuer name>/<subject>`.
@@ -202,8 +200,9 @@ A `/api/v1` read that answers `as_of` answers it as of its cut, and `GET /api/v1
 Caller-introspection routes answer it with no cut.
 Every other read, `GET /ws/live` and `GET /ws/doc/{room}` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present.
 No `/api/v2` route answers `as_of`.
-Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use:
-for a broker token, its spent DPoP proof and, wherever the process holds no memory of the tie (on its session's first request in the process, when the token names another person than the one the process last tied the session to, or when its memory of 4096 sessions dropped the session), the session's tie to the token's person ([The person a session acts for](/legion/dispatch/server/project-ownership/#the-person-a-session-acts-for)), both of which the token's verification records before the refusal; for a personal token, its last use.
+Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes only the record of the token's use.
+For a broker token, that record is its spent DPoP proof and, if the process does not remember the tie, the session's tie to the token's person ([The person a session acts for](/legion/dispatch/server/project-ownership/#the-person-a-session-acts-for)).
+For a personal token, it is the token's last use.
 `GET /api/v1/issues/{key}/results` is a read:
 a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
 In event serving, both read each check CI proves from Dispatch's [CI record](/legion/dispatch/server/ci-intake/), without listing check runs at GitHub or writing to that record.
@@ -279,7 +278,8 @@ An eligible personal token with `person` opens a socket with that token's author
 A nonblank `Authorization` header decides admission without falling back to sign-in.
 The shared bearer and Kubernetes service-account tokens get `401 DOC_SOCKET_CREDENTIAL_REFUSED`.
 The socket checks only the credential that opened it, once a second by default.
-For a broker token it checks the broker's answer under the same `valid_for` rule as the live socket, without replaying the proof.
+For a broker token it checks the broker's answer under the same `valid_for` rule as the live socket, without replaying the proof, and checks Dispatch's recorded hold for a token naming a person.
+A personal token's check also refuses a held person.
 A separate project read every 15 seconds uses the same caller's current visibility.
 A credential check or project read that has no answer within three seconds closes the socket for a reopen.
 `/auth/whoami` names the person a token acts for and refuses a token that acts for none.
@@ -579,7 +579,7 @@ The session check holds the rows classed *the calling session's* whose path name
 — the `agents/{session_id}` writes and `PUT /api/v1/me/agents/{session_id}/state` — to the session the caller's credential proved:
 addressing another session's conversation is `403 SESSION_SCOPE`, naming the route and the session addressed and pointing at `GET /api/v1/whoami` for the session the credential acts for.
 Only a broker-issued token proves a session;
-a cookie, a personal token, a Kubernetes service-account token and the shared token prove none and are untouched, so a person still uploads into the conversation they name.
+a cookie, a personal token and the shared token prove none, so a person may still upload into the conversation they name.
 
 ## Sign-in required
 
@@ -602,10 +602,9 @@ The limited-token gate refuses it with `403 READ_ONLY_TOKEN` before the write la
 Signing a person in does not change what that token can do.
 
 The project check is a no-op for a credential that carries no project
-— a browser cookie, a personal agent token, a Kubernetes service-account token, the shared token, an access token the broker scoped to a person rather than to one project, and a `named` token of an account entry that names no project.
+— a browser cookie, a personal agent token, the shared token, an access token the broker scoped to a person rather than to one project, and a `named` token of an account entry that names no project.
 The session check is a no-op only for a credential that proves no session
-— a browser cookie, a personal agent token, a Kubernetes service-account token and the shared token; every broker-issued token proves its session, and the session check holds it to that session's own rows.
-That is the rule and not a transitional measure: every caller that exists today writes exactly what it wrote before.
+— a browser cookie, a personal agent token and the shared token; every broker-issued token proves its session, and the session check holds it to that session's own rows.
 A read-only token may carry a project, as a token narrowed from one scoped to a project does.
 Only a caller-introspection `POST` can take it past the limited-token gate to the write layers.
 A job's `public` token carries no project either, so the project check is a no-op for it, and the session check holds it to the session it proved, as it holds every broker token.

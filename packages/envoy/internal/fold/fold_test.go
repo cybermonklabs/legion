@@ -3,6 +3,7 @@ package fold
 import (
 	"strings"
 	"testing"
+	"unicode"
 )
 
 func TestASCIILowersASCIILettersAlone(t *testing.T) {
@@ -28,5 +29,17 @@ func TestASCIIIsToLowerOnASCIIText(t *testing.T) {
 	}
 	if got, want := ASCII(every.String()), strings.ToLower(every.String()); got != want {
 		t.Fatalf("ASCII and strings.ToLower differ on ASCII text:\n%q\n%q", got, want)
+	}
+}
+
+func TestWhiteSpaceSQLIsTheSetTrimSpaceTrims(t *testing.T) {
+	if strings.ContainsRune(WhiteSpaceSQL, '\'') {
+		t.Fatalf("WhiteSpaceSQL %q holds a quote", WhiteSpaceSQL)
+	}
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		trimmed := strings.TrimSpace(string(r)) == "" && unicode.IsSpace(r)
+		if held := strings.ContainsRune(WhiteSpaceSQL, r); held != trimmed {
+			t.Errorf("WhiteSpaceSQL holds %U: %t; strings.TrimSpace trims it: %t", r, held, trimmed)
+		}
 	}
 }

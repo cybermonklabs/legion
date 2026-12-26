@@ -148,6 +148,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
 		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
+		{"DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER", &boot.TestSignInDomainIssuer},
 	} {
 		problems.invalid(setting.name, testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target))
 	}
@@ -526,7 +527,7 @@ func parentStatusRuleProjects(env settingValues) ([]string, error) {
 // or one derived from DISPATCH_DEV_SIGNIN_SHARED_KEY under a dev-only label (sessionSigningKey),
 // which the other processes of its harness derive too and a production server never signs with.
 func devSignInFence(boot bootConfig, env settingValues, problems *settingProblems) {
-	if (boot.IdentityHeader != "" || boot.IAPAudience != "") && !problems.has("DISPATCH_IDENTITY") {
+	if boot.IdentityHeader != "" && !problems.has("DISPATCH_IDENTITY") {
 		problems.add("DISPATCH_IDENTITY", "conflict", errors.New("DISPATCH_DEV_SIGNIN=1 mints session cookies, so DISPATCH_IDENTITY must be cookie"))
 	}
 	if boot.SignInIssuer != "" {
@@ -672,45 +673,29 @@ func parseTrustedProxyRanges(value string) ([]netip.Prefix, error) {
 }
 
 func resolveIdentity(boot *bootConfig, env settingValues, mode string, problems *settingProblems) {
-	iapAudience := strings.TrimSpace(env.get("DISPATCH_IAP_AUDIENCE"))
 	modeErr := identityModeRefusal(mode)
 	problems.invalid("DISPATCH_IDENTITY", modeErr)
-	switch {
-	case mode == "iap":
-		switch {
-		case iapAudience == "":
-			problems.add("DISPATCH_IAP_AUDIENCE", "required", errors.New("DISPATCH_IAP_AUDIENCE required: DISPATCH_IDENTITY=iap admits a request only on an assertion Identity-Aware Proxy signed for that audience, /projects/<project number>/global/backendServices/<backend service id> behind a load balancer"))
-		case !iapAudienceShape.MatchString(iapAudience):
-			problems.invalid("DISPATCH_IAP_AUDIENCE", iapAudienceShapeRefusal(iapAudience))
-		default:
-			boot.IAPAudience, boot.IAPKeySetURL = iapAudience, oidc.IAPKeySetURL
-		}
-		return
-	case strings.HasPrefix(mode, "header:"):
+	if strings.HasPrefix(mode, "header:") {
 		boot.IdentityHeader = strings.TrimSpace(strings.TrimPrefix(mode, "header:"))
 		if modeErr == nil && env.get("DISPATCH_IDENTITY_HEADER_TRUSTED") != "1" {
 			problems.add("DISPATCH_IDENTITY_HEADER_TRUSTED", "required", errors.New("DISPATCH_IDENTITY_HEADER_TRUSTED=1 required: header identity is only for tests and local harnesses"))
 		}
 	}
-	switch {
-	case iapAudience == "":
-	case modeErr == nil:
-		problems.add("DISPATCH_IAP_AUDIENCE", "conflict", errors.New("DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap; unset it, or set DISPATCH_IDENTITY=iap"))
-	case !iapAudienceShape.MatchString(iapAudience):
-		// Every fix of DISPATCH_IDENTITY refuses an audience of another shape: iap reads it and
-		// refuses it, and every other identity refuses it as set.
-		problems.invalid("DISPATCH_IAP_AUDIENCE", iapAudienceShapeRefusal(iapAudience))
-	}
 }
 
 // identityModeRefusal is why mode, DISPATCH_IDENTITY trimmed, names no identity the server takes,
-// or nil: cookie (or unset), iap, or header identity of identity.UserHeader. Header identity of
+// or nil: cookie (or unset) or header identity of identity.UserHeader. Header identity of
 // any other header is refused, so no setting can make it read a credential header such as
 // Authorization or Cookie as a person.
 func identityModeRefusal(mode string) error {
 	switch {
-	case mode == "" || mode == "cookie" || mode == "iap":
+	case mode == "" || mode == "cookie":
 		return nil
+	case mode == "iap":
+		return errors.New("DISPATCH_IDENTITY=iap is not supported: Dispatch does not run behind Identity-Aware Proxy. " +
+			"Under IAP it keeps no Google refresh token, so it cannot see Google refuse a person's sign-in, " +
+			"and that person's personal tokens and broker credentials would keep working. " +
+			"Use DISPATCH_IDENTITY=cookie with DISPATCH_SIGNIN_DOMAIN. INFRA-7005 removes the staging IAP entrance.")
 	case strings.HasPrefix(mode, "header:"):
 		switch header := strings.TrimSpace(strings.TrimPrefix(mode, "header:")); {
 		case header == "":
@@ -720,13 +705,7 @@ func identityModeRefusal(mode string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("DISPATCH_IDENTITY=%q (expected cookie, iap or header:%s)", mode, identity.UserHeader)
-}
-
-// iapAudienceShapeRefusal is the refusal of audience, DISPATCH_IAP_AUDIENCE's value, where
-// iapAudienceShape does not match it.
-func iapAudienceShapeRefusal(audience string) error {
-	return fmt.Errorf("DISPATCH_IAP_AUDIENCE=%q must be the audience IAP signs its assertions for, which begins /projects/<project number>/, such as /projects/<project number>/global/backendServices/<backend service id>", audience)
+	return fmt.Errorf("DISPATCH_IDENTITY=%q (expected cookie or header:%s)", mode, identity.UserHeader)
 }
 
 func devSignInAppFence(boot bootConfig, app *auth.AppConfig, source appCredentialSource) error {

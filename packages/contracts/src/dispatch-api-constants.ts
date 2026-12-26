@@ -805,17 +805,14 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
  * the secrets broker minted from a read entry or narrowed when its trade asked for `read`,
  * and a personal token minted with `read`.
  * Dispatch admits such a token on the GET routes it classes as reads and on caller-introspection
- * routes. It refuses the token on every other route, on `GET /ws/live` and on
- * `GET /ws/doc/{room}`, before the handler runs and before the idempotency key is read. The
- * refused request claims no key and writes only the record of the token's use: a broker token's
- * spent DPoP proof and, where the Dispatch process holds no memory of the tie, its session's tie
- * to the token's person (on the first request of its session in the process, when the token
- * names another person than the one the process last tied the session to, or when the process's
- * memory of 4096 sessions dropped it), or a personal token's last use. No sign-in or other scope
- * makes the refused request possible for that token. The document socket reads no personal
- * token, so there this code refuses only a read-only token the secrets broker issued, and a
- * read-only personal token with no sign-in beside it gets `401 DOC_SOCKET_CREDENTIAL_REFUSED`,
- * as every personal token does there.
+ * routes. It refuses the token on every other API route, on `GET /ws/live` and on
+ * `GET /ws/doc/{room}`, before the handler runs and before the idempotency key is read.
+ * The refused request claims no key and writes only the record of the token's use: a broker
+ * token's spent DPoP proof and, when the process does not remember the tie, the session's
+ * tie to the token's person; or a personal token's last use. No other scope makes the
+ * refused request possible for the token. The document socket never reads a personal token,
+ * so there this code refuses only a read-only broker token. A personal token with no sign-in
+ * beside it gets `401 DOC_SOCKET_CREDENTIAL_REFUSED` there.
  */
 export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
 
@@ -900,9 +897,7 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
  * (`HocuspocusProviderWebsocket.ts` `onClose`), so the page reconnects on this code, presents
  * its numbers again and is admitted again: read-only, unless a live process admits it.
  * 412 is HTTP's "Precondition Failed", which the admission the fleet withdrew is.
- * The socket closes with it too once the Identity-Aware Proxy assertion its
- * upgrade carried expires (`DISPATCH_IDENTITY=iap`): the reconnect carries a fresh assertion, which
- * is judged again. Every socket of a room closes with it as well when the room's store fails, or
+ * Every socket of a room closes with it as well when the room's store fails, or
  * does not hold within ten seconds, an edit the socket was to receive: the socket never receives
  * that edit, and the reconnect reads the document the store holds, so the page keeps its saved
  * rows. A socket of a page without the `document-delete` capability closes with it, in place of
@@ -926,11 +921,9 @@ export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
 export const ID_AMBIGUOUS = "ID_AMBIGUOUS";
 
 /** The close code Dispatch ends a live socket with once the socket reaches its age, a random point
- *  in [LIVE_SOCKET_MIN_AGE_MS, LIVE_SOCKET_MAX_AGE_MS), once the Identity-Aware Proxy assertion
- *  its upgrade carried expires (`DISPATCH_IDENTITY=iap`), or once a broker-issued token's check
- *  has no answer from the broker one check past the verifier's kept answer. It is in the private
- *  4000-4999 range, apart from the 4000 a page closes a silent socket with: the page reopens at
- *  once and resumes every subscription, showing no pill and refreshing nothing. */
+ *  in [LIVE_SOCKET_MIN_AGE_MS, LIVE_SOCKET_MAX_AGE_MS), or when a credential check requires
+ *  a fresh upgrade. The page reopens at once and resumes every subscription.
+ */
 export const LIVE_SOCKET_MAX_AGE_CLOSE = 4001;
 
 /** How a verified service token's subject reads wherever an actor is shown.

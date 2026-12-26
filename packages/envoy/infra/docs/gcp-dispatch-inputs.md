@@ -1006,15 +1006,13 @@ account of a listed name in another trusted cluster is refused. The resolver ref
 hyphens, at most 64; two entries of one name or one URL; a bare URL beside named entries) and an
 issuer URL that is not https or holds a user, a query or a fragment. Dispatch refuses
 to boot holding one of the pair alone, so the component renders both or neither, and an
-`oidcIssuer` with no `oidcAudience` is refused. The secrets broker's judge needs this: it reads
-Dispatch with its own pod's token. Turning it on with one issuer URL opens Dispatch to every
-workload that can get a token for that audience under that issuer — while no subject list names an
-entry, such a caller reaches every one of Dispatch's `authAny` routes as a service actor, the writes
-among them (an issue's create and status, a message), and that actor holds no scope, so the
-audience is the whole of the bound. Beside named entries, Dispatch admits a token only as an entry
-of a subject list, so with none listed it admits no token of them. Pick an audience no other workload of the cluster asks the
-kubelet for, and leave `oidcAudience` unset where no caller needs it, which is how Dispatch
-behaves today: neither variable renders and no token is verified.
+`oidcIssuer` with no `oidcAudience` is refused. Verification alone grants no route. Dispatch checks
+the token's issuer and subject against the list for the requested route, even with one issuer URL
+and every list empty. API routes without a list and `GET /ws/live` refuse verified service-account
+tokens with `401 UNAUTHORIZED`. The broker's judge reads Dispatch with a broker-issued
+`dispatch-judge` credential, not its projected pod token. Choose an audience for Dispatch and leave
+`oidcAudience` unset where no caller needs it; without the issuer and audience, Dispatch does not
+verify projected service-account tokens.
 
 `sessionMoveConsumers` lists the service accounts that may call `POST /api/v2/session-moves/consume`
 and `POST /api/v2/session-moves/assign`. Each entry has the form

@@ -1,11 +1,16 @@
 /** @stack real a sign-in started through the dev OIDC issuer on Dispatch A must complete on
  *  Dispatch B, so the sign-in in flight must travel with the browser between two server
  *  processes */
+import type { Response } from "@playwright/test";
+
 import { baseUrl } from "./api";
+import { harnessPorts } from "./harness-ports";
 import { type DispatchProcess, pinnedTo, processPinCookie } from "./harness-processes";
 import { oidcSignIn } from "./harness-signin";
+import { ageConfirmation, refuseRefresh } from "./refused-sign-in";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { expect, test } from "./test";
+import { verifiedClaims } from "./verified-identity";
 
 const next = "/settings";
 
@@ -72,6 +77,59 @@ test("a sign-in started on Dispatch A completes on Dispatch B", async ({ browser
     new Set(answers.map(({ body }) => body.principal_key)).size,
     "the principal key both processes answer"
   ).toBe(1);
+
+  await context.close();
+});
+
+const hourMs = 3_600_000;
+
+// SLOW(>=2s): three sign-ins through the issuer and three page loads, two of which ask the issuer
+// to refresh.
+test("the servers admit the Workspace domain, and a person the issuer refuses is signed out once her confirmation is two hours old, until she signs in again", async ({
+  browser,
+}) => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const settings = page.getByRole("heading", { level: 1, name: "Settings" });
+  const whoami = async () => (await context.request.get("/auth/whoami")).status();
+  const isCallback = (response: Response) => new URL(response.url()).pathname === "/auth/callback";
+
+  const outsider = { email: "mallory@other.example", subject: "e2e-subject-mallory-1" };
+  const queued = await fetch(
+    `http://127.0.0.1:${harnessPorts().signinIssuer.port}/_dev/sign-in-as`,
+    {
+      body: JSON.stringify(verifiedClaims(outsider)),
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
+    }
+  );
+  expect(queued.status, "queue the outsider's sign-in at the dev OIDC issuer").toBe(204);
+  const refused = page.waitForResponse(isCallback);
+  await page.goto("/auth/start");
+  expect((await refused).status(), "/auth/callback of an address outside the domain").toBe(403);
+  await expect(page.getByText(`${outsider.email} is not in the domain`)).toBeVisible();
+
+  await page.goto(`/auth/start?next=${encodeURIComponent(next)}`);
+  await expect(settings).toBeVisible();
+  await refuseRefresh(oidcSignIn.person);
+  await page.reload();
+  await expect(settings).toBeVisible();
+  expect(await whoami(), "GET /auth/whoami while her confirmation is fresh").toBe(200);
+
+  await ageConfirmation(oidcSignIn.person, 2 * hourMs);
+  await page.reload();
+  const signIn = page.getByRole("link", { name: "Sign in with Google" });
+  await expect(signIn).toBeVisible();
+  expect(await whoami(), "GET /auth/whoami once the issuer refused her refresh").toBe(401);
+
+  const again = page.waitForResponse(isCallback);
+  await signIn.click();
+  expect((await again).status(), "/auth/callback of her sign-in after the refusal").toBe(302);
+  await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+  await ageConfirmation(oidcSignIn.person, 2 * hourMs);
+  await page.goto(next);
+  await expect(settings).toBeVisible();
+  expect(await whoami(), "GET /auth/whoami once the issuer refreshed her later sign-in").toBe(200);
 
   await context.close();
 });

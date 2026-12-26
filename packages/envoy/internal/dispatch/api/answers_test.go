@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 type myAnswerRowRead struct {
@@ -333,7 +334,10 @@ func TestListMyAnswersMarksAChangedAnswerAsNoLongerCurrent(t *testing.T) {
 func TestUserThreadsLoginReadsALoginAsCanonicalLoginDoes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	for _, login := range []string{"alice", "Alice ", " ALICE@Example.COM\t", "\n\v\f\ralice\r\n"} {
+	for _, login := range []string{
+		"alice", "Alice ", " ALICE@Example.COM\t", "\n\v\f\ralice\r\n",
+		"\u212aate@example.com", "nina@example.com\u00a0", fold.WhiteSpaceSQL + "Pat@Example.com" + fold.WhiteSpaceSQL,
+	} {
 		var read string
 		if err := database.Pool.QueryRow(context.Background(), `select user_threads_login($1)`, login).Scan(&read); err != nil {
 			t.Fatalf("user_threads_login(%q): %v", login, err)

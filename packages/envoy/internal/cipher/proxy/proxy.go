@@ -279,8 +279,8 @@ type Server struct {
 	// dpopKey is Options.DPoPKey.
 	dpopKey *ecdsa.PrivateKey
 	// grantReadBound is how long the grant reads and the hold check of one proxied request may
-	// take from the moment its handler starts, those of one check of a carried call from the
-	// check's start, and each of the two reads that come after a request's body or an upstream
+	// take from the moment its handler starts, the grant reads of one check of a carried call from
+	// the check's start, and each of the two reads that come after a request's body or an upstream
 	// call from that read's start (grantReads): wire.ReleaseDeadline, which New sets, since what
 	// the proxy reads is the release that route bounds, and which grantReads reads for zero, so a
 	// Server built without New does not end every read at once. A test sets a shorter one.

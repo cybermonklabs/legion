@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -31,17 +34,30 @@ func (state *startupState) startLateBackgroundLoops() {
 		Deliveries:   factsChangesWake,
 		Workflow:     factsWorkflow,
 	})
-	maintenanceInterval := api.MaintenanceSweepInterval
-	if boot.MaintenanceSweepInterval > 0 {
-		maintenanceInterval = boot.MaintenanceSweepInterval
-	}
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
-	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.SettleDeliveries)
+	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, boot.maintenanceSweepInterval(), maintenanceSweepLeases, background.SettleDeliveries, state.membershipPass())
 	go (&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
 	if !boot.MigrateStep {
 		state.startEventStoreMigrations()
 	}
 	background.WarmCommentLists()
+}
+
+func (boot bootConfig) maintenanceSweepInterval() time.Duration {
+	if boot.MaintenanceSweepInterval > 0 {
+		return boot.MaintenanceSweepInterval
+	}
+	return boot.maintenanceSweepTimingScale.Duration(api.MaintenanceSweepInterval)
+}
+
+func (state *startupState) membershipPass() func(context.Context) {
+	cookie, ok := state.requestIdentity.(identity.CookieIdentity)
+	if !ok || cookie.Membership == nil || !cookie.Membership.Holds() {
+		return nil
+	}
+	deps := state.appCtx.APIDeps()
+	pass := identity.MembershipPass{People: state.people, Membership: cookie.Membership, Outliving: api.PassOutlivingAsk(&deps)}
+	return func(ctx context.Context) { pass.Run(ctx) }
 }
 
 func (state *startupState) startEventStoreMigrations() {

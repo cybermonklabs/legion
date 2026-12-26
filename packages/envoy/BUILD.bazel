@@ -479,9 +479,7 @@ static_binaries(
 # keep
 static_binaries(
     name = "dispatch_e2e_verified_github_binaries",
-    testonly = True,
     binaries = {
-        "//packages/envoy/cmd/dispatch:dispatch_test_inner": "dispatch-iap-e2e",
         "//packages/envoy/cmd/listener": "listener",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
     },

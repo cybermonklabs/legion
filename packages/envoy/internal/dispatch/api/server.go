@@ -103,6 +103,10 @@ type AgentPublisher interface {
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
 
+type PeopleLocks interface {
+	LockForShare(ctx context.Context, tx pgx.Tx, email string) (auth.PersonMembership, error)
+}
+
 type CIRecords = delivery.CIRecords
 
 // Deps are the API's application dependencies.
@@ -115,6 +119,8 @@ type Deps struct {
 	// process shares it (cmd/dispatch's requestIdentityFor). Nil keeps nothing.
 	IdentityCache *identity.Cache
 	AgentTokens   *auth.SharedAgentTokens
+	Standing      identity.StandingReader
+	People        PeopleLocks
 	CIStamps      CIStamps
 	// Admins are the deployment's administrators (cmd/dispatch: DISPATCH_ADMINS), each a lowercase
 	// email: one signed in as themselves lists the members and sets a member's kind (members.go),
@@ -302,6 +308,10 @@ type Deps struct {
 	// wires it into the server's own seam (server.beforeDeliveryCommit), which a test of this
 	// package sets directly and with the transaction beside it.
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
+	// BrokerTokenAdmitted is what a test process runs, with the request's context, when a request
+	// presenting a broker token passes its last credential check (brokerTokenActor). nil, which
+	// every deployment leaves it, runs nothing.
+	BrokerTokenAdmitted func(ctx context.Context)
 	// Notices is the process's one shared LISTEN connection (the pglisten.Hub cmd/dispatch
 	// builds), the one a message create's and a Retry's wait for the relay's outcome hears on: the
 	// relay's settle notice (dispatch_delivery_settled) for the attempt it waits on, and the hub's
@@ -554,7 +564,8 @@ type DepsInput struct {
 	// IdentityCache is the process's one identity cache, which the caller also gives each
 	// identity it builds (cmd/dispatch's requestIdentityFor), so a sign-in's entries and a
 	// personal token's live in one cache and every writer that ends a credential drops its entry
-	// there. Nil builds one on Clock, which only this server's personal tokens then use.
+	// there. Nil builds one on Clock, which only this server's personal tokens and recorded holds
+	// then use.
 	IdentityCache *identity.Cache
 	// IdentityCacheOff builds the server with no identity cache, whatever IdentityCache holds:
 	// each request on a personal token runs its lookup. Only a test sets it, to count the
@@ -562,6 +573,8 @@ type DepsInput struct {
 	// negative control); a deployment leaves it false.
 	IdentityCacheOff bool
 	AgentTokens      *auth.SharedAgentTokens
+	Standing         identity.StandingReader
+	People           PeopleLocks
 	CIStamps         CIStamps
 	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS; see Deps.
 	Admins         []string
@@ -705,6 +718,8 @@ type DepsInput struct {
 	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
 	// DISPATCH_TEST_DELIVERY_COMMIT); see Deps.BeforeDeliveryCommit.
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
+	// BrokerTokenAdmitted is for test processes only; see Deps.BrokerTokenAdmitted.
+	BrokerTokenAdmitted func(ctx context.Context)
 	// Notices is the process's one shared LISTEN hub, on which register registers the relay's
 	// settle notices a waiting request reads (delivery_intent_wait.go); see Deps.Notices. Its
 	// caller runs the hub after it builds the server, since a hub takes no registration once it
@@ -861,6 +876,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Identity:                     input.Identity,
 		IdentityCache:                identityCache,
 		AgentTokens:                  input.AgentTokens,
+		Standing:                     input.Standing,
+		People:                       input.People,
 		CIStamps:                     input.CIStamps,
 		Admins:                       input.Admins,
 		AccessAccounts:               input.AccessAccounts,
@@ -913,6 +930,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		TestHooksEnabled:             input.TestHooksEnabled,
 		SafeDeleteHooks:              input.SafeDeleteHooks,
 		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
+		BrokerTokenAdmitted:          input.BrokerTokenAdmitted,
 		Notices:                      input.Notices,
 		CredentialCheck:              check,
 		RouteRosterTTL:               input.RouteRosterTTL,
@@ -1139,6 +1157,7 @@ func (s *server) background() Background {
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
+		DecideServiceToken:        s.decideServiceToken,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
@@ -1148,6 +1167,7 @@ func (s *server) background() Background {
 // Background is the work a registered server does beside answering its requests, for the process
 // that serves it to drive.
 type Background struct {
+	DecideServiceToken func(http.HandlerFunc) http.HandlerFunc
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
 	// ListenAgent binds the private socket the worker supervisor uses.
@@ -1967,31 +1987,11 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // server's, as the identity cache's own read bound is, so a test that moves a fake for the checks
 // fires no bound (defaultSocketCheckBound says why three seconds). A check whose identity reads
 // both answered too late to hand on (identity.ErrStaleAnswer) closes the socket for a reopen too.
-//
 // From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
 // document socket carries no room update, only the remaining payload of a frame already admitted
 // and, when the cause sends one, the close. No message its page completes reaches the room,
 // whenever it began: the document service reads this request's context itself, as well as the
 // socket's own, each time it decides a frame either way (docs/socket_end.go).
-//
-// Under DISPATCH_IDENTITY=iap a websocket is the one request whose assertion ages. IAP signs a
-// fresh assertion for every request it passes. Google gives an assertion at most ten minutes.
-// The verifier also allows oidc.IAPClockSkew past its expiry. A check returns
-// identity.ErrCredentialExpired only for an expired assertion whose other checks still pass:
-// IAP's key set verifies it and its person is still admitted. The first check that observes this
-// error cancels the context with errCredentialExpired to rotate the socket.
-//
-// The live socket closes with contracts.LiveSocketMaxAgeClose (4001, reason "credential expired",
-// liveSocket.write), on which the page reopens it at once and shows nothing. The document socket
-// closes with the frame ygo sends for that cause: contracts.DocumentAdmissionRevokedCloseCode
-// (4412, DOC_ADMISSION_REVOKED), on which the provider reconnects. The reopened socket's upgrade
-// carries a fresh assertion, judged again as any upgrade is. An expired assertion cannot admit
-// the reopened socket, and the rotation does not treat its person as no longer admitted.
-// An IAP user's sockets each reopen about every ten minutes.
-//
-// Any other refusal at a check closes the live socket with 1008 and the document socket with
-// no close frame, which its peer reads as 1006. This includes an expired assertion that IAP's keys
-// no longer verify (a key IAP withdrew) or whose person is no longer admitted.
 //
 // A broker-issued token's check that has no answer from the broker by its deadline answers
 // identity.ErrCredentialExpired too (brokerTokenStillLive), so its socket closes for a reopen in
@@ -2155,7 +2155,7 @@ func (credentialExpired) CloseCode() (int, string) {
 }
 
 // signInLogin is the person the request's sign-in resolves to (Identity.Login): the sign-in
-// cookie, or under DISPATCH_IDENTITY=iap the request's IAP assertion. It reads no Authorization
+// cookie. It reads no Authorization
 // header. With no identity configured it is 500 IDENTITY_ERROR. It is the one read of a sign-in
 // that the API's caller (optionalActor) and the document socket's credential check
 // (documentSocketStillResolves) make.
@@ -2494,10 +2494,12 @@ func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw 
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused. While any service-account list has an entry, a verified token
-// is accepted only on that list's routes (serviceSubjectLists). Dispatch records the actor's
-// subject alone, so a named issuer's token must match a listed issuer and subject even when the
-// lists are empty: two trusted clusters can run accounts of one name.
+// reads its token as refused. A verified token is accepted only on the routes of a service-account
+// list, whether or not any list has an entry: the project repositories route and the access
+// answers, which check their lists themselves (servesServiceToken), and the session-move watch
+// routes for a subject their list names (listsSessionMoveToken). Dispatch records the actor's
+// subject alone, so a named issuer's token must match a listed issuer and subject: two trusted
+// clusters can run accounts of one name.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, extra, err := verifyServiceToken(r.Context(), s.deps.OIDC, token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
@@ -2515,8 +2517,7 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 			"service-account token rejected (%s)", reason)
 	}
 	accesslog.NoteToken(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject), extra.tokenID())
-	lists := s.serviceSubjectLists()
-	if !servesServiceToken(r.Context(), lists[:], issuer, claims.Subject) {
+	if !servesServiceToken(r.Context()) && !s.listsServiceToken(r.Context(), issuer, claims.Subject) {
 		return model.Actor{}, false, errServiceTokenOffItsRoute
 	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
@@ -3799,6 +3800,13 @@ func (s *server) log() *slog.Logger {
 		return slog.Default()
 	}
 	return s.deps.Logger
+}
+
+func (s *server) standing(ctx context.Context, email string) (identity.Standing, error) {
+	if s.deps.Standing == nil {
+		return identity.Standing{}, nil
+	}
+	return s.deps.Standing.Standing(ctx, email)
 }
 
 // pollClock is what the server's polls and the retries of its background reads wait on

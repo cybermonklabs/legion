@@ -51,6 +51,7 @@ const BUSY_FOR = /, and the model was busy for (\S+) of it;/u;
 
 const GRANT_WORDS: Readonly<Record<string, string>> = {
   MEMBERSHIP_ENDED: "you may no longer use Dispatch",
+  MEMBERSHIP_HELD: "Dispatch is holding your credentials",
   SESSION_ENDED: "you signed out",
   SIGN_IN_EXPIRED: "your sign-in expired",
   TOKEN_REVOKED: "the agent token it acted with was revoked",

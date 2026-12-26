@@ -20,7 +20,7 @@ func TestProjectExclusionRosterAdmitsOnlyTheProjectReader(t *testing.T) {
 	seedExec(t, rig.database, "explicit members", `
 		insert into people (email, member_kind) values
 			('owner@example.org', 'full'), ('group@example.org', 'full'), ('restricted@example.org', 'restricted');
-		update projects set name = 'Acme Work', owner = 'owner@example.org' where key = 'ACME';
+		update projects set name = 'Acme Work', visibility = 'private', owner = 'owner@example.org' where key = 'ACME';
 		update projects set name = 'Outside scope' where key = 'OTHER';
 		insert into access_groups (name, owner) values ('acme-crew', 'owner@example.org');
 		insert into access_group_members (group_name, person) values ('acme-crew', 'group@example.org'), ('acme-crew', 'restricted@example.org');

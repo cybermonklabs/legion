@@ -28,6 +28,7 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -1051,15 +1052,21 @@ func (s *Server) carryRefusal(now time.Time, info connInfo, chosen pair, present
 	return nil
 }
 
-// carryHold is the hold of operator, the person a carried call's grant acts for, as the watch's
-// read of that grant asks it (readCarried), by the gate's Verdict: nil for no person (an unmapped
-// pod's grant, a service's) and while the gate serves them, else the cut a held answer or a passed
-// deadline makes, as readCarried says.
+func (s *Server) watchHold(ctx context.Context, operator string) *cutCall {
+	reads, cancel := clock.WithShownTimeout(s.clock, ctx, hold.DecisionBudget)
+	defer cancel()
+	return s.carryHold(reads, operator)
+}
+
+// carryHold is the hold of operator, the person a carried call's grant acts for, as the watch asks
+// it before its read of that grant (watchHold) and as that read asks it (readCarried), by the
+// gate's Verdict: nil for no person (an unmapped pod's grant, a service's) and while the gate
+// serves them, else the cut a held answer or a passed deadline makes, as readCarried says.
 func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 	if operator == "" {
 		return nil
 	}
-	switch v := s.hold.Decide(ctx, operator); v.Kind {
+	switch v := s.hold.DecideWaitingForAsk(ctx, operator); v.Kind {
 	case hold.Served:
 		return nil
 	case hold.Held, hold.HeldUnkept:

@@ -19,6 +19,7 @@ const (
 	DeadlinePassed
 	Uncheckable
 	BrokerRefused
+	AskBudgetElapsed
 )
 
 const (
@@ -27,38 +28,46 @@ const (
 )
 
 type Verdict struct {
-	Kind            Kind
-	Person          string
-	Until           time.Time
-	Err             error
-	words           string
-	requireDeadline bool
+	Kind         Kind
+	Person       string
+	Until        time.Time
+	PendingUntil time.Time
+	Err          error
 }
 
 func (g *Gate) Decide(ctx context.Context, person string) Verdict {
-	until, err := g.checkUntil(ctx, person)
-	kind, words := decode(err)
-	return Verdict{Kind: kind, Person: person, Until: until, Err: err, words: words, requireDeadline: g != nil && g.requireDeadline}
+	until, err := g.checkUntil(ctx, person, admissionCheck, nil)
+	return Verdict{Kind: decode(err), Person: person, Until: until, Err: err}
 }
 
-func decode(err error) (Kind, string) {
+func (g *Gate) DecideWaitingForAsk(ctx context.Context, person string) Verdict {
+	var pending time.Time
+	until, err := g.checkUntil(ctx, person, waitingCheck, &pending)
+	return Verdict{Kind: decode(err), Person: person, Until: until, PendingUntil: pending, Err: err}
+}
+
+func (g *Gate) DecideForNATS(ctx context.Context, person string) Verdict {
+	var pending time.Time
+	until, err := g.checkUntil(ctx, person, natsCheck, &pending)
+	return Verdict{Kind: decode(err), Person: person, Until: until, PendingUntil: pending, Err: err}
+}
+
+func decode(err error) Kind {
 	switch held := errors.Is(err, errHeld); {
 	case err == nil:
-		return Served, ""
+		return Served
 	case held && errors.Is(err, errUncheckable):
-		return HeldUnkept, kindWords(HeldUnkept)
+		return HeldUnkept
 	case held:
-		return Held, ""
+		return Held
 	case errors.Is(err, errDeadlinePassed):
-		return DeadlinePassed, kindWords(DeadlinePassed)
+		return DeadlinePassed
 	case errors.Is(err, dispatchread.ErrBrokerRefused):
-		return BrokerRefused, kindWords(BrokerRefused)
-	case errors.Is(err, errNoDeadline):
-		return Uncheckable, "Dispatch's answer that they are not held names no deadline, which this broker requires"
-	case errors.Is(err, errNoAnswer):
-		return Uncheckable, "the broker could not ask Dispatch, and keeps no answer Dispatch gave for them"
+		return BrokerRefused
+	case errors.Is(err, errAdmissionAskBudget):
+		return AskBudgetElapsed
 	}
-	return Uncheckable, kindWords(Uncheckable)
+	return Uncheckable
 }
 
 func (v Verdict) Words() string {
@@ -68,11 +77,7 @@ func (v Verdict) Words() string {
 	case Held:
 		return v.HeldWords()
 	}
-	words := v.words
-	if words == "" {
-		words = kindWords(v.Kind)
-	}
-	return "whether Dispatch holds " + v.Person + " cannot be read: " + words
+	return "whether Dispatch holds " + v.Person + " cannot be read: " + kindWords(v.Kind)
 }
 
 func kindWords(k Kind) string {
@@ -83,14 +88,13 @@ func kindWords(k Kind) string {
 		return "Dispatch's answer that they are not held has passed its deadline, or Dispatch has never confirmed them"
 	case BrokerRefused:
 		return "Dispatch refused the broker's own account"
+	case AskBudgetElapsed:
+		return "the request did not leave enough time to ask Dispatch; try again"
 	}
 	return "the broker could not ask Dispatch, nor read the last answer Dispatch gave"
 }
 
 func (v Verdict) HeldWords() string {
-	if v.requireDeadline {
-		return fmt.Sprintf("Google's Workspace Directory no longer confirms %s; their credentials work again once it does", v.Person)
-	}
 	return fmt.Sprintf("%[1]s's credentials are held by Dispatch; they work again when %[1]s signs in to Dispatch, or when Dispatch can confirm %[1]s with Google again", v.Person)
 }
 

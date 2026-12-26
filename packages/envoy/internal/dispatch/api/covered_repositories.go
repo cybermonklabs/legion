@@ -33,8 +33,7 @@ func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if !provesServiceAlone(caller) {
-		writeError(w, r, apicode.ServiceCallerRequired, "only a verified service-account token, or the broker token of an "+
-			"account entry that names no person and no project, reads the covered repositories")
+		writeError(w, r, apicode.ServiceCallerRequired, "only the broker token of an account entry that names no person and no project reads the covered repositories")
 		return
 	}
 	repos, err := s.coveredRepositories(r.Context())
@@ -49,10 +48,7 @@ func provesServiceAlone(caller model.Actor) bool {
 	if caller.Service == nil || *caller.Service == "" || caller.Owner != nil || caller.Credential == nil {
 		return false
 	}
-	if caller.Credential.ServiceAccount {
-		return true
-	}
-	return caller.Credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(caller.Credential.Projects) == 0
+	return !caller.Credential.ServiceAccount && caller.Credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(caller.Credential.Projects) == 0
 }
 
 func (s *server) coveredRepositories(ctx context.Context) ([]coveredRepository, error) {

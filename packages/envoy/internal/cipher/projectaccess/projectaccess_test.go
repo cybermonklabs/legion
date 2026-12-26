@@ -157,7 +157,7 @@ func TestAccessSendsTheAccountToken(t *testing.T) {
 		requests = append(requests, seen{r.URL.EscapedPath(), r.URL.Query().Get("person"), r.Header.Get("Authorization")})
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasPrefix(r.URL.Path, "/api/v1/access/person") {
-			_, _ = w.Write([]byte(`{"person":"carol@example.com","member_kind":"full"}`))
+			_, _ = w.Write([]byte(`{"person":"carol@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z"}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"project":"PRIV","visibility":"private","owner":"carol@example.com","person":"carol@example.com","member_kind":"full","visible":true,"slack_channels":[]}`))
@@ -551,7 +551,7 @@ func TestOnePersonsMemberKindReadsInFlightTogetherShareOneCall(t *testing.T) {
 		mu.Unlock()
 		<-release
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"person":"bob@example.com","member_kind":"restricted"}`)
+		_, _ = fmt.Fprint(w, `{"person":"bob@example.com","member_kind":"restricted","member_kind_as_of":"2026-11-16T00:00:05Z"}`)
 	}))
 	t.Cleanup(server.Close)
 	t.Cleanup(free)
@@ -600,7 +600,7 @@ func TestOnePersonsCallInFlightIsNoOtherPersonsAnswer(t *testing.T) {
 			<-release
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":%q}`, person, kinds[person])
+		_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":%q,"member_kind_as_of":"2026-11-16T00:00:05Z"}`, person, kinds[person])
 	}))
 	t.Cleanup(server.Close)
 	t.Cleanup(free)
@@ -676,7 +676,7 @@ func TestAReaderThatGivesUpFailsNoOtherReadOfThatPerson(t *testing.T) {
 		calls.Add(1)
 		<-release
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"person":"bob@example.com","member_kind":"restricted"}`)
+		_, _ = fmt.Fprint(w, `{"person":"bob@example.com","member_kind":"restricted","member_kind_as_of":"2026-11-16T00:00:05Z"}`)
 	}))
 	t.Cleanup(server.Close)
 	t.Cleanup(free)

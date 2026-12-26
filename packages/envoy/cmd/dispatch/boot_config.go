@@ -4,6 +4,7 @@ package main
 import (
 	"log/slog"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -55,13 +56,12 @@ type bootConfig struct {
 	CancelApp                     *auth.AppConfig
 	MergeWindowApprovalCheck      mergewindow.ApprovalCheck
 	IdentityHeader                string
-	IAPAudience                   string
-	IAPKeySetURL                  string
 	SignInIssuer                  string
 	SignInClientID                string
 	SignInClientSecret            string
 	SignInGroup                   string
 	SignInDomain                  string
+	TestSignInDomainIssuer        bool
 	NATSDisabled                  bool
 	NATSReplicas                  int
 	TestHooksEnabled              bool
@@ -177,9 +177,15 @@ type bootConfig struct {
 	Writing                   writingSettings
 	ClickHouse                telemetry.Config
 	PodView                   podview.Config
+
+	HoldTimingScale             clock.DurationScale
+	maintenanceSweepTimingScale clock.DurationScale
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {
+	if strings.TrimSpace(env.get("DISPATCH_IDENTITY")) == "iap" {
+		return bootConfig{}, identityModeRefusal("iap")
+	}
 	if err := refuseRemovedSettings(env); err != nil {
 		return bootConfig{}, err
 	}

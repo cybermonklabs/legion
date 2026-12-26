@@ -19,11 +19,19 @@ import (
 )
 
 func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+	return p.introspectAs(ctx, token, reader, false)
+}
+
+func (p *Provider) IntrospectForNATS(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+	return p.introspectAs(ctx, token, reader, true)
+}
+
+func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, limitPendingHold bool) (oauthwire.Introspection, error) {
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
 		return oauthwire.Introspection{}, err
 	}
-	answer, err := p.introspect(ctx, token, reader)
+	answer, err := p.introspect(ctx, token, reader, limitPendingHold)
 	if err != nil || !answer.Active {
 		return answer, err
 	}
@@ -69,7 +77,7 @@ func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	return int64(left / time.Second)
 }
 
-func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, limitPendingHold bool) (oauthwire.Introspection, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
 		return oauthwire.Introspection{}, nil
 	}
@@ -89,6 +97,9 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 	}
 	if err != nil || !answer.Active {
 		return answer, err
+	}
+	if limitPendingHold && person != "" {
+		return NATSHoldAnswer(answer, p.exchange.Hold.DecideForNATS(ctx, person))
 	}
 	return p.withHold(ctx, answer, person)
 }
@@ -226,6 +237,21 @@ func HoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.Intro
 		answer.NotHeldUntil = oauthwire.NotHeldUntilPassed
 	default:
 		return oauthwire.Introspection{}, &HoldUncheckableError{Verdict: v}
+	}
+	return answer, nil
+}
+
+func NATSHoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.Introspection, error) {
+	answer, err := HoldAnswer(answer, v)
+	if err != nil || v.Kind != hold.Served || v.PendingUntil.IsZero() {
+		return answer, err
+	}
+	expiry := v.PendingUntil.Truncate(time.Second)
+	if expiry.Before(v.PendingUntil) {
+		expiry = expiry.Add(time.Second)
+	}
+	if answer.NotHeldUntil == 0 || expiry.Unix() < answer.NotHeldUntil {
+		answer.NotHeldUntil = expiry.Unix()
 	}
 	return answer, nil
 }

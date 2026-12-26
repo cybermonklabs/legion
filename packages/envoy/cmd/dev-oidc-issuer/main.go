@@ -206,6 +206,25 @@ func approveDeviceCodeHandler(issuer *oidctest.Issuer) http.Handler {
 	})
 }
 
+func refuseRefreshHandler(issuer *oidctest.Issuer) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !loopbackCaller(w, r, "the refresh refusal control") {
+			return
+		}
+		var want struct {
+			Email string `json:"email"`
+		}
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&want)
+		email := strings.TrimSpace(want.Email)
+		if err != nil || email == "" {
+			http.Error(w, `want {"email": "…"}, the address of the person whose refresh tokens Google refuses`, http.StatusBadRequest)
+			return
+		}
+		issuer.RefuseRefreshOf(email)
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
+
 func mintHandler(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *process, lifetime time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !loopbackCaller(w, r, "the mint control") {
@@ -334,6 +353,7 @@ func serve(ctx context.Context, c clock.Clock, specs []tokenSpec, actions []acti
 			issuer.SignInByDefault(person(flow.signInAs, flow.signInGroup))
 		}
 		issuer.Handle("POST /_dev/sign-in-as", signInAsHandler(issuer))
+		issuer.Handle("POST /_dev/refuse-refresh", refuseRefreshHandler(issuer))
 	}
 	if len(flow.deviceClients.clients) > 0 {
 		issuer.Handle("POST /_dev/approve-device-code", approveDeviceCodeHandler(issuer))

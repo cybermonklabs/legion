@@ -109,3 +109,18 @@ func TestEachRuleReadsOnlyItsOwnClaims(t *testing.T) {
 		t.Errorf("a Google token under the group rule: err = %v, want ErrNoPerson", err)
 	}
 }
+
+func TestOnlyTheGoogleRuleHoldsAPerson(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rule SignInRule
+		want bool
+	}{
+		{"the Workspace domain's rule", workspace, true},
+		{"the sign-in pool's group rule", dispatchMembers, false},
+	} {
+		if got := tc.rule.Holds(); got != tc.want {
+			t.Errorf("%s: Holds = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}

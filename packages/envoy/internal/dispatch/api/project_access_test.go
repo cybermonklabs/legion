@@ -875,11 +875,10 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 // The access answers the secrets broker reads answer a verified service-account token whose
 // subject and issuer an entry of DISPATCH_ACCESS_ACCOUNTS names, at both versions, of a private
 // project it does not see too, and refuse every other caller: as for a key no project holds where
-// it does not see PRIV, 403 ACCESS_ACCOUNT_REQUIRED where it does, and, for another workload's
-// service-account token, 401 UNAUTHORIZED, a bearer Dispatch does not know while the setting names
-// an entry (servesServiceToken). On a server whose settings list no entry, a token of the one bare
-// issuer is a caller on every route, and the answers' own check (isAccessAccount) refuses it 403
-// ACCESS_ACCOUNT_REQUIRED, the account's own subject included.
+// it does not see PRIV, 403 ACCESS_ACCOUNT_REQUIRED where it does, and the same 403 for another
+// workload's service-account token. On a server whose settings list no entry, the answers' own
+// check (isAccessAccount) refuses the token 403 ACCESS_ACCOUNT_REQUIRED, the account's own subject
+// included.
 func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -910,7 +909,7 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		membership, person refusal
 	}{
 		"another workload's token": {issuer.Mint(t, issuer.signing, issuer.Claims("system:serviceaccount:legion:another-workload", serviceTokenAudience)),
-			refusal{http.StatusUnauthorized, apicode.Unauthorized}, refusal{http.StatusUnauthorized, apicode.Unauthorized}},
+			refusal{http.StatusForbidden, apicode.AccessAccountRequired}, refusal{http.StatusForbidden, apicode.AccessAccountRequired}},
 		"the owner's personal token": {tokenOf(owners),
 			refusal{http.StatusForbidden, apicode.AccessAccountRequired}, refusal{http.StatusForbidden, apicode.AccessAccountRequired}},
 		"a full member's personal token, which does not see PRIV": {tokenOf(fulls),
@@ -933,8 +932,13 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		}
 		person := agentRequest(t, f.handler, http.MethodGet, version+"/access/person?person="+accessRestricted, nil, account)
 		wantAccess(t, version+" the restricted member's answer", person, http.StatusOK, apicode.Code{})
-		if got := decodeBody[model.PersonAnswer](t, person); got.MemberKind != "restricted" || got.Held == nil || *got.Held {
-			t.Errorf("%s: the restricted member's answer = %+v, want restricted and held false", version, got)
+		got := decodeBody[map[string]any](t, person)
+		memberKindAt, _ := got["member_kind_as_of"].(string)
+		memberKindAsOf, err := time.Parse(time.RFC3339Nano, memberKindAt)
+		_, hasHeld := got["held"]
+		_, hasAsOf := got["as_of"]
+		if got["member_kind"] != "restricted" || err != nil || memberKindAsOf.IsZero() || hasHeld || hasAsOf {
+			t.Errorf("%s: the restricted member's answer without a standing reader = %+v, want restricted with member_kind_as_of and no held or as_of", version, got)
 		}
 		wantAccess(t, version+" a person answer naming nobody", agentRequest(t, f.handler, http.MethodGet, version+"/access/person", nil, account),
 			http.StatusBadRequest, apicode.InvalidQuery)

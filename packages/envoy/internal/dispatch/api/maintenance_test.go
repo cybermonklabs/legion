@@ -27,7 +27,7 @@ func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
 		pool := process.Pool
 		leases := sweepLeases(t, process)
 		runSweep(t, func(ctx context.Context) {
-			runMaintenanceSweepOn(ctx, fake, pool, MaintenanceSweepInterval, leases, resume)
+			runMaintenanceSweepOn(ctx, fake, pool, MaintenanceSweepInterval, leases, resume, nil)
 		})
 	}
 

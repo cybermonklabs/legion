@@ -49,21 +49,21 @@ const maintenanceLease = "suggestion-outcomes"
 // logged and the others still run.
 func RunMaintenanceSweep(
 	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases,
-	settleDeliveries func(context.Context) error,
+	settleDeliveries func(context.Context) error, membershipPass func(context.Context),
 ) {
-	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, settleDeliveries)
+	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, settleDeliveries, membershipPass)
 }
 
 func runMaintenanceSweepOn(
 	ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases,
-	settleDeliveries func(context.Context) error,
+	settleDeliveries func(context.Context) error, membershipPass func(context.Context),
 ) {
 	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
-		maintenancePass(ctx, pool, settleDeliveries)
+		maintenancePass(ctx, pool, settleDeliveries, membershipPass)
 	})
 }
 
-func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries func(context.Context) error) {
+func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries func(context.Context) error, membershipPass func(context.Context)) {
 	installWriteCountsTriggers(ctx, pool)
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
@@ -98,10 +98,12 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries fun
 	if _, _, err := store.SweepEmbeddingsWriteCounts(ctx, pool, store.EmbeddingsWriteCountsSweepLimit); err != nil {
 		slog.Warn("dispatch: embeddings write counts sweep failed", "error", err)
 	}
-	if settleDeliveries == nil {
-		return
+	if settleDeliveries != nil {
+		if err := settleDeliveries(ctx); err != nil {
+			slog.Warn("dispatch: delivery sweep failed", "error", err)
+		}
 	}
-	if err := settleDeliveries(ctx); err != nil {
-		slog.Warn("dispatch: delivery sweep failed", "error", err)
+	if membershipPass != nil {
+		membershipPass(ctx)
 	}
 }

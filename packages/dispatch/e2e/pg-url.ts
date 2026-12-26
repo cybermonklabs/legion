@@ -93,14 +93,6 @@ export function databaseAddress(url: string): DatabaseAddress {
   return host.startsWith("/") ? { path: `${host}/.s.PGSQL.${number}` } : { host, port: number };
 }
 
-export function withDatabase(url: string, name: string): string {
-  if (name === "") {
-    throw new Error("withDatabase needs a database name: libpq reads an empty one as the user's");
-  }
-  const parts = partsOf(url);
-  return written({ ...parts, database: encodeURIComponent(name) }, without(parts.params, "dbname"));
-}
-
 export function withTcpAddress(url: string, host: string, port: number): string {
   if (!/^[0-9A-Za-z.:-]+$/.test(host)) {
     throw new Error("withTcpAddress needs an IP address or a host name");

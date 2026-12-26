@@ -51,6 +51,10 @@ func (r DomainRule) CanRefresh(stored string) bool {
 	return stored != ""
 }
 
+func (r DomainRule) Holds() bool {
+	return true
+}
+
 func (r DomainRule) ConfirmSubject(claims oidc.Claims, stored string) (string, error) {
 	if claims.Subject != stored {
 		return "", fmt.Errorf("the refreshed sign-in is Google account %q, and the address's sign-in recorded %q", claims.Subject, stored)
@@ -58,17 +62,25 @@ func (r DomainRule) ConfirmSubject(claims oidc.Claims, stored string) (string, e
 	return stored, nil
 }
 
-func (r DomainRule) End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, reason string) error {
-	ended, err := people.EndSubject(ctx, email, subject)
+func (r DomainRule) End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, tokenRead string, mode auth.EndMode, reason string) error {
+	ended, err := people.EndSubject(ctx, email, subject, tokenRead, mode)
 	if err != nil {
 		return err
 	}
-	if !ended {
-		slog.Info("dispatch: a failed confirmation ended nothing: another Google account has signed in to the address since", "email", email, "reason", reason)
-		return ErrNoIdentity
+	switch {
+	case !ended:
+		slog.Info("dispatch: a failed confirmation ended nothing: the address's row changed since the refresh read it (a later sign-in, confirmation or end wrote it)", "email", email, "reason", reason)
+		return ErrEndedNothing
+	case mode == auth.EndHold:
+		slog.Warn("dispatch: sign-in ended, and the person's personal tokens and broker credentials are refused until they sign in again: Google did not confirm the person's membership of the domain", "email", email, "reason", reason)
+		return ErrEndedHeld
+	case mode == auth.EndKeep:
+		slog.Warn("dispatch: sign-in ended, and the refresh token kept for membership checks", "email", email, "reason", reason)
+		return ErrEndedKept
+	default:
+		slog.Warn("dispatch: sign-in ended: Google did not confirm the person's membership of the domain", "email", email, "reason", reason)
+		return ErrEndedForgot
 	}
-	slog.Warn("dispatch: sign-in ended: Google did not confirm the person's membership of the domain", "email", email, "reason", reason)
-	return ErrNoIdentity
 }
 
 func (r DomainRule) ConfirmCookie(ctx context.Context, people auth.PeopleStore, email, subject string) error {
@@ -82,14 +94,17 @@ func (r DomainRule) ConfirmCookie(ctx context.Context, people auth.PeopleStore, 
 	return nil
 }
 
-func (r DomainRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name string) error {
-	return people.SignInSubject(ctx, email, subject, refreshToken, name)
+func (r DomainRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk) error {
+	_, err := people.SignInSubject(ctx, email, subject, refreshToken, name, hostedDomain, outlives)
+	return err
 }
 
-func (r DomainRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name string, principal auth.Principal) (string, error) {
-	return people.SignInSubjectPrincipal(ctx, email, subject, refreshToken, name, principal)
+func (r DomainRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk, principal auth.Principal) (string, error) {
+	run, _, err := people.SignInSubjectPrincipal(ctx, email, subject, refreshToken, name, hostedDomain, outlives, principal)
+	return run, err
 }
 
-func (r DomainRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error {
-	return people.ConfirmSubject(ctx, email, subject, refreshToken)
+func (r DomainRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, tokenRead, refreshToken, hostedDomain string) error {
+	_, err := people.ConfirmSubject(ctx, email, subject, tokenRead, refreshToken, hostedDomain)
+	return err
 }

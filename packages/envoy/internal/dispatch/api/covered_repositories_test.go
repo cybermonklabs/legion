@@ -21,9 +21,9 @@ func coveredRepos(answer page[coveredRepository]) []string {
 	return repos
 }
 
-func readCoveredRepositories(t *testing.T, handler http.Handler, target, token string) page[coveredRepository] {
+func readCoveredRepositories(t *testing.T, rig *brokerTokenRig, caller *brokerCaller, target, token string) page[coveredRepository] {
 	t.Helper()
-	response := agentRequest(t, handler, http.MethodGet, target, nil, token)
+	response := rig.serve(caller.presenting(t, http.MethodGet, target, token, nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as a service: %d %s", target, response.Code, response.Body.String())
 	}
@@ -32,8 +32,11 @@ func readCoveredRepositories(t *testing.T, handler http.Handler, target, token s
 
 func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *testing.T) {
 	t.Parallel()
-	issuer := newServiceTokenIssuer(t)
-	handler, database, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
+	rig := newBrokerTokenRig(t)
+	handler, database := rig.handler, rig.database
+	caller := newBrokerCaller(t)
+	const token = "an-account-reading-covered-repositories"
+	rig.broker.Says(token, personlessAccountToken(caller.jkt))
 	writePullRequestHeads(t, database,
 		pullRequestHead{repo: "Acme/Gadgets", number: 1, state: "open"},
 		pullRequestHead{repo: "acme/gadgets", number: 2, state: "merged"},
@@ -50,9 +53,8 @@ func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *te
 	}
 
 	want := []string{"acme/gadgets", "acme/old-widgets", "acme/widgets", "beta/merged-only", "omega/defaults-only", "zeta/closed-only"}
-	token := issuer.mint(t, serviceTokenAudience)
 	for _, version := range []string{"/api/v2", "/api/v1"} {
-		answer := readCoveredRepositories(t, handler, version+"/covered-repositories", token)
+		answer := readCoveredRepositories(t, rig, caller, version+"/covered-repositories", token)
 		if got := coveredRepos(answer); !slices.Equal(got, want) {
 			t.Errorf("GET %s/covered-repositories = %q, want %q", version, got, want)
 		}
@@ -65,8 +67,11 @@ func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *te
 
 func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *testing.T) {
 	t.Parallel()
-	issuer := newServiceTokenIssuer(t)
-	handler, database, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
+	rig := newBrokerTokenRig(t)
+	database := rig.database
+	caller := newBrokerCaller(t)
+	const token = "an-account-paging-covered-repositories"
+	rig.broker.Says(token, personlessAccountToken(caller.jkt))
 	const stored = 205
 	seedExec(t, database, "205 open heads, one repository each", `
 		insert into pull_request_heads (repo, number, head_sha, state)
@@ -74,7 +79,6 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 		from generate_series(1, $1::int) n
 	`, stored)
 	repo := func(n int) string { return fmt.Sprintf("owner/repo-%03d", n) }
-	token := issuer.mint(t, serviceTokenAudience)
 
 	for _, page := range []struct {
 		query                string
@@ -89,7 +93,7 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 		{query: "?offset=1000", limit: 50, offset: 1000, count: 0},
 	} {
 		target := "/api/v2/covered-repositories" + page.query
-		answer := readCoveredRepositories(t, handler, target, token)
+		answer := readCoveredRepositories(t, rig, caller, target, token)
 		if answer.Items == nil {
 			t.Errorf("GET %s answered items null, want an array", target)
 		}
@@ -116,7 +120,7 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 		{"?offset=-1", apicode.InvalidOffset},
 	} {
 		target := "/api/v2/covered-repositories" + refused.query
-		response := agentRequest(t, handler, http.MethodGet, target, nil, token)
+		response := rig.serve(caller.presenting(t, http.MethodGet, target, token, nil))
 		if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != refused.code.Name() {
 			t.Errorf("GET %s answered %d %s, want 400 %s", target, response.Code, response.Body.String(), refused.code.Name())
 		}
@@ -124,7 +128,7 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 
 	for _, version := range []string{"/api/v2", "/api/v1"} {
 		target := version + "/covered-repositories?repo=acme/widgets"
-		response := agentRequest(t, handler, http.MethodGet, target, nil, token)
+		response := rig.serve(caller.presenting(t, http.MethodGet, target, token, nil))
 		refusal := decodeBody[queryKeyUnknownBody](t, response)
 		if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() ||
 			refusal.Key != "repo" || !slices.Equal(refusal.Declared, []string{"limit", "offset", "session"}) {
@@ -176,7 +180,7 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 			call: func() *httptest.ResponseRecorder {
 				return agentRequest(t, handler, http.MethodGet, target, nil, issuer.mint(t, serviceTokenAudience))
 			},
-			status: http.StatusOK,
+			status: http.StatusUnauthorized, code: apicode.Unauthorized,
 		},
 		{
 			name:   "an account entry's broker token, naming a service and no person under the project scope named",
@@ -262,17 +266,12 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 			}
 		})
 	}
-	t.Run("provesServiceAlone checks ServiceAccount by value, not pointer identity", func(t *testing.T) {
+	t.Run("a service name alone proves no broker account", func(t *testing.T) {
 		service := serviceTokenSubject
-		copied := *serviceAccountCredential
-		if !provesServiceAlone(model.Actor{Service: &service, Credential: &copied}) {
-			t.Error("provesServiceAlone refused a value-copied Credential{ServiceAccount: true}")
-		}
-		if provesServiceAlone(model.Actor{Service: &service, Credential: &model.Credential{}}) {
-			t.Error("provesServiceAlone admitted a zero Credential{} paired with a Service")
-		}
-		if provesServiceAlone(model.Actor{Service: &service, Credential: scopelessCredential}) {
-			t.Error("provesServiceAlone admitted scopelessCredential paired with a Service")
+		for _, credential := range []*model.Credential{{ServiceAccount: true}, {}, scopelessCredential} {
+			if provesServiceAlone(model.Actor{Service: &service, Credential: credential}) {
+				t.Errorf("provesServiceAlone admitted credential %+v paired with a Service", credential)
+			}
 		}
 	})
 }

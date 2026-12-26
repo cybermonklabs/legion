@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { type StackBus, stackBus } from "./harness-bus";
 import { githubEventsRun, webhookSecretVariable } from "./harness-github-events";
-import { type HarnessListener, harnessSigningKey } from "./harness-listeners";
+import type { HarnessListener } from "./harness-listeners";
 import {
   pgBinVariable,
   pgImageVariable,
@@ -476,7 +476,6 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           const serverLogs = join(runDir, `worker-${index}`, "server-log");
           mkdirSync(serverLogs, { recursive: true });
           own.DISPATCH_E2E_SERVER_LOG_DIR = serverLogs;
-          own.DISPATCH_E2E_SIGNING_KEY = harnessSigningKey;
         }
         harness = await startHarness({
           env: own,

@@ -114,6 +114,33 @@ func (s *server) callerStillResolves(r *http.Request) error {
 	return err
 }
 
+func (s *server) brokerTokenHold(ctx context.Context, caller ciphertoken.Caller) error {
+	if caller.Held && caller.Person == "" {
+		return brokerReportedHold("")
+	}
+	if caller.Person == "" {
+		return nil
+	}
+	person := model.CanonicalLogin(caller.Person)
+	recorded, err := s.recordedHold(ctx, person)
+	switch {
+	case err != nil:
+		return err
+	case recorded.Held:
+		return heldRefusal(person, recorded)
+	case caller.Held:
+		return brokerReportedHold(caller.Person)
+	}
+	return nil
+}
+
+func brokerReportedHold(person string) error {
+	if person == "" {
+		return errorf(apicode.MembershipHeld, "Dispatch holds the credentials of the person this session's name belongs to; they work again once Dispatch confirms them")
+	}
+	return errorf(apicode.MembershipHeld, "Dispatch holds %s's credentials; they work again once Dispatch confirms them", person)
+}
+
 func (s *server) brokerTokenStillLive(r *http.Request) error {
 	if s.deps.BrokerTokens == nil {
 		return errNoBrokerConfigured()
@@ -134,12 +161,12 @@ func (s *server) brokerTokenStillLive(r *http.Request) error {
 	checkCtx, cancel := s.clock().WithDeadline(r.Context(), deadline)
 	defer cancel()
 
-	_, nextKept, err := s.deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
+	caller, nextKept, err := s.deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
 	if err == nil {
 		if kept != nil {
 			kept.set(nextKept)
 		}
-		return nil
+		return s.brokerTokenHold(checkCtx, caller)
 	}
 	if errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
 		return identity.ErrCredentialExpired
@@ -171,6 +198,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if err != nil {
 		return model.Actor{}, false, s.brokerTokenRefusal(err)
 	}
+	if err := s.brokerTokenHold(r.Context(), verified.Caller); err != nil {
+		return model.Actor{}, false, err
+	}
 	if caller := verified.Caller; caller.PersonPod && caller.Session != "" {
 		current, err := currentSessionMove(r.Context(), s.deps.Store.Pool, caller.Session)
 		if err != nil {
@@ -188,6 +218,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	caller, keptUntil, err := s.deps.BrokerTokens.Recheck(r.Context(), r, verified)
 	if err != nil {
 		return model.Actor{}, false, s.brokerTokenRefusal(err)
+	}
+	if caller.Held {
+		return model.Actor{}, false, brokerReportedHold(caller.Person)
 	}
 
 	if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
@@ -258,6 +291,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		writer = serviceLoginPrefix + caller.Service
 	}
 	accesslog.NoteBrokerToken(r.Context(), writer, caller.Session)
+	if s.deps.BrokerTokenAdmitted != nil {
+		s.deps.BrokerTokenAdmitted(r.Context())
+	}
 	return actor, false, nil
 }
 

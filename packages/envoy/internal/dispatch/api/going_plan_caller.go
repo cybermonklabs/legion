@@ -393,7 +393,7 @@ func (s *server) renewGoingApproval(ctx context.Context, run string, plan int, l
 	if err != nil || approval.kind != goingGrantSignIn {
 		return err
 	}
-	return s.goingSignInStands(ctx, pool, approval, true, refreshGoingMembership)
+	return s.goingSignInStands(ctx, pool, approval, true, refreshedGoingHold, confirmGoingMembership)
 }
 
 func readGoingApproval(ctx context.Context, q queryer, run string, plan int, login string, pendingRow *int) (goingGrant, error) {

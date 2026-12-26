@@ -134,6 +134,7 @@ type memoryPerson struct {
 	Name         string
 	Subject      string
 	ConfirmedAt  time.Time
+	SignedInAt   time.Time
 }
 
 func newMemoryPeople() *memoryPeopleStore {
@@ -171,36 +172,38 @@ func (s *memoryPeopleStore) SignIn(_ context.Context, email, refreshToken, name 
 	defer s.mu.Unlock()
 	person := s.people[email]
 	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
+	person.SignedInAt = person.ConfirmedAt
 	person.Name = name
 	s.people[email] = person
 	return nil
 }
 
-func (s *memoryPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name string) error {
+func (s *memoryPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name, _ string, _ auth.SignInOutlivingAsk) (bool, error) {
 	defer s.runAfterSignIn()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person, existed := s.people[email]
 	if existed && person.Subject != subject {
 		if s.sessions == nil {
-			return errors.New("memoryPeopleStore: a sign-in under another subject has no sessions to end")
+			return false, errors.New("memoryPeopleStore: a sign-in under another subject has no sessions to end")
 		}
 		if err := s.sessions.RevokeSessions(ctx, email); err != nil {
-			return err
+			return false, err
 		}
 	}
 	person.Subject = subject
 	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
+	person.SignedInAt = person.ConfirmedAt
 	person.Name = name
 	s.people[email] = person
-	return nil
+	return false, nil
 }
 
 func (s *memoryPeopleStore) Membership(_ context.Context, email string) (auth.PersonMembership, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person, found := s.people[email]
-	membership := auth.PersonMembership{RefreshToken: person.RefreshToken, Subject: person.Subject}
+	membership := auth.PersonMembership{RefreshToken: person.RefreshToken, TokenRead: person.RefreshToken, Subject: person.Subject, SignedInAt: person.SignedInAt}
 	if !person.ConfirmedAt.IsZero() {
 		membership.Confirmed, membership.ConfirmedAge = true, s.clock().Sub(person.ConfirmedAt)
 	}
@@ -216,16 +219,34 @@ func (s *memoryPeopleStore) Confirm(_ context.Context, email, refreshToken strin
 	return nil
 }
 
-func (s *memoryPeopleStore) ConfirmSubject(_ context.Context, email, subject, refreshToken string) error {
+func (s *memoryPeopleStore) ConfirmSubject(_ context.Context, email, subject, tokenRead, refreshToken, _ string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
-	if person.Subject != subject {
-		return nil
+	if person.Subject != subject || person.RefreshToken != tokenRead {
+		return false, nil
 	}
 	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
 	s.people[email] = person
-	return nil
+	return true, nil
+}
+
+func (s *memoryPeopleStore) KeepAfterSignOut(_ context.Context, email string, signedInAt time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	person, found := s.people[email]
+	return found && person.SignedInAt.Equal(signedInAt), nil
+}
+
+func (s *memoryPeopleStore) ForgetAfterSignOut(_ context.Context, email string, signedInAt time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	person, found := s.people[email]
+	if !found || !person.SignedInAt.Equal(signedInAt) {
+		return false, nil
+	}
+	s.people[email] = memoryPerson{Name: person.Name, Subject: person.Subject, SignedInAt: person.SignedInAt}
+	return true, nil
 }
 
 func (s *memoryPeopleStore) End(_ context.Context, email string) error {
@@ -981,7 +1002,7 @@ func TestDomainSignInGetsNoSessionWhenAnotherAccountTakesTheAddressBeforeItsCook
 	t.Parallel()
 	rig := newDomainSignInRig(t)
 	rig.people.afterSignIn = func() {
-		if err := rig.people.SignInSubject(context.Background(), rigGoogleEmail, "google-subject-2", "refresh-2", ""); err != nil {
+		if _, err := rig.people.SignInSubject(context.Background(), rigGoogleEmail, "google-subject-2", "refresh-2", "", "", nil); err != nil {
 			t.Errorf("the other account's sign-in: %v", err)
 		}
 	}
@@ -2607,67 +2628,11 @@ func TestCookieAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 	})
 }
 
-// Under IAP a browser presents IAP's cookie, not Dispatch's, and IAP adds a valid assertion to a
-// write another site's page makes with it, so the assertion is held to Dispatch's origin as a
-// session cookie is: a member's write from another origin is refused before its route, and the
-// same write from Dispatch's origin reaches it.
-func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
-	t.Parallel()
-	const audience = "/projects/123456789012/global/backendServices/9876543210"
-	keys := oidctest.New(t)
-	signing := oidctest.NewES256Key(t, "iap-key")
-	keys.Publish(signing)
-	fake := clocktest.New(time.Unix(1_700_000_000, 0))
-	people := newMemoryPeople()
-	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
-		SigningKey: testSigningKey,
-		People:     people,
-		Sessions:   &memorySessionStore{generations: map[string]int64{}},
-		Identity: identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), fake),
-			Rule:     identity.DomainRule{Domain: "d.example"},
-			People:   people,
-		},
-		AgentTokens: sharedAgentTokens(t, "agent-token"),
-		ServerURL:   "https://dispatch.example",
-		Lifetime:    t.Context(),
-	}))
-	if err != nil {
-		t.Fatalf("build context: %v", err)
-	}
-	standInEventLog(ctx, 0)
-	handler, background := New(ctx)
-	cleanupRouterBackground(t, background)
-	now := fake.Now()
-	assertion := keys.Mint(t, signing, map[string]any{
-		"iss": oidc.IAPIssuer, "aud": audience, "sub": "accounts.google.com:118000000000000000001",
-		"email": "sami@d.example", "hd": "d.example", "iat": now.Add(-time.Minute).Unix(), "exp": now.Add(9 * time.Minute).Unix(),
-	})
-	logout := func(origin string) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPost, "https://dispatch.example/auth/logout", nil)
-		request.Header.Set(identity.IAPAssertionHeader, assertion)
-		request.Header.Set("Origin", origin)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		return response
-	}
-	if response := logout("https://other.dispatch.example"); response.Code != http.StatusForbidden {
-		t.Errorf("a member's write from another origin: %d %s, want 403", response.Code, response.Body.String())
-	}
-	if response := logout("https://dispatch.example"); response.Code != http.StatusOK {
-		t.Errorf("a member's write from Dispatch's origin: %d %s, want 200", response.Code, response.Body.String())
-	}
-	fake.Advance(9*time.Minute + oidc.IAPClockSkew + time.Second)
-	if response := logout("https://dispatch.example"); response.Code != http.StatusUnauthorized {
-		t.Errorf("a same-origin write with an expired assertion: %d %s, want 401", response.Code, response.Body.String())
-	}
-}
-
-func (s *memoryPeopleStore) EndSubject(ctx context.Context, email, subject string) (bool, error) {
+func (s *memoryPeopleStore) EndSubject(ctx context.Context, email, subject, tokenRead string, mode auth.EndMode) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person, found := s.people[email]
-	if !found || person.Subject != subject {
+	if !found || person.Subject != subject || person.RefreshToken != tokenRead {
 		return false, nil
 	}
 	if s.sessions == nil {
@@ -2676,6 +2641,11 @@ func (s *memoryPeopleStore) EndSubject(ctx context.Context, email, subject strin
 	if err := s.sessions.RevokeSessions(ctx, email); err != nil {
 		return false, err
 	}
-	s.people[email] = memoryPerson{Subject: person.Subject}
+	if mode == auth.EndKeep {
+		person.ConfirmedAt = s.clock()
+		s.people[email] = person
+		return true, nil
+	}
+	s.people[email] = memoryPerson{Subject: person.Subject, SignedInAt: person.SignedInAt}
 	return true, nil
 }

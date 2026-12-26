@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -46,9 +47,9 @@ func personServer(t *testing.T, answer func(person string, call int) (int, strin
 // If this test fails because it is brittle, delete it.
 func TestPersonAnswersHeldAndAsOf(t *testing.T) {
 	answers := map[string]string{
-		"ada@example.com": `{"person":"ada@example.com","member_kind":"full","held":true,"as_of":"2026-11-16T00:00:05.25Z"}`,
-		"bob@example.com": `{"person":"bob@example.com","member_kind":"restricted","held":false,"as_of":"2026-11-16T00:00:06Z"}`,
-		"gus@example.com": `{"person":"gus@example.com","member_kind":"guest","held":true,"as_of":"2026-11-16T00:00:07Z"}`,
+		"ada@example.com": `{"person":"ada@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":true,"as_of":"2026-11-16T00:00:05.25Z"}`,
+		"bob@example.com": `{"person":"bob@example.com","member_kind":"restricted","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:06Z"}`,
+		"gus@example.com": `{"person":"gus@example.com","member_kind":"guest","member_kind_as_of":"2026-11-16T00:00:05Z","held":true,"as_of":"2026-11-16T00:00:07Z"}`,
 	}
 	server, _ := personServer(t, func(person string, _ int) (int, string) {
 		if answers[person] == "" {
@@ -82,9 +83,9 @@ func TestPersonAnswersHeldAndAsOf(t *testing.T) {
 func TestPersonAnswersNotHeldUntil(t *testing.T) {
 	adaUntil := time.Date(2026, 11, 17, 0, 0, 5, 250_000_000, time.UTC)
 	answers := map[string]string{
-		"ada@example.com": `{"person":"ada@example.com","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05.25Z","not_held_until":"2026-11-17T00:00:05.25Z"}`,
-		"bob@example.com": `{"person":"bob@example.com","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:06Z"}`,
-		"cy@example.com":  `{"person":"cy@example.com","member_kind":"full","held":true,"as_of":"2026-11-16T00:00:07Z"}`,
+		"ada@example.com": `{"person":"ada@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05.25Z","not_held_until":"2026-11-17T00:00:05.25Z"}`,
+		"bob@example.com": `{"person":"bob@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:06Z"}`,
+		"cy@example.com":  `{"person":"cy@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":true,"as_of":"2026-11-16T00:00:07Z"}`,
 	}
 	server, calls := personServer(t, func(person string, _ int) (int, string) { return http.StatusOK, answers[person] })
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
@@ -107,7 +108,7 @@ func TestPersonAnswersNotHeldUntil(t *testing.T) {
 
 func TestPersonAnswersErrNoHeldFieldFromTheCacheForThirtySeconds(t *testing.T) {
 	server, calls := personServer(t, func(person string, _ int) (int, string) {
-		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","as_of":"2026-11-16T00:00:05Z"}`
+		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z"}`
 	})
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
 	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 10, 0, time.UTC)}
@@ -127,6 +128,69 @@ func TestPersonAnswersErrNoHeldFieldFromTheCacheForThirtySeconds(t *testing.T) {
 	ask(1, "just under thirty seconds later")
 	clock.advance(time.Millisecond)
 	ask(2, "thirty seconds later")
+}
+
+func TestHoldTimingScaleExpiresThePersonCache(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		scale clock.DurationScale
+		age   time.Duration
+	}{
+		{name: "default", age: 30 * time.Second},
+		{name: "short", scale: 10, age: 3 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			server, calls := personServer(t, func(_ string, call int) (int, string) {
+				if call == 1 {
+					return http.StatusOK, `{"person":"ada@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				}
+				return http.StatusOK, `{"person":"ada@example.com","member_kind":"none","member_kind_as_of":"2026-11-16T00:00:11Z","held":true,"as_of":"2026-11-16T00:00:11Z"}`
+			})
+			client := projectaccess.NewWithHoldTiming(nil, server.URL, projectaccesstest.StaticAccount("token"), nil, row.scale)
+			now := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 10, 0, time.UTC)}
+			client.UseClock(now.read)
+			const person = "ada@example.com"
+			if answer, err := client.Person(t.Context(), person); err != nil || answer.Held || calls() != 1 {
+				t.Fatalf("initial Person = %+v, %v after %d reads, want not held from one read", answer, err, calls())
+			}
+			now.advance(row.age - time.Nanosecond)
+			if kind, err := client.MemberKind(t.Context(), person); err != nil || kind != projectaccess.MemberFull || calls() != 1 {
+				t.Fatalf("MemberKind before expiry = %q, %v after %d reads, want the cached full member", kind, err, calls())
+			}
+			now.advance(time.Nanosecond)
+			if answer, err := client.Person(t.Context(), person); err != nil || !answer.Held || calls() != 2 {
+				t.Fatalf("Person at expiry = %+v, %v after %d reads, want held from the second read", answer, err, calls())
+			}
+		})
+	}
+}
+
+func TestHoldTimingScaleOnlyShortensThePersonTransportDeadline(t *testing.T) {
+	started := time.Now()
+	clk := clocktest.New(started)
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var limit time.Duration
+		switch r.URL.Path {
+		case "/api/v1/access/person":
+			limit = time.Second
+		case "/api/v1/projects/OPS/membership":
+			limit = 10 * time.Second
+		default:
+			t.Errorf("unexpected Dispatch read: %s", r.URL.Path)
+		}
+		if armed := clk.Armed(); len(armed) != 1 || !armed[0].Equal(started.Add(limit)) {
+			t.Errorf("the read of %s armed %v, want one timer %s after start", r.URL.Path, armed, limit)
+		}
+		return nil, io.ErrUnexpectedEOF
+	})
+	client := projectaccess.NewWithHoldTiming(clk, "https://dispatch.test", projectaccesstest.StaticAccount("token"),
+		&http.Client{Transport: transport}, 10)
+	if _, err := client.Person(t.Context(), "ada@example.com"); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("Person = %v, want the error from the transport", err)
+	}
+	if _, err := client.Access(t.Context(), "OPS", "ada@example.com"); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("Access = %v, want the error from the transport", err)
+	}
 }
 
 func TestAFailedReadIsTheNextReadsAnswerWhicheverReadAsked(t *testing.T) {
@@ -161,7 +225,7 @@ func TestAFailedReadIsTheNextReadsAnswerWhicheverReadAsked(t *testing.T) {
 
 func TestMemberKindReadsAnAnswerWithNoHeld(t *testing.T) {
 	server, calls := personServer(t, func(person string, _ int) (int, string) {
-		return http.StatusOK, `{"person":"` + person + `","member_kind":"restricted"}`
+		return http.StatusOK, `{"person":"` + person + `","member_kind":"restricted","member_kind_as_of":"2026-11-16T00:00:05Z"}`
 	})
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
 	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 10, 0, time.UTC)}
@@ -193,7 +257,7 @@ func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 	free := func() { releaseOnce.Do(func() { close(release) }) }
 	server, calls := personServer(t, func(person string, _ int) (int, string) {
 		<-release
-		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 	})
 	t.Cleanup(free)
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
@@ -263,13 +327,13 @@ func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 				if down {
 					return http.StatusServiceUnavailable, `{"error":"down"}`
 				}
-				return http.StatusOK, `{"person":"fail@example.com","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				return http.StatusOK, `{"person":"fail@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 			case "unknown@example.com":
-				return http.StatusOK, `{"person":"unknown@example.com","member_kind":"` + kind + `","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				return http.StatusOK, `{"person":"unknown@example.com","member_kind":"` + kind + `","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 			case "hang@example.com":
 				entered <- struct{}{}
 				<-release
-				return http.StatusOK, `{"person":"hang@example.com","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				return http.StatusOK, `{"person":"hang@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 			default:
 				t.Errorf("unexpected person %q", person)
 				return http.StatusInternalServerError, `{}`
@@ -369,18 +433,18 @@ func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 					clock.advance(callLag)
 					return http.StatusServiceUnavailable, `{"error":"down"}`
 				}
-				return http.StatusOK, `{"person":"fail@example.com","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				return http.StatusOK, `{"person":"fail@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 			case "unknown@example.com":
 				if call == 1 {
 					clock.advance(callLag)
 				}
-				return http.StatusOK, `{"person":"unknown@example.com","member_kind":"` + kind + `","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				return http.StatusOK, `{"person":"unknown@example.com","member_kind":"` + kind + `","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 			case "hang@example.com":
 				entered <- struct{}{}
 				<-release
-				return http.StatusOK, `{"person":"hang@example.com","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				return http.StatusOK, `{"person":"hang@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 			case "full@example.com":
-				return http.StatusOK, `{"person":"full@example.com","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				return http.StatusOK, `{"person":"full@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 			default:
 				t.Errorf("unexpected person %q", person)
 				return http.StatusInternalServerError, `{}`

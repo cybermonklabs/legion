@@ -1,10 +1,7 @@
 package main
 
 func main() {
-	runDispatch(prepareStartup())
-}
-
-func runDispatch(startup *startupState) {
+	startup := prepareStartup()
 	defer startup.stopSignals()
 	defer startup.cancel()
 	closeStream, closeNATS := startup.connectMessageBus()

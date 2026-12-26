@@ -197,6 +197,25 @@ bun_test(
     script = "test:harness",
 )
 
+bun_test(
+    name = "localhost_serve_test",
+    size = "small",
+    srcs = ["e2e/localhost-serve.test.ts"],
+    bun_args = ["e2e/localhost-serve.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
+bun_test(
+    name = "refused_sign_in_fixture_test",
+    size = "small",
+    srcs = ["e2e/refused-sign-in.test.ts"],
+    bun_args = ["e2e/refused-sign-in.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+    services = ["postgres_bun"],
+)
+
 _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",
@@ -1176,6 +1195,7 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
         "e2e/github-bodies.multiprocess.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
         "e2e/signin.multiprocess.e2e.ts",
+        "e2e/refused-sign-in.multiprocess.e2e.ts",
         "e2e/two-builds.multiprocess.e2e.ts",
         "e2e/verification-ci.multiprocess.e2e.ts",
     ],
@@ -1236,7 +1256,10 @@ _MULTIPROCESS_PHASES = [
     (
         "sign_in",
         ["sign-in"],
-        ["e2e/signin.multiprocess.e2e.ts"],
+        [
+            "e2e/signin.multiprocess.e2e.ts",
+            "e2e/refused-sign-in.multiprocess.e2e.ts",
+        ],
     ),
 ] + [
     (

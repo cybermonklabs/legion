@@ -41,7 +41,7 @@ case "${1:-}" in
     export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc
     export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
     exec bunx playwright test --config e2e/playwright.config.ts \
-      --project=chromium --output "$output" e2e/signin.multiprocess.e2e.ts
+      --project=chromium --output "$output" e2e/signin.multiprocess.e2e.ts e2e/refused-sign-in.multiprocess.e2e.ts
     ;;
   two-builds)
     [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2

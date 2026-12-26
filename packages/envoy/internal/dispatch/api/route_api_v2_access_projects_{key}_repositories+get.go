@@ -20,11 +20,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"as the path names it, and each repository as owner/name in lower case, once each, sorted byte by " +
 			"byte, [] where there is none. One reader reads it, since it names a private project's repositories: " +
 			"a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS " +
-			"names, so a service account of a listed name in another trusted cluster is not one. When any " +
-			"service-account list is set, a service token not listed for this route is 401 UNAUTHORIZED. Other " +
-			"authenticated callers receive 403 PROJECT_REPOSITORY_READER_REQUIRED before the handler reads any project. " +
-			"A restricted member receives 403 RESTRICTED_MEMBER from the sight gate. A request with no credential " +
-			"receives 401 NO_IDENTITY. An unknown project returns 404 PROJECT_NOT_FOUND. Project keys match as " +
+			"names, so a service account of a listed name in another trusted cluster is not one. Any other " +
+			"authenticated caller, including a verified service-account token that is not listed, gets " +
+			"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read, naming no project. A restricted " +
+			"member gets 403 RESTRICTED_MEMBER from the sight gate. A " +
+			"request with no credential, or one whose credential does not verify, is answered as every route " +
+			"answers it (401 NO_IDENTITY for none). 404 PROJECT_NOT_FOUND for a key no project has, matched as " +
 			fmt.Sprintf("written. An issue whose parent chain is deeper than %d links or loops makes the whole ", parentDepthCap) +
 			"answer 500 INTERNAL_ERROR, never a shorter list. This list grants no other route.",
 		Handler:  s.getProjectRepositories,

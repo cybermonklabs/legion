@@ -515,15 +515,16 @@ func TestABrokerPersonIsStoredCanonicalOnASessionsRow(t *testing.T) {
 // reader tells them apart by the stored actor's proven mark alone. A broker-issued token proved
 // the session, so the comment's author, the author of both versions - the spec's first, which
 // the issue's create writes, and the edit's, which the document service writes - and the actor
-// of both events carry proven: true. The shared agent token, a personal token and a pod's
-// service-account token prove no session, so the session their body names is recorded as it
-// always was and carries no mark, though it is the very session the broker's token proves.
+// of both events carry proven: true. The shared agent token and a personal token prove no
+// session, so the session their body names is recorded as it always was and carries no mark,
+// though it is the very session the broker's token proves. A pod's service-account token is
+// refused at its first write, with or without a forged body (requireServiceTokenRefused).
 //
-// Each of those three also writes once with a forged body: its actor says proven: true, with an
+// Each of those two also writes once with a forged body: its actor says proven: true, with an
 // act whose session_proven is true. Both are declared fields of model.Actor, so the server's
-// strict decode takes the body (every write below must answer its success code) and the mark
-// reaches the handler as the caller's own word. The write is still recorded with no mark on the
-// comment's author, either version's author or either event's actor: a server that copied the
+// strict decode takes the body (every write of those two must answer its success code) and the
+// mark reaches the handler as the caller's own word. The write is still recorded with no mark on
+// the comment's author, either version's author or either event's actor: a server that copied the
 // body's actor, or its mark, into what it records fails every one of those assertions.
 func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 	t.Parallel()
@@ -582,6 +583,10 @@ func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 			issue := write(http.MethodPost, "/api/v1/issues", map[string]any{
 				"project": brokerTestProject, "title": credential.title, "spec": credential.first,
 			})
+			if credential.name == "a service-account token" || credential.name == "a service-account token with a body that says proven" {
+				requireServiceTokenRefused(t, issue)
+				return
+			}
 			if issue.Code != http.StatusCreated {
 				t.Fatalf("create the issue: status=%d body=%s", issue.Code, issue.Body.String())
 			}
@@ -1289,6 +1294,86 @@ func TestAServiceOnlyBrokerTokenReadsAndIsNamedByWhoami(t *testing.T) {
 	}
 }
 
+func TestDispatchRefusesAHeldBrokerTokenThatNamesNoPerson(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	const token = "a-token-for-a-session-whose-person-is-held"
+	answer := serviceOnlyToken(caller.jkt)
+	answer.Held = true
+	rig.broker.Says(token, answer)
+	answer.Held = false
+	const control = "a-token-for-a-session-whose-person-is-not-held"
+	rig.broker.Says(control, answer)
+
+	for _, path := range []string{"/api/v1/whoami", "/api/v2/projects"} {
+		held := rig.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+		want := apicode.MembershipHeld.Name()
+		if path == "/api/v1/whoami" {
+			want = apicode.MembershipHeld.V1Name()
+		}
+		if held.Code != http.StatusUnauthorized || refusalCode(held.Body.Bytes()) != want {
+			t.Errorf("held person-less token at %s: %d %s, want 401 %s", path, held.Code, held.Body.String(), want)
+		}
+		open := rig.serve(caller.presenting(t, http.MethodGet, path, control, nil))
+		if open.Code != http.StatusOK {
+			t.Errorf("not-held person-less token at %s: %d %s, want 200", path, open.Code, open.Body.String())
+		}
+	}
+}
+
+type afterBrokerProofSpend func(context.Context, string, string, string, string, string, time.Time) (bool, error)
+
+func (f afterBrokerProofSpend) CheckAndSetDPoPProofUsed(ctx context.Context, jti, jkt, nonce, htm, htu string, expires time.Time) (bool, error) {
+	return f(ctx, jti, jkt, nonce, htm, htu, expires)
+}
+
+func TestDispatchRechecksStandingThatAgesWhileRecordingTheProof(t *testing.T) {
+	t.Parallel()
+	requireHoldDatabase(t)
+	for _, row := range []struct {
+		name string
+		held bool
+		want int
+	}{
+		{"now held", true, http.StatusUnauthorized},
+		{"still not held", false, http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const token = "token-whose-proof-outlasts-its-standing"
+			key := newBrokerCaller(t)
+			clk := clocktest.New(time.Now())
+			answer := serviceOnlyToken(key.jkt)
+			var rig *brokerTokenRig
+			rig = newBrokerTokenRig(t, func(o *ciphertoken.Options) {
+				o.Now = clk.Now
+				spend := o.Replay.CheckAndSetDPoPProofUsed
+				o.Replay = afterBrokerProofSpend(func(ctx context.Context, jti, jkt, nonce, htm, htu string, expires time.Time) (bool, error) {
+					used, err := spend(ctx, jti, jkt, nonce, htm, htu, expires)
+					fresh := answer
+					fresh.Held = row.held
+					rig.broker.Says(token, fresh)
+					clk.Advance(2 * time.Millisecond)
+					return used, err
+				})
+			})
+			rig.broker.Says(token, answer)
+			request := key.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
+			if _, _, err := rig.deps.BrokerTokens.LiveKeptUntil(t.Context(), request); err != nil {
+				t.Fatal(err)
+			}
+			clk.Advance(time.Duration(*answer.ValidFor)*time.Second - time.Millisecond)
+			response := rig.serve(request)
+			if response.Code != row.want || (row.held && refusalCode(response.Body.Bytes()) != apicode.MembershipHeld.V1Name()) {
+				t.Fatalf("after proof recording crossed the deadline: status %d %s; want status %d", response.Code, response.Body.String(), row.want)
+			}
+			if calls := rig.broker.Count(); calls != 2 {
+				t.Fatalf("introspection calls = %d; want the original answer and a new one after proof recording", calls)
+			}
+		})
+	}
+}
+
 // TestAServiceOnlyBrokerTokenIsRefusedEveryWrite: the refusal is at the one chokepoint register
 // wraps every mutating row in, so it covers every write class — a project's object, the
 // deployment's own rows, a write whose project its body names, and a session's own rows — and
@@ -1480,10 +1565,10 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 
 // TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite: whoami answers sign_in_required false for
 // every credential the sign-in check lets write — a personal token, the deployment's shared
-// token, a verified service-account token and a broker token that names a person — so a client
-// reading the field tells none of them to run `agent-secrets login`. The broker tokens naming a
-// service and no person are tested elsewhere: a machine's answers true, and an account's and a
-// job's answer false (TestAPersonlessTokenWritesAsItsAccount, TestAJobBrokerTokenIsNamedByWhoami).
+// token and a broker token that names a person — so a client reading the field tells none of them
+// to run `agent-secrets login`; a verified service-account token is refused. The broker tokens
+// naming a service and no person are tested elsewhere: a machine's answers true, and an account's
+// and a job's answer false (TestAPersonlessTokenWritesAsItsAccount, TestAJobBrokerTokenIsNamedByWhoami).
 func TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -1510,6 +1595,10 @@ func TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := row.call()
+			if row.name == "a verified service-account token" {
+				requireServiceTokenRefused(t, response)
+				return
+			}
 			if response.Code != http.StatusOK {
 				t.Fatalf("whoami under %s: status=%d body=%s", row.name, response.Code, response.Body.String())
 			}

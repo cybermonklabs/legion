@@ -177,6 +177,35 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 	}
 }
 
+type standingAnswers map[string]identity.Standing
+
+func (answers standingAnswers) Standing(_ context.Context, email string) (identity.Standing, error) {
+	if standing, known := answers[email]; known {
+		return standing, nil
+	}
+	return identity.Standing{}, errors.New("cannot be read now")
+}
+
+func TestAServerReadsStandingFromItsReaderAndWithNoneHoldsNobody(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	held := identity.Standing{Held: true, Rule: identity.RuleRecorded, AsOf: time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)}
+	deps, err := NewDeps(withDocumentService(t, DepsInput{Standing: standingAnswers{"ada@example.com": held}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := &server{deps: deps}
+	if got, err := served.standing(ctx, "ada@example.com"); err != nil || got != held {
+		t.Errorf("ada's standing = %+v, %v; want %+v, the reader's answer", got, err, held)
+	}
+	if got, err := served.standing(ctx, "bob@example.com"); err == nil {
+		t.Errorf("bob's standing, which the reader cannot read = %+v with no error; want the reader's failure", got)
+	}
+	if got, err := (&server{}).standing(ctx, "ada@example.com"); err != nil || got.Held {
+		t.Errorf("ada's standing on a server with no reader = %+v, %v; want not held", got, err)
+	}
+}
+
 type testServerOptions struct {
 	newIssueLabel            string
 	newIssueSession          string
@@ -199,6 +228,7 @@ type testServerOptions struct {
 	githubAPIBase            string
 	resultsGitHubTokenSource githubapp.RepositoryTokenSource
 	githubOAuth              *githuboauth.Client
+	standing                 identity.StandingReader
 	settle                   time.Duration
 	deferBlockIndexBlocks    int
 	documentClock            clock.Clock
@@ -458,6 +488,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		IdentityCache:            options.identityCache,
 		IdentityCacheOff:         options.identityCacheOff,
 		AgentTokens:              sharedAgentTokens(t, "agent-token"),
+		Standing:                 options.standing,
+		People:                   peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
 		CIStamps:                 options.ciStamps,
 		Telemetry:                options.telemetry,
 		NewIssueLabel:            options.newIssueLabel,
@@ -681,7 +713,7 @@ func directServer(deps Deps) *server {
 	return served
 }
 
-func awaitArmedAt(t *testing.T, fake *clocktest.Fake, what string, at time.Time) {
+func awaitArmedAt(t testing.TB, fake *clocktest.Fake, what string, at time.Time) {
 	t.Helper()
 	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
 		armed := fake.Armed()
@@ -689,7 +721,7 @@ func awaitArmedAt(t *testing.T, fake *clocktest.Fake, what string, at time.Time)
 	})
 }
 
-func awaitArmedCountAt(t *testing.T, fake *clocktest.Fake, what string, at time.Time, count int) {
+func awaitArmedCountAt(t testing.TB, fake *clocktest.Fake, what string, at time.Time, count int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s armed %d times for %s", what, count, at.Format(time.RFC3339Nano)), func() ([]time.Time, bool) {
 		armed := fake.Armed()

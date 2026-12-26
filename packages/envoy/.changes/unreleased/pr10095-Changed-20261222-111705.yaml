@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  When Google refuses a Dispatch sign-in refresh, Dispatch ends the browser sessions and holds
+  the person's credentials without revoking them. The broker applies the hold when configured
+  to check it and Dispatch confirms it; during an outage it can use its last saved answer.
+  Signing in again restores access for credentials that are still live. Dispatch refuses to start in Identity-Aware
+  Proxy mode and accepts verified Kubernetes service-account tokens only on routes that list
+  their subjects.
+  Dispatch rebuilds stored backlink counts when the Inbox login migration changes how it
+  compares logins. Older workers stop storing counts after the migration.
+time: 2026-12-22T11:17:05Z
+custom:
+  Issue: pr10095
