@@ -458,78 +458,56 @@ func TestAVersionBeforeTheHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, versionHistoryEntitiesWithoutOwnTest(t)...)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the asks.
-//
 //nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheAsksHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, asksHistoryEntity)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the asks' followers.
-//
 //nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheAskFollowersHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, askFollowersHistoryEntity)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the issues.
-//
 //nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheIssuesHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, issuesHistoryEntity)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the issues' components.
-//
 //nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheIssueComponentsHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueComponentsHistoryEntity)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the issues' links.
-//
 //nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheIssueLinksHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueLinksHistoryEntity)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the issues' external links.
-//
 //nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheIssueExternalLinksHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueExternalLinksHistoryEntity)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the comments.
-//
 //nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheCommentsHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, commentsHistoryEntity)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the comments' delivery attempts.
-//
 //nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheCommentDeliveriesHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, commentDeliveriesHistoryEntity)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the messages.
-//
 //nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheMessagesHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, messagesHistoryEntity)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the messages' delivery attempts.
-//
 //nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheMessageDeliveriesHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, messageDeliveriesHistoryEntity)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the projects.
-//
 //nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheProjectsHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, projectsHistoryEntity)
