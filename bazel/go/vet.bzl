@@ -15,7 +15,9 @@ Its vet twins keep the test's build inputs without its runfiles, race flag or ta
 Bazel does not link their binaries.
 
 A darwin_arm64 variant's tag sets, and a host variant's where the vet says they are derived, follow
-the module's build constraints. `<name>_tag_sets` compares them with bazel/go/go_build_tags.py.
+the module's build constraints: bazel/go/vet_tag_sets.bzl reads them off the tags its packages
+declare and the files' own constraints, and `<name>_tag_sets` checks them with
+bazel/go/go_build_tags.py.
 A darwin_arm64 variant analyzes every Go target of the module on a platform with no registered
 C/C++ toolchain, where rules_go compiles without cgo. So `vet_targets` fails the package of a vetted
 target whose `cdeps` apply on every platform; the Go rules of //bazel/go:defs.bzl leave them out

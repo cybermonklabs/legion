@@ -137,7 +137,22 @@ def constraint_lines(path: Path) -> list:
     a byte-order mark aside, each line trimmed, line comments and block comments passed over, and
     the first text that is no comment ending the header."""
     lines, in_block = [], False
-    for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+    # A line ends at a line feed, as the Go scanner ends one, with a carriage return before it
+    # part of the ending; str.splitlines() would also break at U+2028, U+2029, U+0085, a form feed
+    # and a vertical tab, which Go reads inside a line, so a comment holding one would read as two
+    # lines here and one in Go.
+    # The bytes are read and decoded here, not read in text mode: Python's text mode turns a
+    # lone carriage return into a line feed before any split sees it, and the go command keeps one
+    # inside its line. A byte-order mark is dropped, as go/build drops one.
+    # The decode is strict, as the checker's is (bazel/go/vet_tag_matrix.py): the go command
+    # refuses source that is not UTF-8, and a replacement character could change what this reads.
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as broken:
+        raise SystemExit(f"go_build_tags.py: {path} is no UTF-8 Go source ({broken}), so its "
+                         f"build constraint cannot be read; the go command refuses such a file too")
+    text = text[1:] if text.startswith("\ufeff") else text
+    for raw in [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]:
         line = raw.strip()
         if not in_block:
             found = CONSTRAINT_LINE.match(line)
@@ -312,13 +327,14 @@ def _first(module: Path, goos: str, goarch: str, files: list, every: list, dirs:
     return every, listed
 
 
-def _cover(module: Path, goos: str, goarch: str, files: list, **env) -> tuple:
+def _cover(module: Path, goos: str, goarch: str, files: list, cache: dict = None, **env) -> tuple:
     """(tag sets that cover `files`, the resolved paths compiled under them) for goos/goarch. Its
-    listings are cached for this call alone: a later call may read files that changed since."""
+    listings are cached for this call alone, or in `cache` where a caller gives one: a later call
+    may read files that changed since."""
     known = platforms(module)
     own = {path: sorted(n for n in constraint_names(path) if is_tag(n, known)) for path in files}
     dirs = sorted({path.parent for path in files})
-    cache: dict = {}
+    cache = {} if cache is None else cache
     first, files_of_first = _first(module, goos, goarch, files, sorted(set().union(*own.values())), dirs, cache,
                                    **env)
     sets = [first]
@@ -367,8 +383,53 @@ def compiled_files(module: Path, goos: str, goarch: str, dirs: list, **env) -> s
     return covered
 
 
+def covers(module: Path, goos: str, goarch: str, sets: list) -> tuple:
+    """What a vet's configured tag `sets` miss, for goos/goarch: (the files no set of theirs
+    compiles that some choice of tags does, each with the tags its constraint names; the tags the
+    sets name that no file's constraint does; the sets this script derives).
+
+    A vet reads nogo's findings for the packages its tag sets build, so a file no set builds is a
+    file no vet reads. The derived cover is what some choice of the module's tags compiles, so it
+    is the whole of what the sets must reach; a tag no constraint names is a set's own rot, which
+    costs a build of the module and reads nothing new."""
+    files = _module_files(module)
+    cache: dict = {}
+    derived, covered = _cover(module, goos, goarch, files, cache=cache)
+    dirs = sorted({path.parent for path in files})
+    reached: set = set()
+    for chosen in sets:
+        tags = sorted(tag for tag in chosen.split(",") if tag)
+        reached |= compiled(module, goos, goarch, tags, dirs, cache=cache)
+    known = platforms(module)
+    named = {name for path in files for name in constraint_names(path) if is_tag(name, known)}
+    missing = {}
+    for path in files:
+        resolved = str(path.resolve())
+        if resolved in covered and resolved not in reached:
+            missing[str(path)] = sorted(n for n in constraint_names(path) if is_tag(n, known))
+    surplus = sorted({tag for chosen in sets for tag in chosen.split(",") if tag} - named)
+    return missing, surplus, derived
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        raise SystemExit("usage: go_build_tags.py <module directory> <GOOS> <GOARCH>")
-    for chosen in tag_sets(Path(sys.argv[1]), sys.argv[2], sys.argv[3]):
-        print(tags_flag(chosen))
+    if len(sys.argv) > 4 and sys.argv[4] == "--covers":
+        gone, extra, derived = covers(Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[5:])
+        for path, tags in sorted(gone.items()):
+            print(f"go_build_tags.py: no tag set of this vet builds {path}, whose build constraint "
+                  f"names {', '.join(tags) or 'no tag'}", file=sys.stderr)
+        for tag in extra:
+            print(f"go_build_tags.py: this vet's tag sets name {tag}, which no build constraint of "
+                  f"the module names", file=sys.stderr)
+        if gone or extra:
+            print("go_build_tags.py: these tag sets cover the module's files:", file=sys.stderr)
+            for chosen in derived:
+                print(f"  {','.join(chosen)}", file=sys.stderr)
+            raise SystemExit(1)
+        print(f"go_build_tags.py: the vet's {len(sys.argv) - 5} tag sets build every file "
+              f"{len(derived)} derived sets build")
+    elif len(sys.argv) == 4:
+        for chosen in tag_sets(Path(sys.argv[1]), sys.argv[2], sys.argv[3]):
+            print(tags_flag(chosen))
+    else:
+        raise SystemExit("usage: go_build_tags.py <module directory> <GOOS> <GOARCH> "
+                         "[--covers <tag set>...]")
