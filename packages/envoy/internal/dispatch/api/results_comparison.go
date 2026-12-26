@@ -121,8 +121,10 @@ type repositoryAnswer struct {
 }
 
 type defaultBranchAnswer struct {
-	branch string
-	read   delivery.RepositoryRead
+	branch       string
+	read         delivery.RepositoryRead
+	repositoryID int64
+	identityRead bool
 }
 
 type comparedBranchCommit struct {
@@ -302,10 +304,26 @@ func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.C
 		if _, _, err := refs.SplitGitHubRepo(scope); err != nil {
 			return noBases(model.ReasonNoPullRequestOrBranch)
 		}
-		if !strings.EqualFold(scope, *repo) {
-			return c.linkedBranchBases(ctx, check, scope)
+		linked := !strings.EqualFold(scope, *repo)
+		name := *repo
+		if linked {
+			name = c.spelledOnce(scope)
 		}
-		return c.repositoryBranchBases(ctx, check, *repo, false)
+		branch := c.readScopedDefaultBranch(ctx, name)
+		var compared comparison
+		if linked {
+			compared = c.linkedBranchBases(ctx, check, scope)
+		} else {
+			compared = c.repositoryBranchBases(ctx, check, name, false)
+		}
+		if branch.repositoryID > 0 {
+			for i := range compared.bases {
+				if basis := &compared.bases[i]; basis.Kind == model.CheckBasisBranch && basis.Branch == branch.branch {
+					basis.RepositoryID = branch.repositoryID
+				}
+			}
+		}
+		return compared
 	}
 	if check.When == checkWhenAfterMerge {
 		return c.afterMergeBases(ctx, check, *repo)
@@ -1121,6 +1139,16 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	}
 	c.defaults[repo] = defaultBranchAnswer{branch: branch, read: read}
 	return branch, read
+}
+
+func (c *comparisonReader) readScopedDefaultBranch(ctx context.Context, repo string) defaultBranchAnswer {
+	if answer := c.defaults[repo]; answer.identityRead {
+		return answer
+	}
+	branch, read, id := c.server.branches.ReadCurrentDefaultBranch(ctx, c.server.deps.resultsGitHub(), c.branchCarry(), repo, c.server.resultsNow())
+	answer := defaultBranchAnswer{branch: branch, read: read, repositoryID: id, identityRead: true}
+	c.defaults[repo] = answer
+	return answer
 }
 
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {

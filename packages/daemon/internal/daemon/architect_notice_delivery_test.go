@@ -512,8 +512,8 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 			rename = [2]string{repo, renamedRepo}
 			beforeRename := readIssue(t, runner.pool, overdue).Merge
 			pass := renamePass{pool: runner.pool, project: "LEGION", renames: ghrepo.MustRenames(ghrepo.MustRename(repo, renamedRepo)),
-				transferred: func(context.Context, ghrepo.Rename) (ghrepo.Repository, string) {
-					return ghrepo.MustParse(renamedRepo), ""
+				transferred: func(context.Context, ghrepo.Rename) (ghrepo.Repository, int64, string) {
+					return ghrepo.MustParse(renamedRepo), 710, ""
 				},
 				keep:    func(string, []string) string { return "" },
 				written: func() {},

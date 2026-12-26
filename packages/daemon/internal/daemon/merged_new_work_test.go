@@ -188,8 +188,8 @@ func TestARenamedAwayRowStillFindsItsMerge(t *testing.T) {
 	github.pulls["acme/widgets#7"] = mergeReadPull{branch: "release/shared", head: "h7", merge: "m7", merged: true, at: r.clock().Add(-48 * time.Hour)}
 
 	renamePass{pool: r.pool, project: mnwProject, renames: ghrepo.MustRenames(ghrepo.MustRename(from, liveRepo)),
-		transferred: func(context.Context, ghrepo.Rename) (ghrepo.Repository, string) {
-			return ghrepo.MustParse(liveRepo), ""
+		transferred: func(context.Context, ghrepo.Rename) (ghrepo.Repository, int64, string) {
+			return ghrepo.MustParse(liveRepo), 710, ""
 		},
 		keep: func(string, []string) string { return "" }, written: func() {}, log: quietLogger()}.run(r.ctx, nil)
 

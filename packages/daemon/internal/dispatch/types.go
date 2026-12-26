@@ -281,13 +281,28 @@ type CheckBlock struct {
 }
 
 type CheckBasis struct {
-	Kind        string `json:"kind"`
-	Repo        string `json:"repo,omitempty"`
-	Commit      string `json:"commit,omitempty"`
-	Branch      string `json:"branch,omitempty"`
-	MergeCommit string `json:"merge_commit,omitempty"`
-	PullRequest *int   `json:"pull_request,omitempty"`
-	Merged      bool   `json:"merged,omitempty"`
+	Kind         string       `json:"kind"`
+	Repo         string       `json:"repo,omitempty"`
+	RepositoryID RepositoryID `json:"repository_id,omitempty"`
+	Commit       string       `json:"commit,omitempty"`
+	Branch       string       `json:"branch,omitempty"`
+	MergeCommit  string       `json:"merge_commit,omitempty"`
+	PullRequest  *int         `json:"pull_request,omitempty"`
+	Merged       bool         `json:"merged,omitempty"`
+}
+
+// RepositoryID is zero when the comparison has no usable repository identity.
+type RepositoryID int64
+
+func (id *RepositoryID) UnmarshalJSON(raw []byte) error {
+	value, err := strconv.ParseInt(string(raw), 10, 64)
+	if err != nil || value <= 0 {
+		// An unusable identity must not discard the comparison or its sibling checks.
+		*id = 0
+		return nil
+	}
+	*id = RepositoryID(value)
+	return nil
 }
 
 type PassStands struct {

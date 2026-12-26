@@ -269,6 +269,15 @@ func (c *Branches) branchOf(
 	if held, fresh := c.get(carry, repoFull, now); fresh && !(askFailed && held.read == RepositoryReadFailed) {
 		return held.branch, held.read
 	}
+	branch, read, _ := c.ReadCurrentDefaultBranch(ctx, client, carry, repoFull, now)
+	return branch, read
+}
+
+// ReadCurrentDefaultBranch returns an ID only from this metadata read. A name may
+// have been reused even while the process cache still holds a readable branch.
+func (c *Branches) ReadCurrentDefaultBranch(
+	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time,
+) (string, RepositoryRead, int64) {
 	var answer githubapp.RepositoryAnswer
 	read := RepositoryUnseen
 	if client != nil {
@@ -281,7 +290,7 @@ func (c *Branches) branchOf(
 			read = RepositoryReadFailed
 		}
 	}
-	return c.put(carry, repoFull, answer, read, now), read
+	return c.put(carry, repoFull, answer, read, now), read, answer.ID
 }
 
 func (c *Branches) get(carry *BranchCarry, repo string, now time.Time) (cachedBranch, bool) {

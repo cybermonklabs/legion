@@ -3,6 +3,7 @@ body: >-
   Dispatch returns the approved Verification version for each result check that matches
   its approved revision, including approvals by the parent issue's architect.
   Clients can request only the approved checks, even when a draft is visible in the default results.
+  A scoped branch comparison includes the repository ID when GitHub confirms it.
 time: 2026-12-26T14:16:35Z
 custom:
   Issue: INFRA-9487

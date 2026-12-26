@@ -87,29 +87,39 @@ func (f CloseFacts) recordsRepository(repo string) bool {
 	return false
 }
 
-func (r CloseCheckMergeRename) other(repo string) string {
-	if strings.EqualFold(repo, r.OldRepo) {
-		return r.NewRepo
-	}
-	if strings.EqualFold(repo, r.NewRepo) {
-		return r.OldRepo
-	}
-	return ""
+func (r CloseCheckMergeRename) names(repo string) bool {
+	return strings.EqualFold(repo, r.OldRepo) || strings.EqualFold(repo, r.NewRepo)
 }
 
-func (f CloseFacts) transferredMerge(name, repo string, number int, sha string) bool {
+func (f CloseFacts) transferredMerge(name string, repositoryID int64, merge Merge) bool {
+	if repositoryID <= 0 || f.recordsRepository(name) {
+		return false
+	}
+	// The two names may come from different transfers of this same repository and merge.
+	var named, recorded bool
 	for _, transfer := range f.mergeRenames {
-		if other := transfer.other(name); other != "" && strings.EqualFold(repo, other) &&
-			number == transfer.Number && sameCommit(sha, transfer.SHA) {
+		if transfer.RepositoryID != repositoryID || transfer.Number != merge.Number || !sameCommit(transfer.SHA, merge.SHA) {
+			continue
+		}
+		named = named || transfer.names(name)
+		recorded = recorded || transfer.names(merge.Repo)
+		if named && recorded {
 			return true
 		}
 	}
 	return false
 }
 
-func (f CloseFacts) postMergeRepositoryMatches(check dispatch.CheckBlock, name string, merge Merge) bool {
+func (f CloseFacts) postMergeRepositoryMatches(check dispatch.CheckBlock, basis dispatch.CheckBasis, merge Merge) bool {
+	scope := ghconfig.RepositoryName(strings.TrimSpace(check.CIRepo))
+	if scope != "" && !strings.EqualFold(scope, merge.Repo) {
+		// Dispatch omits the basis name when the scoped repository owns the issue.
+		return (basis.Repo == "" || strings.EqualFold(basis.Repo, scope)) &&
+			f.transferredMerge(scope, int64(basis.RepositoryID), merge)
+	}
+	name := f.basisRepository(basis)
 	return strings.EqualFold(name, merge.Repo) ||
-		strings.TrimSpace(check.CIRepo) != "" && f.transferredMerge(name, merge.Repo, merge.Number, merge.SHA) && !f.recordsRepository(name)
+		scope != "" && f.transferredMerge(name, int64(basis.RepositoryID), merge)
 }
 
 func (f CloseFacts) CheckMerge(check dispatch.CheckBlock) (Merge, bool) {
@@ -126,19 +136,29 @@ func (f CloseFacts) CheckMerge(check dispatch.CheckBlock) (Merge, bool) {
 		return f.checkMergeRecordedIn(scope)
 	}
 	var selected Merge
-	for _, transfer := range f.mergeRenames {
-		other := transfer.other(scope)
-		if other == "" || strings.EqualFold(other, selected.Repo) {
+	for _, basis := range check.ComparedWith {
+		if basis.Kind != dispatch.CheckBasisBranch || basis.Branch == "" || basis.RepositoryID <= 0 {
 			continue
 		}
-		merge, known := f.checkMergeRecordedIn(other)
-		if !known || merge.Number != transfer.Number || !sameCommit(merge.SHA, transfer.SHA) {
-			continue
+		for _, transfer := range f.mergeRenames {
+			if transfer.RepositoryID != int64(basis.RepositoryID) {
+				continue
+			}
+			for _, repo := range [2]string{transfer.OldRepo, transfer.NewRepo} {
+				if strings.EqualFold(repo, scope) || strings.EqualFold(repo, selected.Repo) {
+					continue
+				}
+				merge, known := f.checkMergeRecordedIn(repo)
+				if !known || merge.Number != transfer.Number || !sameCommit(merge.SHA, transfer.SHA) ||
+					!f.postMergeRepositoryMatches(check, basis, merge) {
+					continue
+				}
+				if selected.Merged() {
+					return Merge{}, false
+				}
+				selected = merge
+			}
 		}
-		if selected.Merged() {
-			return Merge{}, false
-		}
-		selected = merge
 	}
 	return selected, selected.Merged()
 }
@@ -455,7 +475,7 @@ func (f CloseFacts) mergeBranchBasis(check dispatch.CheckBlock, onBase bool) (di
 	var fallback dispatch.CheckBasis
 	for _, basis := range check.ComparedWith {
 		if basis.Kind != dispatch.CheckBasisBranch || basis.Branch == "" ||
-			!f.postMergeRepositoryMatches(check, f.basisRepository(basis), merge) {
+			!f.postMergeRepositoryMatches(check, basis, merge) {
 			continue
 		}
 		if !onBase || basis.Branch == merge.Base {
@@ -497,7 +517,7 @@ func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 			if !counts {
 				return f.Merge.SHA
 			}
-			if target == "" && f.postMergeRepositoryMatches(check, f.basisRepository(basis), f.Merge) {
+			if target == "" && f.postMergeRepositoryMatches(check, basis, f.Merge) {
 				target = basis.MergeCommit
 			}
 		} else if _, fresh := f.CheckAtNewestMerge(check, answer); !fresh {

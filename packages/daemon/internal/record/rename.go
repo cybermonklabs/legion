@@ -143,10 +143,11 @@ type CloseCheckMergeRename struct {
 	OldRepo, NewRepo string
 	Number           int
 	SHA              string
+	RepositoryID     int64
 }
 
 func (s *Postgres) CloseCheckMergeRenames(ctx context.Context, tx pgx.Tx, issue string) ([]CloseCheckMergeRename, error) {
-	rows, err := tx.Query(ctx, `select old_repo, new_repo, number, merge_sha from close_check_merge_renames where issue=$1`, issue)
+	rows, err := tx.Query(ctx, `select old_repo, new_repo, number, merge_sha, repository_id from close_check_merge_renames where issue=$1`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read verified repository transfers of %s: %w", issue, err)
 	}
@@ -154,9 +155,12 @@ func (s *Postgres) CloseCheckMergeRenames(ctx context.Context, tx pgx.Tx, issue 
 }
 
 // RememberCloseCheckMergeRenames records the affected merges after the daemon confirms the transfer.
-func RememberCloseCheckMergeRenames(ctx context.Context, tx pgx.Tx, issue, from, to string) (bool, error) {
-	tag, err := tx.Exec(ctx, `insert into close_check_merge_renames (issue, old_repo, new_repo, number, merge_sha)
-		select $1, lower($2), lower($3), merges.number, lower(merges.sha)
+func RememberCloseCheckMergeRenames(ctx context.Context, tx pgx.Tx, issue, from, to string, repositoryID int64) (bool, error) {
+	if repositoryID <= 0 {
+		return false, nil
+	}
+	tag, err := tx.Exec(ctx, `insert into close_check_merge_renames (issue, old_repo, new_repo, number, merge_sha, repository_id)
+		select $1, lower($2), lower($3), merges.number, lower(merges.sha), $4
 		from (
 			select merge_number as number, merge_sha as sha from issues
 			where key=$1 and lower(merge_repo)=lower($2)
@@ -165,7 +169,7 @@ func RememberCloseCheckMergeRenames(ctx context.Context, tx pgx.Tx, issue, from,
 			where issue=$1 and lower(repo)=lower($2) and state='merged'
 		) merges
 		where merges.number > 0 and merges.sha <> ''
-		on conflict do nothing`, issue, from, to)
+		on conflict do nothing`, issue, from, to, repositoryID)
 	if err != nil {
 		return false, fmt.Errorf("record the verified repository transfer of %s from %s to %s: %w", issue, from, to, err)
 	}

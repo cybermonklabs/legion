@@ -155,22 +155,28 @@ func TestPostMergeRepositoryEvidenceBelongsToOneMerge(t *testing.T) {
 	t.Parallel()
 	const oldRepo, newRepo = "acme/widgets", "acme/gizmos"
 	merged := Merge{Repo: newRepo, Number: 43, Base: "main", SHA: cwMergeSHA, MergedAt: cwEntered}
-	transfer := CloseCheckMergeRename{OldRepo: oldRepo, NewRepo: newRepo, Number: 43, SHA: cwMergeSHA}
+	transfer := CloseCheckMergeRename{OldRepo: oldRepo, NewRepo: newRepo, Number: 43, SHA: cwMergeSHA, RepositoryID: 710}
 	for _, tc := range []struct {
 		name     string
 		number   int
 		sha      string
 		oldPull  []PullRequest
 		verified bool
+		legacy   bool
+		basisID  int64
 		want     bool
 	}{
-		{name: "the witnessed merge", number: 43, sha: cwMergeSHA, verified: true, want: true},
-		{name: "no evidence", number: 43, sha: cwMergeSHA},
-		{name: "a newer pull with the same SHA", number: 44, sha: cwMergeSHA, verified: true,
+		{name: "the witnessed merge", number: 43, sha: cwMergeSHA, verified: true, basisID: 710, want: true},
+		{name: "a read from an older producer", number: 43, sha: cwMergeSHA, verified: true},
+		{name: "the reused name", number: 43, sha: cwMergeSHA, verified: true, basisID: 973},
+		{name: "a legacy row without identity", number: 43, sha: cwMergeSHA, verified: true, legacy: true, basisID: 710},
+		{name: "a legacy row and an older producer", number: 43, sha: cwMergeSHA, verified: true, legacy: true},
+		{name: "no evidence", number: 43, sha: cwMergeSHA, basisID: 710},
+		{name: "a newer pull with the same SHA", number: 44, sha: cwMergeSHA, verified: true, basisID: 710,
 			oldPull: []PullRequest{{Repo: newRepo, Number: 43, Base: "main", MergeSHA: cwMergeSHA,
 				MergedAt: cwEntered.Add(-time.Minute), State: PullRequestMerged}}},
-		{name: "the same pull with another SHA", number: 43, sha: cwLaterSHA, verified: true},
-		{name: "a distinct exact open pull", number: 43, sha: cwMergeSHA, verified: true,
+		{name: "the same pull with another SHA", number: 43, sha: cwLaterSHA, verified: true, basisID: 710},
+		{name: "a distinct exact open pull", number: 43, sha: cwMergeSHA, verified: true, basisID: 710,
 			oldPull: []PullRequest{{Repo: oldRepo, Number: 46, State: PullRequestOpen}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -179,9 +185,13 @@ func TestPostMergeRepositoryEvidenceBelongsToOneMerge(t *testing.T) {
 			facts := CloseFacts{Repo: newRepo, Merge: current, PullRequestSet: tc.oldPull}
 			if tc.verified {
 				facts.mergeRenames = []CloseCheckMergeRename{transfer}
+				if tc.legacy {
+					facts.mergeRenames[0].RepositoryID = 0
+				}
 			}
 			for _, when := range []string{dispatch.CheckAfterMerge, dispatch.CheckDefaultBranch} {
 				check := cwCheck("transfer", when, cwPass, cwLinkedBranch(oldRepo, "main", tc.sha))
+				check.ComparedWith[0].RepositoryID = dispatch.RepositoryID(tc.basisID)
 				check.CIRepo = oldRepo
 				if got, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh != tc.want {
 					t.Errorf("%s with alternate scope and basis = %+v, fresh=%t; want fresh=%t", when, got, fresh, tc.want)
@@ -190,7 +200,53 @@ func TestPostMergeRepositoryEvidenceBelongsToOneMerge(t *testing.T) {
 				if got, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh != tc.want {
 					t.Errorf("%s with exact scope and alternate basis = %+v, fresh=%t; want fresh=%t", when, got, fresh, tc.want)
 				}
+				check.ComparedWith[0].Repo = newRepo
+				check.ComparedWith[0].RepositoryID = 0
+				if got, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); !fresh {
+					t.Errorf("%s with exact scope and basis = %+v, fresh=%t; want fresh without identity", when, got, fresh)
+				}
 			}
 		})
 	}
+	t.Run("distinct repositories with the same pull and merge", func(t *testing.T) {
+		const original = "acme/old"
+		facts := CloseFacts{Repo: newRepo, Merge: merged, mergeRenames: []CloseCheckMergeRename{
+			{OldRepo: original, NewRepo: oldRepo, Number: 43, SHA: cwMergeSHA, RepositoryID: 973},
+			transfer,
+		}}
+		check := cwCheck("transfer", dispatch.CheckDefaultBranch, cwNoResult, cwLinkedBranch(original, "trunk", ""))
+		check.CIRepo = original
+		check.ComparedWith[0].RepositoryID = 973
+		if got, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh {
+			t.Errorf("the other repository borrowed a merge with the same number and SHA: %+v", got)
+		}
+	})
+	t.Run("v1 wire without a positive ID", func(t *testing.T) {
+		facts := CloseFacts{Repo: newRepo, Merge: merged, mergeRenames: []CloseCheckMergeRename{transfer}}
+		for _, tc := range []struct {
+			name, raw string
+		}{
+			{"omitted", ""},
+			{"zero", `,"repository_id":0`},
+			{"empty string", `,"repository_id":""`},
+			{"numeric string", `,"repository_id":"710"`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, repo := range []string{oldRepo, newRepo} {
+					raw := `{"results":{"checks":[{"block_id":"on-trunk","ci_repo":"` + repo +
+						`","when":"default_branch","compared_with":[{"kind":"branch","repo":"` + repo +
+						`","branch":"trunk"` + tc.raw + `}],"pass_stands":{"answer":"no","reason":"no_result"}}]}}`
+					answer, decoded := DecodeCheckAnswer(json.RawMessage(raw))
+					// A malformed optional identifier must not discard the check.
+					if !decoded || len(answer.Results.Checks) != 1 {
+						t.Fatalf("%s: old v1 response did not decode: %+v", repo, answer)
+					}
+					got, fresh := facts.CheckAtNewestMerge(answer.Results.Checks[0], answer)
+					if want := repo == newRepo; fresh != want || want && got.State != CheckStateNoResult {
+						t.Errorf("%s: got %+v, fresh=%t; want fresh=%t", repo, got, fresh, want)
+					}
+				}
+			})
+		}
+	})
 }
