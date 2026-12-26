@@ -1,5 +1,5 @@
 kind: Fixed
 body: |-
-  The topology full-bucket test keeps its three file replicas on the test temporary filesystem instead of the shared-memory filesystem, so it can reach the declared byte limit on test actions with a 64 MiB shared-memory mount. The other topology fixtures retain their memory-backed stores, and a failed fixture reports its NATS server logs.
+  The topology full-bucket test keeps its three file replicas on the test temporary filesystem instead of the shared-memory filesystem, so it can reach the declared byte limit on test actions with a 64 MiB shared-memory mount.
 custom:
   Issue: INFRA-7052
