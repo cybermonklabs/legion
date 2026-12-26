@@ -19,13 +19,19 @@ query)
 {"type":"RULE","rule":{"name":"//a:a_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/go:wrapper.sh"]},{"name":"args","stringListValue":["$(rootpath //m:inner_test)","$(rootpath //m:manual_test)"]},{"name":"data","stringListValue":["//m:inner_test","//m:manual_test"]}]}}
 {"type":"RULE","rule":{"name":"//m:inner_test","ruleClass":"go_test","attribute":[{"name":"tags","stringListValue":["manual","ci-inner"]}]}}
 {"type":"RULE","rule":{"name":"//m:manual_test","ruleClass":"go_test","attribute":[{"name":"tags","stringListValue":["manual","ci-inner"]}]}}
+{"type":"RULE","rule":{"name":"//d:tools_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/sh:deadline.sh"]},{"name":"args","stringListValue":["60","$(rootpath //bazel/tools:with-tools.sh)","--shard","0","2","$(rootpath //m:tools_inner_test)"]},{"name":"env","stringDictValue":[{"key":"LEGION_WRAPPED_TEST","value":"$(rlocationpath //bazel/go:wrapper.sh)"}]}]}}
+{"type":"RULE","rule":{"name":"//m:tools_inner_test","ruleClass":"go_test","attribute":[{"name":"tags","stringListValue":["manual","ci-inner"]}]}}
+{"type":"RULE","rule":{"name":"//s:db_test","ruleClass":"timed_service_test","attribute":[{"name":"service","stringValue":"//s:db_service"},{"name":"args","stringListValue":["60","$(rootpath //s:db_service)","--check","$(rootpath //s:check.sh)","$(rootpath //m:db_inner_test)"]}]}}
+{"type":"RULE","rule":{"name":"//s:db_service","ruleClass":"service_test_binary","attribute":[{"name":"tags","stringListValue":["ci-service-inner"]},{"name":"args","stringListValue":["$(rootpath //m:manual_test)"]},{"name":"test","stringValue":"//s:db_run"}]}}
+{"type":"RULE","rule":{"name":"//s:db_run","ruleClass":"sh_binary","attribute":[{"name":"srcs","stringListValue":["//bazel/go:service-test-run.sh"]},{"name":"env","stringDictValue":[{"key":"SERVICE_TEST_INNER","value":"$(rlocationpath //bazel/go:wrapper.sh)"}]}]}}
+{"type":"RULE","rule":{"name":"//m:db_inner_test","ruleClass":"go_test","attribute":[{"name":"tags","stringListValue":["manual","ci-inner"]}]}}
 JSON
 		exit 0
 	fi
 	expr=${*: -1}
-	printf '%s\n' 'go_test rule //a:a_test' 'go_library rule //a:lib' 'go_test rule //i:incompat_test' 'go_test rule //r:arm_only_test'
+	printf '%s\n' 'sh_test rule //a:a_test' 'go_library rule //a:lib' 'sh_test rule //d:tools_test' 'go_test rule //i:incompat_test' 'go_test rule //r:arm_only_test' 'timed_service_test rule //s:db_test'
 	if [[ $expr != *'except attr(tags, "\bmanual\b"'* ]]; then
-		printf '%s\n' 'go_library rule //m:manual_library' 'go_test rule //m:inner_test'
+		printf '%s\n' 'go_library rule //m:manual_library' 'go_test rule //m:inner_test' 'go_test rule //m:tools_inner_test' 'go_test rule //m:db_inner_test'
 		[[ -z ${FAKE_MANUAL_TEST:-} ]] || printf '%s\n' 'go_test rule //m:manual_test'
 	fi
 	;;
@@ -158,10 +164,10 @@ func planCommandOnCheckout(t *testing.T, noArm, dirty, manualTest bool) {
 	for _, target := range p.Targets {
 		labels = append(labels, target.Label)
 	}
-	want := []string{"//a:a_test", "//a:lib", "//r:arm_only_test"}
+	want := []string{"//a:a_test", "//a:lib", "//d:tools_test", "//r:arm_only_test", "//s:db_test"}
 	parts := 3
 	if noArm {
-		want, parts = []string{"//a:a_test", "//a:lib"}, 2
+		want, parts = []string{"//a:a_test", "//a:lib", "//d:tools_test", "//s:db_test"}, 2
 	}
 	if !slices.Equal(labels, want) {
 		t.Fatalf("the plan lists %v, want %v: no manual target and no target that no platform can run", labels, want)
@@ -173,7 +179,8 @@ func planCommandOnCheckout(t *testing.T, noArm, dirty, manualTest bool) {
 	for _, d := range p.Dropped {
 		dropped[d.Label] = d.Reason
 	}
-	wantDropped := map[string]string{"//m:manual_library": "manual", "//m:inner_test": "manual", "//i:incompat_test": "incompatible"}
+	wantDropped := map[string]string{"//m:manual_library": "manual", "//m:inner_test": "manual", "//m:tools_inner_test": "manual",
+		"//m:db_inner_test": "manual", "//i:incompat_test": "incompatible"}
 	if noArm {
 		wantDropped["//r:arm_only_test"] = "incompatible"
 	}

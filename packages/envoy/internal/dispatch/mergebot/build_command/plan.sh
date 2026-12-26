@@ -35,17 +35,21 @@ jq -n --slurpfile graph "$out/test-owners.jsonl" --rawfile kinds "$out/label-kin
 			select($real != $entry and $real != "//bazel/sh:deadline.sh") | shell_launch($r; $real; $args)
 		elif $entry == "//bazel/go:wrapper.sh" then $args | go_inner | runfile($r.name)
 		else $entry end;
+	def service_launch($owner; $service; $by_name; $args):
+		(attributes($service; "test").stringValue | labels($service.name)) as $run | $by_name[$run] as $runner |
+		$run,
+		(select((attributes($runner; "srcs").stringListValue // [] | map(labels($runner.name))) == ["//bazel/go:service-test-run.sh"]) |
+			select((env($runner; "SERVICE_TEST_INNER") | runfile($runner.name)) == "//bazel/go:wrapper.sh") |
+			$args | go_inner | runfile($owner));
 	def runner_links($r; $by_name):
 		(attributes($r; "args").stringListValue // []) as $args |
 		(if $r.ruleClass == "timed_service_test" then
 			(attributes($r; "service").stringValue | labels($r.name)) as $service |
-			select(($args[1] | runfile($r.name)) == $service) | $service
-		elif $r.ruleClass == "service_test" or $r.ruleClass == "service_test_binary" then
-			(attributes($r; "test").stringValue | labels($r.name)) as $run | $by_name[$run] as $runner |
-			$run,
-			(select((attributes($runner; "srcs").stringListValue // [] | map(labels($runner.name))) == ["//bazel/go:service-test-run.sh"]) |
-				select((env($runner; "SERVICE_TEST_INNER") | runfile($runner.name)) == "//bazel/go:wrapper.sh") |
-				$args | go_inner | runfile($r.name))
+			select(($args[1] | runfile($r.name)) == $service) |
+			$service,
+			($by_name[$service] | select(.ruleClass == "service_test" or .ruleClass == "service_test_binary") |
+				service_launch($r.name; .; $by_name; $args[2:]))
+		elif $r.ruleClass == "service_test" then service_launch($r.name; $r; $by_name; $args)
 		elif $r.ruleClass == "sh_test" then
 			(attributes($r; "srcs").stringListValue // []) as $srcs |
 			select($srcs | length == 1) | shell_launch($r; ($srcs[0] | labels($r.name)); $args)
