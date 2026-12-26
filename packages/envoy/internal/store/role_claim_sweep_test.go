@@ -282,7 +282,7 @@ func TestTheDeregistrationSweepReadsOnlyTheClaimsItsSessionHoldsFromALargeRoleBu
 		}
 		assertRoleBucketCalls(t, counting, roles)
 		assertBucketKeptOnlyTheOtherClaims(t, reg, roles)
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 
 	t.Run("a session whose record carries its role topics pays the same two reads and two deletes", func(t *testing.T) {
@@ -295,7 +295,7 @@ func TestTheDeregistrationSweepReadsOnlyTheClaimsItsSessionHoldsFromALargeRoleBu
 		}
 		assertRoleBucketCalls(t, counting, roles)
 		assertBucketKeptOnlyTheOtherClaims(t, reg, roles)
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 
 	t.Run("the same fixture on a view that cannot be served answers from one scan and no per-key read", func(t *testing.T) {
@@ -343,7 +343,7 @@ func TestTheDeregistrationSweepReadsOnlyTheClaimsItsSessionHoldsFromALargeRoleBu
 			}
 		}
 		assertBucketKeptOnlyTheOtherClaims(t, cold, roles)
-		assertInterestMissing(t, cold, session)
+		assertInterestTopicsForSession(t, cold, session)
 	})
 
 	t.Run("one reaper pass over the same bucket reaps the gone holders' claims from one scan and no per-key read", func(t *testing.T) {
@@ -434,7 +434,7 @@ func TestTheDeregistrationSweepsFallbackGoesPastAClaimItCannotReadAndFailsOnOneI
 		for _, role := range held {
 			assertRoleHolder(t, reg, role, "")
 		}
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 		const left = "role registry could not read stored claims while releasing a session's claims; they stay in the bucket, unreleased by this deregistration, and role and error are the first claim's"
 		line := logLine(t, logs, left)
 		if !strings.Contains(line, "role="+unreadable) || !strings.Contains(line, "session_id="+session) || !strings.Contains(line, "claims=1") {

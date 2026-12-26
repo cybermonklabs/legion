@@ -133,8 +133,7 @@ const planReason = legionPlanReasonRules(z.string({ error: PLAN_REASON_REQUIRED 
   long: `handoff_complete's plan_reason holds at most ${PLAN_REASON_MOST} characters`,
 });
 
-const REPORT_REFUSAL =
-  'handoff_complete\'s report is the text of one JSON object, as {"head":"<the 40-character commit your work was done against>","note":"<what the next role needs>"} is';
+const REPORT_REFUSAL = `handoff_complete's report is the text of one JSON object, as {"head":"<the commit your work was done against, ${COMMIT_ID_RULE_WORDS}>","note":"<what the next role needs>"} is`;
 
 const handoffReport = legionHandoffReportRules(z.string({ error: REPORT_REFUSAL }), {
   object: REPORT_REFUSAL,
@@ -342,10 +341,7 @@ export const PhaseOpArguments = z.discriminatedUnion(
         error: "submit_review's event is approve, request_changes or comment",
       }),
       body: z.string({ error: "submit_review's body is text" }).optional(),
-      head: z
-        .string()
-        .regex(/^[0-9a-f]{40}$/)
-        .optional(),
+      head: z.string().regex(COMMIT_ID_PATTERN).optional(),
       comments: z.array(reviewComment, { error: REVIEW_COMMENT_REFUSAL }).optional(),
       pull_request: reviewedPullRequest.optional(),
     }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
@@ -505,7 +501,7 @@ export function legionToolDescription(host: {
     "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
     "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
-    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
+    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the commit the work it reports was done against, its whole id of ${COMMIT_ID_RULE_WORDS}, and the fields your role's instructions give. ` +
     "Copy `task_report` unchanged from the `Task report identity:` line of your current task. " +
     "Omit it if your task has no such line. Never reuse it from another task, even in the same session. " +
     "When you open a pull request for a bound task, include `pull_request` in the JSON `report` with `repository` as owner/name and `number` as the pull request number. " +
@@ -522,7 +518,9 @@ export function legionToolDescription(host: {
     "implementer's `@-` not yet on that branch at origin, or an implement report whose head is not that pushed `@-`, each naming the remedy. " +
     "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
     "That deleted-branch exception permits completion of the merged work, not resolution of a next change without its own pull request. " +
-    "After GitHub reports a pull request merged, the merger calls handoff_complete with `merged_pull_request`: `repo` (owner/name), `number`, `head` and `merge_commit` from GitHub. This needs only `summary` beside it. The daemon reads GitHub before it records the merge. " +
+    "After GitHub reports a pull request merged, the merger calls handoff_complete with `summary` and `merged_pull_request`: `repo` (owner/name), `number`, `head` and `merge_commit` from GitHub. " +
+    "If the merge task has a `Task report identity:` line, include its copied `task_report`. Dispatch checks the assigned pull request against its recorded protected finalization. " +
+    "For a merge task without that line, the daemon verifies the reported merge with GitHub. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
@@ -822,14 +820,12 @@ export async function executePhaseOp(
       return readBuild(runtime);
     case "submit_review": {
       const { comments, pull_request: pullRequest } = args;
-      let head = args.head;
-      if (pullRequest === undefined) {
-        const { LEGION_REVIEW_HEAD: configured } = runtime.env ?? process.env;
-        head = configured;
-      }
-      if (pullRequest === undefined && (head === undefined || !/^[0-9a-f]{40}$/.test(head))) {
+      // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
+      const head =
+        pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
+      if (pullRequest === undefined && (head === undefined || !COMMIT_ID_PATTERN.test(head))) {
         throw new Error(
-          "submit_review requires LEGION_REVIEW_HEAD, the full 40-character lower-case commit your review pane read. Use the review pane that supplies legion review-read."
+          `submit_review requires LEGION_REVIEW_HEAD, the whole commit your review pane read (${COMMIT_ID_RULE_WORDS}). Use the review pane that supplies legion review-read.`
         );
       }
       return retryWhileDaemonRestarts(
@@ -977,6 +973,8 @@ async function completeTaskReport(
   const { phase } = task;
   const { role, sessionID } = runtime.claim;
   const retro = role === "retro" && phase === "step";
+  const merged = args.merged_pull_request;
+  const merger = role === "merger" && phase === "step";
   if (
     (phase !== "planning" &&
       phase !== "implementing" &&
@@ -987,7 +985,7 @@ async function completeTaskReport(
     args.verdict === "pending" ||
     args.wake_at !== undefined ||
     (!retro && args.plan_rating !== undefined) ||
-    args.merged_pull_request !== undefined
+    (!merger && merged !== undefined)
   ) {
     throw new Error(
       "task_report only reports a regular task. Follow the task's own instructions for production checks, retros and merges."
@@ -998,6 +996,12 @@ async function completeTaskReport(
     (args.verdict !== undefined || args.report !== undefined || args.failed_tasks !== undefined)
   ) {
     throw new Error("A retro task report carries no verdict, handoff report or failed_tasks.");
+  }
+  if (
+    merged !== undefined &&
+    (args.verdict !== undefined || args.report !== undefined || args.failed_tasks !== undefined)
+  ) {
+    throw new Error("A merger task report carries only summary, task_report and merged_pull_request.");
   }
   const issue = task.issue ?? runtime.claim.issue;
   const identity: TaskReportIdentity = [
@@ -1016,7 +1020,17 @@ async function completeTaskReport(
     ...(task.after_receipt === undefined ? {} : { after_receipt: task.after_receipt }),
     summary: args.summary,
   };
-  if (pending === undefined && retro) {
+  if (pending === undefined && merged !== undefined) {
+    pending = store.save(identity, {
+      ...submission,
+      commit: merged.head,
+      pull_request: {
+        repository: merged.repo,
+        number: merged.number,
+        merge_commit: merged.merge_commit,
+      },
+    });
+  } else if (pending === undefined && retro) {
     const { plan_rating: rating, plan_reason: reason } = args;
     pending = store.save(identity, {
       ...submission,

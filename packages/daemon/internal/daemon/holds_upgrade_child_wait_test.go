@@ -249,7 +249,7 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 			record.PlanTask{Issue: key, Generation: generation, Task: "z", PlanVersion: 1, BlockText: "Review a and b.",
 				Needs: []string{"a", "b"}, State: record.TaskWaiting})
 		steps = append(steps, step("b", 1, "implementer", "implementation"), step("b", 2, "tester", "testing"),
-			step("z", 1, "reviewer", "review"))
+			step("z", 1, "implementer", "implementation"), step("z", 2, "reviewer", "review"))
 		held = "b"
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

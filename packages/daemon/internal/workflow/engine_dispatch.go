@@ -82,7 +82,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
-	if echoUnderClose(issue, fact) {
+	if staleOwnEcho(fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if kept, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || kept {
@@ -223,8 +223,8 @@ func statusMoved(recorded *record.Issue, fact intake.DispatchIssue) bool {
 	return fact.StatusMoveSeq > 0 && fact.StatusMoveSeq <= fact.Seq && !recorded.Outdates(record.EventSeq, fact.StatusMoveSeq)
 }
 
-func echoUnderClose(recorded *record.Issue, fact intake.DispatchIssue) bool {
-	if !fact.DaemonActor || fact.StatusMoveSeq != 0 || recorded == nil || recorded.Phase != phase.Done || recorded.Status != record.DoneStatus || fact.Status == record.DoneStatus {
+func staleOwnEcho(fact intake.DispatchIssue) bool {
+	if !fact.DaemonActor || fact.StatusMoveSeq != 0 || fact.Status == record.DoneStatus {
 		return false
 	}
 	for _, status := range phaseStatus {

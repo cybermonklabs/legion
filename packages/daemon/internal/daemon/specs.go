@@ -7,13 +7,13 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -25,7 +25,6 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -70,10 +69,6 @@ type specs struct {
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
 	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
 	mergedHeads             func(ctx context.Context, issue string) ([]string, error)
-}
-
-func rolePromptPath(stateDir string, token claim.Token) string {
-	return filepath.Join(stateDir, "prompts", string(token)+".md")
 }
 
 func (s specs) ownersOf(app appauth.AppRole) []string {
@@ -219,7 +214,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.ReviewHead = task.Placement.Revision
 		for _, pull := range task.Snapshot.PullRequests {
 			if pull.Number == task.Placement.PullRequest && strings.EqualFold(pull.Repository, task.Placement.Repository) &&
-				reviewround.IsHead(pull.Base) {
+				commitid.Valid(pull.Base) {
 				spec.ReviewBase = pull.Base
 				break
 			}
@@ -626,39 +621,25 @@ func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode promp
 }
 
 func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
-	switch resolved.source {
-	case stepplan.SourceLegion:
-		return s.overridden(c, func() ([]string, error) {
-			compose := s.prompts.Compose
-			if mode == prompts.Replace {
-				compose = s.prompts.WorkingWithLegion
-			}
-			parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
-			return parts.RolePromptPaths, err
-		})
-	case stepplan.SourcePlan:
-		return s.overridden(c, func() ([]string, error) {
-			file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
-			if err != nil {
-				return nil, err
-			}
-			return s.prompts.ComposeStep(file).RolePromptPaths, nil
-		})
-	}
-	return nil, fmt.Errorf("the role prompt of %s: the plan of %s does not define the role %s", c.Token, c.Issue, c.Role)
-}
-
-func (s specs) overridden(c supervise.Claim, compose func() ([]string, error)) ([]string, error) {
-	override := rolePromptPath(s.stateDir, c.Token)
-	if _, err := os.Stat(override); err == nil {
-		return []string{override}, nil
-	} else if !os.IsNotExist(err) {
-		return nil, fmt.Errorf("the role prompt of %s: %w", c.Token, err)
-	}
 	if s.prompts == nil {
 		return nil, errors.New("the daemon prompt bundle was not constructed at boot")
 	}
-	return compose()
+	switch resolved.source {
+	case stepplan.SourceLegion:
+		compose := s.prompts.Compose
+		if mode == prompts.Replace {
+			compose = s.prompts.WorkingWithLegion
+		}
+		parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
+		return parts.RolePromptPaths, err
+	case stepplan.SourcePlan:
+		file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
+		if err != nil {
+			return nil, err
+		}
+		return s.prompts.ComposeStep(file).RolePromptPaths, nil
+	}
+	return nil, fmt.Errorf("the role prompt of %s: the plan of %s does not define the role %s", c.Token, c.Issue, c.Role)
 }
 
 func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repository, defaultBranch string, owners []string) (string, error) {

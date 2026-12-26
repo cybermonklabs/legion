@@ -363,6 +363,9 @@ func (w *TaskWorkflow) ReleaseOwner(slot *TaskSlot) *TaskAttempt {
 }
 
 func (w *TaskWorkflow) SelectedTaskSlot(key string) *TaskSlot {
+	if task := w.Plan.TaskByKey(key); task != nil && task.BlockID == key {
+		key = task.TaskKey()
+	}
 	slot := w.Slot(key)
 	if slot == nil || w.Plan == nil || key == PlanningTaskKey {
 		return nil

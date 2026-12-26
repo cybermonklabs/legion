@@ -90,6 +90,24 @@ tool_harness_test(
 )
 
 harness_test(
+    name = "daemon_go_job_fixtures_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "daemon_go_job_fixtures_test",
+    ],
+    data = [
+        "daemon-go-job-fixtures.py",
+        "daemon_go_job_fixtures_test.py",
+        "daemon_go_job_test_selection.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel/go:go_build_tags.py",
+        "//bazel/go:go_name_lists.py",
+    ],
+)
+
+harness_test(
     name = "go_caches_test",
     size = "small",
     src = "go-caches.test.sh",
@@ -248,6 +266,37 @@ filegroup(
         "transcript.sh",
         "//packages/envoy/scripts:reads_scripts_e2e_lib",
     ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "reads_delivery_rank",
+    srcs = [
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "reads_verification_results",
+    srcs = [
+        "held-port.py",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "port-file.sh",
+        "port-range.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "run-verdict.sh",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    ["dispatch-results-rig.ts"],
     visibility = ["//scripts:__pkg__"],
 )
 

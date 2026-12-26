@@ -392,7 +392,7 @@ func (r *registerGateBasisLive) readsTheBasis(answer registerGateAnswer, basis s
 func (r *registerGateBasisLive) namesTheAncestor(root, ancestor scratchIssue, message string) {
 	r.t.Helper()
 	if !strings.Contains(message, "\n- The ancestor is "+ancestor.Key+".") {
-		r.t.Fatalf("the gate-opened message on %s does not name %s as the ancestor:\n%s", root.Key, ancestor.Key, message)
+		r.t.Fatalf("the gate-opened comment on %s does not name %s as the ancestor:\n%s", root.Key, ancestor.Key, message)
 	}
 }
 

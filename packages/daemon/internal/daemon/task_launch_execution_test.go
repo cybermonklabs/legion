@@ -239,7 +239,7 @@ func readyExecutionWorker(t *testing.T, r *issueRig, epoch uint64, name string) 
 		t.Fatal(err)
 	}
 	m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project,
-		Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: epoch, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+		Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: epoch, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,5 +274,40 @@ func assertExecutionCount(t *testing.T, st *store.Store, want int) {
 	err := st.Pool().QueryRow(t.Context(), `select count(*), count(*) filter (where issue = $2) from outbox where kind = $1`, taskExecutionKind, custodyTestIssue).Scan(&count, &local)
 	if err != nil || count != want || local != want {
 		t.Fatalf("durable observations = %d, %d routed to executing team, err %v; want %d", count, local, err, want)
+	}
+}
+
+func TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-72"
+	const team = "current-team"
+	worker := claim.Token("legion-legion-legion-72-implementer")
+	locator := runtime.Locator{Claim: worker, Incarnation: "same-process"}
+	claimState := supervise.Claim{Issue: issue, Token: worker, Session: "same-session", Generation: 3, Locator: &locator}
+	identity := claim.TaskLaunch{Issue: issue, Task: "build", Attempt: "exact-attempt", Launch: 1}
+	held := store.SavedTaskLaunch{TaskLaunch: identity, Claim: worker, Session: claimState.Session,
+		TeamRun: team, ProcessGeneration: claimState.Generation, ProcessLocator: &locator}
+	place := &report.Placement{Workspace: "worktree", PlaceKey: issue + "/build"}
+	attempt := dispatch.WorkflowAttempt{ID: identity.Attempt, TaskKey: identity.Task,
+		Launches: []dispatch.WorkflowLaunch{{Number: identity.Launch, Session: claimState.Session, Placement: place}}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{attempt}}
+	if !outsideTaskSessionOwnsLaunch(claimState, held, team) || !taskSessionPlacementMatches(snapshot, claimState, []store.SavedTaskLaunch{held}, held, attempt) {
+		t.Fatal("the matching bound process cannot be reused")
+	}
+	if outsideTaskSessionOwnsLaunch(claimState, held, "different-team") {
+		t.Fatal("the same physical workspace let a different team reuse the launch")
+	}
+	newAttempt := dispatch.WorkflowAttempt{ID: "another-attempt", TaskKey: "check", Launches: []dispatch.WorkflowLaunch{{
+		Number: 1, Placement: &report.Placement{Workspace: "worktree", PlaceKey: issue + "/check"},
+	}}}
+	snapshot.Attempts = append(snapshot.Attempts, newAttempt)
+	wanted := held
+	wanted.Attempt = newAttempt.ID
+	wanted.Task = newAttempt.TaskKey
+	if !outsideTaskSessionOwnsLaunch(claimState, wanted, team) {
+		t.Fatal("the placement test did not hold the owner and process fixed")
+	}
+	if taskSessionPlacementMatches(snapshot, claimState, []store.SavedTaskLaunch{held}, wanted, newAttempt) {
+		t.Fatal("the same holder reused a process in a different physical workspace")
 	}
 }

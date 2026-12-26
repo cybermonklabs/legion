@@ -221,6 +221,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
 			waiting, err = planRemovalWaiters(ctx, tx, current, tasks)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -293,6 +294,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			WriteJSON(w, http.StatusOK, planRecord(*previous))
 			return
 		}
+		previous.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
 		if pullReadErr != nil {
 			s.writeHandlerError(w, r, pullReadErr)
 			return
@@ -880,7 +882,13 @@ func planRecord(plan workflowstore.Plan) model.PlanRecord {
 		record.ArtifactID, record.Version = &document.ArtifactID, &document.Version
 	}
 	for index, task := range plan.Tasks {
-		record.Tasks[index] = model.PlanTask(task)
+		record.Tasks[index] = model.PlanTask{
+			ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
+			Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
+			Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+			ChildIssue: task.ChildIssue, QualifiedNeeds: task.QualifiedNeeds, DependencyInputs: task.DependencyInputs,
+			FixesDefect: task.FixesDefect, Text: task.Text, Guidance: task.Guidance, RolePrompt: task.RolePrompt,
+		}
 	}
 	return record
 }

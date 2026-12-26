@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -837,6 +838,52 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	return decision, serial, failed, nil
 }
 
+func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, slot *workflowstore.TaskSlot, placement *report.Placement, facts report.Facts) error {
+	submitted := facts.PullRequest
+	recordedMerge := submitted != nil && submitted.MergeCommit != ""
+	merger := attempt.Definition.Role == "merger" && slot != nil && slot.Serves != nil
+	if !merger || placement.PullRequest == 0 {
+		if recordedMerge {
+			return errorf(apicode.RunReportInput, "only a merger reporting its assigned pull request may send merge_commit")
+		}
+		return nil
+	}
+	if !recordedMerge || !commitid.Valid(submitted.MergeCommit) ||
+		!strings.EqualFold(submitted.Repository, placement.Repository) || submitted.Number != placement.PullRequest ||
+		facts.Verdict != "" || facts.ReturnTo != nil || len(facts.FailedTasks) != 0 {
+		return errorf(apicode.RunReportInput, "a merger report requires the head and merge commit of its assigned pull request")
+	}
+	pull := workflow.Pull(submitted.Repository, submitted.Number)
+	if pull == nil || pull.State == "open" {
+		return errorf(apicode.RunReportConflict, "Dispatch has not recorded the assigned pull request's merge yet")
+	}
+	if !pull.Protected || pull.Head != facts.Commit || pull.Merge != submitted.MergeCommit {
+		return errorf(apicode.RunReportInput, "the merger report must match the assigned pull request's protected merge")
+	}
+	if !slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool {
+		source := workflow.Attempt(input.Attempt)
+		return source != nil && source.TaskKey == *slot.Serves && source.Delivered && workflow.ReportedPull(source) == pull
+	}) {
+		return errReportStale
+	}
+	var attributed bool
+	err := q.QueryRow(ctx, `
+		select exists(
+			select 1 from events where issue_key = $1 and type = $2
+			and lower(payload->>'repository') = lower($3)
+			and payload @> jsonb_build_object(
+				'number', $4::int, 'head', $5::text, 'merge', $6::text,
+				'state', 'merged', 'base', $7::text, 'protected', true)
+		)`, workflow.Issue, delivery.FinalizedEventType, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).Scan(&attributed)
+	if err != nil {
+		return err
+	}
+	if !attributed {
+		return errorf(apicode.RunReportConflict, "Dispatch has not recorded protected finalization for this issue and pull request")
+	}
+	return nil
+}
+
 type taskReportWrite struct {
 	workflow   *workflowstore.TaskWorkflow
 	attempt    *workflowstore.TaskAttempt
@@ -884,6 +931,9 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 		if refusal := report.ValidateBody(facts.Body); refusal != nil {
 			return nil, errorf(apicode.RunReportInput, "%s", refusal.Message)
 		}
+	}
+	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
+		return nil, err
 	}
 	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical)
 	if err != nil {

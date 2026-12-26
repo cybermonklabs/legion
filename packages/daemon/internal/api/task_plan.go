@@ -31,7 +31,7 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue 
 	if current == nil {
 		snapshot, err := client.WorkflowSnapshot(r.Context(), issue)
 		if err != nil {
-			s.refuseDispatchRead(w, r, issue, registerPlanRoute)
+			s.refuseDispatchRead(w, r, issue, registerPlanRoute, err)
 			return
 		}
 		current = &snapshot
@@ -155,12 +155,12 @@ func (s *server) outsidePlanAttempt(current dispatch.WorkflowSnapshot, grant cre
 func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue string, generation uint64, grant credential.Grant, given plan.Plan, blocks []dispatch.DocumentBlock) {
 	client, ok := s.dispatch.(dispatch.TaskPlanClient)
 	if !ok {
-		s.refuseDispatchRead(w, r, issue, registerPlanRoute)
+		s.refuseDispatchReadDetail(w, r, issue, registerPlanRoute, "Dispatch does not serve task plans")
 		return
 	}
 	current, err := client.WorkflowSnapshot(r.Context(), issue)
 	if err != nil {
-		s.refuseDispatchRead(w, r, issue, registerPlanRoute)
+		s.refuseDispatchRead(w, r, issue, registerPlanRoute, err)
 		return
 	}
 	selected := current.Plan
@@ -178,7 +178,7 @@ func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue 
 			if version < given.Version {
 				prior, err := s.dispatch.PlanDocument(r.Context(), given.ArtifactID, version)
 				if err != nil {
-					s.refuseDispatchRead(w, r, issue, registerPlanRoute)
+					s.refuseDispatchRead(w, r, issue, registerPlanRoute, err)
 					return
 				}
 				if prior.IssueKey == issue && importedPlanTextChanged(prior.Blocks, blocks) {

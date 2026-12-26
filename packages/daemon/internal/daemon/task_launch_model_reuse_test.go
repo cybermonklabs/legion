@@ -57,7 +57,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			}
 			prior, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project,
 				Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer,
-				State: supervise.StateQueued}, "")
+				State: supervise.StateQueued})
 			if err != nil {
 				t.Fatal(err)
 			}

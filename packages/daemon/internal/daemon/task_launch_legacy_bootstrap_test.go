@@ -37,7 +37,7 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 	}
 	architect := supervise.Claim{Token: owner, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue,
 		TreeEpoch: lifetime.Epoch, Role: claim.RoleArchitect, State: supervise.StateQueued}
-	machine, _, err := createPinnedForTest(t, r.sup, ctx, architect, "")
+	machine, _, err := createPinnedForTest(t, r.sup, ctx, architect)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,13 +1,13 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -23,14 +23,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"recorded merge commit into the default branch, or nothing when nothing merged and no check can deliver document-only " +
 			"work. A check blocker lists check block IDs, and the generated production check's task key where that check holds " +
 			"the close. " + closeVerificationDescription +
-			"Dispatch reads the standing check verdicts before the database snapshot used for the other close facts. Disposition is " +
+			"Dispatch computes the standing check verdicts and checks their inputs in the snapshot used for the other close facts. " +
+			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +
 			"verified or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null " +
 			"for an open one; request is the record of the issue's newest close request, its reason naming only the issues the " +
 			"reader may read, or null where it has none. 404 ISSUE_NOT_FOUND.",
 		Handler: s.readIssueClose, Resource: "close", Kind: kindSingleton, Key: "{key}",
 		Shape:     routeShape{Status: http.StatusOK, Response: issueCloseState{}},
 		NoCommand: "program-only:verified-close",
-		Refusals:  []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal},
+		Refusals: documentRefusals(undeclaredKeyRefusal, issueMissingRefusal,
+			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged}),
 	}
 })
 
@@ -39,61 +41,62 @@ func (s *server) readIssueClose(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
 		return
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var status string
-	if err := pool.QueryRow(ctx, `select status from issues where key = $1`, key).Scan(&status); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var checks []displaymodel.CheckBlock
-	if status != "done" {
-		if checks, err = s.readCloseChecks(ctx, key); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	answer := issueCloseState{Issue: key, Blockers: []issueCloseBlocker{}}
-	sees := closeSight(ctx)
-	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		issue := model.Issue{Key: key}
-		if err := tx.QueryRow(ctx, `select project_key, status, last_seq from issues where key = $1`, key).
-			Scan(&issue.Project, &issue.Status, &issue.LastSeq); err != nil {
-			return err
-		}
-		answer.Revision = int64(issue.LastSeq)
-		if issue.Status == "done" {
-			answer.State = "closed"
-			disposition := model.IssueCloseOrdinary
-			err := tx.QueryRow(ctx, `select coalesce(payload->'close'->>'disposition', $2) from events
-				where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1`, key, model.IssueCloseOrdinary).Scan(&disposition)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			answer.Disposition = &disposition
-		} else {
-			answer.State = "open"
-			blocks, err := closeBlockers(ctx, tx, issue, checks, sees)
-			if err != nil {
-				return err
-			}
-			for _, block := range blocks {
-				answer.Blockers = append(answer.Blockers, block.blocker())
-			}
-		}
-		request, err := readNewestCloseRecord(ctx, tx, key)
-		if request != nil {
-			read := readerCloseRecord(*request, sees)
-			answer.Request = &read
-		}
-		return err
-	})
+	answer, err := s.verifiedCloseState(ctx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) verifiedCloseState(ctx context.Context, key string) (issueCloseState, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return issueCloseState{}, err
+	}
+	sees := closeSight(ctx)
+	for range closeCheckAttempts {
+		read, err := s.readVerifiedCloseChecks(ctx, key)
+		if err != nil {
+			return issueCloseState{}, err
+		}
+		answer := issueCloseState{Issue: key, Blockers: []issueCloseBlocker{}}
+		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+			issue := model.Issue{Key: key}
+			if err := tx.QueryRow(ctx, `select project_key, status, last_seq from issues where key = $1`, key).
+				Scan(&issue.Project, &issue.Status, &issue.LastSeq); err != nil {
+				return err
+			}
+			answer.Revision = int64(issue.LastSeq)
+			if issue.Status == "done" {
+				answer.State = "closed"
+				disposition := model.IssueCloseOrdinary
+				err := tx.QueryRow(ctx, `select coalesce(payload->'close'->>'disposition', $2) from events
+					where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1`, key, model.IssueCloseOrdinary).Scan(&disposition)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				answer.Disposition = &disposition
+			} else {
+				answer.State = "open"
+				blocks, err := s.verifiedCloseBlockers(ctx, tx, issue, read, sees)
+				if err != nil {
+					return err
+				}
+				for _, block := range blocks {
+					answer.Blockers = append(answer.Blockers, block.blocker())
+				}
+			}
+			request, err := readNewestCloseRecord(ctx, tx, key)
+			if request != nil {
+				visible := readerCloseRecord(*request, sees)
+				answer.Request = &visible
+			}
+			return err
+		})
+		if !errors.Is(err, errStaleCloseChecks) {
+			return answer, err
+		}
+	}
+	return issueCloseState{}, closeCheckInputsChanged(key)
 }

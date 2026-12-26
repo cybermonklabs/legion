@@ -690,6 +690,63 @@ test("a bound retro retries the same rating after Dispatch loses the reply", asy
   expect(routes).toEqual([]);
 });
 
+test("a bound merger reports the exact completed pull to Dispatch and replays it unchanged", async () => {
+  const { ops, routes, lookups } = runtime({ ...implementer, role: "merger", sessionID: "ses_merger" });
+  const run = "00000000-0000-4000-8000-000000000181";
+  const binding = "00000000-0000-4000-8000-000000000182";
+  const head = "a".repeat(40);
+  const merge = "b".repeat(40);
+  const input = {
+    op: "handoff_complete",
+    summary: "The assigned pull merged.",
+    task_report: { run, launch: 3, binding_id: binding, phase: "step" },
+    merged_pull_request: { repo: "acme/widgets", number: 70, head, merge_commit: merge },
+  };
+  const facts = {
+    summary: input.summary,
+    commit: head,
+    pull_request: { repository: "acme/widgets", number: 70, merge_commit: merge },
+  };
+  const receipt = {
+    ...facts,
+    id: "00000000-0000-4000-8000-000000000183",
+    issue: ops.claim.issue,
+    run,
+    launch: 3,
+    session: ops.claim.sessionID,
+    body: "",
+    status: "accepted",
+  };
+  const sent: string[] = [];
+  const fetchReport = (async (url, init) => {
+    expect(init?.method).toBe("PUT");
+    expect(new URL(url.toString()).pathname).toBe(`/api/v2/issues/${ops.claim.issue}/runs/${run}/report`);
+    sent.push(String(init?.body));
+    if (sent.length === 1) throw new Error("lost response");
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  };
+
+  await expect(
+    executePhaseOp({ ...bound, claim: implementer }, input)
+  ).rejects.toThrow("task_report only reports a regular task");
+  await expect(executePhaseOp(bound, { ...input, verdict: "pass" })).rejects.toThrow(
+    "A merger task report carries only summary, task_report and merged_pull_request."
+  );
+  expect(sent).toEqual([]);
+  await expect(executePhaseOp(bound, input)).rejects.toThrow("did not confirm the task report");
+  await expect(executePhaseOp(bound, input)).resolves.toEqual(receipt);
+  expect(sent).toEqual([sent[0], sent[0]]);
+  expect(JSON.parse(sent[0] ?? "")).toEqual({ launch: 3, binding_id: binding, ...facts });
+  expect(lookups).toEqual([]);
+  expect(routes).toEqual([]);
+});
+
 test("a bound report cannot be submitted as a production check, retro or merge", async () => {
   const { ops, routes } = runtime({ ...implementer, role: "tester" });
   const task = {
@@ -1215,7 +1272,7 @@ test("submit_review mints a grant and posts the review, its inline comments and 
 });
 
 test("submit_review refuses a missing or malformed launch head before minting a grant", async () => {
-  for (const head of [undefined, "", "not-a-head"]) {
+  for (const head of [undefined, "", "not-a-head", "b".repeat(63), "B".repeat(64)]) {
     const { ops, routes } = runtime();
     await expect(
       executePhaseOp(
@@ -1225,6 +1282,23 @@ test("submit_review refuses a missing or malformed launch head before minting a 
     ).rejects.toThrow("LEGION_REVIEW_HEAD");
     expect(routes).toEqual([]);
   }
+});
+
+test("submit_review posts the 64-digit launch head of a SHA-256 repository", async () => {
+  const head = "c".repeat(64);
+  const { ops, posted } = runtime();
+  await expect(
+    executePhaseOp(
+      { ...ops, env: { LEGION_REVIEW_HEAD: head } },
+      { op: "submit_review", event: "approve" }
+    )
+  ).resolves.toEqual(REVIEW_ANSWER);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    event: "approve",
+    body: "",
+    head,
+  });
 });
 
 test("submit_review never substitutes the pane head for a named pull request", async () => {

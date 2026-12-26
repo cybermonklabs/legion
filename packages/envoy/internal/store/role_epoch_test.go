@@ -165,6 +165,7 @@ func secondColdRegistry(t *testing.T, conn *natsgo.Conn, start time.Time) (*Regi
 
 func claimWithEpoch(t *testing.T, reg *Registry, req RoleClaimRequest) RoleClaim {
 	t.Helper()
+	registerBeforeClaim(t, reg, req.SessionID, req.MachineID)
 	_, claim, err := reg.SetRoleWithPrevious(context.Background(), req)
 	if err != nil {
 		t.Fatalf("SetRoleWithPrevious(%s, %s, %q): %v", req.Role, req.SessionID, req.ClientInstanceID, err)

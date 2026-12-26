@@ -200,22 +200,23 @@ type WorkflowTaskGuidance struct {
 }
 
 type WorkflowTaskSlot struct {
-	ID                string                    `json:"id"`
-	Key               string                    `json:"key"`
-	Role              string                    `json:"role"`
-	Serves            *string                   `json:"serves"`
-	MergeOccurrence   *string                   `json:"merge_occurrence"`
-	ReadinessRevision int64                     `json:"readiness_revision"`
-	Attempt           string                    `json:"attempt,omitempty"`
-	TeamRun           string                    `json:"team_run,omitempty"`
-	ReleaseID         string                    `json:"release_id,omitempty"`
-	ClosedAt          *time.Time                `json:"closed_at,omitempty"`
-	Cancelled         bool                      `json:"cancelled"`
-	CancelReason      *string                   `json:"cancel_reason"`
-	Ready             bool                      `json:"ready"`
-	LaunchReady       bool                      `json:"launch_ready"`
-	Child             *WorkflowIssueState       `json:"child"`
-	DependencyInputs  []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
+	ID                     string                    `json:"id"`
+	Key                    string                    `json:"key"`
+	Role                   string                    `json:"role"`
+	Serves                 *string                   `json:"serves"`
+	MergeOccurrence        *string                   `json:"merge_occurrence"`
+	ReadinessRevision      int64                     `json:"readiness_revision"`
+	Attempt                string                    `json:"attempt,omitempty"`
+	TeamRun                string                    `json:"team_run,omitempty"`
+	ReleaseID              string                    `json:"release_id,omitempty"`
+	ClosedAt               *time.Time                `json:"closed_at,omitempty"`
+	CompletedWithoutCommit bool                      `json:"completed_without_commit,omitempty"`
+	Cancelled              bool                      `json:"cancelled"`
+	CancelReason           *string                   `json:"cancel_reason"`
+	Ready                  bool                      `json:"ready"`
+	LaunchReady            bool                      `json:"launch_ready"`
+	Child                  *WorkflowIssueState       `json:"child"`
+	DependencyInputs       []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
 }
 
 type WorkflowAttempt struct {

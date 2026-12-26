@@ -327,6 +327,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if installing && replace {
 		l.spec.Plugins = nil
 	}
+	if !replace && !installing && l.resumesOMP() && r.anotherContract(s, l.shapeKey()) {
+		l.spec.Plugins = r.plugins
+	}
 	if replace {
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
@@ -496,6 +499,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if guest && !replace {
 			if err := r.pushAdoption(starting, s, pod); err != nil {
 				return fail("send its warm pod the slot's github credential", err)
+			}
+		}
+		if slotSecretProjection(pod, launcherOf(l.slot())) != nil {
+			if err := r.pushSlotGitHub(starting, pod, session); err != nil {
+				return fail("send the launcher its slot's github credential", err)
 			}
 		}
 		owners = held
@@ -844,7 +852,11 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 	if !l.reviewRole() {
 		return nil
 	}
-	reason, below := r.contracts.ReviewRolesGap(templateContract(s.Spec.PodTemplate.Metadata.Annotations), l.spec.Role)
+	made := templateContract(s.Spec.PodTemplate.Metadata.Annotations)
+	reason, below := r.contracts.ReviewRolesGap(made, l.spec.Role)
+	if !below && len(l.spec.ReviewHead) == 64 {
+		reason, below = r.contracts.SHA256ReviewHeadsGap(made)
+	}
 	if !below {
 		return nil
 	}
@@ -855,7 +867,7 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 }
 
 func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) error {
-	if l.runsClaude() || (l.spec.ResumeSessionFile == "" && l.spec.ResumeSession == "") {
+	if !l.resumesOMP() {
 		return nil
 	}
 	image, other := imageDrift(pod, r.image)

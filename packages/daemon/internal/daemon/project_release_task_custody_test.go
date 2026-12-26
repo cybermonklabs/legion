@@ -184,7 +184,7 @@ func (f *projectReleaseCustodyFixture) process(state supervise.ClaimState, saveL
 		if err := f.store.RecordTaskSession(ctx, f.launch, c.Session); err != nil {
 			f.t.Fatal(err)
 		}
-		if _, _, err := createPinnedForTest(f.t, f.rig.sup, ctx, c, ""); err != nil {
+		if _, _, err := createPinnedForTest(f.t, f.rig.sup, ctx, c); err != nil {
 			f.t.Fatal(err)
 		}
 	}

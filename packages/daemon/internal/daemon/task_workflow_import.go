@@ -185,13 +185,6 @@ type legacyTaskWorkflow struct {
 		Repo       string `json:"repo"`
 		GitHubRepo string `json:"github_repo"`
 	} `json:"issue"`
-	Deliveries []struct {
-		Claim      string `json:"claim_token"`
-		ID         string `json:"delivery_id"`
-		Generation int64  `json:"generation"`
-		Entry      int64  `json:"entry"`
-	} `json:"deliveries"`
-	Tasks        []legacyTaskState              `json:"tasks"`
 	Phases       []legacyTaskPhaseReport        `json:"phases"`
 	PersonWait   *dispatch.TaskImportPersonWait `json:"person_wait"`
 	PlanVersions []struct {
@@ -211,13 +204,6 @@ type legacyTaskWorkflow struct {
 		Entry      int64  `json:"entry"`
 		SourceHead string `json:"source_head"`
 	} `json:"attestations"`
-}
-
-type legacyTaskState struct {
-	Task         string `json:"task"`
-	Generation   int64  `json:"generation"`
-	JoinReported []int  `json:"join_reported"`
-	JoinReturnTo int    `json:"join_return_to"`
 }
 
 type legacyTaskPhaseReport struct {
@@ -272,7 +258,16 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 			break
 		}
 	}
+	live, err := source.LiveTaskLaunches(issue, stage.Generation, bindings)
+	if err != nil {
+		return dispatch.TaskWorkflowImport{}, err
+	}
+	queued, err := source.QueuedTaskRuns(issue)
+	if err != nil {
+		return dispatch.TaskWorkflowImport{}, err
+	}
 	definitions := make(map[legacyTaskPlace]legacyTaskDefinition)
+	selected := make(map[string]legacyTaskDefinition)
 	input := dispatch.TaskWorkflowImport{ID: stage.ID, Attempts: []dispatch.TaskImportAttempt{}, PersonWait: source.PersonWait}
 	if input.PersonWait != nil {
 		input.PersonWait.ID = importUUID(stage.ID, "person wait/"+input.PersonWait.AskID)
@@ -283,6 +278,7 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 		}
 		task.Kind = "step"
 		definitions[legacyTaskPlace{task.LegacyTask, task.Kind, task.Place}] = task
+		selected[task.ID] = task
 		plan.Tasks = append(plan.Tasks, dispatch.TaskImportPlanTask{WorkflowTask: task.WorkflowTask, Text: task.Body})
 		if task.Stopped {
 			input.Stopped = append(input.Stopped, task.ID)
@@ -290,13 +286,31 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 	}
 	input.Plan = &plan
 	latest := make(map[string]int)
+	current := make(map[string]int)
+	owned := make(map[string]string)
 	var converted []importedTaskRun
 	for _, run := range source.Runs {
-		if run.Starts < 1 || run.Generation != stage.Generation {
+		id := run.ID(issue)
+		binding, serves := live[id]
+		_, waits := queued[id]
+		if run.Starts < 1 || run.Generation != stage.Generation && !serves && !waits {
 			continue
 		}
 		key := legacyTaskPlace{run.Task, run.Kind, run.Place}
 		task, found := definitions[key]
+		if run.Kind == "step" && (serves || waits) {
+			selectedID, stopped, err := source.SelectedTaskForRun(issue, stage.Tasks, stage.Generation, run)
+			if err != nil {
+				return dispatch.TaskWorkflowImport{}, err
+			}
+			if stopped {
+				continue
+			}
+			task, found = selected[selectedID]
+		}
+		if task.Stopped && run.State == "open" {
+			continue
+		}
 		if !found {
 			switch run.Kind {
 			case "retro", "merge":
@@ -314,7 +328,7 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 			}
 		}
 		attempt := dispatch.TaskImportAttempt{
-			ID: run.ID(issue), Task: task.ID, TeamRun: team, StartedAt: run.StartedAt, Current: true,
+			ID: id, Task: task.ID, TeamRun: team, StartedAt: run.StartedAt,
 			PlanVersion: run.PlanVersion, Type: run.Record.Type, Model: run.Record.Model,
 			LegacyTask: run.Task, LegacyPlace: run.Place,
 		}
@@ -326,14 +340,26 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 		}
 		if previous, found := latest[task.ID]; found {
 			attempt.Previous = input.Attempts[previous].ID
-			input.Attempts[previous].Current = false
 		}
-		attempt.Launches = source.launches(attempt.ID, issue, task, run, bindings)
+		if serves || waits {
+			if other := owned[task.ID]; other != "" && other != id {
+				return dispatch.TaskWorkflowImport{}, fmt.Errorf("%w: selected task %s of %s owns runs %s and %s", store.ErrRetainedTaskInput, task.ID, issue, other, id)
+			}
+			owned[task.ID] = id
+		}
+		if owner := owned[task.ID]; owner == "" || owner == id {
+			if previous, found := current[task.ID]; found {
+				input.Attempts[previous].Current = false
+			}
+			attempt.Current = true
+			current[task.ID] = len(input.Attempts)
+		}
+		attempt.Launches = source.launches(attempt.ID, issue, task, run, bindings, binding)
 		attempt.Report, attempt.Decision = legacyResult(issue, attempt, run)
 		if attempt.Report == nil && run.State == "open" {
 			attempt.Report, attempt.Decision = source.partialGroupReport(issue, run, attempt)
 		}
-		if run.Wait != nil && run.Wait.EndedAt == nil && run.State == "open" {
+		if run.Wait != nil && run.Wait.EndedAt == nil && serves {
 			input.Waits = append(input.Waits, dispatch.TaskImportWait{
 				ID: run.Wait.ID, Attempt: attempt.ID, Session: run.Wait.Session, WakeAt: run.Wait.WakeAt, WaitingOn: run.Wait.WaitingOn,
 			})
@@ -341,6 +367,17 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 		latest[task.ID] = len(input.Attempts)
 		input.Attempts = append(input.Attempts, attempt)
 		converted = append(converted, importedTaskRun{run: run, task: task})
+	}
+	completed := make(map[string]bool)
+	for _, task := range source.Tasks {
+		if task.Generation == generation && task.EndedUnmerged && task.State == "done" && task.PassedHead == "" {
+			completed[task.Task] = true
+		}
+	}
+	for _, task := range all {
+		if _, hasAttempt := latest[task.ID]; task.Generation == generation && completed[task.LegacyTask] && !hasAttempt {
+			input.CompletedWithoutCommit = append(input.CompletedWithoutCommit, task.ID)
+		}
 	}
 	for i, row := range converted {
 		input.Attempts[i].Inputs = source.inputs(i, row, converted, input.Attempts)
@@ -403,7 +440,7 @@ func (s legacyTaskWorkflow) hasAttestationInput(check, input store.LegacyTaskRun
 	return check.StartCommit != "" && check.StartCommit == cmp.Or(input.EndCommit, input.Record.EndCommit)
 }
 
-func (s legacyTaskWorkflow) launches(id, issue string, task legacyTaskDefinition, run store.LegacyTaskRun, bindings []store.LegacyTaskBinding) []dispatch.TaskImportLaunch {
+func (s legacyTaskWorkflow) launches(id, issue string, task legacyTaskDefinition, run store.LegacyTaskRun, bindings []store.LegacyTaskBinding, serving store.LegacyTaskBinding) []dispatch.TaskImportLaunch {
 	place := &report.Placement{Workspace: "issue", PlaceKey: run.Branch,
 		Repository: cmp.Or(run.PRRepo, s.Issue.GitHubRepo, s.Issue.Repo), Revision: run.StartCommit, PullRequest: run.PRNumber}
 	if run.Branch != "" && run.Branch != claim.IssueBranch(issue) {
@@ -414,25 +451,20 @@ func (s legacyTaskWorkflow) launches(id, issue string, task legacyTaskDefinition
 	}
 	var launches []dispatch.TaskImportLaunch
 	for _, b := range bindings {
-		if b.Run == id {
+		if b.Run == id && b.Given && b.Claim == run.Claim && b.ID != serving.ID {
 			launches = append(launches, dispatch.TaskImportLaunch{BindingID: b.ID, WorkflowLaunch: dispatch.WorkflowLaunch{
-				Number: b.Number, Session: b.Session, Retired: b.Retired, Agent: run.Claim, Placement: place,
+				Number: b.Number, Session: b.Session, Retired: true, Agent: run.Claim, Placement: place,
 			}})
 		}
 	}
-	if run.State == "open" {
-		for _, worker := range s.Claims {
-			if worker.Token != run.Claim || worker.Session == "" || worker.Generation == 0 || worker.EndedGeneration == worker.Generation {
-				continue
-			}
-			if !slices.ContainsFunc(launches, func(l dispatch.TaskImportLaunch) bool { return l.Number == worker.Generation }) {
-				launches = append(launches, dispatch.TaskImportLaunch{
-					BindingID:      importUUID(id, fmt.Sprintf("launch/%d", worker.Generation)),
-					WorkflowLaunch: dispatch.WorkflowLaunch{Number: worker.Generation, Session: worker.Session, Agent: run.Claim, Placement: place},
-				})
-			}
-			break
+	if serving.Run != "" {
+		bindingID := serving.ID
+		if bindingID == "" {
+			bindingID = importUUID(id, fmt.Sprintf("launch/%d", serving.Number))
 		}
+		launches = append(launches, dispatch.TaskImportLaunch{BindingID: bindingID, WorkflowLaunch: dispatch.WorkflowLaunch{
+			Number: serving.Number, Session: serving.Session, Agent: run.Claim, Placement: place,
+		}})
 	}
 	if len(launches) == 0 && (run.Record.Result == "passed" || run.Record.Result == "failed") {
 		launches = append(launches, dispatch.TaskImportLaunch{BindingID: importUUID(id, "legacy report"), WorkflowLaunch: dispatch.WorkflowLaunch{
@@ -446,7 +478,7 @@ func (s legacyTaskWorkflow) partialGroupReport(issue string, run store.LegacyTas
 	if run.Kind != "step" || run.StartedAt == nil {
 		return nil, ""
 	}
-	inGroup := slices.IndexFunc(s.Tasks, func(task legacyTaskState) bool {
+	inGroup := slices.IndexFunc(s.Tasks, func(task store.LegacyTaskState) bool {
 		return task.Generation == run.Generation && task.Task == run.Task && slices.Contains(task.JoinReported, run.Place)
 	})
 	if inGroup < 0 {
@@ -545,15 +577,12 @@ func (s legacyTaskWorkflow) processes(issue string, input dispatch.TaskWorkflowI
 			continue
 		}
 		var deliveryID string
-		for _, delivery := range s.Deliveries {
-			if run.Entry > 0 && delivery.Claim == run.Claim && delivery.Generation == run.Generation && delivery.Entry == run.Entry {
-				deliveryID = delivery.ID
-				break
-			}
+		if delivery := s.DeliveryForRun(run); delivery != nil {
+			deliveryID = delivery.ID
 		}
 		for _, launch := range attempt.Launches {
 			for _, worker := range s.Claims {
-				if worker.Token != run.Claim || worker.Session != launch.Session || worker.Generation != launch.Number || launch.Retired {
+				if worker.Token != run.Claim || worker.Session != launch.Session || worker.Generation != launch.Number || worker.EndedGeneration == worker.Generation || launch.Retired {
 					continue
 				}
 				processes = append(processes, store.ImportedTaskProcess{

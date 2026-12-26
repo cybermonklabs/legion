@@ -327,6 +327,8 @@ type PlanTask struct {
 	Text       string                 `json:"text,omitempty"`
 	Guidance   model.PlanTaskGuidance `json:"guidance"`
 	RolePrompt *string                `json:"role_prompt" nullable:"true"`
+
+	slotKey string
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
