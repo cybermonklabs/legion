@@ -121,7 +121,6 @@ type upgradeShape struct {
 	claimed       bool
 	serving       string
 	state         supervise.ClaimState
-	suspendedBy   supervise.SuspendSource
 	session       string
 	delivery      string
 	owedTask      string
@@ -150,10 +149,8 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			wantGiven: 1},
 		{key: "UPGRADE-803", title: "the claim never given it", assignment: "a-803-entered-again",
 			claimed: true, serving: "a-803-handed-out", state: supervise.StateReady, session: "ses-803", wantResume: true},
-		{key: "UPGRADE-804", title: "the claim an operator suspended", assignment: "a-804",
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByOperator, session: "ses-804"},
-		{key: "UPGRADE-805", title: "the claim an idle release suspended", assignment: "a-805",
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, session: "ses-805", wantResume: true},
+		{key: "UPGRADE-805", title: "the claim whose session ended", assignment: "a-805",
+			claimed: true, state: supervise.StateQueued, session: "ses-805", wantResume: true},
 		{key: "UPGRADE-806", title: "the role with no claim row", assignment: "a-806", wantResume: true},
 		{key: "UPGRADE-807", title: "the role whose start was still owed", assignment: "a-807",
 			claimed: true, state: supervise.StateReady, session: "ses-807",
@@ -223,10 +220,10 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		if shape.claimed {
 			if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, capability_hash,
-				serving_generation, serving_assignment, suspended_by)
-				values ($1, $2, $3, $4, 'tester', 1, $5, '', $6, 0, 0, 0, 0, $7, 1, $8, $9)`,
+				serving_generation, serving_assignment)
+				values ($1, $2, $3, $4, 'tester', 1, $5, '', $6, 0, 0, 0, 0, $7, 1, $8)`,
 				string(tokens[shape.key]), project, root.Key, shape.key, shape.session, string(shape.state),
-				[]byte("capability-"+shape.key), shape.serving, string(shape.suspendedBy)); err != nil {
+				[]byte("capability-"+shape.key), shape.serving); err != nil {
 				t.Fatalf("record the claim of %s: %v", shape.key, err)
 			}
 		}
@@ -392,13 +389,9 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	}
 
 	held := claimsByToken(t, st)
-	if c := held[tokens["UPGRADE-804"]]; !c.RuleHolds() {
-		t.Fatalf("the claim of UPGRADE-804 = state %q suspended by %q, want the operator's suspension: it is why the sweep sends it nothing",
-			c.State, c.SuspendedBy)
-	}
-	if c := held[tokens["UPGRADE-805"]]; !c.Released() || !c.RuleMayResume() {
-		t.Fatalf("the claim of UPGRADE-805 = state %q suspended by %q, want the idle release's suspension: the start the sweep wrote resumes its pod",
-			c.State, c.SuspendedBy)
+	if c := held[tokens["UPGRADE-805"]]; c.State != supervise.StateQueued || c.Session != "ses-805" {
+		t.Fatalf("the claim of UPGRADE-805 = state %q on session %q, want %q on ses-805: the sweep writes a start, and only that start resumes the session the claim kept",
+			c.State, c.Session, supervise.StateQueued)
 	}
 
 	upgradeOwedStartGivesItsEntry(t, st, issues["UPGRADE-807"], held[tokens["UPGRADE-807"]], owedRows["UPGRADE-807"], false)
