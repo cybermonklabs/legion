@@ -9,6 +9,8 @@ go_library(
 
 go_test(
     name = "taskgraph_test",
+    size = "small",
+    timeout = "short",
     srcs = ["decide_test.go"],
     embed = [":taskgraph"],
 )
