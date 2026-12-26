@@ -64,7 +64,12 @@ def local_log(output, root, fallback=None, limit=log_limit):
     if root is None:
         return None
     uri = urlsplit(output.get("uri", ""))
-    path = Path(unquote(uri.path)) if uri.scheme == "file" and not uri.netloc else fallback
+    if uri.scheme == "file" and not uri.netloc:
+        path = Path(unquote(uri.path))
+    elif uri.scheme == "bytestream":
+        path = fallback
+    else:
+        return None
     if path is None or not path.is_absolute():
         return None
     try:
@@ -75,9 +80,9 @@ def local_log(output, root, fallback=None, limit=log_limit):
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
                 return None
             data = f.read(limit + 1)
-        if uri.scheme != "file":
+        if uri.scheme == "bytestream":
             tail = uri.path.rsplit("/", 2)
-            if uri.scheme != "bytestream" or len(tail) != 3 or not tail[2].isdigit():
+            if len(tail) != 3 or not tail[2].isdigit():
                 return None
             if int(tail[2]) != len(data) or tail[1] != hashlib.sha256(data).hexdigest():
                 return None
@@ -169,16 +174,31 @@ failed_statuses = {"FAILED", "FLAKY", "TIMEOUT", "REMOTE_FAILURE"}
 
 def write_failed_logs(label, attempts, index):
     pkg, name = label[2:].split(":", 1)
-    fallback = logs / pkg / name / "test.log" if sum(map(len, attempts.values())) == 1 else None
+    test_dir = logs / pkg / name
     remaining, captured = log_limit, []
     for cfg in sorted(attempts):
-        for coordinate in sorted(attempts[cfg]):
-            attempt = attempts[cfg][coordinate]
+        results = attempts[cfg]
+        coordinates = sorted(results)
+        run_count = max(run for run, _, _ in coordinates)
+        shard_count = max(shard for _, shard, _ in coordinates)
+        last_attempt = {(run, shard): number for run, shard, number in coordinates}
+        for run, shard, number in coordinates:
+            attempt = results[run, shard, number]
             if attempt.get("status") != "FAILED":
                 continue
             names = [entry for entry in attempt.get("testActionOutput", []) if entry.get("name") == "test.log"]
             if len(names) != 1:
                 return
+            directories = []
+            if shard_count > 1:
+                directories.append(f"shard_{shard}_of_{shard_count}")
+            if run_count > 1:
+                directories.append(f"run_{run}_of_{run_count}")
+            attempt_dir = test_dir / "_".join(directories)
+            if number == last_attempt[run, shard]:
+                fallback = attempt_dir / "test.log"
+            else:
+                fallback = attempt_dir / "test_attempts" / f"attempt_{number}.log"
             data = local_log(names[0], logs, fallback, remaining)
             if data is None or len(data) > remaining:
                 return
