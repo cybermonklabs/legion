@@ -99,7 +99,8 @@ test("an HTML file runs its script without reading its parent and can enter full
 test("an HTML dashboard runs its scripts but cannot open a tab or export @firefox @webkit", async ({
   browser,
 }, testInfo) => {
-  const stage = (name: string) => console.log(`dashboard-control[${testInfo.project.name}]: ${name}`);
+  const stage = (name: string) =>
+    console.log(`dashboard-control[${testInfo.project.name}]: ${name}`);
   test.setTimeout(60_000);
   const canaries = syntheticCanaries();
   const recorder = await startRecordingServer();
@@ -121,7 +122,9 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       });
       page.on("requestfailed", (request) => {
         if (request.url().startsWith(recorder.origin)) {
-          browserErrors.push(`requestfailed: ${request.url()} ${request.failure()?.errorText ?? ""}`);
+          browserErrors.push(
+            `requestfailed: ${request.url()} ${request.failure()?.errorText ?? ""}`
+          );
         }
       });
       await page.goto(filePage(issue.key, file.slug));
@@ -182,25 +185,28 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       stage("blocked actions checked");
 
       // An identical synthetic POST from a parent-page form reaches the recorder.
-      await page.evaluate(({ origin, marker }) => {
-        const target = document.createElement("iframe");
-        target.name = "synthetic-form-control";
-        target.hidden = true;
-        document.body.append(target);
-        const form = document.createElement("form");
-        form.action = `${origin}/form`;
-        form.method = "post";
-        form.target = target.name;
-        const input = document.createElement("input");
-        input.name = "marker";
-        input.value = marker;
-        form.append(input);
-        const submit = document.createElement("button");
-        submit.type = "submit";
-        submit.textContent = "Submit form control";
-        form.append(submit);
-        document.body.append(form);
-      }, { origin: recorder.origin, marker: canaries.formMarkerValue });
+      await page.evaluate(
+        ({ origin, marker }) => {
+          const target = document.createElement("iframe");
+          target.name = "synthetic-form-control";
+          target.hidden = true;
+          document.body.append(target);
+          const form = document.createElement("form");
+          form.action = `${origin}/form`;
+          form.method = "post";
+          form.target = target.name;
+          const input = document.createElement("input");
+          input.name = "marker";
+          input.value = marker;
+          form.append(input);
+          const submit = document.createElement("button");
+          submit.type = "submit";
+          submit.textContent = "Submit form control";
+          form.append(submit);
+          document.body.append(form);
+        },
+        { origin: recorder.origin, marker: canaries.formMarkerValue }
+      );
       await page.getByRole("button", { name: "Submit form control" }).click();
       await expect
         .poll(() => recorder.requests().filter((request) => request.path === "/form").length)
@@ -273,8 +279,8 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       expect(downloads).toEqual(["dashboard.html", "rows.csv"]);
       stage("parent CSV control observed");
 
-      // Both frames request the real version address. The test replays the same synthetic bytes
-      // and headers for each; only Content-Disposition differs for the positive control.
+      // Both controls use one real loopback responder and one URL. Its port differs from the
+      // Dispatch version endpoint, whose original answer is checked separately below.
       const versionAddress = versionPath(file);
       const fixtureBytes = Buffer.from(
         fixtureText("dashboard-interactions.html").replaceAll("__RECORDER__", recorder.origin),
@@ -285,44 +291,20 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       expect(attachment.headers()["content-disposition"]).toMatch(/^attachment;/);
       expect((await attachment.body()).equals(fixtureBytes)).toBe(true);
 
-      type Phase = "attachment" | "inline";
-      type Served = {
-        phase: Phase;
-        path: string;
-        status: number;
-        sourceDisposition: string;
-        headers: Record<string, string>;
-        bytesMatch: boolean;
-      };
-      let phase: Phase = "attachment";
-      let template: { status: number; headers: Record<string, string>; body: Buffer } | undefined;
-      const served: Served[] = [];
-      await page.route(`**${versionAddress}`, async (route) => {
-        const current = phase;
-        const upstream = await route.fetch();
-        const sourceHeaders = upstream.headers();
-        const body = await upstream.body();
-        if (current === "attachment") {
-          const headers = { ...sourceHeaders, "cache-control": "no-store" };
-          delete headers["content-encoding"];
-          delete headers["content-length"];
-          template = { status: upstream.status(), headers, body };
-        }
-        const original = template;
-        if (original === undefined) throw new Error("inline control ran before the attachment");
-        const headers = { ...original.headers };
-        if (current === "inline") headers["content-disposition"] = "inline";
-        const observation: Served = {
-          phase: current,
-          path: new URL(route.request().url()).pathname,
-          status: upstream.status(),
-          sourceDisposition: sourceHeaders["content-disposition"] ?? "",
-          headers,
-          bytesMatch: body.equals(fixtureBytes) && original.body.equals(fixtureBytes),
-        };
-        await route.fulfill({ status: original.status, headers, body: original.body });
-        served.push(observation);
-      });
+      const responseHeaders = { ...attachment.headers(), "cache-control": "no-store" };
+      delete responseHeaders["content-encoding"];
+      delete responseHeaders["content-length"];
+      recorder.setVersion(versionAddress, fixtureBytes, responseHeaders);
+      const controlAddress = `${recorder.origin}${versionAddress}`;
+      const attachmentAnswer = await page.request.get(controlAddress);
+      expect(attachmentAnswer.status()).toBe(200);
+      expect(attachmentAnswer.headers()["content-disposition"]).toMatch(/^attachment;/);
+      expect(attachmentAnswer.headers()["cache-control"]).toBe("no-store");
+      expect((await attachmentAnswer.body()).equals(fixtureBytes)).toBe(true);
+      const versionRequestCount = () =>
+        recorder
+          .requests()
+          .filter((request) => request.method === "GET" && request.path === versionAddress).length;
 
       const attachmentNonce = randomUUID();
       const inlineNonce = randomUUID();
@@ -339,21 +321,12 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
             control.src = src;
             document.body.append(control);
           },
-          { title, src: `${versionAddress}#nonce=${encodeURIComponent(nonce)}` }
+          { title, src: `${controlAddress}#nonce=${encodeURIComponent(nonce)}` }
         );
 
+      const beforeAttachment = versionRequestCount();
       await appendControl("attachment control", attachmentNonce);
-      await expect
-        .poll(() => served.filter((answer) => answer.phase === "attachment").length)
-        .toBe(1);
-      const attachmentAnswer = served.find((answer) => answer.phase === "attachment");
-      if (attachmentAnswer === undefined) throw new Error("attachment answer was not recorded");
-      expect(attachmentAnswer.path).toBe(versionAddress);
-      expect(attachmentAnswer.status).toBe(200);
-      expect(attachmentAnswer.sourceDisposition).toMatch(/^attachment;/);
-      expect(attachmentAnswer.headers["content-disposition"]).toMatch(/^attachment;/);
-      expect(attachmentAnswer.headers["cache-control"]).toBe("no-store");
-      expect(attachmentAnswer.bytesMatch).toBe(true);
+      await expect.poll(versionRequestCount).toBe(beforeAttachment + 1);
       await sleep(5_000);
       expect(signalCount(attachmentNonce)).toBe(0);
 
@@ -364,7 +337,9 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       const visibleFrame = await visibleHandle.contentFrame();
       if (visibleFrame === null) throw new Error("the rendered dashboard frame is not observable");
       await expect(visibleFrame.locator("#ready")).toHaveText("Tab two shown");
-      const controlHandle = await page.locator('iframe[title="attachment control"]').elementHandle();
+      const controlHandle = await page
+        .locator('iframe[title="attachment control"]')
+        .elementHandle();
       if (controlHandle === null) throw new Error("the attachment control iframe is missing");
       const attachmentFrame = await Promise.race([
         controlHandle.contentFrame(),
@@ -386,19 +361,17 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       }
       testInfo.annotations.push({ type: "attachment-control-dom", description: domObservation });
 
-      phase = "inline";
-      await appendControl("inline control", inlineNonce);
-      await expect.poll(() => served.filter((answer) => answer.phase === "inline").length).toBe(1);
-      const inlineAnswer = served.find((answer) => answer.phase === "inline");
-      if (inlineAnswer === undefined) throw new Error("inline answer was not recorded");
-      expect(inlineAnswer.path).toBe(versionAddress);
-      expect(inlineAnswer.status).toBe(200);
-      expect(inlineAnswer.sourceDisposition).toMatch(/^attachment;/);
-      expect(inlineAnswer.bytesMatch).toBe(true);
-      expect(inlineAnswer.headers).toEqual({
-        ...attachmentAnswer.headers,
+      recorder.setVersionDisposition("inline");
+      const inlineAnswer = await page.request.get(controlAddress);
+      expect(inlineAnswer.status()).toBe(200);
+      expect((await inlineAnswer.body()).equals(fixtureBytes)).toBe(true);
+      expect(inlineAnswer.headers()).toEqual({
+        ...attachmentAnswer.headers(),
         "content-disposition": "inline",
       });
+      const beforeInline = versionRequestCount();
+      await appendControl("inline control", inlineNonce);
+      await expect.poll(versionRequestCount).toBe(beforeInline + 1);
       try {
         await expect.poll(() => signalCount(inlineNonce)).toBe(1);
       } catch (error) {
@@ -413,35 +386,38 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
           observedFrame === null || observedFrame === undefined
             ? "no frame"
             : await Promise.race([
-                observedFrame.evaluate(() => ({
-                  origin: window.origin,
-                  url: location.href,
-                  contentType: document.contentType,
-                  readyState: document.readyState,
-                  nonce: document.querySelector("#ready")?.getAttribute("data-nonce") ?? null,
-                  scripts: document.scripts.length,
-                  body: document.body?.textContent?.slice(0, 200) ?? null,
-                })).catch((reason: unknown) => `evaluation failed: ${String(reason)}`),
+                observedFrame
+                  .evaluate(() => ({
+                    origin: window.origin,
+                    url: location.href,
+                    contentType: document.contentType,
+                    readyState: document.readyState,
+                    nonce: document.querySelector("#ready")?.getAttribute("data-nonce") ?? null,
+                    scripts: document.scripts.length,
+                    body: document.body?.textContent?.slice(0, 200) ?? null,
+                  }))
+                  .catch((reason: unknown) => `evaluation failed: ${String(reason)}`),
                 sleep(2_000).then(() => "evaluation timed out"),
               ]);
-        const signals = recorder.requests().filter((request) =>
-          new URL(request.path, recorder.origin).pathname === "/frame-ready"
-        );
+        const signals = recorder
+          .requests()
+          .filter((request) => new URL(request.path, recorder.origin).pathname === "/frame-ready");
         throw new Error(
-          `inline control emitted no matching signal; attributes=${JSON.stringify(attributes)}; document=${JSON.stringify(documentState)}; answer=${JSON.stringify(inlineAnswer)}; errors=${JSON.stringify(browserErrors)}; frames=${JSON.stringify(page.frames().map((entry) => entry.url()))}; signals=${JSON.stringify(signals)}`,
+          `inline control emitted no matching signal; attributes=${JSON.stringify(attributes)}; document=${JSON.stringify(documentState)}; headers=${JSON.stringify(inlineAnswer.headers())}; errors=${JSON.stringify(browserErrors)}; frames=${JSON.stringify(page.frames().map((entry) => entry.url()))}; signals=${JSON.stringify(signals)}`,
           { cause: error }
         );
       }
-      await expect(page.frameLocator('iframe[title="inline control"]').locator("#ready")).toHaveText(
-        "Dashboard ready"
-      );
+      await expect(
+        page.frameLocator('iframe[title="inline control"]').locator("#ready")
+      ).toHaveText("Dashboard ready");
       await sleep(2_000);
       expect(signalCount(attachmentNonce)).toBe(0);
       expect(signalCount(primaryNonce)).toBe(1);
       expect(signalCount(inlineNonce)).toBe(1);
       expect(downloads).toEqual(["dashboard.html", "rows.csv"]);
-      await page.locator('iframe[title="attachment control"]').evaluate((element) => element.remove());
-      await page.unroute(`**${versionAddress}`);
+      await page
+        .locator('iframe[title="attachment control"]')
+        .evaluate((element) => element.remove());
       stage(`attachment frame control observed: ${domObservation}`);
     });
   } finally {
@@ -471,9 +447,16 @@ test("a sandboxed page cannot see the parent's synthetic canaries @firefox @webk
     name: "sandbox-canary.html",
   });
   await withAlice(browser, async (page) => {
-    await page.context().addCookies([
-      { name: canaries.cookieName, value: canaries.cookieValue, url: baseUrl, sameSite: "Strict" },
-    ]);
+    await page
+      .context()
+      .addCookies([
+        {
+          name: canaries.cookieName,
+          value: canaries.cookieValue,
+          url: baseUrl,
+          sameSite: "Strict",
+        },
+      ]);
     await page.addInitScript((values) => {
       if (window.self !== window.top) return;
       localStorage.setItem(values.storageKey, values.storageValue);
@@ -484,11 +467,14 @@ test("a sandboxed page cannot see the parent's synthetic canaries @firefox @webk
       });
     }, canaries);
     await page.goto(filePage(issue.key, uploaded.artifact.slug));
-    const parentControl = await page.evaluate((values) => ({
-      cookie: document.cookie.split("; ").includes(`${values.cookieName}=${values.cookieValue}`),
-      storage: localStorage.getItem(values.storageKey),
-      marker: document.getElementById(values.parentMarkerId) !== null,
-    }), canaries);
+    const parentControl = await page.evaluate(
+      (values) => ({
+        cookie: document.cookie.split("; ").includes(`${values.cookieName}=${values.cookieValue}`),
+        storage: localStorage.getItem(values.storageKey),
+        marker: document.getElementById(values.parentMarkerId) !== null,
+      }),
+      canaries
+    );
     expect(parentControl).toEqual({ cookie: true, storage: canaries.storageValue, marker: true });
     await expect(page.locator('iframe[title="sandbox-canary.html"]')).toHaveAttribute(
       "sandbox",
@@ -961,9 +947,12 @@ test("an authorized reader opens a synthetic object-backed HTML file", async ({ 
   `);
   expect(metadata).toBe(`object|${digest}|${Buffer.byteLength(bytes, "utf8")}`);
 
-  const answer = await page.request.get(`/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/1/page`, {
-    headers: { "Sec-Fetch-Dest": "iframe" },
-  });
+  const answer = await page.request.get(
+    `/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/1/page`,
+    {
+      headers: { "Sec-Fetch-Dest": "iframe" },
+    }
+  );
   expect(answer.status()).toBe(200);
   expect(answer.headers()["content-disposition"]).toBe("inline");
   expect(answer.headers()["content-type"]).toBe("text/html");
@@ -975,7 +964,7 @@ test("an authorized reader opens a synthetic object-backed HTML file", async ({ 
   expect(await object.text()).toBe(bytes);
 
   await page.goto(filePage(issue.key, file.slug));
-  await expect(page.frameLocator('iframe[title="object-store-page.html"]').locator("#ready")).toHaveText(
-    "Object fixture ready"
-  );
+  await expect(
+    page.frameLocator('iframe[title="object-store-page.html"]').locator("#ready")
+  ).toHaveText("Object fixture ready");
 });
