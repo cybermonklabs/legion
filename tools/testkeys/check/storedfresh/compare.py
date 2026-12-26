@@ -75,21 +75,33 @@ def keys_of(path):
 
 
 def trace_of(path, commit):
-    """(packages type-checked, names opened, directories whose files were parsed). To analyse is to
-    parse or to type-check, so both count. A directory of the checkout is relative to its root."""
+    """(packages type-checked, names opened, directories whose files were parsed, files parsed by
+    bare name). To analyse is to parse or to type-check, so both count. A directory of the checkout
+    is relative to its root.
+
+    A parse line whose name holds no separator is one of the files the tool hashed, which it parses
+    by the name alone (internal/keys/load.go, (*pkgState).parse, over summary.File.Name): it names a
+    file of the package the run was given, and its directory is that package's. Such a line is
+    counted here and named in the row; it is never read as a directory of its own, which taking
+    os.path.dirname of it would make the empty string, a directory of no package and so one outside
+    every expected set."""
     text = read(path)
     if text is None:
         return None
-    checked, opens, parsed = {}, [], set()
+    checked, opens, parsed, bare = {}, [], set(), 0
     for line in text.splitlines():
         parts = line.split("\t")
         if parts[0] == "check" and len(parts) >= 3:
             checked.setdefault(plain(parts[1]), set()).add(parts[2])
         elif parts[0] == "parse" and len(parts) >= 2:
-            parsed.add(os.path.dirname(parts[1].split("/trees/%s/" % commit)[-1]))
+            name = parts[1].split("/trees/%s/" % commit)[-1]
+            if "/" in name:
+                parsed.add(os.path.dirname(name))
+            else:
+                bare += 1
         elif parts[0] == "open" and len(parts) >= 2:
             opens.append(parts[1])
-    return checked, opens, parsed
+    return checked, opens, parsed, bare
 
 
 def store_reads(opens, store):
@@ -451,6 +463,8 @@ for index, commit in enumerate(COMMITS):
                 bad.append("the read-nothing run did not type-check %d own package(s): %s" % (len(missed), missed[:5]))
             notes.append("kept type-checked %d (changed %d, changed+dependants %d); read-nothing type-checked %d (own %d)"
                          % (len(analysed), len(lower_plain), len(upper_plain), len(fresh_analysed), len(own)))
+            notes.append("files parsed by bare name, which are files of the package the run was "
+                         "given: kept %d, read-nothing %d" % (kept_trace[3], fresh_trace[3]))
 
         # ------------------------------------------------ the stored records each arm read
         if fresh_trace is not None:

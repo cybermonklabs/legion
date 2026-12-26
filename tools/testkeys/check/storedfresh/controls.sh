@@ -159,13 +159,27 @@ judge "$D/c2" >"$D/c2.verdict"
 sed -n '1,40p' "$D/c2.verdict"
 grep -q 'key(s) differ' "$D/c2.verdict"
 c2_differ=$?
-# These patterns must be the judge's own words. A pattern that matches nothing it can print makes
-# c2 "stay quiet" whatever happens, so each is checked against the judge's source first.
-violation='(type-checked|analysed) [0-9]+ package\(s\)( or directory\(ies\))? outside|read [0-9]+ stored record\(s\)'
-for pattern in 'key\(s\) differ' "$violation"; do
-	grep -qE "$pattern" <(grep -oE '"[^"]*(differ|outside|stored record)[^"]*"' "$here/compare.py" | tr -d '"' | sed 's/%d/0/g; s/%s//g') ||
+# These patterns must be the judge's own words, and each must name the arm whose work makes it a
+# failure: the judge prints "the kept run read N stored record(s)" as a note of every commit after
+# the first, and the kept run's reads are what the check is for, so only the read-nothing run's
+# reads are a violation. A pattern that matches nothing the judge can print makes c2 "stay quiet"
+# whatever happens, so each is checked against the judge's source by itself. Checking the
+# alternation as one pattern would let a sound alternative hide a broken one.
+violations=(
+	'the kept run analysed [0-9]+ package\(s\) or directory\(ies\) outside'
+	'the kept run did not type-check [0-9]+ changed package\(s\)'
+	'the read-nothing run read [0-9]+ stored record\(s\)'
+	'the read-nothing run did not type-check [0-9]+ own package\(s\)'
+)
+printable=$(grep -oE '"[^"]*"' "$here/compare.py" | tr -d '"' | sed 's/%d/0/g; s/%s//g')
+for pattern in 'key\(s\) differ' "${violations[@]}"; do
+	grep -qE "$pattern" <<<"$printable" ||
 		{ say "FATAL: no line compare.py can print matches /$pattern/, so c2 could not fail"; exit 70; }
 done
+violation=$(
+	IFS='|'
+	echo "${violations[*]}"
+)
 grep -qE "$violation" "$D/c2.verdict"
 c2_violation=$?
 if [ $c2_differ -ne 0 ] && [ $c2_violation -ne 0 ]; then

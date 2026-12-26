@@ -163,6 +163,18 @@ build "$W"
 printf 'parse\t/w/trees/%s/packages/envoy/other/b.go\n' "$C2" >>"$W/results/$C2/$SLUG.plain.kept.trace"
 expect "the kept run only parsed a package outside the changed ones" FAIL "outside the changed ones" "$W"
 
+# The tool parses the files it hashed by their base name alone, so a parse line with no separator
+# in it names a file of the package the run was given, not a directory of its own. Such a line is
+# counted and named; a parse under a real directory outside the changed set still fails the row,
+# and the second case shows both kinds in one trace.
+build "$W"
+printf 'parse\ta.go\nparse\tz.go\n' >>"$W/results/$C2/$SLUG.plain.kept.trace"
+expect "the kept run parsed files by bare name" PASS "bare name, which are files of the package the run was given: kept 2" "$W"
+
+build "$W"
+printf 'parse\ta.go\nparse\t/w/trees/%s/packages/envoy/other/b.go\n' "$C2" >>"$W/results/$C2/$SLUG.plain.kept.trace"
+expect "a bare name beside a parse under a directory outside the changed set" FAIL "outside the changed ones" "$W"
+
 build "$W"
 rm -f "$W/meta/$C1.$SLUG.plain.deps"
 expect "no package list at the commit before" INCOMPLETE "no go list -deps package list" "$W"
