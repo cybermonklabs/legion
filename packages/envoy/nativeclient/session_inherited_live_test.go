@@ -170,14 +170,6 @@ func inheritedInject(t *testing.T, r *liveRig, seq uint64, request string) {
 	}
 }
 
-// libs-v-protocol-go, predecessor mail cases, against the real catch-up service: P's two copies and
-// P0's copy too large to share P's page arrive through an initial tail before activation, or only
-// through a heartbeat tail after activation. The first answer covers P and names P0, the second
-// inherited read reports P's last copy, a later tail reports P0's, and the copies reach the host's
-// durable record in stream order while read_seq and mailbox_seq stay put. The same copy as a live
-// frame and as a frame of an ended request is dropped and counted. Catches: live predecessor
-// frames, missing progress, a library-written progress key, stopping at activation, a lost
-// continuation, and predecessor progress in read_seq.
 func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 	t.Parallel()
 	for _, late := range []bool{false, true} {
@@ -228,7 +220,22 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 				r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: inheritedP0, ContextID: inheritedContext(t, inheritedP0), SourceSeq: 43, Data: large}),
 			}
 			inheritedChain(chains, inheritedP, inheritedP0)
+			var ownTail uint64
 			if late {
+				live, _, _ := r.subjects()
+				r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
+				lost := proxy.WithholdServerMessage(live, "\r\n"+native.HeaderNatsTTL+": ")
+				mailboxes, err := r.operator.Stream(testwait.Context(t), native.MailboxStream)
+				if err != nil {
+					t.Fatal(err)
+				}
+				previous, err := mailboxes.GetMsg(testwait.Context(t), r.marker)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ownTail = r.writer.TermMarker(liveSession, r.ctx, native.MailboxPredecessor{Seq: r.marker, UnixMs: previous.Time.UnixMilli()})
+				testwait.Receive(t, "the own term marker's republish held", lost.Held())
+				lost.Drop()
 				r.clock.Advance(sessionPeriods.Heartbeat)
 			} else {
 				s = r.startWith([]string{proxy.URL()}, "inherited-"+t.Name(), func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.Host = host.run(nil) })
@@ -246,8 +253,20 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 				t.Fatalf("predecessor changed native cursors or activation: %+v (%v)", v, err)
 			}
 			inheritedNoNativeReceipts(t, r, tap)
+			beforeOwn := positionsWritten(t, tap.carried.all(), r.ctx)
+			var wantOwn native.NativePosition
+			if late {
+				if len(beforeOwn) == 0 {
+					t.Fatal("no native position before releasing the own read")
+				}
+				wantOwn = beforeOwn[len(beforeOwn)-1]
+				wantOwn.MailboxSeq, wantOwn.ReadSeq, wantOwn.Outcome = ownTail, ownTail, native.OutcomeAccounted
+			}
 			own.Release()
-			r.awaitView(s, "own read complete", func(v nativeclient.ContextView) bool { return !v.Reading })
+			v = r.awaitView(s, "own read complete", func(v nativeclient.ContextView) bool { return !v.Reading })
+			if late && (v.ReadSeq != ownTail || v.MailboxSeq != ownTail || v.SourceSeq != 1 || v.SourceStreamID != "source-stream" || !v.Activated) {
+				t.Fatalf("own term marker %d changed more than the native cursors: %+v", ownTail, v)
+			}
 			inheritedTailReports(t, r, tap, inheritedP0, seqs[2])
 			if got := inheritedProgress(t, r, inheritedP).Progress; got != seqs[1] {
 				t.Fatalf("P progress %d, want %d", got, seqs[1])
@@ -259,7 +278,20 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 			if len(host.shown.all()) != 3 || len(r.deadLetters()) != 0 {
 				t.Fatalf("live/outside-pending predecessor reached host or intake: %+v; %+v", host.shown.all(), r.deadLetters())
 			}
-			inheritedNoNativeReceipts(t, r, tap)
+			if late {
+				r.flushed(s)
+				written := positionsWritten(t, tap.carried.all(), r.ctx)[len(beforeOwn):]
+				if len(written) != 1 || written[0] != wantOwn {
+					t.Fatalf("native writes after releasing the own read %+v, want only the own term marker's accounted transition %+v", written, wantOwn)
+				}
+				for _, msg := range messagesOf(tap.carried.all(), true) {
+					if strings.HasPrefix(msg.subject, "$KV."+native.PositionsBucket+".p.") {
+						t.Fatalf("library wrote predecessor progress key %s", msg.subject)
+					}
+				}
+			} else {
+				inheritedNoNativeReceipts(t, r, tap)
+			}
 		})
 	}
 }

@@ -186,28 +186,29 @@ func (h *heldBack) Handle(ctx context.Context, c nativeclient.Copy) (nativeclien
 	return h.standIn.Handle(ctx, c)
 }
 
-// go-v-role-retention, a hold's ordered role read on real NATS: two role messages, copies 20 and
-// 30, are stored after the handled position 10 and before the holding context's live subscription,
-// and no later message comes. The first run holds at a pair the context did not hold; the second at
-// a newer pair than the one it holds, with the messages stored after the older pair's read ended;
-// the third from a scope change's new context while the old context, not yet retired, holds the
-// mailbox at the same pair and has role copy 15 of it with the host, which answers it only after
-// the new context's hold. In each run the host gets both messages once, in stored order, from the
-// holding context, their receipts commit, and the same hold again sends no role read. In the third
-// the hold is taken at once, the old context sends receipt 15 once the host answers, the new
-// context sends no role read before that receipt commits, and the old context retires only after
-// it. Catches: a library that reads a mailbox only when a live frame waits or a frame was
-// discarded, reads from the tail, ends a hold's read after its first page, reads at a first hold
-// but not at a newer pair, refuses or drops the new context's hold, starts the new context's read
-// before the old context hands over, retires the old context first, or reads again at a held pair.
 func TestGoVRoleRetentionEachHoldReadsItsMailboxFromTheHandledPosition(t *testing.T) {
 	t.Parallel()
 	t.Run("a first hold", func(t *testing.T) {
 		t.Parallel()
-		r := startHolding(t, nil, nil, roleCopy(10, 0), roleCopy(20, 10), roleCopy(30, 20))
-		r.view(r.s, "the context's start read ended", func(v nativeclient.ContextView) bool {
+		var ownTail uint64
+		r := startHolding(t, nil, func(r *roleLive) nativeclient.Host {
+			mailboxes, err := r.operator.Stream(testwait.Context(t), native.MailboxStream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			previous, err := mailboxes.GetMsg(testwait.Context(t), r.marker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ownTail = r.writer.TermMarker(liveSession, r.ctx, native.MailboxPredecessor{Seq: r.marker, UnixMs: previous.Time.UnixMilli()})
+			return r.host.run(nil)
+		}, roleCopy(10, 0), roleCopy(20, 10), roleCopy(30, 20))
+		v := r.view(r.s, "the context's start read ended", func(v nativeclient.ContextView) bool {
 			return v.Subscribed && v.Held != "" && !v.Reading
 		})
+		if ownTail <= 30 || v.ReadSeq != ownTail {
+			t.Fatalf("the start read reached %d, want the own term marker %d above role copy 30", v.ReadSeq, ownTail)
+		}
 		r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, r.svc.live)
 		r.holdsAndReads(liveHeldRole(1, 7, 10))
 	})
@@ -223,9 +224,26 @@ func TestGoVRoleRetentionEachHoldReadsItsMailboxFromTheHandledPosition(t *testin
 		}
 		r.storeRoles(roleCopy(20, 10), roleCopy(30, 20))
 		r.view(r.s, "the start read ended", func(v nativeclient.ContextView) bool { return v.Subscribed && v.Held != "" && !v.Reading })
+		live, _, _ := r.subjects()
+		r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
+		lost := r.proxy.WithholdServerMessage(live, "\r\n"+native.HeaderNatsTTL+": ")
+		mailboxes, err := r.operator.Stream(testwait.Context(t), native.MailboxStream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		previous, err := mailboxes.GetMsg(testwait.Context(t), r.marker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownTail := r.writer.TermMarker(liveSession, r.ctx, native.MailboxPredecessor{Seq: r.marker, UnixMs: previous.Time.UnixMilli()})
+		testwait.Receive(t, "the own term marker's republish held", lost.Held())
+		lost.Drop()
+		if ownTail <= 30 {
+			t.Fatalf("own term marker %d is not above role copy 30", ownTail)
+		}
 		r.settled()
 		r.clock.Advance(sessionPeriods.Heartbeat)
-		r.view(r.s, "the heartbeat's tail check and its read to the tail 30", func(v nativeclient.ContextView) bool { return v.ReadSeq >= 30 && !v.Reading })
+		r.view(r.s, "the heartbeat's read reaches the own term marker", func(v nativeclient.ContextView) bool { return v.ReadSeq == ownTail && !v.Reading })
 		r.svc.set(func(svc *roleService) { svc.epoch = 8 })
 		r.holdsAndReads(liveHeldRole(1, 8, 10))
 	})
@@ -239,6 +257,23 @@ func TestGoVRoleRetentionEachHoldReadsItsMailboxFromTheHandledPosition(t *testin
 			return back
 		}, items...)
 		testwait.Receive(t, "the old context's role copy 15 with the host", back.held)
+		live, _, _ := r.subjects()
+		r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
+		lost := r.proxy.WithholdServerMessage(live, "\r\n"+native.HeaderNatsTTL+": ")
+		mailboxes, err := r.operator.Stream(testwait.Context(t), native.MailboxStream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		previous, err := mailboxes.GetMsg(testwait.Context(t), r.marker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownTail := r.writer.TermMarker(liveSession, r.ctx, native.MailboxPredecessor{Seq: r.marker, UnixMs: previous.Time.UnixMilli()})
+		testwait.Receive(t, "the own term marker's republish held", lost.Held())
+		lost.Drop()
+		if ownTail <= 30 {
+			t.Fatalf("own term marker %d is not above role copy 30", ownTail)
+		}
 		o, n := r.ctx, contextOf(t, "DOCS", "INFRA")
 		nr := *r.liveRig
 		nr.ctx = n
