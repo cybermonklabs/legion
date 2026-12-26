@@ -76,6 +76,7 @@ The three share one module, which pins their dependency versions, and one image;
   Protection-only maintenance preserves role-holder claims and daemon proof.
   Retained comment invalidations and queued old search vectors keep source facts captured before deletion, independently of their output protection columns.
   Document revisions become deployment-owned only after an actual artifact deletion records that identity; an unknown source remains incomplete and counted.
+  Revision maintenance observes actual deletion events before invalidating dependent rows, regardless of deletion order within a statement.
   Deferred session-pair and coverage maintenance creates no placeholder for an absent issue, while preserving its concurrent-writer serialization.
 
 - Going keeps the complete recorded source identities for its current-reader replay check; row filtering cannot silently remove a denied source from that decision.

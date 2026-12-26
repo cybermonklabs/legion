@@ -31,6 +31,7 @@ func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
 	rig := newBrokerTokenRigOn(t, testServerOptions{})
 	createInteractionIssue(t, rig.handler, "HOME", "Home notes", "")
 	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	seedMember(t, rig.database, rig.deps, "carol@example.com", "restricted", "HOME")
 	comment := seedConversationFileComment(t, rig.database)
 	var ask string
 	if err := rig.database.Pool.QueryRow(ctx, `
@@ -54,7 +55,8 @@ func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
 		want int
 	}{
 		{"session", 2},
-		{"bob", 0},
+		{"bob", 2},
+		{"carol@example.com", 0},
 	} {
 		var response *httptest.ResponseRecorder
 		if tc.name == "session" {

@@ -1,3 +1,7 @@
+drop trigger artifacts_question_document_removal_begin on public.artifacts;
+drop trigger artifacts_question_document_removal_proof on public.artifacts;
+drop trigger artifacts_question_document_removal_finish on public.artifacts;
+drop function public.question_document_removal_proof();
 create or replace function artifacts_question_revisions() returns trigger language plpgsql as $$
 begin
   if tg_op = 'INSERT' then

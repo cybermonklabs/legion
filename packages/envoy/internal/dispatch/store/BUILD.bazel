@@ -113,7 +113,6 @@ go_test(
     tags = ["cpu:3"],  # keep
     tools = [
         "jq",
-        "postgresql",
         "postgresql_server",
     ],  # keep
     deps = [
