@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -322,6 +324,7 @@ func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
 	assert := func() {
 		t.Helper()
 		storetest.WithCoverageComparison(t, database, true, func(time.Time) {
+			requireCoverageWriterLocks(t, database, true, true)
 			gate, err := upkeep.ReadGate(ctx, database.Pool)
 			if err != nil || !gate.On {
 				t.Fatalf("the stopped-upkeep comparison needs the upkeep coverage path: gate=%+v, %v", gate, err)
@@ -347,6 +350,7 @@ func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
 				}
 			}
 		})
+		requireCoverageWriterLocks(t, database, true, false)
 	}
 	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"COV","name":"Coverage"}`, http.StatusCreated)
 	created := process.call(t, http.MethodPost, "/api/v1/issues",
@@ -390,6 +394,7 @@ func TestTheCoverageRoutesReadTheHeldEpochAndReleaseIt(t *testing.T) {
 	oracles := readCoverageOracles(t)
 	var held time.Time
 	storetest.WithCoverageComparison(t, database, false, func(epoch time.Time) {
+		requireCoverageWriterLocks(t, database, false, true)
 		gate, err := upkeep.ReadGate(t.Context(), database.Pool)
 		if err != nil || gate.On {
 			t.Fatalf("the held-epoch comparison needs the kept coverage path: gate=%+v, %v", gate, err)
@@ -430,13 +435,44 @@ func TestTheCoverageRoutesReadTheHeldEpochAndReleaseIt(t *testing.T) {
 		and (select at is null from test_coverage_clock.epoch where id) and now() > $1`, held).Scan(&realClock); err != nil || !realClock {
 		t.Fatalf("released comparison did not restore real PostgreSQL time: real=%t, %v", realClock, err)
 	}
-	tx, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	requireCoverageWriterLocks(t, database, false, false)
+}
+
+func requireCoverageWriterLocks(t *testing.T, database *store.Store, upkeep, blocked bool) {
+	t.Helper()
+	tables := []string{
+		"artifact_version_forms", "artifact_versions", "artifacts", "check_results", "components",
+		"embeddings", "handoffs", "issues", "route_roster", "search_upkeep_state",
+		"server_process_excerpts_owed_by_document", "server_process_keyword_spec_vectors",
+		"server_process_search_upkeep", "server_processes",
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(t.Context(), `lock table issues, embeddings, search_coverage_counts in row exclusive mode nowait`); err != nil {
-		t.Fatalf("released comparison still blocks coverage writers: %v", err)
+	if upkeep {
+		tables = append(tables, "embedding_queue", "search_upkeep_counts", "search_upkeep_issues",
+			"search_upkeep_mark_texts", "search_upkeep_marks", "search_upkeep_window_ages")
+	} else {
+		tables = append(tables, "embedding_issue_sources", "search_coverage_counts", "search_coverage_deltas",
+			"search_coverage_filled", "search_coverage_issues")
+	}
+	for _, table := range tables {
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatalf("begin a separate coverage writer for %s: %v", table, err)
+		}
+		_, lockErr := tx.Exec(t.Context(), "lock table "+pgx.Identifier{"public", table}.Sanitize()+" in row exclusive mode nowait")
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = tx.Rollback(cleanup)
+		cancel()
+		if err != nil {
+			t.Fatalf("release the separate coverage writer for %s: %v", table, err)
+		}
+		if blocked {
+			var pgerr *pgconn.PgError
+			if !errors.As(lockErr, &pgerr) || pgerr.Code != "55P03" {
+				t.Errorf("coverage comparison did not exclude a writer: upkeep=%t table=%s error=%v; want SQLSTATE 55P03", upkeep, table, lockErr)
+			}
+		} else if lockErr != nil {
+			t.Errorf("released comparison still blocks a coverage writer: upkeep=%t table=%s error=%v", upkeep, table, lockErr)
+		}
 	}
 }
 
