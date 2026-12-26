@@ -123,6 +123,9 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 	var stops []PauseStopClaim
 	err = TransactScoped(ctx, s.pool, "pause", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		pause, stops = Pause{}, nil
+		if err := LockAdmission(ctx, tx); err != nil {
+			return err
+		}
 		standing, open, err := readOpenPause(ctx, tx, req.Project, "")
 		if err != nil {
 			return err
@@ -270,7 +273,7 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 		return Resumed{}, fmt.Errorf("resume %s: a resume needs its moment", req.Project)
 	}
 	var out Resumed
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactAdmission(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		out = Resumed{}
 		pause, open, err := readOpenPause(ctx, tx, req.Project, " for update")
 		if err != nil {

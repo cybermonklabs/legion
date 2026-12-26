@@ -15,6 +15,9 @@ import (
 )
 
 func (a *Admission) readmitRequest(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
+	if a.engine.NeedsTaskRootReopen(stored) && !intake.TaskRootReopened(ctx, stored.Key, o.Seq) {
+		return nil
+	}
 	route, err := a.engine.RouteRequest(ctx, tx, stored, request)
 	if err != nil {
 		return fmt.Errorf("route the request on %s: %w", stored.Key, err)
@@ -30,7 +33,7 @@ func (a *Admission) readmitRequest(ctx context.Context, tx pgx.Tx, stored record
 }
 
 func (a *Admission) readmitHanded(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
-	if stored.Phase == phase.Done {
+	if stored.Phase == phase.Done || a.engine.NeedsTaskRootReopen(stored) {
 		return a.readmitRequest(ctx, tx, stored, o, request)
 	}
 	return a.readmit(ctx, tx, stored, o, stored.CarriesRun())

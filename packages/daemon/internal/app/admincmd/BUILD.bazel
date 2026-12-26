@@ -9,6 +9,7 @@ go_library(
         "controller_dispatch_token.go",
         "merge_history_report.go",
         "probe_boot.go",
+        "task_workflow_rollback.go",
         "terminal.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/app/admincmd",

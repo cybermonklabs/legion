@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,14 +113,17 @@ func TestADismissedRequestLeavesWithTheAttestationWait(t *testing.T) {
 				r := rejoinedAtItsReviewer(t, "head-a", "head-a")
 				f, key := r.f, r.f.issue.Key
 				rejection := r.review(2, "head-a", "changes_requested", "Again.")
-				mustTake(t, "request 2 returns A", r.apply("review-2", rejection))
+				returnJoinedInputFromRetainedReview(t, r, rejection)
 				if got := tasksOf(t, f.pool, f.engine, key)["c"].StepWait; got != record.StepWaitAttestation {
 					t.Fatalf("setup: C waits %q; want attestation", got)
 				}
 				if dismiss {
 					dismissal := rejection
 					dismissal.State = "dismissed"
-					r.apply("dismiss-2", dismissal)
+					mustTake(t, "the dismissal observation", r.apply("dismiss-2", dismissal))
+					if pull := storedPullRequest(t, f.pool, dismissal.Repo, dismissal.Number); pull == nil || !slices.Contains(pull.DismissedReviewIDs, dismissal.ID) {
+						t.Fatalf("the dismissal of review %d was not recorded: %+v", dismissal.ID, pull)
+					}
 				}
 				switch exit {
 				case "stop", "stop and release":
@@ -130,7 +134,8 @@ func TestADismissedRequestLeavesWithTheAttestationWait(t *testing.T) {
 					mustTake(t, "the owner stops A", r.apply("stop-a", ownersStop(t, f.issue, "a")))
 					i := issueOf(t, f.pool, f.engine, key)
 					mustTake(t, "a person's todo", r.apply("todo", intake.DispatchIssue{Key: key, ResolvedRepo: f.pulls["c"].Repo,
-						Seq: i.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: i.Title, Rank: i.Rank}))
+						Seq: i.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: i.Title, Rank: i.Rank,
+						PersonActor: "a-person", StatusChanged: true}))
 					if c := tasksOf(t, f.pool, f.engine, key)["c"]; c.State == record.TaskStopped {
 						t.Fatalf("setup: the todo did not release C: %+v", c)
 					}

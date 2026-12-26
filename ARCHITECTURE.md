@@ -1,6 +1,6 @@
 # Legion architecture
 
-Legion runs coding agents on issues tracked in Dispatch and brings each one back as a pull request.
+Legion runs coding agents on issues tracked in Dispatch and delivers the tasks' changes in one or more pull requests.
 This file holds what the code cannot show for the repository as a whole: the design principles, the parts and why the work is split between them, what crosses between them, and how they are built and run.
 Each package under `packages/` has an `ARCHITECTURE.md` of its own, which answers the same questions inside that package.
 `AGENTS.md` says how to work in the code, and `README.md` describes each part for the people who use it.
@@ -40,20 +40,19 @@ A measurement outranks any line here.
 ## Components
 
 Legion has three parts, and each one writes its own kind of fact.
-The daemon decides: admission, the workflow, the issue record, process supervision and credentials.
+The daemon admits issues, reconciles ready tasks and supervises its agents.
 Envoy carries events and messages between sessions and holds no workflow policy.
-Dispatch records the issues, the specs, the asks and each decision a person makes.
+Dispatch records issues, selected plans, task custody, attempts, results, delivery and approvals.
 
 Each package below belongs to one part or is shared by several; its line names the package's own `ARCHITECTURE.md`.
 
 - `packages/daemon/ARCHITECTURE.md`: the Go daemon and the `legion` CLI.
-  Each issue tree has a root architect and each child issue its own, and the daemon starts the phase workers.
+  Each issue has its architect, and the daemon starts workers for ready tasks in the selected plan.
   They run in tmux panes or in Agent Sandbox pods: one pod per issue, and the project's controller has its own.
   Pure cores (`internal/core`) hold the rules they decide; they import only `internal/core`, read no clock or database and start no goroutine.
   One runner (`internal/corerun`) applies each event of a core once and commits its state and effects in one transaction; it holds no core's rules.
-  The workflow core reaches the engine through its adapter's own `Engine` interface (`internal/corerun/workflowcore`), and the engine takes its door to the core as a constructor argument, so the engine imports no adapter.
-  The composed step (`internal/core/daemon`) holds the one obligation table every core opens, closes and withdraws through, and times every obligation's points and notices.
-  Those points run as `core_point` outbox rows on a lane of their own, on the core's clock, so no start or notice delays them.
+  Reconciliation reads the issue's current facts from Dispatch and starts work under confirmed task custody.
+  Different issues reconcile independently. The daemon recovers its own launches from runtime records.
 
 - `packages/envoy/ARCHITECTURE.md`: the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image, with the Pulumi components that deploy them in its separate `infra/` module and its pinned AWS provider build.
 

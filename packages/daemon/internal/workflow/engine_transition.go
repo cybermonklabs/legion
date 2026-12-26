@@ -68,7 +68,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	}
 	movedBack := again || w.MovesBack(row)
 	if at == phase.Merging && movedBack {
-		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndReturn); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, w.Task, record.RetroEndReturn); err != nil {
 			return err
 		}
 	}

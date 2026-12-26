@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -154,7 +155,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		parentKey = strings.TrimSpace(*input.Parent)
 	}
 
-	var externalRepo, externalNumber string
+	var external issueCreationExternal
 	if input.External != "" {
 		// An import names its project in the body, as every other create does: Dispatch finds
 		// no project from a repository. The refusal comes before the scope check and before the
@@ -163,8 +164,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			writeError(w, r, apicode.InvalidIssue, "project is required when external is set")
 			return
 		}
-		var err error
-		externalRepo, externalNumber, err = externalRef(input.External)
+		external, err = parseIssueCreationExternal(input.External)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -232,25 +232,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	if input.External != "" {
-		existingKey, err := s.resolveIssueRef(r.Context(), input.External)
+		existingKey, err := s.resolveIssueRef(r.Context(), external.reference)
 		if err == nil {
-			var existingProject string
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-				select project_key from issues where key = $1
-			`, existingKey).Scan(&existingProject); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if existingProject != input.Project {
-				linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
-				if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
-					linked = "an issue of another project"
-				}
-				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
-					"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project))
-				return
-			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			s.answerExistingExternalCreate(w, r, input, external, existingKey, actor)
 			return
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -392,12 +376,34 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 
+	externalRepo, externalNumber := external.shorthand()
+	opening, err := s.prepareOpeningImport(r.Context(), input.Project, parentKey, repo, externalRepo, externalNumber)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if external.reference != "" {
+		if err := lockExternalIssueCreation(r.Context(), tx, external.reference); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		keys, err := issueRefKeysOn(r.Context(), tx, external.reference)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if len(keys) > 0 {
+			s.answerExternalCreateRace(w, r, tx, input, external, actor)
+			return
+		}
+	}
 	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
 	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
 	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
@@ -641,22 +647,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	if input.External != "" {
 		if _, err := tx.Exec(r.Context(), `
-			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')
-		`, key, externalURL(externalRepo, externalNumber)); err != nil {
+			insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)
+		`, key, external.link.URL, external.link.Kind); err != nil {
 			if !isUniqueViolation(err) {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if err := tx.Rollback(r.Context()); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			existingKey, err := s.resolveIssueRef(r.Context(), input.External)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			s.answerExternalCreateRace(w, r, tx, input, external, actor)
 			return
 		}
 	}
@@ -688,6 +685,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	payload.Forced = outcome.Forced
 	payload.P0Role = p0Role
+	if opening != nil && (issue.ResolvedRepo == nil || !strings.EqualFold(*issue.ResolvedRepo, opening.Repository)) {
+		opening.Kind = ""
+	}
+	payload.OpeningGitHubReference = opening
 	// The issue.created event and its stamp of the spec's new edges follow the spec's queued
 	// writes: the stamp needs the index's edges written, and the document's pending-settlement row
 	// comes before the event.
@@ -924,6 +925,7 @@ func (s *server) respondWithExistingExternalIssue(
 	existingKey string,
 	project string,
 	actor model.Actor,
+	opening *model.OpeningGitHubReference,
 ) {
 	adviceReadTx, err := s.begin(r.Context())
 	if err != nil {
@@ -944,12 +946,37 @@ func (s *server) respondWithExistingExternalIssue(
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var verified model.Event
+	if opening != nil && existing.ResolvedRepo != nil && strings.EqualFold(*existing.ResolvedRepo, opening.Repository) {
+		current, err := workflowstore.ReadOpeningGitHubReference(r.Context(), adviceReadTx, existingKey, existing.ResolvedRepo)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if current != nil && current.Kind == "" && current.Number == opening.Number && strings.EqualFold(current.Repository, opening.Repository) {
+			payload, err := newIssueEventPayload(r.Context(), adviceReadTx, existing, model.ReferenceChanges{}, []string{"opening_github_reference"})
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			payload.OpeningGitHubReference = opening
+			verified, err = s.appendEvent(r.Context(), adviceReadTx, issueOwner(existingKey).event("issue.updated", actor, payload))
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+	}
 	advice := s.writeAdvice(
 		r.Context(), adviceReadTx, routeName(r.Context()), existingKey, actor, adviceAsks{}, existingStatus, "", false,
 	)
 	if err := adviceReadTx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if verified.ID != 0 {
+		existing.LastSeq = verified.Seq
+		s.publish(r.Context(), verified)
 	}
 	suggestions := s.relatedCheckNotRun(r.Context(), relatedInput{
 		project: project,

@@ -1219,9 +1219,15 @@ func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 	childTodo := mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person")
 	childTodo.HandedOver = false
 	rootTodo := mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person")
-	entered := func(t *testing.T, pool *pgxpool.Pool) {
+	entered := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 		t.Helper()
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), record.RequesterPerson)
+		if !holdsSlot(t, pool, mnwChild) {
+			tickWithChildAdmissions(t, pool, admission, "mnw-current-child", childAdmissionFixture{mnwChild, mnwRoot, mnwSeq + 1})
+		}
+		if got := issue(t, pool, mnwChild); got.Status != "in_progress" || !holdsSlot(t, pool, mnwChild) || architectStarts(t, pool, mnwChild) != 1 {
+			t.Fatalf("the stranded child after its root reopened = %+v, want current work with one architect and its own slot", got)
+		}
 		if told := mnwCount(t, pool, mnwChild, "notice", "child-status"); told != 1 {
 			t.Fatalf("child-status notices of %s = %d, want one, the start of its change's first phase: a re-entry adds another", mnwChild, told)
 		}
@@ -1236,7 +1242,7 @@ func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 		}
 		mnwMoves(t, pool, admission, rootTodo)
 		tick(t, pool, admission, "mnw-stranded-pass")
-		entered(t, pool)
+		entered(t, pool, admission)
 	})
 	t.Run("the root's todo, then the child's", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -1244,7 +1250,7 @@ func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 		seed(t, pool)
 		mnwMoves(t, pool, admission, rootTodo, childTodo)
 		tick(t, pool, admission, "mnw-stranded-pass")
-		entered(t, pool)
+		entered(t, pool, admission)
 	})
 	t.Run("the boot listing alone shows the child's todo", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -1254,7 +1260,7 @@ func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 			LastSeq: mnwSeq + 1, ResolvedRepo: "acme/widgets"})
 		mnwMoves(t, pool, admission, rootTodo)
 		tick(t, pool, admission, "mnw-stranded-pass")
-		entered(t, pool)
+		entered(t, pool, admission)
 	})
 }
 

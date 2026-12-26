@@ -12,8 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -404,18 +406,51 @@ func (e dispatchEvent) daemonActor() bool {
 	return e.Actor.Kind == "session" && e.Actor.ID == dispatch.DaemonSession(e.IssueKey)
 }
 
-type issueCloseDisposition struct {
-	Disposition string `json:"disposition"`
-	RequestID   string `json:"request_id"`
-	Reason      string `json:"reason"`
-}
-
-func (e dispatchEvent) cancelledCloseSeq(status string, close issueCloseDisposition) int64 {
-	if e.Type == "issue.closed" && status == record.DoneStatus && close.Disposition == "cancelled" &&
-		close.RequestID != "" && strings.TrimSpace(close.Reason) != "" {
-		return e.Seq
+func (e dispatchEvent) foldedCloseSeq(status string, raw json.RawMessage) (int64, error) {
+	if e.Type != "issue.closed" || len(raw) == 0 {
+		return 0, nil
 	}
-	return 0
+	var close struct {
+		Disposition string          `json:"disposition"`
+		FoldedInto  json.RawMessage `json:"folded_into"`
+		Reason      json.RawMessage `json:"reason"`
+		Actor       dispatch.Actor  `json:"actor"`
+		RequestID   json.RawMessage `json:"request_id"`
+	}
+	if err := json.Unmarshal(raw, &close); err != nil {
+		return 0, fmt.Errorf("decode the close mark of Dispatch event %d: %w", e.Seq, err)
+	}
+	if close.Disposition != "cancelled" {
+		return 0, nil
+	}
+	malformed := fmt.Errorf("invalid cancelled close mark on Dispatch event %d", e.Seq)
+	if status != record.DoneStatus || e.Seq <= 0 || close.Actor.Kind != "session" || close.Actor.ID == "" {
+		return 0, malformed
+	}
+	fold := string(close.RequestID) == "null"
+	if fold && len(close.FoldedInto) == 0 && len(close.Reason) == 0 {
+		return e.Seq, nil
+	}
+	var reason string
+	if err := json.Unmarshal(close.Reason, &reason); err != nil || strings.TrimSpace(reason) == "" || strings.ContainsRune(reason, 0) {
+		return 0, malformed
+	}
+	if fold {
+		var target string
+		if err := json.Unmarshal(close.FoldedInto, &target); err != nil || !claim.IsIssueKey(target) || target == e.IssueKey {
+			return 0, malformed
+		}
+		return e.Seq, nil
+	}
+	var requestID string
+	if len(close.FoldedInto) != 0 || json.Unmarshal(close.RequestID, &requestID) != nil || len(requestID) != 36 {
+		return 0, malformed
+	}
+	id, err := uuid.Parse(requestID)
+	if err != nil || id.Version() < 1 || id.Version() > 8 || id.Variant() != uuid.RFC4122 {
+		return 0, malformed
+	}
+	return e.Seq, nil
 }
 
 type dispatchDecoded struct {
@@ -468,7 +503,8 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
 	"check.state_changed",
-	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
+	report.Event,
+	"result.recorded", "result.retracted", "result.superseded", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
 
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
@@ -493,8 +529,9 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			BlockedBy         []string                   `json:"blocked_by"`
 			Claim             json.RawMessage            `json:"claim"`
 			ExternalLinks     json.RawMessage            `json:"external_links"`
-			Close             issueCloseDisposition      `json:"close"`
 			CancelledCloseSeq int64                      `json:"cancelled_close_seq"`
+			ClosedAt          *time.Time                 `json:"closed_at"`
+			Close             json.RawMessage            `json:"close"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -524,18 +561,41 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		personActor := personOf(dispatch.Actor(event.Actor))
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
-		cancelled := issue.CancelledCloseSeq
+		closeSeq, err := event.foldedCloseSeq(issue.Status, issue.Close)
+		if err != nil {
+			return nil, err
+		}
+		var verifiedCloseAt *time.Time
+		if event.Type == "issue.closed" && issue.Status == record.DoneStatus && issue.ClosedAt != nil && !issue.ClosedAt.IsZero() {
+			var close struct {
+				Disposition string `json:"disposition"`
+				RequestID   string `json:"request_id"`
+			}
+			if json.Unmarshal(issue.Close, &close) == nil && close.Disposition == "verified" && uuid.Validate(close.RequestID) == nil {
+				verifiedCloseAt = issue.ClosedAt
+			}
+		}
+		cancelledCloseSeq := issue.CancelledCloseSeq
 		if event.Type == "issue.closed" {
-			cancelled = event.cancelledCloseSeq(issue.Status, issue.Close)
+			cancelledCloseSeq = closeSeq
 		}
 		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			StatusChanged: statusChanged(event.Type, issue.Changed), CancelledCloseSeq: cancelled}, nil
+			StatusChanged: statusChanged(event.Type, issue.Changed), VerifiedCloseAt: verifiedCloseAt, FoldedCloseSeq: closeSeq, CancelledCloseSeq: cancelledCloseSeq}, nil
 	}
 	switch event.Type {
+	case report.Event:
+		var wake report.Wake
+		if err := json.Unmarshal(event.Payload, &wake); err != nil {
+			return nil, fmt.Errorf("decode Dispatch report wake: %w", err)
+		}
+		if uuid.Validate(wake.Run) != nil || uuid.Validate(wake.Receipt) != nil {
+			return nil, errors.New("Dispatch report wake requires a run and receipt ID")
+		}
+		return DispatchReport{Issue: event.IssueKey, Run: wake.Run, Receipt: wake.Receipt}, nil
 	case "artifact.approved", "artifact.changes_requested":
 		var artifact struct {
 			ArtifactID     string          `json:"artifact_id"`
@@ -713,12 +773,14 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchClaim{Key: event.IssueKey, Seq: event.Seq, ClaimedBy: holder}, nil
 	case "check.state_changed":
 		return decodeCheckState(event)
-	case "result.recorded", "result.retracted":
+	case "result.recorded", "result.retracted", "result.superseded":
 		var result struct {
-			ResultID string `json:"result_id"`
-			Check    string `json:"check_block_id"`
-			Verdict  string `json:"verdict"`
-			Commit   string `json:"commit_sha"`
+			ResultID       string `json:"result_id"`
+			Check          string `json:"check_block_id"`
+			Verdict        string `json:"verdict"`
+			Commit         string `json:"commit_sha"`
+			CheckIssue     string `json:"check_issue"`
+			RecordingIssue string `json:"issue"`
 		}
 		if err := json.Unmarshal(event.Payload, &result); err != nil {
 			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
@@ -729,7 +791,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if result.Check == "" {
 			*unread = append(*unread, event.Type+" has no check_block_id")
 		}
-		changed := DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq, ResultID: result.ResultID, Check: result.Check, Commit: result.Commit}
+		changed := DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq, ResultID: result.ResultID, Check: result.Check, Commit: result.Commit,
+			CheckIssue: result.CheckIssue, RecordingIssue: result.RecordingIssue}
 		if event.Type == "result.recorded" {
 			if result.Verdict == "" {
 				*unread = append(*unread, "result.recorded has no verdict")

@@ -42,15 +42,14 @@ func LeftWorkflowForGood(status string) bool {
 	return status == DoneStatus || status == "triage" || status == "icebox"
 }
 
-const EndChildRule = "End a child with your own status write in Dispatch. " +
-	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
-	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
-	"For a fold, name the carrier in the reason: the issue that carries the work. " +
-	"Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+const EndChildRule = "The child's managing architect records a fold in Dispatch. " +
+	"From the current parent's proven session, run dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>'. " +
+	"The carrier is the issue that takes over the work. The fold leaves the child's check results and open defects as recorded. " +
+	"Before the fold, move each issue that is blocked_by the child onto the carrier: " +
 	"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
 	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
 	"Before done on a running child, have its worker push the work that the carrier needs. " +
-	"Done stops workers the close does not keep. " +
+	"A fold ends the child's remaining work. An ordinary close can keep workers. " +
 	"It keeps the agent and session of a retro it starts or finds open. " +
 	"A merged child's production-check worker is also kept. " +
 	"The pod stays while an agent it keeps still needs it. " +
@@ -325,35 +324,41 @@ func (p LinePart) String() string {
 }
 
 type LineEntry struct {
-	Issue     Issue
-	Kind      LineKind
-	Band      string
-	Priority  Priority
-	Part      LinePart
-	PartPlace int
-	Since     time.Time
-	Holds     bool
-	Waits     []string
-	WaitingOn string
+	Issue         Issue
+	Kind          LineKind
+	Band          string
+	Priority      Priority
+	Part          LinePart
+	PartPlace     int
+	Since         time.Time
+	Holds         bool
+	Waits         []string
+	WaitingOn     string
+	ReadyTaskWork bool
 }
 
 type LineFacts struct {
-	Lifecycles          map[string]treelifecycle.Lifecycle
-	Gates               map[string]TreeGate
-	Owed                map[string]OwedStart
-	OwedRows            []OwedStart
-	Parents             map[string]Issue
-	Roots               map[string]Issue
-	Now                 time.Time
-	RankState           RankState
-	RankCurrent         bool
-	RankRanked          int
-	RankRefresh         bool
-	RankReason          string
-	RankFallback        bool
-	Held                map[string][]string
-	ChildWaits          map[string]ChildWait
-	Waits               map[string]StartedWait
+	Lifecycles   map[string]treelifecycle.Lifecycle
+	Gates        map[string]TreeGate
+	Owed         map[string]OwedStart
+	OwedRows     []OwedStart
+	Parents      map[string]Issue
+	Roots        map[string]Issue
+	Now          time.Time
+	RankState    RankState
+	RankCurrent  bool
+	RankRanked   int
+	RankRefresh  bool
+	RankReason   string
+	RankFallback bool
+	Held         map[string][]string
+	ChildWaits   map[string]ChildWait
+	Waits        map[string]StartedWait
+	// An empty entry supplies no reason to release a slot. An absent entry uses legacy issue links.
+	TaskIssueWaits      map[string][]string
+	ReadyTaskWork       map[string]bool
+	StoppedIssues       map[string]bool
+	NativeTaskIssues    map[string]bool
 	DeclaredWaits       map[string]RunWait
 	DeclaredWaitReturns map[string]struct{}
 	Rule                SlotRule
@@ -363,11 +368,11 @@ type LineFacts struct {
 }
 
 func (f LineFacts) KeepsSlot(issue Issue) bool {
-	return f.Rule.KeepsSlot(issue)
+	return f.Rule.KeepsSlot(issue) || f.NativeTaskIssues[issue.Key] && InWorkflow(issue)
 }
 
 func (f LineFacts) NeedsSlot(issue, root Issue, live bool) bool {
-	return f.Rule.NeedsSlot(issue, root, live)
+	return !f.StoppedIssues[issue.Key] && live && !root.Lingers() && f.KeepsSlot(issue)
 }
 
 func (f LineFacts) InSlotlessPhase(issue Issue) bool {
@@ -722,7 +727,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		id    int64
 	}
 	var returned []timed
-	releasedForWait := make(map[string]struct{})
+	returnsBeforeFirstWork := make(map[string]struct{})
 	for _, issue := range issues {
 		if issue.Answered() {
 			_, holds := slotted[issue.Key]
@@ -751,9 +756,15 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			if marked {
 				at, id = *issue.ReleasedForWaitAt, 0
 			}
-			releasedForWait[issue.Key] = struct{}{}
+			returnsBeforeFirstWork[issue.Key] = struct{}{}
 			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineWaitingOnIssue,
 				Waits: wait.Issues, WaitingOn: wait.WaitingOn}, at: at, id: id})
+			continue
+		}
+		if !owes && facts.ReadyTaskWork[issue.Key] && !root.AwaitingPerson() &&
+			(issue.Key == issue.Tree || facts.Gates[issue.Tree].Open()) {
+			returnsBeforeFirstWork[issue.Key] = struct{}{}
+			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturning, ReadyTaskWork: true}, at: issue.MovedAt})
 			continue
 		}
 		if !owes {
@@ -781,7 +792,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		starting = append(starting, LineEntry{Issue: issue, Kind: LineQueuedRoot, Holds: holds})
 	}
 	for _, issue := range issues {
-		if _, waits := releasedForWait[issue.Key]; waits {
+		if _, returns := returnsBeforeFirstWork[issue.Key]; returns {
 			continue
 		}
 		_, waitingAsRoot := queuedKeys[issue.Key]

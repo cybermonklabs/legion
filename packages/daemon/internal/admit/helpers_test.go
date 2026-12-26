@@ -152,8 +152,7 @@ func applyDispatchClose(t *testing.T, pool *pgxpool.Pool, admission *Admission, 
 		}
 	}
 	if closes != 1 || recorded.Status == record.DoneStatus {
-		t.Fatalf("before Dispatch's close %s stands in %s at %s with %d close requests queued (outbox %+v), want one request and the status Dispatch showed kept",
-			key, recorded.Phase, recorded.Status, closes, rowsFor(effects(t, pool), key))
+		t.Fatalf("before Dispatch's close %s stands at %s with %d close requests queued, want one request and the status Dispatch showed kept", key, recorded.Status, closes)
 	}
 	apply(t, pool, admission, "dispatch-closed-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo, Seq: recorded.LastDispatchSeq + 1,
 		Type: "issue.closed", Status: record.DoneStatus, Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent),

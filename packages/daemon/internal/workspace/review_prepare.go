@@ -20,6 +20,19 @@ const (
 
 var errIncompleteReviewSnapshot = errors.New("incomplete review snapshot")
 
+type MissingReviewHead struct {
+	Head string
+	Err  error
+}
+
+func (e *MissingReviewHead) Error() string {
+	return fmt.Sprintf("the requested checkout revision %s is unavailable: %v", e.Head, e.Err)
+}
+
+func (e *MissingReviewHead) Unwrap() error { return e.Err }
+
+func (e *MissingReviewHead) CheckoutMismatchRevision() string { return e.Head }
+
 type ReviewOrigin struct {
 	URL        string
 	credential func() (remote, error)
@@ -68,8 +81,8 @@ func OriginWithHelper(url string) ReviewOrigin {
 }
 
 func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head string, origin ReviewOrigin) error {
-	format, ok := reviewFormatOf(base, head)
-	if !ok {
+	format, ok := reviewFormatOf(head)
+	if !ok || base != "" && !format.valid(base) {
 		return fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
 	}
 	store, err := openReviewObjectStore(ctx, run, dir, format)
@@ -93,8 +106,8 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 		}
 		origin.CAFile, _ = keptOriginCA(workspace.Clone)
 	}
-	format, ok := reviewFormatOf(base, head)
-	if !ok {
+	format, ok := reviewFormatOf(head)
+	if !ok || base != "" && !format.valid(base) {
 		return fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
 	}
 	store, err := openReviewObjectStore(ctx, run, dir, format)
@@ -106,14 +119,14 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 }
 
 func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin) error {
-	if !store.format.valid(base) || !store.format.valid(head) {
+	if !store.format.valid(head) || base != "" && !store.format.valid(base) {
 		return fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
 	}
 
 	ids := [2]string{base, head}
 	tips := ids[:]
-	if base == head {
-		tips = tips[:1]
+	if base == "" || base == head {
+		tips = ids[1:]
 	}
 	var missing [2]string
 	var have string
@@ -138,8 +151,24 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 			return err
 		}
 		if err := store.fetchAbsentCommits(ctx, origin, missing[:n], tip, 1); err != nil {
+			if slices.Contains(missing[:n], head) && (origin.IsZero() ||
+				strings.Contains(err.Error(), "not our ref "+head) || strings.Contains(err.Error(), "couldn't find remote ref "+head)) {
+				return &MissingReviewHead{Head: head, Err: err}
+			}
 			return fmt.Errorf("prepare review from %s to %s: %w", base, head, err)
 		}
+	}
+	if base == "" {
+		args := []string{"cat-file", "-e", head + "^{commit}"}
+		result, err := store.gitRun(ctx, store.objects, "", args...)
+		if err != nil || result.ExitCode == 0 {
+			return err
+		}
+		_, err = checkedResult(args, result, nil)
+		if result.ExitCode == 1 || strings.Contains(result.Stderr, "Not a valid object name "+head) {
+			return &MissingReviewHead{Head: head, Err: err}
+		}
+		return err
 	}
 
 	var repaired map[string]bool

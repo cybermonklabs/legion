@@ -18,12 +18,13 @@ import (
 )
 
 type planTask struct {
-	id     string
-	steps  []string
-	agents []claim.Agent
-	needs  []string
-	state  record.TaskState
-	place  record.TaskPlace
+	id           string
+	steps        []string
+	agents       []claim.Agent
+	needs        []string
+	state        record.TaskState
+	place        record.TaskPlace
+	doesNotMerge bool
 }
 
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
@@ -35,7 +36,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: task.state, Place: task.place})
+			Needs: task.needs, State: task.state, Place: task.place, DoesNotMerge: task.doesNotMerge})
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
@@ -171,12 +172,18 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		moved, err := engine.settleRound(ctx, tx, s, row, pulls, round{}, "the reviewer")
+		if outcome := engine.reviewRound(s.roundAt(), row, pulls).outcome; outcome != roundApproved {
+			t.Fatalf("the recorded review of A = %v, want approval", outcome)
+		}
+		ready, err := engine.approveAttestation(ctx, tx, s, row)
 		if err != nil {
 			return err
 		}
-		if !moved {
+		if !ready {
 			t.Fatal("A's approved last step did not pass")
+		}
+		if err := engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, ""); err != nil {
+			return err
 		}
 		stored, err := engine.store.Plan(ctx, tx, root.Key, root.Generation)
 		if err != nil {

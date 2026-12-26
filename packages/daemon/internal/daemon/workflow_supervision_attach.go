@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -58,8 +59,13 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.closeReadClock = w.clockNow
+	if w.taskIssues != nil {
+		runner.readAffectedIssue = w.readAffectedTaskIssue
+		runner.wakeFoldTasks = w.readAdmittedTask
+		runner.releaseOutsideForTeam = w.releaseExecutingTeamTasks
+	}
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
-	runner.requestClose, runner.closeState = w.requestClose, w.closeState
+	runner.requestClose = w.requestClose
 	if w.stateRun != "" {
 		runner.queueWorkerEvent = w.queueWorkerEvent
 	}
@@ -73,10 +79,22 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		w.virtualWorkspaceOf = pods.VirtualWorkspaceOf
 	}
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
-	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
+	publisher := supervision.plan.listener.publisher(supervision.cfg.EnvoyURL)
+	w.outbox = w.newOutbox(publisher,
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
+	w.outbox.reportSender = publisher.Send
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
+	w.completeReport = api.NewReportCompleter(api.Options{
+		Pool: w.pool, Record: w.records, Handlers: w.handlers,
+		Project: w.projectID, Completions: w.runner,
+		Tokens: w.apps, GitHubAPI: w.githubAPI, StreamPoint: w.streamAt, Log: w.log,
+		Stopping:          supervision.stopping,
+		RepositoryRenames: supervision.cfg.RepositoryRenames, Serving: w.repositories.serving,
+		HandoffCompleted: w.handoffCompleted, WorkingCopyArg: w.engine.WorkingCopyArg,
+	})
+	w.outbox.readRunReport = w.readRunReport
+	w.outbox.prepareReport = w.prepareReport
 	w.outbox.laneCount = supervision.plan.outboxLaneCount
 	w.outbox.coreClock = supervision.plan.clock
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
@@ -107,6 +125,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	}
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
+	supervision.supervisor.deps.RefreshHeld = w.noticeHeldRefresh
 	supervision.supervisor.OnDurableState(w.claimDurableState)
 	w.owedWorkerEvents = supervision.supervisor.writeOwedWorkerEvents
 	if w.pauses != nil {

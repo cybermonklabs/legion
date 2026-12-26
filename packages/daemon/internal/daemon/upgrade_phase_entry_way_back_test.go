@@ -27,7 +27,7 @@ const reviewedHeadMigration = 20261116234034
 var rolledBackMigrations = []string{
 	"_phase_entry.up.sql", "_phase_reviewed_head.up.sql", "_claim_session_agent.up.sql", "_task_held.up.sql",
 	"_step_runs.up.sql", "_plan_run_generation_bounds.up.sql", "_phase_handoff_report.up.sql",
-	"_core_runner.up.sql", "_no_round_count.up.sql", "_claim_suspension_removed.up.sql",
+	"_core_runner.up.sql", "_no_round_count.up.sql", "_task_retros.up.sql", "_claim_suspension_removed.up.sql",
 }
 
 func unrecordedMigrations(t *testing.T, pool *store.Pool) []string {
@@ -66,7 +66,7 @@ func headerWayBack(t *testing.T, version int) string {
 	return block
 }
 
-func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) {
+func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) int {
 	t.Helper()
 	ctx := context.Background()
 	allMigrations, err := migrations.All()
@@ -216,9 +216,10 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 		t.Fatalf("schema_version holds no row of %v after the recovery, want exactly the migrations whose ways back ran, %v: each way back deletes its own version row",
 			unrecorded, rolledBackMigrations)
 	}
+	return len(rolledBackMigrations)
 }
 
-func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workflowRuntime, root record.Issue) {
+func upgradeRollForwardRetainsTheNewClaimEntry(t *testing.T, st *store.Store, w *workflowRuntime, root record.Issue, removed int) {
 	t.Helper()
 	ctx := context.Background()
 	pool := st.Pool()
@@ -265,9 +266,9 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if err != nil {
 		t.Fatalf("roll forward onto the record the older daemon left: %v", err)
 	}
-	if unrecorded := unrecordedMigrations(t, pool); applied != len(rolledBackMigrations) || len(unrecorded) != 0 {
-		t.Fatalf("the roll-forward applied %d migrations and left %v unrecorded, want the %d rolled back, %v, run a second time and none left: each way back deletes its version row",
-			applied, unrecorded, len(rolledBackMigrations), rolledBackMigrations)
+	if unrecorded := unrecordedMigrations(t, pool); applied != removed || len(unrecorded) != 0 {
+		t.Fatalf("the roll-forward applied %d migrations and left %v unrecorded, want all %d rolled back migrations reapplied",
+			applied, unrecorded, removed)
 	}
 	var entry int64
 	var entryTask string
@@ -288,8 +289,8 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 		t.Fatalf("the claim of %s was given entry %d and served entry %d, want 0 and 0: it serves no token, so the fill counts it as holding none of that entry's work",
 			key, given, served)
 	}
-	if err := w.openUncountedRuns(ctx); err != nil {
-		t.Fatalf("open the uncounted runs of the rolled-forward record at boot: %v", err)
+	if owed, err := w.owesEntryWork(ctx); err != nil || owed {
+		t.Fatalf("the entry sweep gate over the rolled-forward positional tester = %t, %v, want no work to enqueue", owed, err)
 	}
 
 	elsewhere := func() (n int) {
@@ -303,14 +304,8 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	before := elsewhere()
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Hour))
 	starts := sweptStarts(t, pool, key)
-	if len(starts) != 1 {
-		t.Fatalf("the sweep after the roll-forward sent %s %+v, want the one start of entry 1: a role whose task that daemon lost is what the re-arm exists to send again",
-			key, starts)
-	}
-	want := sweptStart{id: starts[0].id, role: claim.RoleTester, task: resumeTaskOf(t, pool, w.engine, key), entry: 1}
-	if starts[0] != want {
-		t.Fatalf("the start the sweep sent %s = %+v, want %+v: the record holds no task of that entry, so what is sent is the line the daemon composes for a worker already in its phase",
-			key, starts[0], want)
+	if len(starts) != 0 {
+		t.Fatalf("the sweep after the roll-forward sent %s %+v, want no positional start", key, starts)
 	}
 	if after := elsewhere(); after != before {
 		t.Fatalf("the sweep after the roll-forward wrote %d start rows elsewhere, want none beyond the %d standing: the recovery brought the assignment columns back empty, so the second fill passes over every shape of the first half and each stays level",

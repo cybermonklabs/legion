@@ -78,6 +78,7 @@ var IndexPasses = map[string]string{
 	"docs/ask_blocks.go#createAskBlock":                        "the ask block the settlement opens and the document that holds it",
 	"docs/new_document.go#QueueNewArtifact":                    "the document the write creates, the node the store holds at its address, and the event its caller appends",
 	"api/messages.go#createStoredMessage":                      "the message the request stores and the event it appended",
+	"api/task_dependent_notices.go#appendTaskNoticeMessages":   "the task transition, report or cancellation notice its caller supplies and the event that causes the notice",
 	"api/message_delivery.go#insertSessionReply":               "the session's reply the request stores and the event it appended",
 	"api/broadcasts.go#writeBroadcast":                         "each copy the broadcast stores and the event it appended for it",
 	"api/reasoning_write.go#writeReasoningNodes":               "the request's nodes and tuples, its credential, the project of the issue it names and the state of each node it writes under",

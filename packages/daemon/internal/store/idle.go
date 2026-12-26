@@ -21,7 +21,7 @@ import (
 type builtSQL string
 
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
-	"merge_queue_removal", "conflict_confirm", "pull_request_link_read", "pull_request_branch_read", "agent_message"}
+	"merge_queue_removal", "conflict_confirm", "pull_request_link_read", "pull_request_branch_read", "agent_message", "report_return"}
 
 var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
 	and not (` + slotWaitingStart + `)
@@ -36,7 +36,7 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
 		and c.state not in ('queued', 'failed'))`
 
-var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
+var retroHoldsPod = builtSQL(`(exists (select 1 from retro_lifecycles rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
 	or (i.key = i.tree and ` + pods.RetroWakeHoldsSQL("i.key", "now()") + `))`)
 
 const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)`

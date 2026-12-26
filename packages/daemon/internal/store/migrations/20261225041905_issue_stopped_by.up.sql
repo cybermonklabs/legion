@@ -1,0 +1,24 @@
+-- 20261225041905_issue_stopped_by.up.sql — which stop holds an issue (record.Issue.StoppedBy).
+--
+-- A person's backlog, icebox or triage of a running issue, or the removal of its legion label,
+-- stops the issue and each open issue beneath it. An issue the stop reaches
+-- beneath the stopped one keeps its Dispatch status, so its status cannot say that its work is
+-- stopped. stopped_by holds the key of the issue whose stop left it: the workflow writes it on each
+-- open issue a stop reaches, also one that waits for its tree at done with Dispatch status todo,
+-- and clears it when a person or the project's controller moves that issue's own status. Until
+-- then the root's resume does not re-enter it, a done root's linger does not hand it over, and an
+-- architect's rerun does not run it again. An empty stop source means no stop holds that issue.
+-- A database upgraded first through 20261225183748 already has this column. Keep its values.
+--
+-- The release before this migration ignores the column but refuses a supervise payload that
+-- contains release. Run the way back with every daemon of the database stopped. Keep the column
+-- and its stop sources for the next upgrade. Remove release only when no remaining stop migration
+-- supports it.
+--
+-- begin;
+-- update outbox set payload = payload - 'release'
+-- where kind = 'supervise' and payload ? 'release'
+--   and not exists (select from schema_version where version = 20261225183748);
+-- delete from schema_version where version = 20261225041905;
+-- commit;
+alter table issues add column if not exists stopped_by text not null default '';

@@ -280,7 +280,7 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 		fields.Assignee != nil ||
 		fields.waits.provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
 		fields.Advances != nil || fields.AdvancesRevision != nil ||
-		fields.Components != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
+		fields.Components != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren || fields.FoldedInto != nil || fields.FoldReason != nil {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
 	input := statusChangeInput{
@@ -753,6 +753,10 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var gates []issueDesignGate
 	if body.DesignGates != nil {
+		if body.FoldedInto != nil || body.FoldReason != nil {
+			s.writeHandlerError(w, r, errorf(apicode.InvalidIssue, "a fold cannot also write design_gates"))
+			return
+		}
 		valid, err := validDesignGates(r, *body.DesignGates)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1089,8 +1093,7 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, unchanged); !ok {
 		return
 	}
-	result, err := scanCheckResult(s.deps.Store.Pool.QueryRow(r.Context(),
-		`select `+checkResultColumns+` from check_results where id = $1`, id))
+	result, err := scanCheckResult(s.deps.Store.Pool.QueryRow(r.Context(), checkResultSelect+` where id = $1`, id))
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the retracted result %s: %w", id, err))
 		return
@@ -1285,6 +1288,11 @@ func (s *server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 	}
 	body := v2Body[planRecordInput](r)
 	s.putIssuePlanFrom(w, r, body, func(stored workflowstore.Plan) bool {
+		if stored.Document != nil && stored.TaskForm() && slices.ContainsFunc(stored.Tasks, func(task workflowstore.PlanTask) bool {
+			return task.Text == ""
+		}) {
+			return false
+		}
 		return putChangesNothing(body, planHeld(body, stored), noSetterRecorded, "")
 	})
 }
@@ -1300,6 +1308,9 @@ func planHeld(sent planRecordInput, stored workflowstore.Plan) planRecordInput {
 	if sent.PlanGroup != "" {
 		held.PlanGroup = stored.Group
 	}
+	if sent.ProductionCheckRole != nil {
+		held.ProductionCheckRole = &stored.ProductionCheckRole
+	}
 	var document workflowstore.PlanDocument
 	if stored.Document != nil {
 		document = *stored.Document
@@ -1313,7 +1324,7 @@ func planHeld(sent planRecordInput, stored workflowstore.Plan) planRecordInput {
 	if sent.Tasks != nil {
 		held.Tasks = make([]planTaskInput, len(stored.Tasks))
 		for index, task := range stored.Tasks {
-			held.Tasks[index] = planTaskInput(task)
+			held.Tasks[index] = planTaskInputOf(task)
 		}
 	}
 	return held

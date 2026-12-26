@@ -298,6 +298,25 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 	return 0, time.Time{}, false
 }
 
+func (r *outbox) waitForEarlierNotice(row record.OutboxRow, tree treeSnapshot, architect claim.Token, runs func(claim.Token) bool) error {
+	if earlier, due, held := earlierNoticeFor(tree, architect, runs); earlier != 0 {
+		if held {
+			estimate := r.catchUps.estimate(earlier)
+			if !estimate.After(r.now()) {
+				estimate = r.now().Add(parkedWakeBound)
+			}
+			return r.parkedWait(estimate, fmt.Sprintf("%s's notice row %d waits behind its catch-up, row %d, which the wake pacing holds",
+				architect, row.ID, earlier))
+		}
+		if now := r.now().UTC(); due.After(now) {
+			return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
+				architect, row.ID, earlier, due.Format(time.RFC3339)))
+		}
+		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
+	}
+	return nil
+}
+
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
 	if notice.Kind == record.CoreObligationOwnerNotice {
 		ownerProject, ok := notice.Claim.Project()
@@ -307,10 +326,26 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 		}
 		return notice.Claim, nil
 	}
-	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice {
+	if notice.Kind == record.ClosedCheckFailedNotice && issue.Phase == phase.Done && issue.Parent != nil {
+		active := activeNoticeArchitect(tree, runs)
+		owner, err := record.OwningAncestorArchitect(project, tree, issue, active)
+		if err != nil || owner != "" && active(owner) {
+			return owner, err
+		}
+	}
+	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
+		notice.Kind == record.RefreshHeldNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
+}
+
+func activeNoticeArchitect(tree map[string]record.Issue, runs func(claim.Token) bool) func(claim.Token) bool {
+	return func(token claim.Token) bool {
+		key, _ := token.IssueKey()
+		ancestor, ok := tree[key]
+		return ok && record.InWorkflow(ancestor) && runs(token)
+	}
 }
 
 func holdsRole(held supervise.ClaimView) bool {

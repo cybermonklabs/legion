@@ -177,7 +177,6 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	}
 
 	tester := workerSpec(t)
-	tester.ReviewHead, tester.ReviewBase = head, base
 	env = environment(tester)
 	if env["LEGION_WORKSPACE"] != located.Dir {
 		t.Errorf("the tester's LEGION_WORKSPACE = %q, want the issue's workspace %s", env["LEGION_WORKSPACE"], located.Dir)
@@ -233,7 +232,10 @@ func TestOnlyAReviewRoleIsToldItsRecordedCommits(t *testing.T) {
 			t.Fatal(err)
 		}
 		spec := testSpec(t, token, role, testTree)
-		spec.ReviewHead, spec.ReviewBase = head, base
+		reviewsRecordedHead := role == claim.RoleReviewer
+		if reviewsRecordedHead {
+			spec.ReviewHead, spec.ReviewBase = head, base
+		}
 		spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase(role, nil)}
 		env := map[string]string{}
 		for _, entry := range r.mainEnvironment(launchOf(t, r, spec)) {
@@ -243,7 +245,7 @@ func TestOnlyAReviewRoleIsToldItsRecordedCommits(t *testing.T) {
 		if err != nil || env["LEGION_WORKSPACE"] != shared {
 			t.Fatalf("%s's workspace = %s, %v, want the issue's workspace %s", role, env["LEGION_WORKSPACE"], err, shared)
 		}
-		if deployment.ReviewsRecordedHead(role, nil) {
+		if reviewsRecordedHead {
 			if env[workspace.ReviewHeadEnv] != head || env[workspace.ReviewBaseEnv] != base {
 				t.Errorf("%s is told %s=%q and %s=%q, want the recorded head %s and base %s, as the reviewer is",
 					role, workspace.ReviewHeadEnv, env[workspace.ReviewHeadEnv], workspace.ReviewBaseEnv, env[workspace.ReviewBaseEnv], head, base)
@@ -281,12 +283,14 @@ func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 	t.Parallel()
 	const head, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
 	for _, tc := range []struct {
-		name    string
-		planned plan.Type
-		told    bool
+		name     string
+		planned  plan.Type
+		recorded bool
+		told     bool
 	}{
 		{name: "a role of type review of the plan", planned: plan.TypeReview, told: true},
 		{name: "a role of type testing of the plan", planned: plan.TypeTesting},
+		{name: "a testing role whose launch spec supplies recorded commits", planned: plan.TypeTesting, recorded: true, told: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -299,7 +303,10 @@ func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 				t.Fatal(err)
 			}
 			spec := testSpec(t, token, "critic", testTree)
-			spec.PlanRole, spec.ReviewHead, spec.ReviewBase = true, head, base
+			spec.PlanRole = true
+			if tc.planned == plan.TypeReview || tc.recorded {
+				spec.ReviewHead, spec.ReviewBase = head, base
+			}
 			spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase("critic", &critic)}
 			g.spawn(spec)
 			env := startEnv(lastStart(t, g, token))
@@ -312,7 +319,7 @@ func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 			}
 			for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv} {
 				if value, told := env[name]; told {
-					t.Errorf("the critic is told %s=%q, which a review role alone is told", name, value)
+					t.Errorf("the unbound tester is told %s=%q without a recorded head", name, value)
 				}
 			}
 		})
@@ -406,7 +413,7 @@ func TestAReviewRolesRecordedCommitsCountInItsStartFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 	writer := testSpec(t, token, "critic", testTree)
-	writer.PlanRole, writer.ReviewHead, writer.ReviewBase = true, head, base
+	writer.PlanRole = true
 	writer.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: true}
 	small, err := r.prepare(writer)
 	if err != nil {
@@ -421,6 +428,7 @@ func TestAReviewRolesRecordedCommitsCountInItsStartFrame(t *testing.T) {
 		t.Fatalf("prepare of the critic that commits in its phase, its start frame %d bytes: %v, want it launched", shimwire.MaxFrameBytes, err)
 	}
 	reviewer := writer
+	reviewer.ReviewHead, reviewer.ReviewBase = head, base
 	reviewer.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: false}
 	_, err = r.prepare(reviewer)
 	var refused *runtime.PromptTooLarge

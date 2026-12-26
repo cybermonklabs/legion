@@ -100,6 +100,14 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
   carryResult: (client) => client.carryResult("DSP-1", carry),
   dryRunCarryResult: (client) => client.dryRunCarryResult("DSP-1", carry),
+  reportWorkflowRun: (client) =>
+    client.reportWorkflowRun("DSP-1", "00000000-0000-4000-8000-000000000001", {
+      launch: 1,
+      binding_id: "00000000-0000-4000-8000-000000000002",
+      summary: "Tests pass.",
+      verdict: "pass",
+      body: "{}",
+    }),
   issueResults: (client) => client.issueResults("DSP-1", undefined, AT),
   retractResult: (client) =>
     client.retractResult("result-1", { reason: "The run read a stale build.", actor }),

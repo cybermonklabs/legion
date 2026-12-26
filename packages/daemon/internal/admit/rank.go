@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type rankReads struct {
@@ -95,6 +96,7 @@ func (a *Admission) askRank(ctx context.Context, ask intake.RankAsk) {
 func rankAskOf(project string, j *passJudgement) intake.RankAsk {
 	ask := intake.RankAsk{Project: project, Holding: holderKeys(record.OwnSlots(j.issues, j.slots)), Waiting: j.slotWaiters()}
 	for _, entry := range j.line {
+		ask.RecheckTaskAdmission = ask.RecheckTaskAdmission || entry.ReadyTaskWork
 		if entry.Part == record.PartReturned {
 			ask.Returned = append(ask.Returned, entry.Issue.Key)
 		} else {
@@ -240,6 +242,9 @@ func (a *operation) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.
 			return a.observeRank(ctx, tx, inputs...)
 		}
 	case intake.RankExpired:
+		if err := store.LockAdmission(ctx, tx); err != nil {
+			return err
+		}
 		state, err := a.store.RankState(ctx, tx, a.project)
 		if err != nil {
 			return err
@@ -252,6 +257,9 @@ func (a *operation) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.
 }
 
 func (a *operation) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankInput) error {
+	if err := store.LockAdmission(ctx, tx); err != nil {
+		return err
+	}
 	r := &a.rank
 	r.mu.Lock()
 	if r.outstanding.ID != 0 {
@@ -328,7 +336,9 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 		if err := a.putRankState(ctx, tx, record.RankState{Decision: answer}); err != nil {
 			return false, err
 		}
+		a.rankedStarting = ask.Starting
 	}
+	a.rankNeedsTaskRead = ask.RecheckTaskAdmission && (answer != nil && stale == "" || refused == record.RankReasonNoRoute)
 	serial := r.serial()
 	afterCommit(ctx, func() {
 		r.mu.Lock()

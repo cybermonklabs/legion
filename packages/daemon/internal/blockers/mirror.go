@@ -27,7 +27,7 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.DispatchIssue:
 		observed := intake.IssueStatus{Key: fact.Key, Project: m.project, Status: fact.Status, Blockers: fact.Blockers,
 			Seq: fact.Seq, ClaimedBy: fact.ClaimedBy, ClaimKnown: fact.ClaimKnown, Parent: fact.Parent, Labels: fact.Labels, Rank: fact.Rank,
-			CancelledCloseSeq: fact.CancelledCloseSeq}
+			CancelledCloseSeq: max(fact.CancelledCloseSeq, fact.FoldedCloseSeq)}
 		reading := readingOf(observed)
 		reading.Applied = true
 		if err := m.put(ctx, tx, reading); err != nil {

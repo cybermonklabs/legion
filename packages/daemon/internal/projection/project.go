@@ -329,7 +329,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
 		} else {
 			var merging, verifying string
-			var merges, mergingRead, verifies, verifyingRead bool
+			var mergingRead, verifies, verifyingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
@@ -349,10 +349,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				}
 				if view.Tasks[i].MergeWait != nil {
 					if !mergingRead {
-						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
+						if candidates := (&record.StoredPlan{Tasks: tasks}).MergingTasks(); len(candidates) == 1 {
+							merging = candidates[0]
+						}
 						mergingRead = true
 					}
-					if merges && task.Task == merging {
+					if merging != "" && task.Task == merging {
 						view.MergeWait = view.Tasks[i].MergeWait
 					}
 				}

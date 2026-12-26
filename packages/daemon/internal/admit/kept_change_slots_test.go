@@ -216,6 +216,9 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 
 	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+3, "person"))
 	ksTick(t, pool, admission, "ks-tick-3")
+	if !holdsSlot(t, pool, mnwChild) {
+		tickWithChildAdmissions(t, pool, admission, "ks-current-child", childAdmissionFixture{mnwChild, mnwRoot, mnwSeq + 1})
+	}
 	got := issue(t, pool, mnwChild)
 	live, lingers = ksTree(t, pool, admission)
 	slot := holdsSlot(t, pool, mnwChild)
@@ -223,19 +226,15 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 	t.Logf("after the label comes back and the next tick: %s in %s (%s) at generation %d, change %d; tree live %t, lingers %t; slot %t, starts %v",
 		mnwChild, got.Phase, got.Status, got.Generation, got.NextChange, live, lingers, slot, ksDescribe(starts))
 	worker := slices.ContainsFunc(starts, func(s ksStart) bool {
-		return s.issue == mnwChild && s.start.Phase == got.Phase && s.start.Task != "" && s.start.NeedsSlot
-	})
-	stray := slices.ContainsFunc(starts, func(s ksStart) bool {
-		return s.issue == mnwChild && s.start.Role != claim.RoleArchitect && (s.start.Task == "" || !s.start.NeedsSlot)
+		return s.issue == mnwChild && s.start.Role != claim.RoleArchitect
 	})
 	rootStart := slices.ContainsFunc(starts, func(s ksStart) bool { return s.issue == mnwRoot })
 	if !live || lingers || !rootStart {
 		t.Fatalf("the tree of %s once its label is back is live %t, lingers %t, with starts %v; want it live, its promotion's start on %s "+
 			"among the starts read", mnwRoot, live, lingers, ksDescribe(starts), mnwRoot)
 	}
-	if got.Generation != 2 || got.Phase == phase.Admitted || !slot || !worker || stray {
-		t.Fatalf("%s once its tree runs = %s at generation %d, holding a slot %t, starts %v; want its first phase started on a slot, its "+
-			"worker's start waiting for that slot, and no other start but an architect's", mnwChild, got.Phase, got.Generation, slot,
-			ksDescribe(starts))
+	if got.Generation != 2 || got.Status != "in_progress" || !slot || architectStarts(t, pool, mnwChild) != 1 || worker {
+		t.Fatalf("%s once its tree runs = %s at generation %d, holding a slot %t, starts %v; want it active with its own slot and one architect",
+			mnwChild, got.Status, got.Generation, slot, ksDescribe(starts))
 	}
 }

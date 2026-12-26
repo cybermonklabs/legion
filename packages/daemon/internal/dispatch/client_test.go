@@ -296,6 +296,42 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 	}
 }
 
+func TestFoldCloseSequenceUsesTheCommittedCloseReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wire map[string]any
+		seq  int64
+		bad  bool
+	}{
+		{"cancelled", map[string]any{"state": "closed", "revision": 4, "disposition": "cancelled", "close_sequence": 3}, 3, false},
+		{"ordinary", map[string]any{"state": "closed", "revision": 4, "disposition": "ordinary"}, 0, false},
+		{"reopened", map[string]any{"state": "open", "revision": 4, "disposition": nil}, 0, false},
+		{"future sequence", map[string]any{"state": "closed", "revision": 4, "disposition": "cancelled", "close_sequence": 5}, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertBearer(t, r)
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/LEGION-8/close" {
+					t.Errorf("request = %s %s, want GET /api/v2/issues/LEGION-8/close", r.Method, r.URL.Path)
+				}
+				writeJSON(t, w, tc.wire)
+			}))
+			defer server.Close()
+			seq, revision, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).
+				FoldCloseSequence(t.Context(), "LEGION-8")
+			if tc.bad {
+				if err == nil {
+					t.Fatal("accepted a close sequence from after the receipt's revision")
+				}
+				return
+			}
+			if err != nil || seq != tc.seq || revision != 4 {
+				t.Fatalf("fold sequence %d, revision %d, error %v, want %d, 4, nil", seq, revision, err, tc.seq)
+			}
+		})
+	}
+}
+
 func TestBlockerEvidenceRequiresGenerationObserved(t *testing.T) {
 	t.Parallel()
 	const clearTime = "2026-01-02T01:20:03.123456Z"

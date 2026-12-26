@@ -196,7 +196,7 @@ func TestAReviewDeliveredAfterALaterOneKeepsTheLaterState(t *testing.T) {
 		olderID int64
 		olderAt time.Time
 	}{
-		{"earlier timestamp wins over a larger ID", 13, submitted.Add(-time.Hour)},
+		{"earlier timestamp loses despite a larger ID", 13, submitted.Add(-time.Hour)},
 		{"lower ID breaks a timestamp tie", 11, submitted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,8 +205,12 @@ func TestAReviewDeliveredAfterALaterOneKeepsTheLaterState(t *testing.T) {
 			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			apply("newest-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
 				CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
-			if got := pullRequestAt(t, pool); got.decision != "approved" {
-				t.Fatalf("after the newest review the round's decision is %q, want approved", got.decision)
+			pr := pullRequestsOf(t, pool, "LEGION-208")[42]
+			if pr.ReviewSeen.ID != 12 || !pr.ReviewSeen.SubmittedAt.Equal(submitted) {
+				t.Fatalf("the latest review observation = %+v, want review 12 at %s", pr.ReviewSeen, submitted)
+			}
+			if got := pullRequestAt(t, pool); got.decision != "" {
+				t.Fatalf("the GitHub approval set the round's decision to %q without a current task report", got.decision)
 			}
 			lateChangesNothing(t, pool, apply, "late-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: tc.olderID, SubmittedAt: tc.olderAt,
 				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
@@ -227,9 +231,8 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 			Author: "a-writer", AuthorCanWrite: true, Body: "rename the widget"}
 	}
 	for _, tc := range []struct {
-		name    string
-		review  intake.PullRequestReview
-		decides string
+		name   string
+		review intake.PullRequestReview
 	}{
 		{name: "a review-App approval whose record names the earlier entry",
 			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), before)},
@@ -237,11 +240,11 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 		{name: "a review-App changes request of the earlier entry whose record names another head",
 			review: app("changes_requested", "rename the widget", submittedAt(reviewClaim, headTwo, 1), before)},
 		{name: "a review-App approval of the earlier entry submitted after the raise",
-			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after), decides: "approved"},
+			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after)},
 		{name: "a review-App approval whose record names no entry",
-			review: app("approved", "ship it", reviewerSubmitted(headOne), before), decides: "approved"},
-		{name: "a person's changes request with no submission time", review: person(time.Time{}), decides: "changes_requested"},
-		{name: "a person's changes request submitted after the raise", review: person(after), decides: "changes_requested"},
+			review: app("approved", "ship it", reviewerSubmitted(headOne), before)},
+		{name: "a person's changes request with no submission time", review: person(time.Time{})},
+		{name: "a person's changes request submitted after the raise", review: person(after)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -250,19 +253,42 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 			seedEntry(t, pool, "LEGION-208", claim.RoleReviewer,
 				record.RunEntry{Entry: 2, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: sjawhar/legion#42."}, raised)
 			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			if tc.decides == "" {
-				lateChangesNothing(t, pool, apply, "late-review", tc.review)
-				if row := reviewerRow(t, pool); row.Decision != nil {
-					t.Fatalf("round 2's decision after the review of round 1 = %+v, want none", *row.Decision)
-				}
-				return
+			before := tablesText(t, pool, "issues", "phases", "step_starts", "pull_request_settled_heads", "production_checks", "outbox")
+			pullsBefore := pullsWithoutObservedReview(t, pool, tc.review.Repo, tc.review.Number)
+			pull := storedPullRequest(t, pool, tc.review.Repo, tc.review.Number)
+			if pull == nil || pull.ReviewSeen.ID != 0 {
+				t.Fatalf("the pull did not start with an empty review observation: %+v", pull)
 			}
 			apply("review", tc.review)
-			if row := reviewerRow(t, pool); row.Decision == nil || row.Decision.State != tc.decides {
-				t.Fatalf("round 2's decision = %+v, want the review's %s", row.Decision, tc.decides)
+			seen := storedPullRequest(t, pool, tc.review.Repo, tc.review.Number)
+			if seen == nil || seen.ReviewSeen.ID != tc.review.ID || !seen.ReviewSeen.SubmittedAt.Equal(tc.review.SubmittedAt) {
+				t.Fatalf("the observation did not retain review %d at %s: %+v", tc.review.ID, tc.review.SubmittedAt, seen)
+			}
+			if after := pullsWithoutObservedReview(t, pool, tc.review.Repo, tc.review.Number); after != pullsBefore {
+				t.Fatalf("the review changed the pull requests beyond recording the observation:\nbefore %s\nafter  %s", pullsBefore, after)
+			}
+			if after := tablesText(t, pool, "issues", "phases", "step_starts", "pull_request_settled_heads", "production_checks", "outbox"); after != before {
+				t.Fatalf("the review changed the current round or its queued effects without a Dispatch decision:\nbefore %s\nafter  %s", before, after)
 			}
 		})
 	}
+}
+
+func pullsWithoutObservedReview(t *testing.T, pool *pgxpool.Pool, repo string, number int) string {
+	t.Helper()
+	var rows string
+	if err := pool.QueryRow(t.Context(), `
+		select coalesce(json_agg(contents order by contents::text), '[]')::text
+		from (
+			select case when repo = $1 and number = $2
+				then to_jsonb(pr) - 'review_seen' - 'review_seen_at'
+				else to_jsonb(pr)
+			end as contents
+			from pull_requests pr
+		) pulls`, repo, number).Scan(&rows); err != nil {
+		t.Fatalf("read the pull request rows: %v", err)
+	}
+	return rows
 }
 
 func TestALateSettlementWithLowerRunsChangesNothing(t *testing.T) {

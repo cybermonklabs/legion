@@ -328,20 +328,6 @@ func (s projectRecords) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue s
 	return s.Store.DropStatusWrites(ctx, tx, issue)
 }
 
-func (s projectRecords) DropStatusWritesBesideClose(ctx context.Context, tx pgx.Tx, issue string) error {
-	if !s.ownsKey(record.OutboxKindDispatchStatus, issue) {
-		return nil
-	}
-	return s.Store.DropStatusWritesBesideClose(ctx, tx, issue)
-}
-
-func (s projectRecords) DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue string, kinds ...record.StatusRowKind) error {
-	if !s.ownsKey(record.OutboxKindDispatchStatus, issue) {
-		return nil
-	}
-	return s.Store.DropStatusWritesOfKinds(ctx, tx, issue, kinds...)
-}
-
 func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, forget record.KeptForget) ([]string, error) {
 	if !s.ownsKey(record.OutboxKindDesignGatesPublish, issue.Key) {
 		return nil, nil

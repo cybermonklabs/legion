@@ -1041,14 +1041,14 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 		return err
 	}
 	if view.wait.Done() {
-		waits, err := e.awaitsBoot(ctx, tx)
+		waits, err := e.closeReadPending(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
 		if !waits {
 			return e.closeOnChecks(ctx, tx, issue, view, withdrawn)
 		}
-		e.logOnCommit(ctx, "workflow: an issue in verifying whose close waits for nothing the store holds waits until the boot has taken the links of the running issues",
+		e.logOnCommit(ctx, "workflow: the issue's checks passed; its close still waits for the boot's links or a read of its pull request branches",
 			"issue", issue.Key, "tree", issue.Tree)
 		if len(withdrawn) == 0 {
 			return nil
@@ -1194,7 +1194,7 @@ func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) 
 
 func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
-	s, err := e.mergingScope(ctx, tx, issue)
+	s, err := e.verifyingScope(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
@@ -1202,20 +1202,9 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-	if err != nil {
-		return err
-	}
 	stored := e.waitOf(s.issue, view, old, now)
 	stored.Withdrawn = append(stored.Withdrawn, withdrawn...)
 	stored.Closed = &now
-	// The sequence of the last Dispatch event the record had applied when the close committed.
-	// A later applied event is a move this close did not know about, which record.ChildOpen reads
-	// as the child back in its work.
-	stored.ClosedAtSeq = s.issue.LastDispatchSeq
-	if lingers {
-		stored.ClosedInLinger = &now
-	}
 	if err := putStoredWait(&s.issue, stored); err != nil {
 		return err
 	}
@@ -1230,6 +1219,10 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, at)
 	}
 	e.logOnCommit(ctx, "workflow: a merged issue closes on the checks of its goal", "issue", issue.Key, "tree", issue.Tree, "generation", issue.Generation)
+	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	if err != nil {
+		return err
+	}
 	if lingers {
 		return e.closeLingeringMember(ctx, tx, s, row)
 	}
@@ -1251,6 +1244,24 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return err
 	}
 	return e.leaveClosed(ctx, tx, written, "Legion (the checks of its goal passed)")
+}
+
+func (e *Engine) verifyingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, error) {
+	rows, err := e.store.MergeRunPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return TaskScope{}, err
+	}
+	for _, pr := range rows {
+		if e.snapshotNames(issue, pr.Repo, pr.Number) {
+			return pullRequestScope(ctx, e.store, tx, issue, pr)
+		}
+	}
+	for _, pr := range rows {
+		if record.IssueMerged(&pr) && pr.Task != "" {
+			return pullRequestScope(ctx, e.store, tx, issue, pr)
+		}
+	}
+	return e.mergingScope(ctx, tx, issue)
 }
 
 func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
@@ -1275,10 +1286,7 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a lingering tree's member closed on its checks", "issue", issue.Key, "tree", issue.Tree, "status", issue.Status)
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return nil
-	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: fmt.Sprintf("%s is done", issue.Key)})
+	return nil
 }
 
 func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {
@@ -1441,7 +1449,7 @@ func waitedFor(issue record.Issue) []string {
 	return items
 }
 
-func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
+func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue, person string) error {
 	now := e.now()
 	members, err := e.treeMembers(ctx, tx, *issue)
 	if err != nil {
@@ -1454,11 +1462,11 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 			items = append(items, named)
 		}
 	}
-	ended, left, err := e.store.CloseDefectsAtClose(ctx, tx, issue.Key, fact.DispatchUser(), withdrawnAtClose(fact), now)
+	ended, left, err := e.store.CloseDefectsByPerson(ctx, tx, issue.Key, person, now)
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("%s closed %s before the checks of its goal closed it.", closerNamed(fact), issue.Key)
+	body := fmt.Sprintf("A person closed %s before the checks of its goal closed it.", issue.Key)
 	if len(items) > 0 {
 		body += " Its close waited for:" + bulleted(items)
 	}
@@ -1475,38 +1483,23 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 		return err
 	}
 	issue.NextChange = 0
-	e.logOnCommit(ctx, "workflow: a close past the checks of an issue's goal took it out of the workflow", "issue", issue.Key, "waited", items,
-		"closed_by", closerNamed(fact), "ended", ended, "requests_left_open", ids)
+	e.logOnCommit(ctx, "workflow: a person closed an issue whose close waited for its checks", "issue", issue.Key, "waited", items,
+		"person", person, "ended", ended, "requests_left_open", ids)
 	return e.WriteIssue(ctx, tx, *issue)
 }
 
-func (e *Engine) doneOnClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
-	ended, left, err := e.store.CloseDefectsAtClose(ctx, tx, issue.Key, fact.DispatchUser(), withdrawnAtClose(fact), e.now())
+func (e *Engine) doneOnClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, person string) error {
+	ended, left, err := e.store.CloseDefectsByPerson(ctx, tx, issue.Key, person, e.now())
 	if err != nil || len(ended) == 0 && len(left) == 0 {
 		return err
 	}
 	lines, ids := leftOpen(left)
-	e.logOnCommit(ctx, "workflow: a done on an issue at done ended the open reasons it may end", "issue", issue.Key, "closed_by", closerNamed(fact),
+	e.logOnCommit(ctx, "workflow: a done on an issue at done ended the open reasons it may end", "issue", issue.Key, "person", person,
 		"ended", ended, "requests_left_open", ids)
 	if len(left) == 0 {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: fmt.Sprintf("%s closed %s while a request for new work on it was open.", closerNamed(fact), issue.Key) + lines})
-}
-
-func closerNamed(fact intake.DispatchIssue) string {
-	if fact.DispatchUser() != "" {
-		return "A person"
-	}
-	named := movedBy(fact)
-	return strings.ToUpper(named[:1]) + named[1:]
-}
-
-func withdrawnAtClose(fact intake.DispatchIssue) string {
-	if fact.DispatchUser() != "" {
-		return record.DefectClosedByPerson
-	}
-	return record.DefectClosedOutOfWorkflow
+	return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: fmt.Sprintf("A person closed %s while a request for new work on it was open.", issue.Key) + lines})
 }
 
 func leftOpen(left []record.Defect) (string, []int64) {
@@ -1529,18 +1522,21 @@ func requestLeftOpen(request record.Defect) string {
 }
 
 func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	row, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
-	if err != nil || !record.IssueMerged(row) {
+	rows, err := e.store.MergeRunPullRequestRows(ctx, tx, issue.Key)
+	if err != nil || len(rows) == 0 {
 		return false, err
 	}
 	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return false, err
 	}
-	if ownMergeOfRun(row, issue, run) {
-		return true, nil
+	for i := range rows {
+		row := &rows[i]
+		if record.IssueMerged(row) && (ownMergeOfRun(row, issue, run) || e.snapshotNames(issue, row.Repo, row.Number)) {
+			return true, nil
+		}
 	}
-	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, row, nil), "the close of the issue") != nil, nil
+	return false, nil
 }
 
 func (e *Engine) verificationChanged(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {

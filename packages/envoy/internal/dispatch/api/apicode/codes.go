@@ -678,6 +678,12 @@ var (
 	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
 )
 
+var (
+	ResultSupersessionConflict  = v2Only("RESULT_SUPERSESSION_CONFLICT", http.StatusConflict)
+	ResultSupersessionForbidden = v2Only("RESULT_SUPERSESSION_FORBIDDEN", http.StatusForbidden)
+	ResultSupersessionInput     = v2Only("RESULT_SUPERSESSION_INPUT", http.StatusBadRequest)
+)
+
 // The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2
 // path, the hit a person opened from a search's answer in the command bar (the api package's
 // search_opened_hits.go). One row serves both versions, so both answer each code alike.
@@ -1018,6 +1024,7 @@ var (
 	RunReportMissing                 = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
 	RunReportConflict                = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
 	RunReportPullIdentityUnavailable = v2Only("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable)
+	WorkflowWaitMissing              = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound)
 
 	CloseInput           = v2Only("CLOSE_INPUT", http.StatusBadRequest)
 	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden)

@@ -220,6 +220,7 @@ type personHandoverRig struct {
 	logs             *syncBuffer
 	github           string
 	rt               *fake.Runtime
+	bootRuntime      *fake.Runtime
 	d                *daemon
 	owedPasses       *owedPassTimer
 	architects       map[string]rigArchitect
@@ -414,7 +415,10 @@ func (r *personHandoverRig) bootFor(fail *testing.T) {
 	fail.Helper()
 	t := r.t
 	t.Helper()
-	rt := fake.NewRuntime()
+	rt := r.bootRuntime
+	if rt == nil {
+		rt = fake.NewRuntime()
+	}
 	rt.InPod = true
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -256,8 +258,47 @@ func TestReopenCommentsDoNotNameIssuesOfAnotherProject(t *testing.T) {
 	child := other.fileIn(t, ruleUnlistedProject, "Private child", "done", parent)
 	setIssueStatus(t, other.handler, parent, "done")
 	seedExec(t, other.database, "make the child's project private", `update projects set visibility = 'private', owner = 'alice' where key = $1`, ruleUnlistedProject)
+	closedAt := latestIssueSeq(t, other.database, parent)
 	setIssueStatus(t, other.handler, child, "todo")
 	checkCrossProject(t, storedComments(t, other.database, parent), child)
+
+	wantStatus(t, "Bob cannot read the private child", dispatchRequest(t, other.handler, http.MethodGet,
+		"/api/v1/issues/"+child, nil, "bob"), http.StatusNotFound)
+	feed := fmt.Sprintf("/api/v1/issues/%s/events?after=%d", parent, closedAt)
+	owner := wantStatus(t, "read the parent feed as the child's project owner",
+		dispatchRequest(t, other.handler, http.MethodGet, feed, nil, "alice"), http.StatusOK)
+	if !strings.Contains(owner.Body.String(), `"type":"child.status"`) || !strings.Contains(owner.Body.String(), child) {
+		t.Fatalf("the authorized feed did not supply the private child status: %s", owner.Body)
+	}
+	readForHistory := func(caption, path string) *httptest.ResponseRecorder {
+		request := newDispatchRequest(t, http.MethodGet, path, nil, "bob")
+		request.Header.Set("Dispatch-Issue-History", "own")
+		answer := httptest.NewRecorder()
+		other.handler.ServeHTTP(answer, request)
+		return wantStatus(t, caption, answer, http.StatusOK)
+	}
+	public := readForHistory("read the parent feed without access to the child", feed)
+	if strings.Contains(public.Body.String(), child) || strings.Contains(public.Body.String(), `"type":"child.status"`) ||
+		!strings.Contains(public.Body.String(), `"id":"parent-status-rule"`) {
+		t.Fatalf("the public feed hid the repair or disclosed the private child: %s", public.Body)
+	}
+	through := fmt.Sprint(latestIssueSeq(t, other.database, parent))
+	if got := public.Header().Get("Dispatch-Issue-History"); got != through {
+		t.Fatalf("the public feed covers revision %q, want %s", got, through)
+	}
+	excluded := readForHistory("read the parent feed with explicit event exclusions", feed+"&exclude_types=issue.updated")
+	if excluded.Header().Get("Dispatch-Issue-History") != "" {
+		t.Fatal("an excluded parent status event cannot certify a complete issue history")
+	}
+	lost, err := other.database.Pool.Exec(t.Context(), `delete from events
+		where issue_key = $1 and type = 'issue.updated' and actor->>'id' = 'parent-status-rule' and seq > $2`, parent, closedAt)
+	if err != nil || lost.RowsAffected() != 1 {
+		t.Fatalf("remove one stored parent status event from the fixture: %v, changed %d", err, lost.RowsAffected())
+	}
+	incomplete := readForHistory("read the parent feed with an actual stored hole", feed)
+	if got := incomplete.Header().Get("Dispatch-Issue-History"); got != "" {
+		t.Fatalf("the feed certified missing parent history through %s", got)
+	}
 }
 
 func TestASecondStartRepairsNothing(t *testing.T) {

@@ -712,6 +712,10 @@ func TestTheTablesAreThePriorityShape(t *testing.T) {
 		if len(priority.columns) == 0 || len(priority.indexes) == 0 {
 			t.Fatalf("the schema holds no table %s to compare with", pair[0])
 		}
+		if pair[1] == "workflow_nodes" {
+			priority.indexes = append(priority.indexes,
+				"CREATE INDEX <table>_nodes_plan_dependencies ON public.<table>_nodes USING gin (attributes jsonb_path_ops) WHERE (kind = 'plan'::text)")
+		}
 		if !slices.Equal(workflow.columns, priority.columns) {
 			t.Errorf("%s carries the columns\n%v\nwant %s's\n%v", pair[1], workflow.columns, pair[0], priority.columns)
 		}

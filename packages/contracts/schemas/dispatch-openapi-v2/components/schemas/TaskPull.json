@@ -7,11 +7,20 @@
     "head": {
       "type": "string"
     },
+    "head_repository": {
+      "type": "string"
+    },
     "merge": {
       "type": "string"
     },
     "number": {
       "type": "integer"
+    },
+    "original_author": {
+      "type": "string"
+    },
+    "original_branch": {
+      "type": "string"
     },
     "protected": {
       "type": "boolean"

@@ -921,6 +921,32 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 	}
 }
 
+func TestAReviewAssignmentDoesNotReplaceASiblingTasksRunPullRequest(t *testing.T) {
+	t.Parallel()
+	const issue = "CAPTURE-1"
+	pool := isolatedOutboxPool(t)
+	seedTasks(t, pool, []string{"a", "b"}, "b",
+		openOn(86, "legion/CAPTURE-1", "head-a"),
+		openOn(87, "legion/CAPTURE-1.b", "head-b"))
+	writeRecords(t, pool, func(ctx context.Context, tx pgx.Tx, _ record.Store) error {
+		_, err := tx.Exec(ctx, `update plan_tasks set merges = task in ('a', 'b'), does_not_merge = task not in ('a', 'b')
+			where issue = $1 and generation = 1`, issue)
+		return err
+	})
+	token, err := claim.AgentToken("capture", issue, "reviewer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := readRuntime(pool, "", quietLogger())
+	if head, err := w.reviewHead(t.Context(), issue, claim.RoleReviewer, token); err != nil || head != "head-b" {
+		t.Fatalf("task b reviewer before assignment reads %q, %v, want head-b", head, err)
+	}
+	writeRecords(t, pool, assignReview(issue, 86, assignedHead))
+	if head, err := w.reviewHead(t.Context(), issue, claim.RoleReviewer, token); err != nil || head != "head-b" {
+		t.Fatalf("task b reviewer after the assignment of task a's #86 reads %q, %v, want head-b", head, err)
+	}
+}
+
 type commitsBetweenReads struct {
 	record.Store
 	t      *testing.T

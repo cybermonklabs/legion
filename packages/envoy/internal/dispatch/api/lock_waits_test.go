@@ -92,6 +92,9 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		})
 	}
 	sessionMoves := func(ctx context.Context, tx pgx.Tx) error { return lockSessionMoves(ctx, tx, "ses_lock_waits") }
+	externalCreate := func(ctx context.Context, tx pgx.Tx) error {
+		return lockExternalIssueCreation(ctx, tx, "acme/widgets#47")
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
 		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
@@ -109,6 +112,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},
 		{Name: "the caller's Inbox threads (lockInboxThreads)", Hold: threads, Wait: threads},
 		{Name: "a session's moves (lockSessionMoves)", Hold: sessionMoves, Wait: sessionMoves},
+		{Name: "a GitHub reference during issue creation (lockExternalIssueCreation)", Hold: externalCreate, Wait: externalCreate},
 		{
 			Name: "an issue's owner and the issues a PATCH names (lockIssueOwners)",
 			Hold: func(ctx context.Context, tx pgx.Tx) error {

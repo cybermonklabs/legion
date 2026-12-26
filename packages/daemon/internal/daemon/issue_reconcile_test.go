@@ -24,9 +24,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -571,6 +573,65 @@ func TestASlowLogReadDoesNotStarveTheReconcile(t *testing.T) {
 		t.Fatalf("%s after a pass whose log read outlasted the attempt bound = %+v, want Dispatch's backlog applied", reconcileRunning, got)
 	}
 	rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
+}
+
+func TestRepositoryLiveReadDoesNotBlockIssueReconciliation(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	rig.w.liveWake = make(chan struct{}, 1)
+	bounds := productionAppCalls()
+	bounds.attempt = 3 * taskCutoverObservation
+	rig.w.appCalls = &bounds
+	rig.w.taskIssues = &taskIssueQueue{}
+	refresh, stop := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		rig.w.refreshRepositories(pg.Worker(refresh, pg.ClassSupervise))
+	}()
+	defer func() {
+		stop()
+		testwait.Receive(t, "the repository and issue workers to stop", stopped)
+	}()
+	testwait.Eventually(t, "the repository refresher to finish startup", func() bool {
+		return len(loggedMessages(t, rig.logs.String(), "legion workflow prepared the repositories its records name")) != 0
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), bounds.attempt)
+	defer cancel()
+	holder, err := rig.w.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := treelock.HoldExclusiveForTests(ctx, holder, rig.w.pool.Project()); err != nil {
+		t.Fatal(err)
+	}
+	var pid int32
+	if err := holder.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+
+	rig.w.wakeLive()
+	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool {
+		var waiting bool
+		if err := rig.w.pool.QueryRow(ctx, `select exists (
+			select 1 from pg_locks where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))
+		)`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	}) {
+		t.Fatal("the repository live read did not reach the planted legacy barrier")
+	}
+	const updatedTitle = "Ready for the next admission slot"
+	rig.client.move(t, reconcileWaiting, "title", func(summary *dispatch.IssueSummary) { summary.Title = updatedTitle })
+	rig.w.wakeIssueReconcile(reconcileWaiting)
+	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool {
+		return readIssue(t, rig.w.pool, reconcileWaiting).Title == updatedTitle
+	}) {
+		t.Fatalf("the repository live read at the legacy barrier blocked the admission update of %s", reconcileWaiting)
+	}
 }
 
 func TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord(t *testing.T) {

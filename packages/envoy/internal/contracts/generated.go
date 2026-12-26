@@ -531,6 +531,7 @@ var DispatchEventTypes = []string{
 	"references.published",
 	"result.recorded",
 	"result.retracted",
+	"result.superseded",
 	"role.undelivered",
 	"settings.architecture_source.updated",
 	"settings.project_default_assignee.updated",
@@ -548,6 +549,8 @@ var DispatchEventTypes = []string{
 	"user_thread_state.updated",
 	"workflow.report.accepted",
 	"workflow.task.changed",
+	"workflow.wait.acknowledged",
+	"workflow.wait.declared",
 }
 
 // DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword

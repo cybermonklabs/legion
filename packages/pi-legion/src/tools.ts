@@ -84,6 +84,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   architect: [
     "register_gate",
     "register_plan",
+    "take_task",
     "stop_task",
     "release_children",
     "request_backward_move",
@@ -129,7 +130,8 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
 
 const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_gate: ["issue", "artifactId", "version", "step", "basis", "basisVersion", "reason"],
-  register_plan: ["issue", "artifactId", "version"],
+  register_plan: ["issue", "artifactId", "version", "cancellations", "transfers", "archives"],
+  take_task: ["issue", "task"],
   stop_task: ["issue", "task"],
   release_children: ["issues"],
   escalate: ["reason"],
@@ -479,6 +481,24 @@ function toolSchema(pi: PiApi): unknown {
       )
       .optional(),
     version: z.number().optional(),
+    cancellations: z
+      .array(z.object({ task: z.string(), reason: z.string() }))
+      .describe(
+        "The task names this plan version removes, each with the reason for its cancellation."
+      )
+      .optional(),
+    transfers: z
+      .array(z.object({ task: z.string(), binding: z.string() }))
+      .describe("The removed tasks to continue under new bindings in this task-form plan.")
+      .optional(),
+    archives: z
+      .array(
+        z.object({ task: z.string(), repository: z.string(), tag: z.string(), commit: z.string() })
+      )
+      .describe(
+        "The remote tags Dispatch verifies reach the retained commits in this task-form plan."
+      )
+      .optional(),
     step: z
       .enum(DESIGN_GATE_STEPS)
       .describe(
@@ -501,7 +521,7 @@ function toolSchema(pi: PiApi): unknown {
     task: z
       .string()
       .describe(
-        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off and request_backward_move take it too, naming the task of the plan the call is of: sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting"
+        "take_task's original task key or slug, or @plan for the issue's plan. stop_task takes the id of the plan_task block, or default for the project's default steps. sign_off and request_backward_move take it too, naming the task of the plan the call is of: sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting"
       )
       .optional(),
     to: phaseOp.to,
@@ -779,7 +799,7 @@ export function createLegionTool(deps: {
   readonly env?: PhaseOpRuntime["env"];
   readonly handoffReport: PhaseOpRuntime["handoffReport"];
   readonly branchHead: PhaseOpRuntime["branchHead"];
-  readonly dispatch: () => Promise<DispatchClient | undefined>;
+  readonly dispatch: (sessionID?: string) => Promise<DispatchClient | undefined>;
   readonly restartClock?: Pick<DaemonRestartRetry, "now" | "sleep">;
 }): RegisteredTool {
   const {
@@ -827,6 +847,9 @@ export function createLegionTool(deps: {
         "restart queues one notice. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
+        "When this version removes a task, give its task name and reason in cancellations to record that decision. " +
+        "For a task-form plan, transfers name each removed task and the new binding that continues it. " +
+        "Archives name the task, repository, remote tag and retained commit for Dispatch to verify. " +
         "Its `steps` lists the roles in execution order: built-in step roles, roles its `plan_role` blocks define, or roles a file " +
         "`.legion/roles/<role>.md` of the issue's repository defines. " +
         "Each role appears once per task. A role block's id is its name, `type` its type, `model` its model and text its prompt. " +
@@ -834,7 +857,7 @@ export function createLegionTool(deps: {
         "An earlier version that reads the block only reads a stored one. " +
         "Each `tester`, `reviewer` or `acceptance:owner` step follows the built-in `implementer`, which opens its pull request. " +
         "If a task has no implementation step but needs a pull request, add `implementer` before the first step that needs it and assign only preparation. " +
-        "The task that merges and any task that joins several inputs include the built-in `implementer`. " +
+        "Each task that merges separately and each task that joins several inputs includes the built-in `implementer`. " +
         "A task with no needs or with any implementation step also includes an `implementer`. Other implementation roles come before it. " +
         "A non-merging task with one input may omit the implementer if its steps need no pull request. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
@@ -844,21 +867,22 @@ export function createLegionTool(deps: {
         "takes a numbered name such as implementer-2. A step keeps its stored name when its agent belongs to that step's role, " +
         "unless another configured role reserves that name. Otherwise it uses the step role's own claim. " +
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
-        "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
-        "passes its own steps. Its implementer merges the needed revisions. That pass is not an attestation permitting merge. Independent tasks " +
-        "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
-        "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
-        "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
-        "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
-        "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
+        "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task waits for a needed task's " +
+        "separate merge, unless its own step attests that input before the merge. Its implementer joins any needed work that does not merge separately. " +
+        "Passing an input's own steps is not an attestation permitting merge. Independent tasks can run together and merge as each finishes. " +
+        'Set `merges="true"` for a separate merge and `merges="false"` to opt out. Without that choice, a top-level task with work to merge ' +
+        "merges separately if no other task needs it. Each task that merges has its own retro. " +
+        "A task with no explicit steps runs the project's default steps. Give the plan before the issue's work starts: a root's before its design " +
+        "gate opens, a child's before release_children releases it. A later version can change a running task's text or whether it merges separately " +
+        "without restarting its current step. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, removal of a task with " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, removal of a task with " +
         "implementation work (its own branch, a pull request in any state or a run of it, or work an earlier run of the issue left under its id " +
-        "and did not merge: a step run, its branch and an open pull request there), which needs a recorded disposition that this release cannot take, so keep that task in the plan, " +
-        "and a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
+        "and did not merge: a step run, its branch and an open pull request there), which needs a recorded disposition, " +
+        "and a change to a running task beyond its text or merge choice, or to a role its steps name: stop that task with stop_task first. " +
         "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +
@@ -873,6 +897,8 @@ export function createLegionTool(deps: {
         "An issue whose experiment's group runs the project's default steps takes only a version that changes just the text of its " +
         "running task default. Legion refuses every other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and " +
         "the same plan given again gets the same answer. " +
+        "take_task (issue, task) asks your team to take one ready task on another issue. Give its source issue key and task key or slug, or @plan for the plan. " +
+        "A successful take returns the source issue, canonical task key and Dispatch attempt. The task and its result stay on the source issue. " +
         "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the task is " +
         "held until a later plan version changes it or replaces a task with no implementation work, or a person sets its held root todo. Neither restarts " +
         "the task while a task of the issue verifies or the stopped task still needs a model the deployment no longer lists. " +
@@ -910,16 +936,16 @@ export function createLegionTool(deps: {
         "For issues beneath it still in the workflow, follow these steps. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
-        "The daemon takes the owning architect's done, backlog, icebox or triage on a child as it takes a person's move. " +
-        "End a child with your own status write in Dispatch. " +
-        "Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
-        "dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
-        "For a fold, name the carrier in the reason: the issue that carries the work. " +
-        "Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+        "The child's managing architect records a fold in Dispatch. " +
+        "The carrier is the issue that takes over the work. The fold leaves the child's check results and open defects as recorded. " +
+        "Before the fold, move each issue that is blocked_by the child onto the carrier: " +
         "dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
         "Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
         "Before done on a running child, have its worker push the work that the carrier needs. " +
-        "Done stops workers the close does not keep. " +
+        "Before the first fold, read the child's last_seq with dispatch api --path /api/v1/issues/<child>. " +
+        "From the current parent's proven session, run dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>. " +
+        "If the reply is lost, repeat the same command with the original sequence. " +
+        "A fold ends the child's remaining work. An ordinary close can keep workers. " +
         "It keeps the agent and session of a retro it starts or finds open. " +
         "A merged child's production-check worker is also kept. " +
         "The pod stays while an agent it keeps still needs it. " +
@@ -1198,6 +1224,7 @@ export function createLegionTool(deps: {
               build: BUILD,
               handoffReport,
               branchHead,
+              dispatch: () => dispatch(active.sessionID),
               restart,
               onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
               ...(deps.env === undefined ? {} : { env: deps.env }),
@@ -1386,6 +1413,11 @@ export function createLegionTool(deps: {
             if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
               throw new Error("register_plan requires a positive integer version");
             }
+            const cancellations = LegionPlanRegisterRequest.shape.cancellations.parse(
+              parameters.cancellations
+            );
+            const transfers = LegionPlanRegisterRequest.shape.transfers.parse(parameters.transfers);
+            const archives = LegionPlanRegisterRequest.shape.archives.parse(parameters.archives);
             const artifactId = await documentIdOf("register_plan", dispatch, issue, reference);
             const taken = await retryWhileDaemonRestarts(
               "register_plan",
@@ -1395,10 +1427,25 @@ export function createLegionTool(deps: {
                   issue,
                   artifactId,
                   version,
+                  ...(cancellations === undefined ? {} : { cancellations }),
+                  ...(transfers === undefined ? {} : { transfers }),
+                  ...(archives === undefined ? {} : { archives }),
                 }),
               restart
             );
             return jsonSuccess(taken);
+          }
+          case "take_task": {
+            const issue = requiredString(parameters, operation, "issue");
+            const task = requiredString(parameters, operation, "task");
+            return jsonSuccess(
+              await retryWhileDaemonRestarts(
+                "take_task",
+                async () =>
+                  client.taskTake({ grantId: await mintClaimGrant(client, active), issue, task }),
+                restart
+              )
+            );
           }
           case "stop_task": {
             const issue = requiredString(parameters, operation, "issue");

@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 )
@@ -34,19 +35,22 @@ func (c *HTTPClient) RequestClose(ctx context.Context, issue string, request Clo
 	return record, err
 }
 
-// CloseState is Dispatch's answer to GET /api/v2/issues/{key}/close: whether the issue is closed,
-// verified or ordinary once it is, and the record of its newest close request, if it has one.
-type CloseState struct {
-	Issue       string       `json:"issue"`
-	Revision    int64        `json:"revision"`
-	State       string       `json:"state"`
-	Disposition string       `json:"disposition"`
-	Request     *CloseRecord `json:"request"`
-}
-
-// ReadCloseState reads what blocks the issue's verified close and how it closed.
-func (c *HTTPClient) ReadCloseState(ctx context.Context, issue string) (CloseState, error) {
-	var state CloseState
-	err := c.request(ctx, http.MethodGet, "/api/v2/issues/"+url.PathEscape(issue)+"/close", nil, &state)
-	return state, err
+// FoldCloseSequence reads the current fold's sequence and the issue revision of the same receipt.
+func (c *HTTPClient) FoldCloseSequence(ctx context.Context, issue string) (sequence, revision int64, err error) {
+	var receipt struct {
+		State         string `json:"state"`
+		Disposition   string `json:"disposition"`
+		CloseSequence int64  `json:"close_sequence"`
+		Revision      int64  `json:"revision"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/api/v2/issues/"+url.PathEscape(issue)+"/close", nil, &receipt); err != nil {
+		return 0, 0, err
+	}
+	if receipt.State != "closed" || receipt.Disposition != "cancelled" {
+		return 0, receipt.Revision, nil
+	}
+	if receipt.CloseSequence <= 0 || receipt.CloseSequence > receipt.Revision {
+		return 0, 0, fmt.Errorf("Dispatch close of %s has sequence %d at revision %d", issue, receipt.CloseSequence, receipt.Revision)
+	}
+	return receipt.CloseSequence, receipt.Revision, nil
 }

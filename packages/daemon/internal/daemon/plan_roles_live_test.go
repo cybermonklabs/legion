@@ -6,6 +6,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -190,4 +193,122 @@ func (l *planRolesLive) refused(text, reason string) {
 		t.Fatalf("the refused plan left %d rows in issue_plans and plan_roles on %s, want none", rows, l.key)
 	}
 	l.note("register_plan of version 1 of %s on %s: %d %s; %s holds no plan rows", plan, l.key, status, strings.TrimSpace(body), l.key)
+}
+
+//nolint:paralleltest // fixtureenv.Live gives the test the operator's environment.
+func TestRegisterTaskPlanFromAnAuthoredDispatchDocument(t *testing.T) {
+	fixtureenv.Live(t)
+	proof := newLiveProof(t, "scripts/e2e/plan-roles.sh")
+	proof.cfg.Models = []string{planProberModel}
+	root := liveCLICheckout(t)
+	rig := newPlanRolesRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 3)
+	l := &planRolesLive{planRolesRig: rig}
+	l.on(rig.issues[2].key)
+	checkDocumentedTaskGraph(t, l, root)
+	l.on(rig.issues[0].key)
+	text := fmt.Sprintf(`:::plan_task{#a role="tester" agent="read-results" model="%s" merges="false" size="2"}
+Read and check the published results.
+:::
+`, planProberModel)
+	id := l.document("plan.md", text)
+	status, body := l.registerPlan(id, 1)
+	if status != http.StatusOK {
+		t.Fatalf("register plan version 1 of %s = %d %s", id, status, body)
+	}
+	var snapshot struct {
+		Plan *struct {
+			ArtifactID *string `json:"artifact_id"`
+			Version    *int    `json:"version"`
+			Tasks      []struct {
+				ID      string `json:"id"`
+				BlockID string `json:"block_id"`
+				Role    string `json:"role"`
+				Agent   string `json:"agent"`
+				Model   string `json:"model"`
+			} `json:"tasks"`
+		} `json:"plan"`
+	}
+	if err := l.personRead("/api/v2/issues/"+l.key+"/workflow", &snapshot); err != nil {
+		t.Fatalf("read the selected task plan after registration: %v", err)
+	}
+	if snapshot.Plan == nil || snapshot.Plan.ArtifactID == nil || *snapshot.Plan.ArtifactID != id ||
+		snapshot.Plan.Version == nil || *snapshot.Plan.Version != 1 || len(snapshot.Plan.Tasks) != 1 {
+		t.Fatalf("registered snapshot = %+v, want the single task from document %s", snapshot.Plan, id)
+	}
+	task := snapshot.Plan.Tasks[0]
+	if task.ID != "a" || task.BlockID == "" || task.Role != "tester" || task.Agent != "read-results" || task.Model != planProberModel {
+		t.Fatalf("registered task = %+v, want the authored role, agent, model and a stable block identity", task)
+	}
+	legacyIssue := rig.issues[1].key
+	legacy := l.documentOf(legacyIssue, "plan.md", planOf("implementer", "reviewer"))
+	client := dispatch.New(l.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(l.dispatch.token, nil))
+	read, err := client.PlanDocument(t.Context(), legacy, 1)
+	if err != nil {
+		t.Fatalf("read the legacy step document on %s: %v", legacyIssue, err)
+	}
+	if len(read.Blocks) != 1 || read.Blocks[0].Attributes["steps"] != "implementer reviewer" || read.Blocks[0].Attributes["role"] != "" {
+		t.Fatalf("legacy document lost its step declaration: %+v", read.Blocks)
+	}
+}
+
+func checkDocumentedTaskGraph(t *testing.T, live *planRolesLive, root string) {
+	t.Helper()
+	const concepts = "docs/site/src/content/docs/legion/concepts.md"
+	doc, err := os.ReadFile(filepath.Join(root, concepts))
+	if err != nil {
+		t.Fatalf("read %s from the test checkout: %v", concepts, err)
+	}
+	_, section, ok := strings.Cut(string(doc), "\n### The plan of an issue\n")
+	if !ok {
+		t.Fatalf("%s has no plan section", concepts)
+	}
+	_, fenced, ok := strings.Cut(section, "\n```markdown\n")
+	if !ok {
+		t.Fatalf("%s has no plan example", concepts)
+	}
+	markdown, _, ok := strings.Cut(fenced, "\n```\n")
+	if !ok {
+		t.Fatalf("%s has no end to its plan example", concepts)
+	}
+
+	id := live.document("plan.md", strings.ReplaceAll(markdown, "WIDGETS-42", live.key)+"\n")
+	status, body := live.registerPlan(id, 1)
+	if status != http.StatusOK {
+		t.Fatalf("register the documented plan %s version 1 = %d %s", id, status, body)
+	}
+	var snapshot dispatch.WorkflowSnapshot
+	if err := live.personRead("/api/v2/issues/"+live.key+"/workflow", &snapshot); err != nil {
+		t.Fatalf("read the selected documented plan: %v", err)
+	}
+	selected := snapshot.Plan
+	if selected == nil || selected.ArtifactID == nil || *selected.ArtifactID != id ||
+		selected.Version == nil || *selected.Version != 1 || len(selected.Tasks) != 5 {
+		t.Fatalf("selected documented plan = %+v, want the five tasks of document %s version 1", selected, id)
+	}
+	want := []struct {
+		id, role, agent string
+		needs, attests  []string
+		merges          *bool
+	}{
+		{id: "a", role: "implementer", agent: "inventory-json", merges: new(false)},
+		{id: "b", role: "implementer", agent: "inventory-cli", merges: new(false)},
+		{id: "j", role: "joiner", agent: "inventory-join", needs: []string{"a", "b"}, merges: new(true)},
+		{id: "t", role: "tester", needs: []string{"j"}, attests: []string{"a", "b", "j"}},
+		{id: "r", role: "reviewer", needs: []string{"j"}, attests: []string{"a", "b", "j"}},
+	}
+	for _, expected := range want {
+		index := slices.IndexFunc(selected.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == expected.id })
+		if index < 0 {
+			t.Fatalf("selected documented plan has no task %s: %+v", expected.id, selected.Tasks)
+		}
+		task := selected.Tasks[index]
+		if task.BlockID == "" || task.Role != expected.role || task.Agent != expected.agent ||
+			!slices.Equal(task.Needs, expected.needs) || !slices.Equal(task.Attests, expected.attests) {
+			t.Fatalf("task %s = %+v, want role %q, agent %q, needs %v and attests %v", task.ID, task, expected.role, expected.agent, expected.needs, expected.attests)
+		}
+		if !reflect.DeepEqual(task.Merges, expected.merges) {
+			t.Fatalf("task %s did not retain the documented separate-merge choice", task.ID)
+		}
+	}
+	t.Logf("Dispatch selected five documented tasks at version 1 of %s; J needs A and B, and T and R need J and attest A, B and J", id)
 }

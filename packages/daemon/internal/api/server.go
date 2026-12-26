@@ -59,6 +59,7 @@ type Options struct {
 	Controller           ControllerStore
 	Steps                []record.DesignStep
 	Deployment           plan.Deployment
+	ProductionCheckRole  *string
 	RepositoryRoles      func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	ControllerRepository func(ctx context.Context) (ControllerRepository, error)
 	ControllerSkills     func() []RepositorySkillFile
@@ -94,7 +95,9 @@ type Options struct {
 	AwaitRecovery        func(repo, tree, child, parent string) bool
 	Record               record.Store
 	Dispatch             dispatch.Client
+	TakeTask             TaskTaker
 	ClaimReady           func(c supervise.Claim)
+	ClaimRegistered      func(c supervise.Claim)
 	HandoffCompleted     func(issue, task string)
 	ConfirmReportedMerge func(ctx context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error)
 	WorkingCopyArg       func(issue record.Issue, branch string) string
@@ -131,99 +134,110 @@ type AcceptanceJudge interface {
 }
 
 type server struct {
-	state                    StateSource
-	stateTransactions        store.TxPool
-	stateBound               time.Duration
-	consumerLag              func(ctx context.Context) []intake.ConsumerLag
-	giveUps                  GiveUps
-	callerPod                func(addr netip.Addr) (runtime.CallerPod, bool)
-	supervisor               Supervisor
-	awaitStream              func(ctx context.Context, token claim.Token)
-	streamPoint              func(ctx context.Context) (intake.StreamPoint, error)
-	podUpdateRounds          func() PodUpdateRounds
-	requestPodUpdate         func(ctx context.Context, issue string) (PodUpdateResponse, error)
-	bootTokens               *BootTokens
-	project                  string
-	dispatchProject          string
-	operatorSet              bool
-	operatorHash             [sha256.Size]byte
-	stateTokenSet            bool
-	stateTokenHash           [sha256.Size]byte
-	controller               ControllerStore
-	steps                    []record.DesignStep
-	deployment               plan.Deployment
-	repositoryRoles          func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
-	controllerRepository     func(ctx context.Context) (ControllerRepository, error)
-	controllerSkills         func() []RepositorySkillFile
-	controllerLaunched       bool
-	controllerRegistered     func(ctx context.Context, c supervise.Claim)
-	pluginRelaunchable       bool
-	noPluginInstall          func(c supervise.Claim) bool
-	backend                  func(role claim.Role) runtime.Backend
-	controllerMu             sync.Mutex
-	tokens                   appauth.Source
-	served                   func(ghrepo.Repository) bool
-	renames                  ghrepo.Renames
-	serving                  func(recorded ghrepo.Repository) ghrepo.Repository
-	repositoryVisibilityRead RepositoryVisibilityReader
-	githubAPI                string
-	grants                   *credential.Grants
-	releaser                 store.TreeReleaser
-	trees                    TreeLifecycles
-	experiments              []config.Experiment
-	source                   func(uint64) (uint64, error)
-	now                      func() time.Time
-	pool                     *store.Pool
-	handlers                 []intake.Handler
-	prepare                  func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	unread                   func(resolved string) bool
-	await                    func(repo, tree, child, parent string) bool
-	records                  record.Store
-	dispatch                 dispatch.Client
-	claimReady               func(c supervise.Claim)
-	handoffCompleted         func(issue, task string)
-	confirmReportedMerge     func(context.Context, record.PullRequest, string, string) (bool, error)
-	workingCopyArg           func(issue record.Issue, branch string) string
-	promptAgents             []string
-	capabilityReported       func(ctx context.Context, c supervise.Claim, report capabilities.Report)
-	roleHoldersChanged       func(ctx context.Context, c supervise.Claim) error
-	claimActivity            ClaimActivityStore
-	gateRead                 func(ctx context.Context, issue string)
-	statusWriteRead          func(ctx context.Context, route, issue string)
-	acceptance               AcceptanceJudge
-	claimTasks               ClaimTaskReader
-	completions              workflowcore.CompletionRunner
-	issueLocks               *issuelock.Locks
-	reviewSubmissions        issuelock.Locks
-	pause                    PauseService
-	p0BoundConfigured        *int
-	podReleases              PodReleaseConfirmer
-	issuePods                runtime.IssuePodReader
-	readiness                func() bool
-	stopping                 context.Context
-	drained                  context.Context
-	decisions                *RouteDecisions
-	releaseHolds             func() bool
-	projectRelease           ProjectRelease
-	log                      *slog.Logger
-	otherViews               otherViewWarnings
+	state                     StateSource
+	stateTransactions         store.TxPool
+	stateBound                time.Duration
+	consumerLag               func(ctx context.Context) []intake.ConsumerLag
+	giveUps                   GiveUps
+	callerPod                 func(addr netip.Addr) (runtime.CallerPod, bool)
+	supervisor                Supervisor
+	awaitStream               func(ctx context.Context, token claim.Token)
+	streamPoint               func(ctx context.Context) (intake.StreamPoint, error)
+	podUpdateRounds           func() PodUpdateRounds
+	requestPodUpdate          func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	bootTokens                *BootTokens
+	project                   string
+	dispatchProject           string
+	operatorSet               bool
+	operatorHash              [sha256.Size]byte
+	stateTokenSet             bool
+	stateTokenHash            [sha256.Size]byte
+	controller                ControllerStore
+	steps                     []record.DesignStep
+	deployment                plan.Deployment
+	productionCheckRole       *string
+	repositoryRoles           func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
+	controllerRepository      func(ctx context.Context) (ControllerRepository, error)
+	controllerSkills          func() []RepositorySkillFile
+	controllerLaunched        bool
+	controllerRegistered      func(ctx context.Context, c supervise.Claim)
+	pluginRelaunchable        bool
+	noPluginInstall           func(c supervise.Claim) bool
+	backend                   func(role claim.Role) runtime.Backend
+	controllerMu              sync.Mutex
+	tokens                    appauth.Source
+	served                    func(ghrepo.Repository) bool
+	renames                   ghrepo.Renames
+	serving                   func(recorded ghrepo.Repository) ghrepo.Repository
+	repositoryVisibilityRead  RepositoryVisibilityReader
+	githubAPI                 string
+	grants                    *credential.Grants
+	releaser                  store.TreeReleaser
+	trees                     TreeLifecycles
+	experiments               []config.Experiment
+	source                    func(uint64) (uint64, error)
+	now                       func() time.Time
+	pool                      *store.Pool
+	handlers                  []intake.Handler
+	prepare                   func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
+	unread                    func(resolved string) bool
+	await                     func(repo, tree, child, parent string) bool
+	records                   record.Store
+	dispatch                  dispatch.Client
+	taskTaker                 TaskTaker
+	claimReady                func(c supervise.Claim)
+	claimRegistered           func(c supervise.Claim)
+	handoffCompleted          func(issue, task string)
+	confirmReportedMerge      func(context.Context, record.PullRequest, string, string) (bool, error)
+	workingCopyArg            func(issue record.Issue, branch string) string
+	promptAgents              []string
+	capabilityReported        func(ctx context.Context, c supervise.Claim, report capabilities.Report)
+	roleHoldersChanged        func(ctx context.Context, c supervise.Claim) error
+	claimActivity             ClaimActivityStore
+	gateRead                  func(ctx context.Context, issue string)
+	statusWriteRead           func(ctx context.Context, route, issue string)
+	acceptance                AcceptanceJudge
+	claimTasks                ClaimTaskReader
+	completions               workflowcore.CompletionRunner
+	reportCompletion          completionWork
+	issueLocks                *issuelock.Locks
+	reviewSubmissions         issuelock.Locks
+	pause                     PauseService
+	p0BoundConfigured         *int
+	podReleases               PodReleaseConfirmer
+	issuePods                 runtime.IssuePodReader
+	readiness                 func() bool
+	stopping                  context.Context
+	drained                   context.Context
+	decisions                 *RouteDecisions
+	releaseHolds              func() bool
+	projectRelease            ProjectRelease
+	log                       *slog.Logger
+	otherViews                otherViewWarnings
 }
 
 func NewServer(bind string, port int, opts Options) *http.Server {
-	serving := opts.Serving
-	if serving == nil {
-		serving = func(recorded ghrepo.Repository) ghrepo.Repository { return recorded }
+	s := newServer(opts)
+	mux := http.NewServeMux()
+	for _, route := range s.routes() {
+		mux.HandleFunc(route.pattern, route.handler)
 	}
+	handler := trackTransactions(noteRequesters(mux))
+	return &http.Server{
+		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
+		Handler:           statingContract{handler: handler},
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
+}
+
+func newServer(opts Options) *server {
+	completion := reportWork(opts)
 	if opts.Deployment.Roles == nil {
 		opts.Deployment.Roles = plan.BuiltinRoles()
 	}
 	served := opts.Served
 	if served == nil {
 		served = func(ghrepo.Repository) bool { return false }
-	}
-	workingCopyArg := opts.WorkingCopyArg
-	if workingCopyArg == nil {
-		workingCopyArg = func(record.Issue, string) string { return `"$LEGION_WORKSPACE"` }
 	}
 	s := &server{
 		state:                    opts.State,
@@ -243,6 +257,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		controller:               opts.Controller,
 		steps:                    opts.Steps,
 		deployment:               opts.Deployment,
+		productionCheckRole:      opts.ProductionCheckRole,
 		repositoryRoles:          opts.RepositoryRoles,
 		controllerRepository:     opts.ControllerRepository,
 		controllerSkills:         opts.ControllerSkills,
@@ -254,26 +269,28 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		tokens:                   opts.Tokens,
 		served:                   served,
 		renames:                  opts.RepositoryRenames,
-		serving:                  serving,
+		serving:                  completion.serving,
 		repositoryVisibilityRead: opts.RepositoryVisibility,
 		githubAPI:                opts.GitHubAPI,
 		releaser:                 opts.Releaser,
 		trees:                    opts.Trees,
 		experiments:              opts.Experiments,
 		source:                   opts.ExperimentSource,
-		now:                      opts.Now,
+		now:                      completion.now,
 		grants:                   opts.Grants,
 		pool:                     opts.Pool,
 		handlers:                 opts.Handlers,
 		prepare:                  opts.PrepareRepository,
 		unread:                   opts.RepositoryUnread,
 		await:                    opts.AwaitRecovery,
-		records:                  opts.Record,
+		records:                  completion.records,
 		dispatch:                 opts.Dispatch,
+		taskTaker:                opts.TakeTask,
 		claimReady:               opts.ClaimReady,
+		claimRegistered:          opts.ClaimRegistered,
 		handoffCompleted:         opts.HandoffCompleted,
 		confirmReportedMerge:     opts.ConfirmReportedMerge,
-		workingCopyArg:           workingCopyArg,
+		workingCopyArg:           completion.workingCopyArg,
 		promptAgents:             opts.PromptAgents,
 		capabilityReported:       opts.CapabilityReported,
 		roleHoldersChanged:       opts.RoleHoldersChanged,
@@ -289,8 +306,8 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		podReleases:              opts.PodReleases,
 		issuePods:                opts.IssuePods,
 		readiness:                opts.Ready,
-		log:                      opts.Log,
-		stopping:                 opts.Stopping,
+		log:                      completion.log,
+		stopping:                 completion.stopping,
 		drained:                  opts.Drained,
 		decisions:                opts.Decisions,
 		releaseHolds:             opts.ProjectReleaseHolds,
@@ -308,20 +325,8 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if s.source == nil {
 		s.source = experiment.CryptoSource
 	}
-	if s.now == nil {
-		s.now = time.Now
-	}
-	if s.records == nil {
-		s.records = record.NewStore()
-	}
 	if s.grants == nil {
 		s.grants = credential.New(nil)
-	}
-	if s.log == nil {
-		s.log = slog.Default()
-	}
-	if s.stopping == nil {
-		s.stopping = context.Background()
 	}
 	if s.drained == nil {
 		s.drained = context.Background()
@@ -330,16 +335,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		s.decisions = NewRouteDecisions()
 	}
 
-	mux := http.NewServeMux()
-	for _, route := range s.routes() {
-		mux.HandleFunc(route.pattern, route.handler)
-	}
-	handler := trackTransactions(noteRequesters(mux))
-	return &http.Server{
-		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
-		Handler:           statingContract{handler: handler},
-		ReadHeaderTimeout: readHeaderTimeout,
-	}
+	completion.waitForRequester = s.waitForRequester
+	s.reportCompletion = completion
+	return s
 }
 
 const daemonContractHeader = dispatch.DaemonContractHeader
@@ -393,6 +391,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/agents/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
+		{"POST " + taskTakePath, s.takeTask},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
 		{"POST /legion/v1/waves/release", s.waveRelease},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
@@ -518,12 +517,20 @@ func (s *server) logFailureAt(level slog.Level, msg string, args ...any) {
 }
 
 func (s *server) logRequestFailure(r *http.Request, err error, msg string, args ...any) {
+	logFailureForRequest(s.log, s.stopping, r.Context(), err, msg, args...)
+}
+
+func logFailureForRequest(logger *slog.Logger, stopping, request context.Context, err error, msg string, args ...any) {
 	args = append(args, "error", err)
-	if ended := r.Context().Err(); ended != nil && errors.Is(err, ended) {
-		s.log.Warn(msg, args...)
+	if ended := request.Err(); ended != nil && errors.Is(err, ended) {
+		logger.Warn(msg, args...)
 		return
 	}
-	s.logFailure(msg, args...)
+	level := slog.LevelError
+	if stopping != nil && stopping.Err() != nil {
+		level = slog.LevelInfo
+	}
+	logger.Log(context.Background(), level, msg, args...)
 }
 
 const recordNotFound = "RECORD_NOT_FOUND"

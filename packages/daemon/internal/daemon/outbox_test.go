@@ -21,9 +21,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -31,12 +33,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/runreport"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -1305,6 +1309,912 @@ func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 	}
 }
 
+type unreadableReportIssue struct {
+	record.Store
+	err error
+}
+
+func (r unreadableReportIssue) Issue(context.Context, pgx.Tx, string) (*record.Issue, error) {
+	return nil, r.err
+}
+
+func TestOutboxDoesNotSpendGenericAgentMessagesAsReturnedReports(t *testing.T) {
+	t.Parallel()
+	runner := &outbox{log: quietLogger()}
+	row := mustOutboxRow(t, "LEGION-209", record.AgentMessage{
+		Role: claim.RoleImplementer, Session: "ses_implementer", Text: "The architect answered your question.",
+	}, time.Now())
+	if err := runner.execute(t.Context(), row); err == nil || permanentRefusal(row, err) {
+		t.Fatalf("the generic agent message finished as a report return; want it left for its own executor, got %v", err)
+	}
+}
+
+func TestReportReturnRetriesWhileTheClaimMachineIsBusy(t *testing.T) {
+	t.Parallel()
+	r := newIssueRig(t)
+	_, machine := r.ready(claim.RoleImplementer, fake.NewConn())
+	held := machine.Claim()
+	entered, release := make(chan struct{}), make(chan struct{})
+	first, second := make(chan error, 1), make(chan error, 1)
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+
+	go func() {
+		first <- machine.SendReportReturn(t.Context(), held.Issue, held.Generation, held.Session, func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	testwait.Receive(t, "the first report send to hold its claim's machine", entered)
+	go func() {
+		second <- machine.SendReportReturn(t.Context(), held.Issue, held.Generation, held.Session, func() error {
+			return errors.New("the busy claim ran a second report send")
+		})
+	}()
+	bound := testwait.Bounded(t, 3*time.Second, time.Second)
+	err := testwait.ReceiveWithin(t, bound, "the second report send",
+		"it should return without waiting for the first send to release the claim", second)
+	if !errors.Is(err, supervise.ErrMachineBusy) {
+		t.Fatalf("a second send against the busy claim = %v, want a busy retry", err)
+	}
+	unblock()
+	if err := testwait.Receive(t, "the first report send to finish after release", first); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAReportSettlementDoesNotRestartAStoppedClaim(t *testing.T) {
+	t.Parallel()
+	r := newIssueRig(t)
+	var waiting supervise.ReportWait
+	r.sup.deps.RetireBoundReports = func(context.Context, supervise.Claim) (supervise.ReportRetirement, error) {
+		return supervise.ReportRetirement{Waiting: waiting}, nil
+	}
+	token, machine := r.ready(claim.RoleImplementer, fake.NewConn())
+	original := machine.Claim()
+	stop := supervise.RequestStop{Claim: token, By: supervise.AskedByOperator, Asked: true}
+	if err := machine.Handle(t.Context(), stop); err != nil {
+		t.Fatalf("stop the ready worker: %v", err)
+	}
+	reportWait := supervise.ReportWait{Run: "first-run", Receipt: "accepted-receipt", Generation: original.Generation}
+	waiting = reportWait
+	if err := machine.Handle(t.Context(), supervise.RequestAskedRetry{Claim: token, By: supervise.AskedByOperator}); err != nil {
+		t.Fatalf("retry into a report wait: %v", err)
+	}
+	if c := machine.Claim(); c.State != supervise.StateLaunching || c.Locator != nil ||
+		c.Generation != original.Generation || len(r.rt.CallsOf("Resume")) != 0 || len(r.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("the accepted report did not hold the retry: claim %+v, runtime %v", c, r.rt.Methods())
+	}
+	if err := machine.Handle(t.Context(), stop); err != nil {
+		t.Fatalf("stop the retry while it waits for the report: %v", err)
+	}
+	if c := machine.Claim(); c.State != supervise.StateQueued || c.Session != original.Session || c.Locator != nil {
+		t.Fatalf("the stopped retry left claim %+v, want queued with the original session and no process", c)
+	}
+	waiting = supervise.ReportWait{}
+	if err := machine.Handle(t.Context(), supervise.ReportSettled{Claim: token, ReportWait: reportWait}); err != nil {
+		t.Fatalf("settle the report after the stop: %v", err)
+	}
+	if c := machine.Claim(); c.State != supervise.StateQueued || c.Session != original.Session || c.SessionFile != original.SessionFile ||
+		c.Generation != original.Generation || c.Locator != nil || len(r.rt.CallsOf("Resume")) != 0 || len(r.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("settlement restarted the stopped claim: claim %+v, runtime %v", c, r.rt.Methods())
+	}
+}
+
+func TestOutboxReturnsReportOnlyToItsClaimLaunch(t *testing.T) {
+	t.Parallel()
+	r := newIssueRig(t)
+	token, machine := r.ready(claim.RoleImplementer, fake.NewConn())
+	held := machine.Claim()
+	pool, records, run, launch := reportLaunchFixture(t, held)
+	ctx := t.Context()
+	claimEvent := func(ev supervise.Event) {
+		t.Helper()
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("handle %T: %v", ev, err)
+		}
+	}
+	const reason = "Open the pull request and complete again."
+	const receipt = "28f8bf62-09bf-4943-9445-64dc5ef99a80"
+
+	sent := make(chan listenerwire.SendRequest, 4)
+	answers := make(chan int, 1)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var msg listenerwire.SendRequest
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/send" {
+			t.Errorf("unexpected Envoy request: %s %s", req.Method, req.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if err := json.NewDecoder(req.Body).Decode(&msg); err != nil {
+			t.Errorf("decoding Envoy send: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		sent <- msg
+		select {
+		case status := <-answers:
+			w.WriteHeader(status)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	t.Cleanup(listener.Close)
+	runner := &outbox{pool: pool, records: records, project: r.project, dispatchProject: "LEGION",
+		supervisor: r.sup, reportSender: notify.New(listener.URL, "").Send, log: quietLogger()}
+	w := &workflowRuntime{pool: pool, records: records}
+	moved := launch
+	moved.Run = "28f8bf62-09bf-4943-9445-64dc5ef99a81"
+	if err := w.tellReturnedReport(t.Context(), moved, "28f8bf62-09bf-4943-9445-64dc5ef99a82", reason); err != nil {
+		t.Fatalf("obsolete launch return = %v, want no notice", err)
+	}
+	unavailable := errors.New("the issue record could not be read")
+	broken := &workflowRuntime{pool: pool, records: unreadableReportIssue{Store: records, err: unavailable}}
+	if err := broken.tellReturnedReport(t.Context(), launch, "28f8bf62-09bf-4943-9445-64dc5ef99a83", reason); !errors.Is(err, unavailable) {
+		t.Fatalf("return after a failed issue read = %v, want %v", err, unavailable)
+	}
+	for range 2 {
+		if err := w.tellReturnedReport(t.Context(), launch, receipt, reason); err != nil {
+			t.Fatalf("queue a return notice: %v", err)
+		}
+	}
+	rows, err := store.ReadOnly(t.Context(), pool, "read queued report notices", func(ctx context.Context, tx pgx.Tx) ([]record.OutboxRow, error) {
+		return records.DueRows(ctx, tx, "LEGION", held.Issue, []record.OutboxKind{record.OutboxKindReportReturn}, time.Now())
+	})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("duplicate returns queued %d notices, want one: %v", len(rows), err)
+	}
+	row := rows[0]
+	for _, answer := range []struct {
+		status    int
+		permanent bool
+	}{{http.StatusServiceUnavailable, false}, {http.StatusForbidden, true}} {
+		answers <- answer.status
+		err := runner.execute(t.Context(), row)
+		if err == nil || permanentRefusal(row, err) != answer.permanent {
+			t.Fatalf("a listener's %d response should be permanent=%t, got %v", answer.status, answer.permanent, err)
+		}
+		if got := <-sent; got.IdempotencyKey != "report-return:"+receipt {
+			t.Fatalf("attempt after a send refusal used idempotency key %q, want the receipt's key", got.IdempotencyKey)
+		}
+	}
+	if err := runner.run(t.Context(), row); err != nil {
+		t.Fatalf("executing the queued return notice: %v", err)
+	}
+	select {
+	case got := <-sent:
+		text, identity, marked := strings.Cut(got.Message, "\n\nTask report identity: ")
+		var metadata struct {
+			Run          string `json:"run"`
+			Launch       uint64 `json:"launch"`
+			BindingID    string `json:"binding_id"`
+			AfterReceipt string `json:"after_receipt"`
+		}
+		if !marked || json.Unmarshal([]byte(identity), &metadata) != nil ||
+			metadata.Run != launch.Run || metadata.Launch != launch.Launch ||
+			metadata.BindingID != launch.BindingID || metadata.AfterReceipt != receipt {
+			t.Fatalf("notice does not bind the correction to the returned receipt %s on the original launch: %q", receipt, got.Message)
+		}
+		if got.TargetSession != held.Session || !strings.Contains(text, reason) || got.Handoff == nil || *got.Handoff ||
+			got.IdempotencyKey != "report-return:"+receipt || got.Role != "" {
+			t.Fatalf("Envoy send = %+v, want the reason and original binding sent only to %s with no handoff", got, held.Session)
+		}
+	default:
+		t.Fatal("the original session received no returned-report notice")
+	}
+	wantNoReturn := func(control string, row record.OutboxRow) {
+		t.Helper()
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatalf("%s: execute return notice: %v", control, err)
+		}
+		select {
+		case got := <-sent:
+			t.Fatalf("%s: the return notice reached %s", control, got.TargetSession)
+		default:
+		}
+	}
+	stop := supervise.RequestStop{Claim: token, By: supervise.AskedByOperator, Asked: true}
+	claimEvent(stop)
+	if c := machine.Claim(); c.State != supervise.StateQueued || c.Locator != nil || c.Generation != held.Generation || c.Session != held.Session {
+		t.Fatalf("the exact report launch did not stop with its session kept: %+v", c)
+	}
+	wantNoReturn("stopped exact launch", row)
+
+	claimEvent(supervise.RequestAskedRetry{Claim: token, By: supervise.AskedByOperator})
+	resumed := machine.Claim()
+	if resumed.State != supervise.StateLaunching || resumed.Locator == nil || resumed.Generation <= held.Generation || resumed.Session != held.Session {
+		t.Fatalf("retry did not launch the original session at a new generation: %+v", resumed)
+	}
+	for _, wrong := range []struct {
+		generation uint64
+		session    string
+		refusal    error
+	}{
+		{held.Generation, held.Session, claim.StaleGeneration},
+		{resumed.Generation, "ses-unrelated", claim.SameAgentRefusal},
+	} {
+		err := machine.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: wrong.generation,
+			Session: wrong.session, SessionFile: held.SessionFile, PluginContract: held.PluginContract})
+		if !errors.Is(err, wrong.refusal) {
+			t.Fatalf("register %s at launch %d = %v, want %v", wrong.session, wrong.generation, err, wrong.refusal)
+		}
+		if got := machine.Claim(); got.State != resumed.State || got.Generation != resumed.Generation || got.Session != resumed.Session {
+			t.Fatalf("a refused registration changed the retried claim: %+v", got)
+		}
+	}
+	r.sayReady(token, machine)
+	wantNoReturn("old generation with the original session live", row)
+
+	claimEvent(stop)
+	claimEvent(supervise.RequestAskedRetry{Claim: token, FreshSession: true, By: supervise.AskedByOperator})
+	fresh := machine.Claim()
+	if fresh.State != supervise.StateLaunching || fresh.Locator == nil || fresh.Generation <= resumed.Generation ||
+		fresh.Session != "" || fresh.SessionFile != "" || len(r.rt.CallsOf("Spawn")) != 2 || len(resumesOf(r.rt, token)) != 1 {
+		t.Fatalf("fresh retry did not spawn without the old session: claim %+v, runtime %v", fresh, r.rt.Methods())
+	}
+	const replacement = "ses-replaced"
+	claimEvent(supervise.RequestRegister{Claim: token, Generation: fresh.Generation, Session: replacement,
+		SessionFile: "/sessions/replacement.jsonl", PluginContract: held.PluginContract})
+	claimEvent(supervise.RequestReady{Claim: token, Generation: fresh.Generation, Session: replacement})
+	if c := machine.Claim(); c.State != supervise.StateReady || c.Session != replacement || c.Locator == nil {
+		t.Fatalf("the fresh claim did not register its replacement session: %+v", c)
+	}
+
+	wrongSession := fresh
+	wrongSession.Session = held.Session
+	wrongBinding := reportLaunch(wrongSession, run)
+	wrongBinding.TaskContext = launch.TaskContext
+	giveReportLaunch(t, pool, wrongBinding)
+	wrongRow := mustOutboxRow(t, held.Issue, record.ReturnedReport{Role: held.Role, Claim: token, Session: held.Session,
+		Reason: reason, Run: wrongBinding.Run, Launch: wrongBinding.Launch, Receipt: receipt}, time.Now())
+	wantNoReturn("current generation bound to another session", wrongRow)
+}
+
+func reportRunFixture(t *testing.T, issue string, role claim.Role) (*store.Pool, record.Store, record.Run) {
+	t.Helper()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{Key: issue, Tree: issue, Project: "LEGION",
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Title: "report during a relaunch",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "00000"})
+	run := seedEntryRun(t, pool, issue, role, record.RunEntry{Entry: 3, Task: "Implement the plan."}, time.Time{})
+	return pool, records, run
+}
+
+func reportLaunchFixture(t *testing.T, held supervise.Claim) (*store.Pool, record.Store, record.Run, record.ReportLaunch) {
+	t.Helper()
+	pool, records, run := reportRunFixture(t, held.Issue, held.Role)
+	launch := reportLaunch(held, run)
+	launch.TaskContext = []byte(`{"phase":"implementing"}`)
+	giveReportLaunch(t, pool, launch)
+	return pool, records, run, launch
+}
+
+func giveReportLaunch(t *testing.T, pool *store.Pool, launch record.ReportLaunch) {
+	t.Helper()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		prepared, _, err := record.PrepareReportLaunch(ctx, tx, launch)
+		if err != nil {
+			return err
+		}
+		if _, err := record.AcknowledgeReportLaunch(ctx, tx, prepared); err != nil {
+			return err
+		}
+		_, given, err := record.ChooseReportLaunch(ctx, tx, launch)
+		if err == nil && !given {
+			return errors.New("the fixture gave out no report binding")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOnlyTheMatchingReportSettlementReleasesAWaitingRelaunch(t *testing.T) {
+	t.Parallel()
+	r := newIssueRig(t)
+	reportWait := supervise.ReportWait{Run: "first-run", Receipt: "accepted-receipt", Generation: 1}
+	waiting := reportWait
+	r.sup.deps.RetireBoundReports = func(context.Context, supervise.Claim) (supervise.ReportRetirement, error) {
+		return supervise.ReportRetirement{Waiting: waiting}, nil
+	}
+	token, machine := r.ready(claim.RoleImplementer, fake.NewConn())
+	held := machine.Claim()
+	if err := machine.Handle(t.Context(), supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *held.Locator, Kind: runtime.Gone, At: time.Now(),
+	}}); err != nil {
+		t.Fatalf("end the worker's process: %v", err)
+	}
+	if got := len(r.rt.CallsOf("Resume")); got != 0 {
+		t.Fatalf("the runtime resumed %d times with an accepted report, want none", got)
+	}
+
+	waiting = supervise.ReportWait{}
+	for _, other := range []supervise.ReportWait{
+		{Run: reportWait.Run, Receipt: reportWait.Receipt, Generation: held.Generation + 1},
+		{Run: "another-run", Receipt: reportWait.Receipt, Generation: held.Generation},
+		{Run: reportWait.Run, Receipt: "another-receipt", Generation: held.Generation},
+		{Run: reportWait.Run, Generation: held.Generation},
+	} {
+		if err := machine.Handle(t.Context(), supervise.ReportSettled{Claim: token, ReportWait: other}); err != nil {
+			t.Fatalf("settle a different report %+v: %v", other, err)
+		}
+		if got := len(r.rt.CallsOf("Resume")); got != 0 {
+			t.Fatalf("settling a different report %+v resumed the worker %d times, want none", other, got)
+		}
+	}
+	if err := machine.Handle(t.Context(), supervise.ReportSettled{Claim: token, ReportWait: reportWait}); err != nil {
+		t.Fatalf("settle the report the launch was waiting for: %v", err)
+	}
+	if got := len(r.rt.CallsOf("Resume")); got != 1 {
+		t.Fatalf("the matching settlement resumed the worker %d times, want one", got)
+	}
+}
+
+func TestReviveCallersPreserveLaunchIntentAcrossReportBindings(t *testing.T) {
+	t.Parallel()
+	const oldTask = "Implement the plan."
+	const nextTask = "Implement the next run."
+	const operator = "retry-report-test"
+	for _, caller := range []struct {
+		name    string
+		state   supervise.ClaimState
+		newWork bool
+		httpOp  string
+		rule    bool
+		deliver bool
+		request func(claim.Token, supervise.StartWork) supervise.Event
+	}{
+		{name: "spawn", state: supervise.StateQueued, newWork: true, request: func(token claim.Token, start supervise.StartWork) supervise.Event {
+			return supervise.RequestSpawn{Claim: token, Start: start}
+		}},
+		{name: "operator retry route", state: supervise.StateQueued, httpOp: "retry"},
+		{name: "rule start", state: supervise.StateQueued, newWork: true, rule: true},
+		{name: "workflow retry", state: supervise.StateFailed, newWork: true, request: func(token claim.Token, start supervise.StartWork) supervise.Event {
+			return supervise.RequestRetry{Claim: token, Start: start}
+		}},
+		{name: "operator retry event", state: supervise.StateQueued, newWork: true, request: func(token claim.Token, _ supervise.StartWork) supervise.Event {
+			return supervise.RequestAskedRetry{Claim: token, By: supervise.AskedByOperator}
+		}},
+		{name: "workflow delivery", state: supervise.StateQueued, newWork: true, deliver: true, request: func(token claim.Token, start supervise.StartWork) supervise.Event {
+			return supervise.RequestDeliver{Claim: token, Task: nextTask, ID: "outbox:8", Phase: start.Phase,
+				Generation: start.Generation, PlanTask: start.PlanTask, Entry: 4}
+		}},
+		{name: "operator delivery", state: supervise.StateQueued, httpOp: "deliver", deliver: true},
+	} {
+		bindings := []string{"unbound", "retired binding"}
+		if caller.httpOp == "retry" {
+			bindings = append(bindings, "accepted receipt settles while waiting")
+		}
+		for _, binding := range bindings {
+			t.Run(caller.name+"/"+binding, func(t *testing.T) {
+				ctx := t.Context()
+				const issue = "LEGION-209"
+				waits := binding == "accepted receipt settles while waiting"
+				pool, records, first := reportRunFixture(t, issue, claim.RoleImplementer)
+				r := newIssueRig(t)
+				r.sup.store = openOutboxStore(t, pool)
+				client := &applyingReportDispatch{}
+				finishWork := func(ctx context.Context) error {
+					return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+						_, ended, err := records.EndRun(ctx, tx, first.Ref, "")
+						if err == nil && !ended {
+							return errors.New("the original implementation run did not end")
+						}
+						return err
+					})
+				}
+				w := &workflowRuntime{pool: pool, records: records, dispatch: client, dispatchProject: "LEGION",
+					issueLocks: &issuelock.Locks{}, log: quietLogger(),
+					completeReport: func(ctx context.Context, _ record.ReportLaunch, _ report.Receipt) (string, string, error) {
+						return report.Applied, "", finishWork(ctx)
+					}}
+				r.sup.deps.RetireBoundReports, r.sup.deps.StepStands = w.retireBoundReports, w.stepStands
+				r.sup.deps.ReadReportRetryStart = w.readReportRetryStart
+				runner := &outbox{pool: pool, records: records, supervisor: r.sup, readRunReport: w.readRunReport,
+					project: r.project, dispatchProject: "LEGION", log: quietLogger(), now: time.Now, coreNow: time.Now,
+					corePoint: refuseCorePoint, owedDelivered: tellCoreNothing, stateDir: t.TempDir(), tokens: outboxTokens{},
+					acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + issue}, nil
+					}}}
+				w.outboxWake.Store(runner)
+
+				token := mustClaimToken(t, issue, claim.RoleImplementer)
+				var machine *supervise.Machine
+				if caller.httpOp == "retry" {
+					conn := fake.NewConn()
+					_, machine = r.ready(claim.RoleImplementer, conn)
+					if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: oldTask, ID: "outbox:7",
+						Phase: phase.Implementing, Generation: first.Ref.Generation(), PlanTask: first.Ref.Task().String(), Entry: first.Entry.Entry}); err != nil {
+						t.Fatalf("deliver the original task: %v", err)
+					}
+					testwait.Returns(t, "the original task to reach the pane", machine.Wait)
+					if prompts := conn.Prompts(); len(prompts) != 1 || !strings.Contains(prompts[0].Message, oldTask) {
+						t.Fatalf("original worker prompts = %+v, want one delivery of %q", prompts, oldTask)
+					}
+					if err := machine.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator, Asked: true}); err != nil {
+						t.Fatalf("stop the worker with its original session: %v", err)
+					}
+				} else {
+					kept := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
+						State: caller.state, Generation: 1, Session: "ses-implementer", SessionFile: "/sessions/implementer.jsonl",
+						PluginContract: api.DaemonAPIVersion()}
+					var err error
+					machine, _, err = createPinnedForTest(t, r.sup, ctx, kept)
+					if err != nil {
+						t.Fatalf("restore the fixture claim: %v", err)
+					}
+				}
+				original := machine.Claim()
+				if original.State != caller.state || original.Locator != nil || original.Session == "" || original.SessionFile == "" || original.Generation != 1 {
+					t.Fatalf("fixture claim has no launch-1 session ready to revive from %s: %+v", caller.state, original)
+				}
+				launch := reportLaunch(original, first)
+				launch.TaskContext = []byte(`{"phase":"implementing"}`)
+				if binding != "unbound" {
+					giveReportLaunch(t, pool, launch)
+				}
+				var start supervise.StartWork
+				if waits {
+					client.receipt = report.Receipt{ID: "28f8bf62-09bf-4943-9445-64dc5ef99a80", Issue: issue,
+						Run: launch.Run, Launch: launch.Launch, Session: original.Session, Status: report.Accepted}
+				} else {
+					if caller.newWork {
+						var next record.Run
+						if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+							var err error
+							next, err = restartRun(ctx, tx, records, first, token, record.RunEntry{Entry: 4, Task: nextTask}, time.Now())
+							return err
+						}); err != nil {
+							t.Fatalf("replace the original work with a new open run: %v", err)
+						}
+						start = supervise.StartWork{Phase: phase.Implementing, Generation: next.Ref.Generation(), PlanTask: next.Ref.Task().String()}
+					} else if err := finishWork(ctx); err != nil {
+						t.Fatalf("finish the original task before the launch request: %v", err)
+					}
+					if binding == "retired binding" {
+						client.retired = true
+						if err := runreport.MarkRetired(ctx, pool, launch); err != nil {
+							t.Fatalf("mark the original binding retired: %v", err)
+						}
+					}
+				}
+
+				spawns := len(r.rt.CallsOf("Spawn"))
+				if caller.httpOp != "" {
+					handler := api.NewServer("127.0.0.1", 8437, api.Options{Supervisor: r.sup, Project: "legion",
+						DispatchProject: "LEGION", OperatorToken: operator, Log: quietLogger()}).Handler
+					var body io.Reader
+					if caller.httpOp == "deliver" {
+						body = strings.NewReader(`{"task":"Implement the next run."}`)
+					}
+					req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/"+caller.httpOp, body)
+					req.Header.Set("Content-Type", "application/json")
+					req.Header.Set("Authorization", "Bearer "+operator)
+					answer := httptest.NewRecorder()
+					handler.ServeHTTP(answer, req)
+					if answer.Code != http.StatusOK && answer.Code != http.StatusAccepted {
+						t.Fatalf("the operator's %s answered %d: %s", caller.httpOp, answer.Code, answer.Body)
+					}
+				} else if caller.rule {
+					row := mustOutboxRow(t, issue, record.SuperviseRequest{Op: "start", RuleResume: true, Tree: original.Tree,
+						Role: original.Role, Generation: start.Generation, Phase: start.Phase, PlanTask: start.PlanTask}, time.Now())
+					row.ID = 8
+					if err := runner.execute(ctx, row); err != nil {
+						t.Fatalf("run the queued rule start: %v", err)
+					}
+				} else if err := machine.Handle(ctx, caller.request(token, start)); err != nil {
+					t.Fatalf("%s: %v", caller.name, err)
+				}
+				var queued *supervise.Delivery
+				if caller.deliver {
+					c := machine.Claim()
+					queued = c.Pending
+					if c.State != supervise.StateQueued || c.Locator != nil || c.Session != original.Session ||
+						queued == nil || queued.Task != nextTask || len(resumesOf(r.rt, token)) != 0 || len(r.rt.CallsOf("Spawn")) != spawns {
+						t.Fatalf("delivery to a stopped session must queue the task without launching: claim %+v, runtime %v", c, r.rt.Methods())
+					}
+					if caller.httpOp == "" && (queued.ID != "outbox:8" || queued.Phase != start.Phase ||
+						queued.Generation != start.Generation || queued.PlanTask != start.PlanTask || queued.Entry != 4) {
+						t.Fatalf("the stopped worker lost the queued task's run context: %+v", queued)
+					}
+					if err := machine.Handle(ctx, supervise.RequestRetry{Claim: token, Start: start}); err != nil {
+						t.Fatalf("retry the stopped worker with queued work: %v", err)
+					}
+				}
+				testwait.Returns(t, "the original launch decision to finish", machine.Wait)
+				if waits {
+					if held := machine.Claim(); held.State != supervise.StateLaunching || held.Locator != nil || held.Generation != launch.Launch ||
+						held.Session != original.Session || len(resumesOf(r.rt, token)) != 0 || len(r.rt.CallsOf("Spawn")) != spawns {
+						t.Fatalf("the accepted receipt let a process start before settlement: claim %+v, runtime %v", held, r.rt.Methods())
+					}
+					rows, err := store.ReadOnly(ctx, pool, "read the report holding the retry", func(ctx context.Context, tx pgx.Tx) ([]record.OutboxRow, error) {
+						return records.DueRows(ctx, tx, "LEGION", issue, []record.OutboxKind{record.OutboxKindReportRead}, time.Now())
+					})
+					if err != nil || len(rows) != 1 {
+						t.Fatalf("the blocked retry queued %d report reads, want its one accepted receipt: %v", len(rows), err)
+					}
+					var read record.RunReportRead
+					if err := json.Unmarshal(rows[0].Payload, &read); err != nil || read.Run != launch.Run ||
+						read.Launch != launch.Launch || read.Receipt != client.receipt.ID {
+						t.Fatalf("the queued report read is %+v, want the exact accepted receipt for %+v: %v", read, launch, err)
+					}
+					accepted := client.receipt
+					for _, mismatch := range []struct {
+						launch  uint64
+						session string
+					}{
+						{accepted.Launch + 1, accepted.Session},
+						{accepted.Launch, "ses-unrelated"},
+					} {
+						client.receipt.Launch, client.receipt.Session = mismatch.launch, mismatch.session
+						if err := runner.execute(ctx, rows[0]); err != nil {
+							t.Fatalf("read a receipt for launch %d, session %s: %v", mismatch.launch, mismatch.session, err)
+						}
+						if client.applied != 0 || machine.Claim().Locator != nil || len(resumesOf(r.rt, token)) != 0 {
+							t.Fatalf("a receipt for launch %d, session %s applied or released the retry", mismatch.launch, mismatch.session)
+						}
+					}
+					client.receipt = accepted
+					for range 2 {
+						if err := runner.execute(ctx, rows[0]); err != nil {
+							t.Fatalf("apply the accepted report through its queued read: %v", err)
+						}
+					}
+					if client.receipt.Status != report.Applied || client.applied != 1 {
+						t.Fatalf("the receipt is %s after %d applications, want one application", client.receipt.Status, client.applied)
+					}
+				}
+				testwait.Returns(t, "the resumed launch decision to finish", machine.Wait)
+				resumes := resumesOf(r.rt, token)
+				if len(resumes) != 1 || resumes[0].Spec.ResumeSessionID != original.Session || resumes[0].Spec.ResumeSessionFile != original.SessionFile ||
+					len(r.rt.CallsOf("Spawn")) != spawns {
+					t.Fatalf("runtime starts = %v, resumes = %+v, want one resume of %q and no new spawn", r.rt.Methods(), resumes, original.Session)
+				}
+				if queued != nil {
+					pending := machine.Claim().Pending
+					if pending == nil || pending.ID != queued.ID || pending.Task != queued.Task || pending.Phase != queued.Phase ||
+						pending.Generation != queued.Generation || pending.PlanTask != queued.PlanTask || pending.Entry != queued.Entry {
+						t.Fatalf("retry holds %+v, want the original queued task %+v", pending, queued)
+					}
+				}
+				resumedConn := fake.NewConn()
+				r.conns.Register(token, resumedConn)
+				r.sayReady(token, machine)
+				testwait.Returns(t, "the resumed session to finish registration", machine.Wait)
+				if got := machine.Claim().Session; got != original.Session {
+					t.Fatalf("the revived claim registered %q, want its original session %q", got, original.Session)
+				}
+				prompts := resumedConn.Prompts()
+				if caller.deliver {
+					if len(prompts) != 1 || !strings.Contains(prompts[0].Message, nextTask) || strings.Contains(prompts[0].Message, oldTask) {
+						t.Fatalf("resumed session prompts = %+v, want only the new delivery %q", prompts, nextTask)
+					}
+				} else if pending := machine.Claim().Pending; pending != nil || len(prompts) != 0 {
+					t.Fatalf("resumed session has pending task %+v and prompts %+v, want no resent work", pending, prompts)
+				}
+			})
+		}
+	}
+}
+
+type applyingReportDispatch struct {
+	relaunchReportDispatch
+	applied int
+}
+
+func (d *applyingReportDispatch) ApplyRunReport(_ context.Context, issue, run, receipt string) error {
+	if d.receipt.Status != report.Accepted || issue != d.receipt.Issue || run != d.receipt.Run || receipt != d.receipt.ID {
+		return fmt.Errorf("apply %s/%s receipt %s, want the accepted receipt %+v", issue, run, receipt, d.receipt)
+	}
+	d.receipt.Status = report.Applied
+	d.applied++
+	return nil
+}
+
+func TestOnlyRetirementOfTheWaitingReportLaunchReleasesItWithoutAReceipt(t *testing.T) {
+	t.Parallel()
+	r := newIssueRig(t)
+	reportWait := supervise.ReportWait{Run: "first-run", Receipt: "accepted-receipt", Generation: 1}
+	waiting := reportWait
+	r.sup.deps.RetireBoundReports = func(context.Context, supervise.Claim) (supervise.ReportRetirement, error) {
+		return supervise.ReportRetirement{Waiting: waiting}, nil
+	}
+	token, machine := r.ready(claim.RoleImplementer, fake.NewConn())
+	held := machine.Claim()
+	if err := machine.Handle(t.Context(), supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *held.Locator, Kind: runtime.Gone, At: time.Now(),
+	}}); err != nil {
+		t.Fatalf("end the worker's process: %v", err)
+	}
+	if got := len(resumesOf(r.rt, token)); got != 0 {
+		t.Fatalf("runtime resumed %d times with an accepted receipt, want none", got)
+	}
+
+	waiting = supervise.ReportWait{}
+	for _, other := range []supervise.ReportWait{
+		{Run: "another-run", Generation: reportWait.Generation},
+		{Run: reportWait.Run, Generation: reportWait.Generation + 1},
+	} {
+		if err := machine.Handle(t.Context(), supervise.ReportSettled{Claim: token, ReportWait: other, Retired: true}); err != nil {
+			t.Fatalf("retire another launch %+v: %v", other, err)
+		}
+		if got := len(resumesOf(r.rt, token)); got != 0 {
+			t.Fatalf("retiring another launch %+v resumed the worker %d times, want none", other, got)
+		}
+	}
+	retired := supervise.ReportWait{Run: reportWait.Run, Generation: reportWait.Generation}
+	if err := machine.Handle(t.Context(), supervise.ReportSettled{Claim: token, ReportWait: retired, Retired: true}); err != nil {
+		t.Fatalf("retire the exact launch without a receipt: %v", err)
+	}
+	if got := len(resumesOf(r.rt, token)); got != 1 {
+		t.Fatalf("retiring the exact launch resumed the worker %d times, want one", got)
+	}
+}
+
+func TestReportDispositionReconsidersADeadWorkersRelaunch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		status     string
+		next       bool
+		retired    bool
+		wantResume int
+	}{
+		{name: "returned: current work needs a worker", status: report.Returned, wantResume: 1},
+		{name: "cancelled: no current work", status: ""},
+		{name: "cancelled: a subsequent run needs a worker", status: "", next: true, wantResume: 1},
+		{name: "applied before relaunch: no current work", status: report.Applied},
+		{name: "applied and retired before relaunch: no current work", status: report.Applied, retired: true},
+		{name: "applied before relaunch: a subsequent run needs a worker", status: report.Applied, next: true, wantResume: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, records, run, launch := reportLaunchFixture(t, supervise.Claim{
+				Issue: "LEGION-209", Role: claim.RoleImplementer, Token: mustClaimToken(t, "LEGION-209", claim.RoleImplementer),
+				Session: "ses-implementer", Generation: 1,
+			})
+			r := newIssueRig(t)
+			client := &relaunchReportDispatch{}
+			w := &workflowRuntime{pool: pool, records: records, dispatch: client, dispatchProject: "LEGION",
+				issueLocks: &issuelock.Locks{}, log: quietLogger(),
+				completeReport: func(context.Context, record.ReportLaunch, report.Receipt) (string, string, error) {
+					return tc.status, "Open the pull request and complete again.", nil
+				}}
+			r.sup.deps.RetireBoundReports = w.retireBoundReports
+			r.sup.deps.ReadReportRetryStart = w.readReportRetryStart
+			r.sup.deps.StepStands = w.stepStands
+			token, machine := r.ready(claim.RoleImplementer, fake.NewConn())
+			held := machine.Claim()
+			client.receipt = report.Receipt{ID: "28f8bf62-09bf-4943-9445-64dc5ef99a80", Issue: held.Issue, Run: launch.Run,
+				Launch: held.Generation, Session: held.Session, Status: report.Accepted}
+			runner := &outbox{pool: pool, records: records, supervisor: r.sup, readRunReport: w.readRunReport, log: quietLogger()}
+			w.outboxWake.Store(runner)
+			endOrAdvance := func() {
+				t.Helper()
+				if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+					if tc.next {
+						_, err := restartRun(ctx, tx, records, run, token, record.RunEntry{Entry: 4, Task: "Implement the next run."}, time.Now())
+						return err
+					}
+					_, _, err := records.EndRun(ctx, tx, run.Ref, "")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.status == report.Applied {
+				endOrAdvance()
+				client.receipt.Status = report.Applied
+				if tc.retired {
+					if err := runreport.MarkRetired(t.Context(), pool, launch); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := machine.Handle(t.Context(), supervise.RuntimeObservation{Observation: runtime.Observation{
+				Locator: *held.Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil && !(tc.status == report.Applied && tc.wantResume == 0 && supervise.StartLeftAlone(err)) {
+				t.Fatalf("end the worker process: %v", err)
+			}
+			if tc.status != report.Applied {
+				if got := len(r.rt.CallsOf("Resume")); got != 0 {
+					t.Fatalf("runtime resumed %d times with an accepted receipt, want none", got)
+				}
+				if tc.status != report.Returned {
+					endOrAdvance()
+				}
+				read := mustOutboxRow(t, held.Issue, record.RunReportRead{Run: launch.Run, Launch: launch.Launch, Receipt: client.receipt.ID}, time.Now())
+				if err := runner.run(t.Context(), read); err != nil {
+					t.Fatalf("execute report read: %v", err)
+				}
+				drained := make(chan struct{})
+				r.sup.drained(token, drained)
+				testwait.Returns(t, "supervision to receive the settled report", func() { <-drained })
+			}
+			if got := len(r.rt.CallsOf("Resume")); got != tc.wantResume {
+				t.Fatalf("runtime resumed %d times after disposition, want %d (claim state %s)", got, tc.wantResume, machine.Claim().State)
+			}
+			if tc.wantResume == 0 {
+				if c := machine.Claim(); c.State != supervise.StateQueued || c.Locator != nil ||
+					c.Generation != held.Generation || c.Session != held.Session || c.SessionFile != held.SessionFile {
+					t.Fatalf("a claim with no remaining work must stay queued on its recorded session without a process: %+v", c)
+				}
+			}
+		})
+	}
+}
+
+func TestAProductionCheckLookRevivesATesterWithARetiredReportBinding(t *testing.T) {
+	t.Parallel()
+	productionCheckLookAfterRetiredReportBinding(t, supervise.StateQueued)
+}
+
+func TestAPendingProductionCheckLookSurvivesTheDeathOfAPreviouslyBoundTester(t *testing.T) {
+	t.Parallel()
+	productionCheckLookAfterRetiredReportBinding(t, supervise.StateWorking)
+}
+
+func productionCheckLookAfterRetiredReportBinding(t *testing.T, state supervise.ClaimState) {
+	t.Helper()
+	r := newBuilderRig(t)
+	root := checkRoot()
+	testingIssue := root
+	testingIssue.Phase, testingIssue.Status, testingIssue.LingerUntil = phase.Testing, workflow.PhaseStatus(phase.Testing), nil
+	r.put(testingIssue)
+	r.openTree(root.Key)
+
+	worker := r.live(root.Key, root.Key, claim.RoleTester)
+	worker.State = state
+	if state == supervise.StateQueued {
+		worker.Locator = nil
+	}
+	run := seedEntryRun(t, r.pool, root.Key, worker.Role, record.RunEntry{Entry: 3, Task: "Test the change."}, time.Time{})
+	launch := reportLaunch(worker, run)
+	launch.TaskContext = []byte(`{"phase":"testing"}`)
+	giveReportLaunch(t, r.pool, launch)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, _, err := r.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+			return err
+		}
+		return record.SetReportLaunchRetired(ctx, tx, launch)
+	}); err != nil {
+		t.Fatalf("finish the earlier testing run and retire its binding: %v", err)
+	}
+	r.put(root)
+	check := openCheck(root, "a1b2c3d4")
+	check.Role = worker.Role
+	putProductionCheck(t, r.pool, r.records, check)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		current, found, err := r.records.RunOfClaim(ctx, tx, root.Key, root.Generation, worker.Token)
+		if err == nil && found && current.Mark == record.RunOpen {
+			return fmt.Errorf("fixture unexpectedly gave the tester an open step run %s", current.Kept.ID)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	w := &workflowRuntime{pool: r.pool, records: r.records, dispatch: &relaunchReportDispatch{}, dispatchProject: "LEGION"}
+	r.sup.store, r.sup.deps.RetireBoundReports = r.st, w.retireBoundReports
+	r.sup.deps.ReadReportRetryStart = w.readReportRetryStart
+	r.sup.deps.LookHolds = w.lookHolds
+	r.admitClaims(worker)
+	machine, release, found, err := r.sup.MachineOf(r.ctx, worker.Token)
+	if err != nil || !found {
+		t.Fatalf("load the tester: present=%t, error=%v", found, err)
+	}
+	defer release()
+	if got := machine.Claim(); got.State != state || got.Generation != launch.Launch {
+		t.Fatalf("the fixture holds %s at launch %d, want %s at launch %d", got.State, got.Generation, state, launch.Launch)
+	}
+
+	row := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: worker.Role,
+		Generation: root.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
+		LookID: check.CurrentLookID(), Task: "Production check of " + root.Key}, time.Now())
+	row.ID = 105
+	if err := r.runner.execute(r.ctx, row); err != nil {
+		t.Fatalf("execute the new look's start: %v", err)
+	}
+	if state == supervise.StateWorking {
+		c := machine.Claim()
+		if c.Pending == nil || c.Pending.LookID != check.CurrentLookID() || c.Locator == nil ||
+			len(r.rt.CallsOf("Resume")) != 0 {
+			t.Fatalf("the look must be queued on the original process before it dies: %+v", c.Pending)
+		}
+		if err := machine.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+			Locator: *c.Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
+			t.Fatalf("relaunch the tester that still owes the check look: %v", err)
+		}
+	}
+	if got := len(r.rt.CallsOf("Resume")); got != 1 {
+		t.Fatalf("the new look resumed its tester %d times (claim state %s), want one", got, machine.Claim().State)
+	}
+	pending := machine.Claim().Pending
+	if pending == nil || pending.CheckLook.Look != check.Looks || pending.LookID != check.CurrentLookID() {
+		t.Fatalf("the resumed tester holds %+v, want the production check look and its id", pending)
+	}
+}
+
+func TestOutboxCancelsOnlyTheStoppedReportLaunch(t *testing.T) {
+	t.Parallel()
+	claim := supervise.Claim{Issue: "LEGION-209", Role: claim.RoleImplementer,
+		Token: mustClaimToken(t, "LEGION-209", claim.RoleImplementer), Session: "ses-original", Generation: 1}
+	pool, records, _, old := reportLaunchFixture(t, claim)
+	newer := old
+	newer.Launch, newer.Session, newer.BindingID = 2, "ses-newer", "176096cd-a418-45a7-a37d-41c7378f8d12"
+	giveReportLaunch(t, pool, newer)
+
+	outage := errors.New("Dispatch is unavailable")
+	client := &relaunchReportDispatch{cancelErr: outage}
+	w := &workflowRuntime{pool: pool, records: records, dispatch: client, issueLocks: &issuelock.Locks{}, log: quietLogger()}
+	runner := &outbox{readRunReport: w.readRunReport}
+	action := mustOutboxRow(t, old.Issue, record.RunReportRead{Run: old.Run, Launch: old.Launch, Cancel: true}, time.Now())
+	if err := runner.execute(t.Context(), action); !errors.Is(err, outage) || permanentRefusal(action, err) {
+		t.Fatalf("cancel during a Dispatch outage = %v, want the row to retry", err)
+	}
+	read := func(number uint64) record.ReportLaunch {
+		t.Helper()
+		result, err := store.ReadOnly(t.Context(), pool, "read a report launch after a stop", func(ctx context.Context, tx pgx.Tx) (record.ReportLaunch, error) {
+			row, found, err := record.ReadReportLaunch(ctx, tx, old.Run, number)
+			if !found && err == nil {
+				err = fmt.Errorf("no report launch at %d", number)
+			}
+			return row, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if read(old.Launch).Retired {
+		t.Fatal("the failed cancellation retired the binding")
+	}
+	client.cancelErr = nil
+	for range 2 {
+		if err := runner.execute(t.Context(), action); err != nil {
+			t.Fatalf("execute the cancellation after Dispatch recovers: %v", err)
+		}
+	}
+	if !read(old.Launch).Retired || read(newer.Launch).Retired || !slices.Equal(client.cancelled, []uint64{1, 1}) {
+		t.Fatalf("Dispatch cancellation attempts = %v; want only launch 1 retired after one failure and one success", client.cancelled)
+	}
+}
+
+type relaunchReportDispatch struct {
+	dispatch.Client
+	dispatch.RunReports
+	receipt   report.Receipt
+	retired   bool
+	cancelErr error
+	cancelled []uint64
+}
+
+func (d *relaunchReportDispatch) RetireReportLaunch(context.Context, string, string, uint64) (report.Retirement, error) {
+	if d.retired || d.receipt.Status == report.Returned {
+		d.retired = true
+		return report.Retirement{}, nil
+	}
+	return report.Retirement{Receipt: &d.receipt}, nil
+}
+
+func (d *relaunchReportDispatch) RunReportReceipt(context.Context, string, string, string) (report.Receipt, error) {
+	return d.receipt, nil
+}
+
+func (d *relaunchReportDispatch) ReturnRunReport(_ context.Context, _, _, _, reason string) error {
+	d.receipt.Status, d.receipt.Reason = report.Returned, reason
+	return nil
+}
+
+func (d *relaunchReportDispatch) CancelReportLaunch(_ context.Context, _, _ string, launch uint64) error {
+	d.cancelled = append(d.cancelled, launch)
+	if d.cancelErr != nil {
+		return d.cancelErr
+	}
+	d.retired = true
+	return nil
+}
+
 func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -2233,7 +3143,7 @@ func TestOutboxWorkspaceRemovalUsesDeterministicLocationAndReturnsFailure(t *tes
 	}
 }
 
-func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *testing.T) {
+func TestOutboxSuperviseStartsEndsRestartsClosesAndDeduplicatesDelivery(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -2278,10 +3188,10 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 		t.Fatalf("ready planner: %v", err)
 	}
 	if err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation}, time.Now())); err != nil {
-		t.Fatalf("suspend planner: %v", err)
+		t.Fatalf("end the planner's session: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateQueued {
-		t.Fatalf("claim state after suspend = %s, want suspended", got)
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Locator != nil || got.Session != "ses-plan" {
+		t.Fatalf("planner after its session ended = %+v, want queued with its session kept", got)
 	}
 	if err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation}, time.Now())); err != nil {
 		t.Fatalf("resume planner: %v", err)
@@ -2295,8 +3205,8 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 	if err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "tree_close", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation, Linger: issue.Generation}, time.Now())); err != nil {
 		t.Fatalf("close the planner's tree: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateQueued {
-		t.Fatalf("claim state after its tree's close = %s, want retired", got)
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Locator != nil {
+		t.Fatalf("claim after its tree's close = %+v, want queued without a process", got)
 	}
 }
 
@@ -2337,6 +3247,10 @@ func TestAStepStopEndsTheClaimsSessionAndKeepsIt(t *testing.T) {
 			if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: 1, Session: "ses-test"}); err != nil {
 				t.Fatalf("ready the tester: %v", err)
 			}
+			live := machine.Claim()
+			if live.Locator == nil {
+				t.Fatal("the tester has no live process to stop")
+			}
 			issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
 			putOutboxIssue(t, pool, records, issue)
 			stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: claim.RoleTester, Generation: issue.Generation,
@@ -2345,10 +3259,11 @@ func TestAStepStopEndsTheClaimsSessionAndKeepsIt(t *testing.T) {
 			if err := runner.execute(ctx, stop); err != nil {
 				t.Fatalf("run the %s row: %v", op, err)
 			}
-			if got := machine.Claim(); got.State != supervise.StateQueued ||
-				got.Session != "ses-test" || got.SessionFile != "/tmp/test.jsonl" || len(rt.CallsOf("Stop")) != 1 {
-				t.Fatalf("after the %s row the tester is %s on %q (%q) after %d stops, want its session ended once and kept",
-					op, got.State, got.Session, got.SessionFile, len(rt.CallsOf("Stop")))
+			stops := rt.CallsOf("Stop")
+			if got := machine.Claim(); got.State != supervise.StateQueued || got.Locator != nil ||
+				got.Generation != live.Generation || got.Session != live.Session || got.SessionFile != live.SessionFile ||
+				len(stops) != 1 || stops[0].Locator.Claim != token || stops[0].Locator.Incarnation != live.Locator.Incarnation {
+				t.Fatalf("after the %s row the tester is %+v, stop calls %+v, want its exact process stopped once and its session kept", op, got, stops)
 			}
 		})
 	}
@@ -2482,18 +3397,20 @@ func TestAResumeStartGivesAClaimHoldingThePhasesTaskThatTaskOnce(t *testing.T) {
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 				now: time.Now,
 			}
-			suspend := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RoleTester, Generation: 1}, time.Now())
-			suspend.ID = 60
+			end := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RoleTester, Generation: 1}, time.Now())
+			end.ID = 60
 			start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing,
 				Task: "Carry on testing.", ResumeTask: true}, time.Now())
 			start.ID = 92
 
-			_ = runner.execute(ctx, suspend)
+			if err := runner.execute(ctx, end); err != nil {
+				t.Fatalf("end the tester's session: %v", err)
+			}
 			if err := runner.execute(ctx, start); err != nil {
 				t.Fatalf("resume start = %v, want it finished with the held task left to go", err)
 			}
-			if err := runner.execute(ctx, suspend); err != nil {
-				t.Fatalf("the close's suspend after the start = %v, want it finished as superseded", err)
+			if err := runner.execute(ctx, end); err != nil {
+				t.Fatalf("replay the older end after the start: %v, want it finished as superseded", err)
 			}
 			if got := machine.Claim(); got.State != supervise.StateLaunching || got.Pending == nil || got.Pending.ID != "outbox:40" || got.Pending.Task != "Test it." {
 				t.Fatalf("tester after the resume start = %s holding %+v, want launching holding outbox:40 alone", got.State, got.Pending)
@@ -2733,8 +3650,8 @@ func TestAnEarlierLingersRowsActOnNothingInALaterLinger(t *testing.T) {
 			t.Fatalf("the second linger's %s row: %v", row.Kind, err)
 		}
 	}
-	if got := machine.Claim().State; got != supervise.StateQueued || removals != 1 {
-		t.Fatalf("after the second linger's rows: tester %s, %d removals; want retired and the workspace removed", got, removals)
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Locator != nil || removals != 1 {
+		t.Fatalf("after the second linger's rows: tester %+v, %d removals; want it queued and the workspace removed", got, removals)
 	}
 }
 
@@ -2771,7 +3688,7 @@ func TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing(t *testing.T) {
 	}
 }
 
-func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
+func TestAWorkspaceRemovalWaitsForTheTreeClose(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -2823,8 +3740,8 @@ func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 	if err := runner.execute(ctx, closeRow); err != nil {
 		t.Fatalf("the reserved close retried after re-admission: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateQueued {
-		t.Fatalf("tester after the reserved close's retry = %s, want retired", got)
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Locator != nil {
+		t.Fatalf("tester after the reserved close's retry = %+v, want queued without a process", got)
 	}
 	if opened, err := trees.OpenTreeLifecycle(ctx, "legion", root.Key, treelifecycle.AuthorityWorkflow); err != nil || opened.Epoch != 2 {
 		t.Fatalf("re-admission once the cleanup confirmed = %+v, %v; want the tree's epoch 2", opened, err)
@@ -2936,7 +3853,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 		}
 		return n
 	}
-	launches, suspends := implementerLaunches(), len(rt.CallsOf("Stop"))
+	launches, stops := implementerLaunches(), len(rt.CallsOf("Stop"))
 	prompts := len(conn.Prompts())
 
 	clock = time.Now().Add(10 * time.Second)
@@ -2952,9 +3869,9 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	}
 
 	got := machine.Claim()
-	stopped := len(rt.CallsOf("Stop")) - suspends
+	stopped := len(rt.CallsOf("Stop")) - stops
 	if relaunched := implementerLaunches() - launches; relaunched != 0 || got.State != supervise.StateIdle || stopped != 0 {
-		t.Fatalf("after its phase ended the implementer was launched %d more times, suspended %d times, and is %s, want no launch, no stop, and idle",
+		t.Fatalf("after its phase ended the implementer was launched %d more times, stopped %d times, and is %s, want no launch, no stop, and idle",
 			relaunched, stopped, got.State)
 	}
 	if got.Pending != nil || len(conn.Prompts()) != prompts {
@@ -2973,12 +3890,12 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		review intake.PullRequestReview
+		review record.ReviewDecision
 		accept bool
 		want   string
 	}{
-		{name: "approved, accepted into retro", review: intake.PullRequestReview{State: "APPROVED"}, accept: true, want: "Phase: retro."},
-		{name: "changes requested into the next round", review: intake.PullRequestReview{State: "CHANGES_REQUESTED", Body: "scripted changes requested, round 3"}, want: "round 3"},
+		{name: "approved, accepted into retro", review: record.ReviewDecision{State: "approved"}, accept: true, want: "Phase: retro."},
+		{name: "changes requested into the next round", review: record.ReviewDecision{State: "changes_requested", Body: "scripted changes requested, round 3"}, want: "round 3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -3008,8 +3925,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			}
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-			const reviewApp = "legion-reviewer[bot]"
-			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: reviewApp}, quietLogger(), workflowtest.Core)
+			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			clock := time.Now()
 			runner := &outbox{
 				dispatchProject: "LEGION",
@@ -3035,6 +3951,17 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 					t.Fatalf("complete %s = %+v, %v", id, result.Refusal, err)
 				}
 			}
+			keepDecision := func(decision record.ReviewDecision) {
+				t.Helper()
+				row := rolePhaseRow(t, pool, issue.Key, claim.RoleReviewer)
+				decision.Head = head
+				row.Decision = &decision
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return records.PutPhase(ctx, tx, row)
+				}); err != nil {
+					t.Fatalf("keep the reviewer decision: %v", err)
+				}
+			}
 			due := func(what string) {
 				t.Helper()
 				clock = clock.Add(time.Hour)
@@ -3053,10 +3980,9 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			conn := fake.NewConn()
 			sup.deps.Conns.(*fake.Conns).Register(implementer, conn)
 
-			apply("review:round-2", intake.PullRequestReview{Repo: "acme/widgets", Number: 118, State: "CHANGES_REQUESTED", CommitID: head, HeadSHA: head, Author: reviewApp,
-				Body: "scripted changes requested, round 2", Submitted: submittedFor(reviewerClaim, head, 0)})
+			keepDecision(record.ReviewDecision{State: "changes_requested", Body: "scripted changes requested, round 2"})
 			completes("handoff:reviewer:reviewing:1", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleReviewer,
-				Claim: reviewerClaim, HandoffRecord: "review-round-1", HandoffVersion: 1})
+				Claim: reviewerClaim, Commit: head, HandoffRecord: "review-round-1", HandoffVersion: 1})
 			due("the round-2 start")
 			machine, found := sup.Machine(implementer)
 			if !found {
@@ -3093,18 +4019,15 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			due("the move to testing")
 			endTurn(ctx, t, machine, implementer)
 			if got := machine.Claim(); got.State != supervise.StateIdle || got.Pending != nil || len(rt.CallsOf("Stop")) != 0 {
-				t.Fatalf("after round 2's turn the implementer is %s holding %+v with %d suspensions, want idle, holding nothing, never stopped",
+				t.Fatalf("after round 2's turn the implementer is %s holding %+v with %d stops, want idle, holding nothing, never stopped",
 					got.State, got.Pending, len(rt.CallsOf("Stop")))
 			}
 
 			completes("handoff:tester:testing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleTester, Claim: tester, HandoffRecord: "test-round-2", HandoffVersion: 1, Verdict: "pass"})
 			due("the move to reviewing")
-			review := tc.review
-			review.Repo, review.Number, review.CommitID, review.HeadSHA, review.Author = "acme/widgets", 118, head, head, reviewApp
-			review.Submitted = submittedFor(reviewerClaim, head, 0)
-			apply("review:after-round-2", review)
+			keepDecision(tc.review)
 			completes("handoff:reviewer:reviewing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleReviewer,
-				Claim: reviewerClaim, HandoffRecord: "review-round-2", HandoffVersion: 2})
+				Claim: reviewerClaim, Commit: head, HandoffRecord: "review-round-2", HandoffVersion: 2})
 			if tc.accept {
 				architect, err := claim.NewToken("legion", issue.Key, claim.RoleArchitect)
 				if err != nil {

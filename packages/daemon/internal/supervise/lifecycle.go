@@ -33,6 +33,18 @@ func (o StartObligation) Valid() bool {
 		strings.TrimSpace(o.Kind) != "" && strings.TrimSpace(o.Subject) != "" && o.Episode > 0
 }
 
+// StartKind names the class of start a claim serves, so that a relaunch judges the launch as the
+// outbox judged the row it came from. A check look, a checker's wait start and a retro after a close
+// each run on an issue that is out of the workflow on purpose.
+type StartKind string
+
+const (
+	StartOrdinary        StartKind = ""
+	StartCheckLook       StartKind = "check_look"
+	StartCheckerWait     StartKind = "checker_wait"
+	StartRetroAfterClose StartKind = "retro_after_close"
+)
+
 type StartWork struct {
 	Phase      phase.Phase
 	Generation uint64
@@ -227,15 +239,27 @@ func (m *Machine) watchAgain() {
 }
 
 type waitingRelaunch struct {
-	retry func(context.Context) error
-	kind  WakeKind
-	until time.Time
+	retry  func(context.Context) error
+	kind   WakeKind
+	until  time.Time
+	report ReportWait
 }
 
 func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func(context.Context) error) {
 	m.claim.State = StateLaunching
 	m.relaunch = &waitingRelaunch{retry: relaunch, kind: kind}
 	m.arm(TimerRelaunch, wait, "")
+}
+
+func (m *Machine) waitForReport(ctx context.Context, report ReportWait, again func(context.Context) error) error {
+	m.disarm(TimerRelaunch)
+	m.relaunch = &waitingRelaunch{report: report, kind: m.pluginRelaunch.waitsUnder(),
+		retry: m.retryHolding(m.pluginRelaunch, again)}
+	if m.claim.Locator == nil && m.claim.State != StateLaunching {
+		m.claim.State = StateLaunching
+		return m.persist(ctx)
+	}
+	return nil
 }
 
 func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {

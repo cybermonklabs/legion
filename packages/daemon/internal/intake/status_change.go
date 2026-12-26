@@ -9,11 +9,11 @@ import (
 )
 
 type StatusChange struct {
-	Seq               int64
-	Changed           bool
-	Actor             dispatch.Actor
-	DaemonActor       bool
-	CancelledCloseSeq int64
+	Seq            int64
+	Changed        bool
+	Actor          dispatch.Actor
+	DaemonActor    bool
+	FoldedCloseSeq int64
 }
 
 func (c StatusChange) Person() string {
@@ -37,9 +37,9 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 		return change, nil
 	}
 	var issue struct {
-		Changed []string              `json:"changed"`
-		Status  string                `json:"status"`
-		Close   issueCloseDisposition `json:"close"`
+		Changed []string        `json:"changed"`
+		Status  string          `json:"status"`
+		Close   json.RawMessage `json:"close"`
 	}
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
@@ -47,7 +47,11 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 		}
 	}
 	change.Changed = statusChanged(event.Type, issue.Changed)
-	change.CancelledCloseSeq = event.cancelledCloseSeq(issue.Status, issue.Close)
+	closeSeq, err := event.foldedCloseSeq(issue.Status, issue.Close)
+	if err != nil {
+		return StatusChange{}, err
+	}
+	change.FoldedCloseSeq = closeSeq
 	return change, nil
 }
 

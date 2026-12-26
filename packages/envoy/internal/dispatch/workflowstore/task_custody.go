@@ -18,10 +18,55 @@ var (
 	ErrTaskStale   = errors.New("the task's saved authority or readiness is no longer current")
 )
 
+// PlanningTaskKey identifies the issue's plan independently of its selected version.
+const PlanningTaskKey = "@plan"
+
 type TaskTake struct {
-	TeamRun           string `json:"team_run" required:"true"`
-	RequestID         string `json:"request_id" required:"true"`
-	ReadinessRevision int64  `json:"readiness_revision" required:"true" minimum:"1"`
+	TeamRun           string                 `json:"team_run" required:"true"`
+	RequestID         string                 `json:"request_id" required:"true"`
+	ReadinessRevision int64                  `json:"readiness_revision" required:"true" minimum:"1"`
+	TeamIssue         string                 `json:"team_issue,omitempty"`
+	ArchitectSession  string                 `json:"architect_session,omitempty"`
+	HeldAttempt       string                 `json:"held_attempt,omitempty"`
+	Capability        *TaskCapability        `json:"capability,omitempty"`
+	DependencyInputs  []TaskDependencyResult `json:"dependency_inputs,omitempty"`
+}
+
+type TaskCapability struct {
+	Repository string `json:"repository" required:"true"`
+	Role       string `json:"role" required:"true"`
+}
+
+type TaskAuthority struct {
+	TeamIssue       string          `json:"team_issue,omitempty"`
+	TeamPlanAttempt string          `json:"team_plan_attempt,omitempty"`
+	Capability      *TaskCapability `json:"execution_capability,omitempty"`
+}
+
+type storedTaskDefinition struct {
+	PlanTask
+	TaskAuthority
+	LaunchRoleTypes map[int64]string `json:"launch_role_types,omitempty"`
+	RevokedByFold   bool             `json:"revoked_by_fold,omitempty"`
+}
+
+// RevokeFoldedTaskAttempts fences the source issue's selected attempts while leaving their release grants in place.
+// The caller holds the issue owner lock and records the fold in the same transaction.
+func RevokeFoldedTaskAttempts(ctx context.Context, tx pgx.Tx, issue string) error {
+	_, err := tx.Exec(ctx, `update workflow_task_attempts a
+		set task = jsonb_set(a.task, '{revoked_by_fold}', 'true'::jsonb)
+		from workflow_task_slots s
+		where s.issue_key = $1 and not s.cancelled
+		  and a.issue_key = s.issue_key and a.task_key = s.task_key and a.id = s.attempt
+		  and coalesce(nullif(a.task->>'team_issue', ''), a.issue_key) = a.issue_key
+		  and a.task->'revoked_by_fold' is distinct from 'true'::jsonb`, issue)
+	return err
+}
+
+func (authority TaskAuthority) matches(other TaskAuthority) bool {
+	return authority.TeamIssue == other.TeamIssue && authority.TeamPlanAttempt == other.TeamPlanAttempt &&
+		(authority.Capability == nil && other.Capability == nil ||
+			authority.Capability != nil && other.Capability != nil && *authority.Capability == *other.Capability)
 }
 
 type TaskGrant struct {
@@ -38,14 +83,20 @@ type TaskRelease struct {
 }
 
 type LaunchEnd struct {
-	Attempt string `json:"attempt" required:"true"`
-	Number  int64  `json:"number" required:"true" minimum:"1"`
+	Attempt   string `json:"attempt" required:"true"`
+	Number    int64  `json:"number" required:"true" minimum:"1"`
+	Result    string `json:"result,omitempty" enum:"checkout_mismatch"`
+	BindingID string `json:"binding_id,omitempty"`
 }
 
-func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take TaskTake) (TaskGrant, bool, error) {
+func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take TaskTake, authority TaskAuthority, authorizeGrant func() error) (TaskGrant, bool, error) {
 	slot, task := w.MatchTask(taskKey)
 	if slot == nil || task == nil || slot.Key != task.TaskKey() {
 		return TaskGrant{}, false, ErrTaskMissing
+	}
+	previous := w.Attempt(slot.Attempt)
+	if previous != nil && previous.revokedByFold {
+		return TaskGrant{}, false, ErrTaskStale
 	}
 	var keptTask, keptTeam, keptProject, attempt string
 	var revision int64
@@ -54,22 +105,32 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 		Scan(&keptTask, &keptTeam, &keptProject, &revision, &attempt)
 	switch {
 	case err == nil:
-		if slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != attempt || !w.Open || keptTask != slot.Key ||
-			keptTeam != take.TeamRun || keptProject != project || revision != take.ReadinessRevision {
+		saved := w.Attempt(attempt)
+		if saved == nil || slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != attempt ||
+			!w.Open && !w.HeldRetro(saved) || keptTask != slot.Key ||
+			keptTeam != take.TeamRun || keptProject != project || revision != take.ReadinessRevision ||
+			!saved.Authority.matches(authority) || !slices.Equal(saved.Definition.DependencyInputs, take.DependencyInputs) {
 			return TaskGrant{}, false, ErrTaskStale
+		}
+		if saved.TeamIssue != "" && saved.TeamIssue != w.Issue {
+			if !w.OutsideGrantRecoverable(saved) {
+				return TaskGrant{}, false, ErrTaskStale
+			}
+			if err := authorizeGrant(); err != nil {
+				return TaskGrant{}, false, err
+			}
 		}
 		return TaskGrant{Task: slot.Key, Attempt: attempt, TeamRun: keptTeam}, false, nil
 	case !errors.Is(err, pgx.ErrNoRows):
 		return TaskGrant{}, false, err
 	}
+	if previous != nil && (previous.TeamProject != project || previous.TeamRun != take.TeamRun || !previous.Authority.matches(authority)) {
+		return TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
+	}
 	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
 		return TaskGrant{}, false, ErrTaskStale
 	}
-	previous := w.Attempt(slot.Attempt)
-	if previous != nil && (previous.TeamProject != project || previous.TeamRun != take.TeamRun) {
-		return TaskGrant{}, false, ErrTaskStale
-	}
-	inputs, ready := w.CurrentInputs(*task)
+	inputs, ready := w.taskInputs(*task)
 	if !ready {
 		return TaskGrant{}, false, ErrTaskStale
 	}
@@ -78,7 +139,22 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if replacingUnreported {
 		fix = previous.FixCheck
 	}
-	id, err := w.newTaskAttempt(ctx, tx, slot, *task, take.TeamRun, project, inputs, fix)
+	dependencies, ready := w.DependencyInputs(*task)
+	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
+		return TaskGrant{}, false, ErrTaskStale
+	}
+	if err := authorizeGrant(); err != nil {
+		return TaskGrant{}, false, err
+	}
+	if slot.Key == PlanningTaskKey {
+		if _, err := tx.Exec(ctx, `insert into workflow_task_slots (issue_key, task_key, task_id)
+			values ($1, $2, $2) on conflict (issue_key, task_key) do nothing`, w.Issue, PlanningTaskKey); err != nil {
+			return TaskGrant{}, false, err
+		}
+	}
+	taskForAttempt := *task
+	taskForAttempt.DependencyInputs = dependencies
+	id, err := w.insertTaskAttempt(ctx, tx, slot, taskForAttempt, take.TeamRun, project, inputs, fix, authority)
 	if err != nil {
 		return TaskGrant{}, false, err
 	}
@@ -95,13 +171,26 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if err := w.replaceReleasedMember(ctx, tx, slot.Key, id, inputs); err != nil {
 		return TaskGrant{}, false, err
 	}
-	return TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, true, TaskReadinessChanged(ctx, tx, w.Plan, []string{task.ID})
+	return TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, true, w.custodyChanged(ctx, tx, slot)
 }
 
 func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *TaskSlot, task PlanTask, team, project string, inputs []AttemptInput, fix string) (string, error) {
+	authority := TaskAuthority{}
+	if previous := w.Attempt(slot.Attempt); previous != nil {
+		authority = previous.Authority
+	}
+	task.DependencyInputs, _ = w.DependencyInputs(task)
+	return w.insertTaskAttempt(ctx, tx, slot, task, team, project, inputs, fix, authority)
+}
+
+func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *TaskSlot, task PlanTask, team, project string, inputs []AttemptInput, fix string, authority TaskAuthority) (string, error) {
+	planID := ""
 	version := 0
-	if w.Plan.Document != nil {
-		version = w.Plan.Document.Version
+	if w.Plan != nil {
+		planID = w.Plan.ID
+		if w.Plan.Document != nil {
+			version = w.Plan.Document.Version
+		}
 	}
 	previous := slot.Attempt
 	if previous == "" {
@@ -121,7 +210,7 @@ func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *Task
 				where issue_key = $1 and nullif($9::text, '')::uuid = any(failed) and finished_at is not null and merged_into is null
 				order by finished_at desc, id limit 1
 			) end) returning id::text`,
-		w.Issue, slot.Key, task.ID, team, project, w.Plan.ID, version, task, previous, fix,
+		w.Issue, slot.Key, task.ID, team, project, planID, version, storedTaskDefinition{PlanTask: task, TaskAuthority: authority}, previous, fix,
 		slot.Attempt == "" && slot.ReleaseID != "" && previous != "").Scan(&id); err != nil {
 		return "", err
 	}
@@ -136,7 +225,8 @@ func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *Task
 			return "", err
 		}
 	}
-	_, err := tx.Exec(ctx, `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, id)
+	_, err := tx.Exec(ctx, `update workflow_task_slots set attempt = $3, result_attempt = null
+		where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, id)
 	return id, err
 }
 
@@ -181,8 +271,57 @@ func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key
 	return nil
 }
 
+// OutsideGrantRecoverable checks the eligibility of an existing grant after
+// the caller and source approval have been checked. A team can retain custody
+// of a selected plan without having started a planner.
+func (w *TaskWorkflow) OutsideGrantRecoverable(a *TaskAttempt) bool {
+	if a != nil && a.TaskKey == PlanningTaskKey && w.Plan != nil && a.LatestLaunch() == nil {
+		slot := w.PlanCustody
+		return w.Open && slot.Attempt == a.ID && slot.ClosedAt == nil && !slot.Cancelled &&
+			a.Current && !a.revokedByFold && a.Report == nil && !w.InputsHeld(a.TaskKey, a.ID, a.Inputs)
+	}
+	return w.LaunchAllowed(a)
+}
+
+// RetainsOutsideLaunch identifies a confirmed launch that still belongs to a different
+// executing issue after its source is cancelled. The caller checks that team's authority.
+func (w *TaskWorkflow) RetainsOutsideLaunch(a *TaskAttempt, number int64) bool {
+	if !w.cancelledClose || a == nil || !a.Current || a.revokedByFold || a.Report != nil ||
+		a.TeamIssue == "" || a.TeamIssue == w.Issue {
+		return false
+	}
+	latest := a.LatestLaunch()
+	return latest != nil && latest.Number == number && latest.Session != "" && !latest.Retired
+}
+
+// RetainedOutsideLaunchReady checks that the original execution can keep using its inputs.
+func (w *TaskWorkflow) RetainedOutsideLaunchReady(a *TaskAttempt, number int64) bool {
+	return w.RetainsOutsideLaunch(a, number) && a.LatestLaunch().EndedAt == nil && w.launchAllowed(a, true)
+}
+
 func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
-	if a == nil || !w.Open || !a.Current || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
+	return w.launchAllowed(a, false)
+}
+
+func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool {
+	if a == nil || !a.Current || a.revokedByFold || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
+		return false
+	}
+	if w.HeldRetro(a) || retainedOutside && a.IsGeneratedRetro() {
+		return true
+	}
+	if !w.Open && !retainedOutside {
+		return false
+	}
+	if a.TaskKey == PlanningTaskKey {
+		return w.Plan == nil || a.LatestLaunch() != nil
+	}
+	_, task := w.MatchTask(a.TaskKey)
+	if task == nil || task.TaskKey() != a.TaskKey {
+		return false
+	}
+	dependencies, ready := w.DependencyInputs(*task)
+	if !ready || !slices.Equal(dependencies, a.Definition.DependencyInputs) {
 		return false
 	}
 	if slices.ContainsFunc(w.FailureRounds, func(r TaskFailureRound) bool {
@@ -190,12 +329,60 @@ func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
 	}) {
 		return true
 	}
-	task := w.PlanTask(a.Task)
+	expected, ready := w.taskInputs(*task)
+	return ready && sameAttemptInputs(expected, a.Inputs)
+}
+
+func (w *TaskWorkflow) MatchesCurrentInputs(a *TaskAttempt) bool {
+	_, task := w.MatchTask(a.TaskKey)
 	if task == nil || task.TaskKey() != a.TaskKey {
 		return false
 	}
-	expected, ready := w.CurrentInputs(*task)
+	expected, ready := w.taskInputs(*task)
 	return ready && sameAttemptInputs(expected, a.Inputs)
+}
+
+func (w *TaskWorkflow) taskInputs(task PlanTask) ([]AttemptInput, bool) {
+	if duty, generated := generatedTaskOf(task.TaskKey()); generated {
+		return w.generatedInputs(duty)
+	}
+	return w.CurrentInputs(task)
+}
+
+func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput) bool {
+	if w.InputsHeld(slot.Key, "", inputs) || slot.Attempt == "" && slot.failedWhileClosed {
+		return false
+	}
+	a := w.TaskResultAttempt(slot)
+	if a == nil {
+		if len(w.FailureRounds) > 0 {
+			if released := w.releasedTaskAttempt(slot); released != nil {
+				return !slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+					return slices.Contains(round.Failed, released.ID)
+				})
+			}
+		}
+		return true
+	}
+	latest := a.LatestLaunch()
+	// A report does not establish that a confirmed outside launch and its work have ended.
+	if a.TeamIssue != "" && a.TeamIssue != w.Issue && slot.Attempt == a.ID && latest != nil && !latest.Retired {
+		return false
+	}
+	if a.Report == nil {
+		return (latest == nil || latest.Retired) &&
+			(!sameAttemptInputs(inputs, a.Inputs) || !slices.Equal(w.dependencies[slot.Key].inputs, a.Definition.DependencyInputs))
+	}
+	if a.PassStands {
+		return false
+	}
+	if slot.Attempt == "" && slot.ReleaseID != "" && (latest == nil || latest.Retired) &&
+		a.Definition.Testing() && !a.Definition.ProducesWork() && a.CheckSerial > 0 &&
+		a.storedDecision == "pass" && !w.testingInputsMatchPlan(a) {
+		_, selected := w.MatchTask(slot.Key)
+		return selected != nil && selected.Testing() && !selected.ProducesWork()
+	}
+	return !a.Delivered && a.Decision != "waiting"
 }
 
 func sameAttemptInputs(expected, saved []AttemptInput) bool {
@@ -227,19 +414,22 @@ func (w *TaskWorkflow) CheckInputRevisionMatches(attempt *TaskAttempt, placement
 	return matches(attempt)
 }
 
-func (w *TaskWorkflow) TaskLaunches(key string) []LaunchEnd {
-	ends := []LaunchEnd{}
-	for _, a := range w.Attempts {
-		if a.TaskKey != key {
+func (w *TaskWorkflow) taskLaunchEnds(key string) (active, recorded []LaunchEnd) {
+	active, recorded = []LaunchEnd{}, []LaunchEnd{}
+	for _, attempt := range w.Attempts {
+		if attempt.TaskKey != key {
 			continue
 		}
-		for _, l := range a.Launches {
-			if !l.Retired {
-				ends = append(ends, LaunchEnd{Attempt: a.ID, Number: l.Number})
+		for _, launch := range attempt.Launches {
+			end := LaunchEnd{Attempt: attempt.ID, Number: launch.Number, Result: launch.EndResult}
+			if !launch.Retired {
+				active = append(active, end)
+			} else if end.Result != "" {
+				recorded = append(recorded, end)
 			}
 		}
 	}
-	return ends
+	return active, recorded
 }
 
 func (w *TaskWorkflow) ReleaseOwner(slot *TaskSlot) *TaskAttempt {
@@ -254,24 +444,46 @@ func (w *TaskWorkflow) ReleaseOwner(slot *TaskSlot) *TaskAttempt {
 	return nil
 }
 
-func (w *TaskWorkflow) CloseTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot) (TaskRelease, bool, error) {
-	result := TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt, Launches: w.TaskLaunches(slot.Key)}
+func (w *TaskWorkflow) SelectedTaskSlot(key string) *TaskSlot {
+	if task := w.Plan.TaskByKey(key); task != nil && task.BlockID == key {
+		key = task.TaskKey()
+	}
+	slot := w.Slot(key)
+	if slot == nil || w.Plan == nil || key == PlanningTaskKey {
+		return nil
+	}
+	if duty, generated := generatedTaskOf(key); generated {
+		source, _ := w.generatedSource(duty)
+		if source == nil || duty.role == generatedProduction && w.Plan.ProductionCheckRole == "" {
+			return nil
+		}
+		return slot
+	}
+	if task := w.PlanTask(slot.ID); task != nil && task.TaskKey() == key {
+		return slot
+	}
+	return nil
+}
+
+func (w *TaskWorkflow) CloseTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, releaseID string) (TaskRelease, bool, error) {
+	active, _ := w.taskLaunchEnds(slot.Key)
+	result := TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt, Launches: active}
 	if slot.Cancelled {
 		return result, false, ErrTaskStale
 	}
-	if slot.ClosedAt != nil {
+	if slot.ClosedAt != nil || releaseID != "" && slot.ReleaseID == releaseID {
 		return result, false, nil
 	}
 	if err := tx.QueryRow(ctx, `update workflow_task_slots
-		set closed_at = clock_timestamp(), release_id = gen_random_uuid()
-		where issue_key = $1 and task_key = $2 returning closed_at, release_id::text`, w.Issue, slot.Key).
+		set closed_at = clock_timestamp(), release_id = coalesce(nullif($3::text, '')::uuid, gen_random_uuid())
+		where issue_key = $1 and task_key = $2 returning closed_at, release_id::text`, w.Issue, slot.Key, releaseID).
 		Scan(&result.ClosedAt, &result.ReleaseID); err != nil {
 		return result, false, err
 	}
-	return result, true, TaskReadinessChanged(ctx, tx, w.Plan, []string{slot.ID})
+	return result, true, w.custodyChanged(ctx, tx, slot)
 }
 
-func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, releaseID string, ended []LaunchEnd) (TaskRelease, bool, error) {
+func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, releaseID string, ended []LaunchEnd, personAttested bool) (TaskRelease, bool, error) {
 	result := TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, Launches: []LaunchEnd{}}
 	if slot.Cancelled || slot.ReleaseID != releaseID {
 		return result, false, ErrTaskStale
@@ -279,12 +491,30 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	if slot.ClosedAt == nil {
 		return result, false, nil
 	}
-	actual := w.TaskLaunches(slot.Key)
-	if len(actual) != len(ended) {
+	actual, recorded := w.taskLaunchEnds(slot.Key)
+	if ended == nil || len(actual) != len(ended) {
 		return result, false, fmt.Errorf("%w: the end proof must name each confirmed launch of the closed task", ErrTaskStale)
 	}
 	for _, end := range actual {
-		if !slices.Contains(ended, end) {
+		if personAttested {
+			attempt := w.Attempt(end.Attempt)
+			if attempt == nil || attempt.TeamIssue != "" && attempt.TeamIssue != w.Issue &&
+				!slices.ContainsFunc(attempt.Launches, func(launch AttemptLaunch) bool {
+					return launch.Number == end.Number && (launch.Session != "" || launch.EndedAt != nil)
+				}) {
+				return result, false, fmt.Errorf("%w: a confirmed launch without a registered session needs an exact recorded end", ErrTaskStale)
+			}
+		} else {
+			launch, err := ReadTaskLaunchExecution(ctx, tx, w.Issue, end.Attempt, end.Number)
+			if err != nil {
+				return result, false, err
+			}
+			if launch.BindingID != "" && launch.EndedAt != nil && slices.Contains(ended, end) {
+				continue
+			}
+			end.BindingID = launch.BindingID
+		}
+		if !personAttested && end.BindingID == "" || !slices.Contains(ended, end) {
 			return result, false, fmt.Errorf("%w: a confirmed launch is missing from the end proof", ErrTaskStale)
 		}
 	}
@@ -292,7 +522,13 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 		from workflow_task_attempts a where a.issue_key = $1 and a.task_key = $2 and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`, w.Issue, slot.Key); err != nil {
 		return result, false, err
 	}
-	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null where issue_key = $1 and task_key = $2`, w.Issue, slot.Key); err != nil {
+	kept := slot.resultAttempt
+	// The releasing team's view of dependencies cannot erase an accepted result.
+	if a := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && a != nil && (a.storedDecision == "pass" || a.Delivered) {
+		kept = a.ID
+	}
+	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null, result_attempt = nullif($3::text, '')::uuid
+		where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, kept); err != nil {
 		return result, false, err
 	}
 	for i := range w.FailureRounds {
@@ -304,18 +540,28 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 			}
 		}
 	}
-	slot.Attempt, slot.ClosedAt = "", nil
+	slot.Attempt, slot.ClosedAt, slot.resultAttempt = "", nil, kept
 	if err := w.FinishFailureRounds(ctx, tx); err != nil {
 		return result, false, err
 	}
-	return result, true, TaskReadinessChanged(ctx, tx, w.Plan, []string{slot.ID})
+	result.Launches = recorded
+	return result, true, w.custodyChanged(ctx, tx, slot)
+}
+
+func (w *TaskWorkflow) custodyChanged(ctx context.Context, tx pgx.Tx, slot *TaskSlot) error {
+	if slot.Key == PlanningTaskKey {
+		_, err := tx.Exec(ctx, `update workflow_task_slots set readiness_revision = readiness_revision + 1
+			where issue_key = $1 and task_key = $2`, w.Issue, slot.Key)
+		return err
+	}
+	return TaskReadinessChanged(ctx, tx, w.Plan, []string{slot.ID})
 }
 
 func ReadTaskLaunch(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64) (RunLaunch, error) {
 	var l RunLaunch
 	err := tx.QueryRow(ctx, `select `+launchColumns+`, agent_key, placement from workflow_run_launches
 		where issue_key = $1 and run_id = $2 and launch = $3`, issue, attempt, number).
-		Scan(&l.Run, &l.Session, &l.BindingID, &l.Number, &l.Start, &l.Retired, &l.AgentKey, &l.Placement)
+		Scan(&l.Run, &l.Session, &l.BindingID, &l.Number, &l.Start, &l.Retired, &l.EndResult, &l.ReadinessRevision, &l.AgentKey, &l.Placement)
 	return l, err
 }
 
@@ -345,21 +591,24 @@ func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt st
 	return err
 }
 
-func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch) error {
-	if !w.LaunchAllowed(a) {
-		return ErrTaskStale
+func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch) (string, error) {
+	if !w.LaunchAllowed(a) && !w.RetainedOutsideLaunchReady(a, launch.Number) {
+		return "", ErrTaskStale
 	}
 	latest := a.LatestLaunch()
+	if a.TaskKey == PlanningTaskKey && w.Plan != nil && (latest == nil || launch.Number != latest.Number) {
+		return "", ErrTaskStale
+	}
 	if latest == nil || launch.Number > latest.Number {
 		want := int64(1)
 		if latest != nil {
 			want = latest.Number + 1
 			if !latest.Retired {
-				return ErrTaskStale
+				return "", ErrTaskStale
 			}
 		}
 		if launch.Number < want {
-			return ErrTaskStale
+			return "", ErrTaskStale
 		}
 		// A seal consumes its exact number. Every number before the requested one must be accounted for.
 		var available bool
@@ -369,33 +618,53 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 			where issue_key = $1 and run_id = $2 and launch between $3 and $4`,
 			w.Issue, a.ID, want, launch.Number).Scan(&available)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if !available {
-			return ErrTaskStale
+			return "", ErrTaskStale
 		}
-		_, err = tx.Exec(ctx, `insert into workflow_run_launches
-			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement)
-			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7)`,
-			w.Issue, a.ID, launch.Number, launch.Session, launch.BindingID, launch.AgentKey, launch.Placement)
-		return err
+		var reviewBase string
+		err = tx.QueryRow(ctx, `insert into workflow_run_launches
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision, review_base)
+			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7, $8,
+				(select base_sha from merge_window_repositories where repo = lower($7::jsonb->>'repository')))
+			returning coalesce(review_base, '')`,
+			w.Issue, a.ID, launch.Number, launch.Session, launch.BindingID, launch.AgentKey, launch.Placement, launch.ReadinessRevision).Scan(&reviewBase)
+		return reviewBase, err
 	}
-	if launch.Number != latest.Number || latest.Retired {
-		return ErrTaskStale
+	outside := a.TeamIssue != "" && a.TeamIssue != w.Issue
+	if launch.Number != latest.Number || latest.Retired ||
+		outside && latest.EndedAt != nil && (launch.Session == "" || latest.Session == "") {
+		return "", ErrTaskStale
 	}
 	stored, err := ReadTaskLaunch(ctx, tx, w.Issue, a.ID, launch.Number)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if stored.BindingID != launch.BindingID || *stored.Placement != *launch.Placement ||
-		stored.Session != "" && launch.Session != "" && stored.Session != launch.Session ||
+		stored.Session != "" && stored.Session != launch.Session && (outside || launch.Session != "") ||
 		stored.AgentKey != "" && launch.AgentKey != "" && stored.AgentKey != launch.AgentKey {
-		return ErrTaskStale
+		return "", ErrTaskStale
 	}
 	if stored.Session == "" && launch.Session != "" {
 		_, err = tx.Exec(ctx, `update workflow_run_launches set session = $4, agent_key = $5
 			where issue_key = $1 and run_id = $2 and launch = $3`, w.Issue, a.ID, launch.Number, launch.Session, launch.AgentKey)
 	}
+	return latest.ReviewBase, err
+}
+
+func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, launch int64, roleType string) error {
+	recorded := attempt.launchRoleTypes[launch]
+	if roleType == "" || recorded == roleType {
+		return nil
+	}
+	if recorded != "" {
+		return ErrTaskStale
+	}
+	_, err := tx.Exec(ctx, `update workflow_task_attempts
+		set task = jsonb_set(task, '{launch_role_types}', coalesce(task->'launch_role_types', '{}'::jsonb)
+			|| jsonb_build_object($3::bigint::text, $4::text))
+		where issue_key = $1 and id = $2`, w.Issue, attempt.ID, launch, roleType)
 	return err
 }
 

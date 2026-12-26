@@ -173,6 +173,28 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, ki
 	return queued, nil
 }
 
+// HeldRefreshPending reports whether the issue's architect still owes the refresh notice.
+func (s *Postgres) HeldRefreshPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var pending bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1
+		and kind = $2 and payload->>'kind' = $3)`, issue, string(OutboxKindNotice), string(RefreshHeldNotice)).Scan(&pending)
+	return pending, err
+}
+
+func (s *Postgres) PullRequestBranchReadPending(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
+	var pending bool
+	err := tx.QueryRow(ctx, `select exists (
+		select 1 from outbox o
+		where o.issue = $1 and o.kind = $2 and o.payload->>'generation' = $3::bigint::text
+		  and not exists (
+			select 1 from processed_events e where e.source = 'outbox' and e.event_id = $4 || o.id::text))`,
+		issue, string(OutboxKindPullRequestBranchRead), int64(generation), pullRequestBranchReadEventPrefix(issue)).Scan(&pending)
+	if err != nil {
+		return false, fmt.Errorf("read whether %s's pull request branch read has answered: %w", issue, err)
+	}
+	return pending, nil
+}
+
 func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
@@ -361,7 +383,7 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage:
+	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn:
 		token, err := rowClaimOf(project, row.Issue, claim.Role(role), named)
 		if err != nil {
 			return ""

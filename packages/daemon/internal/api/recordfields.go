@@ -38,6 +38,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "a path on the pod's own disk, which the operator's tools open and no agent reads of another seat"},
 	{Field: "AnsweredModel", Column: ColumnWithheld,
 		Reason: "the model a retired claim's machine named last, kept for the daemon's own record of a step that ends after the machine is evicted; no claim view carries it"},
+	{Field: "TaskModelAnswer", Column: ColumnWithheld, Reason: "the supervisor carries the exact authenticated model observation to its launch row; claim views do not carry that write"},
 	{Field: "CompletedPhase", Column: ColumnWithheld,
 		Reason: "the supervisor's durable evidence for deciding whether a phase resume is owed; no claim view carries this internal fence"},
 	{Field: "WorkRevision", Column: ColumnWithheld, Reason: BookkeepingReason},
@@ -58,6 +59,10 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "ServingRetroRun", Column: ColumnWithheld,
 		Reason: "the claimed issue record serves the derived completionRetroReport descriptor instead of the raw retro run number"},
 	{Field: "LastStartRow", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "StartKind", Column: ColumnWithheld,
+		Reason: "the class of start the claim serves, ordinary work or a production check look, a checker's wait start or a retro after a close: it tells a relaunch to judge the launch as the outbox judged the row, since the last three run on an issue that is out of the workflow on purpose"},
+	{Field: "StoppedStartRow", Column: ColumnWithheld,
+		Reason: "the outbox row of the stop that released this claim's session, 0 for a claim no stop released: a launch held by a project pause or a pod park is refused while the claim's last start row is at or below it, so work a stop ended does not run after the issue's own resume"},
 	{Field: "Start", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "DeliveredRows", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "Locator", Column: ColumnAgents, Keys: []string{"locator"},
@@ -292,6 +297,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
 	{Field: "MergeReadWaits", Column: ColumnWithheld,
 		Reason: "read beside the record from the issue's standing merge_read row, it keeps a closed root out of the waiting line while its request for new work waits for its merge read: a reader sees that request as the issue at done with the status todo, and the controller is told merge-unread where the read finds nothing"},
+	{Field: "StoppedBy", Column: ColumnWithheld,
+		Reason: "the key of the issue whose stop, a person's backlog, icebox or triage or the removal of its legion label, left this open issue beneath it, until a person's or the controller's move of this issue's own status: it keeps the issue out of its tree's return, out of a done root's hand-over, out of the waiting line as a queued root and out of its parent's children-first wait, and a reader sees the issue at done with the Dispatch status it kept"},
 }
 
 var AssignmentRecordFields = []RecordFieldDecision{

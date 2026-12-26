@@ -132,17 +132,18 @@ func TestConflictRowsStayWithTheirOwnSameRoleRun(t *testing.T) {
 	}
 }
 
-func TestMergeQueueReadDoneJudgesTheIssuesMergingPhase(t *testing.T) {
+func TestMergeQueueReadDoneNotifiesOnlyTheOpenMergerOfItsPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                                                     string
-		otherTaskWorks, endMerge, runEnds, otherPull, wantNotice bool
+		name                                                                string
+		otherTaskWorks, endMerge, runEnds, otherPull, wrongHead, wantNotice bool
 	}{
 		{name: "own open merge", wantNotice: true},
-		{name: "own open merge beside another task's implementation", otherTaskWorks: true},
-		{name: "same pull request after its run ended", endMerge: true, wantNotice: true},
-		{name: "same pull request after its run ended with b still at its merge", runEnds: true, wantNotice: true},
+		{name: "own open merge beside another task's implementation", otherTaskWorks: true, wantNotice: true},
+		{name: "same pull request after its task stopped", endMerge: true},
+		{name: "same pull request after its run ended with b still at its merge", runEnds: true},
 		{name: "linked pull request on another task's branch", otherPull: true, wantNotice: true},
+		{name: "an earlier head of the same pull request", wrongHead: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := mergingTasks(t)
@@ -220,19 +221,25 @@ func TestMergeQueueReadDoneJudgesTheIssuesMergingPhase(t *testing.T) {
 					return nil
 				})
 			}
+			head := pr.HeadSHA
+			if tc.wrongHead {
+				head = "head-before-b"
+			}
 			m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
 				if tc.otherPull {
 					otherPullPremises(t, tx, m, child, pr, run)
 				}
-				_, _, left, err := MergingAt(ctx, m.engine.store, tx, key, func(string) string { return pr.Repo }, pr.Number, pr.HeadSHA)
+				at, err := MergingAt(ctx, m.engine.store, tx, key, func(string) string { return pr.Repo }, pr.Number, head)
 				if err != nil {
 					return err
 				}
-				if (left == "") != tc.wantNotice {
-					t.Errorf("consumer judges #%d with merge run %s/%s on %s at entry %d: %q; want delivery %t",
-						pr.Number, run.Ref.Task().String(), run.Ref.Kind(), run.Claim, run.Entry.Entry, left, tc.wantNotice)
+				if eligible := at.Left == "" && at.Merger != ""; eligible != tc.wantNotice {
+					t.Errorf("consumer judges #%d at %s with merge run %s/%s on %s at entry %d: left=%q merger=%q; want delivery %t",
+						pr.Number, head, run.Ref.Task().String(), run.Ref.Kind(), run.Claim, run.Entry.Entry, at.Left, at.Merger, tc.wantNotice)
+				} else if eligible && (at.Task != "b" || at.Merger != run.Claim) {
+					t.Errorf("consumer routes #%d to task %q claim %s; want b claim %s", pr.Number, at.Task, at.Merger, run.Claim)
 				}
-				_, err = m.engine.mergeQueueReadDone(ctx, tx, intake.MergeQueueReadDone{Issue: key, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA})
+				_, err = m.engine.mergeQueueReadDone(ctx, tx, intake.MergeQueueReadDone{Issue: key, Repo: pr.Repo, Number: pr.Number, Head: head})
 				return err
 			})
 			var rows int
@@ -245,6 +252,31 @@ func TestMergeQueueReadDoneJudgesTheIssuesMergingPhase(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestADequeuedEventRecordsItsMergeWithoutAnOpenMerger(t *testing.T) {
+	t.Parallel()
+	m := mergingTasks(t)
+	const key, sha = "LEGION-209", "merge-observed-in-queue"
+	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
+		task := storedTaskID(t, tx, m.engine.store, key, child.Generation, "b")
+		return m.engine.store.MoveTask(ctx, tx, task, stepPlace(1), record.TaskRunning)
+	})
+	standAsRows(t, m.pool, key)
+	issueStandsIn(t, m.pool, key, phase.Implementing)
+	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
+		_, err := m.engine.dequeued(ctx, tx, intake.PullRequestDequeued{Repo: m.b.Repo, Number: m.b.Number, HeadSHA: m.b.HeadSHA,
+			Reason: intake.DequeuedByMerge, Merge: &intake.PullRequestMerged{Repo: m.b.Repo, Number: m.b.Number,
+				HeadSHA: m.b.HeadSHA, MergeSHA: sha, Base: child.DefaultBranch, MergedAt: stepClock}})
+		return err
+	})
+	m.on(t, func(ctx context.Context, tx pgx.Tx, _, _ record.Issue) error {
+		row, err := m.engine.store.PullRequestRowByNumber(ctx, tx, m.b.Repo, m.b.Number)
+		if err == nil && (row == nil || row.State != record.PullRequestMerged || row.MergeSHA != sha) {
+			t.Fatalf("the queue event left pull request #%d as %+v, want its observed merge at %s", m.b.Number, row, sha)
+		}
+		return err
+	})
 }
 
 func otherPullPremises(t *testing.T, tx pgx.Tx, m mergingIssue, child record.Issue, pr record.PullRequest, merge record.Run) {

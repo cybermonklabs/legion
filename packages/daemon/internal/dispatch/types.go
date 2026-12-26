@@ -326,6 +326,7 @@ const (
 	PassStandsReasonNoResult                = "no_result"
 	PassStandsReasonPassAndFail             = "pass_and_fail"
 	PassStandsReasonNotPlaced               = "not_placed"
+	PassStandsReasonSameRecordedTime        = "same_recorded_time"
 	PassStandsReasonReadFailed              = "read_failed"
 	PassStandsReasonProgramNotNamed         = "program_not_named"
 	PassStandsReasonNoDeploy                = "no_deploy"
@@ -780,6 +781,11 @@ func NoRoute(err error) bool {
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound &&
 		(refusal.Code == noRouteCodeV1 || refusal.Code == noRouteCodeV2) &&
 		strings.HasPrefix(refusal.Message, noRouteMessagePrefix)
+}
+
+func NoRouteAtV2(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteCodeV2
 }
 
 const (

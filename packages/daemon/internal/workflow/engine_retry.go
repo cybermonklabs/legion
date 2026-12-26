@@ -68,7 +68,7 @@ func (e *Engine) releaseStoppedRoot(ctx context.Context, tx pgx.Tx, issue record
 			err = e.keepStopWhileVerifying(ctx, tx, s)
 			kept = append(kept, s.walk.Task)
 		case missing:
-			err = e.keepLostStop(ctx, tx, s, lost)
+			err = e.keepLostStop(ctx, tx, s, lost, fact)
 		case !s.walk.Place.Started():
 			err = e.waitForFirstStep(ctx, tx, s, reason)
 		default:

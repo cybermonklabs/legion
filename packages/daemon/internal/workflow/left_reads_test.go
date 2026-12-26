@@ -146,6 +146,9 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindDesignChanges:         keptByLeave,
 	record.OutboxKindMergeRead:             keptByLeave,
 	record.OutboxKindForwardMergeRead:      keptByLeave,
+	record.OutboxKindReportRead:            keptByLeave,
+	record.OutboxKindReportReturn:          keptByLeave,
+	record.OutboxKindTaskLaunchExecution:   keptByLeave,
 	record.OutboxKindStepRecord:            keptByLeave,
 	record.OutboxKindPlanRecord:            keptByLeave,
 	record.OutboxKindAttestationRecord:     keptByLeave,
@@ -195,6 +198,10 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 	if err != nil {
 		t.Fatal(err)
 	}
+	execution := record.TaskLaunchExecution{SourceIssue: waitRoot, Attempt: "fa74d521-e2c9-4def-bacc-1af433861ec9", Launch: 1}
+	execution.Execution.BindingID = "87152cb3-2307-4d69-bc81-048400dba97a"
+	execution.Execution.TeamRun = "5f83409c-69e7-4655-9533-a63495ec9ece"
+	execution.Execution.EndedAt = &now
 	branch := "legion/" + waitRoot
 	payloads := []record.OutboxPayload{
 		record.SuperviseRequest{Op: "end_session", Tree: waitRoot, Role: claim.RoleImplementer, Generation: waitGeneration},
@@ -238,6 +245,10 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.MergeRead{Issue: waitRoot, Generation: waitGeneration, Requester: claim.RoleController, Request: "Make the page load again."},
 		record.ForwardMergeRead{ID: "forward-208", Generation: waitGeneration, Task: "t1", Repo: waitRepo, Number: waitRootNumber,
 			BaseBranch: "main", From: headOne, Head: headTwo},
+		record.RunReportRead{Run: "fa74d521-e2c9-4def-bacc-1af433861ec9"},
+		record.ReturnedReport{Role: claim.RoleImplementer, Claim: implementer, Session: "session-208",
+			Run: execution.Attempt, Launch: 1, Receipt: "c9e04167-967b-4c0d-9cf8-cbe5b7706837", Reason: "The report needs its revision."},
+		execution,
 		record.StepRecord{ID: "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", Task: "t1", Step: 1, Kind: "step",
 			Role: string(claim.RoleImplementer), Generation: waitGeneration},
 		record.PlanRecord{ID: "7a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", Generation: waitGeneration, Source: "default",

@@ -104,6 +104,9 @@ func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
 	if r := p.workflow.outboxWake.Load(); r != nil {
 		r.wakeUnfinished(ctx)
 	}
+	if p.workflow.taskIssues != nil {
+		p.workflow.taskIssues.requestRoster()
+	}
 }
 
 func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause, eventID string) {

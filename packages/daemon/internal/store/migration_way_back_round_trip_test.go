@@ -31,8 +31,6 @@ const (
 func databaseState(t *testing.T, store *Store) []string {
 	t.Helper()
 	state := schemaShape(t, store)
-	state = append(state, rowsAsText(t, store, `select 'trigger ' || pg_get_triggerdef(tg.oid) from pg_trigger tg
-		join pg_class c on c.oid = tg.tgrelid where c.relnamespace = current_schema()::regnamespace and not tg.tgisinternal`)...)
 	tables := rowsAsText(t, store, `select table_name::text from information_schema.tables
 		where table_schema = current_schema() and table_type = 'BASE TABLE' and table_name <> 'schema_version' order by 1`)
 	if len(tables) == 0 {

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -149,18 +150,16 @@ func TestAnAcceptanceTheRequestFenceRefusesWritesNothing(t *testing.T) {
 		t.Fatalf("put LEGION-208 on generation 1: %v", err)
 	}
 	var moved atomic.Bool
-	judge := judgedThen{AcceptanceJudge: engine, then: func(_ context.Context, issue string) {
-		if moved.Swap(true) {
-			return
-		}
-		done := make(chan error, 1)
-		go func() {
-			_, err := h.store.Pool().Exec(context.Background(), "update issues set generation = generation + 1 where key = $1", issue)
-			done <- err
-		}()
-		if err := testwait.Receive(t, "the move of "+issue+" to its next generation", done); err != nil {
-			t.Errorf("move %s to its next generation: %v", issue, err)
-		}
+	judge := judgedThen{AcceptanceJudge: engine, then: func(ctx context.Context, issue string) {
+		pg.OnCommit(ctx, func() {
+			var generation uint64
+			err := h.store.Pool().QueryRow(t.Context(), `update issues set generation = generation + 1
+				where key = $1 returning generation`, issue).Scan(&generation)
+			if err != nil || generation != 2 {
+				t.Fatalf("move %s after judgment: generation %d, error %v, want generation 2", issue, generation, err)
+			}
+			moved.Store(true)
+		})
 	}}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,

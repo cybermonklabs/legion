@@ -1,0 +1,64 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "acknowledged_event_id": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "answer": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AskAnswer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "answered": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WorkflowPeopleSource"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ask_revision": {
+      "type": "integer"
+    },
+    "attempt": {
+      "format": "uuid",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "declared": {
+      "$ref": "#/components/schemas/WorkflowPeopleSource"
+    },
+    "id": {
+      "type": "string"
+    },
+    "task_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "ask_revision",
+    "task_key",
+    "attempt",
+    "declared",
+    "answered",
+    "answer",
+    "acknowledged_event_id"
+  ],
+  "type": "object"
+}

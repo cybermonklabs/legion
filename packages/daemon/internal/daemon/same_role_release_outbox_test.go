@@ -317,7 +317,7 @@ func TestOnlyTheRecordedWorkerCanTakeAnOldPhaseRetroDelivery(t *testing.T) {
 	}
 }
 
-func TestAMergeQueueNoticeGoesOnlyWhileTheIssueStandsInMerging(t *testing.T) {
+func TestAMergeQueueNoticeGoesOnlyToThePullRequestsActiveMerger(t *testing.T) {
 	t.Parallel()
 	rig := newOneStartRig(t)
 	seedStartFenceTasks(t, rig, 1, claim.RoleImplementer)
@@ -329,6 +329,7 @@ func TestAMergeQueueNoticeGoesOnlyWhileTheIssueStandsInMerging(t *testing.T) {
 	pr := record.PullRequest{Issue: key, Repo: rig.issue.GitHubRepo, Number: 45, HeadSHA: "head-b", Base: "main",
 		State: record.PullRequestOpen, Failing: []string{}}
 	now := time.Now()
+	var mergeRun record.Run
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
@@ -341,21 +342,11 @@ func TestAMergeQueueNoticeGoesOnlyWhileTheIssueStandsInMerging(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		version := plan.Version
-		version.Version++
-		var steps []record.PlanStep
-		for i := range plan.Tasks {
-			task := &plan.Tasks[i]
-			task.PlanVersion = version.Version
-			steps = append(steps, plan.Steps[task.Task]...)
-			if task.Task == "b" {
-				task.Needs = []string{"a"}
-				pr.Branch = task.BranchOf(key)
-			}
+		task, ok := plan.TaskOf("b")
+		if !ok {
+			t.Fatal("the plan does not hold B")
 		}
-		if err := records.PutPlan(ctx, tx, version, plan.Tasks, steps); err != nil {
-			return err
-		}
+		pr.Branch = task.BranchOf(key)
 		for _, id := range []string{"a", "b"} {
 			run, found, err := records.LatestRun(ctx, tx, key, record.StepPlace{Task: id, Kind: record.PlaceStep, Place: 1})
 			if err != nil || !found {
@@ -376,12 +367,13 @@ func TestAMergeQueueNoticeGoesOnlyWhileTheIssueStandsInMerging(t *testing.T) {
 		if err := records.PutPullRequest(ctx, tx, pr); err != nil {
 			return err
 		}
-		if _, err := records.StartRun(ctx, tx, b, place, record.RunStart{Claim: worker, StartedAt: now,
+		mergeRun, err = records.StartRun(ctx, tx, b, place, record.RunStart{Claim: worker, StartedAt: now,
 			PullRequestRead: true, PullRequest: &pr, Entry: record.RunEntry{Entry: 7, Task: "Merge b."},
 			Record: func(ref record.StepRef) record.StepRecord {
 				return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()), Task: "b", Kind: record.PlaceMerge,
 					Role: string(claim.RoleMerger), Agent: string(worker), Generation: 1, StartedAt: &now}
-			}}); err != nil {
+			}})
+		if err != nil {
 			return err
 		}
 		return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Merging})
@@ -407,7 +399,7 @@ func TestAMergeQueueNoticeGoesOnlyWhileTheIssueStandsInMerging(t *testing.T) {
 			attempts, delivered := publisher.snapshot()
 			if !want {
 				if attempts != 0 || len(delivered) != 0 {
-					t.Fatalf("B's queued merge-queue removal made %d publishes %+v while the issue stands in implementing; want none", attempts, delivered)
+					t.Fatalf("B's queued merge-queue removal made %d publishes %+v; want none", attempts, delivered)
 				}
 				return
 			}
@@ -416,7 +408,7 @@ func TestAMergeQueueNoticeGoesOnlyWhileTheIssueStandsInMerging(t *testing.T) {
 			}
 		}
 	}
-	t.Run("the issue stands in merging", publish(true))
+	t.Run("B is the only running task", publish(true))
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
@@ -439,5 +431,26 @@ func TestAMergeQueueNoticeGoesOnlyWhileTheIssueStandsInMerging(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("the issue stands in implementing", publish(false))
+	t.Run("A starts implementing while B is still merging", publish(true))
+	t.Run("B's pull request has moved to another head", func(t *testing.T) {
+		moved := pr
+		moved.HeadSHA = "new-head-b"
+		writeRecords(t, rig.pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			return records.PutPullRequest(ctx, tx, moved)
+		})
+		publish(false)(t)
+	})
+	t.Run("B's merge run has ended", func(t *testing.T) {
+		writeRecords(t, rig.pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+				return err
+			}
+			_, ended, err := records.EndRun(ctx, tx, mergeRun.Ref, "")
+			if err == nil && !ended {
+				t.Fatal("the fixture did not end B's merge run")
+			}
+			return err
+		})
+		publish(false)(t)
+	})
 }

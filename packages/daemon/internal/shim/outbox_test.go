@@ -48,6 +48,19 @@ func attachConn(s *shim, limit int) *lineConn {
 	return conn
 }
 
+func TestTaskScopeEndFrameFromWorkerOutputIsDiscarded(t *testing.T) {
+	t.Parallel()
+	s := outboxShim()
+	conn := attachConn(s, 4)
+	stdout, pumped := pumpOf(t, s)
+	writeStdout(t, stdout, []byte(shimwire.TaskScopeEndedJSON), plain(1))
+	_ = stdout.Close()
+	testwait.Receive(t, "the pump to finish", pumped)
+	if len(conn.lines) != 1 || conn.lines[0] != string(plain(1)) {
+		t.Fatalf("the worker's scope end frame reached the daemon or ordinary output was lost: %q", conn.lines)
+	}
+}
+
 func plain(n int) []byte {
 	return fmt.Appendf(nil, `{"type":"fake_frame","n":%d}`, n)
 }

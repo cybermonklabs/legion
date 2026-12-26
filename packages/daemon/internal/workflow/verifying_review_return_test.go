@@ -2,10 +2,12 @@ package workflow
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -36,9 +38,9 @@ func TestARejectedReviewWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 			}
 			startsBefore := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
 
-			rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
+			rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, ID: 1, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
 				Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review."}
-			mustTake(t, "the request for changes on r's round", applyFactsRaw(t, rig.pool, rig.engine)("r-rejects-a", rejection))
+			finishRetainedTaskReview(t, rig.pool, rig.engine, waitRoot, "r", rejection, "a")
 
 			run := taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer)
 			tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
@@ -114,9 +116,9 @@ func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
 	run := taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer)
 	startsBefore := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
-	rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
+	rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, ID: 1, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
 		Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review."}
-	mustTake(t, "the request for changes on r's round", applyFactsRaw(t, rig.pool, rig.engine)("r-rejects-a", rejection))
+	finishRetainedTaskReview(t, rig.pool, rig.engine, waitRoot, "r", rejection, "a")
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		evidence, err := record.NewStore().Attestations(t.Context(), tx, waitRoot, r.Generation)
 		if err != nil {
@@ -307,10 +309,41 @@ func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
 			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
 			report := restartedAttesterReport(t, rig, gen, claim.RoleReviewer, "rev-r", "", "r-reviewed")
 			mustTake(t, "r's review of head-r", apply("r-reviewed", report))
-			mustTake(t, "the approval of r's round", apply("r-approved", intake.PullRequestReview{
-				Repo: waitRepo, Number: 45, State: "approved", CommitID: "head-r", HeadSHA: "head-r",
+			row := taskRoleRow(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer)
+			if row.HandoffRecord != report.HandoffRecord || row.HandoffCommit != report.Commit || row.Decision != nil {
+				t.Fatalf("the pending restarted review did not retain its report before approval: %+v", row)
+			}
+			review := intake.PullRequestReview{
+				Repo: waitRepo, Number: 45, ID: 1, State: "approved", CommitID: "head-r", HeadSHA: "head-r",
 				Author: "maintainer", AuthorCanWrite: true,
-			}))
+			}
+			observeTaskReview(t, rig.pool, rig.engine, waitRoot, "r", review)
+			decision := record.ReviewDecision{State: review.State, Head: review.CommitID, ReviewID: review.ID, Person: true}
+			seedRetainedTaskReview(t, rig.pool, rig.engine, waitRoot, "r", decision)
+			onTask(t, rig.pool, rig.engine, waitRoot, "r", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				row, err := rig.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+				if err != nil {
+					return err
+				}
+				pull, err := rig.engine.scopePullRequestRow(ctx, tx, s)
+				if err != nil {
+					return err
+				}
+				if got := rig.engine.pullRound(s.roundAt(), row, pull, true); got.outcome != roundApproved {
+					t.Fatalf("the retained person approval did not match the existing report at %s: %+v", report.Commit, got)
+				}
+				oldReport := row
+				oldReport.HandoffCommit = "head-before-restart"
+				if got := rig.engine.pullRound(s.roundAt(), oldReport, pull, true); got.outcome != roundStuck || got.cause != stuckApprovedOtherCode {
+					t.Fatalf("a retained person approval stood for a different reviewed revision: %+v", got)
+				}
+				return rig.engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pull, "")
+			})
+			kept := taskRoleRow(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer)
+			if kept.HandoffRecord != row.HandoffRecord || kept.HandoffCommit != row.HandoffCommit || kept.HandoffVersion != row.HandoffVersion ||
+				kept.Summary != row.Summary || !kept.CompletedAt.Equal(row.CompletedAt) {
+				t.Fatalf("settling the retained person approval replaced the original report: before %+v, after %+v", row, kept)
+			}
 			tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
 			assertTask(t, tasks, "r", record.TaskPassed, stepPlace(1))
 			issue := rig.issue(waitRoot)
@@ -408,10 +441,10 @@ func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.
 			}
 			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
 			before := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
-			mustTake(t, "the request for changes at r's second step", apply("r-rejected", intake.PullRequestReview{
-				Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
+			finishRetainedTaskReview(t, rig.pool, rig.engine, waitRoot, "r", intake.PullRequestReview{
+				Repo: waitRepo, Number: 45, ID: 1, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
 				Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review.",
-			}))
+			}, "a")
 			tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
 			a := tasks["a"]
 			starts := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
@@ -460,6 +493,9 @@ func TestALingeringMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
 			seedIssue(t, rig.pool, member)
 			rig.engine.cfg.ProductionCheckRole = ""
 			mustTake(t, "the member's checks read", applyFactsRaw(t, rig.pool, rig.engine)("member-checks", passingRead(waitRoot, gen)))
+			if got := noticesOfKind(t, rig.pool, waitRoot, "child-closed"); len(got) != 0 {
+				t.Errorf("before Dispatch acknowledged the close the parent was told %+v", got)
+			}
 			closedOnChecks(t, rig, waitRoot)
 			if issue := rig.issue(waitRoot); issue.OwnState != record.IssueDone {
 				t.Fatalf("after the checks close the member's own state = %q, want done", issue.OwnState)
@@ -593,8 +629,30 @@ func TestARejectionOnTheAttestationFixtureReturnsNoInputWhileATaskVerifies(t *te
 			if verifying && issueRecord(t, f.pool, f.issue.Key).OwnState != record.IssueVerifying {
 				t.Fatalf("premise: the issue's own state = %q, want verifying", issueRecord(t, f.pool, f.issue.Key).OwnState)
 			}
-			mustTake(t, "the rejection of A", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
-				State: "changes_requested", CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
+			review := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 1,
+				State: "changes_requested", CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}
+			observeTaskReview(t, f.pool, f.engine, f.issue.Key, "c", review)
+			seedRetainedTaskReview(t, f.pool, f.engine, f.issue.Key, "c",
+				record.ReviewDecision{State: review.State, Head: review.CommitID, Body: review.Body, ReviewID: review.ID, Person: true})
+			onTask(t, f.pool, f.engine, f.issue.Key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				row, err := f.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+				if err != nil {
+					return err
+				}
+				if !row.CompletedAt.Equal(seeded.CompletedAt) || row.Verdict != seeded.Verdict || row.HandoffCommit != "" || row.HandoffRecord != "" {
+					t.Fatalf("the old completed-without-report reviewer changed before the rejection: %+v", row)
+				}
+				run, err := f.engine.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+				if err != nil {
+					return err
+				}
+				if err := f.engine.store.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation,
+					Task: "a", Attester: "c", Position: row.StepPlace, Entry: run.Entry.Entry, Attempt: before["c"].JoinAttempt,
+					SourceHead: before["a"].PassedHead, ReadHead: review.CommitID, Verdict: "fail"}); err != nil {
+					return err
+				}
+				return f.engine.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, &pr, review.Body)
+			})
 			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
 			a, c := tasks["a"], tasks["c"]
 			issue := issueRecord(t, f.pool, f.issue.Key)
@@ -665,4 +723,41 @@ func reviewerBesideA(t *testing.T, merged bool) *waitRig {
 		agentClaim(t, waitRoot, "rev-r"), record.RunEntry{Entry: 2}, stepClock, true)
 	standAsRows(t, rig.pool, waitRoot)
 	return rig
+}
+
+func finishRetainedTaskReview(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue, task string, review intake.PullRequestReview, failed ...string) {
+	t.Helper()
+	observeTaskReview(t, pool, engine, issue, task, review)
+	seedRetainedTaskReview(t, pool, engine, issue, task, record.ReviewDecision{
+		State: review.State, Head: review.CommitID, Body: review.Body, ReviewID: review.ID,
+	})
+	run := taskRoleRun(t, pool, engine, issue, task, claim.RoleReviewer)
+	result := intake.HandoffComplete{
+		Issue: issue, Task: task, Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: claim.RoleReviewer, Claim: run.Claim,
+		Commit: review.CommitID, Summary: review.Body, HandoffRecord: "accepted-review-" + task, HandoffVersion: 1, FailedTasks: failed,
+	}
+	mustTake(t, "the retained review report", completeRaw(t, pool, engine, result.HandoffRecord, result))
+}
+
+func observeTaskReview(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue, task string, review intake.PullRequestReview) {
+	t.Helper()
+	prior := taskRoleRow(t, pool, engine, issue, task, claim.RoleReviewer)
+	tasks := tasksOf(t, pool, engine, issue)
+	mustTake(t, "the GitHub observation", applyFactsRaw(t, pool, engine)("observe-"+task+"-review", review))
+	if pr := storedPullRequest(t, pool, review.Repo, review.Number); pr == nil || pr.ReviewSeen.ID != review.ID {
+		t.Fatalf("the review observation %d was not recorded on %s#%d: %+v", review.ID, review.Repo, review.Number, pr)
+	}
+	if row := taskRoleRow(t, pool, engine, issue, task, claim.RoleReviewer); !reflect.DeepEqual(row, prior) {
+		t.Fatalf("the observation changed the reviewer row before its accepted report: %+v", row)
+	}
+	if after := tasksOf(t, pool, engine, issue); !reflect.DeepEqual(tasks, after) {
+		t.Fatalf("the observation changed task state before an accepted report: before %+v, after %+v", tasks, after)
+	}
+}
+
+func seedRetainedTaskReview(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue, task string, decision record.ReviewDecision) {
+	t.Helper()
+	row := taskRoleRow(t, pool, engine, issue, task, claim.RoleReviewer)
+	row.Decision = &decision
+	seedPhase(t, pool, row)
 }

@@ -71,6 +71,7 @@ go_library(
         "//packages/daemon/internal/workerevent",
         "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
+        "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
     ],
 )

@@ -1,8 +1,11 @@
 package workflow
 
 import (
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -14,18 +17,21 @@ import (
 func TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		sibling bool
-		outcome record.CheckOutcome
-		close   func(rig *waitRig)
-		after   func(t *testing.T, rig *waitRig)
+		name      string
+		sibling   bool
+		ackFirst  bool
+		ackLast   bool
+		keepOlder bool
+		outcome   record.CheckOutcome
+		close     func(rig *waitRig)
+		after     func(t *testing.T, rig *waitRig)
 	}{
-		{name: "a pass, then the member's close on its checks", outcome: record.CheckRecorded,
-			close: func(rig *waitRig) { rig.report(waitChild, 1, "pass", "the check passed in production", nil) },
-			after: func(t *testing.T, rig *waitRig) {
-				rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
-				closedOnChecks(t, rig, waitChild)
-			}},
+		{name: "a pass, then the member's close on its checks", ackLast: true, outcome: record.CheckRecorded,
+			close: func(rig *waitRig) { rig.report(waitChild, 1, "pass", "the check passed in production", nil) }},
+		{name: "Dispatch preserves leased attempted and other suspensions", ackLast: true, keepOlder: true, outcome: record.CheckRecorded,
+			close: func(rig *waitRig) { rig.report(waitChild, 1, "pass", "the check passed in production", nil) }},
+		{name: "Dispatch closes the member before the last check ends", ackFirst: true, outcome: record.CheckRecorded,
+			close: func(rig *waitRig) { rig.report(waitChild, 1, "pass", "the check passed in production", nil) }},
 		{name: "a fail", outcome: record.CheckDefect,
 			close: func(rig *waitRig) {
 				rig.report(waitChild, 1, "fail", "the widget cache serves a stale page in production", nil)
@@ -63,18 +69,30 @@ func TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T)
 			if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 0 {
 				t.Fatalf("the member's suspensions while its check is open = %+v, want none: its worker looks in the pod", got)
 			}
+			wantPhase := phase.Verifying
+			if tc.ackFirst {
+				rig.dispatchCloses(waitChild)
+				wantPhase = phase.Done
+				if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 0 {
+					t.Fatalf("Dispatch closed the member with its check still running, but queued suspensions %+v", got)
+				}
+			}
 			tc.close(rig)
 			if check := rig.check(waitChild); check.Open() || check.Outcome != tc.outcome {
 				t.Fatalf("the member's check = %+v, want it closed as %s", check, tc.outcome)
 			}
-			if got := rig.issue(waitChild).Phase; got != phase.Verifying {
-				t.Fatalf("the member at its check's close stands in %s, want verifying", got)
+			if got := rig.issue(waitChild).Phase; got != wantPhase {
+				t.Fatalf("the member at its check's close stands in %s, want %s", got, wantPhase)
 			}
 			if closed := superviseRequests(t, rig.pool, "issue_close"); closed[waitChild+"/"+string(claim.RoleTester)] != 1 {
 				t.Fatalf("issue_close rows at the check's close = %v, want the tester's claim closed once", closed)
 			}
 			if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 1 {
 				t.Fatalf("the member's suspensions at its check's close in verifying = %+v, want one: nothing else takes its pod before the linger ends", got)
+			}
+			if tc.ackLast {
+				verifyMemberSuspendAfterClose(t, rig, tc.keepOlder)
+				return
 			}
 			if tc.after != nil {
 				tc.after(t, rig)
@@ -84,6 +102,66 @@ func TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T)
 			}
 		})
 	}
+}
+
+func verifyMemberSuspendAfterClose(t *testing.T, rig *waitRig, keepOlder bool) {
+	t.Helper()
+	rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+	kind := string(record.OutboxKindIssueSuspend)
+	before := lastID(t, rig, waitChild, kind)
+	var preserved []int64
+	if keepOlder {
+		preserved = seedSuspensionsThatCannotBeReplaced(t, rig)
+	}
+	seedRunClaim(t, rig.pool, waitChild, claim.RoleImplementer, waitGeneration, "working", "lingering-implementer")
+	closedOnChecks(t, rig, waitChild)
+	stops := stopsOf(supervisesSince(t, rig.pool, waitChild, before), claim.RoleImplementer)
+	if len(stops) != 1 || stops[0].Op != "issue_close" {
+		t.Fatalf("the acknowledgment queued %+v, want one close of the lingering implementer", stops)
+	}
+	stop := lastID(t, rig, waitChild, string(record.OutboxKindSupervise))
+	after := issueOutboxOf(t, rig.pool, waitChild, kind)
+	if len(after) != len(preserved)+1 {
+		t.Fatalf("the member's suspensions at the end = %+v, want one new row and the preserved rows %v", after, preserved)
+	}
+	for _, id := range preserved {
+		if !slices.ContainsFunc(after, func(row outboxRow) bool { return row.id == id }) {
+			t.Fatalf("the closure dropped older suspension %d", id)
+		}
+	}
+	if next := after[len(after)-1].id; stop <= before || next <= stop {
+		t.Fatalf("old suspension %d, closure stop %d, new suspension %d; want them in that order", before, stop, next)
+	}
+}
+
+func seedSuspensionsThatCannotBeReplaced(t *testing.T, rig *waitRig) []int64 {
+	t.Helper()
+	current := record.IssueSuspend{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: rig.issue(waitRoot).TreeRun()}
+	exact, err := record.NewOutboxRow(waitChild, current, rig.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.Generation--
+	older, err := record.NewOutboxRow(waitChild, current, rig.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leased, attempted := exact, exact
+	leaseUntil := rig.now.Add(time.Minute)
+	leased.LeaseToken, leased.LeaseUntil = "worker-lease", &leaseUntil
+	attempted.Attempts = 1
+	var ids []int64
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		for _, row := range []record.OutboxRow{leased, attempted, older} {
+			id, err := rig.engine.store.EnqueueID(t.Context(), tx, row)
+			if err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return nil
+	})
+	return ids
 }
 
 func TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod(t *testing.T) {
