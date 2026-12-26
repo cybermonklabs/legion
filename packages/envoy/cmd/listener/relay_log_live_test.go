@@ -101,7 +101,13 @@ func startHeartbeat(t *testing.T) *sessionBeat {
 			}
 			h.mu.Lock()
 			if h.port != 0 && !h.silence {
-				if status, err := beatRegistration(ctx, client, h.port, h.body); (err != nil || status != http.StatusOK) && ctx.Err() == nil {
+				answer, err := beatRegistration(ctx, client, h.port, h.body)
+				var status int
+				if err == nil {
+					status = answer.StatusCode
+					_ = answer.Body.Close()
+				}
+				if (err != nil || status != http.StatusOK) && ctx.Err() == nil {
 					t.Errorf("a heartbeat to port %d answered %d: %v", h.port, status, err)
 				}
 			}
@@ -129,19 +135,14 @@ func (h *sessionBeat) quiet(on bool) {
 	h.silence = on
 }
 
-func beatRegistration(ctx context.Context, client *http.Client, port int, body string) (int, error) {
+func beatRegistration(ctx context.Context, client *http.Client, port int, body string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+"/v1/interests/subscribe", strings.NewReader(body))
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
 	request.Header.Set("Content-Type", "application/json")
-	answer, err := client.Do(request)
-	if err != nil {
-		return 0, err
-	}
-	_ = answer.Body.Close()
-	return answer.StatusCode, nil
+	return client.Do(request)
 }
 
 type splitSession struct {
