@@ -287,6 +287,12 @@ def events(path):
     return rows
 
 
+def copy_report(source, destination):
+    destination = Path(destination)
+    destination.unlink(missing_ok=True)
+    return shutil.copyfile(source, destination)
+
+
 def collect(identifier):
     directory = OUT / 'runs' / identifier
     if (directory / 'attempts.json').is_file():
@@ -319,15 +325,15 @@ def collect(identifier):
                 continue
             target_path = destination / source_path.relative_to(origin)
             target_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source_path, target_path)
+            copy_report(source_path, target_path)
             copied.append(str(target_path.relative_to(directory)))
-            if output.get('name') in ('test.log', 'test.xml'):
-                shutil.copy2(source_path, destination / output['name'])
+            if output.get('name') in ('test.log', 'test.xml') and target_path != destination / output['name']:
+                copy_report(source_path, destination / output['name'])
             if output.get('name') == 'test.xml':
                 xml_index[output['uri']] = str(target_path.relative_to(directory))
         if (origin / 'test.outputs').is_dir():
             outputs = destination / 'test.outputs'
-            shutil.copytree(origin / 'test.outputs', outputs, dirs_exist_ok=True)
+            shutil.copytree(origin / 'test.outputs', outputs, dirs_exist_ok=True, copy_function=copy_report)
         attempts.append(dict(identity=identity, result=result, reports=copied, directory=str(destination.relative_to(directory))))
     save(directory / 'attempts.json', attempts)
     save(directory / 'test-xml-index.json', xml_index)
