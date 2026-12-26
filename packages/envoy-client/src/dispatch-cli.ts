@@ -47,6 +47,7 @@ import {
 import { unstorableBytes } from "./dispatch-file-text";
 import {
   DispatchClient,
+  DispatchServiceError,
   DispatchWriteLandedError,
   finishedWriteText,
   readingTokenExpiry,
@@ -696,8 +697,8 @@ export async function runDispatchCli(
     // FILE_STORE_UNAVAILABLE with 502 and with 503, and DOC_SCHEMA with 409 and with 500. A
     // reader that must decide whether to ask again reads the number from here instead of guessing
     // it from the word.
-    if (tool === "dispatch_api" && error instanceof EnvoyApiError) {
-      const status = error.details.status;
+    if (tool === "dispatch_api" && error instanceof DispatchServiceError && error.fromDispatch) {
+      const { status } = error;
       if (Number.isInteger(status) && status >= 100 && status <= 599) apiStatus = status;
     }
     if (error instanceof DispatchWriteLandedError) {

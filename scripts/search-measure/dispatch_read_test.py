@@ -383,6 +383,99 @@ class TheLocalCommandRoute(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
             self.assertEqual(refused.exception.status, 404)
 
+    def test_a_real_command_on_the_path_retries_a_503_and_stops_on_a_404(self):
+        """The launcher's own path, end to end: a real server, a real `dispatch` on PATH that
+        states its status, and this client's retry loop.
+
+        A 503 is asked again and the second answer is served; a 404 stops after one call. The
+        command here is a stand-in written to this test's directory, because the released
+        `dispatch` does not yet state the status; it answers from the same server, over HTTP, in
+        its own process, so the subprocess boundary, the stderr line and the loop are all real.
+        """
+        server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
+        self.addCleanup(server.server_close)
+        server.requests = []
+        # Each body carries the word for the OTHER decision, so only the stated number can give
+        # the right one: without the line, the 503 would refuse at once and the 404 would be asked
+        # three times. The control below runs exactly that.
+        server.answers = [(503, b'{"code": "NOT_FOUND", "message": "NOT_FOUND: a 503 body"}'),
+                          (200, b'{"key": "INFRA-1"}'),
+                          (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}')]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+        with tempfile.TemporaryDirectory() as path:
+            command = Path(path) / "dispatch"
+            command.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys, urllib.request, urllib.error\n"
+                "route = sys.argv[sys.argv.index('--path') + 1]\n"
+                f"base = {url!r}\n"
+                "try:\n"
+                "    sys.stdout.write(urllib.request.urlopen(base + route).read().decode())\n"
+                "except urllib.error.HTTPError as answer:\n"
+                "    import json\n"
+                "    told = json.loads(answer.read().decode())\n"
+                "    sys.stderr.write('dispatch: status: %d\\n' % answer.code)\n"
+                "    sys.stdout.write(told.get('message', told['code']))\n"
+                "    raise SystemExit(1)\n")
+            command.chmod(0o755)
+            with self.environment(PATH=f"{path}:{os.environ['PATH']}"):
+                client = ReadOnlyDispatch()
+                self.assertTrue(client.cli, "this read must go through the command, not a bearer")
+                self.assertEqual(client.get("/api/v1/issues/INFRA-1", tries=3)["key"], "INFRA-1")
+                self.assertEqual(len(server.requests), 2, "the 503 was not asked again")
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get("/api/v1/issues/INFRA-2", tries=3)
+        self.assertEqual(refused.exception.status, 404)
+        self.assertEqual(len(server.requests), 3, "the 404 was asked again, and must not be")
+
+    def test_without_the_stated_status_the_same_answers_go_the_other_way(self):
+        """The control for the probe above, which is what shows the stated status decides it.
+
+        The same server and the same bodies, through a command that states no status: now the word
+        decides, so the 503 whose body says NOT_FOUND is refused at once and the 404 whose body
+        says SEARCH_TIMEOUT is asked again until the tries run out.
+        """
+        server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
+        self.addCleanup(server.server_close)
+        server.requests = []
+        server.answers = [(503, b'{"code": "NOT_FOUND", "message": "NOT_FOUND: a 503 body"}'),
+                          (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}'),
+                          (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}'),
+                          (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}')]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+        with tempfile.TemporaryDirectory() as path:
+            command = Path(path) / "dispatch"
+            command.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys, urllib.request, urllib.error\n"
+                "route = sys.argv[sys.argv.index('--path') + 1]\n"
+                f"base = {url!r}\n"
+                "try:\n"
+                "    sys.stdout.write(urllib.request.urlopen(base + route).read().decode())\n"
+                "except urllib.error.HTTPError as answer:\n"
+                "    import json\n"
+                "    told = json.loads(answer.read().decode())\n"
+                "    sys.stdout.write(told.get('message', told['code']))\n"
+                "    raise SystemExit(1)\n")
+            command.chmod(0o755)
+            with self.environment(PATH=f"{path}:{os.environ['PATH']}"):
+                client = ReadOnlyDispatch()
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get("/api/v1/issues/INFRA-1", tries=3)
+                self.assertEqual(refused.exception.status, 404, "the word decided, as it must here")
+                self.assertEqual(len(server.requests), 1)
+                with self.assertRaises(DispatchUnanswered):
+                    client.get("/api/v1/issues/INFRA-2", tries=3)
+        self.assertEqual(len(server.requests), 4, "the word said 503, so the 404 was asked again")
+
     def test_a_command_that_states_no_status_falls_back_to_the_code_word(self):
         """An older `dispatch` states nothing, so the word still decides and the client still
         works: this is what keeps the map worth holding."""
