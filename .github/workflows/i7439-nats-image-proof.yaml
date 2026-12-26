@@ -1,0 +1,228 @@
+name: Scratch NATS image contract proof
+run-name: NATS image contract · ${{ github.sha }}
+
+on:
+  push:
+    branches: [scratch/i7439-nats-image-proof-p67ojv0w]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  nats-image-contract:
+    name: nats-image-contract
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 100
+    env:
+      TESTCONTAINERS_RYUK_DISABLED: 'false'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare evidence directory
+        run: |
+          set -euo pipefail
+          PROOF_DIR="$RUNNER_TEMP/i7439-nats-proof"
+          printf 'PROOF_DIR=%s\nBEP_DIR=%s\n' "$PROOF_DIR" "$PROOF_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$PROOF_DIR"
+          cp "$GITHUB_EVENT_PATH" "$PROOF_DIR/push-event.json"
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg workflow "$GITHUB_WORKFLOW_REF" \
+            --arg workflow_sha "$GITHUB_WORKFLOW_SHA" --arg event "$GITHUB_EVENT_NAME" \
+            --arg ref "$GITHUB_REF" --arg head "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
+            --arg attempt "$GITHUB_RUN_ATTEMPT" --arg job "$GITHUB_JOB" \
+            '{repository: $repository, workflow: $workflow, workflow_sha: $workflow_sha,
+              event: $event, ref: $ref, push_head: $head, run: $run, attempt: $attempt, job: $job}' \
+            > "$PROOF_DIR/run-identity.json"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.after }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify workflow-only head and check out its first parent
+        id: source
+        env:
+          PUSH_HEAD: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          exec > >(tee "$PROOF_DIR/source-setup.log") 2>&1
+          trap 'printf "%s\n" "$?" > "$PROOF_DIR/source-setup.exit"' EXIT
+          workflow=.github/workflows/i7439-nats-image-proof.yaml
+          helper=.github/scripts/i7439-nats-proof.py
+          cp "$workflow" "$PROOF_DIR/recipe.yaml"
+          cp "$helper" "$PROOF_DIR/proof.py"
+          head=$(git rev-parse --verify HEAD)
+          source=$(git rev-parse --verify "$head^1")
+          parents=$(git show -s --format=%P "$head")
+          head_tree=$(git rev-parse "$head^{tree}")
+          source_tree=$(git rev-parse "$source^{tree}")
+          git cat-file commit "$head" > "$PROOF_DIR/workflow-head.commit"
+          git cat-file commit "$source" > "$PROOF_DIR/source.commit"
+          git ls-tree -r --full-tree "$source" > "$PROOF_DIR/source-tree.txt"
+          git diff --binary "$source" "$head" > "$PROOF_DIR/workflow-only.patch"
+          git status --porcelain=v1 --untracked-files=all > "$PROOF_DIR/head-status.txt"
+          jq -n --arg push "$PUSH_HEAD" --arg head "$head" --arg head_tree "$head_tree" \
+            --arg source "$source" --arg source_tree "$source_tree" --arg parents "$parents" \
+            --arg base 6a0183455203069d558b678318b6fc2754664e59 \
+            '{push_head: $push, workflow_head: $head, workflow_tree: $head_tree,
+              workflow_parents: $parents, source_sha: $source, source_tree: $source_tree,
+              comparison_base: $base}' > "$PROOF_DIR/source-identity.json"
+          [[ "$GITHUB_EVENT_NAME" == push ]]
+          [[ "$GITHUB_REF" == refs/heads/scratch/i7439-nats-image-proof-p67ojv0w ]]
+          [[ "$head" == "$PUSH_HEAD" && "$head" == "$GITHUB_SHA" && "$head" == "$GITHUB_WORKFLOW_SHA" ]]
+          [[ "$parents" == "$source" ]]
+          [[ ! -s "$PROOF_DIR/head-status.txt" ]]
+          git diff --exit-code "$source" "$head" -- . ":(exclude)$workflow" ":(exclude)$helper"
+          for path in "$workflow" "$helper"; do
+            if git cat-file -e "$source:$path" 2>/dev/null; then
+              printf '::error::The first parent already contains the scratch recipe path %s.\n' "$path" >&2
+              exit 1
+            fi
+            [[ "$(git ls-tree "$head" -- "$path")" == 100644\ blob\ * ]]
+          done
+          git checkout --detach "$source"
+          [[ "$(git rev-parse HEAD)" == "$source" ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == "$source_tree" ]]
+          git status --porcelain=v1 --untracked-files=all > "$PROOF_DIR/source-status-before-setup.txt"
+          [[ ! -s "$PROOF_DIR/source-status-before-setup.txt" ]]
+          git archive --format=tar "$source" \
+            .bazelrc .bazelversion MODULE.bazel .github/ci-tools.yaml \
+            .github/actions/setup-bazel .github/scripts/ci-tools.sh \
+            .github/scripts/ci-build-and-test.sh .github/scripts/ci-failed-targets.py \
+            .github/scripts/ci-oom-kills.sh .github/workflows/ci.yaml \
+            bazel/tools/test-docker.sh bazel/tools/with-tools.sh bazel/tools/defs.bzl \
+            bazel/go/defs.bzl bazel/go/test_pipeline.bzl bazel/go/wrapper.sh \
+            bazel/go/required-cases-check.sh bazel/sh/defs.bzl bazel/sh/deadline.sh \
+            bazel/sh/test-path.sh bazel/casecap/check.go bazel/images patches/rules_go-case-cap.patch \
+            packages/envoy/internal/cipher/natscallout/BUILD.bazel \
+            packages/envoy/internal/cipher/natscallout/expiry_image_test.go \
+            packages/envoy/internal/testnats/callout_image.go \
+            > "$PROOF_DIR/source-mechanisms.tar"
+          {
+            printf 'TESTED_SHA=%s\n' "$source"
+            printf 'LEGION_BASE_SHA=%s\n' 6a0183455203069d558b678318b6fc2754664e59
+          } >> "$GITHUB_ENV"
+          cat > "$PROOF_DIR/setup-log.sh" <<'SH'
+          if [[ "${I7439_SETUP_LOG_ACTIVE:-}" != 1 ]]; then
+            export I7439_SETUP_LOG_ACTIVE=1
+            exec > >(tee -a "${PROOF_DIR:?}/setup-bazel.log") 2>&1
+          fi
+          SH
+          printf 'Checked source %s (tree %s), first parent of workflow %s (tree %s).\n' \
+            "$source" "$source_tree" "$head" "$head_tree"
+
+      - name: Set up the checked source's Bazel and Linux sandbox
+        uses: ./.github/actions/setup-bazel
+        env:
+          BASH_ENV: ${{ runner.temp }}/i7439-nats-proof/setup-log.sh
+        with:
+          bazel-diff: 'false'
+          host-go: 'false'
+          export-go-env: 'false'
+          restore-repository-cache: 'false'
+          require-remote-cache: 'false'
+
+      - name: Locate reports and retain sandbox setup
+        run: |
+          set -euo pipefail
+          exec > >(tee "$PROOF_DIR/pre-test-setup.log") 2>&1
+          [[ "$(git rev-parse HEAD)" == "$TESTED_SHA" ]]
+          git status --porcelain=v1 --untracked-files=all > "$PROOF_DIR/source-status-after-setup.txt"
+          [[ ! -s "$PROOF_DIR/source-status-after-setup.txt" ]]
+          cp "$HOME/.bazelrc" "$PROOF_DIR/setup.bazelrc"
+          cat /proc/self/cgroup > "$PROOF_DIR/runner-cgroup.txt"
+          bazel info --config=ci bazel-testlogs > "$PROOF_DIR/testlogs-path"
+          [[ -s "$PROOF_DIR/testlogs-path" ]]
+
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          [[ ! -e "$RUNNER_TEMP/legion-test-docker" ]]
+          bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" start \
+            2> >(tee "$PROOF_DIR/docker-start.stderr.log" >&2) | tee "$PROOF_DIR/docker-start.stdout.log"
+          host='' net='' host_count=0 net_count=0
+          while IFS='=' read -r key value; do
+            case "$key" in
+              LEGION_TEST_DOCKER_HOST) host=$value; host_count=$((host_count + 1)) ;;
+              LEGION_TEST_NET_CGROUP) net=$value; net_count=$((net_count + 1)) ;;
+              *) printf '::error::Unexpected isolated Docker setting: %s\n' "$key" >&2; exit 1 ;;
+            esac
+          done < "$PROOF_DIR/docker-start.stdout.log"
+          [[ "$host_count" == 1 && "$net_count" == 1 ]]
+          [[ "$host" == "unix://$RUNNER_TEMP/legion-test-docker/docker.sock" ]]
+          [[ "$net" == /*/legion-test-net/tests && "$net" != *..* ]]
+          [[ -S "${host#unix://}" && -w "/sys/fs/cgroup$net/cgroup.procs" ]]
+          printf 'LEGION_TEST_DOCKER_HOST=%s\nLEGION_TEST_NET_CGROUP=%s\n' "$host" "$net" >> "$GITHUB_ENV"
+          printf 'build --sandbox_writable_path=/sys/fs/cgroup%s\n' "$net" >> "$HOME/.bazelrc"
+          cp "$HOME/.bazelrc" "$PROOF_DIR/test.bazelrc"
+          sudo -n iptables-save | tee "$PROOF_DIR/iptables-before-test.txt"
+          sudo -n ip6tables-save | tee "$PROOF_DIR/ip6tables-before-test.txt"
+          pid=$(<"$RUNNER_TEMP/legion-test-docker/dockerd.pid")
+          cat "/proc/$pid/cgroup" > "$PROOF_DIR/dockerd-cgroup.txt"
+          stat "/sys/fs/cgroup$net" "/sys/fs/cgroup$net/cgroup.procs" > "$PROOF_DIR/test-cgroup-stat.txt"
+
+      - name: Run the uncached public NATS contract target
+        id: test
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+          ci_bazel_prepare 3590
+          printf '%s\n' "$TESTCONTAINERS_RYUK_DISABLED" > "$PROOF_DIR/inherited-ryuk.txt"
+          [[ "$TESTCONTAINERS_RYUK_DISABLED" == false ]]
+          set +e
+          ci_bazel_run test --config=ci --nocache_test_results --test_output=all \
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA" \
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion \
+            "--build_event_json_file=$PROOF_DIR/bep.json" \
+            "--execution_log_compact_file=$PROOF_DIR/test-exec.binpb.zst" \
+            //packages/envoy/internal/cipher/natscallout:natscallout_natslive_test \
+            2>&1 | tee "$PROOF_DIR/bazel-test.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s\n' "${statuses[0]}" > "$PROOF_DIR/test-step.exit"
+          printf '%s\n' "${statuses[1]}" > "$PROOF_DIR/test-log-tee.exit"
+          [[ "${statuses[1]}" == 0 ]]
+          exit "${statuses[0]}"
+
+      - name: Collect exact reports and Docker logs
+        if: always() && steps.source.outcome == 'success'
+        run: |
+          set -euo pipefail
+          exec > >(tee "$PROOF_DIR/collection.log") 2>&1
+          python3 -I "$PROOF_DIR/proof.py" collect
+
+      - name: Record the independently observed Bazel exit
+        if: always() && steps.source.outcome == 'success'
+        run: |
+          set -euo pipefail
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions \
+            "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB" \
+            2>&1 | tee "$PROOF_DIR/result-reader.log"
+
+      - name: Require an executed passing expiry case
+        if: always() && steps.source.outcome == 'success'
+        run: |
+          set -euo pipefail
+          python3 -I "$PROOF_DIR/proof.py" qualify 2>&1 | tee "$PROOF_DIR/qualification.log"
+
+      - name: Stop isolated test Docker after collection
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: |
+          set -euo pipefail
+          bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop 2>&1 | tee "$PROOF_DIR/docker-stop.log"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: i7439-nats-image-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/i7439-nats-proof/
+          retention-days: 14
+          if-no-files-found: error
