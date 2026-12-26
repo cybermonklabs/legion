@@ -3592,7 +3592,6 @@
 ["TestResolvingADecidedSuggestionKeepsItsDecision"]	300
 ["TestRestoreAnswersRestoreNotAvailable"]	300
 ["TestResultAgainstACICheckHoldingAResultIsRecorded"]	300
-["TestResultAgainstACheckCIProvesIsRefused"]	300
 ["TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn"]	300
 ["TestResultAtACommitTheRepositoryDoesNotHoldIsRefused"]	300
 ["TestResultAtACommitTheRepositoryHoldsIsStored"]	300
