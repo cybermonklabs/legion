@@ -1,0 +1,5 @@
+kind: Fixed
+body: Carried check results read both commits from one stored pull-request snapshot through the canonical attributed-head reader, preserving parent history and stored-only evidence.
+time: 2026-12-26T07:48:00Z
+custom:
+  Issue: INFRA-7301
