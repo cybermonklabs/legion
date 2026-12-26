@@ -110,7 +110,10 @@ func NoticePerClaim(kind NoticeKind) bool {
 // class this release no longer has is retired instead of refused. A release that retires another
 // kind adds it here.
 func RetiredControllerNoticeKind(kind NoticeKind) bool {
-	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice || kind == "parked-decision"
+	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice || kind == "parked-decision" ||
+		kind == TickNotice || kind == TriageNotice || kind == TodoNotice || kind == SlotFreeNotice ||
+		kind == TreeStalledNotice || kind == "worker-died" ||
+		kind == ProjectPausedNotice || kind == ProjectResumedNotice
 }
 
 // A retired kind whose words reach no other reader: the row the released route wrote was their

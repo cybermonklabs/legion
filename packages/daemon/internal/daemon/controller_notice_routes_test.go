@@ -44,6 +44,67 @@ func routedOutbox(t *testing.T, logged *bytes.Buffer, now func() time.Time) (*ou
 	return runner, listener
 }
 
+func TestTheOutboxFinishesLateBoardWakesWithoutPublishingThem(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clock := time.Now().UTC()
+	var logged bytes.Buffer
+	runner, listener := routedOutbox(t, &logged, func() time.Time { return clock })
+	notice := func(issue string, payload record.ControllerNotice) {
+		t.Helper()
+		row := mustOutboxRow(t, issue, payload, clock)
+		enqueueOutbox(t, runner.pool, runner.records, row)
+	}
+	notice("LEGION", record.ControllerNotice{Kind: "tick"})
+	notice("LEGION-1", record.ControllerNotice{Kind: "triage"})
+	notice("LEGION-2", record.ControllerNotice{Kind: "todo"})
+	notice("LEGION-3", record.ControllerNotice{Kind: "slot-free"})
+	pause := record.ProjectPause{ID: 7, By: record.PauseActor{Kind: record.PauseByOperator}, At: clock}
+	resume := pause
+	pause.Reason = "operator paused work"
+	notice("LEGION", record.ControllerNotice{Kind: "project-paused", Pause: &pause})
+	notice("LEGION", record.ControllerNotice{Kind: "project-resumed", Pause: &resume})
+	notice("LEGION-4", record.ControllerNotice{Kind: "tree-stalled", Reason: "the tree has not moved"})
+	notice("LEGION-5", record.ControllerNotice{Kind: "worker-died", Role: claim.RoleArchitect})
+	notice("LEGION-6", record.ControllerNotice{Kind: record.WorkspaceKeptNotice, Reason: "the operator kept this workspace"})
+	notice("CIVIC-1", record.ControllerNotice{Kind: "todo"})
+	if rows := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice); rows != 10 {
+		t.Fatalf("seeded %d controller rows, want all eight late notices and two controls", rows)
+	}
+	var foreign int64
+	if err := runner.pool.QueryRow(ctx, `select id from outbox where project = 'CIVIC' and payload->>'kind' = 'todo'`).Scan(&foreign); err != nil {
+		t.Fatalf("find CIVIC's queued notice: %v", err)
+	}
+
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, published := range listener.publishes() {
+		if published.Topic != controllerRoleTopic || published.Payload == nil {
+			t.Fatalf("unexpected controller delivery %+v", published)
+		}
+		var payload struct{ Kind string }
+		if err := json.Unmarshal([]byte(*published.Payload), &payload); err != nil {
+			t.Fatal(err)
+		}
+		kinds = append(kinds, payload.Kind)
+	}
+	if !slices.Equal(kinds, []string{"workspace-kept"}) {
+		t.Errorf("the live controller received %q, want only the workspace notice", kinds)
+	}
+	if warnings := loggedMessages(t, logged.String(), retiredNoticeDropped); len(warnings) != 0 {
+		t.Errorf("sender warned about %v, want the board copies retired silently", warnings)
+	}
+	var remaining int64
+	if err := runner.pool.QueryRow(ctx, `select id from outbox`).Scan(&remaining); err != nil {
+		t.Fatalf("find CIVIC's remaining row: %v", err)
+	}
+	if rows := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice); rows != 1 || remaining != foreign {
+		t.Errorf("remaining controller rows = %d, first id = %d, want only CIVIC row %d", rows, remaining, foreign)
+	}
+}
+
 func alertLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
 	t.Helper()
 	return slices.DeleteFunc(loggedMessages(t, logged.String(), alertline.Message), func(entry map[string]any) bool {
@@ -58,7 +119,7 @@ func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.
 		notice        record.ControllerNotice
 		class         string
 	}{
-		{"controller-wake.json", "LEGION", record.ControllerNotice{Kind: record.TickNotice}, "wake"},
+		{"controller-wake.json", "LEGION", record.ControllerNotice{Kind: record.WorkspaceKeptNotice}, "wake"},
 		{"controller-escalation.json", "LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing,
 			Reason: string(record.HoldEscalated), Escalation: "the plan needs a person's decision on the storage choice"}, "escalation"},
 	} {
@@ -213,7 +274,7 @@ func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 		notice record.ControllerNotice
 		class  record.NoticeClass
 	}{
-		{"LEGION", record.ControllerNotice{Kind: record.TickNotice}, record.ClassWake},
+		{"LEGION", record.ControllerNotice{Kind: record.WorkspaceKeptNotice}, record.ClassWake},
 		{"LEGION-4", record.ControllerNotice{Kind: record.ArchitectStalledNotice, Role: claim.RoleArchitect,
 			Reason: "the architect took nothing: LEGION-4 holds an untaken task"}, record.ClassWake},
 		{"LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing, Reason: string(record.HoldEscalated),
@@ -270,9 +331,9 @@ func TestControllerNoticeReadReturnsOnlyTheDaemonsOwnProjectNotice(t *testing.T)
 	t.Parallel()
 	clock := time.Now().UTC()
 	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return clock })
-	const reason = "Review the next admission batch"
+	const reason = "The operator kept this workspace."
 	enqueueOutbox(t, runner.pool, runner.records, datedOutboxRow(t, "LEGION",
-		record.ControllerNotice{Kind: record.TickNotice, Reason: reason}, time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)))
+		record.ControllerNotice{Kind: record.WorkspaceKeptNotice, Reason: reason}, time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)))
 	if err := runner.RunOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}

@@ -19,7 +19,12 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) er
 	}
 	err := TransactScoped(ctx, s.pool, "retire obsolete project work", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `with retired as (
-			delete from outbox where project = $1 and kind = 'merge_forward'
+			delete from outbox where project = $1 and (
+				kind = 'merge_forward' or
+				(kind = 'controller_notice' and payload->>'kind' in (
+					'tick', 'triage', 'todo', 'slot-free', 'tree-stalled', 'worker-died', 'project-paused', 'project-resumed'
+				))
+			)
 		), cleared as (
 			update pull_requests as pr set merge_forward = null
 			from issues as i

@@ -2,9 +2,9 @@
   "issue": "LEGION",
   "notice": {
     "key": "legion-outbox:1:1796011200000000",
-    "kind": "tick",
+    "kind": "workspace-kept",
     "class": "wake",
     "origin": "daemon",
-    "reason": "Review the next admission batch"
+    "reason": "The operator kept this workspace."
   }
 }

@@ -100,7 +100,7 @@ func TestTheSenderDropsAReleasedEscalationOrStallRowUnsent(t *testing.T) {
 		}
 		enqueueOutbox(t, runner.pool, runner.records, row)
 	}
-	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice}, time.Now()))
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.WorkspaceKeptNotice}, time.Now()))
 
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the outbox: %v", err)
@@ -114,7 +114,7 @@ func TestTheSenderDropsAReleasedEscalationOrStallRowUnsent(t *testing.T) {
 		kind, _ := payload["kind"].(string)
 		kinds = append(kinds, kind)
 	}
-	if want := []string{string(record.TickNotice)}; !slices.Equal(kinds, want) {
+	if want := []string{string(record.WorkspaceKeptNotice)}; !slices.Equal(kinds, want) {
 		t.Errorf("the controller was sent %v, want only the ordinary %v", kinds, want)
 	}
 	if _, messages := topic.state(); len(messages) != 0 {

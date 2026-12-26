@@ -15,7 +15,8 @@ A message addressed to the same controller reaches its transcript and the listen
 The test fails if a pause or resume notice appears in either place.
 
 Run `bash scripts/e2e/controller-inbound-rig.sh --control pause` and `bash scripts/e2e/controller-inbound-rig.sh --control resume` with a new evidence directory for each.
-Each control applies its patch to a separate copy of the checkout to queue the old notice again.
+Each control queues the old notice again and lets the sender publish that kind.
+It applies its patch to a separate copy of the checkout.
 It succeeds only if the proof fails with one receipt and one transcript card for that notice, and the rig tears down cleanly.
 The controls build from their changed sources and do not accept `LIVE_RIG_PREBUILT`.
 
