@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 // - withinProjectScope, for a comment on the private project's issue: 403 PROJECT_SCOPE, the
@@ -662,6 +663,19 @@ func TestAnAcceptanceWriteLeavesOutAPrivateProjectsOpenChild(t *testing.T) {
 	}
 }
 
+type writeAudienceSessions struct {
+	unclaimedRoles
+	projects map[string][]string
+}
+
+func (s writeAudienceSessions) Holder(ctx context.Context, id string) (session.SessionEntry, error) {
+	projects, ok := s.projects[id]
+	if !ok {
+		return s.unclaimedRoles.Holder(ctx, id)
+	}
+	return session.SessionEntry{BrokerToken: true, Projects: projects}, nil
+}
+
 func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
 	t.Parallel()
 	listenerURL, listener := newFakeListener(t, nil, nil)
@@ -669,20 +683,22 @@ func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
 		settle: time.Hour, envoyURL: listenerURL, parentStatusRuleProjects: []string{brokerTestProject, privateTestProject},
 	})
 	const architect = "ses_parent_architect"
+	const ordinaryRecipient = "ses_parent_ordinary_route"
 	const privateObserver = "ses_private_child_observer"
 	const childArchitect = "ses_private_child_architect"
 	const restrictedPerson = "bob@example.com"
 	seedExec(t, rig.database, "add a person who can write public issues",
 		`insert into people (email, member_kind) values ($1, 'full')`, restrictedPerson)
 	for _, row := range []struct {
-		name                    string
-		privateParent, seesBoth bool
-		resolver                string
+		name                                         string
+		privateParent, seesBoth, architectLacksScope bool
+		resolver                                     string
 	}{
 		{name: "restricted writer, private parent", privateParent: true},
 		{name: "authorized writer, private parent", privateParent: true, seesBoth: true},
 		{name: "restricted writer, private child"},
 		{name: "authorized writer, private child", seesBoth: true},
+		{name: "authorized writer, parent architect cannot read child", seesBoth: true, architectLacksScope: true},
 		{name: "restricted writer, resolver unavailable", resolver: "unavailable"},
 		{name: "restricted writer, partial resolution", resolver: "partial"},
 		{name: "authorized writer, partial resolution", seesBoth: true, resolver: "partial"},
@@ -698,7 +714,7 @@ func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
 				`insert into issue_role_session_holders (issue_key, role, session, claim, daemon_proven)
 				 values ($1, 'architect', $2, 'parent-architect-claim', true)`, parent, architect)
 			seedExec(t, rig.database, "give the parent an ordinary Dispatch route as a privacy control",
-				`update issues set route = 'session:' || $2::text where key = $1`, parent, architect)
+				`update issues set route = 'session:' || $2::text where key = $1`, parent, ordinaryRecipient)
 			written := child
 			if !row.privateParent {
 				written = rig.issue(t, brokerTestProject, row.name+" public grandchild", map[string]any{"parent": child})
@@ -712,11 +728,18 @@ func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
 					`update issues set status = 'done', closed_at = now() where key = any($1)`, []string{child, written})
 			}
 			rig.makePrivate(t)
+			parentScope := []string{parentProject, childProject}
+			if row.architectLacksScope {
+				parentScope = []string{parentProject}
+			}
+			recipients := writeAudienceSessions{projects: map[string][]string{
+				architect: parentScope, childArchitect: {parentProject, childProject},
+			}}
 			rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 				if row.resolver == "unavailable" {
 					return nil, errors.New("recipient resolution unavailable")
 				}
-				selected, err := outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, ids)
+				selected, err := outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database, Sessions: recipients}, ids)
 				if err == nil && row.resolver == "partial" {
 					err = errors.New("recipient resolution incomplete")
 				}
@@ -755,10 +778,16 @@ func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
 			if got := slices.Contains(answer.EventIDs, childFactID); got != row.seesBoth {
 				t.Errorf("write answer names child fact %d = %v, want %v: %+v", childFactID, got, row.seesBoth, answer)
 			}
-			if got := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
-				return item.Kind == "session" && item.ID == architect
-			}); got != row.seesBoth {
-				t.Errorf("write answer names the parent architect = %v, want %v: %+v", got, row.seesBoth, answer)
+			wantArchitect := row.seesBoth && !row.architectLacksScope
+			for _, recipient := range []struct {
+				session string
+				want    bool
+			}{{architect, wantArchitect}, {ordinaryRecipient, row.seesBoth}} {
+				if got := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+					return item.Kind == "session" && item.ID == recipient.session
+				}); got != recipient.want {
+					t.Errorf("write answer names %s = %v, want %v: %+v", recipient.session, got, recipient.want, answer)
+				}
 			}
 			if !row.privateParent {
 				for _, kind := range []string{"issue.updated", "comment.created"} {
@@ -783,7 +812,7 @@ func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
 					}
 				}
 			}
-			if want := row.seesBoth && row.resolver == ""; answer.Known != want {
+			if want := row.seesBoth && row.resolver == "" && !row.architectLacksScope; answer.Known != want {
 				t.Errorf("write answer complete = %v, want %v: %+v", answer.Known, want, answer)
 			}
 		})

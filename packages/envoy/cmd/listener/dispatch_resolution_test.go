@@ -755,22 +755,68 @@ func TestAParentArchitectHearsAPrivateChildOnlyWhenItsTokenNamesTheChildsProject
 	allowed := rig.agentSession(t, privOwner, rig.listener.personToken(privOwner, "ALPHA", "PRIV"))
 
 	from := rig.lastEventID(t)
-	for _, child := range []string{limitedChild, allowedChild} {
-		rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "in_progress"}, http.StatusOK)
-	}
-	hidden := rig.committedFact(t, limitedParent, "child.status", limitedChild, from)
+	rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+allowedChild, map[string]any{"status": "in_progress"}, http.StatusOK)
 	shown := rig.committedFact(t, allowedParent, "child.status", allowedChild, from)
-	rig.awaitPublished(t, hidden)
 	rig.awaitPublished(t, shown)
 
 	if delivered, ok := rig.requireOneFactCopy(t, allowed, shown); ok {
 		requireChildFact(t, delivered, allowedChild, "in_progress")
+		t.Logf("the authorized architect received the control private child event %d once", shown.id)
 	}
+
+	from = rig.lastEventID(t)
+	rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+limitedChild, map[string]any{"status": "in_progress"}, http.StatusOK)
+	hidden := rig.committedFact(t, limitedParent, "child.status", limitedChild, from)
+	type publication struct {
+		published    bool
+		owed         []string
+		destinations []string
+		attempts     int
+	}
+	state := testwait.Until(t, "the outbox to settle the ordinary destinations of the private child fact", func() (publication, bool) {
+		var row publication
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select published_at is not null, owed_keys, published_destinations, attempt_count from events where id = $1
+		`, hidden.id).Scan(&row.published, &row.owed, &row.destinations, &row.attempts); err != nil {
+			t.Fatalf("read publication of event %d: %v", hidden.id, err)
+		}
+		return row, row.published || slices.Equal(row.owed, []string{model.OwedIssueArchitect})
+	})
+	t.Logf("private child event %d before takeover: published=%t owed=%v destinations=%v", hidden.id, state.published, state.owed, state.destinations)
+	wantTopics := []string{"notifications.dispatch.issue." + limitedParent + ".child.status",
+		"notifications.dispatch.issue.ALPHA." + limitedParent + ".child.status"}
+	if state.published || !slices.Equal(state.owed, []string{model.OwedIssueArchitect}) ||
+		!slices.Equal(state.destinations, wantTopics) || state.attempts != 0 {
+		t.Errorf("event %d must still owe the parent architect after publishing only to the ordinary destinations: %+v", hidden.id, state)
+	}
+	rig.requireNoFactCopy(t, allowed, hidden)
 	for _, frame := range rig.framesBeforeMarker(t, limited) {
 		if len(factCopies(t, []relayedFrame{frame}, hidden)) > 0 || strings.Contains(frame.item.Payload, limitedChild) {
 			t.Errorf("the architect whose token names ALPHA alone received private child data: %s", frame.item.Payload)
 		}
 	}
+
+	rig.publishRoleHolders(t, limitedParent, architectOf(privOwner))
+	rig.awaitPublished(t, hidden)
+	if delivered, ok := rig.requireOneFactCopy(t, allowed, hidden); ok {
+		requireChildFact(t, delivered, limitedChild, "in_progress")
+		t.Logf("the eligible successor received original private child event %d once, created %s", hidden.id, delivered.CreatedAt)
+	}
+
+	from = rig.lastEventID(t)
+	rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+limitedChild, map[string]any{"parent": nil}, http.StatusOK)
+	later := rig.committedFact(t, limitedParent, "child.removed", limitedChild, from)
+	rig.awaitPublished(t, later)
+	frames := rig.framesBeforeMarker(t, allowed)
+	if copies := factCopies(t, frames, later); len(copies) != 1 {
+		t.Errorf("the eligible successor received %d copies of later private child event %d, want one", len(copies), later.id)
+	} else {
+		t.Logf("the eligible successor received later private child event %d once", later.id)
+	}
+	if copies := factCopies(t, frames, hidden); len(copies) != 0 {
+		t.Errorf("the eligible successor received %d repeat copies of original private child event %d, want none", len(copies), hidden.id)
+	}
+	rig.requireNoFactCopy(t, limited, hidden, later)
 }
 
 const (

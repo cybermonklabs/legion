@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch keeps a private child fact for the next parent architect that can read it, with its original source and time.
+time: 2026-12-26T14:54:05Z
+custom:
+    Issue: INFRA-9487

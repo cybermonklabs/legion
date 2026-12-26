@@ -159,7 +159,7 @@ type batchEvent struct {
 	resolveErr        error
 	resolveLost       bool
 	mentionPending    bool
-	awaitingArchitect bool
+	awaitingArchitect architectWait
 	directRefusals    map[string]struct{}
 	// incomplete is that the list ends at a recipient read that failed (unansweredRecipients): the
 	// sessions that read would add are unknown, so the event holds its owner's later events back

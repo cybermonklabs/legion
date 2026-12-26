@@ -768,7 +768,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 	if event.incomplete {
 		owed = append(owed, model.OwedAnySession)
 	}
-	if event.awaitingArchitect {
+	if event.awaitingArchitect != architectAvailable {
 		owed = append(owed, model.OwedIssueArchitect)
 	}
 	for _, dest := range event.destinationsOf {
@@ -908,8 +908,11 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			result.delay = new(mentionPendingDelay)
 		}
 		return result
-	case event.awaitingArchitect:
+	case event.awaitingArchitect != architectAvailable:
 		result.state = blocked
+		if event.awaitingArchitect == architectScopePending {
+			result.delay = new(retry.BaseDelay)
+		}
 		return result
 	}
 	result.state = published
@@ -1274,6 +1277,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	}); err != nil {
 		return nil, err
 	}
+	found.checkChildArchitectScopes(ctx, deps.Sessions, want.childArchitects)
 	// What the attempts that name no session yet hold back, which the destinations below read
 	// of every session they would send a copy to (unpinnedRoleMentions, mentionHolds).
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
@@ -1299,7 +1303,7 @@ type destinations struct {
 	delivered         map[string]struct{}
 	mentions          mentionDeliveries
 	mentionPending    bool
-	awaitingArchitect bool
+	awaitingArchitect architectWait
 	directRefusals    map[string]struct{}
 	// hasIntents is true when this event has delivery_intents rows committed for it (D4):
 	// no mentionPending wait, no comment_fallback_copies row, no unnamedForwardBound wait;

@@ -32,7 +32,7 @@ type lookup interface {
 	documentAuthors(artifactID string) ([]string, error)
 	commentRecipients(commentID string) ([]threadRecipient, error)
 	primaryDocumentAuthors(issueKey string) ([]string, error)
-	issueArchitect(issueKey string) (architectRoute, error)
+	issueArchitect(issueKey, childProject string) (architectRoute, error)
 	mentionDeliveries(commentID string) (mentionDeliveries, error)
 	// mentionFallbackKeys answers the failed mentions of one comment alone
 	// (mentionDeliveries.fallbackKeys, keyed by session), which is all a comment's edit asks of
@@ -59,6 +59,7 @@ type wanted struct {
 	asks, comments, messages, documents, threads, issues, mentions, editMentions, leaves map[string]struct{}
 	events                                                                               map[int64]struct{}
 	architects                                                                           map[string]struct{}
+	childArchitects                                                                      map[childArchitectScope]struct{}
 }
 
 func newWanted() *wanted {
@@ -101,11 +102,17 @@ func (w *wanted) primaryDocumentAuthors(issueKey string) ([]string, error) {
 	return nil, nil
 }
 
-func (w *wanted) issueArchitect(issueKey string) (architectRoute, error) {
+func (w *wanted) issueArchitect(issueKey, childProject string) (architectRoute, error) {
 	if w.architects == nil {
 		w.architects = make(map[string]struct{})
 	}
 	w.architects[issueKey] = struct{}{}
+	if childProject != "" {
+		if w.childArchitects == nil {
+			w.childArchitects = make(map[childArchitectScope]struct{})
+		}
+		w.childArchitects[childArchitectScope{issueKey, childProject}] = struct{}{}
+	}
 	return architectRoute{}, nil
 }
 
@@ -167,6 +174,9 @@ type lookups struct {
 	// read and kept whole like every other, and readings leaves it out.
 	editOnly map[string]struct{}
 	failed   map[string]error
+
+	privateArchitectProjects map[string]bool
+	unreadableChildFacts     map[childArchitectScope]bool
 }
 
 func (l *lookups) followers(askID string) ([]string, error) {
@@ -220,8 +230,10 @@ func (l *lookups) primaryDocumentAuthors(issueKey string) ([]string, error) {
 	return l.primaries[issueKey], nil
 }
 
-func (l *lookups) issueArchitect(issueKey string) (architectRoute, error) {
-	return l.architects[issueKey], l.failed["architect:"+issueKey]
+func (l *lookups) issueArchitect(issueKey, childProject string) (architectRoute, error) {
+	route := l.architects[issueKey]
+	route.scopePending = l.unreadableChildFacts[childArchitectScope{issueKey, childProject}]
+	return route, l.failed["architect:"+issueKey]
 }
 
 func (l *lookups) mentionDeliveries(commentID string) (mentionDeliveries, error) {
@@ -329,6 +341,13 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	if len(want.architects) != 0 {
 		found.architects = make(map[string]architectRoute, len(want.architects))
 		_ = loadRecipients(ctx, db, loadIssueArchitects, slices.Sorted(maps.Keys(want.architects)), "architect", found.architects, found.failed)
+	}
+	if len(want.childArchitects) != 0 {
+		private, err := loadPrivateArchitectProjects(ctx, db, want.childArchitects)
+		if err != nil {
+			return nil, err
+		}
+		found.privateArchitectProjects = private
 	}
 	if err := loadEventIntents(ctx, db, slices.Sorted(maps.Keys(want.events)), found); err != nil {
 		return nil, err

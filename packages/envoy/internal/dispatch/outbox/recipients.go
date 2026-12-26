@@ -3,6 +3,8 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -12,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 type threadRecipient struct {
@@ -20,9 +24,22 @@ type threadRecipient struct {
 }
 
 type architectRoute struct {
-	session string
-	managed bool
-	primary bool
+	session      string
+	managed      bool
+	primary      bool
+	scopePending bool
+}
+
+type architectWait uint8
+
+const (
+	architectAvailable architectWait = iota
+	architectVacant
+	architectScopePending
+)
+
+type childArchitectScope struct {
+	issue, childProject string
 }
 
 const selectIssueArchitect = `
@@ -69,23 +86,77 @@ func loadIssueArchitects(ctx context.Context, db store.Queryer, issueKeys []stri
 	return byIssue, nil
 }
 
+func loadPrivateArchitectProjects(ctx context.Context, db store.Queryer, scopes map[childArchitectScope]struct{}) (map[string]bool, error) {
+	keys := make(map[string]struct{}, len(scopes))
+	for scope := range scopes {
+		parent, _ := contracts.IssueProject(scope.issue)
+		keys[parent], keys[scope.childProject] = struct{}{}, struct{}{}
+	}
+	rows, err := db.Query(ctx, `select key from projects where key = any($1::text[]) and visibility = 'private'`, slices.Collect(maps.Keys(keys)))
+	if err != nil {
+		return nil, fmt.Errorf("read private projects for architect notices: %w", err)
+	}
+	private := make(map[string]bool)
+	var key string
+	if _, err := pgx.ForEachRow(rows, []any{&key}, func() error {
+		private[key] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read private projects for architect notices: %w", err)
+	}
+	return private, nil
+}
+
+func (l *lookups) checkChildArchitectScopes(ctx context.Context, sessions roles.SessionLookup, scopes map[childArchitectScope]struct{}) {
+	if len(l.privateArchitectProjects) == 0 {
+		return
+	}
+	registered := make(map[string]session.SessionEntry)
+	l.unreadableChildFacts = make(map[childArchitectScope]bool)
+	for scope := range scopes {
+		parent, _ := contracts.IssueProject(scope.issue)
+		if !l.privateArchitectProjects[parent] && !l.privateArchitectProjects[scope.childProject] {
+			continue
+		}
+		holder := l.architects[scope.issue].session
+		if holder == "" {
+			continue
+		}
+		entry, read := registered[holder]
+		if !read && sessions != nil {
+			if stored, err := sessions.Holder(ctx, holder); err == nil {
+				entry = stored
+			}
+			registered[holder] = entry
+		}
+		if !entry.BrokerToken && len(entry.Projects) == 0 && entry.CredentialRecorded() {
+			continue
+		}
+		l.unreadableChildFacts[scope] = (l.privateArchitectProjects[parent] && !slices.Contains(entry.Projects, parent)) ||
+			(l.privateArchitectProjects[scope.childProject] && !slices.Contains(entry.Projects, scope.childProject))
+	}
+}
+
 func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 	event := item.event
 	if event.IssueKey == nil || !event.Notify {
 		return nil
 	}
 	comment := false
+	var childProject string
 	switch event.Type {
 	case "comment.created", "comment.edited", "comment.deleted":
 		if payloadString(event.Payload, "ask_id") != "" {
 			return nil
 		}
 		comment = true
-	case "artifact.human_edited", contracts.DispatchChildStatus, contracts.DispatchChildAdded, contracts.DispatchChildRemoved:
+	case "artifact.human_edited":
+	case contracts.DispatchChildStatus, contracts.DispatchChildAdded, contracts.DispatchChildRemoved:
+		childProject, _ = contracts.IssueProject(payloadString(event.Payload, contracts.DispatchChildKeyField))
 	default:
 		return nil
 	}
-	route, err := look.issueArchitect(*event.IssueKey)
+	route, err := look.issueArchitect(*event.IssueKey, childProject)
 	if err != nil {
 		return err
 	}
@@ -102,9 +173,16 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 			return nil
 		}
 	}
-	if route.session == "" {
-		d.awaitingArchitect = route.managed || item.architectOnly
-	} else if !event.Actor.SameAs(model.Actor{Kind: "session", ID: route.session}) {
+	switch {
+	case route.session == "":
+		if route.managed || item.architectOnly {
+			d.awaitingArchitect = architectVacant
+		}
+	case event.Actor.SameAs(model.Actor{Kind: "session", ID: route.session}):
+		return nil
+	case route.scopePending:
+		d.awaitingArchitect = architectScopePending
+	default:
 		d.addWorkingSession(route.session, "publish issue architect notice to", route.session)
 	}
 	return nil
