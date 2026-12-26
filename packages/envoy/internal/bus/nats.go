@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 type ConnectOption interface{ apply(*connectOpts) }
@@ -102,6 +103,12 @@ type connectOpts struct {
 	closedHook                  func()
 	closeSettleBound            time.Duration
 	credential                  nats.Option
+	attemptCredential           nats.Option
+	credentialKeeper            natscred.Keeper
+	newAttemptCredential        func() (nats.Option, natscred.Keeper, error)
+	singleConnection            bool
+	startContext                context.Context
+	endAttempt                  context.CancelFunc
 	clock                       clock.Clock
 	dialClock                   clock.Clock
 	reconnectWait               time.Duration
@@ -353,6 +360,10 @@ type Client struct {
 	name                        string
 	logger                      *slog.Logger
 	connectionSettings          nats.Option
+	attemptOptions              connectOpts
+	singleConnection            bool
+	endAttempt                  context.CancelFunc
+	attemptKeeperDone           chan struct{}
 	dialer                      *socks5Dialer
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
@@ -537,9 +548,13 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
 		return nil, err
 	}
-	credential, err := opts.connectCredential(opts.environment)
+	credential, keeper, err := opts.credentialParts(opts.environment)
 	if err != nil {
 		return nil, err
+	}
+	opts.credentialKeeper = keeper
+	if keeper != nil {
+		credential = allOf(credential, keepAlongside(keeper))
 	}
 	dialer, err := socks5Proxy(opts.environment)
 	if err != nil {
@@ -609,6 +624,9 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		name:                        connectionName(opts.name),
 		connectionSettings:          settings,
 		dialer:                      dialer,
+		attemptOptions:              opts,
+		singleConnection:            opts.singleConnection,
+		endAttempt:                  opts.endAttempt,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
@@ -662,8 +680,12 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.retention.interest = opts.interestRetention
 	}
 	lines := newCallbackLines(c.log(), c.name)
+	starting := opts.startContext
+	if starting == nil {
+		starting = context.Background()
+	}
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, c.callbacks(), c.reconnectErrClock)
+		return connectTrying(starting, tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, c.callbacks(), c.reconnectErrClock)
 	}
 	if opts.background {
 		c.awaitingConnection = true
@@ -699,7 +721,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.AddReconnectHook(c.ensureStreamOn)
 		c.startKeeper(stream, c.keptBuckets, opts.keepInterval)
 	} else {
-		readable = c.readDeployedSubjects(context.Background(), nc, firstStreamSubjectsRead)
+		readable = c.readDeployedSubjects(starting, nc, firstStreamSubjectsRead)
 	}
 	if readable {
 		go c.followDeployedSubjects(opts.streamSubjectsRefresh)
@@ -1647,7 +1669,12 @@ var ErrSubscriptionHeld = errors.New("bus: client already holds a subscription o
 var errStopped = errors.New("bus: client is stopped")
 
 func (c *Client) stop() {
-	c.closeOnce.Do(func() { close(c.stopCh) })
+	c.closeOnce.Do(func() {
+		close(c.stopCh)
+		if c.endAttempt != nil {
+			c.endAttempt()
+		}
+	})
 }
 
 func (c *Client) stopped() bool {
@@ -1675,6 +1702,9 @@ func (c *Client) Close() {
 	}
 	c.mu.Unlock()
 	c.awaitKeeper()
+	if c.attemptKeeperDone != nil {
+		<-c.attemptKeeperDone
+	}
 }
 
 func (c *Client) Drain(timeout time.Duration) error {
@@ -1785,12 +1815,22 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		conn := c.Conn
 		changed := c.connChangedLocked()
 		c.mu.Unlock()
+		if c.singleConnection && c.stopped() {
+			return errStopped
+		}
 		var status nats.Status
 		if conn != nil {
 			var answered bool
 			if status, answered = readWithin(ctx, conn.Status); !answered {
 				return reconnectWaitEnded(ctx)
 			}
+		}
+		if c.singleConnection {
+			if c.stopped() || conn == nil || status != nats.CONNECTED {
+				c.stop()
+				return errStopped
+			}
+			return nil
 		}
 		if conn != nil && (status == nats.CONNECTED || status == nats.DRAINING_SUBS || status == nats.DRAINING_PUBS) {
 			return nil
@@ -2287,6 +2327,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 	resend := false
 	switch {
 	case err == nil:
+	case c.singleConnection:
 	case replaced, !once && errors.Is(err, nats.ErrConnectionClosed):
 		if c.beforeStoredSend != nil {
 			c.beforeStoredSend(true)

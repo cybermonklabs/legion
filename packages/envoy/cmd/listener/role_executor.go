@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/roleturn"
 )
@@ -57,24 +59,56 @@ func startRoleExecutor(lifetime context.Context, machine string, cfg listenerDel
 	if err != nil {
 		return nil, err
 	}
+	conn := cfg.client.Connection()
+	if conn.Opts.AllowReconnect || conn.Opts.ReconnectBufSize >= 0 {
+		return nil, errors.New("role executor: connection requires NoReconnect and ReconnectBufSize(-1)")
+	}
 	ctx, cancel := context.WithCancel(lifetime)
+	lost := bus.CurrentLife(conn)
+	gate := bus.NewHubGate(natsversion.ServiceRoleService, func() *nats.Conn { return conn })
+	if err := gate.Serving(ctx); err != nil {
+		cancel()
+		return nil, err
+	}
 	executor := roleExecutor{cfg: cfg, turns: cfg.roleTurns}
 	slots := make(chan struct{}, roleExecutorMaxInFlight)
 	var pending inflight
+	var admission sync.Mutex
+	reply := func(msg *nats.Msg, body []byte) {
+		admission.Lock()
+		defer admission.Unlock()
+		if ctx.Err() != nil || !conn.IsConnected() {
+			return
+		}
+		select {
+		case <-lost:
+			return
+		default:
+		}
+		_ = conn.Publish(msg.Reply, body)
+	}
 
 	sub, err := cfg.client.SubscribeCoreChecked(native.RoleExecuteSubject, native.RoleExecuteQueue, func(msg *nats.Msg) {
 		if !strings.HasPrefix(msg.Reply, natsgrant.RoleStorageInbox+".") || len(msg.Reply) == len(natsgrant.RoleStorageInbox)+1 {
 			return
 		}
+		if ctx.Err() != nil || !conn.IsConnected() {
+			return
+		}
+		if err := gate.Serving(ctx); err != nil {
+			cancel()
+			conn.Close()
+			return
+		}
 		action, err := native.DecodeRoleExecuteRequest(msg.Data)
 		if err != nil {
-			_ = msg.Respond([]byte(err.Error()))
+			reply(msg, []byte(err.Error()))
 			return
 		}
 		select {
 		case slots <- struct{}{}:
 		default:
-			_ = msg.Respond([]byte("role executor: busy"))
+			reply(msg, []byte("role executor: busy"))
 			return
 		}
 		started := pending.TryGo(func() {
@@ -83,14 +117,14 @@ func startRoleExecutor(lifetime context.Context, machine string, cfg listenerDel
 			defer stopAttempt()
 			completion, err := executor.execute(attempt, action)
 			if err != nil {
-				_ = msg.Respond([]byte(err.Error()))
+				reply(msg, []byte(err.Error()))
 				return
 			}
 			completion.Authority = native.RoleRequestAuthority{Ceiling: &ceiling}
 			body, err := native.EncodeRoleCompletionRequest(completion)
 			if err == nil {
 				var response *nats.Msg
-				response, err = executorCompletion(attempt, cfg.client.Connection(), subject, prefix, body)
+				response, err = executorCompletion(attempt, conn, subject, prefix, body)
 				if err == nil {
 					var answer native.RoleCompletionAnswer
 					answer, err = native.DecodeRoleCompletionAnswer(response.Data)
@@ -100,41 +134,48 @@ func startRoleExecutor(lifetime context.Context, machine string, cfg listenerDel
 				}
 			}
 			if err != nil {
-				_ = msg.Respond([]byte(err.Error()))
+				reply(msg, []byte(err.Error()))
 				return
 			}
-			_ = msg.Respond(nil)
+			reply(msg, nil)
 		})
 		if !started {
 			<-slots
-			_ = msg.Respond([]byte("role executor: shutting down"))
+			reply(msg, []byte("role executor: shutting down"))
 		}
 	})
 	if err != nil {
+		pending.CloseAdmission()
 		cancel()
-		if errors.Is(err, bus.ErrSubscriptionRefused) {
-			if cfg.logger != nil {
-				cfg.logger.Warn("trusted role executor not subscribed: NATS refused the subscription; legacy routes remain active",
-					slog.String("subject", native.RoleExecuteSubject),
-					slog.String("queue", native.RoleExecuteQueue),
-					slog.String("error", err.Error()))
-			}
-			return func() {}, nil
-		}
+		pending.Wait()
 		return nil, err
 	}
-	stop := func() {
+	stop := sync.OnceFunc(func() {
+		admission.Lock()
 		pending.CloseAdmission()
-		_ = cfg.client.UnsubscribeCore(sub)
 		cancel()
-		waitCtx, waitCancel := context.WithTimeout(lifetime, roleKeepPublishWindow)
-		defer waitCancel()
-		pending.wait(waitCtx)
-	}
+		admission.Unlock()
+		_ = cfg.client.UnsubscribeCore(sub)
+		pending.Wait()
+	})
+	go func() {
+		select {
+		case <-lost:
+		case <-cfg.client.Done():
+		case <-ctx.Done():
+		}
+		stop()
+	}()
 	return stop, nil
 }
 
 func executorCompletion(ctx context.Context, conn *nats.Conn, subject, prefix string, body []byte) (*nats.Msg, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !conn.IsConnected() {
+		return nil, nats.ErrConnectionClosed
+	}
 	inbox := strings.TrimSuffix(prefix, ".") + "." + nuid.Next()
 	sub, err := conn.SubscribeSync(inbox)
 	if err != nil {
@@ -397,14 +438,10 @@ func (e roleExecutor) evidence(ctx context.Context, a native.RoleExecuteRequest,
 		return ev, streamID, nil
 	}
 	if a.DeliveryMode == string(rolelease.ModeConnectedOnly) || a.SenderKind == string(rolelease.CallerDaemon) {
-		if e.cfg.registry == nil || e.cfg.sessions == nil {
-			return ev, streamID, errors.New("role executor: role and session registries are required to evaluate holder policy")
+		if e.cfg.executorHolder == nil {
+			return ev, streamID, errors.New("role executor: attempt holder-policy reader is required")
 		}
-		resolved, err := resolveRoleHolderFromLeaders(ctx, &listenerDeps{
-			registry: e.cfg.registry,
-			sessions: e.cfg.sessions,
-			clock:    e.cfg.clock,
-		}, a.Role)
+		resolved, err := e.cfg.executorHolder(ctx, a.Role)
 		if err != nil {
 			return ev, streamID, err
 		}

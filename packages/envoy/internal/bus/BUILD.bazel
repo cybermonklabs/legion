@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "adoption.go",
         "async.go",
+        "attempt.go",
         "bucket_grant.go",
         "callback_lines.go",
         "ci_publish.go",
@@ -118,6 +119,7 @@ go_test(
         "answered_by_leader_test.go",
         "async_error_test.go",
         "async_test.go",
+        "attempt_test.go",
         "bound_jetstream_places_test.go",
         "bound_kv_places_test.go",
         "bound_watcher_stop_test.go",

@@ -20,6 +20,9 @@ The three share one module, which pins their dependency versions, and one image;
 - The role service (`cmd/role-service`, `internal/roleservice`) serves authenticated role reads, sends and trusted-executor completions over two separate non-reconnecting NATS connections (`role-rpc` and `role-storage`), each bound to one serving attempt and one `rolegeneration` authority.
   Its pure state machine lives in `rolelease`, its attempt-bound JetStream adapters and bounded delete-marker collector live in `internal/roleservice/jsstore` and `internal/roleservice/markers`, and its agent-session send budget shares `internal/senderbudget` on `envoy_sender_budget`.
   Before a role's first lease, the service records immutable no-lease actions and delegates execution to all-project listeners (`cmd/listener`), which fence legacy role payload writes through `roleturn` and settle through the completion route.
+  Each listener's executor owns a separate, non-reconnecting physical connection per attempt, using the listener's identity.
+  Its turn, holder-policy and copy reads, payload and binding writes, completions and replies remain on that connection; loss cancels accepted work rather than transferring it to the next attempt.
+  Ordinary listener delivery keeps its own connection and recovery, so an unavailable or unauthorized executor does not disable legacy routes.
   Accepted settling work shares one attempt-owned full-store hold per physical stream, across request continuations and start/minute passes.
   Capacity comes from a leader's finite byte limit and stored-byte count; only increased positive room releases the oldest waiting work, which rereads durable state before deciding again.
   An ended caller does not erase accepted work, but an ended serving attempt never transfers its connections or continuations to the replacement.

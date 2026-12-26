@@ -16,6 +16,11 @@ body: |-
   Receipt help resumes installed refusals without bypassing sender-notice barriers or
   granting delivery credit. Canonical copy lookup scans beyond 1,024 retained copies with
   bounded memory, and converted actions verify leader-copy identity before settlement.
+  Listener executors use separate non-reconnecting physical attempts, canceling old work
+  after connection loss without publishing through recovered connections or changing
+  ordinary listener recovery.
+  Forced credential renewal also ends the role service's physical attempt instead of
+  reconnecting its RPC or storage connection in place.
 time: 2026-12-26T02:30:00Z
 custom:
     Issue: INFRA-9913

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -72,8 +74,16 @@ func executorRig(t *testing.T) (roleExecutor, *bus.Client) {
 	client := setupPublishTestClientOn(t, uri)
 	harness := newListenerDeliveryHarnessOn(t, client)
 	cfg := harness.config
+	attempt, err := client.NewAttempt(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(attempt.Close)
+	cfg.client = attempt
+	cfg.keepPublish = attempt.PublishStoredAckKeptFor
+	cfg.executorHolder = executorHolderPolicy(attempt, cfg)
 	runner := &roleturn.Runner{
-		Mailbox:   listenerRoleMailbox{client: client},
+		Mailbox:   listenerRoleMailbox{client: attempt},
 		Writer:    "executor-test",
 		Duration:  3 * time.Second,
 		ReadLease: func(context.Context, string) (*rolelease.Lease, error) { return nil, nil },
@@ -117,8 +127,8 @@ func TestExecutorRequiresReadableNoLeaseAuthorityBeforePayload(t *testing.T) {
 				case "activating":
 					lease.Activating = &rolelease.Activating{
 						ActivationID: "22222222222222222222222222222222",
-						Deadline: rolelease.RecordTime(time.Now().UTC().Add(time.Minute)),
-						Mover: rolelease.MoverOperator, Phase: rolelease.PhasePrepared,
+						Deadline:     rolelease.RecordTime(time.Now().UTC().Add(time.Minute)),
+						Mover:        rolelease.MoverOperator, Phase: rolelease.PhasePrepared,
 					}
 					body, err = rolelease.EncodeLease(lease)
 				case "active":
@@ -341,7 +351,7 @@ func TestExecutorCancellationAndExpiredActionPublishNothing(t *testing.T) {
 func TestExecutorInvalidExecuteReplyPublishesNothing(t *testing.T) {
 	e, client := executorRig(t)
 	ctx := testwait.Context(t)
-	conn := client.Connection()
+	conn := e.cfg.client.Connection()
 	stop, err := startRoleExecutor(ctx, "executor-invalid-reply", e.cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -488,8 +498,11 @@ func TestExecutorAuthenticatesCompletionAndExecuteReplyBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer, err := answers.NextMsgWithContext(ctx)
-	if err != nil || len(answer.Data) != 0 {
-		t.Fatalf("execute reply = %q, %v", answer.Data, err)
+	if err != nil {
+		t.Fatalf("execute reply failed: %v", err)
+	}
+	if len(answer.Data) != 0 || answer.Header.Get("Status") != "" {
+		t.Fatalf("execute reply = status=%q data=%q", answer.Header.Get("Status"), answer.Data)
 	}
 	completion := testwait.Receive(t, "authenticated completion", completions)
 	if completion.Action.Target != a.Target || completion.Action.MsgID != a.MsgID || completion.Authority.Ceiling == nil || completion.Authority.Ceiling.Scope != "all" {
@@ -572,8 +585,11 @@ func TestExecutorRunsConcurrentActionsWithoutSerializing(t *testing.T) {
 		t.Fatal(err)
 	}
 	fastAnswer, err := fastSub.NextMsgWithContext(ctx)
-	if err != nil || len(fastAnswer.Data) != 0 {
-		t.Fatalf("fast execution blocked behind slow execution: %q, %v", fastAnswer.Data, err)
+	if err != nil {
+		t.Fatalf("fast execution blocked behind slow execution: %v", err)
+	}
+	if len(fastAnswer.Data) != 0 || fastAnswer.Header.Get("Status") != "" {
+		t.Fatalf("fast execution blocked behind slow execution: status=%q data=%q", fastAnswer.Header.Get("Status"), fastAnswer.Data)
 	}
 }
 
@@ -616,34 +632,85 @@ func TestExecutorHandlesPermissionRefusalGracefullyAndServesWhenGranted(t *testi
 		t.Fatal(err)
 	}
 	t.Cleanup(plainClient.Close)
+	plainAttempt, err := plainClient.NewAttempt(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plainAttempt.Close()
 	plainCfg := listenerDeliveryHandlerConfig{
-		client:    plainClient,
-		roleTurns: listenerRoleTurns(plainClient, bus.ListenerSpelling(machine)),
+		client:    plainAttempt,
+		roleTurns: listenerRoleTurns(plainAttempt, bus.ListenerSpelling(machine)),
 	}
 	ctx := testwait.Context(t)
 	stopPlain, err := startRoleExecutor(ctx, machine, plainCfg)
-	if err != nil {
-		t.Fatalf("refused executor subscription should degrade like role lane, got error: %v", err)
+	if !errors.Is(err, bus.ErrSubscriptionRefused) {
+		if stopPlain != nil {
+			stopPlain()
+		}
+		t.Fatalf("refused executor subscription = %v, want permission refusal", err)
 	}
-	stopPlain()
+	var refusedLog bytes.Buffer
+	plainSupervisor := newRoleExecutorAttempts(machine, listenerDeliveryHandlerConfig{
+		client: plainClient,
+		logger: logging.NewWithWriter(machine, &refusedLog),
+	})
+	plainSupervisor.run(ctx)
+	warnings := 0
+	for _, line := range bytes.Split(refusedLog.Bytes(), []byte{'\n'}) {
+		if len(line) == 0 {
+			continue
+		}
+		var record struct {
+			Level string `json:"level"`
+		}
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Level == "WARN" {
+			warnings++
+		}
+	}
+	if warnings != 1 || !plainClient.Connected() {
+		t.Fatalf("refused supervision logged %d warnings or ended its legacy client", warnings)
+	}
+	legacySubject := contracts.LegacyAgentSubject("ses_executor_legacy")
+	legacyAnswers, err := owner.Connection().SubscribeSync(legacySubject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacyAnswers.Unsubscribe()
+	if err := owner.Connection().FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := plainClient.PublishCoreContext(ctx, legacySubject, listenerTestEnvelope(legacySubject, "legacy-after-executor-refusal")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacyAnswers.NextMsgWithContext(ctx); err != nil {
+		t.Fatalf("refused executor disabled ordinary listener publication: %v", err)
+	}
 
 	grantedClient, err := bus.Connect([]string{server.URL()}, bus.WithName("granted-listener"), bus.WithEnvironment(testnats.SeedOnly(grantedSeed)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(grantedClient.Close)
+	grantedAttempt, err := grantedClient.NewAttempt(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grantedAttempt.Close()
 	grantedCfg := listenerDeliveryHandlerConfig{
-		client:      grantedClient,
-		keepPublish: grantedClient.PublishStoredAckKeptFor,
+		client:      grantedAttempt,
+		keepPublish: grantedAttempt.PublishStoredAckKeptFor,
 		now:         time.Now,
-		roleTurns:   listenerRoleTurns(grantedClient, bus.ListenerSpelling(machine)),
+		roleTurns:   listenerRoleTurns(grantedAttempt, bus.ListenerSpelling(machine)),
 	}
 	stopGranted, err := startRoleExecutor(ctx, machine, grantedCfg)
 	if err != nil {
 		t.Fatalf("granted executor subscription failed: %v", err)
 	}
 	defer stopGranted()
-	if !grantedClient.CoreSubOK() {
+	if !grantedAttempt.CoreSubOK() {
 		t.Fatal("executor grant did not leave an active execution subscription")
 	}
 	id := bus.ListenerSpelling(machine)
@@ -690,8 +757,8 @@ func TestExecutorHandlesPermissionRefusalGracefullyAndServesWhenGranted(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(answer.Data) != 0 {
-		t.Fatalf("granted execution failed: %q", answer.Data)
+	if len(answer.Data) != 0 || answer.Header.Get("Status") != "" {
+		t.Fatalf("granted execution failed: status=%q data=%q", answer.Header.Get("Status"), answer.Data)
 	}
 	stored, err := owner.LastStoredMessage(ctx, action.Target)
 	if err != nil || stored.Headers.Get(native.HeaderPublicationDigest) != action.PublicationDigest {

@@ -75,6 +75,9 @@ func (c *Client) workThroughReconnects() {
 }
 
 func (c *Client) onClosed(nc *nats.Conn, written <-chan struct{}) {
+	if c.singleConnection {
+		c.stop()
+	}
 	if c.closedHook != nil {
 		c.closedHook()
 	}
@@ -155,6 +158,9 @@ func (c *Client) AddDisconnectHook(hook func()) {
 }
 
 func (c *Client) onDisconnect() {
+	if c.singleConnection {
+		c.stop()
+	}
 	c.connectionChanged()
 	c.reconnectHooksMu.Lock()
 	hooks := slices.Clone(c.disconnectHooks)
@@ -331,6 +337,9 @@ func (c *Client) whileConnected(conn *nats.Conn) (context.Context, context.Cance
 }
 
 func (c *Client) recover() {
+	if c.singleConnection {
+		return
+	}
 	for atomic.CompareAndSwapInt32(&c.recovering, 0, 1) {
 		c.recoverUntilHealthy()
 		atomic.StoreInt32(&c.recovering, 0)
@@ -426,6 +435,9 @@ func (c *Client) subscriptionsHealthy() bool {
 }
 
 func (c *Client) restoreSubscriptions() (pending bool, err error) {
+	if c.singleConnection {
+		return false, errStopped
+	}
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	c.mu.Unlock()

@@ -68,7 +68,7 @@ The role-store check uses the declared topology and caps copies at one only when
 
 Each serving attempt owns separate RPC and storage connections, with separate CONNECT selectors and grants, no reconnect and no reconnect buffer.
 Both connections pass `bus.HubGate` for `natsversion.ServiceRoleService`.
-A disconnect, credential keeper exit, authority change or cancellation ends the attempt, invalidates generation authority and closes both connections.
+A disconnect, credential renewal, credential keeper exit, authority change or cancellation ends the attempt, invalidates generation authority and closes both connections.
 The next attempt reopens all adapters; old captured helpers never acquire a replacement connection.
 The authority and both hub connections are checked again each minute.
 The engine's initial pass runs with the completion endpoint already subscribed; later passes run sequentially each minute.
@@ -85,6 +85,12 @@ Each handles one request at a time, so completion can settle while SEND is in fl
 An execution request binds to both its caller deadline and serving attempt.
 When its caller expires, the request stops; the minute pass resumes an admitted open action with its original identity and timestamps.
 An execution acknowledgment alone is not a terminal outcome; only durable core settlement and the answer anchor permit a terminal SEND answer.
+
+The all-project listener's executor uses the listener's identity on a separate physical connection with no reconnect or reconnect buffer.
+Each executor attempt owns its turn, lease, holder-policy and stored-copy readers, payload and binding writers, completion requests and replies.
+Connection loss cancels accepted executions; a replacement attempt accepts fresh requests without resuming the old callbacks.
+The executor checks its connection through the role-service hub compatibility gate before admitting work.
+The ordinary listener connection and its legacy delivery routes recover independently.
 
 Accepted settling writes share an attempt-owned hold for each physical store.
 After a full-store refusal, capacity probes use the standing clock with delays of 1, 2, 4, 8, then 10 seconds.

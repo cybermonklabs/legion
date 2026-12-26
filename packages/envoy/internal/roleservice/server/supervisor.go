@@ -68,7 +68,7 @@ type Supervisor struct {
 	passPeriod    time.Duration
 	hubGate       func(rpc, storage *nats.Conn) *bus.HubGate
 
-	markerPasses      *metrics.Counter
+	markerPasses *metrics.Counter
 
 	mu         sync.RWMutex
 	ready      bool
@@ -359,14 +359,14 @@ func (s *Supervisor) runAttempt(parent context.Context, object generation.Object
 	legacy := legacyOn(records, s.clock)
 	presence := presenceReader{records}
 	engine, err := roleservice.New(roleservice.Config{
-		Attempt:          attempt,
-		Generation:       driver,
-		Store:            leaseBucket,
-		Mailbox:          mailbox,
-		Notifications:    notifications,
-		Presence:         presence,
-		Clock:            s.clock,
-		RetryClock:       s.clock,
+		Attempt:       attempt,
+		Generation:    driver,
+		Store:         leaseBucket,
+		Mailbox:       mailbox,
+		Notifications: notifications,
+		Presence:      presence,
+		Clock:         s.clock,
+		RetryClock:    s.clock,
 		Capacity: func(ctx context.Context, store string) (int64, error) {
 			capacity := capacities[store]
 			if capacity == nil {
@@ -374,13 +374,13 @@ func (s *Supervisor) runAttempt(parent context.Context, object generation.Object
 			}
 			return capacity.FreeRoom(ctx)
 		},
-		Legacy:           legacy.resolve,
-		Budget:           budgetAdapter(budget),
-		Execute:          executeOn(attempt, storageConn),
-		Wake:             roleWake,
-		IsPublicProject:  publicProjectsOn(attempt, s.values, s.clock),
-		StoreTimeout:     storeTimeout,
-		LegacyRoleRoute:  true,
+		Legacy:          legacy.resolve,
+		Budget:          budgetAdapter(budget),
+		Execute:         executeOn(attempt, storageConn),
+		Wake:            roleWake,
+		IsPublicProject: publicProjectsOn(attempt, s.values, s.clock),
+		StoreTimeout:    storeTimeout,
+		LegacyRoleRoute: true,
 	})
 	if err != nil {
 		return false, err
@@ -587,6 +587,7 @@ func roleConnOption(cred nats.Option, onDrop func()) nats.Option {
 		o.AllowReconnect = false
 		o.MaxReconnect = 0
 		o.ReconnectBufSize = -1
+		o.ReconnectToServerCB = func([]nats.Server, nats.ServerInfo) (*nats.Server, time.Duration) { return nil, 0 }
 		prevDisc := o.DisconnectedErrCB
 		o.DisconnectedErrCB = func(nc *nats.Conn, err error) {
 			if onDrop != nil {

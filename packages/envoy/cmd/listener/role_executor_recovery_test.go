@@ -66,7 +66,7 @@ func TestExecutorBindingRetainsDecisionAfterHolderPolicyChanges(t *testing.T) {
 	if err != nil || binding.Kind != rolelease.BindingRefused || binding.Answer.Reason != rolelease.ReasonUnclaimed {
 		t.Fatalf("initial refusal binding = %+v, %v", binding, err)
 	}
-	e.cfg.registry, e.cfg.sessions = nil, nil
+	e.cfg.executorHolder = nil
 	replay, err := e.execute(ctx, a)
 	if err != nil || replay.Outcome != "binding" || string(replay.Binding) != string(first.Binding) {
 		t.Fatalf("recovered refusal changed or reread unavailable holder policy: %+v, %v", replay, err)
@@ -212,4 +212,3 @@ func TestExecutorEnvelopeRetainsLegacyTopicWithCanonicalActionRole(t *testing.T)
 		t.Fatalf("legacy envelope with canonical action role = %+v, %v", got, err)
 	}
 }
-

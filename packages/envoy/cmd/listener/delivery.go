@@ -87,6 +87,7 @@ type listenerDeliveryHandlerConfig struct {
 	deferredUnplaceable        *unplaceableDeferrals
 	roleKeepDrains             *roleKeepGuards
 	roleTurns                  *roleturn.Runner
+	executorHolder             func(context.Context, string) (roles.Resolution, error)
 	handoff                    *legionHandoff
 	handoffGiveUpWindow        time.Duration
 	handoffGiveUpClock         clock.Timeouts

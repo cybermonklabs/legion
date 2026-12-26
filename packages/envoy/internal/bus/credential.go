@@ -55,7 +55,34 @@ func WithCredential(option nats.Option, keeper natscred.Keeper) DialOption {
 	if keeper != nil {
 		credential = allOf(option, keepAlongside(keeper))
 	}
-	return func(o *connectOpts) { o.credential = credential }
+	return func(o *connectOpts) {
+		o.credential = credential
+		o.attemptCredential = allOf(option)
+		o.credentialKeeper = keeper
+	}
+}
+
+func (o *connectOpts) credentialParts(environment func(string) (string, bool)) (nats.Option, natscred.Keeper, error) {
+	if o.credential != nil {
+		return o.attemptCredential, o.credentialKeeper, nil
+	}
+	type setting struct {
+		value string
+		set   bool
+	}
+	settings := make(map[string]setting)
+	option, keeper, err := natscred.FromEnvironment(func(name string) (string, bool) {
+		value, set := environment(name)
+		settings[name] = setting{value, set}
+		return value, set
+	})
+	o.newAttemptCredential = func() (nats.Option, natscred.Keeper, error) {
+		return natscred.FromEnvironment(func(name string) (string, bool) {
+			value := settings[name]
+			return value.value, value.set
+		})
+	}
+	return option, keeper, err
 }
 
 func (o connectOpts) connectCredential(environment func(string) (string, bool)) (nats.Option, error) {
