@@ -102,7 +102,7 @@ func refusedMergedHeadWidth(err error, heads []string) bool {
 	if err == nil {
 		return false
 	}
-	format, known := commitid.FormatNamed("sha256")
+	format, known := commitid.SHA256()
 	if !known || !slices.ContainsFunc(heads, func(head string) bool { return len(head) == format.HexLength() }) {
 		return false
 	}
@@ -111,7 +111,7 @@ func refusedMergedHeadWidth(err error, heads []string) bool {
 }
 
 var olderSideHeadRefusal = func() *regexp.Regexp {
-	format, known := commitid.FormatNamed("sha256")
+	format, known := commitid.SHA256()
 	if !known {
 		return nil
 	}

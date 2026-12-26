@@ -846,7 +846,7 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 	made := templateContract(s.Spec.PodTemplate.Metadata.Annotations)
 	reason, below := r.contracts.ReviewRolesGap(made, l.spec.Role)
 	if !below {
-		if format, known := commitid.FormatNamed("sha256"); known && len(l.spec.ReviewHead) == format.HexLength() {
+		if format, known := commitid.SHA256(); known && len(l.spec.ReviewHead) == format.HexLength() {
 			reason, below = r.contracts.SHA256ReviewHeadsGap(made)
 		}
 	}

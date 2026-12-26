@@ -74,6 +74,9 @@ var SHA1 = func() Format {
 	return f
 }()
 
+// SHA256 returns the SHA-256 object format if the generated definition supports it.
+func SHA256() (Format, bool) { return FormatNamed("sha256") }
+
 func Valid(id string) bool {
 	_, ok := FormatOf(id)
 	return ok

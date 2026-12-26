@@ -2798,7 +2798,7 @@ func sha256ReviewHeadLack(rt runtime.Runtime, issue, pod string, c supervise.Cla
 	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod {
 		return runtime.DriftReason{}, false
 	}
-	format, known := commitid.FormatNamed("sha256")
+	format, known := commitid.SHA256()
 	if !known || len(c.ReviewLaunchHead) != format.HexLength() || !commitid.Valid(c.ReviewLaunchHead) {
 		return runtime.DriftReason{}, false
 	}
