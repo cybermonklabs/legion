@@ -50,6 +50,7 @@ func requireSent(t *testing.T, s *rigSession, answer *httptest.ResponseRecorder)
 		t.Fatalf("the cold listener answered Dispatch's send to %s with %d %s, want 200 naming it", s.id, answer.Code, answer.Body.String())
 	}
 }
+
 func TestDispatchMentionResolvesASessionTheCacheHasNotRefilled(t *testing.T) {
 	t.Parallel()
 	rig := newListenerRig(t, nil)
