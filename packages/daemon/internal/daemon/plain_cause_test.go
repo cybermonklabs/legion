@@ -33,14 +33,15 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 	const death = "the pod's roles container, which runs every role of this issue, was killed because it used more than its 19 GiB " +
 		"memory limit. The runtime's detail: gone: " + detail
 	for _, tc := range []struct {
-		name string
-		role claim.Role
-		want []toldNotice
+		name            string
+		role            claim.Role
+		relaunchRefused bool
+		want            []toldNotice
 	}{
 		{name: "a phase worker, whose failure holds nothing", role: claim.RolePlanner, want: []toldNotice{
 			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
-		{name: "the tree's own architect", role: claim.RoleArchitect, want: []toldNotice{
+		{name: "the tree's own architect", role: claim.RoleArchitect, relaunchRefused: true, want: []toldNotice{
 			{outbox: string(record.OutboxKindNotice), kind: "worker-died", inReason: true},
 			{outbox: string(record.OutboxKindControllerNotice), kind: "worker-died"},
 		}},
@@ -52,7 +53,7 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 				Tree: "LEGION-208", Title: "Workflow", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}
 			putOutboxIssue(t, pool, records, issue)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}).claimDurableState)
 			token, err := claim.NewToken("legion", issue.Key, tc.role)
@@ -79,10 +80,18 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 						t.Fatalf("death %d: bring the %s into a turn: handle %T: %v", death, tc.role, ev, err)
 					}
 				}
-				if err := machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+				refusing := tc.relaunchRefused && death == sup.deps.Limits.LaunchFailures
+				if refusing {
+					rt.ScriptResume(fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: tc.role, Bytes: 1 << 24, Frame: 1 << 24}})
+				}
+				err := machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
 					Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: time.Now(), Detail: detail, OutOfMemory: true,
 					Cause: runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: 19 << 30},
-				}}); err != nil {
+				}})
+				if refusing && err == nil {
+					t.Fatalf("death %d of the %s, whose relaunch the runtime refused, answered nil, want the refusal", death, tc.role)
+				}
+				if !refusing && err != nil {
 					t.Fatalf("death %d of the %s: %v", death, tc.role, err)
 				}
 			}

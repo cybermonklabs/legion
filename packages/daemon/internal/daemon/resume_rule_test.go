@@ -403,12 +403,12 @@ func TestReadmissionSpawnsAFreshArchitectAfterForgettingItsSession(t *testing.T)
 	rt, sup, architect, _, readmit, _ = readmissionRig(t, func(sup *supervisor, token claim.Token) {
 		machine, _ := sup.Machine(token)
 		if token == rootArchitect {
-			refused := fake.SpawnResult{Err: errors.New("the session table holds no such session")}
-			sup.deps.Runtime.(*fake.Runtime).ScriptResume(refused, refused, refused)
+			refused := fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 24, Frame: 1 << 24}}
+			sup.deps.Runtime.(*fake.Runtime).ScriptResume(refused)
 			if err := machine.Handle(context.Background(), supervise.RuntimeObservation{Observation: runtime.Observation{
 				Locator: *machine.Claim().Locator, Kind: runtime.Gone,
 			}}); err == nil {
-				t.Fatal("the missing-session relaunches answered no error")
+				t.Fatal("the relaunch the runtime refused answered no error")
 			}
 			return
 		}

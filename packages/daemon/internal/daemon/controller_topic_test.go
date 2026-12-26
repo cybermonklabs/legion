@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -41,7 +42,8 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	cfg.LaunchFailureLimit = 1
 	cfg.ControllerWakeInterval = time.Hour
 	rt := fake.NewRuntime()
-	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
+	refusal := &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 24, Frame: 1 << 24}
+	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: refusal})
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.controllerFirstWake = time.Hour
@@ -179,8 +181,8 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	runningTree(failed, treelifecycle.AuthorityOperator)
 	died := "worker-died on " + failed
 	listener.refuseFirstOf(controllerTopic, died, 2)
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
-		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), refusal.Error()) {
+		t.Fatalf("spawn the architect = %d %s, want its one launch refused for its prompt", status, body)
 	}
 	testwait.Eventually(t, "every notice row of the failed architect finished and the controller's copy taken", func() bool {
 		return rowsOf(failed) == 0 && len(named(listener.acceptedOn(controllerTopic), died)) == 1
@@ -204,7 +206,14 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	if err := json.Unmarshal([]byte(taken.Payload), &payload); err != nil {
 		t.Fatalf("decode the controller's payload %q: %v", taken.Payload, err)
 	}
-	wantController := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}
+	wantController := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: &record.NoticeFailure{
+		Cause:          string(supervise.CauseLaunchRefused),
+		Detail:         "launch refused, charged no launch failure: " + refusal.Error(),
+		LaunchFailures: record.FailureBudget{Limit: limit.LaunchFailures},
+		Deaths:         record.FailureBudget{Limit: limit.LaunchFailures},
+		PromptFailures: record.FailureBudget{Limit: limit.PromptFailures},
+		PromptRetires:  record.FailureBudget{Limit: limit.PromptRetires},
+	}}
 	if !reflect.DeepEqual(payload, wantController) {
 		t.Fatalf("the controller's payload = %+v with failure %+v, want %+v with failure %+v",
 			payload, payload.Failure, wantController, wantController.Failure)
