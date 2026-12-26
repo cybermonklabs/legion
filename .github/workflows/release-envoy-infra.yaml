@@ -51,7 +51,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: .github
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: inputs.nats_digest != ''
         with:
           registry: ghcr.io
@@ -73,7 +73,7 @@ jobs:
           elif [ -n "$held" ]; then
             echo 'held=true' >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.nats_digest != '' && steps.nats.outputs.held != 'true'
         with:
           name: nats-hub-oci
@@ -102,7 +102,7 @@ jobs:
             printf '%s is not published. Re-run this job after aws-provider.yaml publishes it.\n' "$tag" >&2
             exit 1
           fi
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.infra_version != ''
         with:
           name: envoy-infra-assets
@@ -120,7 +120,7 @@ jobs:
           printf '## AWS provider\n\nUse the [AWS provider version %s](https://github.com/%s/releases/tag/envoy-infra-aws-v%s).\n' \
             "$AWS_VERSION" "$GITHUB_REPOSITORY" "$AWS_VERSION" > notes.md
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "envoy-infra-v$VERSION" "$GITHUB_WORKSPACE/notes.md" infra-assets/*
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.provider_identity != ''
         with:
           name: aws-provider-assets

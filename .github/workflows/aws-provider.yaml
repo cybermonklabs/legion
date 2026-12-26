@@ -88,7 +88,7 @@ jobs:
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
       - id: go
         run: echo "version=$(jq -er .goVersion packages/envoy/infra/aws-provider/pins.json)" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ steps.go.outputs.version }}
           go-download-base-url: https://go.dev/dl
@@ -98,7 +98,7 @@ jobs:
         run: >-
           packages/envoy/infra/aws-provider/build.sh prepare
           --work-dir "$RUNNER_TEMP/work" --output-dir "$RUNNER_TEMP/source"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aws-provider-source
           path: ${{ runner.temp }}/source/
@@ -124,13 +124,13 @@ jobs:
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
       - id: go
         run: echo "version=$(jq -er .goVersion packages/envoy/infra/aws-provider/pins.json)" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ steps.go.outputs.version }}
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: aws-provider-source
           path: ${{ runner.temp }}/source
@@ -144,7 +144,7 @@ jobs:
             --source-archive "$RUNNER_TEMP/source/pulumi-resource-aws-v$VERSION-source.tar.gz" --target "$TARGET"
           cp "$RUNNER_TEMP/work/records/$NAME.json" "$RUNNER_TEMP/out/"
           jq -r '"\(.target): built in \(.seconds) s, archive sha256 \(.archiveSha256)"' "$RUNNER_TEMP/out/$NAME.json" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aws-provider-${{ matrix.name }}
           path: ${{ runner.temp }}/out/
@@ -166,11 +166,11 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: packages/envoy/infra/aws-provider
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: aws-provider-source
           path: ${{ runner.temp }}/source
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: aws-provider-${{ matrix.name }}
           path: ${{ runner.temp }}/target
@@ -196,7 +196,7 @@ jobs:
           sparse-checkout: |
             .github
             packages/envoy/infra/aws-provider
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: aws-provider-*
           merge-multiple: true
@@ -211,7 +211,7 @@ jobs:
             --source-archive "$RUNNER_TEMP/assets/pulumi-resource-aws-v$VERSION-source.tar.gz" \
             --records "$RUNNER_TEMP/parts" --output-dir "$RUNNER_TEMP/assets"
           ls -l "$RUNNER_TEMP/assets"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aws-provider-assets
           path: ${{ runner.temp }}/assets/
