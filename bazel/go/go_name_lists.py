@@ -17,11 +17,9 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    test_groups.bzl can give a group (TEST_GROUPS, group_names): its last group, which the package's
    own `<dir>_test` runs by skipping the others, is in no target's `-test.run` or `-test.skip`, so
    the args alone never show a name of it that no test declares. A `-test.run` of `^$` names no
-   test: it is a benchmark part's (docs_bench_test), which runs its package's benchmarks once and
-   no test, and it must give a `-test.bench`, since without one the target runs nothing. Each
-   alternative of a target's `-test.bench`, up to its first `/` (top_levels), must match a
-   Benchmark its package declares, as one of a `-test.run` must match a test (`.` matches each): go
-   test runs no benchmark for a name that matches none, and passes.
+   test and must give `-test.bench` or `-test.fuzz`. Each benchmark alternative, up to its first
+   `/` (top_levels), must match a declared benchmark. An active `-test.fuzz` must select exactly
+   one declared fuzz function after `-test.skip`. Fuzz seed replays use `-test.run`, like tests.
 2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part: that whole file
    is the plugin-pack part's.
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
@@ -1097,10 +1095,9 @@ NO_TESTS = "^$"
 
 
 def top_levels(pattern: str) -> list:
-    """The patterns go test matches a top-level benchmark's name against for a `-test.bench`, as
-    testing's splitRegexp reads it: each alternative of a `|` outside brackets and parentheses, up
-    to its first `/` outside them, since a sub-benchmark's name comes after a `/`
-    (`BenchmarkKeystroke/enter`). `^(A|B)$` is one, whose `|` is inside parentheses."""
+    """Top-level patterns for a benchmark or fuzz function, as testing's splitRegexp reads them:
+    each alternative of a `|` outside brackets and parentheses, up to its first `/` outside
+    them. `^(A|B)$` is one, whose `|` is inside parentheses."""
     tops, start, cut, brackets, parens, i = [], 0, None, 0, 0, 0
     while i < len(pattern):
         character = pattern[i]
@@ -1258,7 +1255,8 @@ def main() -> str | None:
     needed |= {
         test.package
         for test in rules.values()
-        if any(flag_value(test.args, flag) is not None for flag in ("-test.run", "-test.skip", "-test.bench"))
+        if any(flag_value(test.args, flag) is not None
+               for flag in ("-test.run", "-test.skip", "-test.bench", "-test.fuzz"))
     } | {groups.parent.as_posix() for groups in group_files}
     declared, benchmarks = declared_by_package(needed)
     names_of = {}
@@ -1271,13 +1269,23 @@ def main() -> str | None:
                     problems.append(f"{label}: its -test.bench names {alternative}, which no _test.go file of "
                                     f"{package} that a linux/amd64 build compiles declares as a benchmark, so it runs "
                                     "none: follow the rename, or take the name out of the list")
+        fuzz = flag_value(args, "-test.fuzz")
+        if fuzz:
+            selected = {name for pattern in top_levels(fuzz) for name in matched(pattern, declared[package])
+                        if name.startswith("Fuzz")}
+            if skip := flag_value(args, "-test.skip"):
+                selected -= matched(skip, selected)
+            if len(selected) != 1:
+                found = ", ".join(sorted(selected)) or "none"
+                problems.append(f"{label}: its -test.fuzz {fuzz!r} must select exactly one declared fuzz function "
+                                f"of {package} after -test.skip (selected: {found})")
         pattern = flag_value(args, "-test.run")
         if pattern is None:
             continue
         if pattern == NO_TESTS:
-            if not bench:
-                problems.append(f"{label}: its -test.run ^$ runs no test, and it gives no -test.bench, so it runs "
-                                "nothing: give it the benchmarks it runs, or a list of its tests")
+            if not bench and not fuzz:
+                problems.append(f"{label}: its -test.run ^$ runs no test, and it gives no -test.bench or -test.fuzz, "
+                                "so it runs nothing: give it a benchmark or fuzz selector, or a list of its tests")
             continue
         for alternative, hit in named(pattern, declared[package]):
             if not hit:
