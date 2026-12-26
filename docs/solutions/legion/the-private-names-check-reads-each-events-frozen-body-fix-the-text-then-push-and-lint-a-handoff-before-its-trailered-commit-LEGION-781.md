@@ -9,7 +9,7 @@ tags:
   - handoff
   - skip-checks
 date: 2026-10-21
-status: active
+status: superseded — CI no longer scans pull request titles, bodies, comments or reviews for private names
 module: .github/scripts
 related_issues:
   - "LEGION-781"

@@ -170,10 +170,9 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
     steps:
-      # For release-push.sh and the private-name rules its leak guard reads.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github
+          sparse-checkout: .github/scripts
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -213,7 +212,7 @@ jobs:
               echo "::error::render handed over $shown, a release before $FIRST; nothing was put on any release"
               exit 1
             fi
-            # 65536 bytes, about ten times the document of 2026-12-06, before jq or the leak guard reads it.
+            # Bound the size before jq reads the whole file at once.
             if [ "$(stat -c %s "$file")" -gt 65536 ] ||
               ! jq -s -e "length == 1 and (.[0] | $SHAPE)" "$file" > /dev/null 2>&1; then
               echo "::error::render handed over a dispatch-grant.json for $shown that is not one JSON document of at most 65536 bytes in the document's shape; nothing was put on any release"
