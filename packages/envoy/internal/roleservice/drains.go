@@ -1,8 +1,8 @@
 package roleservice
 
 import (
-	"context"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -560,10 +560,16 @@ func pendingMarkerMatches(template rolelease.Publish, stored rolelease.MailboxCo
 	if !pendingMarkerBody(stored.Body) || stored.Sequence == 0 || pendingHeader(stored.Headers, native.HeaderMarker) != native.MarkerGap {
 		return false, rolelease.ErrCopyUnverified
 	}
-	for _, name := range []string{native.HeaderGapKind, native.HeaderGapSeq, native.HeaderMailboxStreamID, native.HeaderNatsTTL} {
-		if pendingHeader(template.Headers, name) != pendingHeader(stored.Headers, name) {
-			return false, rolelease.ErrCopyUnverified
-		}
+	if stored.StreamID != pendingHeader(template.Headers, native.HeaderMailboxStreamID) ||
+		!native.ValidStreamID(pendingHeader(stored.Headers, native.HeaderMailboxStreamID)) ||
+		pendingHeader(template.Headers, native.HeaderNatsTTL) != pendingHeader(stored.Headers, native.HeaderNatsTTL) {
+		return false, rolelease.ErrCopyUnverified
+	}
+	gap, covered := pendingHeader(stored.Headers, native.HeaderGapKind), pendingHeader(stored.Headers, native.HeaderGapSeq)
+	recovered := gap == native.GapKindLost && covered == "" &&
+		pendingHeader(template.Headers, native.HeaderGapSeq) == strconv.FormatUint(stored.Sequence, 10)
+	if !recovered && (gap != pendingHeader(template.Headers, native.HeaderGapKind) || covered != pendingHeader(template.Headers, native.HeaderGapSeq)) {
+		return false, rolelease.ErrCopyUnverified
 	}
 	predecessor := pendingHeader(stored.Headers, native.HeaderRolePredecessor)
 	expected := pendingHeader(stored.Headers, native.HeaderNatsExpectedLastSubjectSequence)

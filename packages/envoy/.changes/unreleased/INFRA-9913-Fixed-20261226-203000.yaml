@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Pending role-expiry drains reuse a recovery loss marker at the decision's exact
+  sequence without changing its expired reason or sender-notice identity.
+  Retained markers are verified against the history that currently holds them,
+  while preserving their original stored stream header and predecessor.
+time: 2026-12-26T20:30:00Z
+custom:
+    Issue: INFRA-9913

@@ -1243,6 +1243,325 @@ func TestPendingDrainRestoredCopyKeepsOriginalDeadLetterIdentity(t *testing.T) {
 	}
 }
 
+func TestPendingDrainRecoveredExpiryReusesMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		originalMissing bool
+	}{
+		{name: "lost-original", originalMissing: true},
+		{name: "retained-marker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, key, record, copy := pendingTestTrustedSend(t, rolelease.CallerDaemon, true)
+			if tc.originalMissing {
+				envelope, _, err := rolelease.DecodeStoredRoleCopy(copy.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				record.Path = rolelease.PathAction
+				record.Action = &rolelease.LegacyAction{Kind: rolelease.ActionKeep, Target: "notifications.envoy.kept.role.INFRA.reviewer",
+					Envelope: string(envelope), MessageID: "original-keep", Mode: rolelease.ModeOrdinary}
+				record.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}
+				value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &record})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.store.Put(key, value)
+			}
+			read, err := r.e.leaseRead(t.Context(), 1, testRole)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.clock.now = r.clock.now.Add(rolelease.ExpiryWindow)
+			expiry, err := rolelease.DecideExpiry(read, *copy, &record, r.clock.now)
+			if err != nil || expiry.Write == nil || expiry.Notice == nil || expiry.Outcome != rolelease.ExpiryDecided {
+				t.Fatalf("expiry=%+v err=%v", expiry, err)
+			}
+			committed := *expiry.Notice
+			if committed.Reason != rolelease.NoticeExpired || committed.ReadState != rolelease.ReadUnread {
+				t.Fatalf("committed expiry=%+v", committed)
+			}
+			if _, err := r.store.Apply(t.Context(), *expiry.Write); err != nil {
+				t.Fatal(err)
+			}
+			if tc.originalMissing {
+				if err := r.mail.Delete(copy.Sequence); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				r.e.cfg.Mailbox = pendingTestMailbox{Mailbox: r.mail, after: func(p rolelease.Publish) error {
+					if p.Kind == rolelease.WriteExpiryMarker {
+						return errPendingCrash
+					}
+					return nil
+				}}
+				if err := r.e.drainPending(t.Context(), r.gen.state, key, r.e.pendingStart(t.Context(), key)); !errors.Is(err, errPendingCrash) {
+					t.Fatalf("marker interruption=%v", err)
+				}
+				r.e.cfg.Mailbox = r.mail
+			}
+			newStream := strings.Repeat("f", 32)
+			r.mail.Restore(r.mail.Cut(), newStream)
+			info, err := r.mail.Info(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			basis, err := rolelease.CaptureRecovery(2, info, true, r.clock.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys, err := r.store.List(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			from := uint64(1)
+			moving := rolelease.GenerationCopy{Body: rolelease.GenerationBody{
+				Generation: 2, RecoveryID: "mailbox-recovery", State: rolelease.GenerationMoving, From: &from,
+			}, Token: "version-two"}
+			plan, err := rolelease.MoveCopy(moving, keys.LastSequence, keys, r.clock.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err = rolelease.ReconcileCopy(plan, basis, r.mail.Stored())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, batch := range plan.Batches {
+				if _, err := r.store.Apply(t.Context(), batch); err != nil {
+					t.Fatal(err)
+				}
+			}
+			actions := []rolelease.RecoveryAction{rolelease.RecoverReady}
+			if tc.originalMissing {
+				actions = []rolelease.RecoveryAction{rolelease.RecoverEvidence, rolelease.RecoverEvidenceSlot, rolelease.RecoverReady}
+			}
+			for _, action := range actions {
+				read, err := r.e.leaseRead(t.Context(), 2, testRole)
+				if err != nil {
+					t.Fatal(err)
+				}
+				keys, err := r.store.List(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				step, err := rolelease.DecideRecovery(rolelease.RecoveryInput{
+					Basis: basis, Role: testRole, Lease: read, Keys: keys, Copies: r.mail.Stored(), Notices: r.notes.Stored(),
+				})
+				if err != nil || step.Action != action {
+					t.Fatalf("recovery action=%s want=%s err=%v", step.Action, action, err)
+				}
+				if step.Publish != nil {
+					publish, err := rolelease.BindRoleGapPredecessor(*step.Publish, 0)
+					if err != nil {
+						t.Fatal(err)
+					}
+					r.mail.NextStoredAt(r.clock.now)
+					if _, err := r.mail.Publish(t.Context(), publish); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if step.Write != nil {
+					if _, err := r.store.Apply(t.Context(), *step.Write); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			moving.Body.State = rolelease.GenerationServing
+			r.gen.state.Copy = moving
+			keyInfo, err := rolelease.ParseKey(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keyInfo.Generation = 2
+			key, err = rolelease.FormatKey(keyInfo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read, err = r.e.leaseRead(t.Context(), 2, testRole)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recovered, err := read.Record()
+			if err != nil {
+				t.Fatal(err)
+			}
+			marker, err := r.mail.Last(t.Context(), copy.Subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantNotice := committed
+			wantNotice.EvidenceStreamID = newStream
+			wantMarkerStream, wantKind, wantCovered := testStream, native.GapKindExpired, "1"
+			if tc.originalMissing {
+				wantNotice.Sequence = marker.Sequence
+				wantMarkerStream, wantKind, wantCovered = newStream, native.GapKindLost, ""
+			}
+			state := recovered.Lease.Active.Projects["INFRA"]
+			if state.Pending == nil || state.Pending.Notice == nil || *state.Pending.Notice != wantNotice || state.Floor != wantNotice.Sequence {
+				t.Fatalf("recovered expiry state=%+v want notice=%+v", state, wantNotice)
+			}
+			var markerNonce struct {
+				Nonce string `json:"nonce"`
+			}
+			if err := json.Unmarshal(marker.Body, &markerNonce); err != nil {
+				t.Fatal(err)
+			}
+			if marker.Sequence != 2 || marker.StreamID != newStream || marker.MsgID != "role-gap:"+copy.Digest.String()+":expired" ||
+				pendingHeader(marker.Headers, native.HeaderMailboxStreamID) != wantMarkerStream ||
+				pendingHeader(marker.Headers, native.HeaderGapKind) != wantKind ||
+				pendingHeader(marker.Headers, native.HeaderGapSeq) != wantCovered || markerNonce.Nonce != committed.Nonce {
+				t.Fatalf("recovered marker=%+v nonce=%s", marker, markerNonce.Nonce)
+			}
+			entry, err := r.store.Get(t.Context(), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := admission(entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantCopy := record.Copy
+			if tc.originalMissing {
+				wantCopy = &rolelease.StoredCopy{StreamID: newStream, Sequence: marker.Sequence, StoredAt: marker.StoredAt}
+			}
+			if before.State != rolelease.SendStored || !before.ReadUnknown || !reflect.DeepEqual(before.Copy, wantCopy) {
+				t.Fatalf("recovered admission=%+v want copy=%+v", before, wantCopy)
+			}
+			mailBefore := r.mail.Stored()
+			if len(r.journal.Markers()) != 1 || len(r.journal.Of(rolelease.WriteSenderNotice)) != 0 {
+				t.Fatalf("before drain journal=%+v", r.journal.Landed())
+			}
+			if err := r.e.drainPending(t.Context(), r.gen.state, key, r.e.pendingStart(t.Context(), key)); err != nil {
+				t.Fatalf("drain recovered expiry: %v", err)
+			}
+			stored := pendingTestNotice(t, r)
+			var letter listenerwire.RoleLaneException
+			if err := json.Unmarshal(stored.Body, &letter); err != nil {
+				t.Fatal(err)
+			}
+			wantLetter := listenerwire.RoleLaneException{
+				OriginalTopic: "notifications.role.INFRA.reviewer", EventID: "trusted-event", Reason: "expired",
+				PayloadSummary: "original summary", Payload: `{"strict":"original"}`, DedupeKey: "original-key", Source: "agent",
+			}
+			if stored.Subject != "notifications.envoy.kept.daemon.INFRA.reviewer" ||
+				stored.MsgID != "role-expired:trusted-publication:"+committed.Nonce ||
+				pendingHeader(stored.Headers, native.HeaderPublicationDigest) != copy.Digest.String() || !reflect.DeepEqual(letter, wantLetter) {
+				t.Fatalf("sender notice=%+v letter=%+v want=%+v", stored, letter, wantLetter)
+			}
+			read, err = r.e.leaseRead(t.Context(), 2, testRole)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settledLease, err := read.Record()
+			if err != nil {
+				t.Fatal(err)
+			}
+			state = settledLease.Lease.Active.Projects["INFRA"]
+			entry, err = r.store.Get(t.Context(), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settled, err := admission(entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantSettled := before
+			wantSettled.State = rolelease.SendSettled
+			if state.Pending != nil || state.Handled != 0 || state.Floor != wantNotice.Sequence || !reflect.DeepEqual(settled, wantSettled) {
+				t.Fatalf("after drain state=%+v admission=%+v want=%+v", state, settled, wantSettled)
+			}
+			if !reflect.DeepEqual(r.mail.Stored(), mailBefore) || len(r.journal.Markers()) != 1 ||
+				len(r.journal.Of(rolelease.WriteSenderNotice)) != 1 || len(r.journal.DataStores()) != 1 {
+				t.Fatalf("drain replaced marker or duplicated delivery: %+v", r.journal.Landed())
+			}
+			writes := len(r.journal.Landed())
+			if err := r.e.drainPending(t.Context(), r.gen.state, key, r.e.pendingStart(t.Context(), key)); err != nil {
+				t.Fatal(err)
+			}
+			if len(r.journal.Landed()) != writes {
+				t.Fatal("completed recovered expiry wrote again")
+			}
+		})
+	}
+}
+
+func TestPendingDrainRefusesMarkerOfAnotherCoordinateOrHistory(t *testing.T) {
+	otherStream := strings.Repeat("f", 32)
+	for _, tc := range []struct {
+		name    string
+		lost    bool
+		covered uint64
+		header  string
+		restore bool
+		fault   string
+	}{
+		{name: "lost-at-another-sequence", lost: true, covered: 1, header: testStream},
+		{name: "expired-for-another-sequence", covered: 9, header: testStream},
+		{name: "malformed-stored-history", covered: 1, header: "invalid/stream"},
+		{name: "unreconciled-history", covered: 1, header: testStream, restore: true},
+		{name: "another-publication-digest", covered: 1, header: testStream, fault: "digest"},
+		{name: "another-marker-kind", covered: 1, header: testStream, fault: "kind"},
+		{name: "malformed-marker-body", covered: 1, header: testStream, fault: "body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPendingTestRig(t, false)
+			_, record := r.record(t)
+			notice := *pendingTestLease(t, r).Active.Projects["INFRA"].Pending.Notice
+			digest, err := rolelease.RecordDigest(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			notice.Sequence, notice.EvidenceStreamID = tc.covered, tc.header
+			if tc.lost {
+				notice.Reason = rolelease.NoticeLost
+			}
+			marker, err := rolelease.GapMarker(testRole, "INFRA", notice, digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			marker.MsgID = "role-gap:" + digest.String() + ":expired"
+			for i, field := range marker.Headers {
+				if field.Name == native.HeaderNatsMsgID {
+					marker.Headers[i].Value = marker.MsgID
+				}
+			}
+			marker, err = rolelease.BindRoleGapPredecessor(marker, record.Copy.Sequence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch tc.fault {
+			case "digest":
+				for i, field := range marker.Headers {
+					if field.Name == native.HeaderPublicationDigest {
+						marker.Headers[i].Value = strings.Repeat("a", 64)
+					}
+				}
+			case "kind":
+				for i, field := range marker.Headers {
+					if field.Name == native.HeaderGapKind {
+						marker.Headers[i].Value = native.GapKindRetention
+					}
+				}
+			case "body":
+				marker.Body = []byte(`{"nonce":"invalid"}`)
+			}
+			if _, err := r.mail.Publish(t.Context(), marker); err != nil {
+				t.Fatal(err)
+			}
+			if tc.restore {
+				r.mail.Restore(r.mail.Cut(), otherStream)
+			}
+			before := len(r.journal.Landed())
+			if err := pendingTestRun(t, r); !errors.Is(err, rolelease.ErrCopyUnverified) {
+				t.Fatalf("marker of another decision=%v", err)
+			}
+			if len(r.journal.Landed()) != before || pendingTestLease(t, r).Active.Projects["INFRA"].Pending == nil {
+				t.Fatalf("marker of another decision made durable progress: %+v", r.journal.Landed())
+			}
+		})
+	}
+}
+
 func TestPendingDrainFullMailboxKeepsMarkerAheadOfNotice(t *testing.T) {
 	r := newPendingTestRig(t, false)
 	_, original := r.record(t)
