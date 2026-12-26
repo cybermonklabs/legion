@@ -725,6 +725,9 @@ func TestMarksVCopy15CR64(t *testing.T) {
 		crcDeleteStream(t, r, "KV_"+native.EndsBucket)
 		wakes := newCRCProjectWakes()
 		f := r.StartFanout(t, 0, crcNoneOptions(t, r, "fanout-a", CopyHooks{Marks: scan.MarksHooks{ProjectWakeDecided: wakes.decided}}))
+		if value, exported := f.Scrape(t)[service.MarksOnObjectSeries]; !exported || value != 0 {
+			t.Fatalf("under the setting none, %s reads %v (exported %t), want an exported 0", service.MarksOnObjectSeries, value, exported)
+		}
 		marked, unmarked := crcContext(t, r, "ses_cr64_marked"), crcContext(t, r, "ses_cr64_unmarked")
 		registeredAt := time.Now()
 		deadline := registeredAt.Add(max(protocol.WakeAfter, r.Settings.AbsenceBound) + crcQuiet)
