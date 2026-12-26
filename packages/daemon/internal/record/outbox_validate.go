@@ -125,6 +125,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := value.validateObligation(issue); err != nil {
 			return err
 		}
+		if value.Kind == RefreshHeldNotice {
+			if value.HeldSince == nil || value.HeldSince.IsZero() || !claim.IsRole(value.Role) || value.Reason == "" {
+				return fmt.Errorf("a refresh-held notice requires the hold's start, role and reason")
+			}
+			if err := namedClaim(value.Claim, issue); err != nil {
+				return err
+			}
+		} else if value.HeldSince != nil {
+			return fmt.Errorf("a %s notice carries the start of a stale-plugin refresh hold only when it is a refresh-held notice", value.Kind)
+		}
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
 		}
@@ -192,6 +202,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if err := value.validateObligation(); err != nil {
 			return err
+		}
+		if value.HeldSince != nil {
+			return fmt.Errorf("a controller notice does not carry the start of a stale-plugin refresh hold")
 		}
 		if value.GoalCheck != nil {
 			return fmt.Errorf("a controller notice does not carry a goal opening")
