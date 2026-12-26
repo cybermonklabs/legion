@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `dispatch-writing-specs` requires `From:` provenance on each requirement, labels additional
+  outcomes or stronger guarantees as `From: agent-added proposal (not approved)` until the person
+  approves them through the root route or only the proposal is removed, and prevents a missing
+  source link from treating extra outcomes as routine design. `asking-well` retains real
+  stock-tool and no-new-write choices in authority asks even when an agent-approved design excludes
+  them, states unmet requirements and agent-proposed guarantees honestly, and keeps design approval
+  separate from exact public-write approval without gating ordinary implementation work.
+time: 2026-12-26T08:45:00Z
+custom:
+  Issue: INFRA-7393
