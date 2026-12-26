@@ -52,6 +52,93 @@ instance ast_get_isPkgInit_wf_inst :
     GetIsPkgInitWf (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.x.exp.ast :=
   build_get_is_pkg_init_wf
 
+instance cedarGoAst_isPkgInit_inst :
+    IsPkgInit (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.ast :=
+  define_is_pkg_init iprop(True)
+
+instance cedarGoAst_get_isPkgInit_wf_inst :
+    GetIsPkgInitWf (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.ast :=
+  build_get_is_pkg_init_wf
+
+/-! The widened translation gives the envoy package more imports, and `define_is_pkg_init`
+needs one instance per imported package. These are the packages this project translates and
+Perennial does not carry: cedar-go's root, the three envoy packages `compile`'s signature
+reaches, and `cmp`. Each is translated with no function body or with bodies that read no
+package-level variable, so each fact is `True`, in dependency order as above. -/
+
+instance cedarGo_isPkgInit_inst :
+    IsPkgInit (IProp GF) pkg_id.github_com.cedar_policy.cedar_go :=
+  define_is_pkg_init iprop(True)
+
+instance cedarGo_get_isPkgInit_wf_inst :
+    GetIsPkgInitWf (IProp GF) pkg_id.github_com.cedar_policy.cedar_go :=
+  build_get_is_pkg_init_wf
+
+instance cmp_isPkgInit_inst : IsPkgInit (IProp GF) pkg_id.cmp :=
+  define_is_pkg_init iprop(True)
+
+instance cmp_get_isPkgInit_wf_inst : GetIsPkgInitWf (IProp GF) pkg_id.cmp :=
+  build_get_is_pkg_init_wf
+
+instance record_isPkgInit_inst :
+    IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.record :=
+  define_is_pkg_init iprop(True)
+
+instance record_get_isPkgInit_wf_inst :
+    GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.record :=
+  build_get_is_pkg_init_wf
+
+instance policy_isPkgInit_inst :
+    IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.policy :=
+  define_is_pkg_init iprop(True)
+
+instance policy_get_isPkgInit_wf_inst :
+    GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.policy :=
+  build_get_is_pkg_init_wf
+
+instance policyrev_isPkgInit_inst :
+    IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.policyrev :=
+  define_is_pkg_init iprop(True)
+
+instance policyrev_get_isPkgInit_wf_inst :
+    GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.policyrev :=
+  build_get_is_pkg_init_wf
+
+
+/-- `math/bits`, `errors`, `fmt` and `slices` are all replaced here: this project translates
+them from Go 1.27.3 with one or two functions kept, in place of Perennial's 1.26.11 copies, so
+Perennial's proof modules for them are about functions these translations do not carry. Their
+facts are declared here for the same reason as the others, and not taken from Perennial. They
+are in dependency order: `math/bits` before `slices`, which reaches `bits.Len`, and `errors`
+before `fmt`, which reaches `errors.New`. -/
+instance mathBits_isPkgInit_inst : IsPkgInit (IProp GF) pkg_id.math.bits :=
+  define_is_pkg_init iprop(True)
+
+instance mathBits_get_isPkgInit_wf_inst : GetIsPkgInitWf (IProp GF) pkg_id.math.bits :=
+  build_get_is_pkg_init_wf
+
+instance errors_isPkgInit_inst : IsPkgInit (IProp GF) pkg_id.errors :=
+  define_is_pkg_init iprop(True)
+
+instance errors_get_isPkgInit_wf_inst : GetIsPkgInitWf (IProp GF) pkg_id.errors :=
+  build_get_is_pkg_init_wf
+
+instance fmt_isPkgInit_inst : IsPkgInit (IProp GF) pkg_id.fmt :=
+  define_is_pkg_init iprop(True)
+
+instance fmt_get_isPkgInit_wf_inst : GetIsPkgInitWf (IProp GF) pkg_id.fmt :=
+  build_get_is_pkg_init_wf
+
+/-- `slices` here is this project's translation from Go 1.27.3 with `SortFunc` alone kept, in
+place of Perennial's 1.26.11 copy, so Perennial's proof module for it is about functions this
+translation does not carry. The fact is declared here for the same reason as the others, and
+not taken from Perennial. -/
+instance slices_isPkgInit_inst : IsPkgInit (IProp GF) pkg_id.slices :=
+  define_is_pkg_init iprop(True)
+
+instance slices_get_isPkgInit_wf_inst : GetIsPkgInitWf (IProp GF) pkg_id.slices :=
+  build_get_is_pkg_init_wf
+
 /-- `scopeCanMatch` reads no package-level variable, so this package's initialisation carries
 nothing. -/
 instance isPkgInit_inst :
