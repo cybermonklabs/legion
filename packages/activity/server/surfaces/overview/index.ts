@@ -6,7 +6,7 @@ import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { readPullHolds } from "../pulls/holds";
 import { readActivitySummary, selectionMembers } from "./activity";
-import { checkinMigrations, checkinRefresh, checkinRoutes } from "./checkin";
+import { checkinMigrations, checkinRefresh, checkinRoutes, readIssueHours } from "./checkin";
 import { claimContext, claimsFor, readOverviewSources } from "./claims";
 import { overviewSchema } from "./contract";
 import { readWork, workMigrations, workRefresh, workRoutes } from "./work";
@@ -61,7 +61,7 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
         );
       },
     }),
-    ...checkinRoutes({ model, dispatchOrigin, pulls: readPullHolds }),
+    ...checkinRoutes({ model, dispatchOrigin, pulls: readPullHolds, hours: readIssueHours }),
     ...workRoutes({ model, dispatchOrigin }),
   ];
 }

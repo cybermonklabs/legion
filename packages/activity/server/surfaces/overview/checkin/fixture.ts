@@ -5,8 +5,11 @@ import { openModel, type RefreshStep, type SurfacePreparation } from "../../../m
 import { withSelection } from "../../../selection";
 import type { StoreReader } from "../../../sources/store";
 import type { ReadCut } from "../../../sources/types";
+import { migrations as timelineMigrations } from "../../timeline/storage";
+import { stampTargets } from "../../timeline/target-work";
 import { workMigrations } from "../work";
 import type { CheckinInput } from "./contract";
+import { readIssueHours } from "./hours";
 import {
   checkinMigrations,
   checkinRefresh,
@@ -111,8 +114,17 @@ export const noPulls: PullHoldsReader = () => ({
   coverage: [],
 });
 
+/**
+ * The check-in tests' read model. `hours` writes the Timeline's prepared agent time of an issue
+ * tree, in whole hours from the epoch, so a test can give a tree hours, leave it with none, or
+ * drop the stamp and see the rows say the hours are not known.
+ */
 export async function fixture(dispatchRows: SourceRow[], pulls: PullHoldsReader = noPulls) {
-  const model = openModel(":memory:", [...checkinMigrations, ...workMigrations]);
+  const model = openModel(":memory:", [
+    ...checkinMigrations,
+    ...workMigrations,
+    ...timelineMigrations,
+  ]);
   const { db } = model;
   db.query(
     `UPDATE generation SET id = 'first', start_at = ?, end_at = ?, observed_at = ?, published_at = ?,
@@ -132,18 +144,31 @@ export async function fixture(dispatchRows: SourceRow[], pulls: PullHoldsReader 
       cut.observedAt,
     ]);
   const refreshMs = performance.now() - started;
-  const handle = createHandler(checkinRoutes({ model, dispatchOrigin: origin, pulls }));
+  stampTargets(db, "first", null);
+  const handle = createHandler(
+    checkinRoutes({ model, dispatchOrigin: origin, pulls, hours: readIssueHours })
+  );
   return {
     db,
     refreshMs,
     close: () => model.close(),
+    /** Prepares `ms` of agent time for the issue tree `key` in the whole hour `hour`. */
+    hours: (key: string, hour: number, ms: number) =>
+      db.run(
+        `INSERT INTO timeline_target_hours (kind, target, hour, state, classifier_tag, ms)
+        VALUES ('issue', ?, ?, 'model', '', ?)`,
+        [key, hour, ms]
+      ),
+    /** Drops the Timeline's stamp, so the prepared hours are not this generation's. */
+    dropHours: () => db.run("DELETE FROM timeline_work_generation"),
     read: (options: Partial<CheckinInput> = {}, chosen: Selection = selection) =>
       withSelection(model, chosen, (read) =>
         readCheckin(
           db,
           read,
           { caller, window: chosen.window, dispatchOrigin: origin, ...options },
-          pulls
+          pulls,
+          readIssueHours
         )
       ),
     get: (route: "" | "/page", params: URLSearchParams) =>

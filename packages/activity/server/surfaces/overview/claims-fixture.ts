@@ -6,6 +6,8 @@ import type { StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import { migrations as pullsMigrations } from "../pulls";
 import { preparePulls } from "../pulls/schema";
+import { migrations as timelineMigrations } from "../timeline/storage";
+import { stampTargets } from "../timeline/target-work";
 import { checkinHistorySql, checkinWindowSql, windowKinds } from "./checkin/storage";
 import { migrations, refresh, routes } from "./index";
 import { workCommentsSql, workLivesSql, workSnapshotsSql } from "./work/source";
@@ -90,7 +92,13 @@ const snapshot = (
   event: number,
   at: number,
   status: string,
-  options: { type?: string; blockers?: string[] } = {}
+  options: {
+    type?: string;
+    blockers?: string[];
+    priority?: number | null;
+    resolvedPriority?: number | null;
+    claimed?: boolean;
+  } = {}
 ) => ({
   key,
   event: String(event),
@@ -101,6 +109,9 @@ const snapshot = (
   title: `Example ${key}`,
   status,
   owner: reader,
+  priority: options.priority ?? null,
+  resolvedPriority: options.resolvedPriority ?? null,
+  claimed: options.claimed ?? false,
   ancestors: key === "DEMO-1" ? [] : ["DEMO-1"],
   blockers: options.blockers ?? [],
   labels: ["type:task"],
@@ -256,16 +267,30 @@ function changing(
  * Each `flip` changes one source's state in place, keeps the data rows, and returns its undo.
  */
 export async function overviewFixture(path = ":memory:") {
-  const model = openModel(path, [...pullsMigrations, ...migrations]);
+  const model = openModel(path, [...pullsMigrations, ...timelineMigrations, ...migrations]);
   const failing = { overview: false, pulls: false };
   const store = overviewStore(() => failing.overview);
   const steps = [...refresh(store), pullsStep(() => failing.pulls)];
-  const publish = () => model.refresh(sources, fixtureCut, AbortSignal.timeout(30_000), steps);
+  const generation = () =>
+    model.db.query<{ id: string }, []>("SELECT id FROM generation").get()?.id ?? "";
+  // The Timeline prepares the agent time of each issue tree, and stamps it with the generation
+  // it belongs to, so the issue rows read the hours of DEMO-1 and DEMO-3 in one query.
+  const publish = async () => {
+    await model.refresh(sources, fixtureCut, AbortSignal.timeout(30_000), steps);
+    stampTargets(model.db, generation(), null);
+  };
   await publish();
   const { db } = model;
+  for (const [key, ms] of [
+    ["DEMO-1", 2 * hour],
+    ["DEMO-3", 30 * minute],
+  ] as const)
+    db.run(
+      `INSERT INTO timeline_target_hours (kind, target, hour, state, classifier_tag, ms)
+        VALUES ('issue', ?, ?, 'model', '', ?)`,
+      [key, to - 2 * hour, ms]
+    );
   const handle = createHandler(routes({ model, store, sources: createSources({}, store) }));
-  const generation = () =>
-    db.query<{ id: string }, []>("SELECT id FROM generation").get()?.id ?? "";
   const get = async (path: string, query: Record<string, string | null> = {}) => {
     const params = new URLSearchParams();
     for (const [name, value] of Object.entries({ ...fixtureQuery, ...query }))
@@ -360,6 +385,18 @@ export async function overviewFixture(path = ":memory:") {
         preparation(
           "pulls",
           "UPDATE surface_preparations SET complete_from = ? WHERE surface = 'pulls'",
+          completeFrom
+        ),
+      /** S9: the Timeline prepared no hours for this generation, so the rows show none. */
+      hoursMissing: () =>
+        changing(db, "timeline_work_generation", "1", "DELETE FROM timeline_work_generation"),
+      /** S9: the prepared hours start at `completeFrom`, so an earlier checkpoint is not covered. */
+      hoursFrom: (completeFrom: number) =>
+        changing(
+          db,
+          "timeline_work_generation",
+          "1",
+          "UPDATE timeline_work_generation SET complete_from = ?",
           completeFrom
         ),
       /** S7: no transcript receipt for `host`. */

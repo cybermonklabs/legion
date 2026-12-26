@@ -35,9 +35,12 @@ import {
   notMergedReasonSchema,
   notMergedReasons,
 } from "./contract";
+import type { IssueHoursReader } from "./hours";
 import { dispatchLink } from "./links";
 import { type CheckinPulls, type PullHoldsReader, readPulls } from "./pulls";
 
+export type { IssueHoursReader } from "./hours";
+export { readIssueHours } from "./hours";
 export type { PullHoldsReader } from "./pulls";
 export { checkinMigrations, checkinRefresh } from "./storage";
 
@@ -148,13 +151,14 @@ const decisionsCte = `decisions AS (
           AND (n.at,n.seq) > (d.at,d.seq) AND n.at < $to AND n.observed < $observed)
   )`;
 
+/** The claims a later page of each section carries, in the order its response states them. */
 const sectionFigures = {
-  doneByIssue: "doneThrough",
-  notMerged: "openPulls",
-  changes: "records",
-  summaries: "records",
-  decisions: "records",
-} as const satisfies Record<CheckinSection, keyof Claims>;
+  doneByIssue: ["doneThrough", "agentHours"],
+  notMerged: ["openPulls"],
+  changes: ["records"],
+  summaries: ["records"],
+  decisions: ["records"],
+} as const satisfies Record<CheckinSection, readonly (keyof Claims)[]>;
 
 function checkinHosts(db: Database, selection: SelectionRead) {
   const members = selectionMembers(db, selection);
@@ -179,6 +183,7 @@ class CheckinRead {
     private readonly selection: SelectionRead,
     private readonly input: CheckinInput,
     private readonly pullReader: PullHoldsReader,
+    private readonly hoursReader: IssueHoursReader,
     hosts: boolean
   ) {
     if (input.observedAt !== undefined && input.observedAt > selection.observedAt)
@@ -341,6 +346,29 @@ class CheckinRead {
     return this.pullRead;
   }
 
+  private hoursRead: Map<string, number> | null | undefined;
+
+  /**
+   * The agent time of each named issue tree from the checkpoint to the cutoff, read once for
+   * each request, and the state of that source. A tree the prepared rows do not name worked no
+   * recorded hour in the period, so it reads zero; the whole read is null when those rows are
+   * not this generation's or start after the checkpoint.
+   */
+  private hours(keys: readonly string[]): Map<string, number> | null {
+    if (this.hoursRead === undefined) {
+      const from = Date.parse(this.checkpoint.at);
+      this.hoursRead = this.hoursReader(this.db, this.selection, keys, from, this.selection.to);
+      this.sources = {
+        ...this.sources,
+        hours:
+          this.hoursRead === null
+            ? { state: "missing", reason: "the last refresh prepared no hours for this period" }
+            : { state: "current", observed: this.requested, completeFrom: null },
+      };
+    }
+    return this.hoursRead;
+  }
+
   tokenFor(
     section: CheckinSection,
     position: Position | readonly [number, string],
@@ -384,12 +412,17 @@ class CheckinRead {
 
   /**
    * Each issue that reached done since the checkpoint, and each issue a merge since then belongs
-   * to, with its merges; null when both the merges and the issues done are unknown.
+   * to, with its merges, its own open pull requests by reason and its tree's agent time; null
+   * when both the merges and the issues done are unknown. An open pull request counts in the row
+   * of its first credited issue, so no row repeats another's, and the card keeps the total.
    */
   private doneIssues(): CheckinDoneIssue[] | null {
     const pulls = this.pulls();
     const finished = this.claims().finished.state !== "unknown";
-    if (pulls === null && !finished) return null;
+    if (pulls === null && !finished) {
+      this.hours([]);
+      return null;
+    }
     const done = new Set(
       finished
         ? this.db
@@ -427,6 +460,15 @@ class CheckinRead {
       if (list) list.push(pull);
       else merges.set(key, [pull]);
     }
+    const open = new Map<string, Map<NotMergedReason, number>>();
+    for (const { pull, reason } of pulls?.open ?? []) {
+      const key = pull.issueKeys[0];
+      if (key === undefined || !merges.has(key)) continue;
+      const counts = open.get(key) ?? new Map<NotMergedReason, number>();
+      counts.set(reason, (counts.get(reason) ?? 0) + 1);
+      open.set(key, counts);
+    }
+    const agent = this.hours([...merges.keys()]);
     return [...merges]
       .map(([key, list]) => ({
         key,
@@ -436,11 +478,19 @@ class CheckinRead {
         merges: pulls === null ? null : list.length,
         newestMerge: list[0]?.mergedAt ?? null,
         pulls: list,
+        openByReason: [...(open.get(key) ?? [])]
+          .map(([reason, count]) => ({ reason, label: notMergedLabels[reason], count }))
+          .sort(
+            (a, b) =>
+              b.count - a.count ||
+              notMergedReasons.indexOf(a.reason) - notMergedReasons.indexOf(b.reason)
+          ),
+        agentMs: agent === null ? null : (agent.get(key) ?? 0),
       }))
       .sort(
         (a, b) =>
-          Number(b.done === true) - Number(a.done === true) ||
           (b.merges ?? 0) - (a.merges ?? 0) ||
+          (b.agentMs ?? 0) - (a.agentMs ?? 0) ||
           (b.newestMerge ?? "").localeCompare(a.newestMerge ?? "") ||
           (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
       );
@@ -504,7 +554,7 @@ class CheckinRead {
     cursor: Cursor | undefined,
     map: (row: Row) => Value
   ): Page<Value> {
-    if (this.claims()[sectionFigures[section]].state === "unknown") return emptyPage();
+    if (this.claims()[sectionFigures[section][0]].state === "unknown") return emptyPage();
     const after = cursor?.[2];
     const filter = after ? `WHERE (at,page_id) ${ascending ? ">" : "<"} ($afterAt,$afterId)` : "";
     const order = ascending ? "ASC" : "DESC";
@@ -592,18 +642,21 @@ function invalidCursor() {
  * sessions, because an agent on any host can finish work in the scope, and a host whose records
  * stop before the cutoff hides that work.
  * A continuation is bound to its generation, section, Not merged group, scope, window selector,
- * caller, checkpoint and both observation times. Done by issue and the Not merged groups are read
- * in full in each request, so a continuation of one carries the rank and key of its last row, and
- * its later page holds the rest of the list.
+ * caller, checkpoint and both observation times. The issue rows and the Not merged groups are
+ * read in full in each request, so a continuation of one carries the rank and key of its last
+ * row, and its later page holds the rest of the list.
  */
 export function readCheckin(
   db: Database,
   selection: SelectionRead,
   input: CheckinInput,
-  pulls: PullHoldsReader
+  pulls: PullHoldsReader,
+  hours: IssueHoursReader
 ): Checkin {
-  const read = new CheckinRead(db, selection, input, pulls, true);
+  const read = new CheckinRead(db, selection, input, pulls, hours, true);
   const pullLists = read.pulls();
+  // The rows read the agent hours, which state their own source, so they come before the claims.
+  const doneByIssue = read.doneByIssue();
   const claims = read.claims();
   return {
     checkpoint: read.checkpoint,
@@ -616,6 +669,7 @@ export function readCheckin(
       merged: claims.merged,
       finished: claims.finished,
       doneThrough: claims.doneThrough,
+      agentHours: claims.agentHours,
       openPulls: claims.openPulls,
       notMergedThrough: claims.notMergedThrough,
       records: claims.records,
@@ -625,7 +679,7 @@ export function readCheckin(
     coverage: [...(pullLists?.coverage ?? []), ...read.hosts()],
     counts: read.counts(),
     pullCounts: pullLists?.counts ?? null,
-    doneByIssue: read.doneByIssue(),
+    doneByIssue,
     notMerged: read.notMerged(),
     changes: read.changes(),
     summaries: read.summaries(),
@@ -650,10 +704,12 @@ export function checkinRoutes({
   model,
   dispatchOrigin,
   pulls,
+  hours,
 }: {
   model: ReadModel;
   dispatchOrigin?: string;
   pulls: PullHoldsReader;
+  hours: IssueHoursReader;
 }): Route[] {
   return [
     defineRoute({
@@ -684,7 +740,8 @@ export function checkinRoutes({
                 observedAt: observed === undefined ? undefined : Date.parse(observed),
                 window: selection.window,
               },
-              pulls
+              pulls,
+              hours
             ),
           generation
         );
@@ -729,6 +786,7 @@ export function checkinRoutes({
                 window: selection.window,
               },
               pulls,
+              hours,
               false
             );
             if (cursor[1] !== read.key(section, reason))
@@ -737,8 +795,10 @@ export function checkinRoutes({
                 "invalid_cursor",
                 "Use the cursor with the same check-in selection, section and group."
               );
-            const figure = sectionFigures[section];
-            const claim = () => ({ [figure]: read.claims()[figure] });
+            const claim = () =>
+              Object.fromEntries(
+                sectionFigures[section].map((figure) => [figure, read.claims()[figure]])
+              );
             if (reason !== undefined) {
               const page = read.notMergedPage(reason, cursor);
               return { section, reason, claims: claim(), page };

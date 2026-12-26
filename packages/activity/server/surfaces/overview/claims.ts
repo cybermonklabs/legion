@@ -27,6 +27,8 @@ export interface OverviewSources {
   overview: SourceState;
   /** S5: the Pulls surface. */
   pulls: SourceState;
+  /** S9: the Timeline's prepared session hours, set once a read of them has answered. */
+  hours?: SourceState;
   /** S7: the host receipts the route reads, read only while the session periods are current. */
   hosts: readonly Coverage[];
   /** S8: the latest refresh's failure. */
@@ -37,6 +39,9 @@ export interface OverviewSources {
   /** S5: the pull requests of the selection that changed after their rows were read, once the
    * Pulls reader has answered. Their rows are those of the last read. */
   pullsBehind?: { count: number; since: string } | null;
+  /** S4: the issues of the selection whose priority is not known at the cut, once the
+   * should-move reader has answered. They can belong on that card and are not on it. */
+  priorityUnknown?: number;
 }
 
 /** What a claim needs from the request besides its sources. */
@@ -190,12 +195,17 @@ function through(sources: readonly SourceState[], to: number) {
  */
 export function claimsFor(sources: OverviewSources, context: ClaimContext): Claims {
   const { sessions, overview, pulls, hosts, refreshError } = sources;
+  const hours: SourceState = sources.hours ?? {
+    state: "missing",
+    reason: "the issue rows that hold them were not read",
+  };
   const { to, checkpoint, retainedFrom } = context;
   const listsStart = Math.min(context.from, checkpoint ?? context.from);
   const workData = gap(overview, "The work data", to);
   const checkinData = gap(overview, "The check-in data", to, listsStart);
   const pullData = gap(pulls, "The pull request data", to);
   const pullLists = gap(pulls, "The pull request data", to, listsStart);
+  const hourData = gap(hours, "The agent hours", to, listsStart);
   const noSessions =
     sessions.state === "current"
       ? null
@@ -313,6 +323,15 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     counts: workFigure,
     series: workFigure,
     forecast: workFigure,
+    shouldMove: figure(work, [overview], noIssues ?? missing(overview, workData), [
+      workData,
+      sources.priorityUnknown
+        ? `${count(sources.priorityUnknown)} issues of the selection have no known priority at ${time(to)}, so this list can miss some of them.`
+        : null,
+    ]),
+    // The hosts figure already says once that the lists leave out work on a lagging host, and
+    // the hours are one of those lists, so this figure states only its own source's gap.
+    agentHours: figure("session hours", [hours], noIssues ?? missing(hours, hourData), [hourData]),
     doneThrough: line(
       `${pullRequests} and ${checkin}`,
       [

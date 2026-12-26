@@ -32,6 +32,8 @@ export const claimsSchema = z.strictObject({
   counts: coverageSchema,
   series: coverageSchema,
   forecast: coverageSchema,
+  shouldMove: coverageSchema,
+  agentHours: coverageSchema,
   workThrough: coverageSchema,
 });
 

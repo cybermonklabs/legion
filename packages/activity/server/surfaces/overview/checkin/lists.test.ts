@@ -473,7 +473,10 @@ test("Done by issue gives each issue its merges, issues that reached done first,
     if (page.section !== "doneByIssue") expect.unreachable();
     expect(rows(page.page.rows)).toEqual(order.slice(doneRows));
     expect(page.page.next).toBeNull();
-    expect(page.claims).toEqual({ doneThrough: response.claims.doneThrough });
+    expect(page.claims).toEqual({
+      doneThrough: response.claims.doneThrough,
+      agentHours: response.claims.agentHours,
+    });
     const invalidCursor = { status: 400, code: "invalid_cursor" };
     const other = params({ section: "notMerged", reason: "draft", cursor });
     expect(await failure(await f.get("/page", other))).toEqual(invalidCursor);

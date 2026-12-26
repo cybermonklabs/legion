@@ -18,8 +18,8 @@ export const checkinSections = [
 export const checkinSectionSchema = z.enum(checkinSections);
 export type CheckinSection = z.infer<typeof checkinSectionSchema>;
 
-/** The issues Done by issue shows before its "Show all". */
-export const doneRows = 8;
+/** The issue rows the page shows before its "Show all". */
+export const doneRows = 10;
 /** The rows each Not merged group shows before its "Show all". */
 export const groupRows = 5;
 /**
@@ -113,10 +113,17 @@ export const checkinMergedSchema = z.strictObject({
   creditAtMerge: issueKeySchema.nullable(),
   mergedAt: timestampSchema,
 });
+/** One reason, with the count of a single issue's own open pull requests that have it. */
+const issueReasonSchema = z.strictObject({
+  reason: notMergedReasonSchema,
+  label: z.string().min(1),
+  count: z.int().positive(),
+});
 /**
- * One issue of Done by issue: an issue that reached done since the checkpoint, or one that a pull
- * request merged since then belongs to. A merge belongs to the issue it was credited to when it
- * merged, when that is known and in scope, else to its first credited issue in scope.
+ * One issue of the issue rows: an issue that reached done since the checkpoint, or one that a
+ * pull request merged since then belongs to. A merge belongs to the issue it was credited to
+ * when it merged, when that is known and in scope, else to its first credited issue in scope.
+ * A row carries its own numbers only; the totals stay in the cards.
  */
 const doneIssueSchema = z.strictObject({
   key: issueKeySchema,
@@ -129,8 +136,15 @@ const doneIssueSchema = z.strictObject({
   newestMerge: timestampSchema.nullable(),
   /** The newest merge first. */
   pulls: z.array(checkinMergedSchema),
+  /** This issue's own open pull requests by reason, the largest first; empty when unknown. */
+  openByReason: z.array(issueReasonSchema),
+  /**
+   * The active agent time of this issue tree between the checkpoint and the cutoff, in whole
+   * milliseconds. Null when the Timeline's prepared hours do not cover the period.
+   */
+  agentMs: z.int().nonnegative().nullable(),
 });
-/** Issues that reached done first, then by number of merges, then by newest merge, then by key. */
+/** Most merged pull requests first, then most agent time, then the newest merge, then the key. */
 export const doneByIssueSchema = z.strictObject({
   total: z.int().nonnegative(),
   rows: z.array(doneIssueSchema).max(doneRows),
@@ -177,6 +191,7 @@ export const checkinSchema = z.strictObject({
     merged: true,
     finished: true,
     doneThrough: true,
+    agentHours: true,
     openPulls: true,
     notMergedThrough: true,
     records: true,
@@ -216,7 +231,7 @@ const records = claimsSchema.pick({ records: true });
 export const checkinPageSchema = z.discriminatedUnion("section", [
   z.strictObject({
     section: z.literal("doneByIssue"),
-    claims: claimsSchema.pick({ doneThrough: true }),
+    claims: claimsSchema.pick({ doneThrough: true, agentHours: true }),
     page: restSchema(doneIssueSchema),
   }),
   z.strictObject({

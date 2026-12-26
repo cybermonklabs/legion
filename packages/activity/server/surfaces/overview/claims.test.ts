@@ -615,6 +615,7 @@ test("an experiment selection: every issue-record figure is unknown with one rea
       "counts",
       "series",
       "forecast",
+      "agentHours",
       "workThrough",
     ] as const;
     for (const figure of issueRecords)
@@ -678,6 +679,8 @@ type Case = {
   sessions: "current" | "missing";
   overview: SourceCase;
   pulls: SourceCase;
+  /** The Timeline's prepared hours answer either way: the reader reads them or it does not. */
+  hours: "current" | "missing";
   hosts: keyof typeof hostCases;
   refresh: "good" | "failed";
   checkpoint: "inside" | "early";
@@ -687,6 +690,7 @@ const options = {
   sessions: ["current", "missing"],
   overview: sourceCases,
   pulls: sourceCases,
+  hours: ["current", "missing"],
   hosts: ["read", "gapped", "lagging", "unread"],
   refresh: ["good", "failed"],
   checkpoint: ["inside", "early"],
@@ -702,6 +706,7 @@ const worse: { [K in keyof Case]: Partial<Record<Case[K], readonly Case[K][]>> }
   sessions: { current: ["missing"] },
   overview: sourceSteps,
   pulls: sourceSteps,
+  hours: { current: ["missing"] },
   hosts: { read: ["gapped", "lagging"], gapped: ["unread"], lagging: ["unread"] },
   refresh: { good: ["failed"] },
   checkpoint: { inside: ["early"] },
@@ -712,6 +717,7 @@ function claimsOfCase(item: Case, experiments = false) {
     sessions: sourceStates[item.sessions],
     overview: sourceStates[item.overview],
     pulls: sourceStates[item.pulls],
+    hours: sourceStates[item.hours],
     hosts: item.sessions === "current" ? hostCases[item.hosts] : [],
     refreshError: item.refresh === "failed" ? "The activity data refresh failed." : null,
   };
@@ -729,10 +735,11 @@ function* cases(): Generator<Case> {
   for (const sessions of options.sessions)
     for (const overview of options.overview)
       for (const pulls of options.pulls)
-        for (const hosts of options.hosts)
-          for (const refresh of options.refresh)
-            for (const checkpoint of options.checkpoint)
-              yield { sessions, overview, pulls, hosts, refresh, checkpoint };
+        for (const hours of options.hours)
+          for (const hosts of options.hosts)
+            for (const refresh of options.refresh)
+              for (const checkpoint of options.checkpoint)
+                yield { sessions, overview, pulls, hours, hosts, refresh, checkpoint };
 }
 
 const rank = { unknown: 0, partial: 1, complete: 2 } as const;
@@ -742,6 +749,7 @@ test("claim properties: all sources current gives every figure complete, with it
     sessions: "current",
     overview: "current",
     pulls: "current",
+    hours: "current",
     hosts: "read",
     refresh: "good",
     checkpoint: "inside",
@@ -759,6 +767,7 @@ test("claim properties: no source current gives no figure complete", () => {
       item.sessions === "current" ||
       sourceStates[item.overview].state === "current" ||
       sourceStates[item.pulls].state === "current" ||
+      sourceStates[item.hours].state === "current" ||
       item.hosts === "read" ||
       item.refresh === "good" ||
       item.checkpoint === "inside"
