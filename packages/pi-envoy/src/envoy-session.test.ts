@@ -207,6 +207,16 @@ function onWorkerThread(task: WorkerTask): Promise<string> {
   return settled(`the worker thread's reply to ${task.kind}`, promise);
 }
 
+async function expireWorkerClock(): Promise<string> {
+  const barrier = new BroadcastChannel(`envoy-session-clock-${crypto.randomUUID()}`);
+  barrier.addEventListener("message", (event) => barrier.postMessage(event.data));
+  try {
+    return await onWorkerThread({ kind: "clock-expire", barrier: barrier.name });
+  } finally {
+    barrier.close();
+  }
+}
+
 interface Case {
   readonly name: string;
   readonly recorded: readonly RecordStep[];
@@ -423,8 +433,10 @@ test("on a worker thread, a subagent reports no session when the main thread kee
   roster = [mainEntry("Main", A), subEntry("Scout", scout, ["Main"], A.id)];
   const request: WorkerTask = { kind: "resolve", transcript: scout.file, sessionID: scout.id };
   try {
-    await onWorkerThread({ kind: "answer-within", ms: 0 });
-    expect(await onWorkerThread(request)).toBe("");
+    await onWorkerThread({ kind: "record", sessionFile: A.file, sessionID: A.id });
+    await onWorkerThread({ kind: "clock-start" });
+    const [address] = await Promise.all([onWorkerThread(request), expireWorkerClock()]);
+    expect(address).toBe("");
   } finally {
     await onWorkerThread({ kind: "reset" });
   }
@@ -433,13 +445,14 @@ test("on a worker thread, a subagent reports no session when the main thread kee
 test("on a worker thread, no thread but the main one answers, whatever a worker recorded", async () => {
   const request: WorkerTask = { kind: "resolve", transcript: scout.file, sessionID: scout.id };
   try {
+    await onWorkerThread({ kind: "clock-start" });
     recordOnMainThread([], twoRunning);
     await onWorkerThread({ kind: "record", sessionFile: undefined, sessionID: "" });
     expect(await onWorkerThread(request)).toBe(A.id);
     resetEnvoySessionsForTests();
     await onWorkerThread({ kind: "record", sessionFile: A.file, sessionID: A.id });
-    await onWorkerThread({ kind: "answer-within", ms: 0 });
-    expect(await onWorkerThread(request)).toBe("");
+    const [address] = await Promise.all([onWorkerThread(request), expireWorkerClock()]);
+    expect(address).toBe("");
   } finally {
     await onWorkerThread({ kind: "reset" });
   }

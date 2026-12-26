@@ -1,10 +1,11 @@
+import { jest } from "bun:test";
 import { parentPort } from "node:worker_threads";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import {
   createWorkerDirectReplyLink,
   recordEnvoySession,
   resetEnvoySessionsForTests,
   resolveEnvoySession,
-  setMainThreadAnswerMsForTests,
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
 
@@ -17,7 +18,8 @@ export type WorkerTask =
       readonly sessionFile: string | undefined;
       readonly sessionID: string;
     }
-  | { readonly kind: "answer-within"; readonly ms: number }
+  | { readonly kind: "clock-start" }
+  | { readonly kind: "clock-expire"; readonly barrier: string }
   | { readonly kind: "reset" };
 
 export type WorkerRequest = { readonly id: number } & WorkerTask;
@@ -31,6 +33,12 @@ const instance = {};
 let directLink: WorkerDirectReplyLink | undefined;
 let received = Promise.withResolvers<string>();
 let written = Promise.withResolvers<void>();
+let clock:
+  | {
+      readonly ready: PromiseWithResolvers<void>;
+      readonly done: PromiseWithResolvers<void>;
+    }
+  | undefined;
 
 async function answer(request: WorkerRequest): Promise<string> {
   switch (request.kind) {
@@ -80,12 +88,42 @@ async function answer(request: WorkerRequest): Promise<string> {
         owner: instance,
       });
       return "";
-    case "answer-within":
-      setMainThreadAnswerMsForTests(request.ms);
+    case "clock-start":
+      jest.useFakeTimers();
       return "";
+    case "clock-expire": {
+      const barrier = new BroadcastChannel(request.barrier);
+      const advancing = {
+        ready: Promise.withResolvers<void>(),
+        done: Promise.withResolvers<void>(),
+      };
+      clock = advancing;
+      try {
+        barrier.addEventListener("message", () => advancing.ready.resolve(), { once: true });
+        barrier.postMessage("");
+        await advancing.ready.promise;
+        await turn();
+        while (jest.getTimerCount() > 0) {
+          jest.advanceTimersToNextTimer();
+          await turn();
+        }
+        return "";
+      } finally {
+        barrier.close();
+        clock = undefined;
+        jest.useRealTimers();
+        advancing.done.resolve();
+      }
+    }
     case "reset":
-      resetEnvoySessionsForTests();
-      return "";
+      try {
+        clock?.ready.resolve();
+        await clock?.done.promise;
+        resetEnvoySessionsForTests();
+        return "";
+      } finally {
+        jest.useRealTimers();
+      }
   }
 }
 
