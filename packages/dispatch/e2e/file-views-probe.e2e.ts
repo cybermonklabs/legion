@@ -52,6 +52,20 @@ test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", 
       spec: "Synthetic specification.",
     });
     await withAlice(browser, async (page) => {
+      const socketErrors: string[] = [];
+      page.on("console", (message) => {
+        if (message.type() === "error" && /websocket|security|connect/i.test(message.text())) {
+          socketErrors.push(message.text());
+        }
+      });
+      page.on("websocket", (socket) => {
+        socket.on("socketerror", (error) =>
+          socketErrors.push(`${new URL(socket.url()).pathname}: ${error}`)
+        );
+      });
+      const caller = await page.context().request.get(new URL("/api/v1/whoami", baseUrl).href);
+      expect(caller.status()).toBe(200);
+      expect(await caller.json()).toMatchObject({ kind: "user", login: "alice" });
       await page
         .context()
         .addCookies([{ name: "probe-canary", value: "1", url: baseUrl, sameSite: "Strict" }]);
@@ -232,6 +246,9 @@ test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", 
       await expect.soft(frame.locator("#whoami")).toHaveText("user:alice");
       await expect.soft(frame.locator("#doc-socket")).toHaveText("opened");
       await expect.soft(frame.locator("#live-socket")).toHaveText("opened");
+      console.log(
+        `permissive-sockets[${testInfo.project.name}] errors=${JSON.stringify(socketErrors)}`
+      );
       await expect
         .poll(async () =>
           (await listIssueArtifacts(issue.key)).some((item) => item.name === "probe-wrote.txt")

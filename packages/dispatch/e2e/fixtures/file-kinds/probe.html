@@ -34,7 +34,18 @@
       const form = new FormData();
       form.append('name', 'probe-wrote.txt');
       form.append('file', new File(['synthetic probe'], 'probe-wrote.txt', { type: 'text/plain' }));
-      const who = request('whoami', `${config.dispatch}/api/v1/whoami`, { credentials: 'include' });
+      const who = (async () => {
+        try {
+          const answer = await fetch(`${config.dispatch}/api/v1/whoami`, { credentials: 'include' });
+          if (!answer.ok) { mark('whoami', 'refused'); return; }
+          const identity = await answer.json();
+          if (typeof identity.kind !== 'string' || typeof identity.login !== 'string') {
+            mark('whoami', 'invalid identity');
+          } else {
+            mark('whoami', `${identity.kind}:${identity.login}`);
+          }
+        } catch { mark('whoami', 'blocked'); }
+      })();
       const write = request('write', `${config.dispatch}/api/v1/issues/${encodeURIComponent(config.issue)}/artifacts`, { method: 'POST', credentials: 'include', body: form });
       const socket = (id, path) => new Promise((resolve) => {
         try {
