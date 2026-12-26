@@ -296,8 +296,18 @@ const STATE_WORDS: Record<RecipientState, string> = {
   unresponsive: `It has not ended: ${UNRESPONSIVE_KEEPS_MESSAGES}`,
 };
 
-export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => closeOrAsk(), open: true });
+export function ComposeDialog({
+  onClose,
+  restoreFocusTo,
+}: {
+  onClose: () => void;
+  restoreFocusTo?: () => HTMLElement | null | undefined;
+}): ReactNode {
+  const dialog = useDialog<HTMLDivElement>({
+    onClose: () => closeOrAsk(),
+    open: true,
+    restoreFocusTo,
+  });
   const writes = useWrites();
   const heldSends = useHeldSends();
   const { agents, current, refilling } = useAgentRows();

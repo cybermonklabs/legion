@@ -11975,6 +11975,40 @@ test("New message is the last control in the phone bar and returns focus on clos
   }
 });
 
+test.each([
+  {
+    open: async (action: HTMLElement) => {
+      act(() => action.click());
+    },
+    title:
+      "a press that leaves New message unfocused, as Safari's does, still hands the focus back to it on close",
+  },
+  {
+    open: async (action: HTMLElement, user: UserEvent) => {
+      act(() => action.focus());
+      await user.keyboard("{Enter}");
+    },
+    title: "New message opened from the keyboard hands the focus back to it on close",
+  },
+])("$title", async ({ open }) => {
+  const user = userEvent.setup();
+  const restore = await renderPhoneInbox();
+  try {
+    const action = screen.getByRole("button", { name: "New message" });
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await open(action, user);
+    expect(
+      await screen.findByRole("dialog", { name: "New message" }, { timeout: LIBRARY_WAIT_MS })
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "New message" })).not.toBeInTheDocument();
+    await waitFor(() => expect(action).toHaveFocus());
+    expect(screen.getByRole("button", { name: "New message" })).toBe(action);
+  } finally {
+    restore();
+  }
+});
+
 function flowAboveList(): string[] {
   const first = document.querySelector("[data-inbox-row]");
   if (first === null) throw new Error("the list draws no row");
