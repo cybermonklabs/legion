@@ -1,5 +1,8 @@
 """Check the Job's fixture step against a fake rule graph and a fake `bazel` (milliseconds to seconds)."""
 
+import contextlib
+import ctypes
+import fcntl
 import importlib.util
 import json
 import os
@@ -143,9 +146,10 @@ if command == "build" and os.environ.get("FAKE_BAZEL_STUCK"):
     if os.path.exists(pid):
         os.remove(pid)
     marker = [] if os.environ.get("FAKE_SERVER_PLAIN") else [f"--output_base={root}"]
-    server = subprocess.Popen([sys.executable, os.path.join(root, "server.py"), root, *marker],
-                              stdout=subprocess.DEVNULL if held else subprocess.PIPE, start_new_session=True)
     with open(os.path.join(root, "servers"), "a") as servers:
+        fcntl.flock(servers, fcntl.LOCK_EX)
+        server = subprocess.Popen([sys.executable, os.path.join(root, "server.py"), root, *marker],
+                                  stdout=subprocess.DEVNULL if held else subprocess.PIPE, start_new_session=True)
         servers.write(f"{server.pid}\\n")
     if not held:
         with server.stdout:
@@ -200,6 +204,21 @@ def running(pid):
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
 
+PR_SET_CHILD_SUBREAPER = 36
+
+
+@contextlib.contextmanager
+def subreaper():
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    if prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
+        error = ctypes.get_errno()
+        raise OSError(error, f"prctl(PR_SET_CHILD_SUBREAPER): {os.strerror(error)}")
+    try:
+        yield
+    finally:
+        prctl(PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)
+
+
 class BuildOutputsTest(unittest.TestCase):
     targets = [f"{CLI}:legion_cli_fixture", DAEMON]
 
@@ -219,23 +238,26 @@ class BuildOutputsTest(unittest.TestCase):
             limits = [mock.patch.object(fixtures, name, seconds, create=True)
                       for name, seconds in (("BUILD_TIMEOUT", 1), ("STOP_TIMEOUT", 1), ("BAZEL_TIMEOUT", 2))]
             popen = fixtures.subprocess.Popen
+            launching = threading.Lock()
+            stopping = threading.Event()
+            clients = []
 
             def start(command, **kwargs):
-                # The cut timeouts must measure the fake's behavior, not Python startup.
                 read, write = os.pipe()
                 with os.fdopen(read, "rb") as ready:
                     try:
-                        client = popen(command, env={**os.environ, "FAKE_BAZEL_READY_FD": str(write)},
-                                       pass_fds=(write,), **kwargs)
+                        with launching:
+                            if stopping.is_set():
+                                raise OSError(f"the test is stopping and starts no fake Bazel: {command}")
+                            client = popen(command, env={**os.environ, "FAKE_BAZEL_READY_FD": str(write)},
+                                           pass_fds=(write,), **kwargs)
+                            clients.append(client)
                     finally:
                         os.close(write)
-                    try:
-                        if not select.select([ready], [], [], 10)[0] or ready.read(1) != b"1":
-                            self.fail(f"fake Bazel did not become ready: {command}")
-                    except BaseException:
-                        client.kill()
-                        client.wait()
-                        raise
+                    if not select.select([ready], [], [], 10)[0] or ready.read(1) != b"1":
+                        if stopping.is_set():
+                            raise OSError(f"the test stopped fake Bazel before it was ready: {command}")
+                        self.fail(f"fake Bazel did not become ready: {command}")
                 return client
 
             outcome = {}
@@ -250,20 +272,24 @@ class BuildOutputsTest(unittest.TestCase):
             worker = threading.Thread(target=work)
             with mock.patch.dict(os.environ, settings), open(os.devnull, "w") as quiet, \
                     mock.patch.object(sys, "stderr", quiet), limits[0], limits[1], limits[2], \
-                    mock.patch.object(fixtures.subprocess, "Popen", start):
+                    mock.patch.object(fixtures.subprocess, "Popen", start), subreaper():
                 try:
                     worker.start()
                     worker.join(30)
                     ended = not worker.is_alive()
                 finally:
-                    servers = root / "servers"
-                    self.servers = [int(pid) for pid in servers.read_text().split()] if servers.exists() else []
-                    self.alive = [pid for pid in self.servers if running(pid)]
+                    with launching, open(root / "servers", "a+") as servers:
+                        fcntl.flock(servers, fcntl.LOCK_EX)
+                        stopping.set()
+                        servers.seek(0)
+                        self.servers = [int(pid) for pid in servers.read().split()]
+                        self.alive = [pid for pid in self.servers if running(pid)]
+                        for client in clients:
+                            client.kill()
+                            client.wait()
                     for pid in self.servers:
-                        try:
-                            os.kill(pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
+                        os.kill(pid, signal.SIGKILL)
+                        os.waitpid(pid, 0)
                     worker.join(30)
             if isinstance(outcome.get("error"), AssertionError):
                 raise outcome["error"]
