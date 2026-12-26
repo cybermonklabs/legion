@@ -574,9 +574,14 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 }
 
 func goingWorkerError(call, run string, err error) *agentwire.Error {
+	var refusal *agentwire.Error
 	switch {
 	case err == nil:
 		return nil
+	// A confirmation that runs inside the writing transaction refuses with its own code; the
+	// store returns it as an ordinary error, so it reaches the worker as the refusal it is.
+	case errors.As(err, &refusal):
+		return refusal
 	case errors.Is(err, pgx.ErrNoRows):
 		return goingStaleLease(run)
 	default:

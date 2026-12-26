@@ -53,6 +53,14 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		if refused != nil {
 			return refused
 		}
+		// A plan carries the worker's own summary and proposed values, so a private worker's
+		// plan is held to the sources the server released to the run, as its other
+		// publications are, under the grant this transaction holds.
+		if confirm := a.workerPublicationConfirm(request.Run, request.LeaseToken); confirm != nil {
+			if err := confirm(ctx, tx); err != nil {
+				return err
+			}
+		}
 		reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
 		if err != nil {
 			return err
