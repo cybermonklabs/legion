@@ -46,6 +46,7 @@ import {
   githubDefaultBranchWorkflowSubject,
   IDEMPOTENCY_KEY_COMMITTED,
   isAgentStreamTurnFrame,
+  LISTENER_CALL_RETRY_DELAY_MS,
   legacyDispatchIssueSubject,
   parseAgentStreamInterruptAnswer,
   SHELL_INPUT_CAPABILITY,
@@ -148,6 +149,7 @@ import {
   forwardedRoleEnvelope,
   hostBuiltins,
   NATS_DEFAULT_PORT,
+  onPassClock,
   onTestClock,
   type PiFixture,
   rowSessionShutdown,
@@ -12043,62 +12045,95 @@ describe("envoy OMP extension", () => {
   });
 
   test("holds of one role abandoned under two sessions are each waited out, neither read as a newer holder", async () => {
-    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
-      const role = "legion-controller";
-      const topic = `notifications.role.${role}`;
-      const {
-        fixture,
-        live,
-        context,
-        holders,
-        roleTool,
-        failHandBacks,
-        handBacksStillFailing,
-        gateHandBack,
-        tick,
-      } = await gatedRoleFixture("abandoned-holds-two-sessions", "ses_tw");
-      const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const passDeadlineMs = 600;
+    const retrySpanMs = LISTENER_CALL_RETRY_DELAY_MS * 2;
+    expect(retrySpanMs).toBeLessThan(passDeadlineMs);
+    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs }, () =>
+      onPassClock(async (clock) => {
+        const role = "legion-controller";
+        const topic = `notifications.role.${role}`;
+        const {
+          fixture,
+          live,
+          context,
+          holders,
+          roleTool,
+          failHandBacks,
+          handBacksStillFailing,
+          gateHandBack,
+          tick,
+        } = await clock.waitOn(
+          "the fixture's start",
+          gatedRoleFixture("abandoned-holds-two-sessions", "ses_tw")
+        );
 
-      const handingBack = gateHandBack(topic, "ses_tw");
-      await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
-      const switched = fixture.handlers.get("session_switch")?.(
-        { reason: "new" },
-        live("ses_tw_n", { fresh: true })
-      );
-      await handingBack.reached;
-      await settled("the /new's pass, abandoned at its deadline", Promise.resolve(switched));
+        const handingBack = gateHandBack(topic, "ses_tw");
+        await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
+        const switched = fixture.handlers.get("session_switch")?.(
+          { reason: "new" },
+          live("ses_tw_n", { fresh: true })
+        );
+        await clock.waitOn("the /new's hand-back of ses_tw at the listener", handingBack.reached);
+        await clock.stepping(
+          "the /new's pass, abandoned at its deadline",
+          switched,
+          passDeadlineMs * 2
+        );
 
-      expect((await roleTool.execute("", { role })).isError).not.toBe(true);
-      expect(holders.get(role)).toBe("ses_tw_n");
+        expect((await roleTool.execute("", { role })).isError).not.toBe(true);
+        expect(holders.get(role)).toBe("ses_tw_n");
 
-      failHandBacks(2);
-      await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
-      await fixture.handlers.get("session_switch")?.(
-        { reason: "new" },
-        live("ses_tw_m", { fresh: true })
-      );
-      expect(holders.get(role)).toBe("ses_tw_n");
+        failHandBacks(2);
+        await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
+        const switching = fixture.handlers.get("session_switch")?.(
+          { reason: "new" },
+          live("ses_tw_m", { fresh: true })
+        );
+        await turnsUntil(
+          "the listener's failure of the hand-back of ses_tw_n",
+          () => handBacksStillFailing() === 1,
+          { state: () => `the listener still fails ${handBacksStillFailing()} hand-backs` }
+        );
+        await clock.stepping("the second /new's pass", switching, retrySpanMs);
+        expect(holders.get(role)).toBe("ses_tw_n");
 
-      failHandBacks(2);
-      handingBack.release();
-      await switched;
-      await until(
-        "the listener to fail the client's retry of that hand-back too",
-        () => handBacksStillFailing() === 0
-      );
-      for (let step = 0; step < 10; step += 1) await drain();
+        failHandBacks(2);
+        const warn = spyOn(logger, "warn");
+        try {
+          handingBack.release();
+          await switched;
+          await clock.steppingUntil(
+            "the listener to fail the client's retry of that hand-back too",
+            () => handBacksStillFailing() === 0,
+            retrySpanMs
+          );
+          const gaveUp = "envoy: a role this process gave up was not handed back";
+          await turnsUntil("ses_tw's hold to be abandoned", () =>
+            warn.mock.calls.some((call) => call[0] === gaveUp && call[1]?.sessionID === "ses_tw")
+          );
+        } finally {
+          warn.mockRestore();
+        }
 
-      await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
-      const resumed = live("ses_tw_c", { fresh: true });
-      fixture.pi.appendEntry("envoy-role-claim", { role });
-      await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
-      expect(holders.get(role)).toBe("ses_tw_n");
+        await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
+        const resumed = live("ses_tw_c", { fresh: true });
+        fixture.pi.appendEntry("envoy-role-claim", { role });
+        await clock.waitOn(
+          "the resume's pass",
+          fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed)
+        );
+        expect(holders.get(role)).toBe("ses_tw_n");
 
-      holders.delete(role);
-      tick();
-      for (let step = 0; step < 10; step += 1) await drain();
-      expect(holders.get(role)).toBe("ses_tw_c");
-    });
+        holders.delete(role);
+        tick();
+        await turnsUntil(
+          "the tick's claim of the role for ses_tw_c",
+          () => holders.get(role) === "ses_tw_c",
+          { state: () => `the listener names ${holders.get(role) ?? "no holder"}` }
+        );
+        expect(holders.get(role)).toBe("ses_tw_c");
+      })
+    );
   });
 
   test("a refusal an abandoned move read does not take the role from the claim that replaced it", async () => {
