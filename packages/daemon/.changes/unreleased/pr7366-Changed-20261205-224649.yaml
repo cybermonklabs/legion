@@ -2,7 +2,7 @@ kind: Changed
 body: >-
     Pull requests and merge groups do not build the worker image.
     `release.yaml` builds, pushes and attests main's image.
-    Run `gh workflow run release.yaml --ref <branch>` to publish the worker image for a non-main branch.
+    Run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` to publish the worker image for a selected commit.
     The test publisher adds the `test-<full commit SHA>` tag without a release attestation.
     The kind end-to-end proofs resolve the worker image for their checkout by digest.
 time: 2026-12-05T22:46:49.556623011Z

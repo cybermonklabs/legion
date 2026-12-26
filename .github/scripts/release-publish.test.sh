@@ -230,70 +230,395 @@ print("PASS: every publisher checksums the assets by bare name")
 
 
 def test_image_tags():
+    import hashlib
     import io
     import tarfile
 
     listener = yaml.safe_load((workflows / "release-envoy-listener.yaml").read_text())
-    assert "publish_test_images" in listener["jobs"], "release workflow cannot publish test images"
-    [step] = [s for s in listener["jobs"]["publish_test_images"]["steps"] if s.get("name") == "Publish test images"]
-    repo, sha, digest = "example/project", "7" * 40, "sha256:" + "8" * 64
+    steps = listener["jobs"]["publish_test_images"]["steps"]
+    [source] = [s["run"] for s in steps if s.get("id") == "source"]
+    [recipe_step] = [s for s in steps if s.get("id") == "postgres"]
+    [publish_step] = [s for s in steps if s.get("name") == "Publish only commit-tagged test images"]
+    assert recipe_step["env"]["RELEASE_SHA"] == publish_step["env"]["RELEASE_SHA"] == "${{ steps.source.outputs.commit }}"
+    assert publish_step["env"]["POSTGRES_REQUIRED"] == "${{ steps.postgres.outputs.required }}"
+    postgres_recipe, publish = recipe_step["run"], publish_step["run"]
+    repo = "example/project"
+    sha = "1f3c11ddba500baf7e6fb54fa53c941ff1936b91"
+    old = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7"
+    digest = "sha256:" + "8" * 64
+    postgres_digest = "sha256:" + "6" * 64
+    index_digest = "sha256:" + hashlib.sha256(b"fixture index").hexdigest()
     root = work / "test-images"
-    (root / "oci").mkdir(parents=True)
-    names = ("envoy-amd64", "envoy-arm64", "loadtest-amd64", "loadtest-arm64", "worker")
-    for name in names:
-        index = json.dumps({"manifests": [{"digest": digest}]}).encode()
-        info = tarfile.TarInfo("index.json")
-        info.size = len(index)
-        with tarfile.open(root / "oci" / f"{name}.oci.tar", "w") as archive:
-            archive.addfile(info, io.BytesIO(index))
+    archives = {
+        "worker": [("worker-oci/worker.oci.tar", "index.json")],
+        "ci": [("nats-hub-oci/nats-hub.oci.tar", "./index.json")],
+        "postgres-fixture": [("postgres-fixture-oci/postgres-fixture.oci.tar", "./index.json")],
+        **{
+            image: [(f"{artifact}-{arch}/{archive}-{arch}.oci.tar", "index.json") for arch in ("amd64", "arm64")]
+            for image, artifact, archive in (
+                ("envoy", "envoy-image-oci", "envoy"),
+                ("loadtest", "loadtest-oci", "loadtest"),
+                ("envoy-merge-window", "merge-window-image-oci", "envoy-merge-window"),
+                ("envoy-intake-receiver", "intake-receiver-image-oci", "envoy-intake-receiver"),
+            )
+        },
+    }
+    for image, entries in archives.items():
+        for archive, member in entries:
+            path = root / "oci" / archive
+            path.parent.mkdir(parents=True)
+            entry_digest = postgres_digest if image == "postgres-fixture" else digest
+            index = json.dumps({"manifests": [{"digest": entry_digest}]}).encode()
+            info = tarfile.TarInfo(member)
+            info.size = len(index)
+            with tarfile.open(path, "w") as image_archive:
+                image_archive.addfile(info, io.BytesIO(index))
+    bazel, images, old_images, postgres_tree, blob = [digit * 40 for digit in "12345"]
+    old_bazel = "6" * 40
+    git_trees = {
+        sha: [("bazel", "tree", bazel)],
+        old: [("bazel", "tree", old_bazel)],
+        bazel: [("images", "tree", images)],
+        old_bazel: [("images", "tree", old_images)],
+        images: [("postgres", "tree", postgres_tree)],
+        old_images: [("nats-hub", "tree", "0" * 40)],
+        postgres_tree: [("BUILD.bazel", "blob", blob)],
+    }
+    curl = work / "bin" / "curl"
+    curl.write_text(f"""#!/usr/bin/env python3
+import json
+import os
+import sys
+
+trees = {git_trees!r}
+base = os.environ["GITHUB_API_URL"] + "/repos/" + os.environ["GITHUB_REPOSITORY"] + "/git/trees/"
+url = sys.argv[-1]
+assert url.startswith(base), url
+sha = url.removeprefix(base)
+if sha not in trees:
+    sys.exit(22)
+print(json.dumps({{"sha": sha, "truncated": os.environ.get("TRUNCATED_TREE") == sha,
+                  "tree": [{{"path": path, "type": kind, "sha": digest}} for path, kind, digest in trees[sha]]}}))
+""")
+    curl.chmod(0o755)
     for command in ("docker", "skopeo"):
         binary = work / "bin" / command
         binary.write_text("""#!/bin/bash
+if [ "${0##*/}" = skopeo ]; then
+  if [ "$1" = inspect ]; then
+    [ "$2" = --raw ] && [ "$3" = "oci:$RUNNER_TEMP/postgres-fixture-checked:fixture" ] || exit 90
+    printf '%s\\n' '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platform":{"os":"linux","architecture":"arm64"}}]}'
+    exit 0
+  fi
+  if [ "$1" = --override-os ]; then
+    [[ $2 = linux && $3 = --override-arch && $5 = inspect && $6 = --config &&
+       $7 = "oci:$RUNNER_TEMP/postgres-fixture-checked:fixture" ]] || exit 92
+    arch=$4
+    if [[ $arch = "${WRONG_CONFIG_FOR:-}" ]]; then arch=amd64; fi
+    printf '{"os":"linux","architecture":"%s"}\\n' "$arch"
+    exit 0
+  fi
+  if [[ ${*: -1} = oci:* ]]; then
+    [ "$5" = --digestfile ] && [ "$7" = "oci-archive:$RUNNER_TEMP/oci/postgres-fixture-oci/postgres-fixture.oci.tar" ] || exit 91
+    printf '%s\\n' "${LOCAL_FIXTURE_DIGEST:-$POSTGRES_DIGEST}" > "$6"
+    exit "${LOCAL_FIXTURE_COPY_RC:-0}"
+  fi
+fi
 printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
 if [ "${0##*/}" = docker ]; then
   case "$*" in
-    *'ghcr.io/example/project-worker@sha256:'*) echo 'worker manifest not found by digest' >&2; exit 1 ;;
+    'buildx imagetools create --dry-run '*) printf '%s\\n' 'fixture index' ;;
     *'inspect '*'ghcr.io/example/project-worker:test-'*) printf '%s\\n' "$WORKER_DIGEST" ;;
-    'buildx imagetools inspect '*) printf '%s\\n' "$DIGEST" ;;
+    *'inspect '*'ghcr.io/example/project/ci:test-'*) printf '%s\\n' "$DIGEST" ;;
+    *'inspect '*'ghcr.io/example/project/postgres-fixture:test-'*) printf '%s\\n' "$POSTGRES_DIGEST" ;;
+    'buildx imagetools inspect '*) printf '%s\\n' "$INDEX_DIGEST" ;;
   esac
 fi
 """)
         binary.chmod(0o755)
-    calls, summary = root / "calls", root / "summary"
+    calls, summary, output = (root / name for name in ("calls", "summary", "output"))
+    env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
+               DIGEST=digest, INDEX_DIGEST=index_digest, WORKER_DIGEST=digest, RUNNER_TEMP=str(root),
+               POSTGRES_DIGEST=postgres_digest,
+               GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY=repo,
+               GITHUB_API_URL="https://api.example.com", BUILD_URL="https://example.com/build/123")
 
-    def run(head, worker_digest=digest):
-        calls.write_text("")
-        summary.write_text("")
-        env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
-                   DIGEST=digest, WORKER_DIGEST=worker_digest, RUNNER_TEMP=str(root),
-                   GITHUB_STEP_SUMMARY=str(summary), GITHUB_REPOSITORY=repo, HEAD_SHA=head)
-        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=root,
-                              env=env, capture_output=True, text=True)
+    def run(script, **overrides):
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=root,
+                              env=dict(env, **overrides), capture_output=True, text=True)
 
-    assert run("latest").returncode != 0 and not calls.read_text(), calls.read_text()
-    result = run(sha)
+    for branch, title in (("Main", f"Test images · {sha}"), ("main", "Test images · latest")):
+        assert run(source, BUILD_BRANCH=branch, BUILD_TITLE=title).returncode != 0
+        assert not output.exists() and not calls.exists()
+    result = run(source, BUILD_BRANCH="main", BUILD_TITLE=f"Test images · {sha} · request")
     assert result.returncode == 0, result
-    log = calls.read_text().splitlines()
-    listener, loadtest, worker = ("ghcr.io/example/project/envoy", "ghcr.io/example/project/loadtest",
-                                  "ghcr.io/example/project-worker")
-    copies = [line for line in log if line.startswith("skopeo ")]
-    assert len(copies) == len(names), copies
-    for name, dest in zip(names, (f"{listener}@{digest}", f"{listener}@{digest}", f"{loadtest}@{digest}",
-                                  f"{loadtest}@{digest}", f"{worker}:test-{sha}")):
-        assert any(line.endswith(f"oci-archive:{root}/oci/{name}.oci.tar docker://{dest}")
-                   for line in copies), copies
-    writes = [line.split() for line in log if line.startswith("docker buildx imagetools create ")]
-    assert len(writes) == 2, writes
-    assert {words[words.index("--tag") + 1] for words in writes} == {
-        f"{listener}:test-{sha}", f"{loadtest}:test-{sha}"
-    }, writes
-    assert all(f"`{image}@{digest}`" in summary.read_text() for image in (listener, loadtest, worker))
-    wrong = run(sha, "sha256:" + "9" * 64)
-    assert wrong.returncode != 0 and f"{worker}:test-{sha} holds digest" in wrong.stderr, wrong
+    selected = output.read_text().strip().removeprefix("commit=")
+    assert selected == sha, selected
+
+    def recipe_required(commit, **overrides):
+        output.unlink(missing_ok=True)
+        result = run(postgres_recipe, RELEASE_SHA=commit, **overrides)
+        if result.returncode != 0:
+            assert not output.exists(), result
+            return None
+        return output.read_text().strip().removeprefix("required=")
+
+    required = recipe_required(selected)
+    old_required = recipe_required(old)
+    assert (required, old_required) == ("true", "false")
+    assert recipe_required("9" * 40) is None
+    assert recipe_required(selected, TRUNCATED_TREE=images) is None
+
+    def assert_published(images, commit=selected, postgres_required=required):
+        calls.unlink(missing_ok=True)
+        summary.unlink(missing_ok=True)
+        result = run(publish, RELEASE_SHA=commit, POSTGRES_REQUIRED=postgres_required)
+        assert result.returncode == 0, result.stderr
+        log = calls.read_text().splitlines()
+        copies = [line for line in log if line.startswith("skopeo ")]
+        assert len(copies) == sum(len(archives[name]) for name in images), copies
+        tags = set()
+        for name in images:
+            entries = archives[name]
+            image = f"ghcr.io/{repo}{'-' if name == 'worker' else '/'}{name}"
+            tag = f"{image}:test-{commit}"
+            archived = postgres_digest if name == "postgres-fixture" else digest
+            stored = index_digest if len(entries) > 1 else archived
+            if len(entries) > 1:
+                tags.add(tag)
+            for archive, _ in entries:
+                dest = f"{image}@{digest}" if len(entries) > 1 else tag
+                source_ref = (f"oci:{root}/postgres-fixture-checked:fixture" if name == "postgres-fixture"
+                              else f"oci-archive:{root}/oci/{archive}")
+                assert any(line.endswith(f"{source_ref} docker://{dest}") for line in copies), copies
+            assert f"`{tag}` → `{image}@{stored}`" in summary.read_text()
+        writes = [line.split() for line in log if line.startswith("docker buildx imagetools create --tag ")]
+        assert len(writes) == len(tags) and {words[5] for words in writes} == tags, writes
+
+    assert_published(archives)
+    amd64, arm64 = [(root / "oci" / archive).parent for archive, _ in archives["loadtest"]]
+    for missing in (amd64, arm64):
+        held = work / missing.name
+        missing.rename(held)
+        partial = run(publish, RELEASE_SHA=selected, POSTGRES_REQUIRED=required)
+        assert partial.returncode != 0 and missing.name in partial.stderr, partial.stderr
+        held.rename(missing)
+    for artifact in (amd64, arm64):
+        shutil.rmtree(artifact)
+    assert_published(archives.keys() - {"loadtest"})
+    postgres = root / "oci" / archives["postgres-fixture"][0][0]
+
+    def assert_no_writes(**overrides):
+        calls.unlink(missing_ok=True)
+        rejected = run(publish, RELEASE_SHA=selected, POSTGRES_REQUIRED=required, **overrides)
+        assert rejected.returncode != 0 and not calls.exists(), rejected
+        return rejected
+
+    assert_no_writes(LOCAL_FIXTURE_COPY_RC="45")
+    assert_no_writes(LOCAL_FIXTURE_DIGEST=digest)
+    assert_no_writes(WRONG_CONFIG_FOR="arm64")
+    postgres.write_bytes(b"not a tar archive")
+    assert_no_writes()
+    postgres.unlink()
+    assert postgres.name in assert_no_writes().stderr
+    postgres.parent.rmdir()
+    assert postgres.name in assert_no_writes().stderr
+    assert_published(archives.keys() - {"loadtest", "postgres-fixture"}, old, old_required)
+    wrong = run(publish, RELEASE_SHA=old, POSTGRES_REQUIRED=old_required, WORKER_DIGEST="sha256:" + "9" * 64)
+    assert wrong.returncode != 0 and f"test-{old} holds digest" in wrong.stderr, wrong
 
 
 test_image_tags()
-print("PASS: branch image tags name the selected commit; the worker tag uses the local archive")
+print("PASS: branch image tags name the selected commit, with or without optional image archives")
+
+
+def test_postgres_fixture_source():
+    release = yaml.safe_load((workflows / "release.yaml").read_text())
+    jobs = release["jobs"]
+    job = jobs["postgres_fixture_test"]
+    assert job["if"] == "github.event_name == 'workflow_dispatch'"
+    assert job["needs"] == "image_source"
+    assert job["env"]["RELEASE_SHA"] == "${{ needs.image_source.outputs.commit }}"
+    assert job["permissions"] == {"contents": "read"} and job["cache-mode"] == "read"
+    assert "postgres_fixture_test" not in jobs["infra_publish"]["needs"]
+    steps = job["steps"]
+    [checkout] = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+    [probe] = [s for s in steps if s.get("id") == "postgres_recipe"]
+    [setup] = [s for s in steps if s.get("uses") == "./.github/actions/setup-bazel"]
+    [build] = [s for s in steps if s.get("name") == "Test and archive the PostgreSQL fixture"]
+    [upload] = [s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")]
+    assert checkout["with"] == {"ref": "${{ env.RELEASE_SHA }}", "persist-credentials": False}
+    assert steps.index(checkout) < steps.index(probe) < steps.index(setup) < steps.index(build) < steps.index(upload)
+    for step in (setup, build, upload):
+        assert step["if"] == "steps.postgres_recipe.outputs.present == 'true'"
+        assert not step.get("continue-on-error")
+    assert upload["with"]["name"] == "postgres-fixture-oci"
+    assert upload["with"]["if-no-files-found"] == "error"
+
+    source = work / "postgres-source"
+    recipe = source / "bazel/images/postgres/BUILD.bazel"
+    recipe.parent.mkdir(parents=True)
+    output = work / "postgres-recipe-output"
+    for present in ("false", "true"):
+        if present == "true":
+            recipe.touch()
+        output.unlink(missing_ok=True)
+        subprocess.run(["bash", "-eo", "pipefail", "-c", probe["run"]], cwd=source,
+                       env=dict(os.environ, GITHUB_OUTPUT=str(output)), check=True)
+        assert output.read_text() == f"present={present}\n"
+
+
+test_postgres_fixture_source()
+print("PASS: the selected checkout controls fixture applicability and only dispatch can build its test artifact")
+
+
+def test_loadtest_recipe():
+    release = yaml.safe_load((workflows / "release.yaml").read_text())
+    job = release["jobs"]["loadtest_image_build"]
+    steps = job["steps"]
+    [selected, tools] = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+    [probe] = [s for s in steps if s.get("id") == "loadtest_recipe"]
+    [setup] = [s for s in steps if s.get("uses", "").startswith("docker/setup-buildx-action@")]
+    [build] = [s for s in steps if s.get("uses", "").startswith("docker/build-push-action@")]
+    [smoke] = [s for s in steps if s.get("name") == "Check the loadtest image at runtime"]
+    [upload] = [s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")]
+    assert selected["with"]["ref"] == "${{ env.RELEASE_SHA }}"
+    assert job["env"]["RELEASE_SHA"] == "${{ needs.image_source.outputs.commit }}"
+    assert steps.index(selected) < steps.index(probe) < steps.index(setup) < steps.index(build)
+    assert steps.index(build) < steps.index(tools) < steps.index(smoke) < steps.index(upload)
+    assert tools["with"]["ref"] == "${{ github.workflow_sha }}", tools
+    for step in (setup, build, tools, smoke, upload):
+        assert step.get("if") == "steps.loadtest_recipe.outputs.present == 'true'", step
+        assert not step.get("continue-on-error"), step
+    assert not job.get("continue-on-error")
+    assert upload["with"]["if-no-files-found"] == "error"
+
+    root = work / "loadtest-source"
+    recipe = root / "packages/envoy/docker/loadtest.Dockerfile"
+    recipe.parent.mkdir(parents=True)
+    assert build["with"]["file"] == "${{ env.LOADTEST_DOCKERFILE }}"
+    output = work / "loadtest-recipe-output"
+    env = dict(os.environ, LOADTEST_DOCKERFILE=job["env"]["LOADTEST_DOCKERFILE"], GITHUB_OUTPUT=str(output))
+    for present in ("false", "true"):
+        if present == "true":
+            recipe.touch()
+        output.unlink(missing_ok=True)
+        subprocess.run(["bash", "-eo", "pipefail", "-c", probe["run"]], cwd=root, env=env, check=True)
+        assert output.read_text() == f"present={present}\n"
+
+
+test_loadtest_recipe()
+print("PASS: the selected checkout controls loadtest, and the workflow revision supplies its smoke test")
+
+
+def test_intake_judge_source():
+    release = yaml.safe_load((workflows / "release.yaml").read_text())
+    job = release["jobs"]["intake_receiver_docker"]
+    steps = job["steps"]
+    checkouts = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+    by_ref = {s["with"]["ref"]: s["with"] for s in checkouts}
+    assert by_ref.keys() == {"${{ env.RELEASE_SHA }}", "${{ github.workflow_sha }}"}, by_ref
+    source, judge = by_ref["${{ env.RELEASE_SHA }}"], by_ref["${{ github.workflow_sha }}"]
+    assert all(s["persist-credentials"] is False for s in (source, judge))
+    assert job["permissions"] == {"contents": "read"}
+    source_root, judge_root = Path(source["path"]), Path(judge["path"])
+    assert not source_root.is_relative_to(judge_root) and not judge_root.is_relative_to(source_root)
+    assert judge["sparse-checkout-cone-mode"] is False
+    assert set(judge["sparse-checkout"].split()) >= {
+        "/.github/ci-tools.yaml",
+        "/.github/scripts/ci-tools.sh",
+        "/packages/envoy/go.mod",
+        "/packages/envoy/go.sum",
+        "/packages/envoy/intake_inventory_test.go",
+        "/packages/envoy/internal/testimage/",
+    }
+    [go] = [s for s in steps if s.get("uses", "").startswith("actions/setup-go@")]
+    assert Path(go["with"]["go-version-file"]) == judge_root / "packages/envoy/go.mod"
+    [check] = [s for s in steps if s.get("name") == "Check the receiver image archive"]
+    assert Path(check["working-directory"]) == judge_root
+    assert "if" not in check and not check.get("continue-on-error")
+    assert "docker run --rm \"$INTAKE_RECEIVER_IMAGE\" --help" in check["run"]
+    smoke, export = [s for s in steps if s.get("uses", "").startswith("docker/build-push-action@")]
+    for build in (smoke, export):
+        assert Path(build["with"]["context"]) == source_root
+        assert Path(build["with"]["file"]) == source_root / "packages/envoy/docker/intake-receiver.Dockerfile"
+    [upload] = [s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")]
+    assert steps.index(smoke) < steps.index(check) < steps.index(export) < steps.index(upload)
+    assert "if" not in upload and not job.get("continue-on-error")
+
+
+test_intake_judge_source()
+print("PASS: the intake judge and its tools come from the workflow revision; both builds use only selected source")
+
+
+def test_worker_notice_source():
+    release = yaml.safe_load((workflows / "release.yaml").read_text())
+    worker = release["jobs"]["worker_image"]
+    test_worker = release["jobs"]["worker_image_test"]
+    steps = worker["steps"]
+    assert test_worker["steps"] == steps
+    checkouts = {s["with"]["ref"]: s["with"] for s in steps if s.get("uses", "").startswith("actions/checkout@")}
+    assert checkouts.keys() == {"${{ github.workflow_sha }}", "${{ env.RELEASE_SHA }}"}, checkouts
+    trusted, source = checkouts["${{ github.workflow_sha }}"], checkouts["${{ env.RELEASE_SHA }}"]
+    assert "path" not in trusted and source["path"] == ".release-source"
+    assert all(job["defaults"]["run"]["working-directory"] == source["path"] for job in (worker, test_worker))
+    assert all(s["persist-credentials"] is False for s in (trusted, source))
+    assert worker["permissions"] == test_worker["permissions"] == {"contents": "read"}
+    [notices] = [s for s in steps if s.get("uses") == "./.github/actions/worker-notice-sources"]
+    [build] = [s for s in steps if s.get("uses", "").startswith("docker/build-push-action@")]
+    assert "if" not in notices and steps.index(notices) < steps.index(build)
+    assert notices["with"]["source-directory"] == build["with"]["context"] == source["path"]
+    assert build["with"]["file"] == ".release-source/packages/daemon/docker/worker.Dockerfile"
+    assert build["with"]["build-contexts"] == "${{ steps.worker_notices.outputs.build-contexts }}"
+
+    action = yaml.safe_load((workflows.parent / "actions/worker-notice-sources/action.yml").read_text())
+    [probe] = [s for s in action["runs"]["steps"] if s.get("id") == "recipe"]
+    [stage] = [s for s in action["runs"]["steps"] if s.get("id") == "stage"]
+    assert stage["if"] == "steps.recipe.outputs.mode == 'staged'" and not stage.get("continue-on-error")
+    assert stage["working-directory"] == "${{ inputs.source-directory }}"
+    assert action["outputs"]["build-contexts"]["value"] == "${{ steps.stage.outputs.build-contexts }}"
+    fixture = work / "worker-source"
+    dockerfile = fixture / "packages/daemon/docker/worker.Dockerfile"
+    dockerfile.parent.mkdir(parents=True)
+    notices_copy = "COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES\n"
+    for name, recipe, want in (
+        ("inline", "FROM scratch AS notices\nRUN assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES\n", "inline"),
+        ("staged", "FROM scratch AS notices\nCOPY --from=worker-notice-sources / /in/\n", "staged"),
+        ("missing-notices", "", None),
+    ):
+        dockerfile.write_text(recipe + (notices_copy if want else "FROM scratch\n"))
+        output = work / f"worker-recipe-{name}"
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", probe["run"]], cwd=fixture,
+                                env=dict(os.environ, GITHUB_OUTPUT=str(output)), capture_output=True, text=True)
+        if want:
+            assert result.returncode == 0 and output.read_text() == f"mode={want}\n", result
+        else:
+            assert result.returncode != 0 and not output.exists(), result
+
+
+test_worker_notice_source()
+print("PASS: the selected worker recipe keeps its notice route, with a separate trusted preparation action")
+
+def test_listener_smoke_source():
+    release = yaml.safe_load((workflows / "release.yaml").read_text())
+    job = release["jobs"]["envoy_image_test"]
+    [test] = [s for s in job["steps"] if s.get("name") == "Container smoke test (testcontainers)"]
+    commands = work / "listener-bin"
+    commands.mkdir()
+    go = commands / "go"
+    go.write_text('#!/bin/sh\nprintf "%s\\n" "$GITHUB_SHA" "$*"\n')
+    go.chmod(0o755)
+    selected, event = "7" * 40, "8" * 40
+    result = subprocess.run(["bash", "-e", "-c", test["run"]], capture_output=True, text=True, check=True,
+                            env=dict(os.environ, RELEASE_SHA=selected, GITHUB_SHA=event,
+                                     PATH=f"{commands}:{os.environ['PATH']}"))
+    assert result.stdout.splitlines() == [selected, "test -tags smoke -v -timeout 5m ./internal/smoke/"], result
+
+
+test_listener_smoke_source()
+print("PASS: the Listener smoke test checks the selected build revision, not the dispatch event revision")
+
+
 
 def publish_steps(name):
     return yaml.safe_load((workflows / name).read_text())["jobs"]["publish"]["steps"]
@@ -459,7 +784,12 @@ esac
 
 def writer_archive():
     """Each Listener arch builds merge-bot-check, and the legion-envoy release publishes and checksums its archive."""
-    job = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]["envoy_image_build"]
+    jobs = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]
+    job = jobs["envoy_image_build"]
+    test_job = jobs["envoy_image_test"]
+    assert job.get("if") == "github.event_name == 'push'", job
+    assert test_job.get("if") == "github.event_name == 'workflow_dispatch'", test_job
+    assert test_job["steps"] == job["steps"], test_job
     rows = job["strategy"]["matrix"]["include"]
     arches = sorted(row["arch"] for row in rows)
     assert arches == ["amd64", "arm64"], arches
@@ -473,7 +803,7 @@ def writer_archive():
     [upload] = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")
                 and "merge-bot-check" in step["with"]["path"]]
     assert upload["with"].get("if-no-files-found") == "error", upload
-    assert "if" not in build and "if" not in upload, (build, upload)
+    assert build.get("if") == upload.get("if") == "github.event_name == 'push'", (build, upload)
     assert steps.index(build) < steps.index(upload)
     listener = publish_steps("release-envoy-listener.yaml")
     [download] = [step for step in listener if step.get("uses", "").startswith("actions/download-artifact@")
