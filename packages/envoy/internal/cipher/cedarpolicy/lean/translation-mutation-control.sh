@@ -1,9 +1,9 @@
 #!/bin/bash
-# INFRA-5873 verify-core, probe 5: the Go-edit control, translation half.
+# The Go-edit control, translation half.
 #
 # The bridge theorem says the translated `scopeCanMatch` returns `canMatch (eqBound s) uid`. For
 # that to be worth anything, a one-token change to the Go must reach the translation and break the
-# proof. This probe measures the first half: each mutation is translated with the same Goose and
+# proof. This control measures the first half: each mutation is translated with the same Goose and
 # its generated module is diffed against the pristine one. A mutation that left the translation
 # unchanged would be invisible to any proof, and is a finding.
 #

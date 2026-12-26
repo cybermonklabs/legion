@@ -41,13 +41,24 @@ than two with an unchecked link between them. Under 4.37.0 one upstream proof sc
 `upstream.patch` repairs that script and nothing else; `upstream-base.sha256` records the bytes it
 was written against and `apply-upstream-patch.sh` refuses to apply to anything else.
 
-`axiom-equality-control.sh` compares the pinned revision unpatched on 4.36.0 with the patched one on
-4.37.0: the whole statement and the transitive axioms of each upstream theorem that
-`CipherProof/Proof/Slice.lean` applies, the two they rest on, and the patched lemma. They differ in
-one line. `Cedar.Thm.asEntityUID_of_uid` rests on `propext` unpatched and on `propext` and
-`Classical.choice` patched. The script fails on any difference that `axiom-equality-expected.txt`
-does not record, and answers unknown, not pass, when a side does not build or a readout is cut short.
-It compares theorems. That no Cedar definition changes rests on the patch, which edits one proof.
+`axiom-equality-control.sh` runs two comparisons, apart, because they answer different questions.
+
+The patch, with the toolchain held fixed: every constant reachable in the imported
+`Cedar.Thm.PolicySlice` environment, by kind, by a hash of its statement, by a hash of its body
+where it has one, and by its transitive axioms. The only difference is that five private
+declarations of `Cedar/Thm/Authorization/Authorizer.lean` are gone — the match compiler's splitter,
+its two sparse-cases helpers and its two equation lemmas, artefacts of the `split` the patch
+removes. No statement, no definition body and no axiom set changes, and `asEntityUID_of_uid` rests
+on `propext` on both sides.
+
+The move to this project's toolchain and batteries: the statements and axioms of the nine theorems
+the proof reaches. Here `asEntityUID_of_uid` gains `Classical.choice`. That belongs to Lean 4.37.0
+with Perennial's batteries and not to the patch, which the first comparison is what shows.
+
+It fails on any difference `axiom-equality-expected.txt` does not record, and answers unknown
+rather than pass when a side does not build or a readout is short. Three faults planted in a
+throwaway copy — a weakened definition, an added hypothesis, a new axiom — must all appear, and a
+run with one recorded line removed must fail.
 
 `translation-mutation-control.sh` asks whether a one-token change to this package's Go reaches the
 translation at all: a proof over a translation that cannot see the change would be worth nothing.
@@ -67,18 +78,63 @@ comment into the generated module, so a translation diff answers "did anything c
 behaviour change". Each edit is applied by exact text match on one occurrence, and the script
 records the edit it made, so a mutation that missed its expression is visible rather than silent.
 
+## What the theorems about the Go are about
+
+A theorem over `Perennial.Code...cedarpolicy.scopeCanMatch` is a theorem about whatever Go the
+generator read, so the Go, the generators and the Lean they wrote are recorded in
+`translation.lock`: a digest for each file of the package, cedar-go's module hash, the packages to
+translate with the filter and the import list for each, and a digest and a `sorry` count for each
+generated file.
+
+`translation-check.py generate` reads that file, runs Goose and proofgen over exactly those
+packages with exactly those filters, and compares every file they write. It measures what it used
+to be told: each generator's revision, dirty flag and Go version come from the binary's own build
+stamp, and cedar-go is resolved by the Go toolchain, in the module, under the one environment
+every call there uses — so a replacement, a version other than the lock's, a checksum other than
+the lock's, or a directory whose bytes hash to something else is a difference, and no cache is
+searched by name. `translation-check.py consumed`, run after the build, compares the generated
+files in the Lake project, and its Lean toolchain and Perennial revision from the Lake manifest,
+so the files Lean read are the recorded ones. A difference prints one line for each; a missing
+input, a failed generator or a missing table answers unknown, which is not a pass.
+
+`translation-controls.py` shows that the check can fail, and for each fault's own reason. The
+unmodified inputs run first and must pass, because a fault that goes red for a neighbour's reason
+shows nothing. Each arm then changes one thing — a digest, a removed row, a removed table, a
+generated file edited or added under the project, the package at a later commit, cedar-go's
+version, its checksum, a replacement of it, a byte of its resolved directory, the recorded Go
+version, the recorded generator revision — and the check must print that arm's lines and no other
+line.
+
+The `imports` list of a package decides which Lean imports the generated module emits. A reference
+whose package that list leaves out has nowhere to resolve, however completely the closure was
+translated, so the list is in the lock beside the filter and not in a script.
+
 ## Rebuilding
 
-Builds run on a build Job, not on a developer box. In the project directory of such a Job:
+`verify.sh` runs everything this project claims, on one tree, in one run: the toolchain from its
+pins, the translation check, the build, the check again over what the build consumed, the
+controls, and the two axiom gates. The runner passes `IN` and `OUT`, the prefixes it stages the
+inputs under and reads the logs back from. `summary.txt` carries each phase and its exit code, a
+digest of every file of the tree, and the count of failures. It exits 0 only when every required
+phase passed and every output a phase must leave is there, and it publishes the logs on every
+path out, a failure included.
+
+By hand, in such a project directory, the same steps are:
 
 ```sh
 lake update
 bash apply-upstream-patch.sh .lake/packages/Cedar/cedar-lean
-lake build CipherProof.Statements.Slice CipherProof.Proof.Slice CipherProof.Check
+python3 translation-check.py generate --module PATH/TO/THE/GO/MODULE --work WORK --install .
+lake build CipherProof.Proof.Bridge CipherProof.Proof.Subset CipherProof.Controls.Instances \
+  CipherProof.Statements.Compile
+python3 translation-check.py consumed --project .
+bash axioms-gate.sh AxiomCheck.lean && bash axioms-gate.sh AxiomCheckBridge.lean
 ```
 
-`CipherProof.Check` prints the transitive axioms of each theorem. Only `propext`,
-`Classical.choice` and `Quot.sound` are permitted; `sorryAx` in that readout is a failure.
+`--install` copies the generated files into the project only when they match the lock, and the
+second call runs over what the build consumed. The gates check that each listed claim is a theorem
+resting on `propext`, `Classical.choice` and `Quot.sound` alone; `sorryAx` is a failure, and a name
+that is missing, listed twice or not a theorem answers unknown rather than passing.
 
 ## What this does not prove
 
