@@ -497,7 +497,7 @@ func TestTheLastToolToCloseRemovesTheQuestionsDirectory(t *testing.T) {
 	f := newFixture(t, "")
 	questionDir := filepath.Join(f.host.StateDir, "answers", "dispatch:m-1")
 	ghHost := ghtool.Host{
-		GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: f.host.StateDir, LeakCheck: ghtool.MachineLeakCheck{},
+		GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: f.host.StateDir,
 		Calls: f.calls, Log: slog.New(slog.DiscardHandler), Now: time.Now,
 		Credential: func(context.Context, string, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
 			return ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{"acme": ghconfig.Render("ghs_x", "implement", time.Now().Add(time.Hour))}}, nil
