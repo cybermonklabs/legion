@@ -321,6 +321,15 @@ var configCheckCases = map[string]configCheckCase{
 		"DISPATCH_GITHUB_READ_BROKER_PROFILE": comparisonTestProfile, "DISPATCH_GITHUB_READ_REPOSITORY": comparisonTestRepo,
 		"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "unused-projection",
 	}},
+
+	workerListenAddr:   {"invalid-worker-address", groupWithout(workerListenerEnv(), workerListenAddr)},
+	workerTLSCertFile:  {"", groupWithout(workerListenerEnv(), workerTLSCertFile)},
+	workerTLSKeyFile:   {"", groupWithout(workerListenerEnv(), workerTLSKeyFile)},
+	workerOIDCIssuer:   {"http://invalid-worker-issuer.example", groupWithout(workerListenerEnv(), workerOIDCIssuer)},
+	workerOIDCAudience: {"", groupWithout(workerListenerEnv(), workerOIDCAudience)},
+	workerNamespace:    {"", groupWithout(workerListenerEnv(), workerNamespace)},
+	workerAccount:      {"", groupWithout(workerListenerEnv(), workerAccount)},
+	workerChatToken:    {"", groupWithout(workerListenerEnv(), workerChatToken)},
 }
 
 func groupWithout(group map[string]string, name string) map[string]string {
@@ -1268,6 +1277,23 @@ func TestConfigCheckPassesAValidEnvironment(t *testing.T) {
 	if code, out, errOut := runReleaseCommand(t, nil, "config", "typo"); code != 2 || !strings.Contains(out+errOut, "Usage:") {
 		t.Errorf("config typo: %d, %q, %q; want usage, exit 2", code, out, errOut)
 	}
+}
+
+func TestConfigCheckWorkerListener(t *testing.T) {
+	t.Parallel()
+	env := workerListenerEnv()
+	requireConfigCheck(t, env, 0, "OK")
+
+	env["DISPATCH_OIDC_ISSUER"] = "https://public-issuer.example"
+	env["DISPATCH_OIDC_AUDIENCE"] = env[workerOIDCAudience]
+	env[workerTLSCertFile] = ""
+	env[workerOIDCIssuer] = "http://invalid-worker-issuer.example"
+	env["DISPATCH_EXCLUSION_ROSTER_READERS"] = "invalid-reader"
+	requireConfigCheck(t, env, 1, workerTLSCertFile+": required", workerOIDCIssuer+": invalid",
+		workerOIDCAudience+": conflict", "DISPATCH_EXCLUSION_ROSTER_READERS: invalid")
+	refusedWith(t, env, workerListenAddr+" requires "+workerTLSCertFile)
+	env["DISPATCH_OIDC_ISSUER"] = ""
+	refusedWith(t, env, "DISPATCH_OIDC_ISSUER is required")
 }
 
 func TestConfigCheckIgnoresAnEmptyRemovedSetting(t *testing.T) {

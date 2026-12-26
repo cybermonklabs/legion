@@ -87,6 +87,8 @@ go_library(
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/going",
+        "//packages/envoy/going/agent",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
@@ -130,6 +132,7 @@ go_library(
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/legionfacts",
+        "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
@@ -194,6 +197,7 @@ go_library(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_pmezard_go_difflib//difflib",
         "@org_golang_x_oauth2//google",
+        "@org_golang_x_sys//unix",
     ],
 )
 
@@ -891,6 +895,26 @@ go_tagged_test(
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
     shard_count = 16,
+    tag = "multiprocess",
+)
+
+# The command bar tests start the real server and its supervised worker.
+# keep
+go_tagged_test(
+    name = "dispatch_bar_multiprocess_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAStuckOrPanickingRunStopsOnlyTheAgent",
+            "TestS7SharedUserCanReadTheServerCanary",
+            "TestStopCancelsAStreamInFlight",
+            "TestTheAgentHoldsNoSecret",
+        ]),
+    ],
+    deadline = 60,
     tag = "multiprocess",
 )
 

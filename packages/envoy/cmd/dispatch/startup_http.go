@@ -266,6 +266,15 @@ func (state *startupState) serve() {
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
 	ciInstance.set(registration.ID)
+	var agent agentShutdown
+	if cfg := boot.WorkerListener; cfg.address != "" {
+		privateListener, err := cfg.listen(background)
+		if err != nil {
+			slog.Error("dispatch: start the private worker endpoint", "error", err)
+			exitAfterIntakes()
+		}
+		agent = privateListener
+	}
 	state.startEmbeddingQueue()
 	go processes.RunPrune(ctx, database.Pool, leases.registryPrune)
 	if !boot.MigrateStep {
@@ -274,6 +283,10 @@ func (state *startupState) serve() {
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
 		if !state.gate.openAfterRegistration(ctx, handler) {
+			if agent != nil {
+				c := clock.Real()
+				agent.Close(c, c.Now().Add(stopGrace-shutdownExitReserve))
+			}
 			exitAfterIntakes()
 		}
 		slog.Info("dispatch: readiness gate opened")
@@ -295,6 +308,9 @@ func (state *startupState) serve() {
 		issueLeases: leases.issueAskRepair, retry: boot.BootRepairRetry, repairParentStatuses: boot.MigrateStep,
 	})
 	close(serving)
+	if agent == nil && boot.TestHooksEnabled && state.env.get("DISPATCH_TEST_AGENT_HOOKS") == "1" {
+		agent = state.startPanelAgentFixture(background)
+	}
 	deferredIndexesDone := make(chan struct{})
 	if boot.MigrateStep {
 		close(deferredIndexesDone)
@@ -326,7 +342,7 @@ func (state *startupState) serve() {
 		state.serveErr = startServing(cancel, state.server, state.listener)
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), agent)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

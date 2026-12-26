@@ -74,6 +74,9 @@ type Config struct {
 	// Quotas is each deployment's tokens-per-minute quota, by the deployment's name
 	// (DISPATCH_MODEL_DEPLOYMENT_QUOTAS).
 	Quotas map[string]int
+	// ServerShares reserves part of an exact deployment's quota for its local worker.
+	// Its value is the allowance for all server callers together.
+	ServerShares map[Deployment]int
 	// Now replaces time.Now.
 	Now func() time.Time
 	// Sleep waits d, or until ctx is done, which it answers with ctx's error; nil uses the
@@ -84,9 +87,10 @@ type Config struct {
 // Pacer holds the process's limiter of each deployment its callers joined. Build one at boot
 // and hand it to every caller of a model, so callers of one deployment share its limiter.
 type Pacer struct {
-	quotas map[string]int
-	now    func() time.Time
-	sleep  func(context.Context, time.Duration) error
+	quotas       map[string]int
+	serverShares map[Deployment]int
+	now          func() time.Time
+	sleep        func(context.Context, time.Duration) error
 
 	// mu guards every limiter of the pacer, the deployments' and the callers' ceilings, and the
 	// line of calls waiting on each.
@@ -110,7 +114,7 @@ func (d *deployment) tokensPerMinute() int {
 
 // New builds a Pacer that holds no deployment yet.
 func New(cfg Config) *Pacer {
-	p := &Pacer{quotas: cfg.Quotas, now: cfg.Now, sleep: cfg.Sleep, deployments: map[Deployment]*deployment{}}
+	p := &Pacer{quotas: cfg.Quotas, serverShares: cfg.ServerShares, now: cfg.Now, sleep: cfg.Sleep, deployments: map[Deployment]*deployment{}}
 	if p.now == nil {
 		p.now = time.Now
 	}
@@ -146,7 +150,7 @@ func (p *Pacer) Join(share Share) *Caller {
 	now := p.now()
 	d := p.deployments[share.Deployment]
 	if d == nil {
-		d = &deployment{quota: p.quotas[share.Deployment.Name]}
+		d = &deployment{quota: cmp.Or(p.serverShares[share.Deployment], p.quotas[share.Deployment.Name])}
 		p.deployments[share.Deployment] = d
 	}
 	d.ceiling = max(d.ceiling, share.TokensPerMinute)

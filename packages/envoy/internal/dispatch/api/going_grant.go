@@ -253,6 +253,13 @@ func goingBarCaller(actor model.Actor, human bool, run string) resolvedCaller {
 	return resolvedCaller{actor: actor, human: human}
 }
 
+func goingReadCaller(caller resolvedCaller) resolvedCaller {
+	if caller.actor.Credential == personCredential {
+		caller.actor.Act = nil
+	}
+	return caller
+}
+
 func goingBarAct(credential *model.Credential, run string) *model.ActorAct {
 	act := &model.ActorAct{Agent: model.ActAgentCommandBar, Run: run}
 	if credential != nil {

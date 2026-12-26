@@ -44,8 +44,10 @@ var forcedToolUseRefused = []string{
 }
 
 type Endpoint struct {
-	Kind       Kind
-	BaseURL    string
+	Kind    Kind
+	BaseURL string
+	// Transport, when set, carries requests to BaseURL instead of using http.DefaultTransport.
+	Transport  http.RoundTripper
 	Query      url.Values
 	Deployment string
 	Token      func(context.Context) (string, error)

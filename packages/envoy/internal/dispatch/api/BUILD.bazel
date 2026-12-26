@@ -169,6 +169,7 @@ _TEST_MEMBERSHIP = {
         "norace_counted",
         "pg_stat",
         "source_guards",
+        "worker_authority",
     ]
 }
 
@@ -196,7 +197,8 @@ go_test(
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
             _TEST_MEMBERSHIP["append_cost"] +
-            _TEST_MEMBERSHIP["board_telemetry"],
+            _TEST_MEMBERSHIP["board_telemetry"] +
+            _TEST_MEMBERSHIP["worker_authority"],
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
@@ -270,6 +272,7 @@ go_test(
         "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
+        "//packages/envoy/going/agent",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/bodybudget",
@@ -496,6 +499,23 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
+    services = ["postgres"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_worker_authority_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["worker_authority"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 60,
     services = ["postgres"],
     shared = True,
     tags = _API_PART_TAGS,

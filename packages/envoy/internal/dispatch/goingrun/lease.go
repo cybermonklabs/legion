@@ -305,6 +305,9 @@ type NewStep struct {
 	Frames []Frame
 	// PrepareFrames can edit frames under the same lease and transaction as the step.
 	PrepareFrames func(context.Context, pgx.Tx, []Frame) error
+	// Confirm runs under the lease lock, before anything of the step is written: where a caller
+	// rechecks an authority that must hold at the moment of publication, not merely before it.
+	Confirm func(context.Context, pgx.Tx) error
 }
 
 // Step persists the step and its frames atomically. A retry of a saved step returns the latest
@@ -323,6 +326,11 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 	defer tx.Rollback(ctx)
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return 0, err
+	}
+	if step.Confirm != nil {
+		if err := step.Confirm(ctx, tx); err != nil {
+			return 0, err
+		}
 	}
 	tag, err := tx.Exec(ctx, `
 		with saved as (
@@ -355,8 +363,8 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 }
 
 // Append saves frames without a step, for example the start of a tool call. It uses the same
-// lease check and sequence as Step.
-func Append(ctx context.Context, pool *store.Pool, id, token string, frames []Frame) (int64, error) {
+// lease check, confirmation and sequence as Step.
+func Append(ctx context.Context, pool *store.Pool, id, token string, frames []Frame, confirm func(context.Context, pgx.Tx) error) (int64, error) {
 	if err := validateWorkerFrames(frames); err != nil {
 		return 0, err
 	}
@@ -367,6 +375,11 @@ func Append(ctx context.Context, pool *store.Pool, id, token string, frames []Fr
 	defer tx.Rollback(ctx)
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return 0, err
+	}
+	if confirm != nil {
+		if err := confirm(ctx, tx); err != nil {
+			return 0, err
+		}
 	}
 	sequence, err := appendFrames(ctx, tx, id, frames)
 	if err != nil {

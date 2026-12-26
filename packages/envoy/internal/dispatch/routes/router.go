@@ -721,7 +721,7 @@ func signInUnconfigured(w http.ResponseWriter) {
 	writeCodeError(w, http.StatusServiceUnavailable, "Google sign-in is not configured on this server (DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET, one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN)", "SIGNIN_UNCONFIGURED")
 }
 
-var serverRoots = []string{"/api", "/v1", "/auth", "/ws", "/healthz"}
+var serverRoots = []string{"/api", "/v1", "/auth", "/ws", "/healthz", "/agent/v1"}
 
 const unmatchedRoute = "unmatched"
 

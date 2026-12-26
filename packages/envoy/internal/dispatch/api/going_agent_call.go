@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"runtime/debug"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,31 +18,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
+func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
 	if refusal := goingRunID(request.Run, request.LeaseToken); refusal != nil {
-		return answer, refusal
+		return agentwire.CallAnswer{}, refusal
 	}
 	select {
 	case a.slots <- struct{}{}:
 		defer func() { <-a.slots }()
 	case <-ctx.Done():
-		return answer, goingAgentRefusal(agentwire.CodeCallFailed, "the agent stopped waiting for a call slot")
+		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallFailed, "the agent stopped waiting for a call slot")
 	}
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			a.s.log().Error("dispatch: command-bar call panicked", "run", request.Run, "kind", request.Kind, "stack", string(debug.Stack()))
-			answer = agentwire.CallAnswer{}
-			refusal = goingAgentRefusal(agentwire.CodeCallPanicked, "the server recovered a panic while running the call")
-		}
-	}()
 	ctx, cancel := context.WithTimeout(ctx, goingCallTime)
 	defer cancel()
 	woken, unregister := a.s.goingRunEvents.wait(request.Run)
 	defer unregister()
 	caller, refusal := a.authorizeCall(ctx, request)
 	if refusal != nil {
-		return answer, refusal
+		return agentwire.CallAnswer{}, refusal
 	}
+	var answer agentwire.CallAnswer
 	switch request.Kind {
 	case agentwire.KindDecision:
 		var approved bool
@@ -58,6 +51,17 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller)
+	case agentwire.KindReadType:
+		var err error
+		answer, err = a.s.goingReadType(ctx, caller.actor, request.Arguments)
+		if err != nil {
+			var invalid GoingArgumentError
+			if errors.As(err, &invalid) {
+				refusal = goingAgentRefusal(agentwire.CodeBadRequest, "%s", invalid.Error())
+			} else {
+				refusal = goingAgentFailed(agentwire.CallCall, err)
+			}
+		}
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
 	case agentwire.KindPlan:
@@ -185,68 +189,79 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 	if request.Row != nil || goingWriteTool(request.Tool) {
 		return a.callApprovedRow(ctx, request, caller)
 	}
-	path, refusal := a.readPath(ctx, request)
+	route, refusal := a.readRoute(ctx, request)
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
-	answer := a.serveRead(ctx, caller, path)
+	answer := a.serveRead(ctx, caller, route)
+	if a.private != nil && answer.Status == http.StatusOK {
+		a.recordReleasedSource(ctx, request.Run, request.Tool, route.path, request.Arguments)
+	}
 	if request.Tool == agentwire.ReadRoster {
-		answer, err := a.s.goingRosterTold(ctx, caller.actor, answer)
+		answer, err := a.s.goingRosterTold(ctx, goingReadCaller(caller).actor, answer)
 		return answer, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	return answer, nil
 }
 
-func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequest) (string, *agentwire.Error) {
-	var path string
+type agentReadRoute struct {
+	path    string
+	issue   string
+	project string
+}
+
+func (a *AgentListener) readRoute(ctx context.Context, request agentwire.CallRequest) (agentReadRoute, *agentwire.Error) {
+	var route agentReadRoute
 	switch request.Tool {
 	case "dispatch_whoami":
-		path = "/api/v1/whoami"
+		route.path = "/api/v1/whoami"
 	case "dispatch_limits":
-		path = "/api/v1/limits"
+		route.path = "/api/v1/limits"
 	case "dispatch_priorities":
-		path = "/api/v2/priorities"
+		route.path = "/api/v2/priorities"
 	case agentwire.ReadRoster:
-		path = "/api/v1/agents"
+		route.path = "/api/v1/agents"
 	case agentwire.ReadProgress, agentwire.ReadArchitecture:
 		var args goingrun.Context
 		if len(request.Arguments) != 0 && json.Unmarshal(request.Arguments, &args) != nil {
-			return "", goingAgentRefusal(agentwire.CodeBadRequest, "a read's arguments must be a JSON object")
+			return agentReadRoute{}, goingAgentRefusal(agentwire.CodeBadRequest, "a read's arguments must be a JSON object")
 		}
 		if err := a.s.goingPageArguments(ctx, request.Run, request.Tool, &args); err != nil {
-			return "", goingWorkerError(agentwire.CallCall, request.Run, err)
+			return agentReadRoute{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		switch {
 		case request.Tool == agentwire.ReadProgress && text.IsIssueKey(args.Issue):
-			path = "/api/v2/issues/" + url.PathEscape(args.Issue)
+			route.issue = args.Issue
+			route.path = "/api/v2/issues/" + url.PathEscape(route.issue)
 		case args.Issue == "" && projectKeyPattern.MatchString(args.Project):
+			route.project = args.Project
 			suffix := "/issues"
 			if request.Tool == agentwire.ReadArchitecture {
 				suffix = "/architecture"
 			}
-			path = "/api/v2/projects/" + url.PathEscape(args.Project) + suffix
+			route.path = "/api/v2/projects/" + url.PathEscape(route.project) + suffix
 		default:
-			return "", goingAgentRefusal(agentwire.CodeBadRequest, "name an issue or project this read can use")
+			return agentReadRoute{}, goingAgentRefusal(agentwire.CodeBadRequest, "name an issue or project this read can use")
 		}
 	default:
-		return "", goingAgentRefusal(agentwire.CodeUnknownTool, "%q is no read tool of this server", request.Tool)
+		return agentReadRoute{}, goingAgentRefusal(agentwire.CodeUnknownTool, "%q is no read tool of this server", request.Tool)
 	}
-	return path, nil
+	return route, nil
 }
 
 func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCaller, run, tool string, args json.RawMessage, saved []byte, checked map[string]bool) *agentwire.Error {
 	req := agentwire.CallRequest{Run: run, Tool: tool, Arguments: args}
-	path, refusal := a.readPath(ctx, req)
+	route, refusal := a.readRoute(ctx, req)
 	if refusal != nil {
 		if refusal.Code != agentwire.CodeBadRequest && refusal.Code != agentwire.CodeUnknownTool {
 			return refusal
 		}
 		return goingAgentRefusal(agentwire.CodeCallRefused, "saved evidence has no currently supported read source")
 	}
-	if tool != agentwire.ReadRoster && checked[path] {
+	if tool != agentwire.ReadRoster && checked[route.path] {
 		return nil
 	}
-	answer := a.serveRead(ctx, caller, path)
+	answer := a.serveRead(ctx, caller, route)
 	if err := ctx.Err(); err != nil {
 		return goingAgentFailed(agentwire.CallCall, err)
 	}
@@ -257,7 +272,7 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 		return goingAgentRefusal(agentwire.CodeCallRefused, "a saved evidence source is no longer readable")
 	}
 	if tool == agentwire.ReadRoster {
-		answer, err := a.s.goingRosterTold(ctx, caller.actor, answer)
+		answer, err := a.s.goingRosterTold(ctx, goingReadCaller(caller).actor, answer)
 		if err != nil {
 			return goingAgentFailed(agentwire.CallCall, err)
 		}
@@ -266,18 +281,55 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 		}
 		return nil
 	}
-	checked[path] = true
+	checked[route.path] = true
 	return nil
 }
 
-func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, path string) agentwire.CallAnswer {
+func (a *AgentListener) readableProject(ctx context.Context, caller resolvedCaller, route agentReadRoute) (string, int) {
+	project := route.project
+	if route.issue != "" {
+		err := a.s.deps.Store.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, route.issue).Scan(&project)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", http.StatusNotFound
+		}
+		if err != nil {
+			return "", http.StatusInternalServerError
+		}
+	}
+	if project != "" {
+		viewer, err := a.s.viewerOf(ctx, caller.actor)
+		if err != nil {
+			return "", http.StatusInternalServerError
+		}
+		if !viewerReads(viewer, project) {
+			return "", http.StatusNotFound
+		}
+	}
+	return project, http.StatusOK
+}
+
+func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, route agentReadRoute) agentwire.CallAnswer {
+	caller = goingReadCaller(caller)
+	project, status := a.readableProject(ctx, caller, route)
+	if status != http.StatusOK {
+		return agentwire.CallAnswer{Status: status}
+	}
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+route.path, nil)
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	a.s.agentReads.ServeHTTP(out, req)
+	if project != "" && out.status == http.StatusOK {
+		current, status := a.readableProject(ctx, caller, route)
+		if status != http.StatusOK {
+			return agentwire.CallAnswer{Status: status}
+		}
+		if current != project {
+			return agentwire.CallAnswer{Status: http.StatusNotFound}
+		}
+	}
 	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut,
 		ContentType: out.header.Get("Content-Type"), ETag: out.header.Get("ETag")}
 }

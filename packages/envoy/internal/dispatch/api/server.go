@@ -5,11 +5,13 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -1138,6 +1140,7 @@ func (s *server) background() Background {
 	return Background{
 		Wait:                      s.waitBackground,
 		ListenAgent:               s.listenAgentAtItsDirectory,
+		ListenWorkerTLS:           s.listenWorkerTLS,
 		ArmExit:                   s.natsExit.arm,
 		SettleDeliveries:          s.settleOwedDeliveries,
 		EventHead:                 s.eventFeedHead,
@@ -1160,8 +1163,10 @@ func (s *server) background() Background {
 type Background struct {
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
-	// ListenAgent binds the private socket the worker supervisor uses.
+	// ListenAgent binds a Unix socket for local protocol and supervisor tests.
 	ListenAgent func(runtime string) (*AgentListener, error)
+	// ListenWorkerTLS serves agent/v1 on a separate listener, never on the public HTTP mux.
+	ListenWorkerTLS func(net.Listener, tls.Certificate, WorkerTLSConfig) (*AgentListener, error)
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
 	// Call it once, before draining HTTP.
 	ArmExit func(time.Time)

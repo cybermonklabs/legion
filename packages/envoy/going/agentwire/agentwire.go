@@ -14,6 +14,7 @@ const SecretSize = 32
 const (
 	CallHello  = "hello"
 	CallClaim  = "claim"
+	CallChat   = "chat"
 	CallRenew  = "renew"
 	CallStep   = "step"
 	CallFrames = "frames"
@@ -28,7 +29,10 @@ const (
 )
 
 const (
-	KindRoute    = "route"
+	KindRoute = "route"
+	// KindReadType describes an installed type, not its records. CallRequest.Arguments
+	// names one type as {"type":"…"}; an unknown type returns only the installed type names.
+	KindReadType = "read_type"
 	KindGitHub   = "github"
 	KindWeb      = "web"
 	KindPlan     = "plan"
@@ -139,7 +143,7 @@ const MaxRequestLimit = stepRequestLimit
 
 func RequestLimit(call string) int {
 	switch call {
-	case CallHello:
+	case CallHello, CallChat:
 		return helloRequestLimit
 	case CallClaim:
 		return claimRequestLimit
@@ -233,6 +237,11 @@ type HelloAnswer struct {
 	Freed int `json:"freed"`
 }
 
+// ChatAnswer contains only the worker's scoped gateway credential.
+type ChatAnswer struct {
+	Token string `json:"token"`
+}
+
 type ClaimRequest struct {
 	Instance string `json:"instance"`
 }
@@ -281,6 +290,7 @@ type Turn struct {
 	Run   string   `json:"run"`
 	Words string   `json:"words"`
 	Notes []string `json:"notes"`
+	Issue string   `json:"issue,omitempty"`
 }
 
 type SavedStep struct {
