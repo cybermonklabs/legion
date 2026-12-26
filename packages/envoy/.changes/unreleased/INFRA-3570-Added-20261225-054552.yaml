@@ -31,8 +31,9 @@ body: >-
   the pull request identity if the launch names a pull request. Dispatch can accept a task report
   before attribution if it can confirm both original IDs. A submission whose IDs Dispatch cannot
   confirm stays pending for retry with HTTP 503 `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`.
-  After a rename, observations with the same IDs count as one pull request. It credits delivery
-  only if the merge evidence agrees.
+  After a rename, observations with the same IDs count as one pull request. A closed observation
+  from before the merge is compatible with a pull that reopened and merged. A later closure or
+  conflicting merge commits leave delivery pending.
   A report accepted by an earlier Dispatch build can use a refreshed pull request when exactly
   one attributed row matches its repository and pull request number and holds both IDs.
   An incomplete GitHub observation preserves a stored pair when its pull ID identifies the same

@@ -146,6 +146,7 @@ type TaskPull struct {
 	pendingJoiner   string
 	repositoryID    int64
 	pullRequestID   int64
+	eventAt         *time.Time
 }
 
 func (p TaskPull) DeliveryMerge() string {
@@ -508,13 +509,13 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		       array(select c.receipt_id::text from workflow_task_carried_heads c
 		             where c.issue_key = h.issue_key and c.repository = lower(h.repo) and c.pull_request = h.number
 		               and c.base_ref = h.base_ref and c.head_sha = h.head_sha),
-		       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0)
+		       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0), h.event_at
 		from pull_request_heads h `+store.PullRequestDefaultBranchJoins+`
 		`+store.PullRequestMergeTargetJoin+`
 		where h.issue_key = $1 and h.attribution_complete order by h.repo, h.number`, func(row pgx.Rows) error {
 		var p TaskPull
 		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
-			&p.joinedMerge, &p.pendingJoiner, &p.carriedReceipts, &p.repositoryID, &p.pullRequestID); err != nil {
+			&p.joinedMerge, &p.pendingJoiner, &p.carriedReceipts, &p.repositoryID, &p.pullRequestID, &p.eventAt); err != nil {
 			return err
 		}
 		w.PullRequests = append(w.PullRequests, p)
@@ -701,7 +702,8 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 		}
 	}
 	var match, delivered *TaskPull
-	var finalState, mergeCommit string
+	var firstMergeEvent, lastCloseEvent *time.Time
+	var mergeCommit string
 	for i := range w.PullRequests {
 		pull := &w.PullRequests[i]
 		if pull.repositoryID != attempt.pullRepositoryID || pull.pullRequestID != attempt.pullRequestID {
@@ -711,18 +713,23 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 		if !pending && merge != "" {
 			return pull
 		}
-		// A rename can leave an older open observation beside the final state.
-		if pending && (pull.State == "closed" || pull.State == "merged") {
-			if finalState != "" && finalState != pull.State {
+		if pending && pull.eventAt != nil {
+			switch pull.State {
+			case "closed":
+				if lastCloseEvent == nil || pull.eventAt.After(*lastCloseEvent) {
+					lastCloseEvent = pull.eventAt
+				}
+			case "merged":
+				if firstMergeEvent == nil || pull.eventAt.Before(*firstMergeEvent) {
+					firstMergeEvent = pull.eventAt
+				}
+			}
+		}
+		if pending && pull.State == "merged" && pull.Merge != "" {
+			if mergeCommit != "" && mergeCommit != pull.Merge {
 				return nil
 			}
-			finalState = pull.State
-			if pull.State == "merged" && pull.Merge != "" {
-				if mergeCommit != "" && mergeCommit != pull.Merge {
-					return nil
-				}
-				mergeCommit = pull.Merge
-			}
+			mergeCommit = pull.Merge
 		}
 		if merge != "" {
 			if delivered != nil && delivered.DeliveryMerge() != merge {
@@ -733,6 +740,10 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 			}
 		}
 		match = pull
+	}
+	// A renamed pull can reopen after closing, but a later observation cannot undo a merge.
+	if firstMergeEvent != nil && lastCloseEvent != nil && lastCloseEvent.After(*firstMergeEvent) {
+		return nil
 	}
 	if delivered != nil {
 		return delivered
