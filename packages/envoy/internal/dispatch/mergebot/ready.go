@@ -29,6 +29,7 @@ type IssueResults struct {
 	UnreadableCIRepo   []UnreadableCIRepo
 	RecordUndecided    []string
 	RecordKeys         []string
+	CI                 *OwnCI
 }
 
 type StaleHead struct {
@@ -54,6 +55,10 @@ type Readiness struct {
 // The first fact that does not hold is the answer's code:
 //
 //   - The repository's default branch was read (LeftOutFactDefaultBranch).
+//   - Its head branch is in the repository, not in a fork (LeftOutFromFork): the bot stages a
+//     fork's code under no tester. GitHub's isCrossRepository says so; a pull request whose fork
+//     fact no read or event has given counts as in the repository, and it cannot be ready: an
+//     approval counts only where a reconcile read returned it, and that read records the fact.
 //   - Its tree has not turned it back into a draft (LeftOutDraft), and the window frees it at this
 //     pass (admission.Kind is mergewindow.Free): those two are the explicit holds, and the bot
 //     keeps no store of holds of its own. A head the window holds is
@@ -93,6 +98,10 @@ type Readiness struct {
 //     it no more. A newer run of its name by another App hides no run of that App: the CI record
 //     keeps the newest run of each check name per App (cistore.State.ChecksByApp), and the
 //     window's view of the head carries them (mergewindow.PullRequest.CheckRuns).
+//   - The fact on its own ci, where one was read (IssueResults.CI, R16): the newest pull_request
+//     run of ci.yaml at the head passed, or, while main's rules do not require ci, stopped at its
+//     limit (LeftOutCheckNotPassed with ci in Check otherwise; LeftOutFactOwnCI where the fact is
+//     unread).
 //   - Where the bot reads a Legion pull request's design gate, it must read open (LeftOutDesignGateNotOpen).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults).
 //     Its own acceptance passed and, for a Legion pull request, each planned owner acceptance
@@ -117,6 +126,9 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 	}
 	approvalRules := required
 	headChecks := mergewindow.RequiredHeadChecks(required)
+	if pr.CrossRepository {
+		return Readiness{Reason: LeftOutFromFork}
+	}
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}
@@ -162,6 +174,13 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 	if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, headChecks, apps); failed {
 		return notPassed(name)
 	}
+	if r, refused := ownCIReadiness(results.CI, slices.Contains(required, CICheck)); refused {
+		return r
+	}
+	return issueReadiness(results)
+}
+
+func issueReadiness(results IssueResults) Readiness {
 	if results.DesignGateNotOpen {
 		return Readiness{Reason: LeftOutDesignGateNotOpen}
 	}

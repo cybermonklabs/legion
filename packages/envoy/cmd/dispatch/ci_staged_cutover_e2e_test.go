@@ -16,6 +16,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -207,7 +209,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	if _, err := s.lane.js.UpdateStream(&config); err != nil {
 		t.Fatalf("shorten the legacy CI bucket's MaxAge: %v", err)
 	}
-	legacy := listenertest.OpenCIStore(t, conn, cistore.WithTTL(ttl))
+	legacy := listenertest.OpenCIStore(t, conn, cistore.WithTTL(ttl), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	bucket := ciStateBucket(t, s.natsURL)
 	process := s.start("keyless login")
 	bootReadsAwaitBound(t, s.lane.js, s.database.Pool)

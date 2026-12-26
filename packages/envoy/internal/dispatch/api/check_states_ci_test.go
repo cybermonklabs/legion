@@ -1199,7 +1199,7 @@ func newListenerCIRigOf(t *testing.T, verify bool) *listenerCIRig {
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
 	testcleanup.Add(t, conn.Close)
-	store, err := cistore.Open(t.Context(), bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(ttl), cistore.WithVerify(verify))
+	store, err := cistore.Open(t.Context(), bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(ttl), cistore.WithVerify(verify), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -1218,7 +1218,7 @@ func (r *listenerCIRig) open(conn *natsgo.Conn) *cistore.Reader {
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	reader, err := cistore.OpenReader(conn, js, cistore.WithSettlerLookup())
+	reader, err := cistore.OpenReader(conn, js, cistore.WithSettlerLookup(), cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real())))
 	if err != nil {
 		r.t.Fatalf("open the settler's CI reader: %v", err)
 	}
@@ -2276,7 +2276,7 @@ func (r *checkStatesRig) reconciler(t *testing.T, client *githubapp.Client, wrap
 	return &cireconcile.Reconciler{
 		Pool: r.database.Pool, GitHub: client,
 		Open: func() (cireconcile.Writer, error) {
-			writer, err := cistore.OpenWriter(r.listener.conn, js, logger, requests)
+			writer, err := cistore.OpenWriter(r.listener.conn, js, logger, requests, cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 			if err != nil {
 				return nil, err
 			}
@@ -2308,7 +2308,7 @@ func (r *listenerCIRig) writer() *cistore.Writer {
 	logger := logging.New("reconcile")
 	requests := cistore.NewVerifyWatch(logger)
 	testcleanup.Add(r.t, func() { requests.End(testwait.Context(r.t)) })
-	writer, err := cistore.OpenWriter(r.conn, js, logger, requests)
+	writer, err := cistore.OpenWriter(r.conn, js, logger, requests, cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real())))
 	if err != nil {
 		r.t.Fatalf("open the reconcile's writer: %v", err)
 	}

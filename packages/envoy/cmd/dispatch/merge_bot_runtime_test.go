@@ -69,7 +69,7 @@ var runtimeControls = map[string]runtimeControl{
 		{runtimeBot + "bot.go", "if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep(", "if (mode == ModeStage || finishesLanding(mode) || mode == ModePrint) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep("},
 		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) && mode != ModePrint {"},
 	}},
-	"wrong-staging-ref": {"refs", "", "server", []runtimeMutation{{runtimeBot + "staging.go", `fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+1)`, `fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+2)`}}},
+	"wrong-staging-ref": {"refs", "", "server", []runtimeMutation{{runtimeBot + "staging.go", `conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+1)`, `conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+2)`}}},
 	"results-any-app": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "if name, ok := wanted[run.Name]; ok {",
 		"if name, ok := wanted[run.Name]; ok {\n\t\t\tapps := map[string]int64{}\n\t\t\tmaps.Copy(apps, ciMap.Apps)\n\t\t\tapps[name] = run.AppID\n\t\t\tciMap.Apps = apps"}}},
 	"results-no-map": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "ciSelectRecorded(recorded, ciMaps[refs.RepoKey(head.Repo)], asked",

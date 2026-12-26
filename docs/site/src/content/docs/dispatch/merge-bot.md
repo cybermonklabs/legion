@@ -136,6 +136,15 @@ window keep the newest run of each name per App, so a newer run from another App
 When no rule pins the check, every producer must succeed: the newest run from each App and each
 commit status.
 
+The bot takes only a pull request whose head branch is in the repository. A pull request from a
+fork stays out of every group, in every mode and under either tester, as `from_fork`: the bot
+stages no code from a fork. In land mode it stays `from_fork` for a layer of a stack, in place of
+`stack_not_proven`. The fact is GitHub's `isCrossRepository`, from the window's reconcile read or
+a `pull_request` event's head repository. A staging in flight that holds such a pull request ends
+as `not_ready` before it builds or pushes again. In stage and land mode the bot records one
+`from_fork` departure for each head of such a pull request, naming the group that left it out,
+and tells its issue, where it has one.
+
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as
 `required_approving_review_count` requires, by distinct reviewers, and, under
@@ -326,7 +335,13 @@ the merge base.
 
 The bot writes each numbered push intent before sending it. A contents-write installation token
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
-rows. The ref is `automation/merge-bot/<lowercase UUIDv7>/<positive push number>`. On a send, the
+rows. The ref is `<prefix><lowercase UUIDv7>/<positive push number>`, numbered from 1, with one
+prefix for each tester: `automation/merge-bot/` for the GitHub tester and
+`automation/merge-bot-build/` for the build-service tester. The shadow's prefix is
+`automation/merge-bot-shadow/`. A restart or a retry pushes the same commit to the next number
+under the same prefix. No ref is the bare `<prefix><UUIDv7>`, which Git cannot hold beside the
+numbered refs. Only the GitHub tester's prefix is under the push trigger of `ci.yaml`, so only its
+push starts a run of GitHub Actions. On a send, the
 worker rebuilds the chain and refuses to push if it no longer matches the persisted staging SHA.
 Its create-only push accepts a retry only when the remote ref already points at that exact SHA.
 The worker does not consult the CI workflow-dispatch journal to recover a staging push.
@@ -977,12 +992,13 @@ retains the collected evidence, including an unsuccessful check.
   must require the check from App 5341305.
   The `pull_request` rule must require code-owner review in either case.
   `require_code_owner_review: false` fails; a missing setting gives UNKNOWN.
-  The check also requires that only the repository Admin role can bypass the ruleset, through a
-  pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,
-  no `merge_queue` or `workflows` rule, and no required status checks from classic branch
-  protection. It verifies `ci.yaml` on `main` by its Git blob hash. The workflow must trigger on
-  pull requests and on pushes to `automation/merge-bot/**` alone, and `ci` must be its one job,
-  since GitHub lists a skipped job in a run and the bot judges a staging run only when it lists
+  The check also requires that the ruleset's bypass list hold exactly one entry, the repository
+  Admin role in bypass mode `always`. It checks for linear history and squash-only merges, no
+  strict up-to-date policy, no `merge_queue` or `workflows` rule, and no required status checks
+  from classic branch protection. It verifies `ci.yaml` on `main` by its Git blob hash. The
+  workflow must trigger on pull requests and on pushes to `automation/merge-bot/**` alone, and
+  `ci` must be its one job, since GitHub lists a skipped job in a run and the bot judges a staging
+  run only when it lists
   `ci` alone. The current workflow runs `ci` on every staging push and on pull requests that are
   not drafts. A draft's skipped `ci` job carries no check named `ci`, since GitHub evaluates the
   job's name expression only when the job runs. The check refuses a `ci` job that could pass a

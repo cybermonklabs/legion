@@ -1797,7 +1797,12 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 			next.Concluded = run.concludedRun()
 		case observation.CheckRunID == uint64(current.CheckRunID):
 			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, current.Status) {
-				return false
+				if current.AppID != "" || observation.AppID == "" {
+					return false
+				}
+				current.AppID = observation.AppID
+				st.Checks[key] = current
+				return true
 			}
 			next.Concluded = current.Concluded
 		case concludes(current):
@@ -1850,9 +1855,9 @@ func (st *State) keepRun(key string, run Check) bool {
 		kept := held
 		if observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) {
 			kept = run
-			kept.AppID = cmp.Or(run.AppID, held.AppID)
 			kept.RunAttempt = cmp.Or(run.RunAttempt, held.RunAttempt)
 		}
+		kept.AppID = cmp.Or(kept.AppID, run.AppID, held.AppID)
 		kept.MergeWindow, kept.MergeBot = run.MergeWindow || held.MergeWindow, run.MergeBot || held.MergeBot
 		if kept == held {
 			return false
