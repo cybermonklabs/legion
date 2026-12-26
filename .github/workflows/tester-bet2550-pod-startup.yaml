@@ -1,0 +1,341 @@
+name: BET-2550 pod startup proofs
+run-name: BET-2550 pod startup driver 74ad6599 image 12fbbbdb · ${{ github.run_id }}
+on:
+  push:
+    branches: ['legion/BET-2550.pod-startup-74ad6599']
+
+permissions:
+  contents: read
+
+env:
+  DRIVER_SOURCE: '74ad6599a0fadc7be3ac61e55f79729c99f6226b'
+  CHECKOUT_SOURCE: '74ad6599a0fadc7be3ac61e55f79729c99f6226b'
+  DRIVER_TREE: 'a2f0819f277ce049980c623b67b9cdb84f0ee2c3'
+  IMAGE_SOURCE: '12fbbbdbca6dc8e5a20c06137bea48eba026a485'
+  IMAGE_TREE: 'b1a8e37cc2527e000c15d7d56fa6c77287367fc8'
+  FIXTURE_SOURCE: 'a98206899c9702bb36ccf9bd8b3b70f7b1c916ac'
+  LEGION_E2E_IMAGE: 'ghcr.io/cybermonklabs/legion-worker@sha256:f4d6ce93b8eadede265421f14d1db22a031c543a6eb93327a2c8c277fcabc2e5'
+  BUILDER_RUN_ID: '51930626614'
+  BUILDER_RUN_ATTEMPT: '1'
+  PUBLISHER_RUN_ID: '51932381845'
+  PUBLISHER_RUN_ATTEMPT: '1'
+  WORKFLOW_PATH: '.github/workflows/tester-bet2550-pod-startup.yaml'
+
+jobs:
+  first_message:
+    name: first-message-pod-kind.sh
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      PROOF_COMMAND: 'bash scripts/e2e/first-message-pod-kind.sh'
+    steps:
+      - name: Set first-message evidence paths
+        run: |
+          {
+            printf 'EVIDENCE_DIR=%s/first-message-evidence\n' "$RUNNER_TEMP"
+            printf 'FIRST_MESSAGE_POD_EVIDENCE_DIR=%s/first-message-evidence\n' "$RUNNER_TEMP"
+            printf 'DOCKER_CONFIG=%s/first-message-docker\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+      - &record_provenance
+        name: Record provenance and reject unresolved inputs
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE_DIR" "$DOCKER_CONFIG"
+          jq -n \
+            --arg driver_source "$DRIVER_SOURCE" \
+            --arg checkout_source "$CHECKOUT_SOURCE" \
+            --arg driver_tree "$DRIVER_TREE" \
+            --arg image_source "$IMAGE_SOURCE" \
+            --arg image_tree "$IMAGE_TREE" \
+            --arg fixture_source "$FIXTURE_SOURCE" \
+            --arg workflow_commit "$GITHUB_SHA" \
+            --arg workflow_ref "$WORKFLOW_REF" \
+            --arg workflow_sha "$WORKFLOW_SHA" \
+            --arg workflow_path "$WORKFLOW_PATH" \
+            --arg proof_command "$PROOF_COMMAND" \
+            --arg proof_run_id "$GITHUB_RUN_ID" \
+            --arg proof_run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg builder_run_id "$BUILDER_RUN_ID" \
+            --arg builder_run_attempt "$BUILDER_RUN_ATTEMPT" \
+            --arg publisher_run_id "$PUBLISHER_RUN_ID" \
+            --arg publisher_run_attempt "$PUBLISHER_RUN_ATTEMPT" \
+            --arg worker_image "$LEGION_E2E_IMAGE" \
+            --arg server "$GITHUB_SERVER_URL" \
+            --arg repository "$GITHUB_REPOSITORY" \
+            '{driver_source: $driver_source, checkout_source: $checkout_source,
+              driver_tree: $driver_tree, image_source: $image_source, image_tree: $image_tree,
+              fixture_source: $fixture_source, workflow_commit: $workflow_commit,
+              workflow_ref: $workflow_ref, workflow_sha: $workflow_sha, workflow_path: $workflow_path,
+              proof: {command: $proof_command, run_id: $proof_run_id, attempt: $proof_run_attempt,
+                url: ($server + "/" + $repository + "/actions/runs/" + $proof_run_id)},
+              builder: {workflow: ".github/workflows/release.yaml", run_id: $builder_run_id,
+                attempt: $builder_run_attempt,
+                url: ($server + "/" + $repository + "/actions/runs/" + $builder_run_id)},
+              publisher: {workflow: ".github/workflows/release-envoy-listener.yaml", run_id: $publisher_run_id,
+                attempt: $publisher_run_attempt,
+                url: ($server + "/" + $repository + "/actions/runs/" + $publisher_run_id)},
+              worker_image: $worker_image,
+              checks_baseline: {commit: "033fbef943be82972e458ff33e2ae4125b0f446e",
+                sha256: "efe951b8f5aebdb1b2107006da07beb1698240565f4d8015b7413ad29b100459"},
+              listener: {effective_source: $driver_source,
+                build: "testbuild.EnvoyBinary builds cmd/listener from the mounted checkout",
+                outer_pinned_prerequisite: "live-rig.sh records its separate pinned build in listener.txt; the proof rig overrides it"},
+              limits: {safety_timeout_minutes: 180, issue_create_scope_hosted_time: "unmeasured",
+                issue_create_scope_hosted_disk: "unmeasured", fits_hosted_limits: "not established"},
+              coverage: {composed_workflow_control: "absent from the driver source",
+                full_v_issue_create_scope: "not established by this selected kind route"},
+              driver_binary_sha256: "not emitted or retained by the unchanged shell route"}' \
+            > "$EVIDENCE_DIR/provenance.json"
+          for value in "$DRIVER_SOURCE" "$CHECKOUT_SOURCE" "$DRIVER_TREE" "$IMAGE_SOURCE" "$IMAGE_TREE" "$FIXTURE_SOURCE" \
+            "$LEGION_E2E_IMAGE" "$BUILDER_RUN_ID" "$BUILDER_RUN_ATTEMPT" "$PUBLISHER_RUN_ID" "$PUBLISHER_RUN_ATTEMPT"; do
+            case "$value" in
+              *__BET2550_*) echo '::error::Render every source, image and provenance token before running this workflow.' >&2; exit 2 ;;
+            esac
+          done
+          for value in "$DRIVER_SOURCE" "$CHECKOUT_SOURCE" "$DRIVER_TREE" "$IMAGE_SOURCE" "$IMAGE_TREE" "$FIXTURE_SOURCE"; do
+            [[ "$value" =~ ^[0-9a-f]{40}$ ]]
+          done
+          [[ "$LEGION_E2E_IMAGE" =~ ^ghcr\.io/cybermonklabs/legion-worker@sha256:[0-9a-f]{64}$ ]]
+          for value in "$BUILDER_RUN_ID" "$BUILDER_RUN_ATTEMPT" "$PUBLISHER_RUN_ID" "$PUBLISHER_RUN_ATTEMPT"; do
+            [[ "$value" =~ ^[1-9][0-9]*$ ]]
+          done
+          [ "$GITHUB_EVENT_NAME" = push ]
+          [ "$GITHUB_REF" = refs/heads/legion/BET-2550.pod-startup-74ad6599 ]
+          [ "$WORKFLOW_SHA" = "$GITHUB_SHA" ]
+          [ "$WORKFLOW_REF" = "$GITHUB_REPOSITORY/$WORKFLOW_PATH@$GITHUB_REF" ]
+          [ "$CHECKOUT_SOURCE" = "$DRIVER_SOURCE" ]
+          [ "$(uname -m)" = x86_64 ]
+
+      - &checkout_driver
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '74ad6599a0fadc7be3ac61e55f79729c99f6226b'
+          fetch-depth: 0
+          persist-credentials: false
+
+      - &bind_source
+        name: Bind the clean driver and sole workflow-only child
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          tree=$(git rev-parse 'HEAD^{tree}')
+          changed=$(git status --porcelain --untracked-files=all)
+          workflow_parents=$(git show -s --format=%P "$GITHUB_SHA")
+          workflow_delta=$(git diff --no-renames --name-status "$DRIVER_SOURCE" "$GITHUB_SHA")
+          {
+            printf 'driver_source=%s\ncheckout_source=%s\ndriver_commit=%s\ndriver_tree=%s\n' "$DRIVER_SOURCE" "$CHECKOUT_SOURCE" "$head" "$tree"
+            printf 'image_source=%s\nimage_tree=%s\n' "$IMAGE_SOURCE" "$(git rev-parse "$IMAGE_SOURCE^{tree}")"
+            printf 'workflow_commit=%s\nworkflow_parents=%s\n' "$GITHUB_SHA" "$workflow_parents"
+            printf 'driver_status=%s\nworkflow_delta=%s\n' "$changed" "$workflow_delta"
+            printf 'main_history_tip=%s\n' "$(git rev-parse refs/remotes/origin/main)"
+          } > "$EVIDENCE_DIR/source.txt"
+          [ "$head" = "$CHECKOUT_SOURCE" ]
+          [ "$head" = "$DRIVER_SOURCE" ]
+          [ "$tree" = "$DRIVER_TREE" ]
+          [ "$(git rev-parse "$IMAGE_SOURCE^{tree}")" = "$IMAGE_TREE" ]
+          [ -z "$changed" ]
+          [ "$GITHUB_SHA" != "$DRIVER_SOURCE" ]
+          [ "$workflow_parents" = "$DRIVER_SOURCE" ]
+          [ "$workflow_delta" = $'A\t.github/workflows/tester-bet2550-pod-startup.yaml' ]
+          git show "$GITHUB_SHA:$WORKFLOW_PATH" > "$EVIDENCE_DIR/workflow.yaml"
+          sha256sum "$EVIDENCE_DIR/workflow.yaml" > "$EVIDENCE_DIR/workflow.sha256"
+          sha256sum bun.lock .bun-version .omp-pin go.work go.work.sum .dockerignore \
+            .github/ci-tools.yaml .github/actions/setup-bun/action.yml .github/scripts/ci-tools.sh \
+            .github/workflows/release.yaml packages/daemon/docker/worker.Dockerfile \
+            scripts/daemon-contract-order.sh scripts/daemon-contract.sh \
+            scripts/e2e/first-message-pod-kind.sh scripts/e2e/issue-create-production-kind.sh \
+            scripts/e2e/lib/live-rig.sh scripts/e2e/lib/live-daemon-proof.sh \
+            scripts/e2e/lib/kind-sandbox.sh scripts/e2e/lib/kind-broker.sh \
+            scripts/e2e/lib/merge-base.sh scripts/e2e/lib/process-tree.sh \
+            scripts/e2e/lib/issue-create-scope-pod.ts \
+            packages/daemon/internal/daemon/first_message_pod_kind_live_test.go \
+            packages/daemon/internal/daemon/first_message_identity_live_test.go \
+            packages/daemon/internal/daemon/issue_create_kind_support_test.go \
+            packages/daemon/internal/daemon/rig_live_test.go \
+            packages/daemon/internal/testbuild/testbuild.go \
+            packages/daemon/internal/testenvoy/pinned.go \
+            > "$EVIDENCE_DIR/source-inputs.sha256"
+
+      - &bind_image_inputs
+        name: Require the exact test-only delta and unchanged production image inputs
+        run: |
+          set -euo pipefail
+          [ "$(git show -s --format=%P "$FIXTURE_SOURCE")" = "$IMAGE_SOURCE" ]
+          [ "$(git show -s --format=%P "$DRIVER_SOURCE")" = "$FIXTURE_SOURCE" ]
+          expected_fixture=$(printf '%s\n' \
+            $'A\tpackages/daemon/.changes/unreleased/pr8632-Fixed-20261226-pod-fixture97.yaml' \
+            $'M\tpackages/daemon/internal/daemon/first_message_pod_kind_live_test.go' \
+            $'M\tscripts/e2e/docs/first-message-pod-kind.md')
+          fixture_delta=$(git diff --no-renames --name-status "$IMAGE_SOURCE" "$FIXTURE_SOURCE")
+          printf '%s\n' "$fixture_delta" > "$EVIDENCE_DIR/fixture-delta.txt"
+          [ "$fixture_delta" = "$expected_fixture" ]
+          source_delta=$(git diff --no-renames --name-status "$IMAGE_SOURCE" "$DRIVER_SOURCE")
+          printf '%s\n' "$source_delta" > "$EVIDENCE_DIR/image-to-driver-delta.txt"
+          expected_delta=$(printf '%s\n' \
+            $'A\tpackages/daemon/.changes/unreleased/pr8632-Fixed-20261226-pod-fixture97.yaml' \
+            $'M\tpackages/daemon/internal/daemon/first_message_pod_kind_live_test.go' \
+            $'M\tpackages/daemon/internal/daemon/issue_create_kind_support_test.go' \
+            $'M\tscripts/e2e/docs/first-message-pod-kind.md')
+          [ "$source_delta" = "$expected_delta" ]
+          caller_delta=$(git diff --no-renames --numstat "$FIXTURE_SOURCE" "$DRIVER_SOURCE")
+          [ "$caller_delta" = $'0\t1\tpackages/daemon/internal/daemon/issue_create_kind_support_test.go' ]
+          git diff --no-ext-diff --no-renames --unified=0 "$FIXTURE_SOURCE" "$DRIVER_SOURCE" \
+            > "$EVIDENCE_DIR/caller-deletion.patch"
+          deleted=$(awk '/^-/ && !/^---/ { print substr($0, 2) }' "$EVIDENCE_DIR/caller-deletion.patch")
+          [ "$deleted" = $'\t\tseedFirstMessagePlan(t, r, issue, implementer)' ]
+          build_inputs=(
+            .dockerignore .github .bun-version .omp-pin package.json bun.lock go.work go.work.sum
+            packages tools patches skills docs/site/package.json
+            scripts/pi-plugin-prepack.sh scripts/third-party-notices.ts scripts/bundled-dependencies.ts
+            scripts/daemon-contract.sh scripts/daemon-contract-order.sh
+            scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh
+            ':(glob,exclude)packages/daemon/**/*_test.go'
+            ':(exclude)packages/daemon/.changes'
+          )
+          printf '%s\n' "${build_inputs[@]}" > "$EVIDENCE_DIR/image-build-input-scopes.txt"
+          git diff --no-ext-diff --exit-code "$IMAGE_SOURCE" "$DRIVER_SOURCE" -- "${build_inputs[@]}" \
+            > "$EVIDENCE_DIR/image-build-inputs.diff"
+          control=scripts/e2e/controls/composed-workflows/apply-caller-create-scope.patch
+          [ ! -e "$control" ]
+          printf 'composed_workflow_control=absent\nfull_v_issue_create_scope=not established\nissue_create_scope_hosted_time=unmeasured\nissue_create_scope_hosted_disk=unmeasured\n' \
+            > "$EVIDENCE_DIR/scope-limitations.txt"
+
+      - &bind_contracts
+        name: Compare both sources full contract order and stamp
+        run: |
+          set -euo pipefail
+          for source in driver image; do
+            revision=$DRIVER_SOURCE
+            [ "$source" != image ] || revision=$IMAGE_SOURCE
+            stamp=$(bash scripts/daemon-contract-order.sh --stamp "$revision")
+            [[ "$stamp" =~ ^v1:([0-9]{14}(,[0-9]{14})*)?$ ]]
+            printf '%s\n' "$stamp" > "$EVIDENCE_DIR/$source-contract-order.txt"
+            bash scripts/daemon-contract-order.sh "$revision" > "$EVIDENCE_DIR/$source-contract-entries.txt"
+            bash scripts/daemon-contract.sh "$revision" > "$EVIDENCE_DIR/$source-contract.txt"
+          done
+          cmp "$EVIDENCE_DIR/driver-contract-order.txt" "$EVIDENCE_DIR/image-contract-order.txt"
+          cmp "$EVIDENCE_DIR/driver-contract-entries.txt" "$EVIDENCE_DIR/image-contract-entries.txt"
+          cmp "$EVIDENCE_DIR/driver-contract.txt" "$EVIDENCE_DIR/image-contract.txt"
+          stamp=$(<"$EVIDENCE_DIR/driver-contract-order.txt")
+          printf 'GOFLAGS=-ldflags=-X=github.com/sjawhar/legion/daemon/internal/api.contractOrder=%s\n' "$stamp" >> "$GITHUB_ENV"
+
+      - &setup_bun
+        uses: ./.github/actions/setup-bun
+
+      - &install_dependencies
+        name: Install frozen driver dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - &bind_image
+        name: Bind the existing public worker image to its image source
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 "$LEGION_E2E_IMAGE" 2>&1 | tee "$EVIDENCE_DIR/image-pull.log"
+          docker image inspect "$LEGION_E2E_IMAGE" > "$EVIDENCE_DIR/image-inspect.json"
+          jq -e --arg revision "$IMAGE_SOURCE" --arg image "$LEGION_E2E_IMAGE" \
+            'length == 1 and .[0].Os == "linux" and .[0].Architecture == "amd64"
+              and .[0].Config.Labels["org.opencontainers.image.revision"] == $revision
+              and (.[0].RepoDigests | index($image) != null)' \
+            "$EVIDENCE_DIR/image-inspect.json"
+          docker run --rm --network none "$LEGION_E2E_IMAGE" version > "$EVIDENCE_DIR/image-version.txt"
+          docker run --rm --network none "$LEGION_E2E_IMAGE" version --contracts > "$EVIDENCE_DIR/image-contracts.txt"
+          grep -Eq "^legion .* commit $IMAGE_SOURCE$" "$EVIDENCE_DIR/image-version.txt"
+          last=$(jq -e max packages/contracts/fixtures/daemon-api/released-contracts.json)
+          awk -F, -v l="$last" '{ sub(/^v1:/, ""); n = ($0 == "" ? 0 : NF); print "contract", l + n; print "order stamped"; for (k = 1; k <= n; k++) print $k, l + k }' \
+            "$EVIDENCE_DIR/image-contract-order.txt" > "$EVIDENCE_DIR/expected-image-contracts.txt"
+          awk 'NR > 2 && NF == 3 { print $1, $2; next } 1' \
+            "$EVIDENCE_DIR/image-contracts.txt" > "$EVIDENCE_DIR/actual-image-contracts.txt"
+          cmp "$EVIDENCE_DIR/actual-image-contracts.txt" "$EVIDENCE_DIR/expected-image-contracts.txt"
+
+      - name: Run only the first-message pod proof
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$DRIVER_SOURCE" ]
+          [ "$(git rev-parse 'HEAD^{tree}')" = "$DRIVER_TREE" ]
+          [ -z "$(git status --porcelain --untracked-files=all)" ]
+          set +e
+          bash scripts/e2e/first-message-pod-kind.sh 2>&1 | tee "$EVIDENCE_DIR/output.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s\n' "${statuses[0]}" > "$EVIDENCE_DIR/proof-exit-code.txt"
+          printf '%s\n' "${statuses[1]}" > "$EVIDENCE_DIR/tee-exit-code.txt"
+          if [ "${statuses[0]}" -ne 0 ]; then
+            exit "${statuses[0]}"
+          fi
+          exit "${statuses[1]}"
+
+      - &hash_evidence
+        name: Hash the retained evidence after success or failure
+        if: always()
+        run: |
+          set -euo pipefail
+          find "$EVIDENCE_DIR" -type f ! -name evidence.sha256 -print0 |
+            sort -z | xargs -0 -r sha256sum > "$EVIDENCE_DIR/evidence.sha256"
+
+      - name: Upload all first-message evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: first-message-driver-74ad6599-image-12fbbbdb-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/first-message-evidence
+          include-hidden-files: true
+          if-no-files-found: error
+
+  issue_create_scope:
+    name: issue-create-production-kind.sh --scope
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      PROOF_COMMAND: 'bash scripts/e2e/issue-create-production-kind.sh --scope'
+    steps:
+      - name: Set issue-create scope evidence paths
+        run: |
+          {
+            printf 'EVIDENCE_DIR=%s/issue-create-scope-evidence\n' "$RUNNER_TEMP"
+            printf 'ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR=%s/issue-create-scope-evidence\n' "$RUNNER_TEMP"
+            printf 'DOCKER_CONFIG=%s/issue-create-scope-docker\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+      - *record_provenance
+      - *checkout_driver
+      - *bind_source
+      - *bind_image_inputs
+      - *bind_contracts
+      - *setup_bun
+      - *install_dependencies
+      - *bind_image
+      - name: Run only the issue-create kind scope proof
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$DRIVER_SOURCE" ]
+          [ "$(git rev-parse 'HEAD^{tree}')" = "$DRIVER_TREE" ]
+          [ -z "$(git status --porcelain --untracked-files=all)" ]
+          set +e
+          bash scripts/e2e/issue-create-production-kind.sh --scope 2>&1 | tee "$EVIDENCE_DIR/output.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s\n' "${statuses[0]}" > "$EVIDENCE_DIR/proof-exit-code.txt"
+          printf '%s\n' "${statuses[1]}" > "$EVIDENCE_DIR/tee-exit-code.txt"
+          if [ "${statuses[0]}" -ne 0 ]; then
+            exit "${statuses[0]}"
+          fi
+          exit "${statuses[1]}"
+      - *hash_evidence
+      - name: Upload all issue-create scope evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: issue-create-scope-driver-74ad6599-image-12fbbbdb-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/issue-create-scope-evidence
+          include-hidden-files: true
+          if-no-files-found: error
