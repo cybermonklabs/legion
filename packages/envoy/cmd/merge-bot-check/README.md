@@ -86,7 +86,6 @@ Both help forms accept `-h` and exit successfully without reading an API.
   check names no field for too. A record with no `bypass_actors` gives UNKNOWN. An unreadable
   record, or an unread `updated_at` or time, gives UNKNOWN. The record keeps the profile, before
   record, times, Dispatch App and audit inputs. `--from-file` can replay it without querying GitHub.
-  For a recording that lacks audit inputs, pass `--branch`, `--workflow`, `--ci-app-id` and `--merge-bot-app-id`.
   The audit checks that the before record holds the selected ruleset ID.
   If supplied alongside `--from-file`, `--repo` must match the recorded repository.
   The ruleset must hold no `merge_queue` rule, set
@@ -719,8 +718,10 @@ go run ./cmd/merge-bot-check required-set --from-file ruleset.json
 A record preserves the API facts and downloaded files the checker reads.
 The same checker evaluates live inputs and recorded inputs. A failed collection
 keeps its partial input and read error, so replay remains UNKNOWN.
-`required-set` replays the saved target. Any target flags supplied on replay must match the recording.
-Use target flags to supply the audit inputs for an older recording with no saved target.
+`required-set` replays the saved repository, profile and target.
+Any target flags supplied on replay must match the recording.
+A recording with a missing audit input gives UNKNOWN and names the missing field.
+Capture the audit again with `--record` if the file lacks its repository or target.
 Recordings can contain private repository or issue information. Files created
 by `--record` have mode 0600. Review their contents before sharing them.
 

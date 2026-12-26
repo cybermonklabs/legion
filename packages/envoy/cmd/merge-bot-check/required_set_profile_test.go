@@ -150,8 +150,8 @@ func TestRequiredSetProfiles(t *testing.T) {
 		{"unwritten-required-checks-differ-from-the-record", unwritten, withCheck("merge-bot", legionAppID), nil, 1, "the profile cutover-rollback-unwritten allows exactly ci from App 15368"},
 		{"unwritten-ruleset-written-after-the-record", unwritten, func(r *requiredSetRecord) { r.Ruleset.UpdatedAt = &later }, nil, 1, "was written at 2026-12-25T17:00:00Z, after the --before record's 2026-12-24T19:13:50Z"},
 		{"unwritten-record-taken-after-the-rollback-started", unwritten, func(r *requiredSetRecord) { r.BeforeTaken = &later }, nil, 1, "the --before record was taken at 2026-12-25T17:00:00Z, after the rollback started at 2026-12-25T15:58:00Z"},
-		{"unwritten-taken-time-unrecorded", unwritten, func(r *requiredSetRecord) { r.BeforeTaken = nil }, nil, 3, "holds no time the --before record was taken or the rollback started"},
-		{"unwritten-rollback-start-unrecorded", unwritten, func(r *requiredSetRecord) { r.RollbackStarted = nil }, nil, 3, "holds no time the --before record was taken or the rollback started"},
+		{"unwritten-taken-time-unrecorded", unwritten, func(r *requiredSetRecord) { r.BeforeTaken = nil }, nil, 3, "recording is missing before_taken"},
+		{"unwritten-rollback-start-unrecorded", unwritten, func(r *requiredSetRecord) { r.RollbackStarted = nil }, nil, 3, "recording is missing rollback_started"},
 		{"unwritten-updated-at-unread", unwritten, func(r *requiredSetRecord) { r.Ruleset.UpdatedAt = nil }, nil, 3, "updated_at is unread"},
 
 		{"cutover-main-still-requires-ci", cutover, addMainCheck("ci", githubActionsAppID), nil, 1, "main has extra required check ci"},
@@ -212,7 +212,7 @@ func TestRequiredSetProfiles(t *testing.T) {
 		{"main-pull-request-parameter-differs", cutover, nil, setMainParameter("pull_request", "dismiss_stale_reviews_on_push", true), 1, "main's pull_request rule from ruleset 12331919 has dismiss_stale_reviews_on_push true, and the ruleset has false"},
 		{"dispatch-app-5341240-pinned-on-both-reads", cutover, both(withDispatchApp(new(legionAppID)), withCheck("Dispatch verification", legionAppID), withBeforeCheck("Dispatch verification", legionAppID)), nil, 0, ""},
 		{"dispatch-verification-from-5341305-while-the-dispatch-app-is-5341240", cutover, both(withDispatchApp(new(legionAppID)), withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp)), nil, 1, "ruleset accepts Dispatch verification from App 5341305, not App 5341240"},
-		{"dispatch-verification-with-no-dispatch-app", cutover, both(withDispatchApp(nil), withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp)), nil, 3, "a read requires Dispatch verification, and the record names no DISPATCH_APP_ID"},
+		{"dispatch-verification-with-no-dispatch-app", cutover, both(withDispatchApp(nil), withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp)), nil, 3, "recording is missing dispatch_app_id"},
 
 		{"conditions-unread-in-both-reads", cutover, nil, func(m map[string]any) {
 			delete(m["ruleset"].(map[string]any), "conditions")
@@ -236,7 +236,7 @@ func TestRequiredSetProfiles(t *testing.T) {
 		{"classic-protection-refused", cutover, withProtection(`{"http_status":403,"message":"Resource not accessible by integration"}`), nil, 3, "main's classic branch protection is unreadable: HTTP 403"},
 
 		{"an-unknown-profile", cutover, func(r *requiredSetRecord) { r.Profile = "stage" }, nil, 3, `the record names the profile "stage", not one of cutover, cutover-rollback, cutover-rollback-unwritten, trigger-removed`},
-		{"no-profile", cutover, func(r *requiredSetRecord) { r.Profile = "" }, nil, 3, `the record names the profile ""`},
+		{"no-profile", cutover, func(r *requiredSetRecord) { r.Profile = "" }, nil, 3, "recording is missing profile"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -2,6 +2,13 @@
   "repo": "acme/widgets",
   "profile": "cutover-rollback",
   "dispatch_app_id": 5341305,
+  "target": {
+    "ruleset_id": 12331919,
+    "branch": "main",
+    "workflow": ".github/workflows/ci.yaml",
+    "ci_app_id": 15368,
+    "merge_bot_app_id": 5341240
+  },
   "ruleset": {
     "id": 12331919,
     "bypass_actors": [

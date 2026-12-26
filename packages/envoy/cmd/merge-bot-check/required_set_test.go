@@ -30,7 +30,11 @@ func legionRequiredSetFlags() []string {
 
 func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any)) (int, string) {
 	t.Helper()
-	return replayRequiredSet(t, r, raw, legionRequiredSetFlags()...)
+	r.Target = &requiredSetTarget{
+		RulesetID: 12331919, Branch: "main", Workflow: ".github/workflows/ci.yaml",
+		CIAppID: githubActionsAppID, MergeBotAppID: legionAppID,
+	}
+	return replayRequiredSet(t, r, raw)
 }
 
 func replayRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any), flags ...string) (int, string) {
@@ -801,6 +805,10 @@ func operatorRequiredSetRecord(t *testing.T) requiredSetRecord {
 	const rulesetID, ciApp, mergeBotApp = 7462, int64(902), int64(903)
 	fixture := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
 	fixture.Repo = "acme/widgets"
+	fixture.Target = &requiredSetTarget{
+		RulesetID: rulesetID, Branch: "release/stable", Workflow: ".github/workflows/verify.yml",
+		CIAppID: ciApp, MergeBotAppID: mergeBotApp,
+	}
 	fixture.Ruleset.ID = rulesetID
 	for i := range *fixture.MainRules {
 		(*fixture.MainRules)[i].RulesetID = rulesetID
@@ -827,24 +835,23 @@ func operatorRequiredSetRecord(t *testing.T) requiredSetRecord {
 
 func TestRequiredSetReplaysAnOperatorRepository(t *testing.T) {
 	t.Parallel()
-	fixture := operatorRequiredSetRecord(t)
 	for _, tc := range []struct {
-		mergeBotApp string
+		mergeBotApp int64
 		want        fixtureCase
 	}{
-		{"903", fixtureCase{"operator App", 0, "at release/stable"}},
-		{"904", fixtureCase{"different App", 1, "merge-bot from App 903, not App 904"}},
+		{903, fixtureCase{"operator App", 0, "at release/stable"}},
+		{904, fixtureCase{"different App", 1, "merge-bot from App 903, not App 904"}},
 	} {
 		t.Run(tc.want.name, func(t *testing.T) {
-			code, text := replayRequiredSet(t, fixture, nil,
-				"--ruleset-id", "7462", "--branch", "release/stable", "--workflow", ".github/workflows/verify.yml",
-				"--ci-app-id", "902", "--merge-bot-app-id", tc.mergeBotApp)
+			fixture := operatorRequiredSetRecord(t)
+			fixture.Target.MergeBotAppID = tc.mergeBotApp
+			code, text := replayRequiredSet(t, fixture, nil)
 			checkResult(t, tc.want, code, text)
 		})
 	}
 }
 
-func TestRequiredSetNamesTheRulesetSelectedFromBefore(t *testing.T) {
+func TestRequiredSetNamesTheSelectedRuleset(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		want fixtureCase
@@ -873,8 +880,7 @@ func TestRequiredSetNamesTheRulesetSelectedFromBefore(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(&fixture)
 			}
-			code, text := replayRequiredSet(t, fixture, nil, "--branch", "release/stable", "--workflow", ".github/workflows/verify.yml",
-				"--ci-app-id", "902", "--merge-bot-app-id", "903")
+			code, text := replayRequiredSet(t, fixture, nil)
 			checkResult(t, tc.want, code, text)
 		})
 	}
@@ -952,10 +958,6 @@ func TestRequiredSetReplayRejectsADifferentRepository(t *testing.T) {
 func TestRequiredSetReplayReportsTheAppIDs(t *testing.T) {
 	t.Parallel()
 	fixture := operatorRequiredSetRecord(t)
-	fixture.Target = &requiredSetTarget{
-		RulesetID: 7462, Branch: "release/stable", Workflow: ".github/workflows/verify.yml",
-		CIAppID: 902, MergeBotAppID: 903,
-	}
 	fixture.DispatchAppID = new(int64(905))
 	code, text := replayRequiredSet(t, fixture, nil, "--repo", "ACME/Widgets", "--ruleset-id", "7462",
 		"--branch", "release/stable", "--workflow", ".github/workflows/verify.yml",
@@ -972,10 +974,6 @@ func TestRequiredSetReplayReportsTheAppIDs(t *testing.T) {
 func TestRequiredSetReplayRejectsDifferentRecordedInputs(t *testing.T) {
 	t.Parallel()
 	fixture := operatorRequiredSetRecord(t)
-	fixture.Target = &requiredSetTarget{
-		RulesetID: 7462, Branch: "release/stable", Workflow: ".github/workflows/verify.yml",
-		CIAppID: 902, MergeBotAppID: 903,
-	}
 	for _, tc := range []struct {
 		flag, supplied, recorded string
 	}{
@@ -996,9 +994,81 @@ func TestRequiredSetReplayRejectsDifferentRecordedInputs(t *testing.T) {
 	}
 }
 
-func TestRequiredSetRerecordKeepsLegacyReplayInputs(t *testing.T) {
+func TestRequiredSetReplayNamesMissingInputs(t *testing.T) {
 	t.Parallel()
 	fixture := operatorRequiredSetRecord(t)
+	flags := []string{"--repo", "acme/widgets", "--ruleset-id", "7462", "--branch", "release/stable",
+		"--workflow", ".github/workflows/verify.yml", "--ci-app-id", "902", "--merge-bot-app-id", "903"}
+
+	code, text := replayRequiredSet(t, fixture, nil, flags...)
+	checkResult(t, fixtureCase{"complete audit inputs", 0, "ruleset: 7462 on release/stable (acme/widgets)"}, code, text)
+	for _, field := range []string{"repo", "profile", "target", "target.ruleset_id", "target.branch", "target.workflow", "target.ci_app_id", "target.merge_bot_app_id"} {
+		t.Run(field, func(t *testing.T) {
+			remove := func(record map[string]any) {
+				if key, nested := strings.CutPrefix(field, "target."); nested {
+					delete(record["target"].(map[string]any), key)
+				} else {
+					delete(record, field)
+				}
+			}
+			for _, mode := range []struct {
+				name string
+				args []string
+			}{{"record only", nil}, {"with matching flags", flags}} {
+				t.Run(mode.name, func(t *testing.T) {
+					code, text := replayRequiredSet(t, fixture, remove, mode.args...)
+					t.Logf("deleted %s, exit=%d\n%s", field, code, text)
+					checkResult(t, fixtureCase{field, 3, "UNKNOWN: recording is missing " + field}, code, text)
+				})
+			}
+		})
+	}
+}
+
+func TestRequiredSetReplayRejectsInvalidRepositoryName(t *testing.T) {
+	t.Parallel()
+	fixture := operatorRequiredSetRecord(t)
+	for _, name := range []string{"widgets", " acme/widgets"} {
+		t.Run(name, func(t *testing.T) {
+			fixture.Repo = name
+			code, text := replayRequiredSet(t, fixture, nil)
+			t.Logf("repo=%q, exit=%d\n%s", name, code, text)
+			checkResult(t, fixtureCase{name, 3, "UNKNOWN: recording repo must name owner/repository"}, code, text)
+		})
+	}
+}
+
+func TestRequiredSetReplayNamesMissingConditionalInputs(t *testing.T) {
+	t.Parallel()
+	target := &requiredSetTarget{
+		RulesetID: 12331919, Branch: "main", Workflow: ".github/workflows/ci.yaml",
+		CIAppID: 15368, MergeBotAppID: 5341240,
+	}
+	for _, tc := range []struct{ field, fixture string }{
+		{"dispatch_app_id", "profile-cutover"},
+		{"before_taken", "profile-cutover-rollback-unwritten"},
+		{"rollback_started", "profile-cutover-rollback-unwritten"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			record := readFixture[requiredSetRecord](t, "required-set", tc.fixture)
+			record.Target = target
+			if tc.field == "dispatch_app_id" {
+				withCheck("Dispatch verification", testDispatchApp)(&record)
+				withBeforeCheck("Dispatch verification", testDispatchApp)(&record)
+			}
+			code, text := replayRequiredSet(t, record, nil)
+			checkResult(t, fixtureCase{"complete conditional inputs", 0, "PASS: required-set"}, code, text)
+			code, text = replayRequiredSet(t, record, func(record map[string]any) { delete(record, tc.field) })
+			t.Logf("deleted %s, exit=%d\n%s", tc.field, code, text)
+			checkResult(t, fixtureCase{tc.field, 3, "recording is missing " + tc.field}, code, text)
+		})
+	}
+}
+
+func TestRequiredSetRerecordKeepsReplayInputs(t *testing.T) {
+	t.Parallel()
+	fixture := operatorRequiredSetRecord(t)
+	fixture.Target.MergeBotAppID = 904
 	record := filepath.Join(t.TempDir(), "rerecorded.json")
 	code, text := replayRequiredSet(t, fixture, nil, "--branch", "release/stable", "--workflow", ".github/workflows/verify.yml",
 		"--ci-app-id", "902", "--merge-bot-app-id", "904", "--record", record)
