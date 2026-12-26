@@ -20,10 +20,16 @@ func laterAcquisitionFixture() ([]Exchange, time.Time) {
 	ownerRead := evidenceRequest("$JS.API.STREAM.MSG.GET.KV_envoy_fanout", "", []byte(`{"last_by_subj":"$KV.envoy_fanout.owner.0"}`), 1, 2,
 		fmt.Sprintf(`{"message":{"subject":"$KV.envoy_fanout.owner.0","seq":79,"data":%q}}`, base64.StdEncoding.EncodeToString(baseline.Owner.Data)))
 	publications = append([]Exchange{ownerRead}, publications...)
+	publications[len(publications)-1].Wrote = 11
+	publications[len(publications)-1].Replies[0].Read = 12
+	state := retryStateRead(publications[4], 92, 9, 10, false)
+	publications = append(publications[:5], state, publications[5])
 	for i := range publications {
 		publications[i].ReplySubject = fmt.Sprintf("_INBOX.later.%d", i)
 		publications[i].WroteAt = time.Unix(110+int64(publications[i].Wrote), 0)
-		publications[i].Replies[0].ReadAt = time.Unix(110+int64(publications[i].Replies[0].Read), 0)
+		for j := range publications[i].Replies {
+			publications[i].Replies[j].ReadAt = time.Unix(110+int64(publications[i].Replies[j].Read), 0)
+		}
 	}
 	return publications, frontier
 }
@@ -49,17 +55,17 @@ func TestLaterAcquisitionRequiresActualOpeningOwnerAndAwaitedPhase(t *testing.T)
 		{"wrong witness batch", func(p *[]Exchange, _ *int) {
 			(*p)[4].Replies[0].Data = []byte(`{"stream":"KV_envoy_fanout","seq":92,"batch":"other","count":2}`)
 		}, false},
-		{"active ack misses awaited phase", func(_ *[]Exchange, mark *int) { *mark = 10 }, false},
+		{"active ack misses awaited phase", func(_ *[]Exchange, mark *int) { *mark = 12 }, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			publications, _ := laterAcquisitionFixture()
-			mark := 11
+			mark := 13
 			row.change(&publications, &mark)
 			evidence, err := LaterAcquisition(publications, 0, "state", 0, mark)
 			if (err == nil) != row.want {
 				t.Fatalf("LaterAcquisition error=%v, want accepted=%t", err, row.want)
 			}
-			if row.want && (evidence.OwnerOpening == nil || evidence.WitnessOrigins[0].Kind == "first-acquisition-preactivation-witness") {
+			if row.want && (evidence.OwnerOpening == nil || len(evidence.WitnessAttempts) != 1 || evidence.WitnessAttempts[0].WitnessOrigins[0].Kind == "first-acquisition-preactivation-witness") {
 				t.Fatalf("later acquisition lacks its actual opening or gained an exclusion: %+v", evidence)
 			}
 		})
@@ -90,17 +96,18 @@ func TestAcceptedLaterCheckpointChecksFrontierWithoutRawDelivery(t *testing.T) {
 			}
 			publications[3].Data, publications[4].Data = body, body
 			publications[1].Replies[0].Data = []byte(fmt.Sprintf(`{"message":{"subject":"$KV.envoy_fanout.checkpoint.0","seq":80,"data":%q}}`, base64.StdEncoding.EncodeToString(body)))
-			acquisition, err := LaterAcquisition(publications, 0, "state", 0, 11)
+			publications[5] = retryStateRead(publications[4], 92, 9, 10, false)
+			acquisition, err := LaterAcquisition(publications, 0, "state", 0, 13)
 			if err != nil {
 				t.Fatal(err)
 			}
-			ordinary := evidenceRequest("$KV.envoy_fanout.checkpoint.0", ownerCheckpointConditions(100), body, 12, 13, `{"stream":"KV_envoy_fanout","seq":101,"batch":"checkpoint","count":1}`)
-			ordinary.WroteAt, ordinary.Replies[0].ReadAt = time.Unix(122, 0), time.Unix(123, 0)
+			ordinary := evidenceRequest("$KV.envoy_fanout.checkpoint.0", ownerCheckpointConditions(100), body, 14, 15, `{"stream":"KV_envoy_fanout","seq":101,"batch":"checkpoint","count":1}`)
+			ordinary.WroteAt, ordinary.Replies[0].ReadAt = time.Unix(124, 0), time.Unix(125, 0)
 			publications = append(publications, ordinary)
 			if _, err := CheckpointOwnerRevision(publications, 0, acquisition, ordinary); err != nil {
 				t.Fatal(err)
 			}
-			origins, err := CheckpointOrigins(publications, "$KV.envoy_fanout.checkpoint.0", 0, 14)
+			origins, err := CheckpointOrigins(publications, "$KV.envoy_fanout.checkpoint.0", 0, 16)
 			if err != nil {
 				t.Fatal(err)
 			}

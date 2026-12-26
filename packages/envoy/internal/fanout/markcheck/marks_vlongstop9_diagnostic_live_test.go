@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Observation limit: Partition.HoldsEnds is an in-package scan test export unavailable to
-// markcheck. Full predicate semantics are checked only by scan's short stepped correlation test.
-// Relay positions and timestamps are not client socket events or server acceptance times.
 type longStopNinthReceipt struct {
 	Origin           string                         `json:"origin"`
 	Acquisition      *int                           `json:"acquisition"`
@@ -150,7 +147,7 @@ func (d *longStopNinthReceipts) noteAcquisition(t *testing.T, r *Rig, f *Fanout)
 	} else {
 		evidence, err = fanouttest.LaterAcquisition(trace.Publications(), 0, d.stopped.StreamID, 0, returned)
 	}
-	logLongStopNinthReceipt(t, map[string]any{"origin": "replica-acquisition-correlation", "replica": replica, "evidence": evidence, "error": errText(err), "first_stopped_baseline": d.stopped, "awaited_phase": phase, "positions": "witness committing reply -> active owner write/reply -> awaited phase relay mark; not stored timestamps"})
+	logLongStopNinthReceipt(t, map[string]any{"origin": "replica-acquisition-correlation", "replica": replica, "evidence": evidence, "error": errText(err), "first_stopped_baseline": d.stopped, "awaited_phase": phase, "positions": "ordered accepted witness attempts and later retry/state-read exchanges -> active owner write/reply -> awaited phase relay mark; not stored timestamps"})
 	if err != nil {
 		d.acquisitions = append(d.acquisitions, nil)
 		t.Errorf("actual replica %d acquisition provenance is unproved; all accepted content remains checked: %v", replica, err)
@@ -266,7 +263,7 @@ func (d *longStopNinthReceipts) checkpointEvidence(t *testing.T, marks []int, wr
 	}
 	for _, gap := range census.Missing {
 		logLongStopNinthReceipt(t, map[string]any{"origin": stage + "-raw-delivery-gap", "accepted_origin": gap, "raw_observation_complete": false, "limit": "no raw delivery or stored time is synthesized; later accepted content remains subject to the frontier assertion"})
-		if gap.Kind == "first-acquisition-preactivation-witness" && (d.first == nil || gap.StreamSequence != d.first.WitnessSequence-1) {
+		if gap.Kind == "first-acquisition-preactivation-witness" && (d.first == nil || len(d.first.WitnessAttempts) != 1 || gap.StreamSequence != d.first.WitnessAttempts[0].WitnessSequence-1) {
 			t.Errorf("incomplete first-acquisition raw evidence for %s/%d; only its first batch member may have a raw delivery gap", gap.Stream, gap.StreamSequence)
 		}
 	}

@@ -160,6 +160,10 @@ func TestFirstAcquisitionCorrelatesEveryCheckpointWithRealHoldSettlement(t *test
 	if err != nil {
 		t.Fatalf("first acquisition provenance: %v", err)
 	}
+	if len(evidence.WitnessAttempts) != 1 {
+		t.Fatal("first acquisition did not retain its sole exact witness pair")
+	}
+	witness := evidence.WitnessAttempts[0]
 	if evidence.Owner.Term != acquisition.Term() || evidence.Owner.Term != p.Term() || evidence.Owner.Holder != cfg.Holder || evidence.Active.Wrote < activationStart {
 		t.Fatalf("wire acquisition %+v does not name the actual activated term %d", evidence, p.Term())
 	}
@@ -171,8 +175,8 @@ func TestFirstAcquisitionCorrelatesEveryCheckpointWithRealHoldSettlement(t *test
 	fanouttest.RequireStateFromTheWitnessedCheckpoint(t, fanouttest.Since(trace.Exchanges(), acquisitionStart), 0)
 	logCorrelation(t, "first-acquisition", evidence)
 	logCorrelation(t, "diagnostic-trace-route", map[string]any{"classification": "explicitly selected healthy-link correlation diagnostic; not either required ninth fixture", "storage": "ConnectFanout with SocketTrace", "pinned": "KeepPinnedTraced InProcessServer", "limit": "bypasses bus-private severable dial handling; no equivalence claimed for required deployment-style dials"})
-	logCorrelation(t, "preactivation-publication-census", map[string]any{"from_mark": acquisitionStart, "through_active_write_position": evidence.Active.Wrote, "source": "complete SocketTrace.Publications", "exact_checkpoint_publications": evidence.Witnesses})
-	logCorrelation(t, "preactivation-witness-interval", map[string]any{"acquisition_term": evidence.Owner.Term, "holder": evidence.Owner.Holder, "batch": evidence.Batch, "member_sequences_from_batch_ack": []uint64{evidence.WitnessSequence - 1, evidence.WitnessSequence}, "active_owner_revision": evidence.ActiveRevision, "active_write_position": evidence.Active.Wrote, "activation_return_mark": activationReturned, "excluded_only_from_this_new_tests_active_interval": true, "complete_bodies_equal_stopped_checkpoint": true})
+	logCorrelation(t, "preactivation-publication-census", map[string]any{"from_mark": acquisitionStart, "through_active_write_position": evidence.Active.Wrote, "source": "complete SocketTrace.Publications", "exact_checkpoint_publications": witness.Witnesses})
+	logCorrelation(t, "preactivation-witness-interval", map[string]any{"acquisition_term": evidence.Owner.Term, "holder": evidence.Owner.Holder, "batch": witness.Batch, "member_sequences_from_batch_ack": []uint64{witness.WitnessSequence - 1, witness.WitnessSequence}, "active_owner_revision": evidence.ActiveRevision, "active_write_position": evidence.Active.Wrote, "activation_return_mark": activationReturned, "excluded_only_from_this_new_tests_active_interval": true, "complete_bodies_equal_stopped_checkpoint": true})
 	awaitRaw := func(publication fanouttest.Exchange) {
 		t.Helper()
 		ack, err := fanouttest.AcceptedAck(publication)
@@ -211,7 +215,7 @@ func TestFirstAcquisitionCorrelatesEveryCheckpointWithRealHoldSettlement(t *test
 			return false, false
 		})
 	}
-	awaitRaw(evidence.Witnesses[1])
+	awaitRaw(witness.Witnesses[1])
 	if at, set := p.EndsFrontier(); !set || !at.Equal(owed.StoredAt) || !p.HoldsEnds() || decisions != 0 || boundaries != 0 {
 		t.Fatalf("after activation frontier=%s set=%t holds=%t decisions=%d boundaries=%d; want initialized frontier before processing", at, set, p.HoldsEnds(), decisions, boundaries)
 	}
@@ -365,13 +369,13 @@ func TestFirstAcquisitionCorrelatesEveryCheckpointWithRealHoldSettlement(t *test
 			t.Fatalf("accepted checkpoint census phase=%s count=%d, want exactly one real write", phase, acceptedPhases[phase])
 		}
 	}
-	for _, publication := range append([]fanouttest.Exchange{evidence.Witnesses[1]}, accepted...) {
+	for _, publication := range append([]fanouttest.Exchange{witness.Witnesses[1]}, accepted...) {
 		awaitRaw(publication)
 	}
 	requireCorrelationHoldBatches(t, publications, held, pinnedConnection, cutoffMark, settledMark)
 	origins := []fanouttest.CheckpointOrigin{
-		{Kind: "preactivation-witness", Stream: stateStream, StreamSequence: evidence.WitnessSequence - 1, Request: evidence.Witnesses[0]},
-		{Kind: "preactivation-witness", Stream: stateStream, StreamSequence: evidence.WitnessSequence, Request: evidence.Witnesses[1]},
+		{Kind: "preactivation-witness", Stream: stateStream, StreamSequence: witness.WitnessSequence - 1, Request: witness.Witnesses[0]},
+		{Kind: "preactivation-witness", Stream: stateStream, StreamSequence: witness.WitnessSequence, Request: witness.Witnesses[1]},
 	}
 	for _, publication := range accepted {
 		ack, err := fanouttest.AcceptedAck(publication)
@@ -402,7 +406,7 @@ func TestFirstAcquisitionCorrelatesEveryCheckpointWithRealHoldSettlement(t *test
 	}
 	for _, missing := range census.Missing {
 		logCorrelation(t, "raw-delivery-gap", map[string]any{"origin": missing, "raw_closed_at": rawSnapshot.ClosedAt, "reason": "no matching raw delivery was observed; the exact two-member batch acknowledgement accounts for this witness sequence without synthesizing a delivery; history-one replacement or pending delivery remains unobserved", "raw_observation_complete": false})
-		if missing.Kind != "preactivation-witness" || missing.StreamSequence != evidence.WitnessSequence-1 {
+		if missing.Kind != "preactivation-witness" || missing.StreamSequence != witness.WitnessSequence-1 {
 			t.Fatalf("a forward-awaited checkpoint has no final raw observation: %+v", missing)
 		}
 	}

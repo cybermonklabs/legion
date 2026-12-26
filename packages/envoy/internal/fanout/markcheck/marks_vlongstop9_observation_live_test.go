@@ -43,6 +43,10 @@ func TestMarksVLongStop9TransparentFirstAcquisitionObservation(t *testing.T) {
 	if receipts.first == nil {
 		t.Fatal("the transparent short observation did not prove its actual first acquisition")
 	}
+	if len(receipts.first.WitnessAttempts) != 1 {
+		t.Fatal("the first acquisition did not retain its sole exact witness pair")
+	}
+	firstWitness := receipts.first.WitnessAttempts[0]
 	trace := receipts.traces[0]
 	var ordinaryID, pinnedID int
 	for _, connection := range trace.Connections() {
@@ -90,7 +94,7 @@ func TestMarksVLongStop9TransparentFirstAcquisitionObservation(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, missing := range census.Missing {
-			if missing.Kind != "first-acquisition-preactivation-witness" || missing.StreamSequence != receipts.first.WitnessSequence-1 {
+			if missing.Kind != "first-acquisition-preactivation-witness" || missing.StreamSequence != firstWitness.WitnessSequence-1 {
 				return len(census.Observed), false
 			}
 		}
