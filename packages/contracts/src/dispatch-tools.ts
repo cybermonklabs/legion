@@ -3118,7 +3118,7 @@ export const dispatchToolSpecs = byOrderThenName([
   {
     name: "dispatch_read",
     order: 4200,
-    example: { issue: "DSP-1" },
+    example: { issue: "DSP-1", view: "backlinks", offset: 0 },
     description:
       "Read an issue or document summary, targeted ask, or targeted comment reply chain, or the conversation " +
       "a message belongs to. Do not use it for document contents; use dispatch doc-read instead. Supply ref, issue, " +

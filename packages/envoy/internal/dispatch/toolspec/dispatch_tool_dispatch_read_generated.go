@@ -24,6 +24,6 @@ var tool_dispatch_read = dispatchToolEntry{
 			{Name: "offset", Kind: ToolFieldNumber, Description: "With --view backlinks, the number of rows to skip. Default 0.", Min: new(float64(0))},
 			{Name: "as_of", Kind: ToolFieldString, Description: "A past time in RFC 3339, such as 2026-11-10T12:00:00Z. The command reads Dispatch as it stood at that time. It leaves out the parts that keep no history: the reference graph (the node line, Referenced by and Links), an issue's References and Coverage, and whether a session runs. It reads a block from its document, ask, comment or message at that time. The first line, \"Left out at <time>:\", names each part that the command did not read and each field that Dispatch cannot give at that time. A token that carries a cut reads at its cut, and its cut replaces this time."},
 		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\"}"),
+		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"view\":\"backlinks\",\"offset\":0}"),
 	},
 }

@@ -1007,6 +1007,7 @@ describe("the Dispatch command surface", () => {
     for (const spec of dispatchToolSpecs) {
       runs.push(await runCommand(spec.name, "valid", { ...spec.example }));
     }
+    runs.push(await runCommand("dispatch_read", "valid: issue summary", { issue: ISSUE }));
     for (const refusal of refusals) {
       runs.push(await runCommand(refusal.tool, `refusal: ${refusal.call}`, refusal.args));
     }
