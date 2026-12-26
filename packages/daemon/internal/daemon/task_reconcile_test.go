@@ -879,7 +879,11 @@ func TestTaskStopRequiresPersonTodoForARoot(t *testing.T) {
 				records: record.NewStore(), log: quietLogger()}
 			queue := &taskIssueQueue{work: work}
 			hint := intake.IssueHint{Issue: key, Kind: "issue.updated", Event: 301, Revision: 15, Lifecycle: true}
-			if _, err := queue.applyLifecycle(ctx, snapshot, hint); err != nil {
+			change, fact, err := intake.ReadTaskIssueLifecycle(ctx, client.IssueEvent, hint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := queue.applyLifecycle(ctx, snapshot, hint, change, fact); err != nil {
 				t.Fatal(err)
 			}
 			want := key

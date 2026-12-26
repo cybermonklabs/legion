@@ -703,7 +703,7 @@ func (q *taskIssueQueue) recoverUnobservedClose(ctx context.Context, snapshot di
 	}
 	fact := closed.Fact.(intake.DispatchIssue)
 	if fact.VerifiedCloseAt == nil {
-		return nil, q.applyTaskCloseFact(ctx, closed.Event, fact)
+		return nil, q.applyTaskCloseFactFrom(ctx, "dispatch", closed.Event, fact)
 	}
 	recovered, err := intake.ReadTaskReopenProgress(ctx, q.work.dispatch.EventsPage, issue.Key, fact.Seq, through, *fact.VerifiedCloseAt)
 	if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
