@@ -70,6 +70,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_handoff_waits_test": [
         "TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits",
+        "TestARecoveredLaunchStartsAtItsLaunch",
         "TestAStageEndedWithNoExitCodeEndsItsVisit",
         "TestAStepRunAndItsOverlappingLaunchAreOneVisit",
     ],
@@ -505,6 +506,7 @@ go_test(
         "timeline_design_gate_test.go",
         "timeline_fixture_test.go",
         "timeline_pull_requests_test.go",
+        "timeline_recovered_launch_test.go",
         "timeline_stored_test.go",
         "timeline_test.go",
         "timeline_unknown_test.go",
