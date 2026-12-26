@@ -21,8 +21,10 @@ cpus=${GOMAXPROCS:-}
   { printf 'run.sh: give a 40-hex head and the MiB Bazel may plan for; GOMAXPROCS names the CPUs\n' >&2; exit 64; }
 mkdir -p "$out" "$work/bin" || exit 2
 : >"$out/steps.tsv"
+python3 -B "$here/selection.py" names "$names_file" || exit 64
+[[ -z ${TESTBRIDGE_TEST_ONLY:-} && -z ${LEGION_GO_SHARD_FILTER:-} ]] ||
+  { printf 'run.sh: inherited inclusion filters are unsupported\n' >&2; exit 64; }
 mapfile -t names < <(awk -F'\t' 'NF { print $1 }' "$names_file")
-pattern="^($(IFS='|'; echo "${names[*]}"))\$"
 patches=()
 patch_keys=()
 if [[ -n $controls_file ]]; then
@@ -56,9 +58,6 @@ identity() {
   for test in "${names[@]}"; do
     if ! where=$(git -C "$tree" grep -n "^func $test(t \*testing.T)" -- "$pkg/*_test.go"); then
       echo "$test: no such test in $pkg at $head"
-      status=1
-    elif grep -q "\"$test\"" "$tree/$pkg/BUILD.bazel" || [[ -e $tree/$pkg/no_database_tests/$test ]]; then
-      echo "$test: $pkg/BUILD.bazel lists it for a part target, which this script does not run"
       status=1
     else
       echo "$test: $where"
@@ -115,38 +114,28 @@ targets() {
 }
 step targets targets || exit 1
 mapfile -t labels <"$out/targets.txt"
-printf "bazel test %s --test_arg='-test.run=%s' %s\n" "${flags[*]}" "$pattern" "${labels[*]}" >"$out/command.txt"
+configured_targets() {
+  bz query --output=streamed_jsonproto --noproto:locations --proto:flatten_selects \
+    --proto:output_rule_attrs=args,env "set(${labels[*]})" >"$out/configured-targets.jsonl"
+}
+step configured-targets configured_targets || exit 1
 
 run() {
-  local run_name=$1 rc log dir target mutation_patch=""
-  shift
+  local run_name=$1 plan=$2 rc mutation_patch=""
+  shift 2
   if [[ ${1:-} == --mutation ]]; then
     mutation_patch=$2
-    shift 2
   fi
-  mkdir -p "$out/$run_name"
-  {
-    printf '%q ' bazel "--output_user_root=$work/bazel-root" test "${flags[@]}" \
-      "--build_event_json_file=$out/$run_name/bep.json" --nobuild_event_json_file_path_conversion "$@"
-    printf '\n'
-  } >"$out/$run_name/command.txt"
+  mkdir -p "$out/$run_name" || return 2
   if [[ -n $mutation_patch ]]; then
     (cd "$tree" && bash "$here/local-mutation.sh" "$tree" "$head" "$mutation_patch" "$out/$run_name" -- \
-      bazel --output_user_root="$work/bazel-root" test "${flags[@]}" --build_event_json_file="$out/$run_name/bep.json" --nobuild_event_json_file_path_conversion "$@")
+      python3 -B "$here/selection.py" execute "$plan" "$out/$run_name" "$head" -- \
+      bazel --output_user_root="$work/bazel-root" test "${flags[@]}")
   else
-    bz test "${flags[@]}" --build_event_json_file="$out/$run_name/bep.json" --nobuild_event_json_file_path_conversion "$@"
+    (cd "$tree" && python3 -B "$here/selection.py" execute "$plan" "$out/$run_name" "$head" -- \
+      bazel --output_user_root="$work/bazel-root" test "${flags[@]}")
   fi
   rc=$?
-  [[ -n $mutation_patch ]] || printf '%s\n' "$rc" >"$out/$run_name/raw.exit"
-  while IFS= read -r log; do
-    dir=${log%/test.log}
-    target=${dir##*/}
-    mkdir -p "$out/$run_name/$target/test.outputs"
-    cp -p "$log" "$out/$run_name/$target/" || echo "run.sh: could not copy $log"
-    [[ ! -f $dir/test.outputs/shard-tests.txt ]] || cp -p "$dir/test.outputs/shard-tests.txt" "$out/$run_name/$target/test.outputs/"
-  done < <(grep -o "\"uri\":\"file://[^\"]*/testlogs/$pkg/[^/\"]*/test\\.log\"" "$out/$run_name/bep.json" 2>/dev/null |
-    sed 's#^"uri":"file://##; s#"$##' | sort -u)
-  echo "run.sh: copied the test logs of $(compgen -G "$out/$run_name/*/test.log" | wc -l) targets to $run_name/"
   return "$rc"
 }
 
@@ -156,8 +145,7 @@ restored_proof() {
     ln -s "../../$run_name" "$view/positive" &&
     ln -s "../../$run_name.log" "$view/positive.log" &&
     ln -s ../../deal "$view/deal" &&
-    ln -s ../../targets.txt "$view/targets.txt" &&
-    ln -s "../../$run_name/command.txt" "$view/command.txt" || return 2
+    ln -s ../../targets.txt "$view/targets.txt" || return 2
   awk -F'\t' -v n="$run_name" 'BEGIN { OFS = "\t" }
     $1 == "deal" || $1 == n { if ($1 == n) $1 = "positive"; print }' "$out/steps.tsv" >"$view/steps.tsv" || return 2
   bash "$here/summarize.sh" "$view" "$head" "$subset" || status=1
@@ -186,8 +174,23 @@ restored_proof() {
   return "$status"
 }
 
-step deal run deal "//$pkg:api_test_shards_test"
-step positive run positive "--test_arg=-test.run=$pattern" "${labels[@]}"
+printf '[{"label":"//%s:api_test_shards_test","roots":[],"args":[]}]\n' "$pkg" >"$out/deal-plan.json"
+step deal run deal "$out/deal-plan.json" || exit 1
+step catalog python3 -B "$here/selection.py" catalog "$out" "$head" || exit 1
+step selection python3 -B "$here/selection.py" plan "$out/catalog.json" "$names_file" "$out/positive-plan.json" || exit 1
+for at in "${!patches[@]}"; do
+  patch=${patches[$at]}
+  stem=${patch##*/}
+  stem=${stem%.patch}
+  mkdir -p "$out/restored-$stem" || exit 2
+  subset=$out/restored-$stem/names.txt
+  awk -F'\t' -v p="${patch_keys[$at]}" 'NR == FNR { if ($1 == p) selected[$4] = 1; next } $1 in selected' \
+    "$controls_file" "$names_file" >"$subset" || exit 2
+  step "selection-$stem" python3 -B "$here/selection.py" plan "$out/catalog.json" "$subset" "$out/$stem-plan.json" || exit 1
+done
+step preflight python3 -B "$here/selection.py" preflight "$out" -- \
+  bazel --output_user_root="$work/bazel-root" test "${flags[@]}" || exit 1
+step positive run positive "$out/positive-plan.json"
 verdict=0
 if ((${#patches[@]})); then
   printf '\n### Mutation exits and restored positives\n\n| Control | Raw mutation exit | Restore exit | Restored proof exit | Evidence |\n| --- | --- | --- | --- | --- |\n' >"$out/restored-summary.md"
@@ -198,13 +201,8 @@ for at in "${!patches[@]}"; do
   stem=${stem%.patch}
   control=control-$stem
   restored=restored-$stem
-  mapfile -t affected < <(awk -F'\t' -v p="${patch_keys[$at]}" '$1 == p && !seen[$4]++ { print $4 }' "$controls_file")
-  affected_pattern="^($(IFS='|'; echo "${affected[*]}"))\$"
-  mkdir -p "$out/$restored" || exit 2
   subset=$out/$restored/names.txt
-  awk -F'\t' 'NR == FNR { selected[$1] = 1; next } $1 in selected' \
-    <(printf '%s\n' "${affected[@]}") "$names_file" >"$subset" || exit 2
-  step "$control" run "$control" --mutation "$patch" "--test_arg=-test.run=$affected_pattern" "${labels[@]}"
+  step "$control" run "$control" "$out/$stem-plan.json" --mutation "$patch"
   raw=$(cat "$out/$control/raw.exit" 2>/dev/null)
   restore=$(cat "$out/$control/restore.exit" 2>/dev/null)
   [[ $raw =~ ^[1-9][0-9]*$ ]] || verdict=1
@@ -214,7 +212,7 @@ for at in "${!patches[@]}"; do
     verdict=2
     break
   fi
-  step "$restored" run "$restored" "--test_arg=-test.run=$affected_pattern" "${labels[@]}"
+  step "$restored" run "$restored" "$out/$stem-plan.json"
   step "$restored-proof" restored_proof "$restored" "$subset"
   proof_status=$?
   ((proof_status == 0)) || verdict=1

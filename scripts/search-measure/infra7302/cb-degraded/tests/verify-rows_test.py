@@ -155,6 +155,7 @@ class CollectorVerdictTest(unittest.TestCase):
             for step in ("positive", "control-control"):
                 shard = out / step / "api_test"
                 shard.mkdir(parents=True)
+                (out / step / "targets.txt").write_text(label + "\n")
                 outputs = shard / "test.outputs"
                 outputs.mkdir()
                 (outputs / "shard-tests.txt").write_text("\n".join(names) + "\n")
@@ -336,6 +337,7 @@ class CollectorVerdictTest(unittest.TestCase):
                 def mutate(out, harness):
                     label = "//packages/envoy/internal/dispatch/api:api_test_shard_2"
                     (out / "targets.txt").write_text("//packages/envoy/internal/dispatch/api:api_test\n" + label + "\n")
+                    (out / "control-control/targets.txt").write_text("//packages/envoy/internal/dispatch/api:api_test\n" + label + "\n")
                     shard = out / "control-control/api_test_shard_2"
                     (shard / "test.outputs").mkdir(parents=True)
                     text = diagnostic
@@ -360,6 +362,39 @@ class CollectorVerdictTest(unittest.TestCase):
                 self.assertEqual(result, 0 if defect is None else 1)
                 self.assertTrue(rows["witnesses"][0]["held"])
                 self.assertEqual(bool(rows["errors"]), defect is not None)
+
+    def test_unexecuted_universe_targets_need_no_logs_or_verdict(self):
+        def mutate(out, harness):
+            path = out / "targets.txt"
+            path.write_text(path.read_text() + "//packages/envoy/internal/dispatch/api:api_test_shard_2\n")
+        result, rows = self.evaluate(selection="affected", witness="\x0f" + ANSWER + "\x0e", mutate=mutate)
+        self.assertEqual(result, 0)
+        self.assertEqual(rows["errors"], [])
+
+    def test_missing_duplicate_and_unknown_executed_manifests_are_refused(self):
+        for defect in ("missing", "duplicate", "unknown", "empty"):
+            with self.subTest(defect=defect):
+                def mutate(out, harness):
+                    path = out / "control-control/targets.txt"
+                    if defect == "missing":
+                        path.unlink()
+                    elif defect == "duplicate":
+                        path.write_text(path.read_text() * 2)
+                    elif defect == "unknown":
+                        path.write_text("//packages/envoy/internal/dispatch/api:api_test_shard_99\n")
+                    else:
+                        path.write_text("")
+                with self.assertRaises((OSError, ValueError)):
+                    self.evaluate(selection="affected", witness="\x0f" + ANSWER + "\x0e", mutate=mutate)
+
+    def test_retained_unrequested_target_does_not_disappear(self):
+        def mutate(out, harness):
+            shard = out / "control-control/api_test_shard_2"
+            shard.mkdir()
+            (shard / "test.log").write_text("=== RUN   TestUnknown\n--- FAIL: TestUnknown (0.01s)\n")
+        result, rows = self.evaluate(selection="affected", witness="\x0f" + ANSWER + "\x0e", mutate=mutate)
+        self.assertEqual(result, 1)
+        self.assertTrue(any("outside its executed-target manifest" in error for error in rows["errors"]))
 
     def test_legacy_all_mode_does_not_infer_affected_from_missing_results(self):
         for selection in (None, "all"):

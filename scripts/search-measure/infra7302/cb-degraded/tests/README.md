@@ -39,10 +39,12 @@ The prescribed row selectors' roots must equal the affected roots of their patch
 
 `verify-rows.py` accepts `--control-selection=all|affected`.
 The default is `all`, which requires all seven roots under every mutation.
-Use `all` explicitly for retained all-seven-per-control artifacts.
+Use `all` explicitly for all-seven-per-control execution.
 The wrapper passes `affected` for the current runner.
 Neither mode guesses its selection from missing results.
 The selected mode is retained in `rows.json` and `rows.md`.
+Both modes require each step's own `targets.txt`, containing its distinct actually requested labels from the queried universe.
+Artifacts without that manifest are incomplete for this verifier; a universe list is not an execution manifest.
 
 In `affected` mode, each selected root and every executed descendant needs exactly one RUN and one terminal PASS or FAIL.
 A prescribed witness additionally needs its own positive RUN/PASS, mutant RUN/FAIL and matching failure assertion.
@@ -51,7 +53,14 @@ Unexpected roots are still checked for genuine assertion failures; their failure
 An unselected shard may list unaffected roots in its full census without becoming selected for this patch.
 It is accepted only with no executed tests, its own full census, its own completed FAILED Bazel status and the API package's genuine no-completed-test diagnostic in its own log.
 
-`run.sh` invokes the existing named API runner, which queries all API shard targets and retains their raw logs, shard census and command exits.
+`run.sh` queries the complete API shard universe and the targets' configured arguments, then obtains the same binary's successful native partition census.
+It runs only owning targets, each in a separate Bazel command with an exact whole-root `-test.skip` complement and no caller inclusion filter.
+The complement retains declared exclusions, and a requested root excluded by the target or absent from its declared inclusion is refused.
+The normal wrapper writes authentic declaration and membership lists; those lists are not completion evidence.
+The universe stays in the top-level `targets.txt`; each positive, control and restored step retains its own executed-target `targets.txt`.
+Unexecuted targets have no status or verdict.
+Each executed target retains its argv, BEP, raw log, raw exit and collection receipt under `command/`, alongside the BEP-referenced XML, inner/default logs, case-cap records and service/PostgreSQL metadata.
+Unavailable output bytes are named in the collection receipt and fail collection; no membership file is synthesized.
 The parent-owned `cb-totals/local-mutation.sh` records each source-isolated, unattached local commit and its tree, diff and pack without moving HEAD or refs or pushing it.
 The wrapper preserves the shared runner's nonzero exit and records both the runner and row-verifier exits.
 `verify-rows.py` additionally rejects skipped, incomplete or duplicate results, non-test Bazel exits, absent shard output, restoration failure and unrelated assertion failures.
@@ -80,7 +89,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$harness/verify-rows_test.py" -v
 SH
 ```
 
-The synthetic cases exercise both selection modes, incomplete and extraneous results, prescribed descendants, failure attribution and per-shard empty evidence.
+The offline cases exercise both selection modes, incomplete and extraneous results, prescribed descendants, failure attribution, executed-target manifests and per-target evidence.
 They do not establish native assertion reachability.
 Check every unchanged control patch against the integrated source head before proposing a native run.
 
@@ -100,6 +109,7 @@ bash scripts/search-measure/infra7302/cb-degraded/tests/launch.sh
 ```
 
 After unpacking artifacts into a writable copied view, select the execution contract explicitly when rereading rows without rerunning native tests:
+The copied view must retain the original per-step executed-target manifests; do not reconstruct them from missing results or change retained originals.
 
 ```bash
 python3 scripts/search-measure/infra7302/cb-degraded/tests/verify-rows.py /path/to/copied/affected/tests "$HEAD_REF" scripts/search-measure/infra7302/cb-degraded/tests --control-selection=affected

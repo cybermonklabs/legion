@@ -113,8 +113,8 @@ def main():
         row_roots = {row[1].split("/", 1)[0].removesuffix("$") for row in witnesses if row[0] == patch}
         if row_roots != set(affected[patch]):
             raise ValueError(f"{patch}: prescribed row roots must equal its affected control roots")
-    labels = (out / "targets.txt").read_text().splitlines()
-    if not labels or len(set(labels)) != len(labels):
+    universe = (out / "targets.txt").read_text().splitlines()
+    if not universe or len(set(universe)) != len(universe):
         raise ValueError("targets.txt must name every distinct queried API shard")
     steps = defaultdict(list)
     for row in table(out / "steps.tsv", 3):
@@ -125,6 +125,18 @@ def main():
     def require(condition, message):
         if not condition:
             errors.append(message)
+
+    def executed_targets(step):
+        path = out / step / "targets.txt"
+        labels = path.read_text().splitlines()
+        if not labels or len(set(labels)) != len(labels) or not set(labels).issubset(universe):
+            raise ValueError(f"{path}: expected distinct executed targets from the queried universe")
+        retained = {log.parent.name for log in (out / step).glob("api_test*/test.log")}
+        require(retained.issubset({label.rsplit(":", 1)[1] for label in labels}),
+                f"{step}: retained logs outside its executed-target manifest")
+        return labels
+
+    executed_targets("positive")
 
     positive = logs(out / "positive")
     for name in names:
@@ -144,6 +156,7 @@ def main():
         stem = "control-" + Path(patch).stem
         selected_roots = affected[patch] if args.control_selection == "affected" else names
         directory = out / stem
+        labels = executed_targets(stem)
         require(len(steps[stem]) == 1 and steps[stem][0] != 0, f"{stem}: missing or successful raw command exit")
         raw = (directory / "raw.exit").read_text().strip()
         require(raw.isdecimal() and int(raw) != 0, f"{stem}: mutation raw.exit must preserve a failing command")

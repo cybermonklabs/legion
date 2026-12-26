@@ -52,17 +52,21 @@ Its pin is not runtime evidence; the native capture remains required before acce
 
 ## Native method
 
-The selected head declares 48 race shards, not the eight in the older verification example.
-The shared runner queries every actual shard and uses the shard-deal test to identify which one owns each named test.
+The shared runner queries the current race-shard universe and its configured arguments, then requires the same binary's successful native declaration/partition census.
+No shard count or another head's census is an execution input.
 The source declarations keep these eleven names in the ordinary race binary; the final-head identity check must confirm none belongs to an explicit part target or the no-database exclusions.
 No assertion, expectation, test source or deadline is changed by this manifest integration.
 Seventeen patches change production behavior only in the remote runner's temporary local mutation.
 The known-match control alone changes the temporary test's fixed-answer value; it leaves all assertions and separately declared known matches intact.
 The mutations leave admission, schema boot, fixture writes and registry visibility unchanged by source inspection; native assertion reachability remains unproved.
 
-The shared summarizer requires each positive test's own `--- PASS` line in exactly one target, that target to be its dealt shard and successful, and membership in its `shard-tests.txt`.
+The shared summarizer requires each positive test's own RUN and PASS exactly once, its authentic single membership entry, its successful dealt owning target and no selected-root or subtest skip.
 For each patch, the runner selects only the tests named for that patch in the supplied controls file and requires each to belong to the supplied names file.
-It runs the mutation through the existing local-mutation helper on all queried shard targets, with only those affected names in `-test.run`.
+It runs the mutation through the existing local-mutation helper only on targets owning affected roots.
+Each owning target receives its own exact anchored whole-root `-test.skip` complement of native membership, including the target's original exclusions.
+Declared inclusions remain in effect; roots outside the target's effective declared selection are refused.
+No caller `-test.run` or TESTBRIDGE inclusion is passed, so the normal wrapper retains modulo ownership and writes real `declared-tests.txt` and `shard-tests.txt`.
+Those lists describe declaration and membership, not observed completion.
 The summarizer requires the named test's own `--- FAIL` line and matching assertion output attributed to that top-level test by Go's RUN, CONT, NAME and PAUSE records.
 The patterns name the assertion file and behavioral failure, or the exact as-of continuation assertion; an unrelated failure is not a witness.
 The refresh-error predicate intentionally matches the first assertion line because the PostgreSQL error can contain a newline before the assertion's final explanatory clause.
@@ -76,9 +80,11 @@ The parent must inspect the raw log and require each as-of control's assertion o
 All controls require a retained nonzero `raw.exit` and zero `restore.exit`; a missing or failed restore stops later controls.
 The shared mutation helper keeps the commit id, tree, commit object, binary diff, object pack and both exit files under each control directory, without pushing the mutation.
 After each successful restore, the runner verifies the checkout's HEAD and tracked source against the pinned head, then runs the same affected tests under a distinct `restored-<patch-stem>` step.
-Each restored step retains its command, raw exit, BEP, target logs and shard-test lists.
+Each step retains its actual executed-target `targets.txt` separately from the queried universe and deal.
+Every target command retains exact argv, BEP, raw log, raw exit and collection receipt under `<step>/<target>/command/`.
+All BEP-referenced XML, case-cap records, inner/default logs and service-start/PostgreSQL metadata are retained alongside the target log; unavailable bytes are explicit and fail collection.
 Its `names.txt` contains the selected subset; `restored-proofs/<step>/` links that run and the retained deal outputs into a separate summary view with no controls.
-The unchanged summarizer checks each restored test in its exact dealt shard, rather than trusting the aggregate Bazel exit, which can be nonzero when nonowning shards run no named test.
+The summarizer checks each restored test in its exact dealt shard and requires raw command and collection success; unexecuted targets have no verdict.
 The runner additionally requires the test's own RUN in its PASS log, rejects selected-test and subtest skips, and checks source identity again after the restored run.
 `<step>-identity.log`, `<step>-proof.log` and the per-restored summary retain that evidence.
 The final summary preserves the initial positive/control verdict and appends a mutation-exit/restored-proof table and combined verdict.
@@ -96,6 +102,9 @@ SOURCE=/legion/scratch/tmp/ws-search-r5
 PROOF=$MEASURE/scripts/search-measure/infra7302/cb-final-behaviors
 bash -n "$PROOF/launch.sh"
 bash -n "$PROOF/../cb-totals/run.sh" "$PROOF/../cb-totals/local-mutation.sh" "$PROOF/../cb-totals/summarize.sh"
+NATIVE_WRAPPER_ROOT="$SOURCE" python3 -B "$PROOF/../cb-totals/summarize_test.py" -v
+python3 -B "$PROOF/../cb-degraded/tests/verify-rows_test.py" -v
+bash "$SOURCE/bazel/go/wrapper.test.sh"
 (
   for patch in "$PROOF"/*.patch; do
     git -C "$SOURCE" apply --check "$patch" || exit
@@ -113,7 +122,7 @@ Read `census.tsv` and the actual final test/part declarations before accepting n
 The central census is retained unchanged; its old two-batch/19-invocation arithmetic does not describe the groups and restored runs below.
 A successful patch check is not proof that a control compiles or reaches its assertion.
 The parent must inspect the full diff and runtime artifacts.
-No new parser tests or source-wording tests are added.
+The shared offline fixture exercises native ownership selection, the real wrapper seam and collector refusal paths without a database or Go build.
 
 ## Test-specific groups and forecast inputs
 
@@ -135,8 +144,10 @@ Each group has one initial positive invocation over all its names.
 Each of its controls currently selects one test, and each restored invocation selects that same test.
 The document-removal and worst-record tests remain in their groups' initial positives even though no independent patch names them.
 Across the five groups, the inputs select 11 initial-positive test occurrences, 18 mutation occurrences and 18 restored-positive occurrences: 47 top-level test occurrences, before their subtests.
-With the currently declared 48 shards, the 41 named-test invocations request 1,968 shard-target executions, and the five deal invocations add five target executions.
-These are command inputs, not observed executions or durations; the runner queries the actual final-head shard count.
+The initial positive step uses one Bazel command per distinct owning target, between one and the group's name count.
+Each control and restoration currently requests one root and therefore one target command.
+Across the five groups this is 41–47 named-target commands plus five deal commands, or 46–52 Bazel test commands.
+The exact count comes from the current binary's census and each step's executed-target manifest, not the universe size.
 
 The native envelope remains 16 CPU, 48 GiB memory and 128 GiB work disk, with PostgreSQL at 1 CPU, 2 GiB memory and 2 GiB data disk.
 Bazel plans within 36,864 MiB.
@@ -148,19 +159,23 @@ Those are supplied prior observations, not measurements of these test-specific g
 The 1,458-second per-invocation estimate is an input for the parent to assess, not a launch forecast.
 Do not reuse the old `EXPECT_SECS=20700`, the full-manifest invocation or the old two-batch split.
 The frozen-clock controls can wait until the existing test-binary give-up point.
-The 2,000-write fixture and fixed-answer test have not been timed.
+Retained refresh and as-of steps include the 2,000-write fixture and fixed-answer test, but ran duplicate copies across 48 targets and failed their ownership proofs.
+Those durations are not repaired-selection timings or successful proof evidence.
 
-A per-group forecast must include checkout and sidecar setup, the pinned Bazel downloads, Bun installation, one Bazel shard query, one deal invocation and the initial race-binary build.
+A per-group forecast must include checkout and sidecar setup, pinned Bazel downloads, Bun installation, the universe query, configured-argument query, native deal and initial cold race-binary build.
 Each separate Job starts with its own work directory and Bazel cache.
 Do not assume a warm build or price setup as another fixed-duration named-test invocation.
 Each mutation and each restore can require a rebuild; include both, plus log/BEP collection and per-restored summarization, without changing the resource envelope or deadline.
 There are 18 local-mutation helper calls and 18 source-identity checks before restored runs; the proof checks source identity again after each restored run.
 The five final group summaries and eighteen restored summaries are local shell work, not additional Bazel test invocations.
+Selection refusal, source-identity checks, per-target Bazel startup/analysis, every referenced-output copy and every restored/final proof must be included in the forecast.
+Per-target commands are serialized within a step; reduced target copies do not justify dividing old elapsed times by the old shard count.
 
 The separate current-base capture uses the pinned capture source, one name and no controls.
 It adds one deal and one positive invocation, plus its own setup, shard query and cold race build.
-At 48 shards that is 49 requested target executions; its 80 response records are output records, not 80 runner invocations.
-Together, capture and the five groups require six runner executions, six deal invocations and 42 named-test invocations: 48 Bazel test commands and 2,022 requested target executions at 48 shards.
+The capture requests one owning target and one deal target, for two Bazel test commands; its 80 response records are not runner invocations.
+Together, capture and the five groups require six runner executions and 48–54 Bazel test commands, depending on how the current census assigns each group's positive roots.
+These are complete-work command counts, not elapsed-time forecasts; each Job is cold and every mutation and restoration can rebuild.
 Capture must precede final-head as-of proof and does not replace the final-head positive or either control.
 
 ## Explicit group launcher
