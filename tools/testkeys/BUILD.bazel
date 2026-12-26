@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "bazel.go",
         "ci.go",
+        "cquery.go",
         "main.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/testkeys",
@@ -25,7 +26,12 @@ go_binary(
 go_test(
     name = "testkeys_test",
     size = "small",  # keep
-    srcs = ["ci_test.go"],
+    srcs = [
+        "captured_test.go",
+        "ci_test.go",
+        "cquery_test.go",
+    ],
+    data = glob(["testdata/bazel/*.json"]) + ["//:.bazelrc"],  # keep
     embed = [":testkeys_lib"],
     tools = ["go_sdk"],  # keep
     deps = [
