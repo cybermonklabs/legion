@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestObserverTracksBackendAcrossMigrationChanges(t *testing.T) {
@@ -226,16 +230,190 @@ func TestSequenceServingHolderDoesNotAdvanceInput(t *testing.T) {
 
 func TestObserverRefusesMissingBackendCoverage(t *testing.T) {
 	t.Parallel()
-	c, target := runtimeTarget(t, "missing_coverage", "select pg_sleep(0.6);")
-	run := c.timedRun(judgingContext(t), target, runOptions{Kind: "missing coverage",
-		ObserveForTest: func(ctx context.Context, conn *pgx.Conn, scope observerScope, probes []int32, droppedOID uint32) (observation, error) {
-			sample, err := observe(ctx, conn, scope, probes, droppedOID)
-			sample.Backends, sample.Locks = nil, nil
-			return sample, err
-		}})
-	if len(run.Failures) == 0 || !strings.Contains(strings.Join(run.Failures, "; "), "backend coverage") {
-		t.Fatalf("missing backend coverage passed: %+v", run)
+	c, target := runtimeTarget(t, "missing_coverage", "update things set kind='committed' where id=1;",
+		"insert into things(id,kind) values(1,'before');")
+	for _, coverage := range []string{"committing_backend", "no_backend", "unrelated_backend", "observer_error", "cancelled"} {
+		t.Run(coverage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(judgingContext(t))
+			defer cancel()
+			var control *pgx.Conn
+			var committedPID int32
+			var effect string
+			var sampled, unrelated bool
+			workEnded := false
+			observerError := errors.New("the completion census failed")
+			run := c.timedRun(ctx, target, runOptions{Kind: coverage,
+				ControlForTest:   func(conn *pgx.Conn) { control = conn },
+				CompletedForTest: func() { workEnded = true },
+				ObserveForTest: func(ctx context.Context, conn *pgx.Conn, scope observerScope, probes []int32, droppedOID uint32) (observation, error) {
+					if !slices.Contains(scope.Excluded, int32(control.PgConn().PID())) {
+						return observation{}, errors.New("the trusted control was not excluded before the child started")
+					}
+					for {
+						var committed bool
+						if err := control.QueryRow(ctx, "select exists (select from public."+versionTable+" where version=$1)", target.Migration.Version).Scan(&committed); err != nil {
+							return observation{}, err
+						}
+						if committed {
+							break
+						}
+					}
+					if err := control.QueryRow(ctx, "select kind from public.things where id=1").Scan(&effect); err != nil {
+						return observation{}, err
+					}
+					audit, err := readAudit(ctx, control)
+					if err != nil {
+						return observation{}, err
+					}
+					for _, row := range audit {
+						if row.Version == int64(target.Migration.Version) && row.LockType == "relation" {
+							committedPID = row.PID
+							break
+						}
+					}
+					if coverage == "unrelated_backend" {
+						scope.Excluded = nil
+					}
+					sample, err := observe(ctx, conn, scope, probes, droppedOID)
+					if err != nil {
+						return sample, err
+					}
+					if !workEnded {
+						sample.Backends, sample.Locks = nil, nil
+						return sample, nil
+					}
+					sampled = sampled || slices.ContainsFunc(sample.Backends, func(backend backendState) bool { return backend.PID == committedPID })
+					switch coverage {
+					case "no_backend":
+						sample.Backends, sample.Locks = nil, nil
+					case "unrelated_backend":
+						sample.Backends = slices.DeleteFunc(sample.Backends, func(backend backendState) bool { return backend.PID == committedPID })
+						sample.Locks = slices.DeleteFunc(sample.Locks, func(lock lockRow) bool { return lock.PID == committedPID })
+						unrelated = unrelated || slices.ContainsFunc(sample.Backends, func(backend backendState) bool {
+							return backend.PID == int32(control.PgConn().PID()) && backend.PID != committedPID
+						})
+					case "observer_error":
+						return sample, observerError
+					case "cancelled":
+						cancel()
+						return sample, ctx.Err()
+					}
+					return sample, nil
+				}})
+			if effect != "committed" || committedPID == 0 || !sampled {
+				t.Fatalf("the fast migration's committed effect or retained backend was lost: effect=%q commit pid=%d sampled=%t run=%+v", effect, committedPID, sampled, run)
+			}
+			if len(run.Children) != 1 {
+				t.Fatalf("children=%+v; want one fast migration child", run.Children)
+			}
+			child := run.Children[0]
+			if coverage == "observer_error" || coverage == "cancelled" {
+				if len(run.Failures) == 0 || child.Exit == 0 || child.Interrupted == "" || run.Retried {
+					t.Fatalf("a failed completion observation passed or left a live child: %+v", run)
+				}
+				return
+			}
+			if child.Exit != 0 || child.Interrupted != "" {
+				t.Fatalf("the fast migration child did not complete: %+v", child)
+			}
+			if coverage != "no_backend" {
+				commit := versionCommit(t, &run, target.Migration)
+				if !slices.ContainsFunc(commit, func(row auditRow) bool { return row.PID == committedPID }) {
+					t.Fatalf("the completed run lost its version commit backend %d: %+v", committedPID, commit)
+				}
+			}
+			switch coverage {
+			case "committing_backend":
+				if len(run.Failures) != 0 || !slices.Contains(child.Backends, committedPID) {
+					t.Fatalf("the independently observed committing backend did not cover its fast migration: %+v", run)
+				}
+			case "no_backend":
+				if len(run.Failures) == 0 || len(child.Backends) != 0 {
+					t.Fatalf("a successful child with no independent backend census passed: %+v", run)
+				}
+				if !strings.Contains(strings.Join(run.Failures, "; "), "backend coverage") {
+					t.Fatalf("missing backend coverage failed for another reason: %+v", run)
+				}
+			case "unrelated_backend":
+				if !unrelated || len(child.Backends) == 0 || slices.Contains(child.Backends, committedPID) || len(run.Failures) == 0 {
+					t.Fatalf("an unrelated backend substituted for the committing backend: unrelated=%t run=%+v", unrelated, run)
+				}
+				if !strings.Contains(strings.Join(run.Failures, "; "), "backend coverage") {
+					t.Fatalf("unrelated backend coverage failed for another reason: %+v", run)
+				}
+			}
+		})
 	}
+	for _, failure := range []string{"acknowledgment_eof", "invalid_acknowledgment", "cancelled_before_acknowledgment"} {
+		t.Run(failure, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(judgingContext(t))
+			database := c.server.nextName("handshake")
+			if err := c.server.create(ctx, database, target.Template); err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := c.server.drop(context.WithoutCancel(ctx), database); err != nil {
+					t.Errorf("drop the handshake database: %v", err)
+				}
+			})
+			ch, err := c.startChild(ctx, failure, database, c.server.nextName("a"), target.Set, runOptions{watchCompletion: true})
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			defer func() {
+				cancel()
+				testwait.Receive(t, "the handshake child's cleanup", ch.done)
+			}()
+			if err := testwait.Receive(t, "the child to finish migration work", ch.completed); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-ch.done:
+				t.Fatalf("the child closed its pool before acknowledgment: %+v", ch.run)
+			default:
+			}
+			switch failure {
+			case "acknowledgment_eof":
+				err = ch.acknowledge.Close()
+			case "invalid_acknowledgment":
+				_, err = ch.acknowledge.Write([]byte{2})
+			case "cancelled_before_acknowledgment":
+				cancel()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "the unacknowledged child to fail", ch.done)
+			if ch.run.Exit == 0 || ch.run.exhaustedAttempts(target.Migration.Name) {
+				t.Fatalf("an unacknowledged completion succeeded or proved retry exhaustion: %+v", ch.run)
+			}
+			if failure == "cancelled_before_acknowledgment" {
+				if ch.run.Interrupted != context.Canceled.Error() {
+					t.Errorf("cancelled handshake interruption=%q; want context cancellation", ch.run.Interrupted)
+				}
+			} else if ch.run.Error == "" || ch.run.CompletionError == "" || ch.run.Interrupted != "" {
+				t.Errorf("handshake I/O failure lost its logged completion error or became cancellation: %+v", ch.run)
+			}
+		})
+	}
+	t.Run("early_apply_error", func(t *testing.T) {
+		launcher := filepath.Join(t.TempDir(), "early-apply-error")
+		quotedBinary := "'" + strings.ReplaceAll(c.applyBinary, "'", "'\\''") + "'"
+		script := "#!/bin/sh\n" + databaseURLVariable + "='postgres://127.0.0.1/refused?pool_max_conns=1'\nexport " + databaseURLVariable + "\nexec " + quotedBinary + " \"$@\"\n"
+		if err := os.WriteFile(launcher, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		original := c.applyBinary
+		c.applyBinary = launcher
+		defer func() { c.applyBinary = original }()
+		watched := c.watch(judgingContext(t), target, target.Template, "early apply error", nil, nil, runOptions{})
+		if watched.observe == nil || watched.child.Exit == 0 || watched.child.Interrupted != "" ||
+			!strings.Contains(watched.child.Error, "sets pool_max_conns") {
+			t.Fatalf("an early apply error lost its original refusal or passed without a completion signal: observer=%v child=%+v", watched.observe, watched.child)
+		}
+	})
 }
 
 func TestConcurrentIndexOnMaterializedViewGetsAConflictingHolder(t *testing.T) {

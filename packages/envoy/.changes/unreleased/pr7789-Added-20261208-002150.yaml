@@ -11,6 +11,7 @@ body: >-
   Request replay waits for related-search transaction cleanup before sealing its SQL capture.
   The SQL reader tracks effective schema and routine scope without executing the statements it reads.
   The lock observer and commit audit resolve their catalogs independently of migration-controlled search paths, and retry proofs require observed holder contention.
+  Watched children retain their existing pool for a final census, matching the migration's commit audit to an independent sample from that child's lifetime.
 time: 2026-12-08T00:21:50.416764035Z
 custom:
     Issue: pr7789

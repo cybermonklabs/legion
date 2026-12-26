@@ -75,6 +75,9 @@ type runOptions struct {
 	ExpectRetries         bool
 	ExpectPhase           string
 	ObserveForTest        func(context.Context, *pgx.Conn, observerScope, []int32, uint32) (observation, error)
+	ControlForTest        func(*pgx.Conn)
+	CompletedForTest      func()
+	watchCompletion       bool
 }
 
 func (o runOptions) budget() time.Duration {
@@ -168,6 +171,7 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	started := time.Now()
+	o.watchCompletion = true
 	ch, err := c.startChild(childCtx, label, database, application, t.Set, o)
 	if err != nil {
 		w.observe = err
@@ -182,6 +186,15 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	defer ticker.Stop()
 	queuedFor := map[transactionKey]bool{}
 	loops := map[transactionKey]chan struct{}{}
+	endLoops := func() {
+		for key, ended := range loops {
+			if ended != nil {
+				close(ended)
+				loops[key] = nil
+			}
+		}
+	}
+	defer endLoops()
 	identities := transactionIdentities{}
 	readObservation := observe
 	if o.ObserveForTest != nil {
@@ -190,10 +203,35 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	var previousPoll time.Time
 	var longestPollGap, longestRead time.Duration
 	covered := false
+	completion := ch.completed
 	for exited := false; !exited; {
+		migrationEnded := false
 		select {
 		case <-ch.done:
 			exited = true
+		case err := <-completion:
+			completion = nil
+			if err != nil {
+				_ = ch.acknowledge.Close()
+				exitBound := time.NewTimer(10 * time.Second)
+				select {
+				case <-ch.done:
+				case <-ctx.Done():
+					cancel()
+					<-ch.done
+				case <-exitBound.C:
+					cancel()
+					<-ch.done
+				}
+				exitBound.Stop()
+				w.observe = fmt.Errorf("read the apply child's completion notification: %w; child exited %d: %s", err, ch.run.Exit, ch.run.Error)
+				break
+			}
+			migrationEnded = true
+			if o.CompletedForTest != nil {
+				o.CompletedForTest()
+			}
+			endLoops()
 		case <-ticker.C:
 		case <-ctx.Done():
 			cancel()
@@ -201,6 +239,16 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 			w.child = ch.run
 			w.observe = ctx.Err()
 			return w
+		}
+		if ctx.Err() != nil {
+			cancel()
+			<-ch.done
+			w.child = ch.run
+			w.observe = ctx.Err()
+			return w
+		}
+		if w.observe != nil {
+			break
 		}
 		var pids []int32
 		if p != nil {
@@ -243,7 +291,7 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 			if waits && w.waitAt.IsZero() {
 				w.waitAt = time.Now()
 			}
-			if p == nil {
+			if p == nil || migrationEnded {
 				continue
 			}
 			present := map[transactionKey]bool{}
@@ -275,8 +323,16 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 				}
 			}
 		}
+		if migrationEnded && !exited {
+			if _, err := ch.acknowledge.Write([]byte{1}); err != nil {
+				w.observe = fmt.Errorf("acknowledge the apply child's completion census: %w", err)
+				cancel()
+				<-ch.done
+				break
+			}
+		}
 		if h != nil && !h.released {
-			attemptOver := exited || o.Policy == releaseAfterAttempt && ch.completedAttempt(t.Migration.Name)
+			attemptOver := exited || migrationEnded || o.Policy == releaseAfterAttempt && ch.completedAttempt(t.Migration.Name)
 			switch {
 			case o.Policy == releaseAfterAttempt && (attemptOver || p != nil && p.queuedRecorded()):
 				h.release()
@@ -294,13 +350,21 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 			}
 		}
 	}
-	for key, ended := range loops {
-		if ended != nil {
-			close(ended)
-			loops[key] = nil
+	endLoops()
+	w.child = ch.run
+	if w.observe == nil && completion != nil {
+		w.observe = fmt.Errorf("the apply child exited %d without completing its census handshake: %s", ch.run.Exit, ch.run.Error)
+	}
+	if w.observe == nil && ch.run.CompletionError != "" {
+		w.observe = fmt.Errorf("the apply child's completion census failed: %s", ch.run.CompletionError)
+	}
+	for _, poll := range w.polls {
+		for _, backend := range poll.Backends {
+			if !slices.Contains(w.child.Backends, backend.PID) {
+				w.child.Backends = append(w.child.Backends, backend.PID)
+			}
 		}
 	}
-	w.child = ch.run
 	if !covered && w.observe == nil && ch.run.Exit == 0 {
 		w.observe = fmt.Errorf("missing backend coverage: no isolated-database census sample identified an applying backend during %s", ch.run.Elapsed)
 	}
@@ -384,6 +448,9 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 		return result
 	}
 	defer control.Close(context.WithoutCancel(ctx))
+	if o.ControlForTest != nil {
+		o.ControlForTest(control)
+	}
 	drop := t.concurrentDrop()
 	build := t.Migration.NonTransactional && drop.Name == ""
 	if _, err := control.Exec(ctx, auditSQL(build, t.Dropped.OID)); err != nil {
@@ -487,10 +554,25 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	if err != nil {
 		fail("%v", err)
 	}
-	if result.Children[len(result.Children)-1].Exit == 0 && !slices.ContainsFunc(audit, func(row auditRow) bool {
-		return row.Version == int64(t.Migration.Version) && row.LockType == "relation" && row.PID != 0
-	}) {
-		fail("missing backend coverage: the completed child left no version commit audit for %d", t.Migration.Version)
+	completed := result.Children[len(result.Children)-1]
+	if completed.Exit == 0 {
+		committed := false
+		covered := false
+		for _, row := range audit {
+			if row.Version == int64(t.Migration.Version) && row.LockType == "relation" && row.PID != 0 {
+				committed = true
+				covered = covered || slices.Contains(completed.Backends, row.PID)
+			}
+		}
+		switch {
+		case !committed:
+			fail("missing backend coverage: the completed child left no version commit audit for %d", t.Migration.Version)
+		case !covered:
+			fail("missing backend coverage: no independent census of the completed child identified version %d's committing backend", t.Migration.Version)
+		}
+		if !covered {
+			result.Retried = false
+		}
 	}
 	if result.Retried {
 		committed := slices.ContainsFunc(audit, func(a auditRow) bool {

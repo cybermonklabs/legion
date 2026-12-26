@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -42,7 +43,9 @@ type childRun struct {
 	Elapsed               time.Duration
 	Interrupted           string
 	Attempts              []childAttempt
+	Backends              []int32
 	Error                 string
+	CompletionError       string
 	Output                string
 }
 
@@ -81,7 +84,7 @@ const (
 
 func (c childRun) exhaustedAttempts(name string) bool {
 	attempts := c.migrationAttempts(name)
-	if c.Exit <= 0 || c.Interrupted != "" || len(attempts) < 3 || len(c.Attempts) == 0 {
+	if c.Exit <= 0 || c.Interrupted != "" || c.CompletionError != "" || len(attempts) < 3 || len(c.Attempts) == 0 {
 		return false
 	}
 	last := c.Attempts[len(c.Attempts)-1]
@@ -153,10 +156,12 @@ func attemptPhases(attempts []childAttempt) []string {
 }
 
 type child struct {
-	done    chan struct{}
-	run     childRun
-	output  *childOutput
-	logSize int
+	done        chan struct{}
+	completed   chan error
+	acknowledge *os.File
+	run         childRun
+	output      *childOutput
+	logSize     int
 }
 
 type childOutput struct {
@@ -186,7 +191,7 @@ func (c *child) completedAttempt(name string) bool {
 	text := c.output.text.String()
 	c.output.mu.Unlock()
 	c.logSize = size
-	attempts, _ := readChildLog(text)
+	attempts, _, _ := readChildLog(text)
 	return slices.ContainsFunc(attempts, func(a childAttempt) bool {
 		return a.Key == "migration" && a.Name == name && a.Attempt >= 1
 	})
@@ -202,14 +207,48 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 	output := &childOutput{}
 	cmd.Stdout, cmd.Stderr = output, output
 	cmd.WaitDelay = 10 * time.Second
+	ch := &child{done: make(chan struct{}), output: output, run: childRun{Label: label, Application: application,
+		IndexBuildTimeout: o.IndexBuildTimeout, RetryBudget: o.RetryBudget, LockingTimeoutForTest: o.LockingTimeoutForTest}}
+	var completed *os.File
+	if o.watchCompletion {
+		var notify *os.File
+		var err error
+		completed, notify, err = os.Pipe()
+		if err != nil {
+			return nil, fmt.Errorf("create the apply child's completion pipe: %w", err)
+		}
+		defer notify.Close()
+		acknowledged, acknowledge, err := os.Pipe()
+		if err != nil {
+			_ = completed.Close()
+			return nil, fmt.Errorf("create the apply child's acknowledgment pipe: %w", err)
+		}
+		defer acknowledged.Close()
+		ch.completed, ch.acknowledge = make(chan error, 1), acknowledge
+		cmd.Args = append(cmd.Args, "--watch-completion")
+		cmd.ExtraFiles = []*os.File{notify, acknowledged}
+	}
 	if err := cmd.Start(); err != nil {
+		if completed != nil {
+			_ = completed.Close()
+			_ = ch.acknowledge.Close()
+		}
 		return nil, fmt.Errorf("start the apply child %s: %w", label, err)
 	}
 	started := time.Now()
-	ch := &child{done: make(chan struct{}), output: output, run: childRun{Label: label, Application: application,
-		IndexBuildTimeout: o.IndexBuildTimeout, RetryBudget: o.RetryBudget, LockingTimeoutForTest: o.LockingTimeoutForTest}}
+	if completed != nil {
+		go func() {
+			var notification [1]byte
+			_, err := io.ReadFull(completed, notification[:])
+			ch.completed <- err
+		}()
+	}
 	go func() {
 		err := cmd.Wait()
+		if completed != nil {
+			_ = completed.Close()
+			_ = ch.acknowledge.Close()
+		}
 		ch.run.Elapsed = time.Since(started)
 		if ctx.Err() != nil {
 			ch.run.Interrupted = ctx.Err().Error()
@@ -219,7 +258,7 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 			ch.run.Exit = -1
 		}
 		ch.run.Output = output.String()
-		ch.run.Attempts, ch.run.Error = readChildLog(ch.run.Output)
+		ch.run.Attempts, ch.run.Error, ch.run.CompletionError = readChildLog(ch.run.Output)
 		if ch.run.Exit != 0 && ch.run.Error == "" {
 			ch.run.Error = fmt.Sprintf("the child exited %d (%v) and logged no error", ch.run.Exit, err)
 		}
@@ -228,9 +267,9 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 	return ch, nil
 }
 
-func readChildLog(output string) ([]childAttempt, string) {
+func readChildLog(output string) ([]childAttempt, string, string) {
 	var attempts []childAttempt
-	var final string
+	var final, completionError string
 	scanner := bufio.NewScanner(strings.NewReader(output))
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
@@ -252,6 +291,13 @@ func readChildLog(output string) ([]childAttempt, string) {
 		}
 		if line.Message == applyFailed {
 			final = line.Error
+			continue
+		}
+		if line.Message == completionFailed {
+			completionError = line.Error
+			if completionError == "" {
+				completionError = completionFailed
+			}
 			continue
 		}
 		if line.Attempt <= 0 {
@@ -276,7 +322,7 @@ func readChildLog(output string) ([]childAttempt, string) {
 		attempts = append(attempts, a)
 	}
 	if scanner.Err() != nil {
-		return attempts, ""
+		return attempts, "", completionError
 	}
-	return attempts, final
+	return attempts, final, completionError
 }

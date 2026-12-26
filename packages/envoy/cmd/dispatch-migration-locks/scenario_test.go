@@ -83,8 +83,8 @@ func TestConcurrentDropLogUsesItsInvocationBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attempts, final := readChildLog(string(line))
-	if len(attempts) != 1 || attempts[0].Phase != phaseConcurrentDrop || attempts[0].Reason != reason || final != "" {
+	attempts, final, completionError := readChildLog(string(line))
+	if len(attempts) != 1 || attempts[0].Phase != phaseConcurrentDrop || attempts[0].Reason != reason || final != "" || completionError != "" {
 		t.Fatalf("concurrent-drop log = %+v, final %q; want the runner's error in its concurrent-drop phase", attempts, final)
 	}
 	target := &target{

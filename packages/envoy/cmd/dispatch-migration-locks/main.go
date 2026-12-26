@@ -1,18 +1,22 @@
 // Command dispatch-migration-locks applies one set of Dispatch's migrations to one database, as a
 // deployed runner does, and logs as JSON to standard error:
 //
-//	dispatch-migration-locks --set <dir> [--index-build-timeout <duration>] [--retry-budget <duration>] [--test-lock-timeout <duration>]
+//	dispatch-migration-locks --set <dir> [--index-build-timeout <duration>] [--retry-budget <duration>] [--test-lock-timeout <duration>] [--watch-completion]
 //
 // This package's tests start it as the runner whose locks they judge
 // (internal/dispatch/store/README.md); it is no command to run by hand. The database is the one that
 // DISPATCH_MIGRATION_LOCKS_DATABASE_URL names, and the set is <dir>/migrations. Index-build and retry
 // durations are options of this one run; the test-only lock timeout changes its newly opened store.
 // Zero keeps production's settings.
+// Watched children use inherited descriptors 3 and 4 for completion and acknowledgment, so the
+// observer can census their existing pool before it closes, after migration work has returned.
 package main
 
 import (
 	"context"
 	"flag"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -25,6 +29,7 @@ import (
 const (
 	databaseURLVariable = "DISPATCH_MIGRATION_LOCKS_DATABASE_URL"
 	applyFailed         = "dispatch-migration-locks: the migration set failed"
+	completionFailed    = "dispatch-migration-locks: the completion census failed"
 )
 
 func main() {
@@ -33,10 +38,11 @@ func main() {
 	flag.DurationVar(&options.IndexBuildTimeout, "index-build-timeout", 0, "the lock bound of a concurrent index build or drop; zero keeps production's")
 	flag.DurationVar(&options.RetryBudget, "retry-budget", 0, "the budget of the run's timed-out attempts and pauses; zero keeps production's")
 	lockingTimeoutForTest := flag.Duration("test-lock-timeout", 0, "test-only lock timeout of the child store; zero keeps production's")
+	watchCompletion := flag.Bool("watch-completion", false, "keep the completed runner's pool open until the watcher acknowledges its final census")
 	flag.Parse()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	err := apply(ctx, *set, options, *lockingTimeoutForTest)
+	err := apply(ctx, *set, options, *lockingTimeoutForTest, *watchCompletion)
 	stop()
 	if err != nil {
 		slog.Error(applyFailed, "error", err.Error())
@@ -44,7 +50,17 @@ func main() {
 	}
 }
 
-func apply(ctx context.Context, set string, options store.MigrateOptions, lockingTimeoutForTest time.Duration) error {
+func apply(ctx context.Context, set string, options store.MigrateOptions, lockingTimeoutForTest time.Duration, watchCompletion bool) error {
+	var completed, acknowledged *os.File
+	if watchCompletion {
+		if err := syscall.SetNonblock(4, true); err != nil {
+			return fmt.Errorf("prepare the completion census acknowledgment pipe: %w", err)
+		}
+		completed = os.NewFile(3, "migration-completed")
+		acknowledged = os.NewFile(4, "migration-completion-acknowledged")
+		defer completed.Close()
+		defer acknowledged.Close()
+	}
 	database, err := store.Open(ctx, os.Getenv(databaseURLVariable))
 	if err != nil {
 		return err
@@ -53,5 +69,42 @@ func apply(ctx context.Context, set string, options store.MigrateOptions, lockin
 	if lockingTimeoutForTest != 0 {
 		database.SetLockingTimeoutForTest(lockingTimeoutForTest)
 	}
-	return database.MigrateSet(ctx, os.DirFS(set), options)
+	err = database.MigrateSet(ctx, os.DirFS(set), options)
+	if watchCompletion {
+		if censusErr := awaitCompletionCensus(ctx, completed, acknowledged); censusErr != nil {
+			slog.Error(completionFailed, "error", censusErr.Error())
+			if err == nil {
+				return censusErr
+			}
+		}
+	}
+	return err
+}
+
+func awaitCompletionCensus(ctx context.Context, completed, acknowledged *os.File) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() {
+		_ = completed.Close()
+		_ = acknowledged.Close()
+	})
+	defer stop()
+	if _, err := completed.Write([]byte{1}); err != nil {
+		return fmt.Errorf("notify the watcher that migration work ended: %w", err)
+	}
+	var ack [1]byte
+	if _, err := io.ReadFull(acknowledged, ack[:]); err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return fmt.Errorf("wait for the watcher's completion census: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if ack[0] != 1 {
+		return fmt.Errorf("invalid completion census acknowledgment: %d", ack[0])
+	}
+	return nil
 }

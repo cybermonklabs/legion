@@ -211,6 +211,13 @@ func TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes(t *te
 			}
 			proof := provenRetry(t, result, row.want)
 			commit := versionCommit(t, proof, added)
+			if row.index != "" || row.dropped != "" {
+				committingPID := commit[0].PID
+				if !slices.Contains(proof.Children[1].Backends, committingPID) || slices.Contains(proof.Children[0].Backends, committingPID) {
+					t.Errorf("the concurrent restart's committing backend %d was not independently identified by its own census alone: first=%v restart=%v",
+						committingPID, proof.Children[0].Backends, proof.Children[1].Backends)
+				}
+			}
 			if row.sqlLock != "" && !holdsAt(commit, proof.Options.Relation, row.sqlLock) {
 				t.Errorf("the fresh child's commit holds no %s on %s, the migration's own statement's: %+v", row.sqlLock, proof.Options.Relation.Name, commit)
 			}
@@ -419,8 +426,8 @@ func childFromRetryRecords(t *testing.T, records []map[string]any) childRun {
 			t.Fatal(err)
 		}
 	}
-	attempts, final := readChildLog(output.String())
-	return childRun{Exit: 1, Attempts: attempts, Error: final, Output: output.String()}
+	attempts, final, completionError := readChildLog(output.String())
+	return childRun{Exit: 1, Attempts: attempts, Error: final, CompletionError: completionError, Output: output.String()}
 }
 
 func TestRetryBudgetExhaustionCountsDistinctAttempts(t *testing.T) {
@@ -526,6 +533,22 @@ func TestRetryBudgetExhaustionRejectsCancellation(t *testing.T) {
 		child.Interrupted = why
 		if child.exhaustedAttempts(name) {
 			t.Errorf("%s proved exhaustion", why)
+		}
+	}
+	exhausted := childFromRetryRecords(t, records)
+	if !exhausted.exhaustedAttempts(name) {
+		t.Fatal("the completion-failure control did not start from genuine qualifying exhaustion")
+	}
+	for _, reason := range []string{"context canceled", "unexpected EOF", "invalid completion census acknowledgment: 2"} {
+		failedRecords := append(slices.Clone(records[:len(records)-1]),
+			map[string]any{"msg": "dispatch-migration-locks: the completion census failed", "error": reason},
+			records[len(records)-1])
+		child := childFromRetryRecords(t, failedRecords)
+		if child.Error != exhausted.Error {
+			t.Errorf("completion failure replaced the original migration error: %q, want %q", child.Error, exhausted.Error)
+		}
+		if child.exhaustedAttempts(name) {
+			t.Errorf("a completion failure after genuine migration exhaustion proved the retry: %s", reason)
 		}
 	}
 	child := childFromRetryRecords(t, retryBudgetRecords(false))
