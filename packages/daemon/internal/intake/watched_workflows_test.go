@@ -204,7 +204,7 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 	if len(taken) != 1 {
 		t.Fatalf("the alert topic took %v, want the failed nightly run's alert once", taken)
 	}
-	wantPublished := map[string]string{"origin": "agent-infra", "program": "Legion daemon of CAPTURE",
+	wantPublished := map[string]string{"origin": "legion", "program": "Legion daemon of CAPTURE",
 		"subject": "Legion daemon of CAPTURE: " + WorkflowRunFailed + " on CAPTURE: acme/gadgets/nightly.yaml",
 		"url":     "https://github.com/acme/gadgets/actions/runs/41000000001",
 		"key":     "legion/CAPTURE/run/acme/gadgets/41000000001/1", "state": "firing",

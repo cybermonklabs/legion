@@ -123,10 +123,10 @@ func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testi
 		t.Fatalf("the route sent %v, want two publishes, each %s", paths, want)
 	}
 	for i, want := range []map[string]string{
-		{"origin": "agent-infra", "level": "notification", "subject": "Legion daemon of LEGION: workflow-run-failed on LEGION: acme/gadgets/nightly.yaml",
+		{"origin": "legion", "level": "notification", "subject": "Legion daemon of LEGION: workflow-run-failed on LEGION: acme/gadgets/nightly.yaml",
 			"url": runURL, "program": "Legion daemon of LEGION", "key": "legion/LEGION/run/acme/gadgets/41/1",
 			"state": "firing", "summary": "workflow-run-failed on LEGION: acme/gadgets/nightly.yaml", "instructions": text},
-		{"origin": "agent-infra", "level": "notification", "subject": "Legion daemon of LEGION: provider-errors on LEGION-208, role planner",
+		{"origin": "legion", "level": "notification", "subject": "Legion daemon of LEGION: provider-errors on LEGION-208, role planner",
 			"url": alertsPage, "program": "Legion daemon of LEGION", "key": "legion/LEGION/outbox/7",
 			"state": "firing", "summary": "provider-errors on LEGION-208, role planner", "instructions": "the model answered 529 six turns in a row"},
 	} {
