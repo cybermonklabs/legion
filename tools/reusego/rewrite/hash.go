@@ -25,6 +25,10 @@ const DeclHashVersion = "go-decl-syntax/v2"
 // its own specification alone, so the group it stands in and the variables beside it are no part of
 // its text.
 //
+// The directives are those written between the declaration before it and its own end, and those above
+// the package clause, where a file's build constraint stands, in source order. go generate alone
+// reads //go:generate, and what it writes is source of its own, so that one is prose here.
+//
 // A directive is in the text because the compiler reads it: //go:noinline, //go:norace and a
 // build constraint change what a declaration does without changing a token of it, and a test that
 // ran the declaration has to run again when one is added or removed.

@@ -15,9 +15,10 @@ var (
 
 	paired, alsoPaired = pair(func() int {__legionRec_full.F(22);  return 7 })
 	_, _               = pair(func() int {__legionRec_full.F(23);  return func() int {__legionRec_full.F(23);  return 8 }() })
+	_                  = func() {__legionRec_full.F(24); }
 )
 
-func pair(f func() int) (func() int, func() int) {__legionRec_full.F(24);  return f, f }
+func pair(f func() int) (func() int, func() int) {__legionRec_full.F(25);  return f, f }
 
 // Never holds a literal that nothing runs.
 const Never = len([1]func(){func() {}})
@@ -26,9 +27,9 @@ const Never = len([1]func(){func() {}})
 type Sized [len([1]func(){func() {}})]int
 
 // Sort runs a literal of its own, and keeps one.
-func Sort(in []int) func() {__legionRec_full.F(25); 
-	sort.Slice(in, func(a, b int) bool {__legionRec_full.F(25);  return in[a] < in[b] })
-	return func() {__legionRec_full.F(25); }
+func Sort(in []int) func() {__legionRec_full.F(26); 
+	sort.Slice(in, func(a, b int) bool {__legionRec_full.F(26);  return in[a] < in[b] })
+	return func() {__legionRec_full.F(26); }
 }
 
 //go:nosplit

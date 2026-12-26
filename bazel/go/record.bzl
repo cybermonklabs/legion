@@ -10,6 +10,11 @@ in declaration order and the registration must be initialized before any variabl
 initializer runs instrumented code. Its name carries the target's own suffix, because rules_go
 compiles a library's rewritten sources and its test's into one Go package.
 
+The generated file also stands in the package's own directory, and the rewritten ones in a
+directory of the target's. rules_go looks for an embedded file under the directory of each source and
+of the archive it writes, and where it compiles a library again for a test of another package, the
+archive is in that package: the generated file alone then leads to the files the library embeds.
+
 A public test whose sources are rewritten holds a recorded_as target in its data. In that
 configuration it is one file, <public test>.recorded, which gives the label the run is recorded
 for; wrapper.sh records a run where it finds the file, and fails one that then recorded nothing.
@@ -67,8 +72,14 @@ def _rewritten_impl(ctx):
         progress_message = "Rewriting %s for the recorder" % importpath,
     )
 
+    registered = []
+    for f in gen:
+        beside = ctx.actions.declare_file(f.basename)
+        ctx.actions.symlink(output = beside, target_file = f)
+        registered.append(beside)
+
     return [
-        DefaultInfo(files = depset(gen + rewritten + other)),
+        DefaultInfo(files = depset(registered + rewritten + other)),
         OutputGroupInfo(report = depset([report])),
     ]
 
@@ -90,12 +101,14 @@ _rewritten_srcs = rule(
 )
 
 def _identifier(name):
+    """What the generated files and the registration of a target are named after.
+
+    It ends in a word of its own: Go reads the last underscore-separated word of a file name as a
+    build constraint, so the file of a target named after a platform would be left out of a build."""
     out = ""
     for ch in name.elems():
         out += ch if (ch.isalnum() or ch == "_") else "_"
 
-    # The generated file is named after this, and Go reads the last underscore-separated word of
-    # a file name as a build constraint, so a target named after a platform would lose it.
     return out + "_rec"
 
 def records_itself():
@@ -103,11 +116,16 @@ def records_itself():
     package = native.package_name()
     return package == "tools/reusego" or package.startswith("tools/reusego/")
 
-def record_selects(name, srcs, deps, importpath = None, library = None, external = False):
+def record_selects(name, srcs, deps, unrecorded = None, importpath = None, library = None, external = False, testonly = False):
     """srcs and deps, each a select of its recorded form under the recorder's configuration.
 
+    Where srcs is itself a select, no branch of another can hold it. unrecorded is then what it
+    chooses from outside that configuration, under settings that do not hold in it, so that a query of
+    the target's srcs still names its files. Without unrecorded such a select goes into a filegroup.
+
     srcs becomes the rewritten sources, the generated registration first; deps gains the hooks
-    the rewritten code calls. Outside that configuration both are as given. The import path the
+    the rewritten code calls. The hooks are added to deps, which can itself be a select that no branch
+    of another may hold. Outside that configuration both are as given. The import path the
     declarations are named under comes from importpath, or from the library the test embeds,
     whose provider holds it, so that the order of the rules in a BUILD file decides nothing.
     """
@@ -121,19 +139,18 @@ def record_selects(name, srcs, deps, importpath = None, library = None, external
         library = library,
         var = _identifier(name),
         external = external,
+        testonly = testonly,
         tags = ["manual"],
         visibility = ["//visibility:private"],
     )
-    if type(srcs) == "select":
-        group = name + "_plain_sources"
-        native.filegroup(name = group, srcs = srcs, visibility = ["//visibility:private"])
-        srcs = [":" + group]
+    if unrecorded == None:
+        if type(srcs) == "select":
+            group = name + "_plain_sources"
+            native.filegroup(name = group, srcs = srcs, testonly = testonly, visibility = ["//visibility:private"])
+            srcs = [":" + group]
+        unrecorded = {"//conditions:default": srcs}
     return {
-        "srcs": select({
-            RECORD_SETTING: [":" + rewritten],
-            "//conditions:default": srcs,
-        }),
-        # deps can itself be a select, which no branch of another select may hold, so add to it.
+        "srcs": select({RECORD_SETTING: [":" + rewritten]} | unrecorded),
         "deps": deps + select({
             RECORD_SETTING: RECORD_HOOKS,
             "//conditions:default": [],

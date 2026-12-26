@@ -8,15 +8,8 @@ import (
 	"sync/atomic"
 )
 
-// started says whether a test of the process has begun. Before the first one, the declarations
-// that run where no record is held are the process's initialization, which are many and which the
-// first test's end writes in one line. Afterwards each one is written as it is first marked,
-// because the test it counts for can be the last of the process and nothing of this package runs
-// as a process ends.
 var started atomic.Bool
 
-// raw is the file this process writes and the packages it numbers, in the order of their bases.
-// dir is set before any other package of the process initializes and never changes.
 var raw = struct {
 	dir string
 
@@ -49,7 +42,6 @@ type unattributedLine struct {
 	IDs  string `json:"ids"`
 }
 
-// register gives p the next indices of the process.
 func register(p *Pkg) {
 	raw.mu.Lock()
 	defer raw.mu.Unlock()
@@ -58,15 +50,12 @@ func register(p *Pkg) {
 	raw.packages = append(raw.packages, p)
 }
 
-// newMarks returns an empty bitmap with room for every declaration registered so far.
 func newMarks() bitmap {
 	raw.mu.Lock()
 	defer raw.mu.Unlock()
 	return newBitmap(raw.total)
 }
 
-// writeTest gives the record of a test that has ended to the test around it and writes its line,
-// after the marks made outside every record.
 func writeTest(r *record, result Result) {
 	raw.mu.Lock()
 	defer raw.mu.Unlock()
@@ -82,8 +71,6 @@ func writeTest(r *record, result Result) {
 	}
 }
 
-// unfit marks the declarations of a child's record that its parent's has no room for as held by
-// no record, so that they count for every test of the file rather than for none.
 func unfit(ids []int) {
 	at := 0
 	for _, id := range ids {
@@ -96,8 +83,6 @@ func unfit(ids []int) {
 	}
 }
 
-// reportUnheld writes the line of one declaration that ran where no record was held, unless the
-// end of a test wrote it first.
 func reportUnheld(p *Pkg, i int) {
 	raw.mu.Lock()
 	defer raw.mu.Unlock()
@@ -127,9 +112,6 @@ func appendTest(r *record, result Result, ids []int) error {
 	return appendLine(ids, testLine{Kind: "test", Parts: r.parts, Package: r.path, Result: result, IDs: encodeIDs(ids)})
 }
 
-// appendHoles writes the line of each package that holds a declaration the rewriter could not
-// mark, whether or not a test marked anything of it. Such a declaration runs with no trace, so a
-// reader has to see that the package is in the process at all.
 func appendHoles() error {
 	for _, p := range raw.packages {
 		if p.skipped == 0 || p.written {
@@ -142,8 +124,6 @@ func appendHoles() error {
 	return nil
 }
 
-// appendLine writes a line that names those indices, after the lines of the packages that hold
-// them and have none yet.
 func appendLine(ids []int, line any) error {
 	at := 0
 	for _, id := range ids {
@@ -181,8 +161,6 @@ func write(line any) error {
 	return err
 }
 
-// create makes the file of this process. It refuses one that is there already: that is the file
-// of an earlier process of the same id, whose indices mean other declarations.
 func create() (*os.File, error) {
 	if err := os.MkdirAll(raw.dir, 0o755); err != nil {
 		return nil, err
@@ -191,9 +169,6 @@ func create() (*os.File, error) {
 	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 }
 
-// stop ends the recording of this process and removes its file. A reader cannot see that a line
-// is missing, so a file without one would pass off records that lack marks as whole ones. A test
-// with no record is only run again.
 func stop(cause error) {
 	raw.stopped = true
 	os.Stderr.WriteString("rechook: this process records nothing: " + cause.Error() + "\n")
