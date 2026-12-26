@@ -253,19 +253,14 @@ type dir struct {
 // Dir returns a store that keeps each unit's records in a directory of its own under root, one
 // file per record, written whole or not at all.
 //
-// The root must be an absolute path that holds no ".." element, and Dir reads it as given: it
-// refuses anything else before it cleans or joins any part of the path, and it reads no working
-// directory at all. Both refused forms name a directory that something outside the root decides:
-// a relative root names one from the working directory of the moment, and a ".." element names
-// one by where the name before it leads, which a symbolic link can move. Cleaning such a path
-// is what loses that: "base/child/../records", with child a link to another directory, cleans to
-// "base/records", so a store made on it reads and writes a directory that is not the one the
-// name reaches.
+// The root must be an absolute path with no ".." element, and Dir refuses any other before it
+// cleans or joins any part of it. Cleaning drops a ".." element without following links: with
+// child a link to another directory, "/base/child/../records" cleans to "/base/records", which is
+// not the directory that name reaches. Dir reads no working directory.
 //
-// The caller holds the root to naming one directory for as long as any store on it is in use,
-// in every process that uses it. Nothing here can see that a name was repointed between two
-// calls: a root moved or relinked while a store on it is in use leaves that store reading one
-// directory and writing another, and the records of a unit in the directory it left.
+// The root must name one directory for as long as any store on it is in use, in every process
+// that uses it. The store cannot see a name repointed while it is in use, and an invalidation
+// running then can write its withdrawal in a directory other than the one its record is in.
 func Dir(root string) (Store, error) {
 	store, err := newDir(root, time.Now)
 	if err != nil {

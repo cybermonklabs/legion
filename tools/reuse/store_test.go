@@ -893,6 +893,11 @@ func TestInvalidateKeepsTheCausePublishedFirstOfTwoRunningAtOnce(t *testing.T) {
 	}
 }
 
+// TestADirectoryStoreWithdrawsBesideItsRecordsWhenItsAnswersMoveTheWorkingDirectory holds a store
+// on an absolute root to writing where its records are while its answers move the working
+// directory under it. Dir reads no working directory at this head, so the test passes against the
+// root resolution it replaced too; it guards against a path joined against the directory of the
+// moment coming back.
 func TestADirectoryStoreWithdrawsBesideItsRecordsWhenItsAnswersMoveTheWorkingDirectory(t *testing.T) {
 	base, other := t.TempDir(), t.TempDir()
 	t.Chdir(base)
@@ -930,12 +935,10 @@ func TestADirectoryStoreWithdrawsBesideItsRecordsWhenItsAnswersMoveTheWorkingDir
 	}
 }
 
-// TestDirRefusesARootThatNamesNoOneDirectory holds Dir to the one root form a store can keep: an
-// absolute path with no ".." element. An independent read of 137ba515bc4 reached one directory by
-// two names and left a record reusable with a withdrawal written in neither of them. It did so
-// with the root "<base>/child/../records", where child is a link to another directory, and with
-// the relative root "records" read from a working directory that the environment named through
-// such a link. Both forms are refused here, before any part of the path is cleaned.
+// TestDirRefusesARootThatNamesNoOneDirectory holds Dir to an absolute root with no ".." element.
+// At a755aed1706 an invalidation through "<base>/child/../records", with child a link to another
+// directory, and one through "records" with PWD naming the working directory through such a link,
+// each returned no error, withdrew nothing, and left the record reusable.
 func TestDirRefusesARootThatNamesNoOneDirectory(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()
