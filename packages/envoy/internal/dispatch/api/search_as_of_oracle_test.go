@@ -470,8 +470,11 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	counts.documents, counts.issueComments = 400, 600
 	counts.documentWindows, counts.commentWindows = 320, 320
 	corpus := cutReadsCorpusFilled(t, counts, true, false)
-	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
-		Fill: func(_ context.Context, database *store.Store) error {
+	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing),
+		Fill: func(ctx context.Context, database *store.Store) error {
+			if err := corpus.Fill(ctx, database); err != nil {
+				return err
+			}
 			project := readCutReadsCorpus(t, database).project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
