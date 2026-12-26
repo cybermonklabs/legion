@@ -374,7 +374,13 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	}, nil
 }
 
-var errNoEventLog = errors.New("this server holds no store, so no event log to read the head of")
+// noEventLog is the error eventHead returns when the server holds no store. A string type with a
+// constant value, so no code builds the error when the package initializes.
+type noEventLog string
+
+func (e noEventLog) Error() string { return string(e) }
+
+const errNoEventLog = noEventLog("this server holds no store, so no event log to read the head of")
 
 type apiAssets struct {
 	store AssetStore
@@ -1209,22 +1215,31 @@ func writeAPIRefusal(w http.ResponseWriter, req *http.Request, code apicode.Code
 	writeCodeError(w, status, message, name)
 }
 
-var apiV1DeprecatedAt = time.Date(2026, time.November, 28, 0, 0, 0, 0, time.UTC)
+// apiV1DeprecatedAt is the instant the /api/v1 surface was marked deprecated. A function, not a
+// package-level variable, so no code runs it when the package initializes.
+func apiV1DeprecatedAt() time.Time {
+	return time.Date(2026, time.November, 28, 0, 0, 0, 0, time.UTC)
+}
 
-var apiV1Deprecation = "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
+// apiV1Deprecation is the Deprecation header's value for every /api/v1 answer: "@" and the
+// deprecation instant in Unix seconds, the field value RFC 9745 defines.
+func apiV1Deprecation() string {
+	return "@" + strconv.FormatInt(apiV1DeprecatedAt().Unix(), 10)
+}
 
 var apiV1Roots = []string{"/api/v1"}
 
 const apiV1Index = `</api/v2>; rel="successor-version"`
 
 func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
+	deprecation := apiV1Deprecation()
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if !underAPIV1(req.URL.Path) {
 			next.ServeHTTP(w, req)
 			return
 		}
 		header := w.Header()
-		header.Set("Deprecation", apiV1Deprecation)
+		header.Set("Deprecation", deprecation)
 		header.Set("Link", apiV1Index)
 		if r.apiV1Ended() {
 			accesslog.HandlerFunc(endedRoute(mux, req), r.answerAPIV1Ended, r.ctx.apiDeps.Shares)(w, req)
