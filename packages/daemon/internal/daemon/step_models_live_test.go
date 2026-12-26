@@ -56,6 +56,7 @@ const stepModelsSubagentReport = "The subagent ran the scratch check and reports
 const stepModelsCaptureMarker = "STEP-MODELS-CAPTURE"
 
 type servedResponse struct {
+	Sequence  uint64    `json:"sequence,omitempty"`
 	Claim     string    `json:"claim"`
 	ID        string    `json:"id"`
 	Subagent  bool      `json:"subagent"`
@@ -79,10 +80,58 @@ type stepModelsStep struct {
 }
 
 type stepModelsEvent struct {
-	token  claim.Token
-	step   int
-	report chan string
+	token    claim.Token
+	step     int
+	report   chan string
+	decision stepModelsDecision
 }
+
+func (e stepModelsEvent) name() string {
+	if e.report != nil {
+		return "completion_report"
+	}
+	return "stopped_turn"
+}
+
+type stepModelsDecision struct {
+	Request        uint64    `json:"request"`
+	Classification string    `json:"classification"`
+	PhaseMatch     bool      `json:"phaseMatch"`
+	Continues      bool      `json:"continues"`
+	Subagent       bool      `json:"subagent"`
+	Side           bool      `json:"side"`
+	SideQuestion   bool      `json:"sideQuestion"`
+	HasTools       bool      `json:"hasTools"`
+	ModelMatch     bool      `json:"modelMatch"`
+	Step           int       `json:"step"`
+	Place          int       `json:"place"`
+	ScriptEnded    bool      `json:"scriptEnded"`
+	ResponseID     string    `json:"responseID,omitempty"`
+	StartedAt      time.Time `json:"startedAt"`
+	EndedAt        time.Time `json:"endedAt"`
+}
+
+type stepModelsScriptState struct {
+	Next    int  `json:"next"`
+	Steps   int  `json:"steps"`
+	Step    int  `json:"step"`
+	Place   int  `json:"place"`
+	InTurn  bool `json:"inTurn"`
+	Asking  int  `json:"asking"`
+	Running int  `json:"running"`
+	Served  int  `json:"served"`
+}
+
+type stepModelsObservation struct {
+	Sequence uint64                `json:"sequence"`
+	At       time.Time             `json:"at"`
+	Stage    string                `json:"stage"`
+	Event    string                `json:"event,omitempty"`
+	Decision stepModelsDecision    `json:"decision"`
+	Script   stepModelsScriptState `json:"script"`
+}
+
+const stepModelsObservationLimit = 128
 
 type stepModelsStandin struct {
 	*modelStandin
@@ -104,18 +153,77 @@ type stepModelsStandin struct {
 	asking             int
 	running            int
 	changed            chan struct{}
+	requestSequence    uint64
+
+	observationT        *testing.T
+	observationPath     string
+	observationMu       sync.Mutex
+	observationSequence uint64
+	observations        []stepModelsObservation
 }
 
 func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, subagentLine, served, asked, marker string, token claim.Token, steps []stepModelsStep,
-	events chan<- stepModelsEvent, stopped <-chan struct{},
+	events chan<- stepModelsEvent, stopped <-chan struct{}, evidence string,
 ) *stepModelsStandin {
 	t.Helper()
 	s := &stepModelsStandin{
 		modelStandin: &modelStandin{name: name}, token: token, harness: harness, subagentLine: subagentLine, served: served, asked: asked, marker: marker,
 		steps: steps, events: events, stopped: stopped,
+		observationT: t, observationPath: filepath.Join(evidence, "standin-observations-"+name+".json"),
 	}
+	s.observe("ready", "", stepModelsDecision{})
 	s.serve(t, s)
 	return s
+}
+
+func (s *stepModelsStandin) observe(stage, event string, decision stepModelsDecision) {
+	s.observationMu.Lock()
+	defer s.observationMu.Unlock()
+	s.mu.Lock()
+	script := stepModelsScriptState{
+		Next: s.next, Steps: len(s.steps), Step: s.step + 1, Place: s.inStep,
+		InTurn: s.inTurn, Asking: s.asking, Running: s.running, Served: len(s.list),
+	}
+	s.mu.Unlock()
+	s.observationSequence++
+	row := stepModelsObservation{Sequence: s.observationSequence, At: time.Now(), Stage: stage, Event: event, Decision: decision, Script: script}
+	if s.observationSequence <= stepModelsObservationLimit {
+		body, err := json.Marshal(struct {
+			Claim  claim.Token           `json:"claim"`
+			Record stepModelsObservation `json:"record"`
+		}{Claim: s.token, Record: row})
+		if err != nil {
+			s.observationT.Errorf("encode the stand-in observation for %s: %v", s.token, err)
+		} else {
+			fmt.Fprintf(os.Stderr, "STEP_MODELS_OBSERVATION %s\n", body)
+		}
+	} else if s.observationSequence == stepModelsObservationLimit+1 {
+		fmt.Fprintf(os.Stderr, "STEP_MODELS_OBSERVATION_LIMIT claim=%s limit=%d later_log_observations_omitted=true\n", s.token, stepModelsObservationLimit)
+	}
+	if len(s.observations) < stepModelsObservationLimit {
+		s.observations = append(s.observations, row)
+	} else {
+		s.observations[(s.observationSequence-1)%stepModelsObservationLimit] = row
+	}
+	snapshot := struct {
+		Claim     claim.Token             `json:"claim"`
+		Sequence  uint64                  `json:"sequence"`
+		Discarded uint64                  `json:"discarded"`
+		Records   []stepModelsObservation `json:"records"`
+	}{
+		Claim: s.token, Sequence: s.observationSequence,
+		Discarded: s.observationSequence - uint64(len(s.observations)), Records: s.observations,
+	}
+	body, err := json.Marshal(snapshot)
+	if err == nil {
+		err = os.WriteFile(s.observationPath+".tmp", append(body, '\n'), 0o600)
+	}
+	if err == nil {
+		err = os.Rename(s.observationPath+".tmp", s.observationPath)
+	}
+	if err != nil {
+		s.observationT.Errorf("write the stand-in observations for %s: %v", s.token, err)
+	}
 }
 
 var (
@@ -149,8 +257,11 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	requestedAt := time.Now()
 	s.mu.Lock()
 	s.asking++
+	s.requestSequence++
+	sequence := s.requestSequence
 	partner := s.partner
 	s.mu.Unlock()
+	decision := stepModelsDecision{Request: sequence, StartedAt: requestedAt}
 	defer func() {
 		s.mu.Lock()
 		s.asking--
@@ -159,15 +270,20 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 			s.changed = nil
 		}
 		s.mu.Unlock()
+		s.observe("request_finished", "", decision)
 	}()
 	turn := readStepModelsTurn([]byte(body))
-	served := servedResponse{Claim: string(s.token), Asked: turn.model, Model: s.served, Turn: turn.shape}
+	served := servedResponse{Sequence: sequence, Claim: string(s.token), Asked: turn.model, Model: s.served, Turn: turn.shape}
 	if s.harness == runtime.BackendClaude {
 		served.Subagent = strings.Contains(turn.firstUser, stepModelsSubagentMarker)
 	} else {
 		served.Subagent = strings.Contains(turn.system, s.subagentLine)
 	}
 	served.Side = !served.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.asked))
+	decision.PhaseMatch, decision.Continues = strings.Contains(turn.text, s.marker), turn.continues
+	decision.Subagent, decision.Side = served.Subagent, served.Side
+	decision.SideQuestion, decision.HasTools = turn.side, len(turn.tools) > 0
+	decision.ModelMatch = turn.model == "" || turn.model == s.asked
 	if served.main() {
 		s.reported(turn.reports)
 	}
@@ -177,8 +293,12 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	step := -1
 	switch {
 	case served.Subagent:
+		decision.Classification = "subagent"
+		s.observe("classified", "", decision)
 		answer = s.text(stepModelsSubagentReport)
 	case served.Side:
+		decision.Classification = "side"
+		s.observe("classified", "", decision)
 		answer = s.text("PROCEEDING")
 	default:
 		var script stepModelsStep
@@ -187,42 +307,57 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		if place > 0 {
 			served.Step, served.Place = step+1, place
 		}
+		decision.Classification = "main"
+		decision.Step, decision.Place, decision.ScriptEnded = served.Step, served.Place, script.ended
+		s.observe("classified", "", decision)
 		completes = place == 3 && script.ended
 		startsSubagent = place == 2
 		report := ""
 		if completes && s.events != nil {
 			var told bool
-			if report, told = s.reportOf(req.Context(), step); !told {
+			if report, told = s.reportOf(req.Context(), step, decision); !told {
 				return
 			}
 		}
 		answer, turnEnded = s.answerAt(turn.tools, script, place, report)
 	}
 
-	if completes && partner != nil && !s.awaitQuiet(req.Context(), partner) {
-		return
+	if completes && partner != nil {
+		s.observe("partner_wait", "", decision)
+		if !s.awaitQuiet(req.Context(), partner) {
+			s.observe("partner_cancelled", "", decision)
+			return
+		}
+		s.observe("partner_quiet", "", decision)
 	}
 	if startsSubagent {
 		s.startedSubagent()
 	}
 	served.StartedAt = requestedAt
+	s.observe("response_started", "", decision)
 	served.ID = answer(w)
 	served.EndedAt = time.Now()
 	s.mu.Lock()
 	s.list = append(s.list, served)
 	s.mu.Unlock()
+	decision.ResponseID, decision.EndedAt = served.ID, served.EndedAt
+	s.observe("response_served", "", decision)
 	if turnEnded && s.events != nil {
-		s.tell(req.Context(), stepModelsEvent{token: s.token, step: step})
+		s.tell(req.Context(), stepModelsEvent{token: s.token, step: step, decision: decision})
 	}
 }
 
 func (s *stepModelsStandin) tell(asked context.Context, event stepModelsEvent) bool {
+	s.observe("event_pending", event.name(), event.decision)
 	select {
 	case s.events <- event:
+		s.observe("event_sent", event.name(), event.decision)
 		return true
 	case <-s.stopped:
+		s.observe("event_stopped", event.name(), event.decision)
 		return false
 	case <-asked.Done():
+		s.observe("event_cancelled", event.name(), event.decision)
 		return false
 	}
 }
@@ -242,17 +377,20 @@ func (s *stepModelsStandin) reported(n int) {
 	s.running = max(0, s.running-n)
 }
 
-func (s *stepModelsStandin) reportOf(asked context.Context, step int) (string, bool) {
+func (s *stepModelsStandin) reportOf(asked context.Context, step int, decision stepModelsDecision) (string, bool) {
 	report := make(chan string, 1)
-	if !s.tell(asked, stepModelsEvent{token: s.token, step: step, report: report}) {
+	if !s.tell(asked, stepModelsEvent{token: s.token, step: step, report: report, decision: decision}) {
 		return "", asked.Err() == nil
 	}
 	select {
 	case told := <-report:
+		s.observe("report_received", "completion_report", decision)
 		return told, true
 	case <-s.stopped:
+		s.observe("report_stopped", "completion_report", decision)
 		return "", true
 	case <-asked.Done():
+		s.observe("report_cancelled", "completion_report", decision)
 		return "", false
 	}
 }
@@ -807,9 +945,9 @@ func (r *stepModelsLive) serveStandins() {
 		lower := strings.ToLower(issue.name)
 		implementer := "smimplementer" + lower
 		implementerPane := newStepModelsStandin(t, implementer, runtime.BackendOmp, subagentLine, implementer+standinModelID, implementer+standinModelID,
-			"Phase: "+string(phase.Implementing)+".", issue.implementer, script[0], r.events, r.done)
+			"Phase: "+string(phase.Implementing)+".", issue.implementer, script[0], r.events, r.done, r.evidence)
 		testerPane := newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, "", stepModelsClaudeModel, stepModelsClaudeModel,
-			"Phase: "+string(phase.Testing)+".", issue.tester, script[1], r.events, r.done)
+			"Phase: "+string(phase.Testing)+".", issue.tester, script[1], r.events, r.done, r.evidence)
 		implementerPane.pairWith(testerPane)
 		testerPane.pairWith(implementerPane)
 		r.panes[issue.implementer], r.panes[issue.tester] = implementerPane, testerPane
@@ -1208,6 +1346,7 @@ func (r *stepModelsLive) driveTurns() {
 		select {
 		case event := <-r.events:
 			stall.Reset(stepModelsStall)
+			r.panes[event.token].observe("event_received", event.name(), event.decision)
 			issue := r.issueOf(event.token)
 			if event.report != nil {
 				r.settleIssue(issue, event.token)
@@ -1680,7 +1819,7 @@ func (r *stepModelsLive) captureClaude(name, served string) *stepModelsCapture {
 		}
 	}
 	standin := newStepModelsStandin(t, name, runtime.BackendClaude, "", served, stepModelsClaudeModel, stepModelsCaptureMarker,
-		claim.Token(name), []stepModelsStep{{}}, nil, r.done)
+		claim.Token(name), []stepModelsStep{{}}, nil, r.done, r.evidence)
 	capture := &stepModelsCapture{name: name, stream: r.evidenceFileAt(name + "-stream.jsonl"), projects: r.evidenceFileAt(name + "-projects")}
 	stdout, err := os.Create(capture.stream)
 	if err != nil {

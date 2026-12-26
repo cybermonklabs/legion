@@ -730,8 +730,8 @@ func (r *lateCompletionLive) answersSince(mark time.Time, token claim.Token) []l
 
 func (r *lateCompletionLive) answersAfterTurn(mark time.Time, token claim.Token) []loggedRecord {
 	r.await(fmt.Sprintf("the turn of %s to end after the tool answered", token), time.Minute, func() bool {
-		state := r.claim(token).State
-		return state == string(supervise.StateIdle) || state == string(supervise.StateReady)
+		held := r.claim(token)
+		return claimHeldIn(held, supervise.StateIdle, nil) || claimHeldIn(held, supervise.StateReady, nil)
 	})
 	return r.answersSince(mark, token)
 }
