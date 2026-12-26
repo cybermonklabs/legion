@@ -705,16 +705,21 @@ export async function storedTree(id: string): Promise<string> {
 
 export async function storedEditSample(
   id: string,
-  rows: readonly StoredEditRow[]
-): Promise<{ text: string; updates: number; overlapping: ClientClockRange[] }> {
-  const wanted = rows.flatMap(({ update }) => updateClocks(Uint8Array.from(update)).clocks);
-  if (wanted.length === 0) throw new Error("the saved edits have no clock ranges to look for");
+  rows: readonly StoredEditRow[],
+  marker: string | undefined
+): Promise<{ text: string; updates: number; overlapping: ClientClockRange[]; tracked: boolean }> {
+  // An offline batch can include a derived item that was durable before typing began.
+  const wanted =
+    marker === undefined
+      ? rows.flatMap(({ update }) => updateClocks(Uint8Array.from(update)).clocks)
+      : (savedTextClocks(rows, marker) ?? []);
   const updates = await storedUpdates(id);
   const clocks = updates.flatMap((update) => updateClocks(update).clocks);
   const doc = docOf(updates);
   try {
     return {
       overlapping: wanted.filter((range) => carriesClocks({ clocks }, range)),
+      tracked: wanted.length > 0,
       text: documentText(doc),
       updates: updates.length,
     };

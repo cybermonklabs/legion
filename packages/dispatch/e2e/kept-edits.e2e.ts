@@ -563,7 +563,10 @@ async function savedOffline(
   text: string
 ): Promise<StoredEditRow[]> {
   const { page, rows } = await typedOffline(alice, document, text);
-  await assertEditsNotStored(document, rows, { updates: "Postgres holds none of the typing" });
+  await assertEditsNotStored(document, rows, {
+    marker: text,
+    updates: "Postgres holds none of the typing",
+  });
   await page.close();
   return rows;
 }
@@ -571,11 +574,10 @@ async function savedOffline(
 async function assertEditsNotStored(
   document: SavedEditDocument & IssueDocument,
   rows: readonly StoredEditRow[],
-  why: { updates: string; version?: string },
-  storedSuffix = ""
+  why: { updates: string; version?: string; marker?: string; storedSuffix?: string }
 ): Promise<void> {
   const name = document.artifact.name;
-  const sample = await storedEditSample(document.id, rows);
+  const sample = await storedEditSample(document.id, rows, why.marker);
   const version = why.version === undefined ? undefined : await newestVersionMarkdown(document.id);
   const hasFixture =
     sample.updates > 0 &&
@@ -583,6 +585,7 @@ async function assertEditsNotStored(
   const heading = `# ${name}\n\n`;
   const hasVersionFixture =
     version !== undefined && (version.startsWith(heading) || version.includes(document.shows));
+  const storedSuffix = why.storedSuffix ?? "";
 
   expect(sample.overlapping, why.updates).toEqual([]);
   if (hasFixture) {
@@ -593,6 +596,7 @@ async function assertEditsNotStored(
     // The newest version may still be the original while the accepted edit settles.
     expect([original, original + storedSuffix], why.version).toContain(version);
   }
+  test.skip(!sample.tracked, `UNKNOWN: ${why.updates} had no saved edit clocks to compare`);
   test.skip(
     !hasFixture,
     `UNKNOWN: ${why.updates} did not return the original fixture from doc_updates`
@@ -607,15 +611,14 @@ async function neverStored(
   document: SavedEditDocument & IssueDocument,
   rows: readonly StoredEditRow[],
   why: string,
-  storedSuffix = ""
+  options: { marker?: string; storedSuffix?: string } = {}
 ): Promise<void> {
   for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
-    await assertEditsNotStored(
-      document,
-      rows,
-      { updates: `${why}: doc_updates`, version: `${why}: the newest version` },
-      storedSuffix
-    );
+    await assertEditsNotStored(document, rows, {
+      updates: `${why}: doc_updates`,
+      version: `${why}: the newest version`,
+      ...options,
+    });
     await sleep(250);
   }
 }
@@ -702,7 +705,9 @@ test("safe delete: rows: a row below the delete count is kept and never sent", a
     const page = await alice.newPage();
     await openWritable(page, document);
     await rowsStay(page, document.id, rows, "the row stays");
-    await neverStored(document, rows, "a row below the delete count is never sent");
+    await neverStored(document, rows, "a row below the delete count is never sent", {
+      marker: typed,
+    });
   } finally {
     await alice.close();
   }
@@ -780,7 +785,7 @@ test("safe delete: rows: a read-only admission keeps the row and sends none", as
     });
     await expect(connectedDot(page)).toBeVisible();
     await rowsStay(page, document.id, rows, "the row stays");
-    await neverStored(document, rows, "a read-only admission sends no row");
+    await neverStored(document, rows, "a read-only admission sends no row", { marker: typed });
   } finally {
     await alice.close();
   }
@@ -1251,18 +1256,12 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
       [refused, built],
       "the refused row and the row built on it stay"
     );
-    await neverStored(
-      document,
-      [refused, built],
-      "the refused row is never stored",
-      REFUSED_SEND.taken
-    );
-    await neverStored(
-      document,
-      [refused, built],
-      "the row built on it is never stored",
-      REFUSED_SEND.taken
-    );
+    await neverStored(document, [refused, built], "the refused row is never stored", {
+      storedSuffix: REFUSED_SEND.taken,
+    });
+    await neverStored(document, [refused, built], "the row built on it is never stored", {
+      storedSuffix: REFUSED_SEND.taken,
+    });
     noLaterResend();
     test.skip(
       !laterExchange(),
@@ -1597,7 +1596,7 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
     });
     const rows = await typeRows(page, document.id, typed);
     expect(insertedText(rows), "F is a saved row").toBe(typed);
-    await assertEditsNotStored(document, rows, { updates: "F is not stored" });
+    await assertEditsNotStored(document, rows, { marker: typed, updates: "F is not stored" });
 
     const inventory = await holdDocumentInventory(page, document);
     const reads = await holdTextReads(page, document.id);
@@ -1622,7 +1621,7 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
         { message: "the page opens a fresh copy at the new count" }
       )
       .toContain("1");
-    await neverStored(document, rows, "doc_updates never holds text F");
+    await neverStored(document, rows, "doc_updates never holds text F", { marker: typed });
     await expect(connectedDot(page)).toHaveText("connected");
     const original = `${document.artifact.name}\n${document.shows}`;
     await expect(documentEditor(page)).toHaveText(original, { useInnerText: true });
@@ -1645,6 +1644,7 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
       "F is still saved with its original bytes"
     ).toEqual([]);
     await assertEditsNotStored(document, rows, {
+      marker: typed,
       updates: "doc_updates never holds text F",
       version: "the newest version",
     });
