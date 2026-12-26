@@ -63,6 +63,32 @@ For each such migration, in that order, it prints a line `-- <migration>` and th
 It reads the store and runs nothing.
 It refuses with `<tag> holds no store migration` where `<tag>` names no release, and it stops with `no migration of this checkout has version <version>` where the store recorded a migration that the checkout does not hold: the store ran a newer release, so check out that one.
 
+**Before rolling back past Dispatch run reports.**
+Use the current release's `legion prepare-downgrade --config <path-to-legion.yaml>` while each project's current daemon is running.
+When the daemon has an attempted bind to verify, Dispatch must support downgrade retirement.
+On a shared box, run it as the Unix user that runs `legiond`.
+On Kubernetes, run the same command inside the current daemon container before scaling the Deployment to zero.
+The command uses the daemon's identity-checked local socket, with the same Unix-user access as `legion stop`.
+Continue to the stop and re-pin steps only after preparation succeeds for each project whose database you will roll back.
+When the target can use the current configuration and schema, a shared-box operator can stage the earlier `legiond` beside the current `legion` and use `legion restart --prepare-downgrade <project>` to make one command verify the drain, stop the current daemon and start the staged binary.
+
+Preparation closes new report binding admission for the project and waits for a bind already in flight.
+The current daemon keeps that restriction across restarts.
+It applies or returns accepted reports through their original sessions, waits for any return notice to leave the outbox, and verifies the retirement of each tracked launch in Dispatch before reporting completion.
+If the command fails, keep this release running and retry after resolving the reported read, receipt or retirement failure.
+Dispatch seals an absent launch whose bind was attempted, so a delayed bind cannot reopen it.
+When the exact report's launch was already retired or Legion finds its original work obsolete, Dispatch records the receipt as returned with its reason and keeps the report readable.
+
+If you cancel a downgrade, or upgrade again without running the SQL that removes the report tables, run `legion cancel-downgrade --config <path-to-legion.yaml>` on the current daemon.
+The current daemon logs a closed admission at boot and keeps it until an operator reopens it.
+Reopening also queues a replacement report identity for workers whose exact retired binding still names their current work.
+An eligible worker between turns resumes its existing session, receives the replacement identity for the same run, and uses it for the next report.
+Old identities stay retired.
+
+Manually starting an earlier binary can bypass this procedure.
+With the current Dispatch producer, a new report submission or binding is refused when a competing started run in the same step slot has no start ordinal, as an earlier writer may leave it.
+The refusal protects the slot from an ambiguous report and leaves stored receipts available for exact recovery when the corresponding daemon returns.
+
 **How to run them.**
 
 1. Read the header of each migration the command printed, and its file `docs/rollbacks/<migration>.md` where one exists, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start, and those that the section of each release the rollback goes past asks for before its ways back, such as a read that has to come back empty, or a project to resume while that release still runs.

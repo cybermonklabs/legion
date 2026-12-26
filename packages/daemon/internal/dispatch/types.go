@@ -76,23 +76,24 @@ type RoleHolder struct {
 }
 
 type StepWrite struct {
-	Task       string        `json:"task"`
-	Step       int           `json:"step"`
-	Kind       string        `json:"kind"`
-	Role       string        `json:"role"`
-	Type       string        `json:"type"`
-	Agent      string        `json:"agent"`
-	Generation uint64        `json:"generation"`
-	Session    *string       `json:"session,omitempty"`
-	Model      *string       `json:"model,omitempty"`
-	SetModel   *string       `json:"set_model,omitempty"`
-	Answers    *[]ModelCalls `json:"answers,omitempty"`
-	Profile    *string       `json:"profile,omitempty"`
-	StartedAt  *time.Time    `json:"started_at,omitempty"`
-	EndedAt    *time.Time    `json:"ended_at,omitempty"`
-	Result     *string       `json:"result,omitempty"`
-	ReturnedTo *int          `json:"returned_to,omitempty"`
-	Report     *string       `json:"report,omitempty"`
+	Task         string        `json:"task"`
+	Step         int           `json:"step"`
+	Kind         string        `json:"kind"`
+	Role         string        `json:"role"`
+	Type         string        `json:"type"`
+	Agent        string        `json:"agent"`
+	Generation   uint64        `json:"generation"`
+	Session      *string       `json:"session,omitempty"`
+	Model        *string       `json:"model,omitempty"`
+	SetModel     *string       `json:"set_model,omitempty"`
+	Answers      *[]ModelCalls `json:"answers,omitempty"`
+	Profile      *string       `json:"profile,omitempty"`
+	StartedAt    *time.Time    `json:"started_at,omitempty"`
+	StartOrdinal int64         `json:"start_ordinal,omitempty"`
+	EndedAt      *time.Time    `json:"ended_at,omitempty"`
+	Result       *string       `json:"result,omitempty"`
+	ReturnedTo   *int          `json:"returned_to,omitempty"`
+	Report       *string       `json:"report,omitempty"`
 	*StepPullRequest
 }
 

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -67,10 +68,23 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		w.virtualWorkspaceOf = pods.VirtualWorkspaceOf
 	}
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
-	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
+	publisher := supervision.plan.listener.publisher(supervision.cfg.EnvoyURL)
+	w.outbox = w.newOutbox(publisher,
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
+	w.outbox.reportSender = publisher.Send
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
+	w.completeReport = api.NewReportCompleter(api.Options{
+		Pool: w.pool, Record: w.records, Handlers: w.handlers,
+		Project: w.projectID, Completions: w.runner,
+		Tokens: w.apps, GitHubAPI: w.githubAPI, StreamPoint: w.streamAt, Log: w.log,
+		Stopping:          supervision.stopping,
+		RepositoryRenames: supervision.cfg.RepositoryRenames, Serving: w.repositories.serving,
+		HandoffCompleted: w.handoffCompleted, WorkingCopyArg: w.engine.WorkingCopyArg,
+	})
+	w.outbox.readRunReport = w.readRunReport
+	w.outbox.reissueRunReport = w.reissueRunReport
+	w.outbox.prepareReport = w.prepareReport
 	w.outbox.laneCount = supervision.plan.outboxLaneCount
 	w.outbox.coreClock = supervision.plan.clock
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish

@@ -205,6 +205,20 @@ func TestControlEndpointChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
+	if os.Getenv("CONTROL_REPORT_DOWNGRADE") != "" {
+		s.SetReportDowngrade(func(context.Context) error {
+			if _, err := os.Stat(filepath.Join(dir, "reports-drained")); err != nil {
+				return errors.New("there is still an accepted report")
+			}
+			return os.WriteFile(filepath.Join(dir, "report-admission-closed"), nil, 0600)
+		}, func(context.Context) error {
+			err := os.Remove(filepath.Join(dir, "report-admission-closed"))
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		})
+	}
 	<-done
 	if err := os.WriteFile(filepath.Join(dir, "stopped"), []byte("endpoint"), 0600); err != nil {
 		t.Fatal(err)
@@ -483,5 +497,113 @@ func TestAStaleSocketOfACrashedDaemonIsReplacedOnlyUnderTheLock(t *testing.T) {
 	got, err := control.Ask(context.Background(), filepath.Join(dir, control.SocketName))
 	if err != nil || got != id {
 		t.Fatalf("first endpoint after second start = %+v, %v", got, err)
+	}
+}
+
+func TestRestartForDowngradeStartsLegacyWriterOnlyAfterVerification(t *testing.T) {
+	path := legiontest.LegionState(t)
+	dir := testtmp.Dir(t, control.SocketName)
+	child := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
+	child.Env = append(unshardedTestChildEnv(child), "CONTROL_ENDPOINT_TEST_CHILD="+dir, "CONTROL_REPORT_DOWNGRADE=1")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- child.Wait() }()
+	t.Cleanup(func() { _ = child.Process.Kill() })
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, 90*time.Second, 30*time.Second))
+	defer cancel()
+	socket := filepath.Join(dir, control.SocketName)
+	var id control.Identity
+	for {
+		var err error
+		id, err = control.Ask(ctx, socket)
+		if err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("start the daemon's local control: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	config := legiontest.LegionConfig(t, "LEGION", 13370)
+	entry := registry.Entry{Team: "LEGION", PID: child.Process.Pid, ProcessStart: id.ProcessStart,
+		StateDir: dir, Control: socket, Revision: id.Revision, ConfigPath: config}
+	claim(t, path, entry)
+	restart, marker := restartStandin(t, ctx, "LEGION", filepath.Join(dir, statelock.FileName))
+	restart.Args = append(restart.Args, "--prepare-downgrade")
+	out, err := restart.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "there is still an accepted report") {
+		t.Fatalf("restart should report the drain refusal: %v, %q", err, out)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the earlier writer started while the drain was refused: %v", err)
+	}
+	if !registry.Alive(entry) {
+		t.Fatal("the drain refusal stopped the current daemon")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "reports-drained"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	prepare := exec.CommandContext(ctx, restart.Path, "prepare-downgrade", "--config", config)
+	prepare.Env = restart.Env
+	if out, err := prepare.CombinedOutput(); err != nil || !strings.Contains(string(out), "retirement verified") {
+		t.Fatalf("standalone preparation after verification: %v, %q", err, out)
+	}
+	retry := exec.CommandContext(ctx, restart.Path, restart.Args[1:]...)
+	retry.Env = restart.Env
+	if out, err := retry.CombinedOutput(); err != nil {
+		t.Fatalf("restart after verification: %v, %q", err, out)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("the current daemon did not stop cleanly: %v", err)
+	}
+	data, err := os.ReadFile(marker)
+	var args []string
+	if err != nil || json.Unmarshal(data, &args) != nil || !slices.Equal(args, []string{"start", "--config", config}) {
+		t.Fatalf("the earlier writer did not start with the registered configuration: %s, %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "report-admission-closed")); err != nil {
+		t.Fatalf("the earlier writer lost the persistent admission mark: %v", err)
+	}
+	if err := registry.RemoveIf(path, entry); err != nil {
+		t.Fatal(err)
+	}
+	current := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
+	current.Env = child.Env
+	if err := current.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = current.Process.Kill(); _ = current.Wait() })
+	started := false
+	for !started {
+		id, err = control.Ask(ctx, socket)
+		started = err == nil && id.PID == current.Process.Pid
+		if !started {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("restart the current daemon: %+v, %v", id, err)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	entry.PID, entry.ProcessStart = id.PID, id.ProcessStart
+	claim(t, path, entry)
+	if _, err := os.Stat(filepath.Join(dir, "report-admission-closed")); err != nil {
+		t.Fatalf("boot reopened admission before an operator requested it: %v", err)
+	}
+	for range 2 {
+		reopen := exec.CommandContext(ctx, restart.Path, "cancel-downgrade", "--config", config)
+		reopen.Env = restart.Env
+		if out, err := reopen.CombinedOutput(); err != nil || !strings.Contains(string(out), "report binding admission reopened") {
+			t.Fatalf("reopen after upgrading again: %v, %s", err, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "report-admission-closed")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the operator's reopen left the admission mark: %v", err)
+	}
+	if !registry.Alive(entry) {
+		t.Fatal("reopening stopped the current daemon")
 	}
 }

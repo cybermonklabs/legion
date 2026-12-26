@@ -146,7 +146,11 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 		return nil
 	}
 	_, request := requestName(ev)
-	if _, ending := ev.(CompactEnded); request || ending {
+	switch ev.(type) {
+	case CompactEnded, ReportSettled:
+		request = true
+	}
+	if request {
 		return m.rereadWait()
 	}
 	if m.rereadDropped == nil {

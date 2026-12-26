@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -93,6 +94,7 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 	view := m.View()
 	stopped := false
 	outcome := nothingChanged
+	releaseReports := func() {}
 	hold := c.HeldAgainst(by)
 	switch {
 	case view.SuspensionHeld:
@@ -106,7 +108,9 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 		}
 		fallthrough
 	case agentRunning(c.State):
-		if !s.suspendForFreshSession(w, r, m, token, by) {
+		releaseReports = sync.OnceFunc(s.issueLocks.Lock(c.Issue))
+		defer releaseReports()
+		if !s.suspendForFreshSession(w, r, m, c, by) {
 			return 0, "", freshStarted, false
 		}
 		stopped, outcome = true, itsSuspensionTakenOver
@@ -119,7 +123,7 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 	}
 	forgot := ""
 	if session := m.Claim().Session; session != "" && !heldForItsFailedLaunches(c, view) {
-		switch err := s.forgetRecordedSession(r, m, token, session, by); {
+		switch err := s.forgetRecordedSession(r, m, token, session, by, c.HoldsSuspendedSession()); {
 		case holdRefusal(err):
 			s.log.Warn("api: a suspension above the caller took the agent over before the fresh session's forget, which kept its session",
 				"claim", token, "session", session, "stopped", stopped, "error", err)
@@ -133,6 +137,7 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 		}
 		outcome, forgot = sessionLeftBehind, session
 	}
+	releaseReports()
 	if s.beforeFreshSessionResume != nil {
 		s.beforeFreshSessionResume()
 	}
@@ -319,15 +324,19 @@ func storedWorking(state supervise.ClaimState) bool {
 	return state == supervise.StateWorking
 }
 
-func (s *server) suspendForFreshSession(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
+func (s *server) suspendForFreshSession(w http.ResponseWriter, r *http.Request, m *supervise.Machine, c supervise.Claim,
 	by supervise.SuspendSource) bool {
-	posted, err := s.postClaimEvent(w, r, m, token, "suspend", supervise.RequestSuspend{
+	token := c.Token
+	ctx, decided := s.decision(r, token)
+	defer decided()
+	if s.stopped(w, r, "suspend") {
+		return false
+	}
+	err := m.SuspendForFreshSession(ctx, supervise.RequestSuspend{
 		Claim: token, Reason: freshSessionReason, By: by, NeverHold: true,
-	})
+	}, c.Generation, c.Session, s.freshSessionReportPending)
 	var refused *supervise.RefusedError
 	switch {
-	case !posted:
-		return false
 	case errors.As(err, &refused) && refused.State == supervise.StateWorking:
 		s.refuseSuspensionRefusedAsWorking(w, r, m, token, m.View(), by)
 		return false
@@ -339,6 +348,12 @@ func (s *server) suspendForFreshSession(w http.ResponseWriter, r *http.Request, 
 		return false
 	}
 	return true
+}
+
+func (s *server) freshSessionReportPending(ctx context.Context, c supervise.Claim) (bool, error) {
+	return store.ReadOnly(ctx, s.pool, "read the recorded session's pending report work", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return record.ReportWorkPending(ctx, tx, c.Issue, c.Token, c.Generation, c.Session)
+	})
 }
 
 func (s *server) refuseSuspensionRefusedAsWorking(w http.ResponseWriter, r *http.Request, m *supervise.Machine,

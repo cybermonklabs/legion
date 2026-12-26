@@ -141,7 +141,7 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 			return 1
 		}
 	}
-	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease(), paneLegion); err != nil {
+	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease(), paneLegion, server.SetReportDowngrade); err != nil {
 		redact.PrintRefusal(stderr, "legion start", err)
 		return 1
 	}

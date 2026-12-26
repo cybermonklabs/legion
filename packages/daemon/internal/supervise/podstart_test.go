@@ -2,10 +2,12 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -628,6 +630,133 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 	t.Run("a start granted while the project is paused starts nothing, and the pause stops its claim", aGrantWhileTheProjectIsPaused)
 	t.Run("a start granted during a pause that ends before the pause's stop goes through the gate again as a fresh try",
 		aGrantWhoseLaunchThePauseLetsOut)
+}
+
+func TestAReportWaitKeepsTheRequestersPriorityInThePodQueue(t *testing.T) {
+	t.Parallel()
+	for _, requester := range []SuspendSource{SuspendedByOperator, SuspendedByController} {
+		for _, waitsForReport := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/report=%t", requester, waitsForReport), func(t *testing.T) {
+				h := podHarness(t, claim.RoleTester)
+				var settled atomic.Bool
+				report := ReportWait{Run: "review-run", Receipt: "accepted-receipt", Generation: 1}
+				h.deps.RetireBoundReports = func(_ context.Context, c Claim) (ReportRetirement, error) {
+					if c.Role != claim.RoleReviewer || !waitsForReport {
+						return ReportRetirement{}, nil
+					}
+					if settled.Load() {
+						return ReportRetirement{WasBound: true}, nil
+					}
+					return ReportRetirement{WasBound: true, Waiting: report}, nil
+				}
+				holder := h.podRole(claim.RoleImplementer, StateSuspended)
+				tester := h.podRole(claim.RoleTester, StateSuspended)
+				reviewer := h.podRole(claim.RoleReviewer, StateSuspended)
+				h.runs(tester)
+				h.mustPostTo(holder.m, RequestResume{Claim: holder.token, By: SuspendedByOperator})
+				testerStarted := h.died(tester)
+				h.wantWaitsForPod(tester, 1)
+
+				request := RequestResume{Claim: reviewer.token, By: requester}
+				var reviewStarted <-chan error
+				if waitsForReport {
+					h.mustPostTo(reviewer.m, request)
+					if h.starts(reviewer.token) != 0 || reviewer.m.View().Claim.State != StateLaunching || !slices.Equal(h.podWaiting(), []claim.Token{tester.token}) {
+						t.Fatalf("the request waiting on its receipt started or entered the pod queue: starts %d, state %s, queue %v",
+							h.starts(reviewer.token), reviewer.m.View().Claim.State, h.podWaiting())
+					}
+					settled.Store(true)
+					reviewStarted = h.postAsync(reviewer.m, ReportSettled{Claim: reviewer.token, ReportWait: report})
+				} else {
+					reviewStarted = h.postAsync(reviewer.m, request)
+				}
+				h.wantWaitsForPod(reviewer, 0)
+				if waiting := h.podWaiting(); !slices.Equal(waiting, []claim.Token{tester.token, reviewer.token}) {
+					t.Fatalf("pod starts queued in order %v, want the automatic phase-worker recovery followed by the requested resume", waiting)
+				}
+				h.wantStartOrder(holder, waitingStart{reviewer, reviewStarted}, waitingStart{tester, testerStarted})
+			})
+		}
+	}
+}
+
+func TestReportRetirementRetryKeepsTheRequestersPriorityInThePodQueue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		by   SuspendSource
+	}{
+		{"operator resume", SuspendedByOperator},
+		{"controller resume", SuspendedByController},
+		{"automatic recovery", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := podHarness(t, claim.RoleTester)
+			unavailable := errors.New("Dispatch lost the retirement reply")
+			var failRetirement atomic.Bool
+			var attempts atomic.Int32
+			h.deps.RetireBoundReports = func(_ context.Context, c Claim) (ReportRetirement, error) {
+				if c.Role != claim.RoleReviewer || !failRetirement.Load() {
+					return ReportRetirement{}, nil
+				}
+				if attempts.Add(1) == 1 {
+					return ReportRetirement{WasBound: true}, unavailable
+				}
+				return ReportRetirement{WasBound: true}, nil
+			}
+			h.deps.ReadReportRetryStart = func(context.Context, Claim) (StartWork, error) {
+				return StartWork{Phase: "reviewing", Generation: 1}, nil
+			}
+			holder := h.podRole(claim.RoleImplementer, StateSuspended)
+			tester := h.podRole(claim.RoleTester, StateSuspended)
+			reviewer := h.podRole(claim.RoleReviewer, StateSuspended)
+			if tc.by == "" {
+				h.runs(reviewer)
+			}
+			h.runs(tester)
+			h.mustPostTo(holder.m, RequestResume{Claim: holder.token, By: SuspendedByOperator})
+			testerStarted := h.died(tester)
+			h.wantWaitsForPod(tester, 1)
+
+			before := h.starts(reviewer.token)
+			failRetirement.Store(true)
+			var err error
+			if tc.by == "" {
+				err = testwait.ReceiveWithin(t, helperWait(t), "the failed automatic recovery", "no recovery decision returned", h.died(reviewer))
+			} else {
+				err = h.postTo(reviewer.m, RequestResume{Claim: reviewer.token, By: tc.by})
+			}
+			if !errors.Is(err, unavailable) || attempts.Load() != 1 {
+				t.Fatalf("the first retirement gave %v after %d attempts, want the lost reply on attempt one", err, attempts.Load())
+			}
+			h.clock.Advance(testProbe - time.Nanosecond)
+			if attempts.Load() != 1 || !slices.Equal(h.podWaiting(), []claim.Token{tester.token}) || h.starts(reviewer.token) != before {
+				t.Fatalf("before the probe: %d retirement attempts, queue %v, %d reviewer starts; want one attempt, only the tester queued and no new reviewer start",
+					attempts.Load(), h.podWaiting(), h.starts(reviewer.token))
+			}
+			h.clock.Advance(time.Nanosecond)
+			h.wantWaitsForPod(reviewer, before)
+			if attempts.Load() != 2 || !slices.Equal(h.podWaiting(), []claim.Token{tester.token, reviewer.token}) {
+				t.Fatalf("after the probe: %d retirement attempts, queue %v; want the reviewer queued after the tester on attempt two", attempts.Load(), h.podWaiting())
+			}
+
+			first, second := reviewer, tester
+			if tc.by == "" {
+				first, second = tester, reviewer
+			}
+			h.loadEnds(holder)
+			testwait.WithinPolling(t, helperWait(t), testwait.Poll, "the first pending pod start", func() bool {
+				return h.starts(reviewer.token) > before || h.starts(tester.token) > 1
+			})
+			if got := h.lastStart(); got != first.token {
+				t.Fatalf("after the retirement retry, %s started first in the pod, want %s", got, first.token)
+			}
+			secondBefore := h.starts(second.token)
+			h.loadEnds(first)
+			h.wantGrantedStart(second, secondBefore+1)
+			receive(t, "the tester's automatic recovery", testerStarted, false)
+		})
+	}
 }
 
 func TestThePodsStartsGoInTheDesignsOrder(t *testing.T) {

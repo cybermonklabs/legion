@@ -501,6 +501,10 @@ type Deps struct {
 	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
 	DesignNews              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TaskText                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
+	ReportTaskText          func(context.Context, Claim, Delivery) string
+	CheckBoundReports       func(context.Context, Claim) (ReportWait, error)
+	RetireBoundReports      func(context.Context, Claim) (ReportRetirement, error)
+	ReadReportRetryStart    func(context.Context, Claim) (StartWork, error)
 	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
 	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
@@ -868,6 +872,19 @@ func (m *Machine) Handle(ctx context.Context, ev Event) error {
 	return m.handle(ctx, ev, nil, nil, nil)
 }
 
+type freshSessionSuspend struct {
+	RequestSuspend
+	generation    uint64
+	session       string
+	reportPending func(context.Context, Claim) (bool, error)
+}
+
+// SuspendForFreshSession stops the original launch once its report work has settled.
+func (m *Machine) SuspendForFreshSession(ctx context.Context, request RequestSuspend, generation uint64, session string,
+	reportPending func(context.Context, Claim) (bool, error)) error {
+	return m.Handle(ctx, freshSessionSuspend{request, generation, session, reportPending})
+}
+
 type TurnOutcomeAnswer struct {
 	RefusedRun int
 	Failed     bool
@@ -944,12 +961,16 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if m.evicted.Load() {
 		return ErrEvicted
 	}
+	fresh, freshSession := ev.(freshSessionSuspend)
+	if freshSession {
+		ev = fresh.RequestSuspend
+	}
 	ev = storetext.Strings(ev)
 	if request, suspending := ev.(RequestSuspend); suspending && !m.pauseStopEnded(request) && m.View().HeldAgainst(request.By) == nil {
 		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 			return err
 		}
-		if m.stopStart("a suspension of the claim is waiting for its start", nil) {
+		if !freshSession && m.stopStart("a suspension of the claim is waiting for its start", nil) {
 			startCancelled(ctx)
 		}
 	}
@@ -1042,6 +1063,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if pass, err := m.fence(ctx, ev); !pass {
 		return err
 	}
+	if freshSession && (m.claim.Generation != fresh.generation || !m.claim.HoldsSession(fresh.session)) {
+		return &RefusedError{State: m.claim.State, Request: "suspend", Reason: "the launch changed while the fresh session was requested"}
+	}
 	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
 		identity := *hello.AgentSecrets
 		if e := m.claim.Enrollment; e != nil && e.Incarnation == m.claim.Locator.Incarnation {
@@ -1080,7 +1104,11 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return refusal
 	}
 	from, held := m.claim.State, m.held != nil
-	err = r.act(m, ctx, ev)
+	if freshSession && (from == StateRegistered || from == StateReady || from == StateIdle) {
+		err = m.suspendAfterReportCustody(ctx, ev.(RequestSuspend), fresh.reportPending)
+	} else {
+		err = r.act(m, ctx, ev)
+	}
 	if m.refusal == nil {
 		err = errors.Join(err, m.settle(ctx))
 	}
@@ -1399,6 +1427,47 @@ func (m *Machine) Claim() Claim {
 	return m.current()
 }
 
+// SendReportReturn checks the original session's custody and tells send whether its launch is held suspended.
+func (m *Machine) SendReportReturn(ctx context.Context, issue string, generation uint64, session string, send func(retained bool) error) error {
+	_, err := m.withReportLaunchCustody(ctx, issue, generation, session, send)
+	return err
+}
+
+// ReconcileReportReissueSuccessor keeps the original live or held launch in place during verification.
+func (m *Machine) ReconcileReportReissueSuccessor(ctx context.Context, issue string, generation uint64, session string, reconcile func() error) error {
+	ran, err := m.withReportLaunchCustody(ctx, issue, generation, session, func(bool) error { return reconcile() })
+	if err == nil && !ran {
+		return errors.New("the checked report session or launch changed before retirement verification")
+	}
+	return err
+}
+
+func (m *Machine) withReportLaunchCustody(ctx context.Context, issue string, generation uint64, session string, run func(retained bool) error) (bool, error) {
+	if !m.mu.TryLock() {
+		return false, ErrMachineBusy
+	}
+	defer m.mu.Unlock()
+	c := &m.claim
+	if m.evicted.Load() || c.Issue != issue || session == "" || c.Session != session || c.Generation != generation {
+		return false, nil
+	}
+	retained := c.HoldsSuspendedSession()
+	if !retained && (c.Locator == nil || c.Gone() || m.processGone || !c.ProcessEndedAt().IsZero()) {
+		return false, nil
+	}
+	if m.rereadOwed != "" {
+		return false, wait.Errorf("the report operation waits for the record of claim %s to be read again", c.Token)
+	}
+	if err := m.HoldsItsSession(ctx); err != nil {
+		var refusal claim.Refusal
+		if errors.As(err, &refusal) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, run(retained)
+}
+
 func (m *Machine) View() ClaimView {
 	p := m.view.Load()
 	v := p.ClaimView
@@ -1545,7 +1614,7 @@ func (m *Machine) unlock() {
 }
 
 func (m *Machine) evictableLocked() bool {
-	return m.claim.State == StateRetired && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
+	return m.claim.State == StateRetired && m.relaunch == nil && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
 }
 
 func (m *Machine) quiescentLocked() func(*Machine) {
@@ -1880,12 +1949,18 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 }
 
 func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {
-	return m.launchGated(ctx, charged, exempt, requested, place, cause, nil)
+	retryingEnded := !requested && !m.claim.ProcessEndedAt().IsZero()
+	return m.launchGated(ctx, charged, exempt, requested, place, cause, 0, nil, retryingEnded)
 }
 
 func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string,
-	gate func(context.Context) (bool, error)) error {
-	again := func(ctx context.Context) error { return m.launchGated(ctx, charged, exempt, false, nil, cause, gate) }
+	firstGeneration uint64, gate func(context.Context) (bool, error), retryingEnded bool) error {
+	if m.relaunch != nil && m.relaunch.report != (ReportWait{}) {
+		m.relaunch = nil
+	}
+	again := func(ctx context.Context) error {
+		return m.launchGated(ctx, charged, exempt, false, nil, cause, firstGeneration, gate, retryingEnded)
+	}
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
 	}
@@ -1901,9 +1976,61 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 			return err
 		}
 	}
+	if m.deps.RetireBoundReports != nil && m.claim.Launched() {
+		retryRetirement := func(ctx context.Context) error {
+			return m.launchGated(ctx, charged, exempt, requested, nil, cause, firstGeneration, gate, retryingEnded)
+		}
+		retired, err := m.deps.RetireBoundReports(ctx, m.current())
+		if err != nil {
+			return m.retryLaunchAtProbe(ctx, m.pluginRelaunch.waitsUnder(), retryRetirement, err)
+		}
+		if retired.Waiting != (ReportWait{}) {
+			return m.waitForReport(ctx, retired.Waiting, retryRetirement)
+		}
+		if retryingEnded && retired.WasBound {
+			start, err := m.deps.ReadReportRetryStart(ctx, m.current())
+			if err == nil {
+				err = m.launchWorkStands(ctx, start, true)
+			}
+			switch {
+			case errors.Is(err, ErrStartLeft):
+				return m.endCompletedReportLaunch(ctx, err)
+			case err != nil:
+				return m.retryLaunchAtProbe(ctx, m.pluginRelaunch.waitsUnder(), again, err)
+			}
+		}
+	}
 	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
-		return m.launchNow(ctx, charged, exempt, requested, cause)
+		return m.launchNow(ctx, charged, exempt, requested, cause, firstGeneration)
 	}, again)
+}
+
+func (m *Machine) endCompletedReportLaunch(ctx context.Context, err error) error {
+	if m.claim.Locator == nil {
+		return m.startLeft(ctx, err)
+	}
+	if !m.claim.ProcessEndedAt().IsZero() {
+		m.claim.Start = StartWork{}
+		m.claim.RetireNoStop = true
+		return errors.Join(err, m.retire(ctx, noEnd, releaseOwed, 0))
+	}
+	return err
+}
+
+func relaunchAfterReport(m *Machine, ctx context.Context, ev Event) error {
+	settled := ev.(ReportSettled)
+	if waiting := m.relaunch; waiting != nil {
+		report := waiting.report
+		if report == (ReportWait{}) || report.Run != settled.Run || report.Generation != settled.Generation ||
+			!settled.Retired && report.Receipt != settled.Receipt {
+			return nil
+		}
+		return relaunchAgain(m, ctx, ev)
+	}
+	if !m.claim.Gone() && m.claim.DeathCharged && m.claim.Generation == settled.Generation && !m.claim.ProcessEndedAt().IsZero() {
+		return relaunchRecordedDeath(m, ctx, RecordedDeath{Claim: settled.Claim, Generation: settled.Generation})
+	}
+	return nil
 }
 
 func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again func(context.Context) error) (bool, error) {
@@ -1911,24 +2038,35 @@ func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again
 		return false, nil
 	}
 	start := m.claim.Start
-	switch err := m.startHolds(ctx, start); {
+	switch err := m.launchWorkStands(ctx, start, false); {
 	case err == nil:
 		return false, nil
 	case errors.Is(err, ErrStartLeft):
-		holds, read := m.pendingWorkHolds(ctx)
-		if read != nil {
-			return true, m.startReadFailed(ctx, kind, again, "supervise: the read of whether the task the claim holds is still its work failed, where the launch it waited for is of work its issue has left; trying the launch again at the probe interval", start, read)
-		}
-		if holds {
-			p := m.claim.Pending
-			m.log.Info("supervise: the launch this start waited for is of work its issue has left, but the claim holds a task of work its issue still holds; the launch goes on for that task",
-				"error", err, "delivery", p.ID, "phase", string(p.Phase), "generation", p.Generation)
-			return false, nil
-		}
 		return true, m.startLeft(ctx, err)
 	default:
 		return true, m.startReadFailed(ctx, kind, again, "supervise: the read of the phase of the start this launch waited for failed; trying the launch again at the probe interval", start, err)
 	}
+}
+
+func (m *Machine) launchWorkStands(ctx context.Context, start StartWork, requireWork bool) error {
+	err := ErrStartLeft
+	if !requireWork || start != (StartWork{}) {
+		err = m.startHolds(ctx, start)
+	}
+	if !errors.Is(err, ErrStartLeft) {
+		return err
+	}
+	holds, readErr := m.pendingWorkHolds(ctx)
+	if readErr != nil {
+		return readErr
+	}
+	if holds {
+		p := m.claim.Pending
+		m.log.Info("supervise: the launch this start waited for is of work its issue has left, but the claim holds a task of work its issue still holds; the launch goes on for that task",
+			"error", err, "delivery", p.ID, "phase", string(p.Phase), "generation", p.Generation)
+		return nil
+	}
+	return err
 }
 
 func (m *Machine) startReadFailed(ctx context.Context, kind WakeKind, again func(context.Context) error, line string, start StartWork, err error) error {
@@ -1952,7 +2090,7 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 	return errors.Join(err, m.suspended(ctx, SuspendedByDaemon, nil, stopOwed))
 }
 
-func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string) error {
+func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string, firstGeneration uint64) error {
 	intent := m.pluginRelaunch
 	m.commitPluginRelaunch()
 	waiting, awaits, credentialWaits, credentialSince := m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince
@@ -1963,7 +2101,7 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 		m.replaceAgedSession(ctx, exempt)
 	}
 	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
-		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits}, nil)
+		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits}, nil, firstGeneration)
 }
 
 type launchTry struct {
@@ -2012,7 +2150,7 @@ type podGrant struct {
 	hold  *podHold
 }
 
-func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) (err error) {
+func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant, firstGeneration uint64) (err error) {
 	starting, started := m.startable(ctx)
 	defer started()
 	defer func() {
@@ -2028,7 +2166,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			token, hold, granted = granted.token, granted.hold, nil
 		} else {
 			var err error
-			if token, err = m.writeTry(starting, l); err != nil {
+			if token, err = m.writeTry(starting, l, firstGeneration); err != nil {
 				return err
 			}
 			if l.charged {
@@ -2165,9 +2303,9 @@ func (m *Machine) heldTryWake(l launchTry, token string) *wake {
 	held := &wake{kind: l.intent.waitsUnder(), state: m.claim.State, paid: true, ran: true, again: m.launchFromTop(l)}
 	held.run = func(ctx context.Context) error {
 		if held.park == nil {
-			return m.launchTries(ctx, l, nil)
+			return m.launchTries(ctx, l, nil, 0)
 		}
-		return m.launchTries(ctx, l, &podGrant{token: token, hold: held.park})
+		return m.launchTries(ctx, l, &podGrant{token: token, hold: held.park}, 0)
 	}
 	return held
 }
@@ -2179,10 +2317,10 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 	}
 }
 
-func (m *Machine) writeTry(starting context.Context, l launchTry) (token string, err error) {
+func (m *Machine) writeTry(starting context.Context, l launchTry, firstGeneration uint64) (token string, err error) {
 	m.claim.State = StateLaunching
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
-	m.claim.Generation++
+	m.claim.Generation = max(m.claim.Generation+1, firstGeneration)
 	m.claim.CapabilityHash = nil
 	if !m.claim.StartOwedSince.IsZero() {
 		m.claim.StartOwedGeneration = m.claim.Generation
@@ -2245,7 +2383,7 @@ func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
 		if l.review {
 			gate = func(ctx context.Context) (bool, error) { return m.reviewPullRequestWaits(ctx, l) }
 		}
-		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, gate)
+		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, 0, gate, false)
 	})
 }
 
@@ -3806,6 +3944,8 @@ func claimOf(ev Event) claim.Token {
 	case StalePlugin:
 		return ev.Claim
 	case RecordedDeath:
+		return ev.Claim
+	case ReportSettled:
 		return ev.Claim
 	case StallBackstop:
 		return ev.Claim

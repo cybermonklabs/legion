@@ -87,8 +87,8 @@ func storeOpenLongest(retry bootprobe.Retry, attempt time.Duration) time.Duratio
 }
 
 // paneLegion is the installed legion that the tmux runtime, launchers, and pane-user probes use.
-func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release, paneLegion string) error {
-	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release, paneLegion: paneLegion})
+func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release, paneLegion string, reportDowngrade func(prepare, cancel func(context.Context) error)) error {
+	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release, paneLegion: paneLegion, reportDowngrade: reportDowngrade})
 }
 
 func handed(listener net.Listener) func(network, address string) (net.Listener, error) {
@@ -332,6 +332,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.waitsOnChildren = workflow.waitsOnChildren
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
+		plan.checkBoundReports = workflow.checkBoundReports
+		plan.retireBoundReports = workflow.retireBoundReports
+		plan.readReportRetryStart = workflow.readReportRetryStart
+		plan.reportTaskText = workflow.reportTaskText
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.recordStartFailure = workflow.startFailures.record
 		plan.launchStarted = workflow.launchStarted
@@ -565,6 +569,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if err != nil {
 				return err
 			}
+			if err := workflow.recoverReports(settling); err != nil {
+				return err
+			}
 			if err := workflow.replayLaunches(settling, bootTimeoutOf(settling)); err != nil {
 				return err
 			}
@@ -595,7 +602,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if workflow != nil {
 				log.Info("legion workflow boot stage", "stage", "api")
 			}
+			if o.reportDowngrade != nil {
+				reports := workflow
+				if reports == nil {
+					reports = &workflowRuntime{pool: st.Pool(), dispatchProject: cfg.Project, log: log, life: ctx}
+				}
+				o.reportDowngrade(reports.prepareReportDowngrade, reports.cancelReportDowngrade)
+			}
 			err = serve(ctx, cfg, st, startedAt, bootID, listener, s, plan, workflow, quota)
+			if o.reportDowngrade != nil {
+				o.reportDowngrade(nil, nil)
+			}
 			if err != nil {
 				s.halt(err)
 			}

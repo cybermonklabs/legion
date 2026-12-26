@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/sessiontiming"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -157,7 +158,7 @@ func CopiedBuckets() []string {
 // week. The interest and role-claim buckets keep their records until they are deleted.
 const (
 	SessionBucketMaxAge      = 2 * time.Hour
-	KnownSessionBucketMaxAge = 30 * 24 * time.Hour
+	KnownSessionBucketMaxAge = sessiontiming.KnownSessionRetention
 	CIStateBucketMaxAge      = 7 * 24 * time.Hour
 )
 

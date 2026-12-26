@@ -1,4 +1,4 @@
-// Package control serves an identity-checked local stop endpoint.
+// Package control serves identity-checked local daemon controls.
 package control
 
 import (
@@ -7,15 +7,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const SocketName = "legiond.sock"
+
+const downgradeTimeout = 2 * time.Minute
+
+const (
+	prepareDowngradePath = "/v1/prepare-downgrade"
+	cancelDowngradePath  = "/v1/cancel-downgrade"
+	stopForDowngradePath = "/v1/stop-for-downgrade"
+)
 
 var ErrNotAnswering = errors.New("control endpoint does not answer")
 
@@ -34,9 +46,15 @@ func (e *MismatchError) Error() string {
 }
 
 type Server struct {
-	server   *http.Server
-	listener *net.UnixListener
-	done     chan struct{}
+	server    *http.Server
+	listener  *net.UnixListener
+	done      chan struct{}
+	downgrade atomic.Pointer[reportDowngrade]
+}
+
+type reportDowngrade struct {
+	prepare func(context.Context) error
+	cancel  func(context.Context) error
 }
 
 func peerUID(conn *net.UnixConn) (uint32, error) {
@@ -115,31 +133,89 @@ func listenWithUID(stateDir string, id Identity, stop func(), uid uint32) (*Serv
 		_ = listener.Close()
 		return nil, err
 	}
+	s := &Server{listener: listener, done: make(chan struct{})}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/identity", func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(id) })
-	mux.HandleFunc("POST /v1/stop", func(w http.ResponseWriter, r *http.Request) {
+	sameIdentity := func(w http.ResponseWriter, r *http.Request) bool {
 		var want Identity
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&want); err != nil {
 			http.Error(w, "invalid identity", http.StatusBadRequest)
-			return
+			return false
 		}
 		if want != id {
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(id)
-			return
+			return false
 		}
+		return true
+	}
+	stopDaemon := func(w http.ResponseWriter) {
 		w.WriteHeader(http.StatusAccepted)
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
 		go stop()
+	}
+	mux.HandleFunc("POST /v1/stop", func(w http.ResponseWriter, r *http.Request) {
+		if sameIdentity(w, r) {
+			stopDaemon(w)
+		}
 	})
-	s := &Server{server: &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}, listener: listener, done: make(chan struct{})}
+	var downgradeMu sync.Mutex
+	var stoppingForDowngrade bool
+	downgradeControl := func(w http.ResponseWriter, r *http.Request) {
+		if !sameIdentity(w, r) {
+			return
+		}
+		if !downgradeMu.TryLock() {
+			http.Error(w, "another report downgrade operation is running", http.StatusServiceUnavailable)
+			return
+		}
+		defer downgradeMu.Unlock()
+		if stoppingForDowngrade {
+			http.Error(w, "the daemon is already stopping for downgrade", http.StatusServiceUnavailable)
+			return
+		}
+		operations := s.downgrade.Load()
+		if operations == nil {
+			http.Error(w, "the report downgrade control is not ready", http.StatusServiceUnavailable)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), downgradeTimeout)
+		defer cancel()
+		run := operations.prepare
+		if r.URL.Path == cancelDowngradePath {
+			run = operations.cancel
+		}
+		if err := run(ctx); err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		if r.URL.Path == stopForDowngradePath {
+			stoppingForDowngrade = true
+			stopDaemon(w)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+	for _, path := range []string{prepareDowngradePath, cancelDowngradePath, stopForDowngradePath} {
+		mux.HandleFunc("POST "+path, downgradeControl)
+	}
+	s.server = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		defer close(s.done)
 		_ = s.server.Serve(checkedListener{UnixListener: listener, uid: uid})
 	}()
 	return s, nil
+}
+
+// SetReportDowngrade exposes the running workflow's downgrade controls on the local socket.
+func (s *Server) SetReportDowngrade(prepare, cancel func(context.Context) error) {
+	if prepare == nil || cancel == nil {
+		s.downgrade.Store(nil)
+		return
+	}
+	s.downgrade.Store(&reportDowngrade{prepare: prepare, cancel: cancel})
 }
 
 func (s *Server) Close() error {
@@ -182,6 +258,25 @@ func Ask(ctx context.Context, socket string) (Identity, error) {
 }
 
 func Stop(ctx context.Context, socket string, want Identity) error {
+	return post(ctx, socket, want, "/v1/stop", http.StatusAccepted, 5*time.Second)
+}
+
+// PrepareDowngrade waits for the registered daemon to finish verifying report retirement.
+func PrepareDowngrade(ctx context.Context, socket string, want Identity) error {
+	return post(ctx, socket, want, prepareDowngradePath, http.StatusNoContent, downgradeTimeout+5*time.Second)
+}
+
+// CancelDowngrade reopens report binding admission on the registered daemon.
+func CancelDowngrade(ctx context.Context, socket string, want Identity) error {
+	return post(ctx, socket, want, cancelDowngradePath, http.StatusNoContent, downgradeTimeout+5*time.Second)
+}
+
+// StopForDowngrade starts shutdown while the verified admission closure is still held.
+func StopForDowngrade(ctx context.Context, socket string, want Identity) error {
+	return post(ctx, socket, want, stopForDowngradePath, http.StatusAccepted, downgradeTimeout+5*time.Second)
+}
+
+func post(ctx context.Context, socket string, want Identity, path string, success int, timeout time.Duration) error {
 	got, err := Ask(ctx, socket)
 	if err != nil {
 		return err
@@ -193,11 +288,13 @@ func Stop(ctx context.Context, socket string, want Identity) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/v1/stop", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix"+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-	resp, err := client(socket).Do(req)
+	h := client(socket)
+	h.Timeout = timeout
+	resp, err := h.Do(req)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrNotAnswering, err)
 	}
@@ -208,7 +305,11 @@ func Stop(ctx context.Context, socket string, want Identity) error {
 		}
 		return &MismatchError{Want: want, Got: got}
 	}
-	if resp.StatusCode != http.StatusAccepted {
+	if resp.StatusCode != success {
+		if path != "/v1/stop" {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			return fmt.Errorf("report downgrade refused (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
 		return fmt.Errorf("%w: HTTP %d", ErrNotAnswering, resp.StatusCode)
 	}
 	return nil
