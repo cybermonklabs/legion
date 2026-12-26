@@ -247,7 +247,7 @@ func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "captured review", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head-captured", CheckedHead: "head-captured", Failing: []string{}})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "head-captured"})
@@ -260,16 +260,35 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 		return review.Repo == "sjawhar/legion" && review.Author == "reviewer", nil
 	}
 	js := testJetStream(t)
-	stop := startConsume(t, js, pool, testEngine(config.DesignGateRootIssues, nil), writers)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	stop := startConsume(t, js, pool, engine, writers)
 	defer stop()
 	publishCaptured(t, js, "notifications.github.sjawhar.legion.pr.42.review", "../intake/testdata/github/review.json")
-	testwait.Eventually(t, "captured approval reaches accepting", func() bool {
+	const factID = "github.task315-review"
+	testwait.Eventually(t, "the captured review is recorded as processed", func() bool {
+		seen, err := intake.Applied(ctx, testpg.ForProject(pool), "github", []string{factID})
+		return err == nil && seen[factID]
+	})
+	assertReviewStatus := func(want phase.Phase) {
+		t.Helper()
 		var gotPhase, status string
 		if err := pool.QueryRow(ctx, "select phase, status from issues where key = $1", "LEGION-208").Scan(&gotPhase, &status); err != nil {
-			return false
+			t.Fatal(err)
 		}
-		return gotPhase == string(phase.Accepting) && status == "needs_review"
-	})
+		if gotPhase != string(want) || status != "needs_review" {
+			t.Fatalf("the issue is in %s at %s, want %s at needs_review", gotPhase, status, want)
+		}
+	}
+	assertReviewStatus(phase.Reviewing)
+	row := reviewerRow(t, pool)
+	if row.Claim != "review-claim" || row.HandoffCommit != "head-captured" || row.Decision != nil {
+		t.Fatalf("the captured GitHub review rewrote the reviewer's evidence: %+v", row)
+	}
+	assertOutboxKinds(t, pool, nil)
+
+	row.Decision = &record.ReviewDecision{State: "approved", Head: "head-captured", Person: true}
+	move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, row)
+	assertReviewStatus(phase.Accepting)
 	assertOutboxKinds(t, pool, []string{"notice", "notice"})
 	mu.Lock()
 	defer mu.Unlock()

@@ -90,7 +90,7 @@ func TestConstructGivesDispatchTheEventStoreReadLogin(t *testing.T) {
 	children := childrenOf(t, m)
 	env, secrets := dispatchContainerOf(t, children)
 	require.Equal(t, "legion_dispatch", env["DISPATCH_CLICKHOUSE_READ_USER"],
-		"without the read user, Dispatch's board, Delivery and Pipeline say telemetry not configured")
+		"without the read user, Dispatch's Legion board says telemetry not configured")
 	require.Equal(t, exampleReadPasswordArn, secrets["DISPATCH_CLICKHOUSE_READ_PASSWORD"], "ECS injects the read password from its secret")
 	require.NotContains(t, env, "DISPATCH_CLICKHOUSE_READ_PASSWORD", "the read password is no plain value")
 	require.Contains(t, inputsOf(t, children, "dispatch-execution-secrets-read")["policy"], `"`+exampleReadPasswordArn+`"`,

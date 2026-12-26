@@ -296,6 +296,15 @@ func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
 	return ready && sameAttemptInputs(expected, a.Inputs)
 }
 
+func (w *TaskWorkflow) MatchesCurrentInputs(a *TaskAttempt) bool {
+	_, task := w.MatchTask(a.TaskKey)
+	if task == nil || task.TaskKey() != a.TaskKey {
+		return false
+	}
+	expected, ready := w.taskInputs(*task)
+	return ready && sameAttemptInputs(expected, a.Inputs)
+}
+
 func (w *TaskWorkflow) taskInputs(task PlanTask) ([]AttemptInput, bool) {
 	if duty, generated := generatedTaskOf(task.TaskKey()); generated {
 		return w.generatedInputs(duty)
