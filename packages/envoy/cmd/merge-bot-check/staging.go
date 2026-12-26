@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"regexp"
 	"sort"
@@ -12,6 +14,42 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
+
+func stagingCommand() subcommand {
+	command := newSubcommand("staging", `Checks GitHub Actions evidence for a merge bot staging push of .github/workflows/ci.yaml at its expected SHA. This does not read the deployment's legion/full-suite status.
+The run and its ci-ok job, or its sole ci job, must pass. The actor and triggering actor must be the bot user of App 5341240.
+Each build, test or run invocation must name a remote cache and enable native cache writes. It must not disable cache reads or test result reuse.
+Evidence: GitHub's run, jobs and attempt number, and the canonical cache options for each Bazel invocation. For a one-job run, the check reads the complete invocation from root bep.json in bazel-bep. For a split run, it reads ordinary/bep.json or the empty-part marker in each leg's artifact.`,
+		collectStaging, checkStaging)
+	command.flags = func(fs *flag.FlagSet, o *options) {
+		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
+		fs.StringVar(&o.sha, "sha", "", "expected staging commit SHA")
+		fs.StringVar(&o.refPrefix, "ref-prefix", "", "read a window instead of one run: the pushes under refs/heads/<prefix> in GitHub's repository activity, such as automation/merge-bot/; refuses --run and --sha")
+		fs.StringVar(&o.since, "since", "", "with --ref-prefix, the window's start, RFC 3339")
+		fs.StringVar(&o.until, "until", "", "with --ref-prefix, the window's end, RFC 3339, after --since")
+	}
+	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+		if o.refPrefix == "" {
+			if o.run <= 0 {
+				return errors.New("--run is required")
+			}
+			return nil
+		}
+		since, sinceErr := time.Parse(time.RFC3339, o.since)
+		until, untilErr := time.Parse(time.RFC3339, o.until)
+		if o.run != 0 || o.sha != "" {
+			return errors.New("--ref-prefix reads a window and refuses --run and --sha")
+		}
+		if sinceErr != nil || untilErr != nil || !since.Before(until) {
+			return errors.New("--ref-prefix needs --since before --until, each RFC 3339")
+		}
+		if !strings.HasSuffix(o.refPrefix, "/") {
+			return errors.New("--ref-prefix must end in /, so it names no ref of another prefix")
+		}
+		return nil
+	}
+	return command
+}
 
 var stagingRef = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
 

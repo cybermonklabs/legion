@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/url"
@@ -21,6 +22,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
+
+func goalCommand() subcommand {
+	command := newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: main's first-parent history, GitHub's pull requests and group runs, and Dispatch's recorded groups, staging runs and merge journal. For a failed sole ci job, read bazel-bep and report any named tests. For a split run, read each failed leg's artifact and compare to the main record at the last merge. Use --job-minutes-file for both weeks' runner job-minutes. These minutes do not affect the verdict.",
+		collectGoal, checkGoal)
+	command.flags = func(fs *flag.FlagSet, o *options) {
+		fs.StringVar(&o.from, "from", "", "the cutover's time, RFC 3339 (2026-12-09T05:00:00Z); the window starts there")
+		fs.IntVar(&o.days, "days", 7, "number of days")
+		fs.StringVar(&o.githubTokenCommand, "github-token-command", "", "a shell command that prints a GitHub token, run in place of GH_TOKEN for the first token, again 50 minutes after each token it gave, after a wait for a rate-limit reset and on a 401; what it prints is never shown or recorded")
+		fs.StringVar(&o.jobMinutesFile, "job-minutes-file", "", "the file job-minutes.sh writes for the same --from and --days: each week's runner job-minutes, recorded with the rest; without it they are UNKNOWN")
+		fs.StringVar(&o.mainRef, "main-ref", "origin/main", "the ref of main, in the checkout goal runs in (BUILD_WORKSPACE_DIRECTORY under bazel run), whose first-parent history counts the merges into main; fetch it first; a ref that starts with '-' is refused")
+	}
+	command.args = func(o *options) error {
+		if o.days < 1 {
+			return errors.New("--days must be positive")
+		}
+		return nil
+	}
+	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+		if _, err := time.Parse(time.RFC3339, o.from); err != nil {
+			return errors.New("--from must be the cutover's time, RFC 3339 (2026-12-09T05:00:00Z)")
+		}
+		return nil
+	}
+	return command
+}
 
 const (
 	goalMedianLimit = 2 * time.Hour
