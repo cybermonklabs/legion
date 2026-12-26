@@ -436,7 +436,7 @@ def rows_text(rows):
     for inodes, unit in enumerate(('bytes', 'inodes')):
         output.append(f'All {unit} readings (context or other devices are not ranked):')
         output.extend(f'{"context: " if context else ""}{row}' for _, row, context, _ in rows[inodes])
-    return '\\n'.join(output)
+    return '\n'.join(output)
 
 
 def replay():
@@ -459,7 +459,7 @@ def replay():
         plan_record = read_slot(fd, 2)
         if (not isinstance(plan_record, list) or len(plan_record) != 2 or type(plan_record[0]) is not int
                 or not 0 <= plan_record[0] <= ROOT_LIMIT or type(plan_record[1]) is not bool):
-            return header + '\\nDirectory discovery not captured.'
+            return header + '\nDirectory discovery not captured.'
         rows = [[], []]
         for index in range(plan_record[0]):
             label = read_slot(fd, 3 + 3 * index)
@@ -473,8 +473,8 @@ def replay():
                 else:
                     row = [-1, literal(label) + ': not measured', False, False]
                 rows[inodes].append(row)
-        gap = '\\nSome roots were omitted (candidate cap).' if plan_record[1] else ''
-        return header + gap + '\\n' + rows_text(rows)
+        gap = '\nSome roots were omitted (candidate cap).' if plan_record[1] else ''
+        return header + gap + '\n' + rows_text(rows)
 
 
 def publish(title, sample):
@@ -509,7 +509,7 @@ def report(phase, filesystem=Path('/')):
             rows[inodes].append(measure(scan, inodes, device, deadline))
     if capped:
         body.append('Some roots were omitted (candidate cap).')
-    publish(f'Runner disk usage {phase}', '\\n\\n'.join(body + [rows_text(rows)]))
+    publish(f'Runner disk usage {phase}', '\n\n'.join(body + [rows_text(rows)]))
 
 
 def observe(pid, filesystem=Path('/'), warn_bytes=WARN_BYTES,
@@ -549,8 +549,10 @@ if __name__ == '__main__':
         report('selector handoff (before build)')
     elif sys.argv[1:] == ['after']:
         pressure = replay()
-        if pressure:
-            publish('Runner disk pressure recorded during build', pressure)
+        if not pressure:
+            pressure = ('No valid in-build pressure sample is available. '
+                        'This does not show that the runner stayed above the warning thresholds.')
+        publish('Runner disk pressure during build', pressure)
         report('after build')
     elif len(sys.argv) == 3 and sys.argv[1] == 'observe':
         observe(int(sys.argv[2]))
