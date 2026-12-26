@@ -18,12 +18,12 @@ export type WorkerTask =
       readonly sessionFile: string | undefined;
       readonly sessionID: string;
     }
-  | { readonly kind: "clock-start" }
   | {
       readonly kind: "clock-expire";
       readonly barrier: string;
       readonly transcript: string;
       readonly sessionID: string;
+      readonly recorded: { readonly file: string | undefined; readonly id: string } | undefined;
     }
   | { readonly kind: "reset" };
 
@@ -93,9 +93,6 @@ async function answer(request: WorkerRequest): Promise<string> {
         owner: instance,
       });
       return "";
-    case "clock-start":
-      jest.useFakeTimers();
-      return "";
     case "clock-expire": {
       const barrier = new BroadcastChannel(request.barrier);
       const advancing = {
@@ -107,9 +104,20 @@ async function answer(request: WorkerRequest): Promise<string> {
       const finish = (): void => {
         complete = true;
       };
-      const resolution = resolveEnvoySession(request.transcript, request.sessionID);
-      void resolution.then(finish, finish);
       try {
+        resetEnvoySessionsForTests();
+        if (request.recorded !== undefined) {
+          recordEnvoySession({
+            previousKey: undefined,
+            sessionFile: request.recorded.file,
+            sessionID: request.recorded.id,
+            hostRoster: () => [],
+            owner: instance,
+          });
+        }
+        jest.useFakeTimers();
+        const resolution = resolveEnvoySession(request.transcript, request.sessionID);
+        void resolution.then(finish, finish);
         barrier.addEventListener("message", () => advancing.ready.resolve(), { once: true });
         barrier.postMessage("");
         await advancing.ready.promise;
