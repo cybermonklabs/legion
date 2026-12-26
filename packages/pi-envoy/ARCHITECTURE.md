@@ -27,9 +27,12 @@ claude-envoy is the same design for Claude Code.
   The session file's delivery clocks date follows but do not name them, since a registration writes its topics there before it is sent.
   The session file's record of followed topics leaves out a tagged topic until its tag ends, so a return restores one only when the listener's row holds it.
   Persistence classifies a topic for the session whose record it writes, so another session's role opening or pending follow cannot erase that session's recorded or accepted ownership.
-  Removing a live follow does not cancel ownership; a removal or unsubscribe cancels only the addressed session's pending and accepted rights, while forgetting an agent subject cancels every session's rights to that subject.
-  Acceptance uses the subjects the registration carried, so one session's live removal cannot cancel another caller's accepted follow.
-  On a return with an unknown role holder, a saved opening may resume only for the same listener role identity, with every configured subject present in both that session's saved local follows and its known listener row.
+  Recovering a qualifying listener-row topic records that session's ownership even when another caller already made the topic live.
+  A continuing role hold keeps its subjects live without making them independently owned by the arriving session.
+  Removing a live follow does not cancel ownership; a removal or unsubscribe cancels only the addressed session's pending and accepted rights, even when the follow is already absent, while forgetting an agent subject cancels every session's rights to that subject.
+  A registration settles the pending operations it represented at their call-time owners: acceptance credits its captured subjects, and refusal cancels its refused subjects without cancelling an unrelated accepted interest.
+  An unheld saved opening is restored only after its evidence check and before the first registration.
+  On a return with an unknown role holder, that check requires the same listener role identity, with every configured subject present in both that session's saved local follows and its known listener row.
   Restoring that opening grants no independent ownership of its subjects.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.

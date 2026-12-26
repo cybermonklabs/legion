@@ -20689,13 +20689,15 @@ describe("envoy OMP extension", () => {
 
     test("the first model request after a resume reads a long branch in slices of the event loop", async () => {
       const session = "ses_delivery";
-      let slow = false;
+      let reading = false;
+      let monotonicMs = 0;
+      const readEntries = new Set<object>();
       const held = (entry: Record<string, unknown>) =>
         new Proxy(entry, {
           get(target, key, receiver) {
-            if (key === "type" && slow) {
-              const end = performance.now() + 0.1;
-              while (performance.now() < end);
+            if (key === "type" && reading) {
+              readEntries.add(target);
+              monotonicMs += 0.1;
             }
             return Reflect.get(target, key, receiver);
           },
@@ -20714,23 +20716,33 @@ describe("envoy OMP extension", () => {
         timestamp: 1,
       };
       const ask = { role: "user", content: [{ type: "text", text: "Go on." }], timestamp: 2 };
+      const contextHandler = fixture.handlers.get("context");
+      if (contextHandler === undefined) throw new Error("no context handler was registered");
       let longest = 0;
-      let last = performance.now();
-      let handling = true;
+      monotonicMs = performance.now();
+      let last = monotonicMs;
+      let yieldedWhileReading = false;
       const tick = () => {
-        const now = performance.now();
-        longest = Math.max(longest, now - last);
-        last = now;
-        if (handling) setImmediate(tick);
+        longest = Math.max(longest, monotonicMs - last);
+        last = monotonicMs;
+        if (readEntries.size > 0 && readEntries.size < branch.length) yieldedWhileReading = true;
+        pendingTick = setImmediate(tick);
       };
-      slow = true;
-      setImmediate(tick);
-      await fixture.handlers.get("context")?.({ messages: [card, ask] }, context);
-      longest = Math.max(longest, performance.now() - last);
-      handling = false;
-      slow = false;
-      expect(longest).toBeLessThan(4 * LOOP_SLICE_MS);
-      await fixture.handlers.get("session_shutdown")?.({}, context);
+      const now = spyOn(performance, "now").mockImplementation(() => monotonicMs);
+      reading = true;
+      let pendingTick = setImmediate(tick);
+      try {
+        await contextHandler({ messages: [card, ask] }, context);
+        longest = Math.max(longest, monotonicMs - last);
+        expect(readEntries.size).toBe(branch.length);
+        expect(yieldedWhileReading).toBe(true);
+        expect(longest).toBeLessThan(4 * LOOP_SLICE_MS);
+      } finally {
+        reading = false;
+        clearImmediate(pendingTick);
+        now.mockRestore();
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
     });
 
     test("a request whose host moves to another session during its read-ahead records no card's delivery there", async () => {

@@ -153,12 +153,9 @@ export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFol
         const subjects = expandSubscriptionTopics([topic]);
         if (subjects.some((subject) => refused.has(subject))) continue;
         const followedNow = deps.follow(topic, sessionID);
-        const elsewhere = followedNow === FOLLOWED_FOR_OTHER_SESSION;
-        const added = new Set(elsewhere ? [] : followedNow);
+        const added = new Set(followedNow === FOLLOWED_FOR_OTHER_SESSION ? [] : followedNow);
         for (const subject of subjects) {
-          const unowned = !deps.owns(sessionID, subject);
-          const inherited = dropped.includes(subject) || onlyRole.has(subject);
-          if (unowned && (added.has(subject) || elsewhere || inherited)) {
+          if (!deps.owns(sessionID, subject)) {
             onlyRole.add(subject);
           } else {
             onlyRole.delete(subject);

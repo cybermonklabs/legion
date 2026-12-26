@@ -15,14 +15,19 @@ body: |-
   follows, so a later registration cannot restore a cancelled follow; forgetting an agent
   subject cancels every session's rights to it. Removing a topic from one session's live follows
   does not cancel another caller's pending follow, which is credited when the registration
-  carrying it is accepted. A role opening changes ownership only for the session it names.
+  carrying it is accepted. Registration acceptance and refusal settle only the pending
+  operations the send represented, at their call-time owners rather than its send-time host.
+  A fresh addressed removal cancels those rights even when the topic is already not live.
+  A role opening changes ownership only for the session it names; a continuing hold keeps
+  its topics live without making them independently owned by the arriving session.
   Recording a recovered topic preserves that session's independent topics even while another
   session has a role opening or pending follow on them. A topic recovered from the listener
-  stays that session's own across another departure, even when its listener row cannot be read
-  on the next return. An unknown role-holder read preserves a returning session's saved opening
-  only for the same listener role identity, including equivalent default-project spellings,
-  when every configured subject remains in both its saved local follows and known listener row;
-  the role's subjects do not become independently owned.
+  stays that session's own across another departure even when it was already live at recovery
+  and its listener row cannot be read on the next return. An unheld saved opening is restored
+  only after its evidence check, before the first registration. An unknown role-holder read
+  preserves it only for the same listener role identity, including equivalent default-project
+  spellings, when every configured subject remains in both its saved local follows and known
+  listener row; the role's subjects do not become independently owned.
 time: 2026-12-25T00:47:47Z
 custom:
     Issue: INFRA-9352
