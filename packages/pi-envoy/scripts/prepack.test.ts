@@ -1,15 +1,23 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 
+import { throws } from "node:assert/strict";
 import {
   chmodSync,
+  closeSync,
+  copyFileSync,
+  cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { chmod, readdir, stat } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import * as path from "node:path";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
@@ -19,9 +27,60 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
+const PACK_SCRIPT = "scripts/e2e/lib/pack-plugin.sh";
 const manifest: { readonly name: string } = JSON.parse(
   readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8")
 );
+
+function makePackCheckout(checkout: string) {
+  const plugin = path.join(checkout, "packages/pi-envoy");
+  const script = path.join(checkout, PACK_SCRIPT);
+  mkdirSync(plugin, { recursive: true });
+  mkdirSync(path.dirname(script), { recursive: true });
+  copyFileSync(path.join(REPO_ROOT, PACK_SCRIPT), script);
+
+  for (const entry of [
+    "bun.lock",
+    "docs",
+    "node_modules",
+    "package.json",
+    "patches",
+    "scripts/bundled-dependencies.ts",
+    "scripts/node_modules",
+    "scripts/package.json",
+    "scripts/pi-plugin-prepack.sh",
+    "scripts/third-party-notices.ts",
+    "skills",
+  ]) {
+    symlinkSync(path.join(REPO_ROOT, entry), path.join(checkout, entry));
+  }
+  for (const name of readdirSync(path.join(REPO_ROOT, "packages"))) {
+    if (name === "pi-envoy") continue;
+    const entry = path.join("packages", name);
+    symlinkSync(path.join(REPO_ROOT, entry), path.join(checkout, entry));
+  }
+  for (const name of [
+    "bin",
+    "bunfig.toml",
+    "extensions",
+    "package.json",
+    "README.md",
+    "src",
+    "tsconfig.json",
+  ]) {
+    cpSync(path.join(PACKAGE_ROOT, name), path.join(plugin, name), {
+      dereference: true,
+      recursive: true,
+    });
+  }
+  symlinkSync(path.join(PACKAGE_ROOT, "node_modules"), path.join(plugin, "node_modules"));
+  return { plugin, script };
+}
+
+function manifestState(file: string) {
+  const { ctimeMs, ino, mode, mtimeMs } = lstatSync(file);
+  return { bytes: readFileSync(file), ctimeMs, ino, mode, mtimeMs };
+}
 
 describe("the dispatch CLI the package ships", () => {
   describe("the packed tarball", () => {
@@ -31,30 +90,34 @@ describe("the dispatch CLI the package ships", () => {
     let tarball = "";
     let unpacked = "";
     let noInstallPath = "";
-    const plantedModes = new Map<string, number>();
 
-    beforeAll(async () => {
-      for (const dir of [PACKAGE_ROOT, path.join(PACKAGE_ROOT, "bin")]) {
-        for (const name of await readdir(dir)) {
-          const file = path.join(dir, name);
-          const entry = await stat(file);
-          if (!entry.isFile()) continue;
-          plantedModes.set(file, entry.mode & 0o7777);
-          await chmod(file, (entry.mode & 0o7777) | 0o020);
+    beforeAll(() => {
+      const { plugin, script } = makePackCheckout(path.join(work, "checkout"));
+      for (const name of ["README.md", "bin/dispatch"]) {
+        const file = path.join(plugin, name);
+        chmodSync(file, (statSync(file).mode & 0o7777) | 0o220);
+        expect(statSync(file).mode & 0o220, name).toBe(0o220);
+      }
+      const sourceManifest = path.join(plugin, "package.json");
+      chmodSync(sourceManifest, 0o444);
+      const beforePack = manifestState(sourceManifest);
+      expect(beforePack.mode & 0o7777).toBe(0o444);
+      if (process.geteuid?.() === 0) {
+        if (process.env.GITHUB_ACTIONS === "true") {
+          throw new Error("The read-only manifest control needs a non-root user");
         }
+        console.warn(
+          "pi-envoy pack: running as root; effective manifest write denial was not checked"
+        );
+      } else {
+        throws(() => closeSync(openSync(sourceManifest, "r+")), { code: "EACCES" });
       }
-      const notGroupWritable: string[] = [];
-      for (const file of ["package.json", "README.md", "bin/dispatch"]) {
-        if (((await stat(path.join(PACKAGE_ROOT, file))).mode & 0o020) === 0)
-          notGroupWritable.push(file);
-      }
-      expect(notGroupWritable).toEqual([]);
       const pack = Bun.spawnSync(
         [
           "bash",
           "-c",
           'umask 0002 && exec bash "$0" "$@"',
-          path.join(REPO_ROOT, "scripts/e2e/lib/pack-plugin.sh"),
+          script,
           "pi-envoy",
           path.join(work, "out"),
         ],
@@ -64,6 +127,7 @@ describe("the dispatch CLI the package ships", () => {
         exit: pack.exitCode,
         stderr: pack.exitCode === 0 ? "" : pack.stderr.toString(),
       }).toEqual({ exit: 0, stderr: "" });
+      expect(manifestState(sourceManifest)).toEqual(beforePack);
       tarball = pack.stdout.toString().trim();
       unpacked = path.join(work, "plugin");
       mkdirSync(unpacked, { recursive: true });
@@ -78,10 +142,6 @@ describe("the dispatch CLI the package ships", () => {
       );
       chmodSync(path.join(bin, "bun"), 0o755);
       noInstallPath = `${bin}:${process.env.PATH ?? ""}`;
-    });
-
-    afterAll(async () => {
-      for (const [file, mode] of plantedModes) await chmod(file, mode);
     });
 
     test("a bin/dispatch whose bundle lacks a package fails under that PATH", () => {
@@ -109,6 +169,7 @@ describe("the dispatch CLI the package ships", () => {
       const entry = (name: string) => listing.find((line) => line.endsWith(` package/${name}`));
       expect(entry("bin/dispatch")).toStartWith("-rwxr-xr-x ");
       expect(entry("dist/dispatch.js")).toStartWith("-rw-r--r-- ");
+      expect(entry("package.json")).toStartWith("-rw-r--r-- ");
       const writable = listing.filter((line) => /^.{5}w|^.{8}w/.test(line));
       expect(writable).toEqual([]);
 
@@ -150,6 +211,7 @@ describe("the dispatch CLI the package ships", () => {
           readonly skills: readonly string[];
         };
       } = JSON.parse(readFileSync(path.join(unpacked, "package.json"), "utf8"));
+      expect(packed.omp.extensions).toHaveLength(1);
       expect(
         packed.omp.extensions.filter((entry) => !existsSync(path.join(unpacked, entry)))
       ).toEqual([]);

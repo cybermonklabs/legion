@@ -69,7 +69,7 @@ for path in "$root"/packages/*; do
 done
 for path in "$src"/*; do
   case "${path##*/}" in
-  dist) ;;
+  dist | package.json) ;;
   node_modules) ln -s "$path" "$staged/node_modules" ;;
   *) cp -a "$path" "$staged/" ;;
   esac

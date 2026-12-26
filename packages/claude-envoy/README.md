@@ -909,6 +909,7 @@ every third-party package they inline, written from Bun's metafile by
   or empty directory outside the repository a runnable copy of the plugin built from the tree (its
   manifests, `.mcp.json`, `bin/`, `hooks/`, `package.json` and skills, the skill links
   dereferenced, with a fresh `dist/` and `legion/`), which is how to run an unmerged tree.
+  `--out` accepts a read-only source `package.json`.
 - `bun run verify-build <tar>` (`scripts/verify-build.sh`) is that job's build step: it builds
   the plugin twice into a scratch directory outside the repository and says so when the two builds
   differ, packs the two directories into `<tar>`, which must be outside the repository, and runs

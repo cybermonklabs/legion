@@ -414,7 +414,6 @@ const PLUGIN_SOURCES = [
   ".omp-plugin",
   "bin",
   "hooks",
-  "package.json",
   "skills",
 ] as const
 
@@ -537,24 +536,35 @@ export async function buildCodexPlugin(out: string, dist?: string): Promise<void
   }
   const skills = join(packageRoot, "skills")
   for (const name of (await readdir(skills)).sort()) {
-    const target = join(out, "skills", name)
-    await cp(join(skills, name), target, { recursive: true, dereference: true })
+    const source = join(skills, name)
+    const { skill, openaiYaml } = codexSkill(name, await readFile(join(source, "SKILL.md"), "utf8"))
+    const target = resolve(out, "skills", name)
     const skillFile = join(target, "SKILL.md")
-    const { skill, openaiYaml } = codexSkill(name, await readFile(skillFile, "utf8"))
-    await writeFile(skillFile, skill)
-    if (openaiYaml !== null) {
-      await mkdir(join(target, "agents"), { recursive: true })
-      await writeFile(join(target, "agents", "openai.yaml"), openaiYaml)
-    }
+    const agents = join(target, "agents")
+    const openaiFile = join(agents, "openai.yaml")
+    await mkdir(openaiYaml === null ? target : agents, { recursive: true })
+    await cp(source, target, {
+      recursive: true,
+      dereference: true,
+      filter: (_source, dest) => dest !== skillFile && (openaiYaml === null || dest !== openaiFile),
+    })
+    await writeFile(skillFile, skill, { flag: "wx" })
+    if (openaiYaml !== null) await writeFile(openaiFile, openaiYaml, { flag: "wx" })
   }
   if (dist === undefined) await buildBundles(join(out, "dist"))
   else await cp(dist, join(out, "dist"), { recursive: true })
+  const staticOutputs = CODEX_SOURCES.map((source) => join(out, source))
+  const dispatchShim = join(out, "bin", "dispatch")
   for (const path of [
     out,
     ...(await readdir(out, { recursive: true })).map((entry) => join(out, entry)),
   ]) {
     const entry = await lstat(path)
     if (entry.isSymbolicLink()) continue
+    if (staticOutputs.some((root) => path === root || path.startsWith(`${root}${sep}`))) {
+      await chmod(path, entry.isDirectory() || path === dispatchShim ? 0o755 : 0o644)
+      continue
+    }
     const mode = entry.mode & 0o7777
     const runnable = entry.isDirectory() || (mode & 0o100) !== 0
     await chmod(path, (mode & ~0o022) | 0o444 | (runnable ? 0o111 : 0))
