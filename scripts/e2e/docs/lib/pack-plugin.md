@@ -31,11 +31,12 @@ a test of this checkout that reads the committed manifest while a pack runs besi
 The run's directory is made under the closest directory at or above `TMPDIR`'s real path whose path holds no `?` and no `\`, never the filesystem root, else under `/tmp`:
 the prepack's `bun build` runs in the stage, and Bun reads a `\` in a path as a separator and loads no module from a path holding a `?`.
 
-1. stage the package: copy its files with their modes, except for `package.json` and `dist/`, and link `node_modules`.
-   Every other top-level entry of the checkout and every other package is a symlink to the checkout, so prepack's scripts, skills and workspace imports resolve without writing to the checkout;
+1. stage the package: copy its files with their modes, except `package.json`, `dist/` and `node_modules`.
+   Every other top-level entry of the checkout and every other package is a symlink to the checkout, so prepack's scripts, skills and workspace imports resolve without writing to the checkout.
 
 2. use `jq` to read the original manifest and write a new `package.json` in the stage, so a read-only input needs no permission change.
-   Set `omp.extensions` to `["dist/<entry>.js"]` from the committed `extensions/<entry>.ts`, as the `pi_envoy_build` and `pi_legion_build` jobs in `.github/workflows/release.yaml` do in "Point extensions at the packed bundle". For `pi-legion`, set `legion.daemonApiVersion` to the tree's contract or the value of `--daemon-contract`;
+   Set `omp.extensions` to `["dist/<entry>.js"]` from the committed `extensions/<entry>.ts`, as the `pi_envoy_build` and `pi_legion_build` jobs in `.github/workflows/release.yaml` do in "Point extensions at the packed bundle". For `pi-legion`, set `legion.daemonApiVersion` to the tree's contract or the value of `--daemon-contract`.
+   Copy bundled dependencies and their transitive dependencies into the stage's own `node_modules`, so prepack can normalize their modes without changing the install. Other imports still resolve through links to the checkout;
 
 3. `bun pm pack` in the staged copy, into a directory of the run's own (`--destination`), whose `prepack` builds the copy's `dist/` (the release's "Pack extension" step, `scripts/pi-plugin-prepack.sh`);
    the bundle inlines `package.json`, so it is built while the staged manifest names the packed bundle, as the release builds it.
