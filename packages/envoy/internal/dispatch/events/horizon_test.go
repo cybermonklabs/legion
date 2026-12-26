@@ -381,9 +381,10 @@ func TestHorizonAwaitKeepsASharedProofPastANewerFailureAtItsErrorBound(t *testin
 				t.Fatalf("the newer failed observation = %v; want %v", err, refused)
 			}
 			fake.Advance(horizonAwaitFailFor)
-			if cancellation == "before resume" {
+			switch cancellation {
+			case "before resume":
 				cancel()
-			} else if cancellation == "at the error bound" {
+			case "at the error bound":
 				cancelAtNow.Store(true)
 			}
 			resume()

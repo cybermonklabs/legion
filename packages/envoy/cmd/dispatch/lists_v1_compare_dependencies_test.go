@@ -163,7 +163,7 @@ func writeV1SameDependencies(t *testing.T, head *dispatchProcess, conn *pgx.Conn
 		d.comment = v1SameComment(t, head, "/api/v1/issues/"+issue.key+"/comments", header, d.commentBefore, nil)
 		removable := v1SameAsk(t, head, issue.key, session, listseed.Login(n), "Should "+issue.key+"'s temporary answer remain in the session's list?")
 		answered := head.send(t, http.MethodPost, "/api/v1/asks/"+removable.ID+"/answer",
-			censusBody(t, map[string]any{"selected": []string{"Proceed"}, "text": "A published answer that settlement will retract."}), header)
+			censusBody(t, map[string]any{"selected": []string{"Proceed"}, "text": "A published answer that settlement will retract.", "expected_edited_at": removable.EditedAt}), header)
 		if answered.status != http.StatusOK {
 			t.Fatalf("answer the removable ask %s: %s", removable.ID, answered)
 		}
