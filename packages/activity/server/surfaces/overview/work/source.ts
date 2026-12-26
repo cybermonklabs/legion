@@ -25,12 +25,20 @@ const nativeEvent = z.strictObject({
   observedAt: integer,
 });
 const text = z.string().min(1);
+/** A coarse Dispatch priority: 0 (P0, critical) to 3 (P3, lowest). Null is no priority. */
+const priority = integer.nullable();
 const snapshotSchema = nativeEvent.extend({
   project: projectKeySchema,
   type: z.enum(["issue.created", "issue.updated", "issue.closed"]),
   title: text.nullable(),
   status: text.nullable(),
   owner: text.nullable(),
+  /** The issue's own priority. */
+  priority,
+  /** The priority Dispatch resolved: the issue's own, else that of the nearest issue above it. */
+  resolvedPriority: priority,
+  /** Whether anyone held a claim on the issue at this record. */
+  claimed: z.boolean(),
   ancestors: z.array(issueKeySchema),
   blockers: z.array(issueKeySchema),
   labels: z.array(z.string()),
@@ -71,6 +79,9 @@ export const workSnapshotsSql = `SELECT ${eventFields}, toString(project) AS pro
   nullIf(JSONExtractString(payload, 'title'), '') AS title,
   nullIf(JSONExtractString(payload, 'status'), '') AS status,
   nullIf(JSONExtractString(payload, 'assignee'), '') AS owner,
+  JSONExtract(payload, 'priority', 'Nullable(Int16)') AS priority,
+  JSONExtract(payload, 'resolved_priority', 'Nullable(Int16)') AS resolvedPriority,
+  toBool(JSONType(payload, 'claim') = 'Object') AS claimed,
   arrayDistinct(arrayFilter(x -> x != '', arrayPushBack(JSONExtract(payload, 'ancestors', 'Array(String)'),
     JSONExtractString(payload, 'parent')))) AS ancestors,
   arrayDistinct(JSONExtract(payload, 'blocked_by', 'Array(String)')) AS blockers,

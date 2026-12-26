@@ -45,6 +45,14 @@ export const workMigrations: readonly Migration[] = [
       ADD COLUMN source TEXT NOT NULL DEFAULT 'dispatch' CHECK (source IN ('dispatch', 'life'));
   `,
   },
+  {
+    id: "overview.work.003",
+    sql: `
+    ALTER TABLE overview_work_snapshot ADD COLUMN priority INTEGER;
+    ALTER TABLE overview_work_snapshot ADD COLUMN resolved_priority INTEGER;
+    ALTER TABLE overview_work_snapshot ADD COLUMN claimed INTEGER CHECK (claimed IN (0, 1));
+  `,
+  },
 ];
 
 const estimate =
@@ -93,10 +101,14 @@ function lifeSnapshots(life: Life) {
  * Saves each Dispatch issue snapshot and its prerequisite links, and each owner estimate comment.
  * Dispatch has no estimate field, so an estimate is only an explicit dated statement such as
  * `ETA: 2026-12-28`, never a due date or a reading of prose.
+ * A Dispatch snapshot also keeps the issue's own priority, the priority Dispatch resolved for it
+ * and whether anyone held a claim on it at that record.
  * An issue with no snapshot gets one from its issue life at each time its status, assignee or
  * prerequisite set changed, with the title and labels of the life, no ancestors, the source
  * `life`, event id 0, since a life has no events, and a receipt time equal to its event time, since
- * a life has no receipt time. Each Dispatch snapshot has the source `dispatch`.
+ * a life has no receipt time. A life carries no priority and no claim, so a life snapshot leaves
+ * all three null, and an issue known only from its life has no known priority.
+ * Each Dispatch snapshot has the source `dispatch`.
  */
 export function workRefresh(store: StoreReader): readonly RefreshStep[] {
   return [
@@ -120,7 +132,7 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
         `);
           const key = db.query("INSERT OR IGNORE INTO overview_work_key VALUES (?, ?)");
           const snapshot = db.query(
-            "INSERT OR IGNORE INTO overview_work_snapshot VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            "INSERT OR IGNORE INTO overview_work_snapshot VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
           );
           const edge = db.query("INSERT OR IGNORE INTO overview_work_edge VALUES (?, ?, ?, ?, ?)");
           const comment = db.query(
@@ -140,7 +152,10 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
               Number(row.type === "issue.created"),
               JSON.stringify(row.ancestors),
               row.labels.find((label) => label.startsWith("type:")) ?? null,
-              "dispatch"
+              "dispatch",
+              row.priority,
+              row.resolvedPriority,
+              Number(row.claimed)
             );
             for (const blocker of row.blockers)
               edge.run(row.key, row.at, row.event, row.observedAt, blocker);
@@ -163,7 +178,10 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
                 Number(row.at === life.filedAt),
                 "[]",
                 kind,
-                "life"
+                "life",
+                null,
+                null,
+                null
               );
               for (const blocker of row.blockers) edge.run(life.key, row.at, 0, row.at, blocker);
             }
