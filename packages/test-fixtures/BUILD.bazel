@@ -15,6 +15,22 @@ bun_script_test(
 )
 
 filegroup(
+    name = "reads_judge_policy",
+    testonly = True,
+    srcs = [
+        "src/bun-child-environment.ts",
+        "src/deadline.ts",
+        "src/environment.ts",
+        "src/mise-environment.ts",
+        "src/row-clock.ts",
+        "src/row-deadline.ts",
+        "src/temporary-directories.ts",
+        "src/timer-record.ts",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
     name = "srcs",
     srcs = glob(
         ["src/**/*.ts"],

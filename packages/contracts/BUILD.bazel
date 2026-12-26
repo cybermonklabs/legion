@@ -247,6 +247,16 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_judge_policy",
+    testonly = True,
+    srcs = [
+        "src/held-secrets.ts",
+        "src/held-secrets-test-preload.ts",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
     name = "reads_pi_legion",
     srcs = [
         "fixtures/capability-redaction.json",
