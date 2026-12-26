@@ -7,6 +7,7 @@ import socketserver
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import call, patch
 
@@ -155,3 +156,58 @@ class ReadOnlyDispatchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheLocalCommandRoute(unittest.TestCase):
+    """`dispatch api` carries a GET where the session holds neither a bearer nor a broker token."""
+
+    def environment(self, **extra):
+        values = {"DISPATCH_URL": DISPATCH_URL, "DISPATCH_SEARCH_CLI": "1"}
+        values.update(extra)
+        return patch.dict(os.environ, values, clear=True)
+
+    def test_a_read_runs_the_command_with_the_same_path_and_takes_its_json(self):
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(returncode=0, stdout=ISSUE_BODY, stderr=b"")
+                self.assertEqual(client.get(ISSUE_PATH), ISSUE)
+            self.assertEqual(run.call_args.args[0], ["dispatch", "api", "--path", ISSUE_PATH])
+
+    def test_a_refusal_carries_the_status_the_command_names(self):
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(
+                    returncode=1, stdout=b"", stderr=b"NOT_FOUND: no route for GET, 404")
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get(ISSUE_PATH, tries=1)
+            self.assertEqual(refused.exception.status, 404)
+
+    def test_a_server_failure_is_tried_again_and_then_unanswered(self):
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(returncode=1, stdout=b"",
+                                                      stderr=b"503 Service Unavailable")
+                with self.assertRaises(DispatchUnanswered):
+                    client.get(ISSUE_PATH, tries=2)
+            self.assertEqual(run.call_count, 2)
+
+    def test_a_named_token_keeps_the_bearer_route(self):
+        with self.environment(DISPATCH_TOKEN="t"):
+            self.assertFalse(ReadOnlyDispatch().cli)
+
+    def test_a_proxy_socket_keeps_the_proxy_route(self):
+        with self.environment(DISPATCH_PROXY_SOCKET="/tmp/socket.invalid"):
+            client = ReadOnlyDispatch()
+            self.assertFalse(client.cli)
+            self.assertEqual(client.proxy_socket, "/tmp/socket.invalid")
+
+    def test_another_server_keeps_the_bearer_route(self):
+        with self.environment(DISPATCH_TOKEN="t"):
+            self.assertFalse(ReadOnlyDispatch(base="https://other.example.invalid").cli)
+
+    def test_without_the_setting_the_route_is_not_taken(self):
+        with patch.dict(os.environ, {"DISPATCH_URL": DISPATCH_URL, "DISPATCH_TOKEN": "t"}, clear=True):
+            self.assertFalse(ReadOnlyDispatch().cli)

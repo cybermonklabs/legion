@@ -7,6 +7,13 @@ routes, so no URL and no token is ever written into this repository:
 - Through `dispatch proxy` (`dispatch proxy --help`): where DISPATCH_PROXY_SOCKET is set, the
   caller names no token, and the server is DISPATCH_URL, each GET goes to that unix socket with no
   bearer, and the proxy sends it to the session's Dispatch with the session's broker token.
+- Through the local `dispatch` command (`dispatch api --path <path>`): where DISPATCH_SEARCH_CLI
+  is 1, the server is the session's own Dispatch and the caller names no token, each GET runs as
+  that command, which signs the request with the session's own sign-in. The command takes the
+  same path this client would send, answers its JSON on standard output, and reports a refusal on
+  standard error, which this client raises as DispatchRefused with the status the command names.
+  A session whose Dispatch credential is neither a bearer nor a broker token reaches Dispatch
+  this way and no other.
 - With a bearer, in every other case: the token the caller names, else the trimmed contents of
   the file DISPATCH_TOKEN_FILE names (DISPATCH_TOKEN is read when the file is not set). A server
   other than DISPATCH_URL is always read this way, since the proxy sends to the session's
@@ -18,7 +25,9 @@ import io
 import json
 import os
 import queue
+import re
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -92,10 +101,18 @@ class ReadOnlyDispatch:
                 and not os.environ.get("DISPATCH_TOKEN", "").strip()):
             raise RuntimeError('this session uses a broker token; run under '
                                '`dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`')
+        self.cli = False
         if not token and proxy_socket and dispatch_url and self.base == dispatch_url.rstrip("/"):
 
 
             self.proxy_socket, self.token = proxy_socket, None
+        elif (not token and os.environ.get("DISPATCH_SEARCH_CLI") == "1"
+                and dispatch_url and self.base == dispatch_url.rstrip("/")
+                and not os.environ.get("DISPATCH_TOKEN_FILE")
+                and not os.environ.get("DISPATCH_TOKEN", "").strip()):
+            # The session's own sign-in, through `dispatch api`: a bearer and the proxy both take
+            # precedence, so a run that names either keeps the route it named.
+            self.proxy_socket, self.token, self.cli = None, None, True
         else:
             self.proxy_socket, self.token = None, token or _token()
         self.timeout = timeout
@@ -113,7 +130,7 @@ class ReadOnlyDispatch:
         headers = {}
         if self.user_agent is not None:
             headers["User-Agent"] = self.user_agent
-        send = self._send_proxied if self.proxy_socket else self._send
+        send = self._send_proxied if self.proxy_socket else (self._send_cli if self.cli else self._send)
         for attempt in range(tries):
             if attempt:
                 time.sleep(1.0 * attempt)
@@ -137,6 +154,23 @@ class ReadOnlyDispatch:
         with self.opener.open(request, timeout=self.timeout) as answer:
             return decode(answer)
 
+    def _send_cli(self, path, headers, decode):
+        """One GET as `dispatch api --path <path>`, with the session's own sign-in.
+
+        The command sends the same path this client would send and writes its JSON to standard
+        output. A refusal leaves a non-zero status and a message on standard error, which this
+        raises as DispatchRefused with the status the message names, so both other routes and this
+        one share _get's rule for what is refused and what is tried again. No token is read, named
+        or printed here: the command holds the session's credential.
+        """
+        done = subprocess.run(["dispatch", "api", "--path", path], capture_output=True,
+                              timeout=self.timeout, check=False)
+        if done.returncode == 0:
+            return decode(_CLIAnswer(done.stdout))
+        body = (done.stderr or done.stdout)[:400].decode("utf-8", "replace")
+        raise urllib.error.HTTPError(self.base + path, _cli_status(body), body, None,
+                                     io.BytesIO(done.stderr or b""))
+
     def _send_proxied(self, path, headers, decode):
         """One GET through `dispatch proxy`'s socket, which adds the session's broker token.
 
@@ -155,6 +189,16 @@ class ReadOnlyDispatch:
             connection.close()
         raise urllib.error.HTTPError(self.base + path, answer.status, answer.reason, answer.headers,
                                      io.BytesIO(body))
+
+
+def _cli_status(text):
+    """The HTTP status a `dispatch api` refusal names, else 400: its words carry the code."""
+    found = re.search(r"\b([45][0-9][0-9])\b", text)
+    return int(found[1]) if found else 400
+
+
+class _CLIAnswer(io.BytesIO):
+    """What decode reads: the command's standard output, as a file and as read()."""
 
 
 class DispatchRefused(Exception):
