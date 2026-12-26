@@ -1,4 +1,4 @@
-package pgmigrate
+package pglex
 
 import (
 	"slices"
@@ -61,5 +61,32 @@ func TestStatementsSplitsAtTheSemicolonsOutsideQuotesAndComments(t *testing.T) {
 		if got := Statements(tc.text); !slices.Equal(got, tc.want) {
 			t.Errorf("Statements(%q) = %q, want %q", tc.text, got, tc.want)
 		}
+	}
+}
+
+func TestLexReportsTheByteOffsetOfAnUnterminatedLiteral(t *testing.T) {
+	t.Parallel()
+	var got []Lexeme
+	failure := Lex(`"a""b" '`, true, func(token Lexeme) {
+		got = append(got, token)
+	})
+	want := []Lexeme{
+		{Kind: QuotedIdentifier, Start: 0, End: 6, Identifier: `a"b`},
+		{Kind: Space, Start: 6, End: 7},
+		{Kind: String, Start: 7, End: 8},
+	}
+	if failure != 7 || !slices.Equal(got, want) {
+		t.Fatalf("failure offset %d, tokens %+v; want offset 7 and %+v", failure, got, want)
+	}
+}
+
+func TestTruncateIdentifierKeepsWholeUTF8CharactersAtTheLimit(t *testing.T) {
+	t.Parallel()
+	prefix := strings.Repeat("a", 61)
+	if got := TruncateIdentifier(prefix + "ébc"); got != prefix+"é" {
+		t.Errorf("identifier = %q, want %q", got, prefix+"é")
+	}
+	if got := TruncateIdentifier(prefix + "界bc"); got != prefix {
+		t.Errorf("identifier = %q, want %q", got, prefix)
 	}
 }

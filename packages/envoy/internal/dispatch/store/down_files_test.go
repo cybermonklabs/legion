@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/pglex"
 )
 
 func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder, start, end int) (ran []string, failures []error) {
@@ -60,7 +61,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		if err != nil {
 			t.Fatalf("connect to apply %s: %v", migration.DownName, err)
 		}
-		applied := applyStatements(ctx, conn, pgmigrate.Statements(migration.Down))
+		applied := applyStatements(ctx, conn, pglex.Statements(migration.Down))
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
 		if applied != nil {

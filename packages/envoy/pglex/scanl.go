@@ -1,4 +1,4 @@
-package pgmigrate
+package pglex
 
 import (
 	"strconv"
@@ -31,12 +31,12 @@ type lexer struct {
 	state  lexState
 	pos    int
 	start  int
-	kind   sqlTokenKind
+	kind   Kind
 	before lexState
 	depth  int
 	dolq   string
 	lit    strings.Builder
-	emit   func(sqlToken)
+	emit   func(Lexeme)
 
 	sawNonASCII bool
 
@@ -159,7 +159,7 @@ var lexRules = [lexStates][]lexRule{
 	},
 }
 
-func lexSQL(text string, standardConformingStrings bool, emit func(sqlToken), hooks *lexHooks) int {
+func lexSQL(text string, standardConformingStrings bool, emit func(Lexeme), hooks *lexHooks) int {
 	l := &lexer{text: text, standardConformingStrings: standardConformingStrings, emit: emit, failAt: -1, hooks: hooks}
 	for l.pos < len(text) {
 		if l.state == lexXQS {
@@ -222,10 +222,10 @@ func (l *lexer) fail() {
 	}
 }
 
-func (l *lexer) ret(kind sqlTokenKind, end int) {
-	token := sqlToken{kind: kind, start: l.start, end: end}
+func (l *lexer) ret(kind Kind, end int) {
+	token := Lexeme{Kind: kind, Start: l.start, End: end}
 	if kind == sqlQuotedIdentifier {
-		token.identifier = l.lit.String()
+		token.Identifier = l.lit.String()
 	}
 	l.emit(token)
 	l.state = lexInitial
@@ -526,7 +526,7 @@ func matchIdentifier(l *lexer, i int) int {
 		return -1
 	}
 	j := i + 1
-	for j < len(l.text) && isIdentCont(l.text[j]) {
+	for j < len(l.text) && IsIdentContinuation(l.text[j]) {
 		j++
 	}
 	return j - i
@@ -853,7 +853,7 @@ func actWhitespace(l *lexer, i, n int) {
 		return
 	}
 	for j := i; j < i+n; j++ {
-		l.emit(sqlToken{kind: sqlSpace, start: j, end: j + 1})
+		l.emit(Lexeme{Kind: sqlSpace, Start: j, End: j + 1})
 	}
 	l.pos = i + n
 }
@@ -909,7 +909,7 @@ func actXusstart(l *lexer, i, n int) {
 	}
 }
 
-func (l *lexer) beginLiteral(i, n int, state lexState, kind sqlTokenKind) {
+func (l *lexer) beginLiteral(i, n int, state lexState, kind Kind) {
 	l.start = i
 	l.kind = kind
 	l.state = state
@@ -1107,7 +1107,7 @@ func actXdinside(l *lexer, i, n int) {
 
 func actSkip(l *lexer, i, n int) { l.pos = i + n }
 
-func actOneToken(kind sqlTokenKind) func(*lexer, int, int) {
+func actOneToken(kind Kind) func(*lexer, int, int) {
 	return func(l *lexer, i, n int) {
 		l.start = i
 		l.ret(kind, i+n)
@@ -1122,7 +1122,7 @@ func actParam(l *lexer, i, n int) {
 	l.ret(sqlParam, i+n)
 }
 
-func actJunk(kind sqlTokenKind) func(*lexer, int, int) {
+func actJunk(kind Kind) func(*lexer, int, int) {
 	return func(l *lexer, i, n int) {
 		l.start = i
 		l.fail()

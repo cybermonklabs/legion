@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pglex"
 )
 
 const (
@@ -74,13 +74,13 @@ var (
 // LockFunctionsIn is the lock functions that migrations, the texts of forward migrations in the
 // order a runner applies them, define, sorted: each SQL function in plpgsql or sql whose
 // dollar-quoted body takes a lock that waits and does no other work (lockOnlyBody), each migration
-// split with pgmigrate.Statements. A later definition of a name replaces the earlier one. api's
+// split with pglex.Statements. A later definition of a name replaces the earlier one. api's
 // TestTheLockFunctionsAreTheLockWaitsAnalyzersList (internal/dispatch/api/lock_wait_functions_test.go)
 // holds LockFunctions to LockFunctionsIn of the store's migrations.
 func LockFunctionsIn(migrations []string) []string {
 	functions := map[string]bool{}
 	for _, migration := range migrations {
-		for _, statement := range pgmigrate.Statements(migration) {
+		for _, statement := range pglex.Statements(migration) {
 			name, body, ok := functionDefinition(statement)
 			switch {
 			case !ok:
@@ -119,7 +119,7 @@ func functionDefinition(statement string) (string, string, bool) {
 
 func lockOnlyBody(body string, known map[string]bool) bool {
 	locks := 0
-	for _, statement := range pgmigrate.Statements(body) {
+	for _, statement := range pglex.Statements(body) {
 		statement = strings.TrimPrefix(normalSQL(statement), "begin ")
 		if statement == "end" {
 			continue

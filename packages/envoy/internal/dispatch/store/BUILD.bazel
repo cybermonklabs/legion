@@ -132,6 +132,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
+        "//packages/envoy/pglex",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
