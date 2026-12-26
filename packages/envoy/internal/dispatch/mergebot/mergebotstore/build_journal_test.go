@@ -139,7 +139,6 @@ func TestBuildJournalClaimsEachPlanAndPartOnce(t *testing.T) {
 
 func pushedBuildStaging(t *testing.T, s *mergebotstore.Store, repo string, stacked bool) mergebot.Staging {
 	t.Helper()
-	ctx := t.Context()
 	g := mergebot.Staging{
 		Repo: repo, ID: newID(t), Group: newID(t), BaseSHA: "original-base",
 		Members:     []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}},
@@ -148,23 +147,29 @@ func pushedBuildStaging(t *testing.T, s *mergebotstore.Store, repo string, stack
 	if stacked {
 		g.Members[1].Lower = 1
 	}
+	pushBuildStagingFixture(t, s, g)
+	return g
+}
+
+func pushBuildStagingFixture(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) {
+	t.Helper()
+	ctx := t.Context()
 	if ok, err := s.StartStaging(ctx, g, nil); !ok || err != nil {
 		t.Fatalf("StartStaging = %t, %v", ok, err)
 	}
-	if ok, err := s.RecordStagingBuild(ctx, repo, g.ID, "stage-tip", "tested-tree", []string{"stage-first", "stage-tip"}); !ok || err != nil {
+	if ok, err := s.RecordStagingBuild(ctx, g.Repo, g.ID, "stage-tip", "tested-tree", []string{"stage-first", "stage-tip"}); !ok || err != nil {
 		t.Fatalf("RecordStagingBuild = %t, %v", ok, err)
 	}
 	for i, reason := range []string{mergebot.PushFirst, mergebot.PushOutsideCancel} {
 		n := i + 1
 		push := mergebot.StagingPush{N: n, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", g.ID, n), Reason: reason}
-		if ok, err := s.IntendPush(ctx, repo, g.ID, i, 0, push); !ok || err != nil {
+		if ok, err := s.IntendPush(ctx, g.Repo, g.ID, i, 0, push); !ok || err != nil {
 			t.Fatalf("IntendPush %d = %t, %v", n, ok, err)
 		}
-		if ok, err := s.MarkPushSent(ctx, repo, g.ID, n); !ok || err != nil {
+		if ok, err := s.MarkPushSent(ctx, g.Repo, g.ID, n); !ok || err != nil {
 			t.Fatalf("MarkPushSent %d = %t, %v", n, ok, err)
 		}
 	}
-	return g
 }
 
 func buildLandingLayers() []mergebot.MergeLayer {
@@ -547,9 +552,23 @@ func TestMainBuildRunsAtRequiresFirstBoundTerminalResult(t *testing.T) {
 				t.Fatalf("MainBuildRunsAt = %+v, %v; want %+v", got, err, want)
 			}
 			if tc.name == "first-lost" {
-				other := confirmedBuildLanding(t, s, g.Repo)
-				if next, found, err := s.NextMainBuild(ctx, g.Repo); err != nil || !found || next.Staging != other.ID || next.Push != 3 {
-					t.Fatalf("after the first run was lost, NextMainBuild = %+v, %t, %v; want staging %s", next, found, err, other.ID)
+				other := mergebot.Staging{
+					Repo: g.Repo, ID: newID(t), Group: newID(t), BaseSHA: event.MainCommit,
+					Members:     []mergebot.Member{{Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4", Lower: 3}},
+					StartedMode: mergebot.ModeLand, Tester: mergebot.TesterBuild,
+				}
+				pushBuildStagingFixture(t, s, other)
+				layers := []mergebot.MergeLayer{
+					{Commit: "later-first", Parent: event.MainCommit, Tree: "later-first-tree"},
+					{Commit: "later-last", Parent: "later-first", Tree: "later-last-tree"},
+				}
+				if err := s.ConfirmMerge(ctx, intendBuildLanding(t, s, other), layers, true); err != nil {
+					t.Fatal(err)
+				}
+				if next, found, err := s.NextMainBuild(ctx, g.Repo); err != nil || !found || next.Staging != other.ID || next.Push != 3 ||
+					next.MainCommit != "later-last" || next.MainBase != "later-first" || next.MainTree != "later-last-tree" {
+					t.Fatalf("after the first run was lost, NextMainBuild = %+v, %t, %v; want the later squash of staging %s",
+						next, found, err, other.ID)
 				}
 			}
 			if got, err := s.MainBuildRunsAt(ctx, g.Repo, "stage-tip"); len(got) != 0 || err != nil {
