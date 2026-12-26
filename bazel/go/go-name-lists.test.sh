@@ -783,6 +783,64 @@ INNER
 check "each unreadable base file is a reason naming it, and the head's command and exports stand" \
   "$(is "$status:$out" "0:['good/package.json', 'notes.txt']|5|True|True|True|True|['good/package.json']|['good']")"
 
+echo "case: a null is no shape: every field the rule constrains refuses one, on the head and in the base"
+status=0
+out=$(cd "$root" && PYTHONPATH="bazel/go:bazel:$script_dir/..:$script_dir/../.." python3 - "$work/nulls" <<'INNER'
+import json
+import os
+import sys
+from pathlib import Path
+
+import go_name_lists as g
+from bazel_patterns import MANIFEST_FIELDS, MANIFEST_NAMES
+from casecap.bun_timeouts import command_words, manifest_commands, shaped_manifests, workspace_exports
+
+root = Path(sys.argv[1]); root.mkdir(parents=True, exist_ok=True)
+os.chdir(root)
+fields = (*MANIFEST_FIELDS, *MANIFEST_NAMES, 'workspaces', 'exports')
+good = '{"name": "good", "exports": {".": "./index.ts"}, "scripts": {"test": "bun test --timeout 5000"}}'
+
+# The head: a manifest whose field is null, one field at a time, each read by the loader.
+head_reasons, head_taken = [], []
+for field in fields:
+    where = Path(f'head-{field}')
+    where.mkdir(exist_ok=True)
+    (where / 'package.json').write_text(json.dumps({'name': 'p', field: None}))
+    value, trouble, _warnings = g.read_manifest(where / 'package.json')
+    if value is None and trouble.startswith(f'head-{field}/package.json:') and 'null' in trouble:
+        head_reasons.append(field)
+    else:
+        head_taken.append(field)
+
+# The change base: the same nulls, read by the same rule, with a good manifest beside them.
+base = {'good/package.json': good}
+base.update({f'base-{field}/package.json': json.dumps({'name': 'p', field: None}) for field in fields})
+problems = []
+kept = shaped_manifests(base, problems, 'deadbeef:')
+base_reasons = sorted(problem.split(':', 2)[1].split('/')[0].removeprefix('base-')
+                      for problem in problems)
+named = all(problem.startswith('deadbeef:base-') and 'null' in problem for problem in problems)
+
+# A null manifest, and the one reader that takes a manifest's text by itself.
+null_manifest = g.read_manifest_text.__doc__ is not None and shaped_manifests(
+    {'null/package.json': 'null'}, [], 'deadbeef:') == {}
+try:
+    command_words(['bun', 'run', 'test'], '{"scripts": null}')
+    words_raised = 'took it'
+except ValueError:
+    words_raised = 'a reason'
+except Exception as error:  # noqa: BLE001 - a raise of another kind is the fault this case finds
+    words_raised = f'raised {type(error).__name__}'
+
+print(sorted(head_reasons) == sorted(fields), head_taken,
+      base_reasons == sorted(fields), named, null_manifest, words_raised,
+      sorted(command[0][0] for command in manifest_commands(kept)),
+      sorted(workspace_exports(kept)), sep='|')
+INNER
+) || status=$?
+check "every constrained field refuses a null, head and base, and the good manifest still reports" \
+  "$(is "$status:$out" "0:True|[]|True|True|True|a reason|['good/package.json']|['good']")"
+
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"
 other=packages/daemon/internal/other

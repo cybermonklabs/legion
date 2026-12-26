@@ -50,7 +50,11 @@ def command_words(command, manifest):
         return command[2:]
     if len(command) < 3 or command[:2] != ["bun", "run"]:
         raise ValueError("expected one `bun test` or `bun run <test script>` command")
-    script = json.loads(manifest).get("scripts", {}).get(command[2])
+    # The manifest comes shaped (bazel_patterns.manifest_shape), so its scripts are an object of
+    # strings or absent; a text no reader shaped, which only a caller of this function alone can
+    # give, is passed over here rather than ending the run.
+    shaped = manifest_of("a manifest", manifest)[0] or {}
+    script = shaped.get("scripts", {}).get(command[2])
     if isinstance(script, str):
         script = script.removeprefix(BLACKHOLE)
     if not isinstance(script, str) or not ONE_TEST.fullmatch(script.strip()):
