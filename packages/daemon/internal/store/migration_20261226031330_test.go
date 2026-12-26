@@ -98,6 +98,12 @@ func assertSandboxCutoverPayloads(t *testing.T, st *Store, issue, kind string, e
 	}
 }
 
+const sandboxInspectionRows = `select 'decline ' || to_jsonb(d)::text from idle_release_declines d
+	union all select 'disk ' || to_jsonb(p)::text from issue_pod_disks p
+	union all select 'observation ' || to_jsonb(o)::text from workspace_no_reader_observations o
+	union all select 'confirmation ' || to_jsonb(c)::text from workspace_release_confirmations c
+	order by 1`
+
 func TestTheSandboxCheckCutoverSettlesEveryQueuedRow(t *testing.T) {
 	t.Parallel()
 	st := seedSandboxCheckCutover(t)
@@ -111,10 +117,11 @@ func TestTheSandboxCheckCutoverSettlesEveryQueuedRow(t *testing.T) {
 			where (kind = 'supervise' and issue = 'LEGION-104')
 				or (kind in ('notice', 'controller_notice') and payload->>'kind' in ('pod-wait-held', 'held'))
 			order by id`, 3},
-		{"recovered claim", `select (to_jsonb(c) - 'update_head')::text from claims c
+		{"recovered claim", `select to_jsonb(c)::text from claims c
 			where issue = 'LEGION-104' and role = 'implementer' and state = 'queued' and locator is null`, 1},
 		{"explicit update", `select update_round || '/' || update_reasons || '/' || update_opened_at::text
 			from claims where issue = 'LEGION-104' and update_round = 'pod:pending-pod'`, 1},
+		{"inspection records", sandboxInspectionRows, 4},
 	}
 	before := make([][]string, len(preserved))
 	for i, p := range preserved {
@@ -179,10 +186,6 @@ func TestTheSandboxCheckCutoverSettlesEveryQueuedRow(t *testing.T) {
 			and pod_uid = 'pod-old' and takes = 'pod' and target_uid = 'pod-old'`), []string{"true"}; !slices.Equal(got, want) {
 		t.Errorf("replacement target and retained record match = %q, want %q", got, want)
 	}
-	if got := rowsAsText(t, st, `select table_name::text from information_schema.tables where table_schema = 'public'
-		and table_name in ('idle_release_declines', 'issue_pod_disks', 'workspace_no_reader_observations', 'workspace_release_confirmations') order by table_name`); len(got) != 0 {
-		t.Errorf("retired tables remain: %q", got)
-	}
 	if got, want := rowsAsText(t, st, lifecycleIndex), []string{strings.Replace(indexBefore[0], "'issue_bundle'::text, ", "", 1)}; !slices.Equal(got, want) {
 		t.Errorf("the lifecycle index after the cutover = %q, want the index before it without issue_bundle, %q", got, want)
 	}
@@ -213,6 +216,10 @@ func TestTheSandboxCheckCutoverWayBackRestoresTheSchema(t *testing.T) {
 	t.Parallel()
 	st := seedSandboxCheckCutover(t)
 	before := schemaShape(t, st)
+	inspection := rowsAsText(t, st, sandboxInspectionRows)
+	if len(inspection) != 4 {
+		t.Fatalf("setup: inspection tables have %d rows, want one per table", len(inspection))
+	}
 	applyVersion(t, st, noSandboxCheckVersion)
 	retireSandboxChecksFor(t, st, "LEGION")
 	after := schemaShape(t, st)
@@ -242,10 +249,8 @@ func TestTheSandboxCheckCutoverWayBackRestoresTheSchema(t *testing.T) {
 		if got := rowsAsText(t, st, outbox); !slices.Equal(got, kept) {
 			t.Errorf("outbox after the way back = %q, want the retained rows %q", got, kept)
 		}
-		for _, table := range []string{"idle_release_declines", "issue_pod_disks", "workspace_no_reader_observations", "workspace_release_confirmations"} {
-			if got, want := rowsAsText(t, st, `select count(*)::text from `+table), []string{"0"}; !slices.Equal(got, want) {
-				t.Errorf("restored %s rows = %q, want %q", table, got, want)
-			}
+		if got := rowsAsText(t, st, sandboxInspectionRows); !slices.Equal(got, inspection) {
+			t.Errorf("inspection rows after the way back = %q, want the original %q", got, inspection)
 		}
 	}
 	applyVersion(t, st, noSandboxCheckVersion)
@@ -429,6 +434,10 @@ func TestTheSandboxCheckCutoverLeavesOtherProjectsUntilTheirOwnBoot(t *testing.T
 	st := seedSandboxCheckCutover(t)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
 		values ('FOREIGN-900', 'FOREIGN-900', 'FOREIGN', 'Another project', 'done', 3, 1, 'backlog', 'A', 1)`,
+		`insert into claims (token, project, tree, issue, role, generation, state, session, session_file, update_head,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ('legion-foreign-foreign-900-implementer', 'foreign', 'FOREIGN-900', 'FOREIGN-900', 'implementer', 1, 'idle',
+			'ses_foreign', 'ses_foreign.jsonl', 'original-head', 0, 0, 0, 0)`,
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 			('issue_bundle', 'FOREIGN-900', '{"close":true,"generation":3,"treeGeneration":1}', 0, now(), ''),
 			('notice', 'FOREIGN-900', '{"kind":"workspace-kept"}', 0, now(), ''),
@@ -462,6 +471,12 @@ func TestTheSandboxCheckCutoverLeavesOtherProjectsUntilTheirOwnBoot(t *testing.T
 	if n, err := own.Migrate(ctx); n != 1 || err != nil {
 		t.Fatalf("migrate shared schema: applied %d, error %v", n, err)
 	}
+	const legacyHead = `select c.update_head from claims c where c.project = 'foreign' and not c.over`
+	if got := rowsAsText(t, st, legacyHead); !slices.Equal(got, []string{"original-head"}) {
+		t.Fatalf("the earlier daemon's read after schema cutover = %q, want its original claim head", got)
+	}
+	execAll(t, st, `update claims set update_head = 'earlier-daemon-head'
+		where project = 'foreign' and issue = 'FOREIGN-900'`)
 	if err := own.RetireObsoleteWorkAtBoot(ctx, "LEGION"); !errors.Is(err, pg.ErrNoEpoch) {
 		t.Fatalf("retirement before taking the epoch = %v, want ErrNoEpoch", err)
 	}
@@ -470,6 +485,9 @@ func TestTheSandboxCheckCutoverLeavesOtherProjectsUntilTheirOwnBoot(t *testing.T
 	}
 	if err := own.RetireObsoleteWorkAtBoot(ctx, "LEGION"); err != nil {
 		t.Fatal(err)
+	}
+	if got := rowsAsText(t, st, legacyHead); !slices.Equal(got, []string{"earlier-daemon-head"}) {
+		t.Errorf("the legacy head after another project's boot = %q, want the earlier daemon's write", got)
 	}
 	if got := rowsAsText(t, st, foreignRows); !slices.Equal(got, before) {
 		t.Errorf("another project's outbox, hold and replacement after LEGION's boot = %q, want unchanged %q", got, before)
@@ -501,30 +519,9 @@ func TestTheSandboxCheckCutoverLeavesOtherProjectsUntilTheirOwnBoot(t *testing.T
 	}
 }
 
-func TestTheSandboxCheckCutoverWayBackRestoresTreeFences(t *testing.T) {
+func TestTheSandboxCheckCutoverKeepsInspectionTreeFences(t *testing.T) {
 	t.Parallel()
-	st := emptyStore(t)
-	migrateThrough(t, st, claimsReleaseStoppedVersion)
-
-	if got := rowsAsText(t, st, `select (to_regprocedure('legion_tree_fence()') is null)::text`); slices.Equal(got, []string{"true"}) {
-		execAll(t, st, `create function legion_tree_fence() returns trigger language plpgsql as $$
-		begin
-			if tg_op = 'TRUNCATE' and nullif(current_setting('legion.fence', true), '') is not null then
-				raise exception using errcode = 'LGT01', message = 'TRUNCATE requires the exclusive barrier';
-			end if;
-			return null;
-		end $$`,
-			`do $fence$
-			declare fenced text;
-			begin
-				foreach fenced in array array['idle_release_declines', 'issue_pod_disks', 'workspace_no_reader_observations', 'workspace_release_confirmations'] loop
-					execute format('create trigger %I after insert or update or delete on %I for each row execute function legion_tree_fence(''issue'', ''issue'')',
-						fenced || '_tree_fence', fenced);
-					execute format('create trigger %I before truncate on %I for each statement execute function legion_tree_fence()',
-						fenced || '_truncate_fence', fenced);
-				end loop;
-			end $fence$`)
-	}
+	st := seedSandboxCheckCutover(t)
 	const triggers = `select tgrelid::regclass::text || ' ' || tgenabled::text || ' ' || pg_get_triggerdef(oid)
 		from pg_trigger where not tgisinternal and tgfoid = 'legion_tree_fence()'::regprocedure
 			and tgrelid::regclass::text in ('idle_release_declines', 'issue_pod_disks', 'workspace_no_reader_observations', 'workspace_release_confirmations')
@@ -540,15 +537,18 @@ func TestTheSandboxCheckCutoverWayBackRestoresTreeFences(t *testing.T) {
 	}
 
 	applyVersion(t, st, noSandboxCheckVersion)
-	if got := rowsAsText(t, st, triggers); len(got) != 0 {
-		t.Fatalf("fences survive the dropped tables: %q", got)
+	if got := rowsAsText(t, st, triggers); !slices.Equal(got, before) {
+		t.Fatalf("inspection guards after the cutover = %q, want the original %q", got, before)
+	}
+	if err := runWayBack(t, st, truncate); !refusedBy(err, "LGT01", "") {
+		t.Errorf("TRUNCATE with a tree fence after the cutover = %v, want SQLSTATE LGT01", err)
 	}
 	if err := runWayBack(t, st, wayBackOf(t, noSandboxCheckVersion, "the sandbox check cutover")); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}
 	if got := rowsAsText(t, st, triggers); !slices.Equal(got, before) {
 		extra, missing := shapeDiff(got, before)
-		t.Errorf("restored fences: extra %q, missing %q", extra, missing)
+		t.Errorf("inspection guards after the way back: extra %q, missing %q", extra, missing)
 	}
 	if err := runWayBack(t, st, truncate); !refusedBy(err, "LGT01", "") {
 		t.Errorf("TRUNCATE with a tree fence after the way back = %v, want SQLSTATE LGT01", err)

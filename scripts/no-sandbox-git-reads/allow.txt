@@ -61,7 +61,7 @@ packages/daemon/internal/store/migrations/20261224031636_daemon_task_writes_remo
 packages/daemon/internal/store/migrations/20261224031758_task_preparation_removed.up.sql	*	historical migration
 packages/daemon/internal/store/migrations/20261225235356_unowned_release_removed.up.sql	*	historical migration
 packages/daemon/internal/store/migrations/20261225235258_idle_release_removed.up.sql	*	retirement of the previous idle-release rows
-packages/daemon/internal/store/migrations/20261226031330_no_sandbox_check.up.sql	*	removes and restores the inspection schema
+packages/daemon/internal/store/migrations/20261226031330_no_sandbox_check.up.sql	issue_bundle	restores the earlier outbox index predicate
 packages/daemon/internal/store/retired_outbox.go	issue_bundle	settles the booting project's old sandbox-check rows
 packages/daemon/internal/store/retired_outbox.go	workspace-kept	retires the booting project's old notices
 packages/daemon/internal/store/retired_outbox.go	workspace-no-reader	retires the booting project's old notices
