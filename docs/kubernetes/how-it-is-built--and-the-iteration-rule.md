@@ -4,8 +4,10 @@ Production builds run in `release.yaml` on pushes to `main`.
 The build exports an image archive without registry credentials.
 Both worker build workflows stage third-party notice sources from Bazel's repository cache.
 For tools listed in `bazel/images/worker_notice_sources.bzl`, update the notice version and any changed source digests when the Dockerfile pin changes. The image build rejects a version that differs from the notice sources.
-The protected job in `worker-image.yaml` publishes and attests the worker digest after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
+The protected job in `worker-image.yaml` runs after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
+For a new worker image, it verifies the local archive's digest and attests that digest before tagging.
 Claude Envoy or Codex Envoy publication failures do not stop the worker.
+It publishes the commit and Legion version tags from that archive without reading a newly uploaded manifest back from the registry.
 It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag and publishing the Legion archives.
 
 For a test image, [run the release workflow on your ref](../deployment.md).

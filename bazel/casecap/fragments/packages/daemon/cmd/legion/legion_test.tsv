@@ -141,7 +141,6 @@
 ["TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession"]	300
 ["TestClaimsRetryPostsToTheClaimsRetryRoute"]	300
 ["TestClaimsSpawnPostsTheClaimWithTheOperatorBearer"]	300
-["TestClaimsSpawnRefusesAPromptFileItCannotRead"]	300
 ["TestClaimsSpawnWithoutATaskSendsNone"]	300
 ["TestClaimsSpawnWithoutPromptFileUsesTheDaemonRolePrompt"]	300
 ["TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo"]	300
