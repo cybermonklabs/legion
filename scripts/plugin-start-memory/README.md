@@ -3,7 +3,7 @@
 `plugin-start-memory.ts` measures how much anonymous memory the two Oh My Pi plugins, pi-envoy and pi-legion, add to an `omp` process at start.
 It starts `omp` under fixed conditions, without the plugins and with them, reads each process's memory at the same moment after its spawn, and compares the medians of thirteen pairs of such starts.
 Five warm-cache sets of thirteen pairs give the acceptance result: the median of the five per-set differences.
-Thirteen four-arm rounds, each a start with no plugin, with pi-envoy, with pi-legion and with both, split what both plugins add into each plugin's part and their overlap.
+Thirteen four-arm rounds compare starts with no plugin, pi-envoy alone, pi-legion alone and both; their diagnostic contrasts do not partition resident memory.
 The work is split into seven subcommands, so that each command starts at most four `omp` processes, one after the other.
 `prime`, `pair` and `round` are short; `pack` installs and builds the commit's tree, and can take several minutes.
 
@@ -23,7 +23,7 @@ bun scripts/plugin-start-memory/plugin-start-memory.ts <pack|prime|pair|combine|
 
 - `round` measures one four-arm round: one start with no plugin, one with pi-envoy, one with pi-legion and one with both, in the order fixed for that round.
 
-- `attribute` takes thirteen rounds and prints the readings, each arm's median, each plugin's part and their overlap.
+- `attribute` takes thirteen rounds and prints the readings, each arm's median, each single-plugin contrast and their signed interaction, labeled `overlap`.
 
 It needs Linux (`/proc/self/smaps`), Bun and an executable `omp`.
 `pack` also needs git, tar, bash, jq and access to the dependency registry or a populated Bun cache.
@@ -451,18 +451,18 @@ sum (both - none medians): <n> MiB
 - Each arm's median: the middle one of its thirteen readings, the seventh from the smallest.
   The four medians can come from four different rounds.
 
-- Each plugin's part, its own arm's median less the no-plugin arm's: `envoy = median(envoy) - median(none)` and `legion = median(legion) - median(none)`.
+- Each single-plugin contrast, its arm's median less the no-plugin arm's: `envoy = median(envoy) - median(none)` and `legion = median(legion) - median(none)`.
 
-- The overlap, `median(both) - median(envoy) - median(legion) + median(none)`: what both plugins together add beyond their two parts.
-  It is signed: below 0 when the two together add less than their parts, above 0 when they add more.
-  A signed overlap is expected, not an error: it is a sum and difference of four medians, not memory that an allocator attributes to either plugin.
+- The signed interaction, labeled `overlap`, is `median(both) - median(envoy) - median(legion) + median(none)`.
+  It is below 0 when both plugins together add less than the sum of the single-plugin contrasts, and above 0 when they add more.
+  It compares medians from separate processes, not disjoint allocations; it establishes neither an allocator owner nor an exact shared-memory saving.
 
-- The sum, `median(both) - median(none)`, which the two parts and the overlap add up to.
+- The sum, `median(both) - median(none)`, which the two single-plugin contrasts and the interaction add up to algebraically.
 
-Each median and each difference is taken from the unrounded KiB, and only the printed figures are rounded, each on its own, so the three printed parts can add up to a figure that differs from the printed sum in the last digit.
+Each median and each difference is taken from the unrounded KiB, and only the printed figures are rounded, each on its own, so the three printed contrasts can add up to a figure that differs from the printed sum in the last digit.
 Every figure comes from the thirteen rounds of the one set: `attribute` never subtracts a median of one set from a median of another.
 It applies no bound and prints no pass or fail, and its exit status is 0 whatever the figures are.
-The worked example of a four-arm set says what an overlap of 20 MiB or more leads to.
+The reporting guidance below keeps these diagnostics separate from the five-set startup bound.
 
 It writes `<summary.json>`, one object: `conditions` (`ompSha256`, `argv`, `versions`, `packedCommit`, `files`, `primed`, `env`, `readingAtMs`, `lateMs`), `rounds` (each round's number, `file`, `order`, `anonKiB` by arm, and `record`, the round file's whole content), `medians` (by arm, `anonKiB` and `anonMiB`), `attribution` (`envoyMiB`, `legionMiB`, `overlapMiB` and `bothLessNoneMiB`, unrounded) and `time`.
 
@@ -557,7 +557,7 @@ The plugin arm then loads that plugin alone, `--order both-first` still means th
 
 ## Worked example: a four-arm set
 
-A four-arm set splits what both plugins add to a start into pi-envoy's part, pi-legion's part and their overlap, with the parse cache warm in every start.
+A four-arm set compares pi-envoy alone, pi-legion alone and both against no plugin, with the parse cache warm in every start.
 It does not replace the five warm-cache sets: `combine-sets` checks their 45 MiB bound, and `attribute` checks no bound.
 Run each command on its own, one after the other, from the repository root, with no other job running while the set runs:
 
@@ -588,14 +588,15 @@ Never run a round or a set again to get a better median.
 Record the fifty-two readings (the rows `attribute` prints, or `rounds` in its summary), the full sha of the harness commit that ran, and the bundles' commit (`attribute`'s `commit:` line).
 A set recorded at another harness commit is read with that commit's `attribute`.
 
-### An overlap of 20 MiB or more
+### Reporting mechanisms and diagnostic contrasts
 
-An overlap needs no mechanism of its own only when its size, of either sign, is under 20 MiB: `abs(overlapMiB) < 20`, with `overlapMiB` from `attribution` in the summary.
-`attribute` does not apply that check, and no subcommand runs a set or runs one again.
-An overlap of 20 MiB or more in size is a part that no mechanism explains yet, and no reason to run the set again:
+Report the four-arm contrasts with their runtime and packed-input identities, every reading, failed attempt and uncertainty.
+They do not partition resident memory or impose an additional numerical bound.
+Keep unresolved interactions visible, without assigning an invented mechanism, treating one as zero or repeating measurements to obtain a smaller residual.
+The independent numerical startup result remains the five-set `combine-sets` result against 45 MiB.
 
-1. Find what holds it with an arm that changes one thing, such as one plugin loaded alone against both loaded in each order, or the allocator's load peak read with one plugin and with both.
-
-2. Report that arm's readings before and after with the set's result, and the mechanism they show holds the part.
-
-3. If the evidence shows that the part cannot be cut where it is made, report that evidence before any change to the bound.
+Explain each retained reduction mechanism with its source or build change and controlled before-and-after evidence of the code, work or allocations removed.
+A build-output comparison, allocation profile or controlled runtime comparison can support that explanation; an allocation count or heap counter does not establish an exact resident-memory saving.
+For deferred work, name the first use and show that it still runs there with the same result.
+Work reached at every role start, including Envoy connection and an architect's routine catch-up, is not a startup cut.
+Cut avoidable work where it is made, without a memory limit, garbage-collector setting, larger pod or periodic restart.
