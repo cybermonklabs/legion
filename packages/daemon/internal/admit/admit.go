@@ -1154,6 +1154,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	o := observed{
 		Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
 		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq,
+		MovedPastCloseAt: movedPastClose(summary),
 	}
 	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
 		return a.readmitRequest(ctx, tx, *stored, o, workflow.RequestOf(summary))
@@ -1297,14 +1298,47 @@ type observed struct {
 	Ancestry                           []string
 	HandedOver                         bool
 	Seq                                int64
+
+	// MovedPastCloseAt is the sequence of a status move of this issue that the daemon can prove
+	// it did not write, and 0 when the fact names no actor.
+	MovedPastCloseAt int64
 }
 
+// movedPastClose reads, from a fact of Dispatch, the sequence of a status move the daemon can
+// prove it did not write. The listing route carries onto the fact the actor of the newest status
+// change of the issue's event log, and a live event decodes its own. A fact that names no actor
+// proves nothing, since it reaches here with no actor at all, which is the daemon's own echo and
+// a person's move alike; so the actor must be named, and must not be the daemon's.
+func movedPastClose(fact intake.DispatchIssue) int64 {
+	if fact.DaemonActor || fact.ResolvedOnly || fact.PersonActor == "" && fact.ActorSession == "" {
+		return 0
+	}
+	return fact.Seq
+}
+
+// recordObservation writes what Dispatch shows of an issue the daemon already records. It is the
+// one writer of such an issue in a reconcile of the listing, so it carries the mark of a move past
+// a close on the issue's checks as well: the listing route is how that move reaches a child whose
+// event the daemon never read live, and the sequence this write applies is the sequence that makes
+// the Dispatch-event path read that event as applied already.
 func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed) error {
 	ancestry, err := a.engine.Ancestry(ctx, tx, stored, o.Ancestry)
 	if err != nil {
 		return fmt.Errorf("read whether %s ran as a tree of its own: %w", stored.Key, err)
 	}
-	if stored.Title == o.Title && stored.Rank == o.Rank && stored.Priority == o.Priority && stored.Resolved == o.Resolved && stored.Status == o.Status && stored.DispatchStatus == o.Shown &&
+	moved := false
+	if o.MovedPastCloseAt > 0 {
+		closedAtSeq, stamped, err := workflow.MarkPersonMovePastClose(&stored, o.MovedPastCloseAt)
+		if err != nil {
+			return fmt.Errorf("record the move of %s past the close on its checks: %w", stored.Key, err)
+		}
+		moved = stamped
+		if stamped {
+			a.logOnCommit(ctx, "admission: a move that is not the daemon's reached a child closed on its checks; its parent waits for it again",
+				"issue", stored.Key, "sequence", o.MovedPastCloseAt, "closedAtSequence", closedAtSeq, "status", o.Shown, "applied", stored.DispatchStatus)
+		}
+	}
+	if !moved && stored.Title == o.Title && stored.Rank == o.Rank && stored.Priority == o.Priority && stored.Resolved == o.Resolved && stored.Status == o.Status && stored.DispatchStatus == o.Shown &&
 		stored.HandedOver == o.HandedOver && sameParent(stored.Parent, record.ParentOf(o.Parent)) && stored.LastDispatchSeq == o.Seq &&
 		slices.Equal(stored.Ancestry, ancestry) {
 		return nil

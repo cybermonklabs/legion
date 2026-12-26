@@ -174,38 +174,52 @@ func closedInLinger(issue record.Issue) (bool, error) {
 	return stored.ClosedInLinger != nil, nil
 }
 
-// markPersonMovePastClose records, in the stored wait of a child the daemon closed on its checks,
+// MarkPersonMovePastClose records, in the stored wait of a child the daemon closed on its checks,
 // the sequence of a status move that is not the daemon's and that the close did not know about.
 // record.ChildOpen reads it: such a child is back in its work, and its parent waits for it again.
+// It changes the issue in memory and returns the sequence the close closed at and whether it
+// stamped, so that the caller's own write carries the mark: the admission has already changed the
+// record it is about to write, and two writes of one record in one pass would drop one of them.
 //
-// The actor is known here and nowhere later. A recorded status cannot carry it, because the status
-// a person's move applies and the status the child ended in are the same word; and Issue.MovedAt
-// cannot, because an admission pass stamps that mark for the daemon's own listed echo as well,
-// which a drive of the listing path measures. Both routes reach this one point with the actor
-// still true: a live event decodes it, and a listed write carries it onto the fact.
+// The caller proves the actor, and the actor is known there and nowhere later. A recorded status
+// cannot carry it, because the status a person's move applies and the status the child ended in
+// are the same word; and Issue.MovedAt cannot, because an admission pass stamps that mark for the
+// daemon's own listed echo as well, which a drive of the listing path measures. Both routes reach
+// a caller of this with the actor still true: a live event decodes it, and the listed fact carries
+// the actor of the newest status change of the issue's event log.
 //
-// The status the event carries is not read, and must not be: a person's round trip away from the
+// The status the move carries is not read, and must not be: a person's round trip away from the
 // status the child ended in and back to it leaves the applied status where it was, and only the
 // newest change of the event log reaches this point, so an equality test would drop exactly the
-// move this mark exists for. Any event past the close that is not the daemon's counts, which is
+// move this mark exists for. Any move past the close that is not the daemon's counts, which is
 // the conservative direction: it holds the parent for one admission pass more, never fewer.
-func (e *Engine) markPersonMovePastClose(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
+func MarkPersonMovePastClose(issue *record.Issue, seq int64) (int64, bool, error) {
 	if issue.ClosedOnChecksAt == nil {
-		return nil
+		return 0, false, nil
 	}
 	stored, err := storedWaitOf(*issue)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
-	if stored.ClosedAtSeq == 0 || fact.Seq <= stored.ClosedAtSeq || stored.PersonMovedAtSeq >= fact.Seq {
-		return nil
+	if stored.ClosedAtSeq == 0 || seq <= stored.ClosedAtSeq || stored.PersonMovedAtSeq >= seq {
+		return stored.ClosedAtSeq, false, nil
 	}
-	stored.PersonMovedAtSeq = fact.Seq
+	stored.PersonMovedAtSeq = seq
 	if err := putStoredWait(issue, stored); err != nil {
+		return stored.ClosedAtSeq, false, err
+	}
+	return stored.ClosedAtSeq, true, nil
+}
+
+// markPersonMovePastClose is the Dispatch-event path's own write of that mark: the event decoded
+// its actor, and this path holds no other change of the record to write beside it.
+func (e *Engine) markPersonMovePastClose(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
+	closedAtSeq, stamped, err := MarkPersonMovePastClose(issue, fact.Seq)
+	if err != nil || !stamped {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a move that is not the daemon's reached a child closed on its checks; its parent waits for it again",
-		"issue", issue.Key, "sequence", fact.Seq, "closedAtSequence", stored.ClosedAtSeq, "status", fact.Status, "applied", issue.DispatchStatus)
+		"issue", issue.Key, "sequence", fact.Seq, "closedAtSequence", closedAtSeq, "status", fact.Status, "applied", issue.DispatchStatus)
 	return e.WriteIssue(ctx, tx, *issue)
 }
 

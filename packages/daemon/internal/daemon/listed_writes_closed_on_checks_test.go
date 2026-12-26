@@ -38,8 +38,10 @@ func TestTheListedWriteOfAChildClosedOnItsChecksReadsItsEventLog(t *testing.T) {
 	}{
 		{name: "closed on its checks, the listing ahead with a person's move",
 			recorded: closedOnChecksRecord(2), listed: "in_progress", reads: true},
-		{name: "closed on its checks, the listing ahead at the status the record holds",
-			recorded: closedOnChecksRecord(2), listed: "testing"},
+		{name: "closed on its checks, the listing ahead at the status the record holds: a person's round trip lists so",
+			recorded: closedOnChecksRecord(2), listed: "testing", reads: true},
+		{name: "done committed by the daemon, the listing ahead at the status the record holds",
+			recorded: doneRecordOf(2), listed: record.DoneStatus},
 		{name: "done committed by the daemon, the listing ahead with a person's move",
 			recorded: doneRecordOf(2), listed: "in_progress", reads: true},
 		{name: "still verifying, its checks to come",
@@ -110,13 +112,20 @@ func TestAListedWriteRecordsThePersonMoveSequenceOnlyForAPersonsEvent(t *testing
 	for _, tc := range []struct {
 		name               string
 		actorKind, actorID string
+		listed             string
 		moves              bool
 	}{
-		{name: "a person's move the boot left out", actorKind: "user", actorID: "user:smoke", moves: true},
-		{name: "the daemon's own echo the boot left out", actorKind: "session", actorID: dispatch.DaemonSession(listedRoot)},
+		{name: "a person's move the boot left out", actorKind: "user", actorID: "user:smoke",
+			listed: "in_progress", moves: true},
+		{name: "the daemon's own echo the boot left out", actorKind: "session", actorID: dispatch.DaemonSession(listedRoot),
+			listed: "in_progress"},
+		{name: "a person's round trip listed at the status the record already holds", actorKind: "user", actorID: "user:smoke",
+			listed: "testing", moves: true},
+		{name: "the daemon's own echo listed at the status the record already holds", actorKind: "session",
+			actorID: dispatch.DaemonSession(listedRoot), listed: "testing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newClosedOnChecksListingRig(t, tc.actorKind, tc.actorID)
+			rig := newClosedOnChecksListingRig(t, tc.actorKind, tc.actorID, tc.listed)
 			if err := rig.reconcile(context.Background()); err != nil {
 				t.Fatalf("the reconcile of the listing = %v", err)
 			}
@@ -143,15 +152,16 @@ func TestAListedWriteRecordsThePersonMoveSequenceOnlyForAPersonsEvent(t *testing
 	}
 }
 
-func newClosedOnChecksListingRig(t *testing.T, actorKind, actorID string) *reconcileRig {
+func newClosedOnChecksListingRig(t *testing.T, actorKind, actorID, listedStatus string) *reconcileRig {
 	t.Helper()
 	direct, faulted, fault := faultedPools(t)
 	logged, log := watchedLog()
 	closed := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
-	// The listed status differs from the one the record applied: listedWrite reads the event log,
-	// and so carries the event's actor onto the fact, only for a listing that moved the status.
+	// The listed status is the caller's: a person's round trip away and back lists at the status
+	// the record already holds, with its away leg in Dispatch's history alone, so the equal-status
+	// case is the one that matters most here.
 	listing := []dispatch.IssueSummary{{Key: listedRoot, ResolvedRepo: "acme/widgets", Title: listedRoot,
-		Status: "in_progress", Rank: "A", HandedOver: true, LastSeq: 2}}
+		Status: listedStatus, Rank: "A", HandedOver: true, LastSeq: 2}}
 	// issue_key is load-bearing: intake reads the daemon's own actor as the session
 	// dispatch.DaemonSession(<the event's issue key>), so an event without it is nobody's daemon.
 	event, err := json.Marshal(map[string]any{"seq": 2, "type": "issue.updated", "issue_key": listedRoot,

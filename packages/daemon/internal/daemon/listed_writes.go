@@ -44,7 +44,13 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 		return nil, nil
 	}
 	if !record.InWorkflow(recorded) && !decides {
-		if listed.Status == recorded.Status {
+		// A child the daemon closed on its checks keeps the status it ended in until Dispatch's
+		// close arrives, so a person's round trip away from that status and back lists at the
+		// status the record already holds, with only its endpoint in the listing and its away leg
+		// in Dispatch's history alone. Comparing the two statuses cannot see that move, so such a
+		// child reads its event log anyway: the actor of the newest change there is the only thing
+		// that separates a person's round trip from the daemon's own echo of the ending status.
+		if listed.Status == recorded.Status && recorded.ClosedOnChecksAt == nil {
 			return nil, nil
 		}
 		if !record.ClosedByItsRecord(recorded) {

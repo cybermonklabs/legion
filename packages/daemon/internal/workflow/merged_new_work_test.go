@@ -477,9 +477,16 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 				t.Fatalf("%s stands in %s with change %d open after the done, want done with no change open: a person's done closes it",
 					waitChild, got.Phase, got.NextChange)
 			}
+			// A close whose actor is no person withdraws what it may withdraw under its own
+			// reason: the request of an agent ends as it always did, and the word says that no
+			// person closed the issue. A person's own request is left open whoever closed it,
+			// which the cases above and below read.
 			want := ""
 			if tc.ends {
 				want = record.DefectClosedByPerson
+				if tc.closer == "" {
+					want = record.DefectClosedOutOfWorkflow
+				}
 			}
 			if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != want {
 				t.Fatalf("the request after the done of %q = %+v, want its withdrawal %q", tc.closer, got, want)
@@ -803,11 +810,15 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	})
 }
 
+// closeMessages reads the comment of a close whoever wrote it. The opening names the actor of the
+// close — a person, the session that wrote it, or an actor Dispatch did not name — so a test of
+// the comment cannot read the word "person" as the whole of it.
 func closeMessages(t *testing.T, rig *waitRig, issue string) []string {
 	t.Helper()
 	var found []string
 	for _, body := range messageBodies(t, rig.pool) {
-		if strings.HasPrefix(body, "A person closed "+issue+" ") {
+		if strings.Contains(body, " closed "+issue+" before the checks of its goal closed it.") ||
+			strings.Contains(body, " closed "+issue+" while a request for new work on it was open.") {
 			found = append(found, body)
 		}
 	}
