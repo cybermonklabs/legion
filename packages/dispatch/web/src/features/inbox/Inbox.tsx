@@ -240,6 +240,7 @@ import {
   useInboxOwnSend,
 } from "./own-send-landing";
 import { PaneDivider } from "./PaneDivider";
+import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
 import { PANE_READER_MOVE } from "./pane-placement";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
@@ -3149,6 +3150,18 @@ function InboxBody({
         : inHeldDialog()
           ? null
           : (closestMatching(document.activeElement, "[data-ask-card]") ?? answerHand());
+  const pendingOptionAsk = () => {
+    const id = paneSelection.paneId;
+    return mode === "columns" &&
+      !composing &&
+      id !== undefined &&
+      !paneIsBehind() &&
+      focusedRow()?.dataset.inboxRow === id &&
+      inHand(PANE_DOCUMENT_LOADING_SELECTOR) !== null &&
+      focusedOptionCount() > 0
+      ? id
+      : undefined;
+  };
   /** Where `back` takes the reader one level out: from inside a row to the row, from a row off
    *  it, and from the reading column to the row it shows. Escape's order is inner first: this,
    *  then the selection the rows were marked with (`clear-selection`).
@@ -3181,8 +3194,21 @@ function InboxBody({
       keys: ASK_OPTION_KEYS,
       label: "Pick an option",
       suppressRepeat: true,
-      run: (event) => askOptionForKey(cardHand(), event.key)?.click(),
-      when: () => mode !== "list" && cardHand()?.querySelector("[data-ask-option]") != null,
+      run: (event) => {
+        const option = askOptionForKey(cardHand(), event.key);
+        if (option !== null) {
+          option.click();
+          return;
+        }
+        const id = pendingOptionAsk();
+        const offered = ASK_OPTION_KEYS.slice(0, focusedOptionCount() + 1);
+        if (id !== undefined && offered.some((key) => key === event.key)) {
+          landOnRow(id, { key: event.key, kind: "option" });
+        }
+      },
+      when: () =>
+        mode !== "list" &&
+        (cardHand()?.querySelector("[data-ask-option]") != null || pendingOptionAsk() !== undefined),
     },
     {
       effect: "moves the reader",

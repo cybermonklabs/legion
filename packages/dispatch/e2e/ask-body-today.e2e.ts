@@ -477,8 +477,9 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
         await expect(thread).toContainText(ASK_TODAY.reply);
         await expectOrdered([
           body.getByText(surface.question, { exact: true }).first(),
+          ...options,
+          other,
           thread,
-          body.locator(OPTION).first(),
           body.locator(ANSWER),
         ]);
       }

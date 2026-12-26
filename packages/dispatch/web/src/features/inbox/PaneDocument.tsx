@@ -22,6 +22,8 @@ import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, type SectionHold } from "./pane-placement";
 
+export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
+
 export const artifactQueryOptions = (artifactId: string) =>
   queryOptions({
     queryFn: () => api.getArtifact(artifactId),
@@ -377,7 +379,9 @@ export function DocumentPane({
     }
     const drawn =
       !document.ready || artifact === undefined || user === undefined ? (
-        <LoadingSkeleton label={`Opening ${loadingName}`} />
+        <div data-inbox-document-loading="">
+          <LoadingSkeleton label={`Opening ${loadingName}`} />
+        </div>
       ) : (
         <PaneDocument
           anchoredThread={anchoredThread}

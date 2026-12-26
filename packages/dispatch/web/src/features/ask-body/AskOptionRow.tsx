@@ -88,6 +88,7 @@ function OptionText({
 export function AskChoiceRow({
   checked,
   className = "",
+  form,
   held = false,
   hotkey,
   multiple,
@@ -104,6 +105,7 @@ export function AskChoiceRow({
 }: {
   checked: boolean;
   className?: string;
+  form?: string;
   held?: boolean;
   hotkey?: AskOptionDigit | undefined;
   multiple: boolean;
@@ -127,6 +129,7 @@ export function AskChoiceRow({
         checked={checked}
         data-ask-option={other ? undefined : ""}
         data-ask-option-key={hotkey}
+        form={form}
         name={name}
         onClick={held || multiple || !checked ? undefined : onReselect}
         type={multiple ? "checkbox" : "radio"}

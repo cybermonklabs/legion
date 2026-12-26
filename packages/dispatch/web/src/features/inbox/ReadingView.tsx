@@ -1,4 +1,4 @@
-import { type RefObject, useLayoutEffect } from "react";
+import { type RefObject, useLayoutEffect, useState } from "react";
 
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
@@ -74,6 +74,7 @@ export function useReadingViewLanding({
   viewRef: RefObject<HTMLElement | null>;
 }): (id: string, target?: ReadingViewTarget) => void {
   const pending = useLeavingWatch<{ id: string; target: ReadingViewTarget }>();
+  const [, requestLanding] = useState(0);
   useLayoutEffect(() => {
     const want = pending.held();
     const view = viewRef.current;
@@ -109,11 +110,15 @@ export function useReadingViewLanding({
     return () => observer.disconnect();
   });
   return (id, target = READING_VIEW_SCROLLER) => {
-    if (!columns) {
-      pending.start(
-        { id, target },
-        (node) => node instanceof Element && closestMatching(node, ROW_SELECTOR) !== null
-      );
+    if (!columns || target.kind === "option") {
+      pending.start({ id, target }, (node) => {
+        const row = node instanceof Element ? closestMatching(node, ROW_SELECTOR) : null;
+        return row !== null && (!columns || row.getAttribute("data-inbox-row") === id);
+      });
+    }
+    if (target.kind === "option" && id === openId) {
+      requestLanding((revision) => revision + 1);
+      return;
     }
     open(id);
   };
