@@ -15,14 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -317,7 +315,7 @@ func callerGET(drive rowDrive) callerRequest {
 			if drive.stored != "" {
 				values = maps.Clone(values)
 				for _, name := range callerNamesOf(drive.stored) {
-					values[name] = w.freshGETValue(t, name, values)
+					values[name] = w.freshGETValue(t, name)
 				}
 			}
 			return callerSend{method: http.MethodGet, target: os.Expand(drive.target, func(name string) string {
@@ -340,7 +338,7 @@ func callerNamesOf(text string) []string {
 	return names
 }
 
-func (w *callerWorld) freshGETValue(t *testing.T, name string, values map[string]string) string {
+func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 	t.Helper()
 	ctx := context.Background()
 	if name == "going" {
@@ -362,24 +360,8 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string, values map[string
 		}
 		return going
 	}
-	seeded, err := strconv.ParseInt(values[name], 10, 64)
-	if err != nil {
-		t.Fatalf("a GET that writes counts what it writes by $%s, which names %q, no run the seed stored", name, values[name])
-	}
-	var started time.Time
-	if err := w.database.Pool.QueryRow(ctx, `select started_at from delivery_runs where run_id = $1`, seeded).Scan(&started); err != nil {
-		t.Fatalf("read when run %d started: %v", seeded, err)
-	}
-	var id int64
-	if err := w.database.Pool.QueryRow(ctx, `select max(run_id) + 1 from delivery_runs`).Scan(&id); err != nil {
-		t.Fatalf("number a fresh run: %v", err)
-	}
-	seedPipelineRun(t, w.database.Pool, delivery.DeliveryRun{
-		RunID: id, Kind: delivery.DeliveryRunKindDeploy, StartedAt: started,
-		CompletedAt: new(started.Add(10 * time.Minute)), Conclusion: new(delivery.DeliveryRunConclusionSuccess),
-		HeadBranch: new("main"), Event: new("push"),
-	}, []pipelineFixtureJob{{name: "build / unit", conclusion: "success", start: started, end: started.Add(5 * time.Minute)}})
-	return strconv.FormatInt(id, 10)
+	t.Fatalf("a GET that writes names an unsupported fresh value $%s", name)
+	return ""
 }
 
 func callerTourWrites() map[string]tourStep {

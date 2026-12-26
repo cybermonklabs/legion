@@ -430,10 +430,6 @@ func threeBadRequests(t *testing.T) {
 
 var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/github/app-installation/{owner}/{repo}":                 "a GitHub App private key",
-	"GET /api/v1/delivery/timeline":                                      "delivery settings",
-	"GET /api/v1/delivery/measures":                                      "delivery settings",
-	"GET /api/v1/delivery/pipeline":                                      "delivery settings",
-	"GET /api/v1/delivery/runs/{id}":                                     "a delivery run",
 	"GET /api/v1/issues/{key}/subscribers":                               "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/artifacts/{id}/subscribers":                             "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/agents":                                                 "an Envoy listener (ENVOY_URL)",
@@ -451,10 +447,6 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail":                 "a repository the merge window serves (DISPATCH_MERGE_WINDOW_REPOS)",
 
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
-	"GET /api/v2/delivery/timeline":                            "delivery settings",
-	"GET /api/v2/delivery/measures":                            "delivery settings",
-	"GET /api/v2/delivery/pipeline":                            "delivery settings",
-	"GET /api/v2/deploy-runs/{id}":                             "a run of the deploy repository",
 	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",

@@ -236,6 +236,8 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 		{name: "epilogue-refuses", bodySession: sessionB, format: "epilogue", seed: true, transition: "settle", status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
 		{name: "bad-query-with-admitted-actor", bodySession: sessionA, query: "x=;", seed: true, transition: "settle", status: http.StatusCreated},
 		{name: "bad-query-with-wrong-actor", bodySession: sessionB, query: "x=;", seed: true, transition: "settle", status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
+		{name: "bad-query-with-admitted-actor-recovered", bodySession: sessionA, query: "x=;", seed: true, transition: "recover", status: http.StatusCreated},
+		{name: "bad-query-with-wrong-actor-recovered", bodySession: sessionB, query: "x=;", seed: true, transition: "recover", status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
 		{name: "empty-query-actor-masks-body-b", bodySession: sessionB, query: "actor=", seed: true, transition: "settle", status: http.StatusCreated},
 		{name: "first-query-actor-wins", bodySession: sessionB, query: actorQuery(sessionA) + "&" + actorQuery(sessionB), seed: true, transition: "settle", status: http.StatusCreated},
 		{name: "first-form-actor-admits", bodySession: sessionA, secondActor: sessionB, seed: true, transition: "settle", status: http.StatusCreated},
@@ -582,8 +584,8 @@ func TestAgentUploadRejectsInvalidKeyWithoutReadingBody(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets the process-wide TMPDIR with t.Setenv.
 func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
-	t.Parallel()
 	memory := &agentUploadRepeatFiles{Memory: filestest.NewMemory()}
 	rig := newBrokerTokenRigOn(t, testServerOptions{files: memory})
 	rig.served.requestKeyLease = pastTheRun
@@ -623,14 +625,14 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 		t.Fatalf("browser control: status=%d headers=%v body=%s, want a new keyed 201", seed.Code, seed.Header(), seed.Body.String())
 	}
 	var seedDigest string
-	var savedHeaders, savedResponse []byte
+	var savedHeaders, savedResponse, savedRecovery []byte
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select request_digest, headers, response from request_keys where login = $1 and idempotency_key = $2
-	`, brokerTestPerson, seedKey).Scan(&seedDigest, &savedHeaders, &savedResponse); err != nil {
+		select request_digest, headers, response, recovery from request_keys where login = $1 and idempotency_key = $2
+	`, brokerTestPerson, seedKey).Scan(&seedDigest, &savedHeaders, &savedResponse, &savedRecovery); err != nil {
 		t.Fatalf("read the browser's saved upload: %v", err)
 	}
-	if seedDigest == "" || !bytes.Equal(savedResponse, seed.Body.Bytes()) {
-		t.Fatalf("browser control: digest=%q response=%s, want its original digest and saved response %s", seedDigest, savedResponse, seed.Body.String())
+	if seedDigest == "" || !bytes.Equal(savedResponse, seed.Body.Bytes()) || len(savedRecovery) == 0 {
+		t.Fatalf("browser control: digest=%q response=%s recovery=%s, want its original digest, recovery and saved response %s", seedDigest, savedResponse, savedRecovery, seed.Body.String())
 	}
 	keyRow := func(t *testing.T, key string) string {
 		t.Helper()
@@ -700,78 +702,299 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 				t.Fatalf("unkeyed parser control: status=%d body=%s, want 400 %s with an explanation", baseline.Code, baseline.Body.String(), input.code)
 			}
 			for _, state := range []struct {
-				name      string
-				held      bool
-				saved     bool
-				different bool
+				name       string
+				held       bool
+				saved      bool
+				recovered  bool
+				different  bool
+				refusedRun bool
+				transition string
 			}{
 				{name: "fresh"},
 				{name: "in-flight-different", held: true, different: true},
 				{name: "saved-different", held: true, saved: true, different: true},
 				{name: "in-flight-matching", held: true},
+				{name: "released-while-reading", held: true, transition: "release"},
 				{name: "saved-matching", held: true, saved: true},
+				{name: "recovered-matching", held: true, recovered: true},
+				{name: "settled-success-while-reading", held: true, transition: "settle"},
+				{name: "recovered-success-while-reading", held: true, transition: "recover"},
+				{name: "saved-matching-refused-run", held: true, saved: true, refusedRun: true},
+				{name: "recovered-matching-refused-run", held: true, recovered: true, refusedRun: true},
 			} {
 				t.Run(state.name, func(t *testing.T) {
 					key := "agent-parser-" + input.name + "-" + state.name
-					var beforeRow string
+					var terminalRow string
+					var run string
+					heldDigest := digest
+					if state.refusedRun {
+						recorded, err := rig.served.recordGoingRequest(t.Context(), model.Actor{Kind: "user", ID: brokerTestPerson}, "", "Upload a file for this run.")
+						if err != nil {
+							t.Fatalf("record the refused upload's run: %v", err)
+						}
+						run = recorded.ID
+						if tag, err := rig.database.Pool.Exec(t.Context(), `
+							update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
+						`, run); err != nil || tag.RowsAffected() != 1 {
+							t.Fatalf("end the upload's run: rows=%d err=%v", tag.RowsAffected(), err)
+						}
+						heldRequest := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(input.body))
+						heldRequest.Header.Set("Content-Type", input.contentType)
+						heldRequest.Header.Set(contracts.GoingRunHeader, run)
+						heldRequest.SetPathValue("session_id", agentSession)
+						heldDigest = requestDigestOf(t, heldRequest, pattern)
+					}
+					recoverSuccess := func(t *testing.T) {
+						t.Helper()
+						loseAnswer(t, rig.database, key)
+						if tag, err := rig.database.Pool.Exec(t.Context(), `
+							update request_keys set leased_at = null
+							where login = $1 and idempotency_key = $2
+						`, brokerTestPerson, key); err != nil || tag.RowsAffected() != 1 {
+							t.Fatalf("leave the saved success for recovery: rows=%d err=%v", tag.RowsAffected(), err)
+						}
+					}
+					settleSuccess := func(t *testing.T) {
+						t.Helper()
+						if tag, err := rig.database.Pool.Exec(t.Context(), `
+							update request_keys set status = 201, headers = $3::jsonb, response = $4,
+								leased_at = null, committed_at = now(), recovery = $5::jsonb
+							where login = $1 and idempotency_key = $2
+						`, brokerTestPerson, key, string(savedHeaders), savedResponse, string(savedRecovery)); err != nil || tag.RowsAffected() != 1 {
+							t.Fatalf("keep the browser's saved success: rows=%d err=%v", tag.RowsAffected(), err)
+						}
+					}
 					if state.held {
-						heldDigest := digest
 						if state.different {
 							heldDigest = seedDigest
 						}
 						holdKeyInFlight(t, rig.database, brokerTestPerson, key, target, heldDigest)
-						if state.saved {
-							if tag, err := rig.database.Pool.Exec(t.Context(), `
-								update request_keys set status = 201, headers = $3::jsonb, response = $4,
-									leased_at = null, committed_at = now()
-								where login = $1 and idempotency_key = $2
-							`, brokerTestPerson, key, string(savedHeaders), savedResponse); err != nil || tag.RowsAffected() != 1 {
-								t.Fatalf("keep the browser's saved success: rows=%d err=%v", tag.RowsAffected(), err)
+						if state.saved || state.recovered {
+							settleSuccess(t)
+							if state.recovered {
+								recoverSuccess(t)
 							}
 						}
-						beforeRow = keyRow(t, key)
+						terminalRow = keyRow(t, key)
 					}
 					beforeArtifacts := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1`, agentSession)
 					beforeVersions := countRows(t, rig.database, `select count(*) from artifact_versions`)
 					beforeKeys, beforeFiles, beforePuts := countRequestKeys(t, rig.database), memory.Len(), memory.puts.Load()
+					noProductWrite := func(t *testing.T, wantKeys int) {
+						t.Helper()
+						artifacts := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1`, agentSession)
+						versions := countRows(t, rig.database, `select count(*) from artifact_versions`)
+						keys := countRequestKeys(t, rig.database)
+						if artifacts != beforeArtifacts || versions != beforeVersions || keys != wantKeys ||
+							memory.Len() != beforeFiles || memory.puts.Load() != beforePuts {
+							t.Errorf("parser-key request wrote: artifacts=%d/%d versions=%d/%d keys=%d/%d files=%d/%d puts=%d/%d",
+								artifacts, beforeArtifacts, versions, beforeVersions, keys, wantKeys,
+								memory.Len(), beforeFiles, memory.puts.Load(), beforePuts)
+						}
+					}
+					observed := 0
+					rig.served.repeatFoundInFlight = func() { observed++ }
+					t.Cleanup(func() { rig.served.repeatFoundInFlight = nil })
 					sent := &agentUploadRepeatBody{Reader: bytes.NewReader(input.body)}
-					response := rig.serve(request(t, sent, len(input.body), input.contentType, key, false))
-					wantStatus, wantCode, wantKey := http.StatusBadRequest, input.code, ""
-					if state.different {
+					sent.atEOF = func() {
+						switch state.transition {
+						case "release":
+							if tag, err := rig.database.Pool.Exec(t.Context(), `
+								delete from request_keys where login = $1 and idempotency_key = $2
+							`, brokerTestPerson, key); err != nil || tag.RowsAffected() != 1 {
+								t.Fatalf("release the key during the malformed repeat: rows=%d err=%v", tag.RowsAffected(), err)
+							}
+							terminalRow = ""
+						case "settle", "recover":
+							settleSuccess(t)
+							if state.transition == "recover" {
+								recoverSuccess(t)
+							}
+							terminalRow = keyRow(t, key)
+						}
+					}
+					sentRequest := request(t, sent, len(input.body), input.contentType, key, false)
+					if run != "" {
+						sentRequest.Header.Set(contracts.GoingRunHeader, run)
+					}
+					response := rig.serve(sentRequest)
+					wantStatus, wantCode, wantKey, wantWait := http.StatusBadRequest, input.code, "", ""
+					wantKeys, wantObserved := beforeKeys, 0
+					switch {
+					case !state.held:
+						wantKey, wantKeys = key, beforeKeys+1
+					case state.different:
 						wantStatus, wantCode, wantKey = http.StatusUnprocessableEntity, contracts.IdempotencyKeyReused, key
+					case !state.saved && !state.recovered && (state.transition == "" || state.transition == "release"):
+						wantStatus, wantCode, wantKey, wantWait = http.StatusConflict, contracts.IdempotencyKeyInFlight, key, "1"
+					}
+					if state.held && !state.saved && !state.recovered {
+						wantObserved = 1
+					}
+					if state.transition == "release" {
+						wantKeys--
 					}
 					code, message := refusalOf(t, response)
 					if response.Code != wantStatus || code != wantCode || message == "" {
 						t.Errorf("malformed upload: status=%d headers=%v body=%s, want %d %s with an explanation",
 							response.Code, response.Header(), response.Body.String(), wantStatus, wantCode)
 					}
-					if !state.different && message != baseMessage {
+					if wantStatus == http.StatusBadRequest && message != baseMessage {
 						t.Errorf("parser refusal=%q, want the unkeyed parser refusal %q", message, baseMessage)
 					}
 					if echo, replay := response.Header().Get(contracts.IdempotencyKeyHeader), response.Header().Get(contracts.IdempotencyReplayedHeader); echo != wantKey || replay != "" {
 						t.Errorf("malformed upload: key=%q replay=%q, want key=%q without replay", echo, replay, wantKey)
 					}
-					if response.Header().Get("Retry-After") != "" || bytes.Equal(response.Body.Bytes(), savedResponse) {
-						t.Errorf("malformed upload received Retry-After=%q or the saved success: %s", response.Header().Get("Retry-After"), response.Body.String())
+					if wait := response.Header().Get("Retry-After"); wait != wantWait || bytes.Equal(response.Body.Bytes(), savedResponse) {
+						t.Errorf("malformed upload: Retry-After=%q body=%s, want Retry-After=%q and no saved success", wait, response.Body.String(), wantWait)
 					}
-					if sent.read != int64(len(input.body)) || !sent.ended {
-						t.Errorf("malformed upload read %d/%d bytes, EOF=%v, want the complete within-limit body", sent.read, len(input.body), sent.ended)
+					if sent.read != int64(len(input.body)) || !sent.ended || observed != wantObserved {
+						t.Errorf("malformed upload read %d/%d bytes, EOF=%v in-flight observations=%d, want the complete body and %d observations",
+							sent.read, len(input.body), sent.ended, observed, wantObserved)
 					}
-					artifacts := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1`, agentSession)
-					versions := countRows(t, rig.database, `select count(*) from artifact_versions`)
-					if artifacts != beforeArtifacts || versions != beforeVersions || countRequestKeys(t, rig.database) != beforeKeys ||
-						memory.Len() != beforeFiles || memory.puts.Load() != beforePuts {
-						t.Errorf("malformed upload wrote: artifacts=%d/%d versions=%d/%d keys=%d/%d files=%d/%d puts=%d/%d, want no writes",
-							artifacts, beforeArtifacts, versions, beforeVersions, countRequestKeys(t, rig.database), beforeKeys,
-							memory.Len(), beforeFiles, memory.puts.Load(), beforePuts)
-					}
-					if state.held {
-						if after := keyRow(t, key); after != beforeRow {
-							t.Errorf("malformed upload changed its held key:\nbefore %s\nafter %s", beforeRow, after)
+					noProductWrite(t, wantKeys)
+					if !state.held {
+						var storedDigest string
+						var status int
+						var storedResponse []byte
+						var unleased, committed, recoverable bool
+						if err := rig.database.Pool.QueryRow(t.Context(), `
+							select request_digest, status, response, leased_at is null,
+								committed_at is not null, recovery is not null
+							from request_keys where login = $1 and idempotency_key = $2
+						`, brokerTestPerson, key).Scan(&storedDigest, &status, &storedResponse, &unleased, &committed, &recoverable); err != nil {
+							t.Fatalf("read the first request's stored parser failure: %v", err)
 						}
+						if storedDigest != digest || status != http.StatusBadRequest || !bytes.Equal(storedResponse, response.Body.Bytes()) ||
+							!unleased || committed || recoverable {
+							t.Fatalf("stored parser failure: digest=%q status=%d response=%s unleased=%v committed=%v recoverable=%v, want original digest %q and the exact uncommitted 400 %s",
+								storedDigest, status, storedResponse, unleased, committed, recoverable, digest, response.Body.String())
+						}
+						terminalRow = keyRow(t, key)
+						resent := &agentUploadRepeatBody{Reader: bytes.NewReader(input.body)}
+						repeat := rig.serve(request(t, resent, len(input.body), input.contentType, key, false))
+						if repeat.Code != http.StatusBadRequest || !bytes.Equal(repeat.Body.Bytes(), response.Body.Bytes()) ||
+							repeat.Header().Get(contracts.IdempotencyKeyHeader) != key ||
+							repeat.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || repeat.Header().Get("Retry-After") != "" {
+							t.Errorf("identical parser retry: status=%d headers=%v body=%s, want the exact echoed, replayed 400 %s",
+								repeat.Code, repeat.Header(), repeat.Body.String(), response.Body.String())
+						}
+						if resent.read != int64(len(input.body)) || !resent.ended {
+							t.Errorf("identical parser retry read %d/%d bytes, EOF=%v, want the complete body", resent.read, len(input.body), resent.ended)
+						}
+						noProductWrite(t, wantKeys)
+						if after := keyRow(t, key); after != terminalRow {
+							t.Errorf("the parser replay changed its saved key:\nbefore %s\nafter %s", terminalRow, after)
+						}
+						correctedBody := &agentUploadRepeatBody{Reader: bytes.NewReader(valid.Bytes())}
+						corrected := rig.serve(request(t, correctedBody, valid.Len(), validType, key, false))
+						correctedCode, correctedMessage := refusalOf(t, corrected)
+						if corrected.Code != http.StatusUnprocessableEntity || correctedCode != contracts.IdempotencyKeyReused || correctedMessage == "" ||
+							corrected.Header().Get(contracts.IdempotencyKeyHeader) != key ||
+							corrected.Header().Get(contracts.IdempotencyReplayedHeader) != "" || corrected.Header().Get("Retry-After") != "" {
+							t.Errorf("corrected parser retry: status=%d headers=%v body=%s, want echoed 422 KEY_REUSED without replay",
+								corrected.Code, corrected.Header(), corrected.Body.String())
+						}
+						if correctedBody.read != int64(valid.Len()) || !correctedBody.ended {
+							t.Errorf("corrected parser retry read %d/%d bytes, EOF=%v, want the complete body", correctedBody.read, valid.Len(), correctedBody.ended)
+						}
+						noProductWrite(t, wantKeys)
+					}
+					if terminalRow != "" {
+						if after := keyRow(t, key); after != terminalRow {
+							t.Errorf("malformed upload changed its terminal key:\nbefore %s\nafter %s", terminalRow, after)
+						}
+					} else if rows := countRows(t, rig.database, `select count(*) from request_keys where login = $1 and idempotency_key = $2`, brokerTestPerson, key); rows != 0 {
+						t.Errorf("the released key has %d rows, want none and no new execution", rows)
 					}
 				})
 			}
 		})
 	}
+	t.Run("multipart-parser-spool-5xx-releases", func(t *testing.T) {
+		large, largeType, err := apitest.MultipartUpload(map[string]string{
+			"name": "spool-release.png", "actor": actor,
+		}, "spool-release.png", "image/png", pngBytes(strings.Repeat("z", (1<<20)+1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if int64(large.Len()) <= keyedBodyInMemory || int64(large.Len()) > keyedBodyMax {
+			t.Fatalf("spool fixture has %d bytes, want a body between %d and %d", large.Len(), keyedBodyInMemory, keyedBodyMax)
+		}
+		const key = "agent-parser-spool-5xx-releases"
+		beforeArtifacts := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1`, agentSession)
+		beforeVersions := countRows(t, rig.database, `select count(*) from artifact_versions`)
+		beforeKeys, beforeFiles, beforePuts := countRequestKeys(t, rig.database), memory.Len(), memory.puts.Load()
+		spool := t.TempDir()
+		blockedSpool := filepath.Join(spool, "not-a-directory")
+		if err := os.WriteFile(blockedSpool, []byte("block spool"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TMPDIR", spool)
+		sent := &agentUploadRepeatBody{
+			Reader: bytes.NewReader(large.Bytes()),
+			atEOF:  func() { t.Setenv("TMPDIR", blockedSpool) },
+		}
+		failed := rig.serve(request(t, sent, large.Len(), largeType, key, false))
+		t.Setenv("TMPDIR", spool)
+		if code, message := refusalOf(t, failed); failed.Code != http.StatusInternalServerError || code != "INTERNAL" || message == "" {
+			t.Fatalf("blocked spool upload: status=%d headers=%v body=%s, want 500 INTERNAL", failed.Code, failed.Header(), failed.Body.String())
+		}
+		if sent.read != int64(large.Len()) || !sent.ended {
+			t.Fatalf("blocked multipart parser read %d/%d bytes, EOF=%v, want raw keyed spooling to finish before TMPDIR fails",
+				sent.read, large.Len(), sent.ended)
+		}
+		if echo, replay := failed.Header().Get(contracts.IdempotencyKeyHeader), failed.Header().Get(contracts.IdempotencyReplayedHeader); echo != key || replay != "" {
+			t.Errorf("blocked spool upload: key=%q replay=%q, want echoed key %q without replay", echo, replay, key)
+		}
+		if rows := countRows(t, rig.database, `select count(*) from request_keys where login = $1 and idempotency_key = $2`, brokerTestPerson, key); rows != 0 {
+			t.Errorf("blocked spool upload left %d request-key rows, want none", rows)
+		}
+		artifacts := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1`, agentSession)
+		versions := countRows(t, rig.database, `select count(*) from artifact_versions`)
+		if artifacts != beforeArtifacts || versions != beforeVersions || countRequestKeys(t, rig.database) != beforeKeys ||
+			memory.Len() != beforeFiles || memory.puts.Load() != beforePuts {
+			t.Errorf("blocked spool upload wrote: artifacts=%d/%d versions=%d/%d keys=%d/%d files=%d/%d puts=%d/%d",
+				artifacts, beforeArtifacts, versions, beforeVersions, countRequestKeys(t, rig.database), beforeKeys,
+				memory.Len(), beforeFiles, memory.puts.Load(), beforePuts)
+		}
+		retry := rig.serve(request(t, bytes.NewReader(large.Bytes()), large.Len(), largeType, key, false))
+		if retry.Code != http.StatusCreated || replayed(retry) || retry.Header().Get(contracts.IdempotencyKeyHeader) != key {
+			t.Fatalf("retry after 5xx spool failure: status=%d headers=%v body=%s, want a new keyed 201", retry.Code, retry.Header(), retry.Body.String())
+		}
+	})
+	t.Run("wrong-actor-403-before-key-claim", func(t *testing.T) {
+		const otherSession = "01a1058e-f14f-7684-87eb-3dc885955552"
+		wrongBody, wrongType := multipartActor(t, `{"kind":"session","id":"`+otherSession+`"}`, false)
+		const freshKey = "agent-parser-wrong-actor-fresh"
+		beforeArtifacts := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1`, agentSession)
+		beforeVersions := countRows(t, rig.database, `select count(*) from artifact_versions`)
+		beforeKeys, beforeFiles, beforePuts := countRequestKeys(t, rig.database), memory.Len(), memory.puts.Load()
+		fresh := rig.serve(request(t, bytes.NewReader(wrongBody), len(wrongBody), wrongType, freshKey, false))
+		if code, _ := refusalOf(t, fresh); fresh.Code != http.StatusForbidden || code != "ACTOR_SESSION_MISMATCH" ||
+			fresh.Header().Get(contracts.IdempotencyKeyHeader) != "" || fresh.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
+			t.Errorf("wrong actor on fresh key: status=%d headers=%v body=%s, want unechoed 403 ACTOR_SESSION_MISMATCH",
+				fresh.Code, fresh.Header(), fresh.Body.String())
+		}
+		const heldKey = "agent-parser-wrong-actor-held"
+		holdKeyInFlight(t, rig.database, brokerTestPerson, heldKey, target, seedDigest)
+		beforeHeld := keyRow(t, heldKey)
+		held := rig.serve(request(t, bytes.NewReader(wrongBody), len(wrongBody), wrongType, heldKey, false))
+		if code, _ := refusalOf(t, held); held.Code != http.StatusForbidden || code != "ACTOR_SESSION_MISMATCH" ||
+			held.Header().Get(contracts.IdempotencyKeyHeader) != "" || held.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
+			t.Errorf("wrong actor on held key: status=%d headers=%v body=%s, want unechoed 403 ACTOR_SESSION_MISMATCH",
+				held.Code, held.Header(), held.Body.String())
+		}
+		if after := keyRow(t, heldKey); after != beforeHeld {
+			t.Errorf("wrong actor changed held key:\nbefore %s\nafter %s", beforeHeld, after)
+		}
+		artifacts := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1`, agentSession)
+		versions := countRows(t, rig.database, `select count(*) from artifact_versions`)
+		if artifacts != beforeArtifacts || versions != beforeVersions || countRequestKeys(t, rig.database) != beforeKeys+1 ||
+			memory.Len() != beforeFiles || memory.puts.Load() != beforePuts {
+			t.Errorf("wrong-actor requests wrote: artifacts=%d/%d versions=%d/%d keys=%d/%d files=%d/%d puts=%d/%d",
+				artifacts, beforeArtifacts, versions, beforeVersions, countRequestKeys(t, rig.database), beforeKeys+1,
+				memory.Len(), beforeFiles, memory.puts.Load(), beforePuts)
+		}
+	})
 }
