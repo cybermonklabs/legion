@@ -188,15 +188,14 @@ Each look that finds the deploy missing says when it wants to look again.
 The named time, the check's bound and the retry of an unreported look start looks.
 The checking session stays reachable between looks, including after the issue closes or its tree starts lingering.
 Role-topic messages, direct Envoy messages and human comments or answers routed by Dispatch reach that session.
-After ordinary idle release frees its unused pod, a message resumes the same saved session without a controller resume.
-It changes no look, next-look time, bound or verdict.
+Its pod stays while it waits.
+Such a message changes no look, next-look time, bound or verdict.
 On its last look a requirement still unobserved is `pending`, which closes the check as not run and leaves the issue open; after that, each result recorded for a check without a pass brings it back once more.
 After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
 resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
 a re-admission makes them afresh.
 An issue whose retro after the close is open keeps its pod past the close, until the retro ends.
-An open production check keeps its session and schedule, not otherwise-unused compute.
-Normal workspace checks, other active roles, project pause and independent holds still apply.
+An open production check keeps its checker's session live and the issue's pod with it.
 When its last check closes, the issue's ordinary close removes any remaining pod.
 
 ## Stop, park or rerun
@@ -238,7 +237,8 @@ root's architect who wrote it. A move of your own between the workflow's own sta
 closed child, or on an issue in `verifying`, `todo` runs the issue again: as one next change where
 its work merged) — on a running issue does not stay either: the daemon's status repair writes back
 the status of the phase the issue stands in, at each boot and then every
-`controller_wake_interval_seconds` (an hour by default). `backlog` or `icebox` is how you stop the work.
+`controller_wake_interval_seconds` (an hour by default). On an issue in `verifying`, a move of
+yours that the daemon takes as it is stays. `backlog` or `icebox` is how you stop the work.
 
 ## What each status means
 
