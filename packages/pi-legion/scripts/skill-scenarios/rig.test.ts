@@ -22,7 +22,11 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
-import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import {
+  scriptAssignments,
+  scriptFunctions,
+  shellQuote,
+} from "../../../../scripts/e2e/lib/script-functions";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import {
@@ -50,6 +54,7 @@ const fn = scriptFunctions(
 );
 const assignment = scriptAssignments(path.join(import.meta.dir, "rig.sh"));
 const e2eLib = scriptFunctions(path.join(root, "scripts/e2e/lib/rig.sh"));
+const dockerCallSource = `source ${shellQuote(path.join(root, "scripts/e2e/lib/docker-call.sh"))}`;
 
 function viewOf(text: string) {
   const others: string[] = [];
@@ -572,6 +577,7 @@ test("services_down frees the NATS address lease after services_up returns", () 
   );
   const result = bash(
     `set -euo pipefail\n. "$1"\n` +
+      `${dockerCallSource}\n` +
       `${fn("fail")}\n${fn("given_services")}\n${fn("owner_only")}\n` +
       `${fn("docker_daemon")}\n${fn("bounded_call")}\n${fn("services_docker")}\n${fn("container_nats_ready")}\n` +
       `${fn("claim_rig_nats_host")}\n${fn("services_up")}\n${fn("services_down")}\n` +
@@ -617,7 +623,7 @@ describe("a batch's own containers", () => {
     );
     const started = performance.now();
     const result = bash(
-      `set -euo pipefail\n${defs("fail", "given_services", "docker_daemon", "bounded_call", "services_docker", "services_up", "services_down")}\n` +
+      `set -euo pipefail\n${dockerCallSource}\n${defs("fail", "given_services", "docker_daemon", "bounded_call", "services_docker", "services_up", "services_down")}\n` +
         `connections_needed() { echo connections_needed >>"$S/calls"; per_run=1; needs=32; }\n` +
         `stop_tree() { :; }\nrelease_nats_host() { echo released >>"$S/calls"; }\n` +
         `unset SKILL_SCENARIOS_POSTGRES_URL SKILL_SCENARIOS_NATS_URL\n` +
@@ -2254,6 +2260,7 @@ describe("a batch's own Postgres container", () => {
     const socket = "/tmp/rig-pg.planted";
     const script = [
       "set -euo pipefail",
+      dockerCallSource,
       defs("fail", "note", "bounded_call", "services_docker", "batch_pg_url", "own_dispatch"),
       'start_dispatch() { echo "start_dispatch $1 | $2" >>"$calls"; dispatch_port=1; }',
       "root=$1 here=$1/packages/pi-legion/scripts/skill-scenarios calls=$2/calls tag=t",
