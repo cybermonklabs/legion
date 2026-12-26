@@ -22,10 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -290,6 +292,7 @@ type leftRig struct {
 	st        *store.Store
 	engine    *workflow.Engine
 	admission *admit.Admission
+	work      *workflowRuntime
 	sup       *supervisor
 	rt        *fake.Runtime
 	specs     *leftSpecs
@@ -307,14 +310,30 @@ type leftRig struct {
 
 func newLeftRig(t *testing.T) *leftRig {
 	t.Helper()
+	return newLeftRigWithIdleRelease(t, 0)
+}
+
+func newLeftRigWithIdleRelease(t *testing.T, idlePeriod time.Duration) *leftRig {
+	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	clock := &leftClock{}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}, quietLogger(), workflowtest.Core)
+	st := outboxTreeStore(t, pool, leftRoot)
+	cfg := workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}
+	if idlePeriod > 0 {
+		var err error
+		cfg.Pods, err = st.PodRecordsOf(cfg.Project)
+		if err != nil {
+			t.Fatalf("open pod records: %v", err)
+		}
+	}
+	engine := workflow.New(records, cfg, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 4, "LEGION", quietLogger())
 	handlers := []intake.Handler{engine, admission}
-	st := outboxTreeStore(t, pool, leftRoot)
+	if idlePeriod > 0 {
+		handlers = append(handlers, workflow.WaitReconciler{Engine: engine})
+	}
 	st.PublishRoleHolders(nil)
 	st.ReleaseLeftSessionClaims(func(string) {})
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -322,14 +341,14 @@ func newLeftRig(t *testing.T) *leftRig {
 	sup.store = st
 	sup.deps.Store = keptClaimStore{Store: st}
 	sup.deps.Specs = specs
-	w := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
+	w := &workflowRuntime{pool: pool, records: records, engine: engine, handlers: handlers, log: quietLogger()}
 	sup.deps.StepStands = w.stepStands
 	sup.deps.RootHears = w.rootHears
 	sup.deps.RootTask = w.rootTask
-	sup.OnDurableState(w.terminal)
+	sup.OnDurableState(w.claimDurableState)
 	logs := &syncBuffer{}
 	client := newLeftDispatch(t)
-	r := &leftRig{t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
+	r := &leftRig{t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, work: w, admission: admission, sup: sup, rt: rt,
 		specs: specs, clock: clock, dispatch: client, logs: logs, seq: 10,
 		ran: map[string]int64{}, suspended: map[int64]bool{}, conns: map[claim.Token]*leftConn{}}
 	client.running = r.runningRelease
@@ -340,7 +359,7 @@ func newLeftRig(t *testing.T) *leftRig {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: workspaceDir, Bookmark: "legion/" + leftRoot}, nil
 		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
-	r.api = api.NewServer("127.0.0.1", 8437, api.Options{
+	options := api.Options{
 		Supervisor: sup, BootTokens: api.NewBootTokens(st), Project: "legion", DispatchProject: "LEGION",
 		OperatorToken: leftOperatorToken, Controller: st, Trees: st, Releaser: rt, Pool: pool, Record: records,
 		Handlers: handlers, Log: quietLogger(),
@@ -349,7 +368,21 @@ func newLeftRig(t *testing.T) *leftRig {
 			deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 			reports:    func() map[claim.Token]capabilities.Report { return nil }},
 		StateTransactions: pool,
-	}).Handler
+	}
+	if idlePeriod > 0 {
+		rt := &releaseRuntime{Runtime: rt, image: runtime.PodImageConfigured}
+		sup.deps.Runtime = rt
+		sup.deps.WaitHolds, sup.deps.WaitTaskCurrent = w.waitHolds, w.waitTaskCurrent
+		w.projectID, w.dispatchProject, w.now = "legion", cfg.Project, clock.Now
+		w.idleStore, w.idleRuntime, w.idlePeriod, w.outbox = st, rt, idlePeriod, r.runner
+		st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
+			return record.FillIdleClaims(ctx, records, tx, issue, generation, standing, claims)
+		})
+		r.runner.backstop, r.runner.idleReleases = time.Hour, true
+		options.Now = clock.Now
+		options.Grants, options.Completions = credential.New(clock.Now), completionRunner(pool, engine)
+	}
+	r.api = api.NewServer("127.0.0.1", 8437, options).Handler
 	return r
 }
 
@@ -435,7 +468,7 @@ func (r *leftRig) launch(issue, tree string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token := r.token(issue, role)
 	if _, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
-		State: supervise.StateQueued}, ""); err != nil {
+		State: supervise.StateQueued}); err != nil {
 		r.t.Fatalf("create the claim %s: %v", token, err)
 	}
 	r.must(token, supervise.RequestSpawn{Claim: token})
@@ -809,7 +842,7 @@ func (r *leftRig) seedClaim(c supervise.Claim) {
 	r.t.Helper()
 	r.token(c.Issue, c.Role)
 	holdSessionName(r.t, r.pool, c.Project, c.Session, string(c.Token))
-	if _, _, err := createPinnedForTest(r.t, r.sup, r.ctx, c, ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, r.sup, r.ctx, c); err != nil {
 		r.t.Fatalf("create the claim %s: %v", c.Token, err)
 	}
 }
@@ -1394,7 +1427,7 @@ func (r *leftRig) controller(c supervise.Claim, maxAge time.Duration) claim.Toke
 	r.conns[token] = conn
 	r.sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	holdSessionName(r.t, r.pool, "legion", c.Session, string(token))
-	if _, _, err := createPinnedForTest(r.t, r.sup, r.ctx, c, ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, r.sup, r.ctx, c); err != nil {
 		r.t.Fatalf("create the controller's claim: %v", err)
 	}
 	return token
