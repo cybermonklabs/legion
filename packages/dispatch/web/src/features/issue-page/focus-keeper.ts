@@ -299,6 +299,12 @@ export function useFocusKeeper(
       given = null;
       from.focus();
     };
+    const lossOf = (lost: HTMLElement, change: readonly MutationRecord[]): FocusLoss => ({
+      added: addedBy(change),
+      lost,
+      place: placeOf(lost, change),
+      root: region,
+    });
     const check = () => {
       if (held === null) return;
       hear(observer.takeRecords());
@@ -319,12 +325,7 @@ export function useFocusKeeper(
       const change = heard;
       heard = [];
       if (!isLost(lost)) return;
-      const loss: FocusLoss = {
-        added: addedBy(change),
-        lost,
-        place: placeOf(lost, change),
-        root: region,
-      };
+      const loss = lossOf(lost, change);
       const disabled =
         lost.isConnected && lost.matches(":disabled") && lost.closest(OUT_OF_REACH) === null;
       const next = firstHolder(latestFallbacks.current, loss);
@@ -353,13 +354,7 @@ export function useFocusKeeper(
       if (lost === null || lost.isConnected) return false;
       check();
       if (waiting === undefined || held !== lost) return false;
-      const loss: FocusLoss = {
-        added: addedBy(heard),
-        lost,
-        place: placeOf(lost, heard),
-        root: region,
-      };
-      return firstHolder(latestFallbacks.current, loss) !== null;
+      return firstHolder(latestFallbacks.current, lossOf(lost, heard)) !== null;
     };
 
     const active = page.activeElement;

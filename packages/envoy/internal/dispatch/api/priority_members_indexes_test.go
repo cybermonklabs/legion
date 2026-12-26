@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// priorityMembersReadIndexes are the partial indexes of priority_members that the statements over
-// the stored membership and its fields read the table through (migrations 20261218171512 to
-// 20261218171516), one for each part of them: the open rows, the rows closed by their close, the
-// rows whose newest-event pair names their last_seq by project, the rows whose pair does not, and
-// the parked origins.
 var priorityMembersReadIndexes = []string{
 	"priority_members_open", "priority_members_closed", "priority_members_newest",
 	"priority_members_unpaired", "priority_members_origins",
@@ -101,13 +96,6 @@ func TestThePrioritiesReadCountsPriorityMembersThroughItsPartialIndexes(t *testi
 	}
 }
 
-// requirePriorityMembersReadThroughItsIndexes holds plan, an analyzed plan of subject, to reading
-// priority_members through priorityMembersReadIndexes alone: each node that reads the table
-// (explaintest.ScanReads, which reads a Bitmap Index Scan as a read of its bitmap heap scan's
-// relation) is an Index Scan or Index Only Scan of one of them, or a Bitmap Heap Scan over such a
-// bitmap, whose Index Cond names priority_id, the key each read is bounded by. It records each
-// index it finds in read. Each failure names subject and prints the plan through t.Errorf, which is
-// what a control reads (explaintest.RequireControlFails).
 func requirePriorityMembersReadThroughItsIndexes(t testing.TB, plan json.RawMessage, subject string, read map[string]bool) {
 	t.Helper()
 	reads := 0

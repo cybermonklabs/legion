@@ -1110,7 +1110,7 @@ func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 			}
 		}
 		want := []string{
-			"runtime.kubernetes.pod.volumes[2].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume",
+			"runtime.kubernetes.pod.volumes[2].name state-implementer-2 uses the state-<slot> form reserved for the controller and earlier issue pods; in the earlier issue-pod layout it collides with the slot of implementer-2: rename the volume",
 		}
 		if !slices.Equal(warned, want) {
 			t.Errorf("the boot warned %q, want %q", warned, want)
@@ -1206,7 +1206,7 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
-	panes := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger())
+	panes := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion")
 	for _, row := range []struct {
 		option    string
 		got, want time.Duration

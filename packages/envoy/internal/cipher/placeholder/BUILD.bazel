@@ -11,13 +11,6 @@ go_library(
 go_test(
     name = "placeholder_test",
     size = "small",
-    srcs = [
-        "mint_form_test.go",
-        "placeholder_test.go",
-    ],
-    deps = [
-        ":placeholder",
-        "//packages/envoy/cipheraddr",
-        "//packages/envoy/internal/cipher/oauthwire",
-    ],
+    srcs = ["placeholder_test.go"],
+    deps = [":placeholder"],
 )

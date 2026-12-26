@@ -102,15 +102,16 @@ func (c *Client) ClosePullRequest(ctx context.Context, token, owner, repo string
 	return err
 }
 
-func (c *Client) SquashMergePullRequest(ctx context.Context, token, owner, repo string, number int, sha string) (string, error) {
+func (c *Client) SquashMergePullRequest(ctx context.Context, token, owner, repo string, number int, sha, message string) (string, error) {
 	if c == nil {
 		return "", ErrNoAppKey
 	}
 	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPut, RepoPath(owner, repo)+"/pulls/"+strconv.Itoa(number)+"/merge", http.StatusOK,
 		struct {
-			MergeMethod string `json:"merge_method"`
-			SHA         string `json:"sha"`
-		}{"squash", sha})
+			MergeMethod   string `json:"merge_method"`
+			SHA           string `json:"sha"`
+			CommitMessage string `json:"commit_message,omitempty"`
+		}{"squash", sha, message})
 	if err != nil {
 		return "", err
 	}

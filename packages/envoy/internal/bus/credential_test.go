@@ -13,8 +13,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -167,7 +167,7 @@ func TestAGivenCredentialIsPresentedAndNoCredentialVariableIsRead(t *testing.T) 
 		t.Fatalf("Dial with a given credential: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the connection the server admitted: %v", err)
 	}
 	if beside := testwait.Receive(t, "the keeper's run beside the connection", kept); beside != conn {

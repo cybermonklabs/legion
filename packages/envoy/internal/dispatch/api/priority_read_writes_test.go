@@ -69,8 +69,6 @@ func TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite(t *testing.
 	}
 }
 
-// seedSmallPriorityWriteFixture uses the API to make five live priorities, a gone priority with
-// members, and issues in every status. Only the old close needs a clock adjustment in SQL.
 func seedSmallPriorityWriteFixture(t *testing.T, handler http.Handler, database *store.Store) {
 	t.Helper()
 	createTestProject(t, handler, "CORE", "SIDE")
@@ -106,13 +104,6 @@ func seedSmallPriorityWriteFixture(t *testing.T, handler http.Handler, database 
 	}
 }
 
-// checkPriorityWrites runs the same ordered writes in each fixture, whose three fills of
-// priority_members are done. It reads through two servers over database: stored, opened while
-// every fill's record reads done, keeps that answer for its life and sends the statements over the
-// stored membership; walking, opened after the membership fill's record is written not done, reads
-// it not done for as long as it serves, since nothing records that fill done again here, and sends
-// the walk (priorityMembersFilled). No writer reads a fill's record, so the writes are the same
-// under either. The oracle reads only committed base tables after each write.
 func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Store, small bool) {
 	t.Helper()
 	stored := newFieldsFillReader(t, database)
@@ -160,8 +151,6 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 		{"advance", func(t *testing.T) { patch(t, target.Subtree, "advances", []string{target.Priority}) }},
 		{"retract", func(t *testing.T) { patch(t, target.Subtree, "advances", []string{}) }},
 		{"advance-on-create", func(t *testing.T) { newOrigin = create(t, "New own relation", "advances", []string{target.Priority}) }},
-		// The member just created has a route-assigned rank at the end of the board.
-		// The corpus's synthetic ranks sort for reads but are not base62 rank boundaries.
 		{"create-under-member", func(t *testing.T) { create(t, "New inherited relation", "parent", newOrigin) }},
 		{"move-to-another-project", func(t *testing.T) {
 			result, err := database.Pool.Exec(t.Context(), `update issues set project_key = $1 where key = $2`, target.OtherProject, target.ProjectMove)
@@ -220,9 +209,6 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 	}
 }
 
-// comparePriorityWriteReads makes each of the four GETs of both servers and holds the bytes the
-// stored server answers to the walking server's, and every count of the stored server's answer to
-// want (prioritytest.CheckReadCounts).
 func comparePriorityWriteReads(t *testing.T, stored, walking fieldsFillReader, want prioritytest.Work) {
 	t.Helper()
 	bytesMatch, countsMatch := true, true

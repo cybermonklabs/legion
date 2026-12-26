@@ -71,9 +71,11 @@ A killed run can leave `dispatch_scratch_template_<hex>` and `dispatch_scratch_t
 Dispatch's store package cannot import `storetest`, which imports it, and its migration tests each need the schema as it stood at some earlier version.
 Its own tests take `openMigratedTestStore(t, version)` (`store_test.go`):
 a file copy of a template migrated through that version, and `openTestStore(t)` is the copy of the newest one.
-For an earlier version, `templateLadder` builds one template from the nearest earlier template it has.
+For an earlier version, `templateLadder` builds one template from the nearest earlier template it has, unless that template predates a shipped baseline that the requested version includes.
+Without a template at or above that baseline, it runs the baseline and the uncovered migrations through the requested version.
+It records the applied checksums that a file-by-file run of the test fixture would record, rather than keeping the baseline's pinned checksums.
 At the newest version, it starts with an empty template and runs `Store.Migrate` so the production baseline supplies the old schema in one step.
-The historical migration tests still apply and check the older versions individually.
+Templates before the baseline and the down-file walk still apply individual migrations.
 The package's `TestMain` drops them all by `testdb.TeardownDeadline` counted from the tests' start, and fails the run on a drop error.
 A test that moves its copy further forward applies only the migrations past its version (`migrateAbove`), not the whole history again, and a test that only needs a schema takes a copy rather than running `Migrate` on an empty database, which only the tests of the runner itself do, and three tests that need an empty database.
 The down-file walk clones the template at the preceding version when it starts or recovers from a failed rollback.
@@ -122,8 +124,8 @@ A process that finds the template uses it at once.
 A process that does not find it takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.
 It then looks again, so two processes that start together make the template once.
 The process that makes it builds it under a temporary name, migrates it, closes it to connections and then renames it, so a database of the template's name is always complete.
-Each test process keeps one connection to the server's `postgres` database for its whole run (its `application_name` is `storetest template <pid>`).
-On that connection it keeps the hold: a shared advisory lock on the template it uses.
+Each test process keeps two connections to the server's `postgres` database for its whole run: its template connection (`application_name` `storetest template <pid>`) and its owner connection (`storetest owner <pid>`, below); and one more while the sweep it starts as it opens its admin pool runs (`storetest sweep <pid>`, below).
+On the template connection it keeps the hold: a shared advisory lock on the template it uses.
 
 A test process drops a server template in two places only, both around a build of its own.
 A process counts a template that a drop stopped before its end left invalid (`datconnlimit = -2` in `pg_database`) as missing, and drops it under the build lock before it builds the template again.
@@ -145,12 +147,26 @@ The template's name covers the text that the runner records as applied for each 
 After another change to the runner that leaves the migration files, `templateForm` and those recorded texts as they are, a run on a server that outlives runs finds the template that the old runner built, and uses it.
 On such a server, drop that template by hand when no run is going: `drop database <name> with (force)`, with the name in the binary's `found` line.
 The next run then makes it again with the new runner.
-Drop the `dispatch_template_…` and `dispatch_test_…` databases that a killed run left in the same way, when no run is going.
+Each private test database (`dispatch_test_run_<run>_<16 hex>`) and each template of a binary's own (`dispatch_template_run_<run>_<16 hex>`: `OpenFrom`'s, each `Filled`'s and each `Built`'s) that `storetest` makes carries its binary's 16-hex run.
+Before the first of them exists, the binary opens its owner connection to the server's `postgres` database and takes on it a session advisory lock keyed by the run (`claimRun`), which it holds while it runs.
+The owner connection sets its own `idle_session_timeout` and `idle_in_transaction_session_timeout` to 0 as it opens, so no idle timeout of the server, the login or the database ends it, however long the binary leaves it idle.
+The server lets the lock go once that session ends: when the binary's `Run` closes it, or when the binary is killed and the server reads its closed socket.
+When a binary opens its admin pool, it sweeps on a connection of its own (`storetest sweep <pid>`): it drops each `dispatch_test_run_…` and `dispatch_template_run_…` database of its login whose run's lock it takes without waiting, holds that lock through each drop of the run, and then lets it go (`sweepOrphans`).
+The lock is the server's, so the sweep reads it whatever machine, container or temporary directory each binary runs in, as each sandboxed test action of a Bazel run has a `TMPDIR` of its own.
+It drops plainly, never with force, so a database a session still uses stays for a later sweep: a process that a killed binary started, and that still uses one of its databases, keeps that database.
+A process that a binary started and that holds no session on a database keeps nothing once the binary has ended.
+A server restart, or a lost network, ends the owner session of a binary that still runs, and a later sweep may then drop its databases; it ends every other session of that binary too, whose run fails either way.
+It writes to stderr a line for each database it drops (`storetest: swept <name>, of run <run>, …`), for each it keeps because a session still uses it, and for each drop that fails, and one more as it ends (`storetest: the sweep of the databases that ended runs left ended (…): <n> dropped, <n> kept, <n> failed`).
+None of it changes the binary's exit code, since the databases are other binaries', and nothing waits for the sweep: where it has not ended once `Run`'s wait for the drops is over, `Run` writes a line that says so, and what it did not reach is the next sweep's.
+Drop a database that no sweep can drop, such as one of a login no binary runs as any longer, by hand when no run is going: `drop database <name>`.
+Single-segment `dispatch_template_<16 hex>` and `dispatch_test_<16 hex>` databases that a test creates directly, as `internal/dispatch/store`'s own tests do, are outside that sweep;
+drop any that a killed run left by hand when no run is going.
 
 `OpenFrom`, `Filled` and `Built` templates belong to the test binary, not the server.
 `storetest.Run` drops them when the run ends.
 The store package's per-version templates belong to its binary too (above).
-A package whose tests each need the same rows names a `storetest.Filled`, a key and a `Fill`: its template is a file copy of Open's, or of another `Filled`'s where its `From` names one, as the store package's per-version templates are copies of the nearest one below them, into which `Fill` writes the rows once before the template is closed to connections, and each test that calls `OpenFilled` gets a clone of it, statistics included.
+A package whose tests each need the same rows names a `storetest.Filled`, a key and a `Fill`: its template is a file copy of Open's, or of another `Filled`'s where its `From` names one.
+`Fill` writes the rows once before the template is closed to connections, and each test that calls `OpenFilled` gets a clone of it, statistics included.
 Under `storetest.Main`, the first test that asks for a template of the binary's own makes it.
 A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest.RunEager` around another harness's Main) makes each `Filled` template it names in `TestMain`, after Open's, and writes one line to stderr for each (`storetest: template "<key>" made in <d>`).
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
@@ -160,17 +176,20 @@ A `Built` copies its `From`'s template, or Open's where `From` is nil, or `templ
 Two `Built` templates that share one `From` copy one template of it, made once.
 A package whose `TestMain` is `storetest.MainEagerBuilt(m, built...)` (or `storetest.RunEagerBuilt` around another harness's Main) makes each `Built` it names in `TestMain`, each `From` first, and writes the same line for each as `MainEager` does.
 
-Each store that `storetest` makes gives three bounds of the migration runner an end of its own in place of their durations (`pgmigrate.Locking.Deadline`, set through `store.Store.SetLockingDeadlineForTest`).
-These bounds are the one second in which a concurrent build or drop that failed, or a search index build, gives its session's settings back (pgmigrate's `diagnosisCleanupTimeout`), the five seconds of the reads of a lock holder's diagnosis (`pgmigrate.LockTimeout`), and the one second of that diagnosis's rollback and close (`diagnosisCleanupTimeout`).
+Each store that `storetest` makes gives four bounds of the migration runner an end of its own in place of their durations (`pgmigrate.Locking.Deadline`, set through `store.Store.SetLockingDeadlineForTest`).
+These bounds are the one second of the lock watch's cutting reading, the reading that cancels a wait at the run's budget cut (pgmigrate's `deadlineCancelTimeout`, read on the wall clock whatever the runner's clock), the one second in which a concurrent build or drop that failed, or a search index build, gives its session's settings back (pgmigrate's `diagnosisCleanupTimeout`), the five seconds of the reads of a lock holder's diagnosis (`pgmigrate.LockTimeout`), and the one second of that diagnosis's rollback and close (`diagnosisCleanupTimeout`).
 The same end also bounds the restore after a migration's build or drop that succeeded, which a store of a deployment runs with no bound.
 A store that a test gets ends them at the moment that test's waits give up (`testwait.GiveUpAt`).
 A store of a template's build has no test, so it ends them at the moment a wait in `TestMain` gives up (`testwait.MainGiveUpAt`), no later than any test's: the `-timeout` flag's deadline, counted from the process's start, less testwait's margin.
 Such a build that `TestMain` makes runs before testing arms its alarm, so a restore in it that never answers ends at that moment, rather than holding the binary until cmd/go's kill, and the build fails with an error that names the migration; each test that asks for that template then fails naming its key.
-Under `-timeout 0`, where the binary has no deadline, the runner arms none of the three.
+Under `-timeout 0`, where the binary has no deadline, a store that `storetest` opens for a test arms none of the four, and a template build's store keeps a deployment's bounds: `testwait.MainGiveUpAt` then reports no end, and nothing that takes the binary's give-up turns it into an unbounded `Deadline`.
 A loaded server only slows those statements, so a test that checks a schema or a recorded identity fails on what its migration did, not on how long the server took to answer the restore.
 No other bound or timer of the runner changes: the lock watch still ticks, the pause between two attempts and the pause between two tries of the migration key stay real, and the retry budget spends real time.
 Each store gets a deadline of its own, so setting it changes no other store, those of a test beside it included, and a test that takes such a store still runs beside the others.
-A store that another package opens itself keeps a deployment's bounds: a store on the URL that `Empty` or `CopyOf` answers, and a store that another package's `OpenFrom` migrate or `Build` opens.
+A store that another package's test opens itself, such as a store on the URL that `Empty` or `CopyOf` answers or a `&store.Store{Pool: …}` it builds, takes that test's give-up through `storetest.WithTestDeadline`, and keeps a deployment's bounds where the test has no deadline.
+A store that another package's `OpenFrom` migrate or `Build` opens takes the binary's through `storetest.WithBuildDeadline`.
+Code under test that opens a store of its own, as a command's `run` does, takes the binary's give-up where the package's `TestMain` calls `pgmigrate.DefaultDeadlineForTest(testwait.MainGiveUpAt())`, which fills each zero `Deadline` in that process; a binary with no deadline, such as a test binary run as a server, keeps a deployment's bounds.
+`pgmigrate`'s, `internal/dispatch/store`'s and `internal/cipher/store`'s `TestMain` call `pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())` instead, so a watch armed to cut with a zero `Deadline` panics there wherever the binary has a deadline; one binary cannot call both.
 
 `cmd/dispatch`'s supertag-node tests share one validated disk migration set per binary (`loadStoreMigrations`, `supertag_nodes_test.go`).
 Callers must treat the migrations and their `Replaces` slices as read-only.

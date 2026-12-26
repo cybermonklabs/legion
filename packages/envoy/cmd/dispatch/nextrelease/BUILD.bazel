@@ -17,6 +17,7 @@ go_binary(
 go_test(
     name = "nextrelease_test",
     srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/nextrelease/nextrelease_test.tsv",
     embed = [":nextrelease_lib"],
     deps = ["//packages/envoy/internal/pgmigrate"],
 )

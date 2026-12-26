@@ -54,19 +54,10 @@ func TestTheDurableProbeStampsEachMarkerAtItsRowsCommit(t *testing.T) {
 	}
 }
 
-// The probe on a real doc_updates reads the commit time of the transaction that stored the row
-// holding a marker: each store wait falls between the send-relative times just before and just
-// after the insert that committed its row, though the probe's look waits 300 ms behind a lock taken
-// after those commits. That holds for a row Dispatch rewrote before the probe read it, as a guarded
-// landing (landedGuardRewrites) or a refusal (RefuseGuarded) rewrites one, which gives the
-// doc_updates row the rewrite's xmin: here marker 2's row is rewritten 200 ms after its insert,
-// and its store wait is still its insert's. The probe refuses to start, naming what is missing, on
-// a Postgres that keeps no commit times (track_commit_timestamp off), and on one without
-// commit-trigger.sql's doc_updates trigger, so the editors report the durable latency as not
-// measured, with that reason. The fixture provisions its database from LEGION_TEST_PG_DSN. With the setting
-// off only the refusal runs, and the test then skips, naming the setting, or fails where the target
-// requires its Postgres tests (LOADTEST_PG_TESTS=required, loadtest_postgres_test). Control: read
-// the doc_updates row's own xmin in durableProbeQuery, and marker 2's store wait reads about 200 ms.
+// The probe must report each insert's PostgreSQL commit time even after its read was blocked
+// and after a rewrite changed the second row's xmin. Reading the row's current xmin instead
+// would report the rewrite's commit. The probe also refuses to start without commit tracking
+// or the trigger that preserves the insert's transaction ID.
 func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 	admin := os.Getenv("LEGION_TEST_PG_DSN")
 	required := os.Getenv("LOADTEST_PG_TESTS") == "required"
@@ -126,17 +117,30 @@ func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 	sent := time.Now()
 	p.add(doc, editorMarker(1), 1, sent, true)
 	p.add(doc, editorMarker(2), 2, sent, true)
-	insert := func(version int64, marker int64) (low, high float64) {
+	insert := func(version, marker int64) time.Time {
 		t.Helper()
-		before := time.Now()
-		exec(`insert into doc_updates (artifact_id, version, update) values ($1::uuid, $2, $3)`, doc, version, []byte(" "+editorMarker(marker)))
-		after := time.Now()
-		return float64(before.Sub(sent))/1e6 - 2, float64(after.Sub(sent))/1e6 + 2
+		var xid string
+		if err := pool.QueryRow(ctx, `insert into doc_updates (artifact_id, version, update)
+			values ($1::uuid, $2, $3) returning xmin::text`, doc, version, []byte(" "+editorMarker(marker))).Scan(&xid); err != nil {
+			t.Fatalf("insert marker %d: %v", marker, err)
+		}
+		var committed time.Time
+		if err := pool.QueryRow(ctx, `select pg_xact_commit_timestamp($1::text::xid)`, xid).Scan(&committed); err != nil {
+			t.Fatalf("read insert commit for marker %d: %v", marker, err)
+		}
+		return committed
 	}
-	low1, high1 := insert(2, 1)
-	low2, high2 := insert(3, 2)
-	time.Sleep(200 * time.Millisecond)
-	exec(`update doc_updates set update = $2 where artifact_id = $1::uuid and version = 3`, doc, []byte(" "+editorMarker(2)+" "))
+	commit1 := insert(2, 1)
+	commit2 := insert(3, 2)
+	var rewriteStarted time.Time
+	if err := pool.QueryRow(ctx, `update doc_updates set update = $2
+		where artifact_id = $1::uuid and version = 3 returning statement_timestamp()`,
+		doc, []byte(" "+editorMarker(2)+" ")).Scan(&rewriteStarted); err != nil {
+		t.Fatalf("rewrite marker 2: %v", err)
+	}
+	if !commit2.Before(rewriteStarted) {
+		t.Fatalf("marker 2's insert committed at %s, not before the rewrite started at %s", commit2, rewriteStarted)
+	}
 	lock, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -145,32 +149,37 @@ func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 	if _, err := lock.Exec(ctx, `lock table doc_updates in access exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
+	probePID := p.conn.PgConn().PID()
 	looking, stop := context.WithCancel(ctx)
 	stopped := make(chan struct{})
 	go func() { p.loop(looking); close(stopped) }()
-	defer func() { stop(); <-stopped }()
-	time.Sleep(300 * time.Millisecond)
+	defer func() {
+		stop()
+		_ = lock.Rollback(context.Background())
+		<-stopped
+	}()
+	testwait.Until(t, "the probe's read to wait for the doc_updates lock", func() (bool, bool) {
+		var blocked bool
+		if err := pool.QueryRow(ctx, `select exists (select 1 from pg_locks
+			where pid = $1 and relation = 'public.doc_updates'::regclass
+			and locktype = 'relation' and mode = 'AccessShareLock' and not granted)`, probePID).Scan(&blocked); err != nil && ctx.Err() == nil {
+			t.Fatalf("read the probe's lock state: %v", err)
+		}
+		return blocked, blocked
+	})
 	if err := lock.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for end := time.Now().Add(10 * time.Second); len(p.foundByMarkerMs()) < 2 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-	}
-	found := p.foundByMarkerMs()
-	for _, c := range []struct {
-		marker    int64
-		low, high float64
-		what      string
-	}{
-		{1, low1, high1, "its row's commit"},
-		{2, low2, high2, "its row's insert's commit, though the row was rewritten 200 ms later"},
-	} {
-		got, ok := found[c.marker]
-		if !ok {
-			t.Errorf("the probe did not find marker %d's row in 10 s", c.marker)
-			continue
-		}
-		if got < c.low || got > c.high {
-			t.Errorf("marker %d's store wait %.1f ms, want %s, between %.1f and %.1f ms after the send (the look answered about 500 ms later)", c.marker, got, c.what, c.low, c.high)
+	found := testwait.Until(t, "the probe to report both markers", func() (map[int64]float64, bool) {
+		found := p.foundByMarkerMs()
+		_, first := found[1]
+		_, second := found[2]
+		return found, first && second
+	})
+	for marker, committed := range map[int64]time.Time{1: commit1, 2: commit2} {
+		want := float64(committed.Sub(sent)) / 1e6
+		if got := found[marker]; got != want {
+			t.Errorf("marker %d's store wait = %.6f ms, want %.6f ms from its insert commit", marker, got, want)
 		}
 	}
 }

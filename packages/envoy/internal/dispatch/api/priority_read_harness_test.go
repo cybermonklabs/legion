@@ -65,8 +65,6 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 	t.Helper()
 	held := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-		// One connection for the whole reading: a pool that closed it for its age or its idling
-		// would open another with an empty plan cache, under which requirePlansRun would fail.
 		config.MaxConnLifetime, config.MaxConnIdleTime = 24*time.Hour, 24*time.Hour
 		config.ConnConfig.RuntimeParams["plan_cache_mode"] = plan.mode
 		config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
@@ -173,10 +171,6 @@ func prioritiesReadStatements(sent []speedStatement) []prioritiesReadStatement {
 	return named
 }
 
-// requirePlansRun stops the test unless the connection ran each statement at least runs times,
-// every time under the plan it forces: a reading of a run under another plan is no reading of
-// this one. Every statement of the read takes a parameter, so plan_cache_mode decides each of
-// its plans.
 func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []prioritiesReadStatement, runs int) {
 	t.Helper()
 	ctx := context.Background()
@@ -199,28 +193,6 @@ func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []priorit
 	}
 }
 
-// prioritiesStatementPlan is one statement run under EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) on
-// a forced plan's connection: its execution and planning times, the shared buffers its top node
-// read, hit and read, which count every node below it, the walk's share of both, each part's,
-// and the plan.
-//
-// The walk is priorityMemberTerms' descent from the relations down the parent links: the plan
-// of the CTE members_spread, which each form's walking statement holds (priorityReadWalkQuery,
-// prioritySummaryWalkQuery) and the statement over the stored membership does not, so a reading
-// of the latter says it holds no walk. Its node's time and buffers count every node below it; the
-// children term the walk steps through (priorityMemberChildrenCTE) is a CTE beside it, so its one
-// scan of issues is counted in the walk's share only where the walk's own scan of the term ran it
-// first.
-//
-// The parts are every subplan of the statement, each CTE and each subquery the select list runs
-// once (InitPlan), with its time and shared buffers. A node's counts take in every node below it,
-// and a materialized CTE runs inside whichever node first reads it, so a part's counts take in
-// those of every CTE it was the first to read.
-//
-// The event probes are the runs of each scan of events_issue_key_seq_key (newestEventIndex), the
-// Actual Loops of every node that names it: the newest event's reads of an event of last_seq.
-// The index-only scans are every Index Only Scan node of the plan, each with the part it runs in
-// and its heap fetches.
 type prioritiesStatementPlan struct {
 	milliseconds, planning float64
 	hit, read              float64
@@ -233,22 +205,17 @@ type prioritiesStatementPlan struct {
 	text                   string
 }
 
-// prioritiesPlanPart is one subplan of a statement's plan: its name, the node it begins with, how
-// many times it ran, and the time and the shared buffers, hit and read, of it and every node
-// below it over those runs.
 type prioritiesPlanPart struct {
 	name, node            string
 	loops                 float64
 	milliseconds, buffers float64
 }
 
-// prioritiesIndexOnlyScan holds an analyzed scan's index, enclosing part and total heap fetches.
 type prioritiesIndexOnlyScan struct {
 	part, index string
 	heapFetches int64
 }
 
-// partsRead says what each part of the statement took, in the order the plan holds them.
 func (p prioritiesStatementPlan) partsRead() string {
 	if len(p.parts) == 0 {
 		return "no subplan"
@@ -263,7 +230,6 @@ func (p prioritiesStatementPlan) partsRead() string {
 
 func (p prioritiesStatementPlan) buffers() float64 { return p.hit + p.read }
 
-// walk says what the walk took of the statement.
 func (p prioritiesStatementPlan) walk() string {
 	if p.walks == 0 {
 		return "the statement holds no walk"
@@ -273,7 +239,6 @@ func (p prioritiesStatementPlan) walk() string {
 		p.walkBuffers, percentOf(p.walkBuffers, p.buffers()), p.buffers())
 }
 
-// percentOf is part as a percentage of whole, 0 of nothing.
 func percentOf(part, whole float64) float64 {
 	if whole == 0 {
 		return 0
@@ -281,9 +246,6 @@ func percentOf(part, whole float64) float64 {
 	return 100 * part / whole
 }
 
-// explain runs statement on the forced plan's connection under EXPLAIN (ANALYZE, BUFFERS), with
-// the arguments it was sent with, prepared so the plan is the one the connection's mode forces,
-// and reads its plan. A plan that reads no shared buffer was not read, and stops the test.
 func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStatement) prioritiesStatementPlan {
 	t.Helper()
 	ctx := context.Background()
@@ -353,8 +315,6 @@ func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStat
 	return reading
 }
 
-// prioritiesPlanNode is what the readings take of one node of an EXPLAIN (ANALYZE, BUFFERS,
-// FORMAT JSON) plan, to say its cost and to draw it as EXPLAIN's text form draws it.
 type prioritiesPlanNode struct {
 	NodeType         string               `json:"Node Type"`
 	Strategy         string               `json:"Strategy"`
@@ -388,7 +348,6 @@ type prioritiesPlanNode struct {
 	Plans            []prioritiesPlanNode `json:"Plans"`
 }
 
-// render draws node and every node below it, one line each, indented by depth.
 func (node prioritiesPlanNode) render(to *strings.Builder, depth int) {
 	indent := strings.Repeat("  ", depth)
 	label := node.NodeType
@@ -438,12 +397,10 @@ func (node prioritiesPlanNode) render(to *strings.Builder, depth int) {
 	}
 }
 
-// readMilliseconds is d in milliseconds, as the reading lines print a time.
 func readMilliseconds(d time.Duration) float64 {
 	return float64(d) / float64(time.Millisecond)
 }
 
-// indentPlan sets a plan's lines off from the line that names it.
 func indentPlan(text string) string {
 	return "    " + strings.ReplaceAll(strings.TrimRight(text, "\n"), "\n", "\n    ")
 }

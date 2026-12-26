@@ -24,7 +24,7 @@ func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 
 	const foreignIssue = "OTHERPROJECT-5"
 	r.board.place(foreignIssue, "todo", "", false)
-	foreign := r.d.spawn(api.SpawnRequest{Tree: foreignIssue, Issue: foreignIssue, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	foreign := r.d.spawn(api.SpawnRequest{Tree: foreignIssue, Issue: foreignIssue, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."})
 	testwait.Eventually(t, "the spawn of another project's issue to launch", func() bool { return len(r.rt.launchesOf(foreign)) == 1 })
 	launched := r.claim(foreign)
 	session := "ses-other-project"
@@ -38,9 +38,9 @@ func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 	})
 
 	r.pauseProject()
-	r.awaitState(r.token(X, claim.RoleArchitect), supervise.StateSuspended, "the pause stops the project's own idle architect")
+	r.awaitState(r.token(X, claim.RoleArchitect), supervise.StateQueued, "the pause stops the project's own idle architect")
 	if !testwait.Holds(testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll, func() bool {
-		return r.claim(foreign).State == supervise.StateSuspended
+		return r.claim(foreign).State == supervise.StateQueued
 	}) {
 		c := r.claim(foreign)
 		t.Fatalf("the spawn of %s is %s ten seconds into the pause, want it stopped: the daemon runs it, so the pause stops it (R2)", foreignIssue, c.State)
@@ -48,7 +48,7 @@ func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 
 	launches := len(r.rt.launches())
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims",
-		api.SpawnRequest{Tree: "OTHERPROJECT-6", Issue: "OTHERPROJECT-6", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true)
+		api.SpawnRequest{Tree: "OTHERPROJECT-6", Issue: "OTHERPROJECT-6", Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true)
 	var refusal struct {
 		Code string `json:"code"`
 	}

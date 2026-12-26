@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"log/slog"
 	"os"
@@ -18,44 +17,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// captureFixtures is the -capture flag: with it, TestCaptureConsumerNamesPages writes what the
-// server it takes (testnats.URL) answers under testdata/, where
-// TestTheConsumerNamesPagesAreReadAsTheServerAnswersThem reads it, and without it it writes nothing.
-var captureFixtures = flag.Bool("capture", false, "write the nats-server answers this package's fixtures hold under testdata/")
-
-// capturedServerVersion is the nats-server consumerNamesFile was captured from, which the file's
-// name carries, and capturedServer how the file names it. The file's capture command needs
-// LEGION_TEST_NATS_URL to name a nats-server of this version, which writeFixture checks: the
-// servers the test services run, and the one go.mod pins, are v2.15.4, so a capture against them is
-// refused until this version and the file's name move to theirs.
-const (
-	capturedServerVersion = "2.15.1"
-	capturedServer        = "nats-server v" + capturedServerVersion
-)
-
-// writeFixture writes fixture as indented JSON to testdata/name, once conn's server is
-// capturedServerVersion, the version name carries. The lint job holds every JSON file to Biome's
-// layout, so a file written here is laid out before it is checked in, from the repository's root:
-// bunx biome format --write packages/envoy/internal/bus/testdata/<name>, which changes its
-// whitespace and nothing a decode reads.
-func writeFixture(t *testing.T, conn *nats.Conn, name string, fixture any) {
-	t.Helper()
-	if version := conn.ConnectedServerVersion(); version != capturedServerVersion {
-		t.Fatalf("the server answering is nats-server %q, want %s, the version %s names", version, capturedServerVersion, name)
-	}
-	data, err := json.MarshalIndent(fixture, "", "  ")
-	if err != nil {
-		t.Fatalf("encode %s: %v", name, err)
-	}
-	if err := os.WriteFile(filepath.Join("testdata", name), append(data, '\n'), 0o644); err != nil {
-		t.Fatalf("write %s: %v", name, err)
-	}
-	t.Logf("wrote testdata/%s", name)
-}
 
 // consumerNamesFile holds the answers of nats-server v2.15.1 to the page requests of the
 // stream's consumer names that consumerNamesOn sends: TestCaptureConsumerNamesPages writes it, and
@@ -288,14 +253,15 @@ func TestTheMigrationListsEveryPageOfNamesAndAFailedPageFailsTheStart(t *testing
 		}
 	})
 
-	// legacyStart runs a start of the stream as a stream an older listener made holds it, its one
-	// subject notifications.> taking the role lanes, read through a fake context, with the page
-	// sender of client: a start whose migration lists the consumers first.
-	legacyStart := func(client *Client) (*streamInfoJetStream, error) {
+	// legacyStart runs a start within ctx of the stream as a stream an older listener made holds
+	// it, its one subject notifications.> taking the role lanes, read through a fake JetStream
+	// context, with pages, a client's page sender: a start whose migration lists the consumers
+	// first.
+	legacyStart := func(ctx context.Context, pages consumerNamesPages) (*streamInfoJetStream, error) {
 		legacy := *streamCfg
 		legacy.Subjects = []string{"notifications.>"}
 		js := &streamInfoJetStream{config: legacy}
-		_, err := ensureStreamWithConfig(ctx, slog.Default(), js, consumerNamesOn(client, client.Connection()), streamCfg, capsAnUnsetStream, atStart)
+		_, err := ensureStreamWithConfig(ctx, slog.Default(), js, pages, streamCfg, capsAnUnsetStream, atStart)
 		return js, err
 	}
 	// wentNoFurther fails the test unless the start whose fake js is left the stream as it found
@@ -309,7 +275,8 @@ func TestTheMigrationListsEveryPageOfNamesAndAFailedPageFailsTheStart(t *testing
 
 	t.Run("a coded page", func(t *testing.T) {
 		t.Parallel()
-		js, err := legacyStart(namesClient(t, testnats.URL(t)))
+		client := namesClient(t, testnats.URL(t))
+		js, err := legacyStart(ctx, consumerNamesOn(client, client.Connection()))
 		var coded *nats.APIError
 		if !errors.As(err, &coded) || coded.ErrorCode != nats.JSErrCodeStreamNotFound {
 			t.Fatalf("a start whose page the server refused = %v, want the page's coded error %d", err, nats.JSErrCodeStreamNotFound)
@@ -321,7 +288,7 @@ func TestTheMigrationListsEveryPageOfNamesAndAFailedPageFailsTheStart(t *testing
 		t.Parallel()
 		seed, public := testnats.User(t)
 		client := namesClient(t, testnats.StartNkeyDenied(t, public, StreamConsumerNamesSubject), WithEnvironment(testnats.SeedOnly(seed)))
-		js, err := legacyStart(client)
+		js, err := legacyStart(ctx, consumerNamesOn(client, client.Connection()))
 		if !errors.Is(err, ErrPublishDenied) || !strings.Contains(err.Error(), StreamConsumerNamesSubject) {
 			t.Fatalf("a start whose page the grant refused = %v, want the refusal of %s", err, StreamConsumerNamesSubject)
 		}
@@ -331,13 +298,29 @@ func TestTheMigrationListsEveryPageOfNamesAndAFailedPageFailsTheStart(t *testing
 	t.Run("a held page", func(t *testing.T) {
 		t.Parallel()
 		relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), StreamConsumerNamesSubject)
-		// The page's own wait, the client's request wait, ends the page while the start's wait goes
-		// on, so the error the start returns is the page's.
-		client := namesClient(t, relay.URL(), WithRequestWait(time.Second))
+		// The client's request wait runs on the wall clock from before the page is sent, and the
+		// relay counts the page only once it has read it whole, so that wait is left at the give-up
+		// and the page waits a second of fake in its place, which passes only once the relay holds
+		// the page. The start's wait runs on fake too and never passes, so the error the start
+		// returns is the page's.
+		client := namesClient(t, relay.URL(), WithRequestWait(untilGiveUp(t)))
+		pages := consumerNamesOn(client, client.Connection())
+		start := time.Now()
+		fake := clocktest.New(start)
+		const pageWait = time.Second
 		release := make(chan struct{})
 		t.Cleanup(func() { close(release) })
 		relay.HoldNext(release)
-		js, err := legacyStart(client)
+		started := runCall(func() (*streamInfoJetStream, error) {
+			return legacyStart(withWaitClock(ctx, fake), func(ctx context.Context, offset int) (consumerNamesPage, error) {
+				ctx, cancel := fake.WithTimeout(ctx, pageWait)
+				defer cancel()
+				return pages(ctx, offset)
+			})
+		})
+		awaitSent(t, relay, 1, "the start's page of the stream's consumer names, which the relay holds")
+		moveTo(t, fake, start.Add(pageWait), "the page's wait")
+		js, err := started.await(t, "the start once its page's wait passed")
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("a start whose page drew no answer = %v, want the page's %v", err, context.DeadlineExceeded)
 		}

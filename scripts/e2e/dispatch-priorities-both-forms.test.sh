@@ -1,39 +1,4 @@
 #!/usr/bin/env bash
-# dispatch-priorities-both-forms.test.sh: proves the reading and the verdict of
-# dispatch-priorities-both-forms.sh, the check c-both-forms, on fixture files, with no server, no
-# database and no Job. It writes a server's log, in the order of attributes production's request
-# line has (the field constants of packages/envoy/internal/dispatch/accesslog/accesslog.go), commit
-# among them, and rows of pg_stat_statements as the script's psql prints them, and runs the
-# script's --reading on them and its --read on Jobs' logs.
-#
-# The cases, each asserting the exit status and the line that names its result:
-#
-#   reading: the 200 reads of the full form, out of order, beside 20 warm reads and 5 reads of
-#     another run, give p50 and p90 at ranks ceil(0.5 n) and ceil(0.9 n), the 100th and 180th of
-#     2, 4, ... 400; the database's time is that of the two statements called exactly once a read;
-#     a statement called more often, as the boot's reconciliation of task counts is beside the
-#     reads, is printed as beside them and not counted, and one called fewer times is neither.
-#   reading: the summary's 200 reads of the same log give its own p50 and p90.
-#   reading: a log holding 199 reads of the form fails, naming the form, the plan and the count.
-#   reading: a request line of another commit fails, naming that commit and the line, though it is
-#     a warm read; so does a line with no commit, and a line of an unstamped build (commit="").
-#   reading: rows of pg_stat_statements with no statement called exactly once a read fail, though
-#     one is called more often.
-#   series: /metrics whose api=v1 code=2xx count of each form is the 210 reads sent passes,
-#     naming each count.
-#   series: /metrics with no priorities series, as a server whose routes no Observer times serves
-#     it, fails, naming each form's count of 0; so does one count of 209, and a count of a 5xx.
-#   read: three logs on one machine kind pass where each median p90 is at most 200 ms, though a
-#     mean or a most would not (199 of 360, 199 and 100; 200 of 1,180, 200 and 120, the bound
-#     itself), one log being --reading's own lines with a time before each.
-#   read: a median of 201 ms fails, naming form=summary plan=custom alone.
-#   read: a log of another machine kind fails, naming the form, the plan and both kinds.
-#   read: a log with no reading of one form and plan fails, naming that form, that plan and the
-#     log.
-#   read: one Job's log given three times fails, naming each form and plan and the one run.
-#   read: logs of Jobs of two commits fail, naming both commits and their logs.
-#
-# Run it with `bash scripts/e2e/dispatch-priorities-both-forms.test.sh` from the repository root.
 set -uo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -54,19 +19,12 @@ run=0f1e2d3c4b5a6978-generic
 other_run=8796a5b4c3d2e1f0-generic
 machine=c4d-standard-16
 
-# request_line AGENT ELAPSED [COMMIT_FIELD] prints one request line of GET /api/v1/priorities with
-# User-Agent AGENT and elapsed_ms ELAPSED, its attributes in production's order. COMMIT_FIELD is
-# the line's commit attribute, commit=<commit> unless given; given empty, the line carries none.
 request_line() {
   local agent=$1 elapsed=$2 commit_field=${3-commit=$commit}
   printf 'time=2026-12-07T10:00:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/priorities path=/api/v1/priorities caller_kind=agent caller="" host=127.0.0.1:40123 address=127.0.0.1 peer=127.0.0.1 user_agent=%s status=200 elapsed_ms=%s bytes=48211 db_ms=%s db_calls=2 db_wait_ms=0 roster_wait_ms=0 github_calls=0%s credential=shared-token\n' \
     "$agent" "$elapsed" "$((elapsed / 2))" "${commit_field:+ $commit_field}"
 }
 
-# write_log FILE [FULL] writes a server's log: its listening line, a read of /healthz, 10 warm
-# reads of 9,000 ms, FULL timed reads of the full form (200 unless given) of 2 ms, 4 ms and so on,
-# written largest first, 10 more warm reads, the summary's 200 timed reads of 1,001 ms to 1,200 ms,
-# and 5 reads of another run of 7,000 ms.
 write_log() {
   local file=$1 full=${2:-200} i
   {
@@ -80,9 +38,6 @@ write_log() {
   } >"$file"
 }
 
-# The rows of pg_stat_statements the script's psql prints (calls, total execution ms, total planning
-# ms, text): the read's two statements, called once a read, the boot's reconciliation of task
-# counts, called 232 times beside the reads, and a heartbeat called 37 times.
 reconcile='with batch(key, version, done, total) as ( select * from unnest($1::text[], $2::int[], $3::int[], $4::int[]) ) update issues i set tasks_done = batch.done'
 printf '%s\t%s\t%s\t%s\n' \
   200 1500.000 0.000 'select jsonb_build_object($1::text, m.priority_id) from priority_members m where m.priority_id = any($1)' \
@@ -96,22 +51,17 @@ printf '%s\t%s\t%s\t%s\n' \
 out=''
 err=''
 code=0
-# run_script ARG... runs the script with ARG..., keeping its stdout in out, its stderr in err and
-# its status in code.
 run_script() {
   out=$(bash "$script" "$@" 2>"$tmp/err")
   code=$?
   err=$(cat "$tmp/err")
 }
 
-# has TEXT LINE succeeds where LINE is one whole line of TEXT.
 has() { grep -Fxq -- "$2" <<<"$1"; }
-# holds TEXT PART succeeds where PART is in some line of TEXT.
 holds() { grep -Fq -- "$2" <<<"$1"; }
 
 write_log "$tmp/server.log"
 
-# ---- the reading -----------------------------------------------------------------------------
 
 run_script --reading full generic "$run" "$commit" "$machine" "$tmp/server.log" "$tmp/statements.tsv"
 want="c-both-forms: reading: form=full plan=generic p50=200 p90=360 db=8.10 machine=c4d-standard-16 run=$run commit=$commit"
@@ -179,10 +129,7 @@ else
   fail 'no statement called exactly once a read: exit %s, want 1 and %s; got:\n%s\n%s' "$code" "$want" "$out" "$err"
 fi
 
-# ---- the series on /metrics ------------------------------------------------------------------
 
-# metrics FILE LINE... writes a server's /metrics text: a series of another name, the priorities
-# series' help and type, each LINE, and a bucket that a count reader must not read as a count.
 metrics() {
   local file=$1
   shift
@@ -233,17 +180,12 @@ else
   fail '/metrics counting a 5xx: exit %s, want 1 and %s; got:\n%s\n%s' "$code" "$want" "$out" "$err"
 fi
 
-# ---- the verdict over three Jobs' logs -------------------------------------------------------
 
-# reading_line FORM PLAN P90 MACHINE RUN COMMIT prints one reading line of a Job's log, of the run
-# RUN-PLAN of the build of COMMIT.
 reading_line() {
   printf 'c-both-forms: reading: form=%s plan=%s p50=%s p90=%s db=4.20 machine=%s run=%s-%s commit=%s\n' \
     "$1" "$2" "$(($3 / 2))" "$3" "$4" "$5" "$2" "$6"
 }
 
-# The first Job's log is the script's own reading lines, of the fixture log under both plans, each
-# with the time a log reader puts before it: p90 360 for the full form and 1,180 for the summary.
 : >"$tmp/job-1.log"
 for plan in generic custom; do
   for form in full summary; do
@@ -251,9 +193,6 @@ for plan in generic custom; do
       sed 's/^/2026-12-07T10:05:00.000000000Z /' >>"$tmp/job-1.log"
   done
 done
-# job_log FILE MACHINE RUN COMMIT FULL_GENERIC SUMMARY_GENERIC FULL_CUSTOM SUMMARY_CUSTOM writes a
-# Job's log of the four readings of the run RUN of COMMIT with those p90s, an empty one left out,
-# among lines of the run's own.
 job_log() {
   local file=$1 kind=$2 job=$3 built=$4
   {

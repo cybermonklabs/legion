@@ -110,6 +110,114 @@ async function uploaded(writes: ReplayWrites, content: string) {
   return { ...sent, id: Uploaded.parse(sent.body).artifact.id };
 }
 
+const specRoute = "/api/v1/artifacts/art-21";
+const legacyPersonReview = {
+  by: { kind: "user", id: "alice", proven: true },
+  at: specArtifact.created_at,
+};
+const personReview = { ...legacyPersonReview, kind: "person" };
+const parentReview = {
+  kind: "parent_owner",
+  by: { kind: "session", id: "ses-parent", proven: true },
+  at,
+  seq: 31,
+  content_sha256: "b".repeat(64),
+  content_sha256_source: "insert",
+};
+
+function replayWithSpecApproval(
+  review: typeof legacyPersonReview | typeof parentReview,
+  version: 1 | 2
+) {
+  const artifact = {
+    ...specArtifact,
+    versions: [
+      ...specArtifact.versions,
+      { ...specArtifact.versions[0], number: 2, created_at: at },
+    ],
+    approval: {
+      ...review,
+      state: version === 2 ? "approved" : "stale",
+      version,
+      latest_version: 2,
+      carries_version: null,
+    },
+  };
+  const issue = { ...capturedIssue(), parent: "DEMO-20", artifacts: [artifact], open_asks: [] };
+  return replay([capturedAnswer("/api/v1/issues/DEMO-21", issue), embeddedSchema], { at });
+}
+
+function requestSpecApproval(writes: ReplayWrites) {
+  return send(writes, "POST", `${specRoute}/approval-requests`, { actor });
+}
+
+const personApprovals = [
+  ["with a review kind", personReview],
+  ["without a review kind", legacyPersonReview],
+] as const;
+
+test.each(personApprovals)(
+  "a person's current approval %s settles the approval request without opening an ask",
+  async (_description, review) => {
+    const writes = replayWithSpecApproval(review, 2);
+    const requested = await requestSpecApproval(writes);
+    expect(requested.status).toBe(200);
+    expect(requested.body).toMatchObject({
+      ask: null,
+      approval: { ...review, state: "approved", version: 2, latest_version: 2 },
+    });
+    expect(served(writes, specRoute).body).toMatchObject({ approval: { state: "approved" } });
+    expect(served(writes, "/api/v1/issues/DEMO-21").body).toHaveProperty("open_asks", []);
+  }
+);
+
+test.each(personApprovals)(
+  "an earlier person approval %s supplies the human baseline when the spec is now at v2",
+  async (_description, review) => {
+    const requested = await requestSpecApproval(replayWithSpecApproval(review, 1));
+    expect(requested.status).toBe(201);
+    expect(requested.body).toMatchObject({
+      ask: {
+        approval: { version: 2, approved: { version: 1, by: review.by, at: review.at } },
+      },
+    });
+  }
+);
+
+test("an earlier parent approval is not the baseline of a new human approval ask", async () => {
+  const requested = await requestSpecApproval(replayWithSpecApproval(parentReview, 1));
+  expect(requested.status).toBe(201);
+  expect(requested.body).toMatchObject({ ask: { approval: { version: 2 } } });
+  expect(requested.body).not.toHaveProperty("ask.approval.approved");
+});
+
+test("a current parent approval leaves the human approval request awaiting and preserves the review", async () => {
+  const writes = replayWithSpecApproval(parentReview, 2);
+  const requested = await requestSpecApproval(writes);
+  expect(requested.status).toBe(201);
+  const ask = {
+    id: z.object({ id: z.string().min(1) }).parse(requested.body.ask).id,
+    kind: "approval",
+    state: "open",
+    waiting_on: "human",
+    approval: { artifact_id: "art-21", version: 2, requested_version: 2 },
+  };
+  expect(requested.body).toMatchObject({ ask });
+  expect(requested.body).not.toHaveProperty("ask.approval.approved");
+  const awaiting = {
+    ...parentReview,
+    state: "awaiting",
+    version: 2,
+    latest_version: 2,
+    ask_id: ask.id,
+    requested_by: actor,
+    waiting_on: "human",
+  };
+  expect(requested.body).toMatchObject({ approval: awaiting });
+  expect(served(writes, specRoute)).toMatchObject({ status: 200, body: { approval: awaiting } });
+  expect(served(writes, "/api/v1/issues/DEMO-21").body).toMatchObject({ open_asks: [ask] });
+});
+
 test("a read of what the run wrote answers each query as Dispatch's route reads it, or falls to not captured", async () => {
   const writes = replay(capture, { at, filed: ["DEMO-30"] });
   const plan = await uploaded(

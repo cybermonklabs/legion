@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -88,7 +88,7 @@ type issuers struct {
 type gitHubReads struct {
 	runs              map[githubreads.Read]bool
 	ciReconcileActive func() bool
-	recordCopy *githubreads.Copy
+	recordCopy        *githubreads.Copy
 }
 
 type gitHubReadState string

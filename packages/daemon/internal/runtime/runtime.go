@@ -19,7 +19,7 @@ import (
 type Runtime interface {
 	Spawn(ctx context.Context, spec SpawnSpec) (Locator, error)
 	Resume(ctx context.Context, prev *Locator, spec SpawnSpec) (Locator, error)
-	Suspend(ctx context.Context, loc Locator) error
+	Stop(ctx context.Context, loc Locator) error
 	Release(ctx context.Context, k Known) error
 	Probe(ctx context.Context, loc Locator) (Observation, error)
 	Observe(ctx context.Context) (<-chan Observation, error)
@@ -37,8 +37,6 @@ type RepositoryCacheSweeper interface {
 	SweepRepositoryCaches(ctx context.Context) error
 }
 
-// RepositoryCacheGate reports why an issue pod cannot be replaced until its cache is ready.
-// The sweep prechecks the informer. A replacement checks the API under the issue pod's turn.
 type RepositoryCacheGate interface {
 	IssueRepositoryCacheWait(issue string, repo ghrepo.Repository) error
 	CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error
@@ -106,8 +104,6 @@ type TakenPod struct {
 func (t TakenPod) Tells() bool { return t.Err != nil || t.Work.HoldsWork() }
 
 type LaunchTakes func(ctx context.Context, taken TakenPod) error
-
-var ErrPauseStopCovers = errors.New("a stop of a project's pause covers the pod the act would take, and the act was not decided over the clean read of every head of its disk")
 
 type LaunchTook func(ctx context.Context, taken TakenPod)
 
@@ -221,6 +217,12 @@ type IssuePodReviewCommits interface {
 	PodLacksReviewCommits(issue string, role claim.Role) (pod string, reason DriftReason, lacks bool)
 }
 
+// IssuePodSHA256ReviewHeads names the issue's live pod where its role-init cannot prepare a review
+// of a SHA-256 repository's 64-digit head, so a review launch at such a head waits for its round.
+type IssuePodSHA256ReviewHeads interface {
+	PodLacksSHA256ReviewHeads(issue string) (pod string, reason DriftReason, lacks bool)
+}
+
 type IssuePodMergedHeads interface {
 	PodLacksMergedHeads(issue string) (pod string, lacks bool)
 }
@@ -272,11 +274,6 @@ var ErrLaunchRecordMovedOn = errors.New("the launch record names another generat
 type IssueSuspender interface {
 	SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
 		settle ...func(context.Context, ActRead) error) error
-}
-
-type IssueReleaser interface {
-	ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
-		writing func(context.Context) error) (released bool, err error)
 }
 
 type IssueVolumeReader interface {
@@ -388,7 +385,7 @@ type WorkspaceWorkReader interface {
 }
 
 type PodWorkspaceReader interface {
-	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
+	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
 }
 
 var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
@@ -416,6 +413,9 @@ type WorkspaceWork struct {
 	PodUID      string
 	MergedHeads []string
 	OriginHeld  []string
+	// SideHeadsRead is the answer's own word that it read the side heads or every head
+	// (shimwire.WorkspaceWorkResult SideHeads or AllHeads), so its list is all the work there is.
+	SideHeadsRead bool
 }
 
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
@@ -447,7 +447,8 @@ func WorkspaceWorkOf(answer shimwire.WorkspaceWorkResult) (work WorkspaceWork, r
 	if !answer.SideHeads && !answer.AllHeads && !answer.Changed && answer.Count == 0 {
 		return WorkspaceWork{}, "", ErrWorkspaceSideHeadsNotRead
 	}
-	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count}, "", nil
+	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count,
+		SideHeadsRead: answer.SideHeads || answer.AllHeads}, "", nil
 }
 
 type KeptPodStart func(ctx context.Context, issue, podUID string, keptSince time.Time) error
@@ -471,34 +472,7 @@ type ControllerMemoryGuardKilled func(ctx context.Context, token claim.Token, po
 
 type VolumeReported func(ctx context.Context, issue, podUID string, report shimwire.LauncherVolumeReport) error
 
-// repo is the repository this launch prepared, not a later reading of the issue's repository.
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error)
-
-type PauseStopCovers func(ctx context.Context, token claim.Token, issue, podUID string) (PauseStopAnswer, error)
-
-type PauseStopAnswer struct {
-	Outcome PauseStopOutcome
-	Why     string
-}
-
-type PauseStopOutcome int
-
-const (
-	PauseStopNone PauseStopOutcome = iota
-	PauseStopReadEveryHead
-	PauseStopKeepNow
-)
-
-type PauseStopKept func(ctx context.Context, kept KeptPod)
-
-type KeptPod struct {
-	Claim  claim.Token
-	Issue  string
-	PodUID string
-	At     time.Time
-	Work   WorkspaceWork
-	Err    error
-}
 
 func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration) time.Duration {
 	return boot*time.Duration(intervals) + grace

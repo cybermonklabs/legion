@@ -1,124 +1,6 @@
 #!/usr/bin/env bash
-# c-both-forms: the Dispatch server built at this checkout answers each form of GET
-# /api/v1/priorities within 200 ms at p90 on the corpus of production's counts, under each plan
-# Postgres gives its statements. It is a build Job's proof, never CI's: it builds the corpus, some
-# 780,000 events, into a Postgres of the Job's own, and the bound holds on the machine kind the
-# check names.
-#
-# One Job's run, on one C4D machine kind with its CPU request equal to its limit, beside a
-# Postgres sidecar that preloads pg_stat_statements and pg_textsearch:
-#
-#   MACHINE_KIND=<the node's machine kind> bash scripts/e2e/dispatch-priorities-both-forms.sh \
-#     --database-url 'postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable'
-#
-# and the step that reads three such Jobs' logs, run once the three have run, one after another:
-#
-#   bash scripts/e2e/dispatch-priorities-both-forms.sh --read <log> <log> <log>
-#
-# A Job's run takes, in order:
-#
-#   prerequisites  the database --database-url names is on a loopback host (lib/loopback-dsn.sh's
-#                  require_loopback_dsn) and holds no table; its server preloads
-#                  pg_stat_statements and pg_textsearch, whose library the migration that creates
-#                  the extension needs loaded (20261208053027_pg_textsearch); the URL's role is a
-#                  superuser, or the database already holds vector and pg_textsearch, which on
-#                  plain PostgreSQL only a superuser creates; the URL names no pool parameter,
-#                  since store.Open refuses pool_max_conns and the server's shared pool is fixed at
-#                  64 connections (sharedPoolSize, packages/envoy/internal/dispatch/store/pool.go);
-#                  the machine kind is MACHINE_KIND, which the Job sets from its node's label, or
-#                  else the metadata server's machine type; go, git, curl, psql and python3 are on
-#                  PATH.
-#   build          envoy-dispatch built at the checkout, stamped with its commit
-#                  (-ldflags -X main.buildCommit=<git rev-parse HEAD>, as the image build stamps
-#                  it), so each request line it writes carries commit=<that commit>.
-#   seed           TestBuildThePrioritiesReadCorpusInto migrates the database, builds the corpus
-#                  into it (DISPATCH_PRIORITIES_CORPUS_URL), runs the three fills of
-#                  priority_members to done, keeps it, and prints its census, which it holds to
-#                  the corpus's counts.
-#   settings       pg_stat_statements created in the database, and jit = off set on it
-#                  (alter database ... set), as production's Cloud SQL runs, with
-#                  pg_stat_statements.track_planning = on, so each statement's row counts its
-#                  planning beside its execution.
-#   serve-<plan>   plan_cache_mode = force_<plan>_plan set on the database, generic first and
-#                  custom second, and the server started on a port held for it (lib/rig.sh's
-#                  start_held) with these settings and nothing else of this shell's environment,
-#                  each through the environment, so the database's URL and the agent token are in
-#                  no process's arguments: DATABASE_URL, which names no pool parameter, so it
-#                  reads over its own shared pool, a fresh DISPATCH_AGENT_TOKEN, NATS off, an empty
-#                  web app, PATH, and a HOME, XDG directories and TMPDIR under the work directory,
-#                  where the server keeps the signing key it makes at its first start; each new
-#                  connection takes the database's settings, which a psql session reads back.
-#                  It then waits until the record of each boot fill that writes over the corpus
-#                  reads done: the three of priority_members, which the seed ran, and
-#                  issue_resolved's, which the server's boot runs; and until the boot's
-#                  reconciliation of each issue's task counts (docs.RunTaskProgressReconciliation),
-#                  which updates issues over the fresh corpus and writes nothing once no count is
-#                  drift, leaves no issue's count drift (docs.TaskProgressDrift holds for none).
-#   read-<plan>    for each form, full (GET /api/v1/priorities) and summary (?summary=true), with
-#                  no project named: 10 warm reads, then pg_stat_statements_reset(), then 200
-#                  reads, one at a time, over HTTP with the agent bearer, each sent with
-#                  the header "User-Agent: c-both-forms/<run id>/<form>" (".../warm" for a warm
-#                  read), where the run id is 16 random hex digits and the plan; then the
-#                  database's pg_stat_statements rows. Every read must answer 200. Then the
-#                  server's /metrics, which the series check (--series, below) holds to the reads
-#                  sent. The server is then stopped, so its log holds every request line.
-#   answers-<plan> the first answer of each form, saved as one JSON object {"full": ...,
-#                  "summary": ...}, held to the counts the seed was built to answer by
-#                  TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts
-#                  (DISPATCH_PRIORITIES_ANSWER_FILE).
-#   reading-<plan> for each form, the reading (--reading, below) of the server's request lines and
-#                  of that form's pg_stat_statements rows.
-#
-# A reading takes every request line of the server's log (msg="dispatch: request"), and fails the
-# run, naming the line, on one that carries no commit or another commit than the one built: so the
-# run proves on a real server that the server hands each request line its commit (accesslog.Served,
-# packages/envoy/cmd/dispatch/startup_http.go). Of them it takes the lines whose user_agent is
-# c-both-forms/<run id>/<form>, which no warm read and no read of the other form or plan carries,
-# and needs exactly 200, each GET /api/v1/priorities answered 200. Each read's time is the server's
-# own, its elapsed_ms. The p50 and the p90 are the values at ranks ceil(0.5 n) and ceil(0.9 n) of
-# those times, sorted. Of the pg_stat_statements rows it takes the statements called exactly once a
-# read, the read's own, and db is their execution and planning time over the 200 reads. It prints
-#
-#   c-both-forms: reading: form=<full|summary> plan=<generic|custom> p50=<ms> p90=<ms> db=<ms> machine=<kind> run=<run id> commit=<commit>
-#
-# and one `c-both-forms: statement:` line for each statement it took, with its calls, its mean
-# execution and planning times and its text, and one `c-both-forms: beside:` line for each
-# statement called more often than the reads, which ran beside them and is not in db. The reads
-# run on the server's shared pool, not on one connection, and nothing here holds how many
-# connections served them: a p90 within 200 ms over the pool is within 200 ms on one connection,
-# since more connections only add plan builds and cold caches.
-#
-# The series check reads envoy_dispatch_priorities_request_duration_seconds_count from the server's
-# /metrics once a plan's reads are sent, and passes where api=v1 code=2xx of each form counts the
-# plan's 210 reads of that form, warm reads included, and no other api, form or code counts any; it
-# prints a `c-both-forms: series:` line for each form and exits 1 naming each count that differs.
-# The server process is the plan's own, so its series counts that plan's reads alone. So the run
-# proves on a real server that cmd/dispatch times each priorities read under its form
-# (accesslog.NewObserver, startup_http.go).
-#
-# --read passes where the logs hold readings of one machine kind and one commit, each form under
-# each plan has three readings, one in each log, of three runs, and the median of its three p90s is
-# at most 200 ms; it prints a `c-both-forms: verdict:` line for each form and plan and exits 1
-# naming each form and plan that fails, and 0 with `c-both-forms: PASS ...`, which names the
-# commit. So one Job's log given three times, or the logs of Jobs of two commits, fail. A line of
-# a log is read wherever it holds `c-both-forms: reading:`, so a log with a time prefix on each
-# line reads as one without.
-#
-# --reading FORM PLAN RUN_ID COMMIT MACHINE SERVER_LOG STATEMENTS is a Job's reading step on its own
-# files, STATEMENTS being the rows psql prints of pg_stat_statements (calls, total execution ms,
-# total planning ms and the text, tab-separated), and --series PLAN METRICS the series check on a
-# saved /metrics text: dispatch-priorities-both-forms.test.sh beside this script runs both, and
-# --read, on fixture lines.
-#
-# Its negative control is a scratch copy of the head whose summary statement adds pg_sleep(0.25):
-# the three Jobs' readings of the summary then pass 250 ms under both plans, and --read fails,
-# naming form=summary under each plan. The series check's is a scratch copy of the head whose
-# cmd/dispatch serves its routes with no Observer (accesslog.Served(nil, ...)): its first plan's
-# series check fails, naming each form's count of 0.
-#
-# The work directory, under TMPDIR, holds the binary, the logs of the corpus builder, of the
-# answers' test and of the server, the saved answers and the pg_stat_statements rows: removed when
-# the run passes, and kept but for the binary, its path printed, when it fails.
+
+
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -139,7 +21,6 @@ usage() {
   echo "usage: $0 --database-url <loopback PostgreSQL URL> | --read <log>... | --reading FORM PLAN RUN_ID COMMIT MACHINE SERVER_LOG STATEMENTS | --series PLAN METRICS" >&2
   exit 2
 }
-# What lib/rig.sh reads of its caller: start_process and await_start log under $evidence/logs.
 work=''
 evidence=''
 timeout_hook=''
@@ -150,16 +31,12 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 
-# The check's numbers: the timed and the warm reads of each form, the bound on the median p90,
-# and the forms and plans in the order a Job reads them.
 reads=200
 warm_reads=10
 bound_ms=200
 forms=(full summary)
 plans=(generic custom)
 
-# reading FORM PLAN RUN_ID COMMIT MACHINE SERVER_LOG STATEMENTS prints the reading of one form under
-# one plan (the header says what it takes and prints), and exits 1 naming what it lacks.
 reading() {
   [ $# -eq 7 ] || usage
   python3 - "$reads" "$@" <<'PY'
@@ -241,8 +118,6 @@ for kind, taken in (("statement", statements), ("beside", beside)):
 PY
 }
 
-# series PLAN METRICS checks the server's /metrics text, saved in METRICS once a plan's reads are
-# sent (the header says what it holds), and exits 1 naming each count that differs.
 series() {
   [ $# -eq 2 ] || usage
   python3 - "$((warm_reads + reads))" "${forms[*]}" "$@" <<'PY'
@@ -279,8 +154,6 @@ sys.exit(1 if problems else 0)
 PY
 }
 
-# read_logs LOG... prints the verdict over three Jobs' logs (the header says what passes), and exits
-# 1 naming each form and plan that fails.
 read_logs() {
   [ $# -gt 0 ] || usage
   python3 - "$bound_ms" "${forms[*]}" "${plans[*]}" "$@" <<'PY'
@@ -385,9 +258,6 @@ case "${1:-}" in
   *) usage ;;
 esac
 
-# Nothing the run starts inherits a Legion pane's Dispatch, Envoy or NATS, nor a libpq service
-# that could name another host than the DSN's own (require_loopback_dsn in lib/loopback-dsn.sh
-# says why a caller of the loopback guard clears PGHOSTADDR, PGSERVICE and PGSERVICEFILE).
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -395,17 +265,12 @@ for name in "${inherited[@]}"; do
   esac
 done
 
-# The server's pid, port and URL, which start_server sets (start_held assigns the port and each
-# plan's server_<plan>_pid), and the database's host, which require_loopback_dsn assigns.
 server_pid=''
 server_generic_pid=''
 server_custom_pid=''
 server_port=''
 server_url=''
 db_host=''
-# cleanup stops the server and prints the run's last line through lib/run-verdict.sh, which exits
-# with rc: the script's own status for EXIT, 128 plus the signal's number for INT and TERM. The
-# work directory goes with a pass, and its binary with a failure.
 cleanup() {
   local rc=$1
   trap - EXIT INT TERM
@@ -426,17 +291,12 @@ trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
 
-# psql_on ARG... runs psql on the run's database, quietly, stopping at the first error.
 psql_on() { psql "$database_url" -X -q -v ON_ERROR_STOP=1 "$@"; }
 
-# set_on_database SETTING VALUE sets SETTING to VALUE for every session that connects to the run's
-# database from then on (alter database ... set), the database being the one the URL names.
 set_on_database() {
   psql_on -c "do \$\$ begin execute format('alter database %I set $1 = %s', current_database(), '$2'); end \$\$;"
 }
 
-# machine_kind prints the node's machine kind: MACHINE_KIND, which the Job sets from its node's
-# label, or else the last part of the machine type the metadata server answers.
 machine_kind() {
   local type
   if [ -n "${MACHINE_KIND:-}" ]; then
@@ -448,9 +308,6 @@ machine_kind() {
   printf '%s\n' "${type##*/}"
 }
 
-# read_once FORM AGENT OUT sends one read of FORM as the agent bearer, with User-Agent AGENT, writes
-# its body to OUT, and fails the check on any answer but 200. The bearer reaches curl on standard
-# input, in no command line.
 read_once() {
   local form=$1 agent=$2 out=$3 path=/api/v1/priorities status
   [ "$form" = full ] || path='/api/v1/priorities?summary=true'
@@ -459,16 +316,10 @@ read_once() {
   [ "$status" = 200 ] || fail "GET $path answered $status: $(head -c 300 "$out" 2>/dev/null)"
 }
 
-# fills_sql reads whether the record of each boot fill that writes over the corpus reads done (the
-# header's serve-<plan> says which): each record is one row.
 fills_sql="select bool_and(done) from (
   select done from priority_members_fill union all select done from priority_members_fields_fill
   union all select done from priority_members_order_fill union all select done from issue_resolved_fill) as fills"
 
-# counts_sql reads whether no issue's task count is drift: docs.TaskProgressDrift's predicate, with
-# its rule label, which the boot's reconciliation writes counts under until it holds for no issue.
-# Where that predicate or label changes and this copy does not, the wait below fails at its bound,
-# naming the reconciliation.
 counts_sql="select not exists (select 1 from issues i where
   i.tasks_version is distinct from (
     select coalesce(max(v.number), 0) from artifacts a join artifact_versions v on v.artifact_id = a.id
@@ -477,15 +328,9 @@ counts_sql="select not exists (select 1 from issues i where
     select 1 from issue_task_progress_rules r
     where r.issue_key = i.key and r.counted_version = i.tasks_version and r.rule = 'paragraph-task-markers-v1'))"
 
-# fills_done succeeds once fills_sql answers that every record reads done, and counts_done once
-# counts_sql answers that no count is drift.
 fills_done() { [ "$(psql_on -tAc "$fills_sql")" = t ]; }
 counts_done() { [ "$(psql_on -tAc "$counts_sql")" = t ]; }
 
-# start_server PLAN starts the server built at the checkout on a port held for it
-# (lib/rig.sh's start_held), with exactly the settings the header names, waits for it to answer
-# /healthz, and then for the boot fills over the corpus to read done (fills_done) and the boot's
-# reconciliation of task counts to leave none drift (counts_done).
 start_server() {
   local name=server_$1
   start_held "$name" server_port DISPATCH_LISTEN_FD \

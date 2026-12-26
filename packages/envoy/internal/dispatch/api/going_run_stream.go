@@ -28,8 +28,6 @@ const (
 	goingStoppedByPerson  = "STOPPED: its person stopped it"
 )
 
-// GoingRunEventSignal wakes local readers after each committed run notification. A
-// reconnected listener wakes every reader to cover the gap in notifications.
 type GoingRunEventSignal struct {
 	mu   sync.Mutex
 	runs map[string]*goingRunWaiters
@@ -53,7 +51,6 @@ func (g *GoingRunEventSignal) Notify(run string) {
 	}
 }
 
-// NotifyRunChanged wakes the run's socket calls and claims waiting for any run.
 func (g *GoingRunEventSignal) NotifyRunChanged(run string) {
 	g.Notify(run)
 	g.Notify("")
@@ -269,12 +266,20 @@ func (s *server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, m
 	if !ok {
 		return "", model.Actor{}, false
 	}
+	id, ok := parseGoingRunID(w, r)
+	if !ok {
+		return "", model.Actor{}, false
+	}
+	return id, caller, true
+}
+
+func parseGoingRunID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	parsed, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		writeGoingRunNotFound(w, r)
-		return "", model.Actor{}, false
+		return "", false
 	}
-	return parsed.String(), caller, true
+	return parsed.String(), true
 }
 
 func (s *server) getGoingRun(w http.ResponseWriter, r *http.Request) {

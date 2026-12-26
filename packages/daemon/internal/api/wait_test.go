@@ -122,6 +122,7 @@ func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T)
 }
 
 func TestAWaitUnderAMinuteAheadOrAlreadyPastIsTaken(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		ahead         time.Duration

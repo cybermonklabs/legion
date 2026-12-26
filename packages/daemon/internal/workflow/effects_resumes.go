@@ -11,10 +11,7 @@ import (
 )
 
 func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, run record.Run) error {
-	if err := e.sendOwedEntry(ctx, tx, s, role, run, nil, startMarks{}); err != nil {
-		return err
-	}
-	return e.holdSentWorker(ctx, tx, s, role, run.Claim, nil)
+	return e.sendOwedEntry(ctx, tx, s, role, run, nil, startMarks{})
 }
 
 func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, run record.Run,

@@ -6,6 +6,8 @@ import type {
   SEARCH_OPERATORS,
 } from "./dispatch-api-constants";
 
+export const PUSH_DEVICE_LABEL_MAX_RUNES = 64;
+
 export const GITHUB_SNIPPET_REPOSITORY_ID_HEADER = "X-Dispatch-Snippet-Repository-ID";
 
 export const GITHUB_SNIPPET_VALIDITY_MS_HEADER = "X-Dispatch-Snippet-Validity-Ms";
@@ -213,6 +215,7 @@ export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
 export const DISPATCH_WEB_CAPABILITIES_HEADER = "Dispatch-Web-Capabilities";
 export const WEB_CAPABILITIES_PARAM = "web_capabilities";
 export const WEB_CAPABILITY_DOCUMENT_DELETE = "document-delete";
+export const WEB_CAPABILITY_SEND_AT_COMMIT = "send-at-commit";
 
 export const DISPATCH_MESSAGE_SOURCE_HEADER = "Dispatch-Message-Source";
 

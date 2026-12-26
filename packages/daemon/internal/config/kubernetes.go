@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"gopkg.in/yaml.v3"
@@ -49,7 +48,6 @@ type Kubernetes struct {
 	RepositoryCache        RepositoryCacheConfig
 	TestPostgres           bool
 	TestPostgresDisk       string
-	IdleRelease            IdleReleaseConfig
 	MemoryGuard            MemoryGuardConfig
 	VolumeTrim             VolumeTrimConfig
 }
@@ -69,23 +67,6 @@ var defaultRepositoryCache = RepositoryCacheConfig{
 }
 
 func DefaultRepositoryCache() RepositoryCacheConfig { return defaultRepositoryCache }
-
-type IdleReleaseConfig struct {
-	IdleMinutes     int
-	BackstopMinutes int
-}
-
-func (c IdleReleaseConfig) Releases() bool { return c.IdleMinutes > 0 }
-
-func (c IdleReleaseConfig) Idle() time.Duration { return time.Duration(c.IdleMinutes) * time.Minute }
-
-func (c IdleReleaseConfig) Backstop() time.Duration {
-	return time.Duration(c.BackstopMinutes) * time.Minute
-}
-
-var defaultIdleRelease = IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 60}
-
-func DefaultIdleRelease() IdleReleaseConfig { return defaultIdleRelease }
 
 type MemoryGuardConfig struct {
 	IssuePods              MemoryGuardPodConfig
@@ -174,6 +155,7 @@ type VirtualConfig struct {
 	DiskSize     string
 	Listing      VirtualListing
 	GitCache     string
+	WarmPool     map[string]int
 }
 
 type VirtualListing string
@@ -547,9 +529,6 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	if block.RepositoryCache, err = readRepositoryCache(fields["repository_cache"], block.Pod); err != nil {
 		return nil, err
 	}
-	if block.IdleRelease, err = readIdleRelease(fields["idle_release"]); err != nil {
-		return nil, err
-	}
 	if block.MemoryGuard, err = readMemoryGuard(fields["memory_guard"]); err != nil {
 		return nil, err
 	}
@@ -709,44 +688,19 @@ func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (b
 	return bucket, account, nil
 }
 
-func readIdleRelease(value *yaml.Node) (IdleReleaseConfig, error) {
-	const key = kubernetesKey + ".idle_release"
-	settled := defaultIdleRelease
-	if value == nil || value.Tag == "!!null" {
-		return settled, nil
-	}
-	if value.Kind != yaml.MappingNode {
-		return IdleReleaseConfig{}, fmt.Errorf("%s must be a mapping", key)
-	}
-	fields, err := describedMembers(value, key, kubernetesKey+".idle_release")
-	if err != nil {
-		return IdleReleaseConfig{}, err
-	}
-	idle, err := readInt(fields["idle_minutes"], key+".idle_minutes")
-	if err != nil {
-		return IdleReleaseConfig{}, err
-	}
-	if idle != nil {
-		if *idle < 0 {
-			return IdleReleaseConfig{}, fmt.Errorf("%s.idle_minutes must be a positive number of minutes, or 0 to release no pod", key)
+var retiredKubernetesKeys = map[string]string{
+	"idle_release": "no pod is released for idle time, so an admitted issue keeps its pod until a person or the controller changes the issue's status; remove idle_release from runtime.kubernetes",
+}
+
+func retiredKubernetesWarnings(value *yaml.Node) []string {
+	var warnings []string
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		name := value.Content[i].Value
+		if reason, retired := retiredKubernetesKeys[name]; retired {
+			warnings = append(warnings, fmt.Sprintf("setting %s.%s changes nothing: %s", kubernetesKey, name, reason))
 		}
-		if *idle > maxTimerMinutes {
-			return IdleReleaseConfig{}, fmt.Errorf("%s.idle_minutes must be at most %d", key, maxTimerMinutes)
-		}
-		settled.IdleMinutes = *idle
 	}
-	backstop, err := readPositiveInteger(fields["backstop_minutes"], key+".backstop_minutes", maxTimerMinutes)
-	if err != nil {
-		return IdleReleaseConfig{}, err
-	}
-	if backstop != nil {
-		settled.BackstopMinutes = *backstop
-	}
-	if settled.BackstopMinutes < settled.IdleMinutes {
-		return IdleReleaseConfig{}, fmt.Errorf("%s.backstop_minutes (%d) is below %s.idle_minutes (%d): a backstop that short would wake a pod the daemon has only just released",
-			key, settled.BackstopMinutes, key, settled.IdleMinutes)
-	}
-	return settled, nil
+	return warnings
 }
 
 const (
@@ -913,6 +867,11 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 		}
 		block.GitCache = *gitCache
 	}
+	if pool := fields["warm_pool"]; pool != nil {
+		if block.WarmPool, err = readWarmPool(pool, block.Repositories); err != nil {
+			return nil, err
+		}
+	}
 	return block, nil
 }
 
@@ -949,6 +908,48 @@ func onlyOf(s string, allowed func(rune) bool) bool {
 
 func isASCIIAlnum(c rune) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+// readWarmPool reads `runtime.kubernetes.sandbox.virtual.warm_pool`: a mapping of `owner/name` to
+// a positive count, each repository one that repositories names, in any case, since a warm pod
+// serves only an issue of its repository that mounts a virtual workspace, and named once. The map
+// it answers is keyed by the repository as repositories writes it. A repository is named as
+// written only where a refusal may name it (repositoryNamed).
+func readWarmPool(value *yaml.Node, repositories []string) (map[string]int, error) {
+	const key = virtualKey + ".warm_pool"
+	if value.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s must be a mapping of owner/name to a count", key)
+	}
+	pool := make(map[string]int, len(value.Content)/2)
+	for index := 0; index+1 < len(value.Content); index += 2 {
+		written, count := value.Content[index].Value, value.Content[index+1]
+		entry := fmt.Sprintf("%s[%d]", key, index/2)
+		if _, err := parseRepository(entry, written); err != nil {
+			return nil, err
+		}
+		named := slices.IndexFunc(repositories, func(repository string) bool { return strings.EqualFold(repository, written) })
+		switch {
+		case named < 0 && !repositoryNamed(written):
+			return nil, fmt.Errorf("%s names a repository that %s.repositories does not name: a warm pod serves only an issue of a repository whose issues mount a virtual workspace", entry, virtualKey)
+		case named < 0:
+			return nil, fmt.Errorf("%s names %s, which %s.repositories does not name: a warm pod serves only an issue of a repository whose issues mount a virtual workspace", key, written, virtualKey)
+		}
+		if _, twice := pool[repositories[named]]; twice {
+			if !repositoryNamed(written) {
+				return nil, fmt.Errorf("%s names a repository an earlier entry names: a repository is named once", entry)
+			}
+			return nil, fmt.Errorf("%s names %s twice", key, repositories[named])
+		}
+		read, err := readPositiveInteger(count, entry, 0)
+		if err != nil {
+			return nil, err
+		}
+		if read == nil {
+			return nil, fmt.Errorf("%s must be a positive integer", entry)
+		}
+		pool[repositories[named]] = *read
+	}
+	return pool, nil
 }
 
 func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) {

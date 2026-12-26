@@ -11,37 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The control of TestThePrioritiesReadCostDoesNotGrowWithTheIssues: GET /api/v1/priorities as
-// readPriorities sent it at walkBaseCommit, main before the priority_members projection, when both
-// its statements walked the parent links down from each relation on every call. It is frozen here
-// letter for letter:
-// the live priorities' statement that readPriorities sent first (prioritystore.List's), and the
-// full statement and the summary statement it sent after it (priorityReadQuery,
-// prioritySummaryQuery), with every term those splice (priorityMemberTerms with
-// priorityMemberWalk, priorityProjectFilter, priorityBacklogTerms, backlogMoveLateral,
-// issueAdvancesTerms with issueAdvancesWalk and issueAdvancesLive, issueAdvancesColumns,
-// issueAdvancesJoin, priorityFaultRowColumns, prioritystore.AdvancesTupleRead, the status lists of
-// model.IssueStatusesInFlight and model.IssueStatusesParked, the depth cap, the fault rows and the
-// window). Each is that commit's code with its name prefixed by walkBase and each constant it read
-// written out as the value it held there. Nothing here reads the package's own constants, which
-// move with the code and would carry a change into the control. Each text reads back from the
-// commit with
-//
-//	git show 439a6fd9:packages/envoy/internal/dispatch/api/priority_queries.go
-//	git show 439a6fd9:packages/envoy/internal/dispatch/api/issue_queries.go
-//	git show 439a6fd9:packages/envoy/internal/dispatch/prioritystore/read.go
-//
-// and the constants with git show 439a6fd9 of prioritystore/prioritystore.go, prioritystore/rank.go,
-// api/issue_parent.go, refs/issues.go and model/model.go under the same directory.
-//
-// It is not the copy priority_read_merge_base_test.go freezes at prioritiesReadMergeBase: between
-// the two commits api/issue_queries.go, api/priority_queries.go and prioritystore/read.go changed,
-// and the terms the statements splice live in those files.
-//
-// The copy is read once, by TestThePrioritiesReadCostDoesNotGrowWithTheIssues, which sends its
-// statements through the same harness, on the same fixture, as the read it measures.
-
-// walkBaseCommit is the commit the copy below is frozen at.
 const walkBaseCommit = "439a6fd9d03c97d1809a873ec3d3eef91039b199"
 
 var (
@@ -53,7 +22,6 @@ const walkBasePriorityFaultRows = 50
 
 const walkBasePriorityClosedWindow = "7 days"
 
-// walkBaseParentDepthCapSQL is parentDepthCapSQL at walkBaseCommit: refs.IssueDepthCap, 32.
 const walkBaseParentDepthCapSQL = "32"
 
 func walkBaseSQLStringList(values []string) string {
@@ -64,8 +32,6 @@ func walkBaseSQLStringList(values []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-// walkBaseAdvancesTupleRead is prioritystore.AdvancesTupleRead at walkBaseCommit, with KindIssue,
-// RelationAdvances and KindPriority written out.
 func walkBaseAdvancesTupleRead(columns, narrow string) string {
 	return `select distinct on (t.from_id, t.to_id) t.from_id, t.to_id` + columns + `
 		from priority_tuples t
@@ -75,8 +41,6 @@ func walkBaseAdvancesTupleRead(columns, narrow string) string {
 		order by t.from_id, t.to_id, t.seq desc`
 }
 
-// walkBasePriorityListQuery is prioritystore.List's statement at walkBaseCommit, with nodeColumns,
-// KindPriority and rankKey written out; its one argument is StateLive.
 const walkBasePriorityListQuery = `
 		select kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event
 		from priority_nodes
@@ -84,9 +48,6 @@ const walkBasePriorityListQuery = `
 		order by attributes->>'rank' collate "C", id
 	`
 
-// walkBasePriorityMemberWalk is priorityMemberWalk at walkBaseCommit, with
-// priorityMemberChildrenTerm and the depth cap written out: the descent from each stated issue
-// down the parent links, which grows with every issue a relation's tree holds.
 var walkBasePriorityMemberWalk = `members_spread as (
 		select s.key, s.priority, 0 as depth from members_seed s
 		union all
@@ -95,10 +56,6 @@ var walkBasePriorityMemberWalk = `members_spread as (
 		where m.depth < ` + walkBaseParentDepthCapSQL + `
 	)`
 
-// walkBasePriorityMemberTerms is priorityMemberTerms at walkBaseCommit, with
-// priorityMemberChildrenTerm written out: the (parent, child) pairs of every issue that has a
-// parent, read once, the relations of the live priorities ($1) read from the tuple log, the walk,
-// and its distinct pairs.
 var walkBasePriorityMemberTerms = `member_children as materialized (
 		select parent_key collate "C" as parent_key, key from issues where parent_key is not null
 	), members_seed as (
@@ -113,8 +70,6 @@ var walkBasePriorityMemberTerms = `member_children as materialized (
 
 const walkBasePriorityProjectFilter = `(cardinality($2::text[]) = 0 or i.project_key = any($2::text[]))`
 
-// walkBasePriorityBacklogTerms is priorityBacklogTerms at walkBaseCommit, with the status list and
-// the depth cap written out.
 func walkBasePriorityBacklogTerms(stated string) string {
 	return `backlog_keys as (
 		select distinct s.key
@@ -148,8 +103,6 @@ func walkBasePriorityBacklogTerms(stated string) string {
 const walkBasePriorityFaultRowColumns = `'key', i.key, 'title', i.title, 'project', i.project_key, 'status', i.status,
 			'assignee', i.assignee, 'claimed_by', i.claimed_by, 'claimed_at', i.claimed_at, 'changed_at', i.updated_at`
 
-// walkBaseBacklogMoveLateral is backlogMoveLateral at walkBaseCommit, with the status list
-// written out.
 func walkBaseBacklogMoveLateral(issue, gate string) string {
 	if gate != "" {
 		gate += `
@@ -168,7 +121,6 @@ func walkBaseBacklogMoveLateral(issue, gate string) string {
 
 const walkBaseIssueAdvancesColumns = `coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}')`
 
-// walkBaseIssueAdvancesWalk is issueAdvancesWalk at walkBaseCommit, with the depth cap written out.
 var walkBaseIssueAdvancesWalk = `advances_chain as (
 		select s.key as start, s.key as issue_key, 0 as depth
 		from subjects s
@@ -178,13 +130,9 @@ var walkBaseIssueAdvancesWalk = `advances_chain as (
 		where p.parent_key is not null and c.depth < ` + walkBaseParentDepthCapSQL + `
 	)`
 
-// walkBaseIssueAdvancesLive is issueAdvancesLive at walkBaseCommit, with KindPriority and
-// StateLive written out.
 const walkBaseIssueAdvancesLive = `priority_nodes live on live.kind = 'priority' and live.id = cu.to_id
 			and live.state = 'live'`
 
-// walkBaseIssueAdvancesTerms is issueAdvancesTerms at walkBaseCommit:
-// issueAdvancesTermsJoining(issueAdvancesWalk, issueAdvancesLive), written over the two above.
 var walkBaseIssueAdvancesTerms = walkBaseIssueAdvancesWalk + `, advances_current as (
 		` + walkBaseAdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id in (select issue_key from advances_chain)`) + `
 	), advances as (
@@ -202,10 +150,6 @@ var walkBaseIssueAdvancesTerms = walkBaseIssueAdvancesWalk + `, advances_current
 
 const walkBaseIssueAdvancesJoin = `left join advances on advances.issue_key = i.key`
 
-// walkBaseReadQuery is priorityReadQuery at walkBaseCommit, with priorityMemberIssueTerm,
-// priorityNewestEventTerm and priorityBacklogListTerm written out: the whole body of the full read
-// but the priorities themselves, as one statement over one walk, answering four jsonb columns of
-// one row.
 var walkBaseReadQuery = `with recursive ` + walkBasePriorityMemberTerms + `, member_issue as materialized (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
 		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq
@@ -292,8 +236,6 @@ var walkBaseReadQuery = `with recursive ` + walkBasePriorityMemberTerms + `, mem
 			         from backlog_listed i
 			         ` + walkBaseIssueAdvancesJoin + `)) as parked`
 
-// walkBaseSummaryQuery is prioritySummaryQuery at walkBaseCommit: the two fault counts, after the
-// one walk.
 var walkBaseSummaryQuery = `with recursive ` + walkBasePriorityMemberTerms + `, ` +
 	walkBasePriorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+walkBasePriorityProjectFilter) + `
 	select count(*) filter (where member_key.key is null),
@@ -304,11 +246,6 @@ var walkBaseSummaryQuery = `with recursive ` + walkBasePriorityMemberTerms + `, 
 		and i.status in (` + walkBaseSQLStringList(walkBasePriorityInFlightStatuses) + `)
 		and ` + walkBasePriorityProjectFilter
 
-// walkBaseReadPriorities sends through q what readPriorities sent at walkBaseCommit for a read
-// that names no project, in its order: the live priorities (walkBasePriorityListQuery, with
-// StateLive), then the form's one statement (walkBaseReadQuery, or walkBaseSummaryQuery for the
-// summary) with their ids and no project. It reads each answer to its end and keeps none of it:
-// its reader measures what the statements read, not what they answer.
 func walkBaseReadPriorities(ctx context.Context, q store.Queryer, summary bool) error {
 	rows, err := q.Query(ctx, walkBasePriorityListQuery, "live")
 	if err != nil {

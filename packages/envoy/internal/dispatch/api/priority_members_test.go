@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// priorityMembersKeepingFunctions are the functions that keep priority_members, each as its
-// regprocedure prints it: the function of each trigger on issues and on priority_tuples that
-// writes the table or marks the transaction to take its lock exclusive, and each function those
-// call, to every depth. Each runs as its owner with search_path pinned to pg_catalog, public,
-// pg_temp, and grants PUBLIC no EXECUTE (store migration 20261218171509): a writer's row security
-// then hides no issue from the projection, no setting of the writer's session changes what a name
-// in a body names, and no role but the owner calls one with the owner's rights.
 var priorityMembersKeepingFunctions = []string{
 	"issues_priority_members_delete()",
 	"issues_priority_members_fields()",
@@ -39,32 +32,16 @@ var priorityMembersKeepingFunctions = []string{
 	"priority_tuples_priority_members_recompute()",
 }
 
-// keepingFunctionSearchPath is the one setting each keeping function carries, as proconfig
-// stores it. pg_temp is last because a path that leaves it out has PostgreSQL search the caller's
-// temporary schema first for type names, where a caller's own domain would run its check as the
-// owner.
 const keepingFunctionSearchPath = "search_path=pg_catalog, public, pg_temp"
 
-// plpgsqlNoise is what a function body holds that names nothing it runs: a line comment, a block
-// comment and a string literal, which keepingFunctionText blanks before it reads the body's
-// calls and tables.
 var plpgsqlNoise = regexp.MustCompile(`(?s)--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'`)
 
-// keepingFunctionCall is a call in a body: a name, qualified by public or by nothing, before an
-// opening parenthesis. A name another schema qualifies (pg_catalog.hashtext) is not one.
 var keepingFunctionCall = regexp.MustCompile(`(?i)(?:^|[^\w.$])(?:public\s*\.\s*)?([a-z_][a-z0-9_$]*)\s*\(`)
 
-// keepingFunctionWrite is a statement of a body that writes priority_members.
 var keepingFunctionWrite = regexp.MustCompile(`(?i)\b(?:insert\s+into|update|delete\s+from)\s+(?:public\s*\.\s*)?priority_members\b`)
 
-// keepingFunctionRelation is a relation a body reads or writes after from, join, update or into,
-// with the dot that follows a schema's name where the name is a schema's.
 var keepingFunctionRelation = regexp.MustCompile(`(?i)\b(?:from|join|update|into)\s+([a-z_][a-z0-9_$]*)(\s*\.)?`)
 
-// schemaFunction is one function of the public schema as the inventory reads it: its name, its
-// signature as regprocedure prints it, its body with plpgsqlNoise blanked, whether it runs as its
-// owner (prosecdef), its settings (proconfig) and whether its ACL, or the default one where it
-// holds none, grants EXECUTE to PUBLIC.
 type schemaFunction struct {
 	name, signature, body string
 	definer               bool
@@ -145,7 +122,6 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 		t.Fatalf("read the triggers on issues and priority_tuples: %v", err)
 	}
 
-	// reached is every function of the schema name's bodies call, to every depth, name included.
 	reached := func(name string) []string {
 		seen := map[string]bool{name: true}
 		for next := []string{name}; len(next) > 0; {
@@ -213,7 +189,6 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 		}
 	}
 
-	// ownerRun names, by a word of its own, each function of the schema that runs as its owner.
 	type ownerRun struct {
 		signature string
 		named     *regexp.Regexp
@@ -315,7 +290,6 @@ func TestThePriorityMembersCarryTheirMemberIssuesProject(t *testing.T) {
 	deepRoot := seedPriorityIssue(t, handler, "OPEN", "Visible issue that states the priority two levels up", "todo", "", states)
 	hushMiddle := seedPriorityIssue(t, handler, "HUSH", "Hidden middle issue", "todo", deepRoot, nil)
 	deepLeaf := seedPriorityIssue(t, handler, "OPEN", "Visible leaf below the hidden middle issue", "todo", hushMiddle, nil)
-	// Written last of OPEN's issues, so its number is free in HUSH when it moves there.
 	openRoot := seedPriorityIssue(t, handler, "OPEN", "Visible issue that states the priority above a hidden child", "todo", "", states)
 	hushLeaf := seedPriorityIssue(t, handler, "HUSH", "Hidden child of the visible issue", "todo", openRoot, nil)
 

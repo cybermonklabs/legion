@@ -44,7 +44,6 @@ func ExpectedWork(raw RawRows, members []Member, now time.Time) Work {
 		if state != prioritystore.StateLive {
 			continue
 		}
-		// Every status at 0, as the read answers a priority nothing advances.
 		byStatus := make(map[string]int, len(model.IssueStatuses))
 		for _, status := range model.IssueStatuses {
 			byStatus[status] = 0
@@ -185,32 +184,16 @@ func CheckReadCounts(body []byte, v2, summary bool, want Work) error {
 // writes runs on the small fixture, the corpus and a copy alike. Paired writes share a target, so
 // the second reverses the first. Every issue is open and of a public project.
 type WriteTargets struct {
-	// Unplaced is an issue in flight that advances no live priority and has no child: a parent
-	// set moves it under Member, and a parent cleared moves it back.
-	Unplaced string
-	// Member is an open, unclaimed member issue in progress, of the fewest descendants: the
-	// status, close, reopen, claim, release, ask and comment writes are made on it.
-	Member string
-	// Moving is a member subtree of Priority, and NewParent the issue it moves under, which
-	// carries a live priority Moving does not, so the move changes membership without a cycle or
-	// a chain past refs.IssueDepthCap.
-	Moving, NewParent string
-	// Subtree is the largest subtree that advances no live priority: an advance states Priority
-	// on it and a retract takes it back.
-	Subtree string
-	// Project is Member's project, which the creates write in.
-	Project string
-	// ProjectMove is a member issue other than Member, and OtherProject a public project where
-	// its number is free: the move to another project, made in SQL since no route makes one.
+	Unplaced                  string
+	Member                    string
+	Moving, NewParent         string
+	Subtree                   string
+	Project                   string
 	ProjectMove, OtherProject string
-	// Priority is the live priority of the most members.
-	Priority string
-	// ChainRoot is the root of the longest chain that does not state every live priority, and
-	// ChainDepth its links; ChainAdvances are its own live priorities and one more, which a
-	// relation stated at the root spreads down the whole chain.
-	ChainRoot     string
-	ChainDepth    int
-	ChainAdvances []string
+	Priority                  string
+	ChainRoot                 string
+	ChainDepth                int
+	ChainAdvances             []string
 }
 
 // PickWriteTargets finds the write targets in raw and members, the rows ExpectedMembers computes
@@ -256,7 +239,6 @@ func PickWriteTargets(t testing.TB, q store.Queryer, raw RawRows, members []Memb
 			target.Priority = id
 		}
 	}
-	// Walk from each issue to its root once to count descendants and measure each subtree.
 	depth, height, descendants := map[string]int{}, map[string]int{}, map[string]int{}
 	numbers := make(map[string]map[int]bool)
 	for _, key := range keys {
@@ -287,7 +269,6 @@ func PickWriteTargets(t testing.TB, q store.Queryer, raw RawRows, members []Memb
 			}
 		}
 	}
-	// Membership on the root is all own; keep those relations and name one more live priority.
 	for _, id := range liveIDs {
 		if _, held := liveByIssue[target.ChainRoot][id]; held {
 			target.ChainAdvances = append(target.ChainAdvances, id)
@@ -299,7 +280,6 @@ func PickWriteTargets(t testing.TB, q store.Queryer, raw RawRows, members []Memb
 			break
 		}
 	}
-	// Root or child, the same public member can exercise changes to its copied facts.
 	for _, key := range keys {
 		i := raw.Issues[key]
 		if public[i.Project] && len(liveByIssue[key]) > 0 && i.Status == "in_progress" && i.ClosedAt == nil && i.ClaimedBy == nil && depth[key] < refs.IssueDepthCap &&
@@ -329,7 +309,6 @@ func PickWriteTargets(t testing.TB, q store.Queryer, raw RawRows, members []Memb
 			}
 		}
 	}
-	// The parent set first adds a leaf under Member. Include that link in each affected height.
 	for above, n := raw.Issues[target.Member], 1; above.Key != ""; n++ {
 		height[above.Key] = max(height[above.Key], n)
 		if above.Parent == nil {
@@ -337,8 +316,6 @@ func PickWriteTargets(t testing.TB, q store.Queryer, raw RawRows, members []Memb
 		}
 		above = raw.Issues[*above.Parent]
 	}
-	// Prefer the largest eligible subtree of the largest live priority. A target below it
-	// is a cycle, and a target that carries no different priority would not test a move.
 	for _, key := range keys {
 		issue := raw.Issues[key]
 		if !public[issue.Project] || issue.ClosedAt != nil || key == target.ChainRoot || descendants[key] <= descendants[target.Moving] {

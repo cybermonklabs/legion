@@ -1,13 +1,13 @@
-import { spawnSync } from "node:child_process"
 import { readFileSync, readlinkSync, unwatchFile, watchFile } from "node:fs"
 import { access, mkdir, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import { PS_OPTIONS, processExists, processStarted } from "../session-identity"
+import { processExists, processReads } from "../session-identity"
 import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
 import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
+import { type PsOutcome, processStarted, psLater, psNow } from "./codex-process-reads"
 import { threadIdShape } from "./codex-thread-id"
 
 export const CodexSessionRecord = z.object({
@@ -330,7 +330,7 @@ export async function markSessionEnded(
 
 export function watchRecord(
   file: string,
-  pid: number,
+  started: Promise<string | undefined>,
   ended: (sessionId: string) => Promise<boolean>,
   changed: (record: CodexSessionRecord, ended: boolean) => void,
   intervalMs: number,
@@ -338,7 +338,7 @@ export function watchRecord(
   const look = (): void => {
     void readCodexSessionRecord(file)
       .then(async (record) => {
-        if (record === undefined || !recordOfProcess(record, pid)) return
+        if (record === undefined || !recordOfProcess(record, await started)) return
         changed(record, await ended(record.session_id))
       })
       .catch(() => undefined)
@@ -432,14 +432,22 @@ function procParent(pid: number): number | undefined {
   }
 }
 
-export function recordOfProcess(record: CodexSessionRecord, pid: number): boolean {
-  const started = processStarted(pid)
+export function recordOfProcess(record: CodexSessionRecord, started: string | undefined): boolean {
   return record.codex_started !== null && started !== undefined && record.codex_started === started
 }
 
-export function sharedAppServer(pid: number): boolean {
-  const argv = commandLine(pid)
-  return argv !== undefined && namesSharedAppServer(argv)
+export function sharedAppServer(
+  pid: number,
+  psTimeoutMs?: number,
+  why: (failure: string) => void = () => {},
+): boolean | undefined {
+  const args = commandLine(pid, psTimeoutMs, why)
+  return args === undefined ? undefined : namesSharedAppServer(args)
+}
+
+export async function sharedAppServerLater(pid: number): Promise<boolean> {
+  const args = await commandLineLater(pid)
+  return args !== undefined && namesSharedAppServer(args)
 }
 
 export function sharedAppServerExit(
@@ -451,18 +459,42 @@ export function sharedAppServerExit(
   if (now === undefined || now.startsWith("ps:") !== started.startsWith("ps:"))
     return noSuchProcess(pid) ? "exited" : "unknown"
   if (now !== started) return "exited"
-  const argv = commandLine(pid)
-  if (argv === undefined) return noSuchProcess(pid) ? "exited" : "unknown"
-  return namesSharedAppServer(argv) ? "running" : "exited"
+  const args = commandLine(pid)
+  if (args === undefined) return noSuchProcess(pid) ? "exited" : "unknown"
+  return namesSharedAppServer(args) ? "running" : "exited"
 }
 
-function commandLine(pid: number): string[] | undefined {
+type ProcessArguments = { readonly argv: readonly string[] } | { readonly line: string }
+
+function commandLine(
+  pid: number,
+  psTimeoutMs?: number,
+  why: (failure: string) => void = () => {},
+): ProcessArguments | undefined {
+  const argv = procArguments(pid)
+  return argv !== undefined ? { argv } : psLine(psNow("args", pid, psTimeoutMs), why)
+}
+
+async function commandLineLater(pid: number): Promise<ProcessArguments | undefined> {
+  const argv = procArguments(pid)
+  return argv !== undefined ? { argv } : psLine(await psLater("args", pid))
+}
+
+function procArguments(pid: number): string[] | undefined {
   try {
-    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
+    return readFileSync(`${processReads.proc}/${pid}/cmdline`, "utf8").split("\0")
   } catch {
-    const ps = spawnSync("ps", ["-o", "args=", "-p", String(pid)], PS_OPTIONS)
-    return ps.status === 0 ? ps.stdout.trim().split(/\s+/) : undefined
+    return undefined
   }
+}
+
+function psLine(
+  outcome: PsOutcome,
+  why: (failure: string) => void = () => {},
+): ProcessArguments | undefined {
+  if ("stdout" in outcome) return { line: outcome.stdout }
+  why(outcome.failure)
+  return undefined
 }
 
 function noSuchProcess(pid: number): boolean {
@@ -476,8 +508,34 @@ function noSuchProcess(pid: number): boolean {
 
 const SHARED_SUBCOMMANDS = new Set(["agents", "app-server"])
 
-function namesSharedAppServer(argv: readonly string[]): boolean {
-  return SHARED_SUBCOMMANDS.has(codexSubcommand(argv.slice(1)) ?? "")
+function namesSharedAppServer(args: ProcessArguments): boolean {
+  return "argv" in args
+    ? SHARED_SUBCOMMANDS.has(codexSubcommand(args.argv.slice(1)) ?? "")
+    : lineNamesSharedAppServer(args.line)
+}
+
+export function lineNamesSharedAppServer(line: string): boolean {
+  const words = line.split(" ")
+  for (let index = 1; index < words.length; index++) {
+    const word = words[index] ?? ""
+    if (word === "--") return SHARED_SUBCOMMANDS.has(words[index + 1] ?? "")
+    if (!word.startsWith("-")) return SHARED_SUBCOMMANDS.has(word)
+    if (VALUE_OPTIONS.has(word)) {
+      for (let at = index + 2; at < words.length; at++) {
+        if (SHARED_SUBCOMMANDS.has(words[at] ?? "") && onlyOptionsAfter(words, at)) return true
+      }
+      return false
+    }
+  }
+  return false
+}
+
+function onlyOptionsAfter(words: readonly string[], at: number): boolean {
+  for (let later = at + 1; later < words.length; later++) {
+    if (!(words[later] ?? "").startsWith("-") && !(words[later - 1] ?? "").startsWith("-"))
+      return false
+  }
+  return true
 }
 
 const VALUE_OPTIONS = new Set([

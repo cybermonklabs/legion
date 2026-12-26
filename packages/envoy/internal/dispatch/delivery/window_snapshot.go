@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 func everyProject(string, bool) bool { return true }
@@ -180,6 +182,7 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 	if r := read.Repository; r != nil {
 		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks, in.Rules = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks, r.Rules
 		in.Private = r.Private
+		in.GitHubReadinessCompleteAt = r.GitHubReadinessCompleteAt
 		if read.ApprovalCheck.CheckMode(r.RequiredChecks) {
 			check = read.ApprovalCheck
 		}
@@ -227,9 +230,13 @@ func windowIssueKey(p WindowPullRequest) string {
 }
 
 func dispatchClaimKey(body string) string {
-	for line := range strings.SplitSeq(body, "\n") {
+	return dispatchClaimKeyOf(strings.SplitSeq(body, "\n"))
+}
+
+func dispatchClaimKeyOf(lines iter.Seq[string]) string {
+	for line := range lines {
 		key, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "Dispatch: ")
-		if ok && key != "" && len(key) <= 21 && issueKeyCandidate.FindString(key) == key {
+		if ok && len(key) <= 21 && prtext.IsKey(key) {
 			return key
 		}
 	}
@@ -239,6 +246,7 @@ func dispatchClaimKey(body string) string {
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{
 		Number: p.Head.Number, Head: p.Head.HeadSHA, StoredHeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef,
+		CrossRepository: p.cross != nil && *p.cross,
 	}
 	if p.SelectedLayer {
 		pr.HeadRef = p.Head.HeadRef
@@ -264,6 +272,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.CheckRuns = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.CheckRuns
 	pr.StatusContexts, pr.EventCIEvidence = f.StatusContexts, f.EventCIEvidence
 	pr.Labels = f.Labels
+	pr.GitHubReadiness = f.GitHubReadiness
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
 	}

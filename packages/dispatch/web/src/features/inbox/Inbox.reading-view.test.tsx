@@ -73,6 +73,94 @@ beforeAll(async () => {
 const mocks = installInboxApiMocks();
 
 test.each(["page", "drawer"])(
+  "the Inbox %s batches a changed row's issue summaries",
+  async (layout) => {
+    const ask = inboxIssue("ask-a", "CORE-1", "Original question");
+    const keys = Array.from({ length: 16 }, (_, index) => `CORE-${index + 2}`);
+    const changed = { ...ask, question: `Read ${keys.join(" ")}` };
+    const getInbox = spyOn(api, "getInbox")
+      .mockResolvedValueOnce([ask])
+      .mockResolvedValue([changed]);
+    const getAsk = mockAskReads([ask]);
+    const getIssue = mockIssueReads();
+    const getSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+      documents: [],
+      key,
+      project: "CORE",
+      status: "in_progress",
+      title: `Issue ${key}`,
+    }));
+    const getBatches = spyOn(api, "getReferenceReads");
+    const { queryClient, unmount } = renderInbox("/", { pane: layout === "page" });
+    try {
+      await waitFor(() => expect(shortRow(ask.id)).toHaveTextContent("Original question"));
+      await act(async () =>
+        queryClient.refetchQueries({ exact: true, queryKey: inboxQuery().queryKey })
+      );
+      const read = keys.map((key) => `/api/v1/issues/${key}/summary`);
+      await waitFor(() =>
+        expect(
+          keys.every(
+            (key) => queryClient.getQueryState(["issue-summary", key])?.status === "success"
+          )
+        ).toBe(true)
+      );
+      const batches = getBatches.mock.calls
+        .map(([paths]) => paths.filter((path) => read.includes(path)))
+        .filter((paths) => paths.length > 0);
+      expect(batches).toEqual([read]);
+      expect(
+        shortRow(ask.id).querySelector('[data-dispatch-ref="dispatch://CORE-2"]')
+      ).not.toBeNull();
+    } finally {
+      unmount();
+      getBatches.mockRestore();
+      getSummary.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+test("a short Inbox row shares one plain projection between its control and preview title", async () => {
+  const ask = inboxIssue("ask-a", "CORE-1", "Compare with CORE-2");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+  const getAsk = mockAskReads([ask]);
+  const getIssue = mockIssueReads();
+  const getSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "CORE-2",
+    project: "CORE",
+    status: "in_progress",
+    title: "The other issue",
+  });
+  const { queryClient, unmount } = renderInbox();
+  try {
+    const preview = await waitFor(() => {
+      const value = shortRow(ask.id).querySelector("[data-markdown-preview]");
+      expect(value).toHaveAttribute("title", "Compare with CORE-2");
+      expect(shortRow(ask.id).querySelector("input")?.getAttribute("aria-label")).toContain(
+        "Compare with CORE-2"
+      );
+      return value;
+    });
+    await waitFor(() =>
+      expect(preview?.querySelector('[data-dispatch-ref="dispatch://CORE-2"]')).not.toBeNull()
+    );
+    const summary = queryClient.getQueryCache().find({ queryKey: ["issue-summary", "CORE-2"] });
+    expect(getSummary).toHaveBeenCalledWith("CORE-2");
+    expect(summary?.getObserversCount()).toBe(3);
+  } finally {
+    unmount();
+    getSummary.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test.each(["page", "drawer"])(
   "the Inbox %s only renders the ask a refetch changes and reorders",
   async (layout) => {
     const [first, second, moved] = [
@@ -852,7 +940,7 @@ test("at 390 px the bar's Dismiss of the open row lands on the next row's view's
 });
 
 test.each([false, true])(
-  "the bar's Snooze of the open row lands on the next row's view's scroller once the write lands, never in the hidden list (phone: %s)",
+  "the bar's Snooze of the open row lands on the next row's view's scroller once the write lands, never in the hidden list (phone: %j)",
   async (phone) => {
     const user = userEvent.setup();
     const restoreViewport = phone ? phoneViewport() : movableReadingPaneWidth(1024).restore;

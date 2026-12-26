@@ -206,8 +206,8 @@ func versionOverWork(t *testing.T, draw *rand.Rand) {
 			t.Fatalf("task %s held implementation work and holds %+v after the version taken, want %+v as it stood", task.id, now, work)
 		}
 	}
-	for _, kind := range []record.OutboxKind{record.OutboxKindTaskPullRequestsClose, record.OutboxKindTaskCopyRemove} {
-		if queued := issueOutboxOf(t, pool, root.Key, string(kind)); len(queued) != 0 {
+	for _, kind := range []string{"task_pull_requests_close", "task_copy_remove"} {
+		if queued := issueOutboxOf(t, pool, root.Key, kind); len(queued) != 0 {
 			t.Fatalf("the version taken queued %d rows of %s, want none", len(queued), kind)
 		}
 	}

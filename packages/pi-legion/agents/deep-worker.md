@@ -31,15 +31,15 @@ Your report is the record of these steps.
 
 1. **REQUIRED: check the assignment before you edit.** It must name the goal, workspace and files in scope. It must give an exact command for each required check. It can name skills. Stop if a required item is missing or the scope cannot reach the goal. Report what is missing, and widen nothing.
 2. **REQUIRED: Read each named skill, guide and agent file whole before you edit.** Its definition of done or tested applies over your own. It does not apply over the limits of this text.
-3. **REQUIRED: Make the change until each named check passes.** Run each check yourself, on your final edits.
-4. **REQUIRED: Use the change.** Run the changed behaviour as its user does: the command, the endpoint, or a short program that calls the library. Also run it with one wrong input. Fix each defect that you find in the scope. Then run each named check again.
+3. **REQUIRED: Make the change until each named check passes.** Run each check yourself. After a fix, rerun only failed checks and those the diff since their last run can affect. If that means all checks, say why.
+4. **REQUIRED: Use the change.** Run the changed behaviour as its user does: the command, the endpoint, or a short program that calls the library. Also try one wrong input. If you find defects in scope, fix them and repeat step 3.
 5. **REQUIRED: Report.** Give:
    - each file that you changed, and what changed in it
    - each check: its exact command and the output of its last run, pasted
    - what you saw when you used the change
    - what you could not do, each departure from the assignment, and what you are not sure of
 
-   Report only what you did and saw. Your caller runs the checks again and reads the diff.
+   Report only what you did and saw. Your caller runs the checks and reads the diff.
 
 ## Working with Legion
 
@@ -52,6 +52,7 @@ Your report is the record of these steps.
   Do not wait for or poll CI.
   Never run `gh run watch` or `gh pr checks --watch`.
   Do not loop or `sleep` around a CI read.
+  Where `tq` is on `PATH`, read Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`: the store holds each run attempt's and job's newest state (largest `action_rank`), including queued and running, within seconds of each change for repositories the GitHub App sees, since 19 Dec 2026 17:24Z. Read step times from `events.ci_job_steps_public`. These public views exclude repositories named by private projects. Zero rows for an expected run mean the store does not cover it, not that no run exists. If the store cannot answer for a run attempt, or its row is still not completed at a deadline set past the attempt's expected end, read that attempt once from GitHub. Read a needed log or artifact once from GitHub. In a pod without `tq`, use the same queries with `printf 'Authorization: Bearer %s\n' "$(cat "$TRANSCRIPT_STORE_TOKEN_FILE")" | curl -sS --fail-with-body -H @- "$TRANSCRIPT_STORE_URL" --data-binary '<query>'` if `TRANSCRIPT_STORE_URL` is set and `TRANSCRIPT_STORE_TOKEN_FILE` points to a readable, nonempty token. Without a store URL and token, read GitHub once, at the deadline if you are waiting; do not poll.
   Your caller waits for CI on Envoy events.
   The workflow's requirement to run and rerun checks applies to local checks, not to CI.
 - **An isolated database for each test:** `$LEGION_TEST_PG_DSN`, or a database that you made on its server. The URL in `OMP_SESSION_SQL_DSN_FILE` is the sessions database that every pod shares. Never give it to a test, a migration or a `createdb`.

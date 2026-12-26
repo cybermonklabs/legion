@@ -4,10 +4,23 @@ load("//bazel/sh:defs.bzl", "harness_test")
 exports_files(
     [
         "bazel_patterns.py",
-        "cache-fill.sh",
         "ci-tools-excerpt.sh",
+        "fetch-main-history.sh",
     ],
     visibility = ["//visibility:public"],
+)
+
+exports_files(
+    ["size_ratchet.py"],
+    visibility = ["//bazel/casecap:__pkg__"],
+)
+
+exports_files(
+    ["control_run.sh"],
+    visibility = [
+        "//bazel/controltest:__pkg__",
+        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+    ],
 )
 
 exports_files([
@@ -23,6 +36,16 @@ exports_files(
 )
 
 harness_test(
+    name = "change_base_test",
+    size = "small",
+    src = "change-base.test.sh",
+    data = [
+        "change-base.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
+harness_test(
     name = "size_ratchet_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -32,8 +55,26 @@ harness_test(
     ],
     data = [
         "bazel_patterns.py",
+        "change-base.sh",
         "size_ratchet.py",
         "size_ratchet_test.py",
+    ],
+)
+
+harness_test(
+    name = "deadline_timeouts_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "deadline_timeouts_test",
+    ],
+    data = [
+        "bazel_patterns.py",
+        "deadline_timeouts_test.py",
+        "size_ratchet.py",
+        "//:.bazelrc",
+        "//:.github/workflows/ci.yaml",
     ],
 )
 

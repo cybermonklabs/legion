@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The checks settlement (`notifications.github.{owner}.{repo}.pr.{number}.checks`) can carry
+  `repository_id` and `repository_node_id`: GitHub's numeric id of the repository, in decimal
+  digits, and its GraphQL node id, as the webhook deliveries that changed the listener's record of
+  the head named them. A renamed repository keeps both ids, and a repository made later under the
+  old name has its own, so a consumer tells two repositories of one name apart by the ids. Each is
+  left out where no such delivery named it, and a consumer that does not read them decides as
+  before. `fixtures/checks-settlement/repository-ids.json` holds a settlement with both.
+time: 2026-12-24T17:50:00Z
+custom:
+    Issue: INFRA-979

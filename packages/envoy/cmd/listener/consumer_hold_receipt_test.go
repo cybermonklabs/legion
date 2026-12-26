@@ -29,7 +29,7 @@ const (
 func owedFrame(role, sender, holder, key string, asks bool) (contracts.Envelope, natsgo.Header, string) {
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+key)
 	item.SourceSession = sender
-	msgID := bus.ForwardMsgID(item.DedupeKey, contracts.LegacyAgentSubject(holder))
+	msgID := bus.KeyedMsgID(item, contracts.LegacyAgentSubject(holder))
 	header := natsgo.Header{}
 	header.Set(natsgo.MsgIdHdr, msgID)
 	id := ""

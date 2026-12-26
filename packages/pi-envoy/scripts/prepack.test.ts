@@ -157,6 +157,7 @@ describe("the dispatch CLI the package ships", () => {
       try {
         const partition = readdirSync(staged).sort();
         expect(partition.length).toBeGreaterThan(0);
+        expect(partition).toContain("dispatch-decision-support");
         for (const directory of packed.omp.skills) {
           const shipped = path.join(unpacked, directory);
           expect(readdirSync(shipped).sort()).toEqual(partition);

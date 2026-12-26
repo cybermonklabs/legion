@@ -660,10 +660,6 @@ func TestStandardLogCutsSplitsAndMasksALibrarysLine(t *testing.T) {
 	}
 }
 
-// BenchmarkWriter is the mask's cost for one line of the shape the broker writes most, a call
-// line of the airlock's proxy port with twelve fields: with no placeholder, with one in its path,
-// with a quotation mark in its path, which the JSON handler writes as \", as it writes every
-// quoted error, and with a control byte, which it writes as a \u escape.
 func BenchmarkWriter(b *testing.B) {
 	for _, c := range []struct{ name, path string }{
 		{"a clean call line", "/v1/things"},

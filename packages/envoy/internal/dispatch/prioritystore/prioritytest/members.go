@@ -51,7 +51,6 @@ type RawRows struct {
 	advances       []advanceTuple
 }
 
-// advanceTuple is one assertion or retraction of the `advances` log.
 type advanceTuple struct {
 	issue, priority string
 	seq             int64
@@ -99,8 +98,6 @@ func ReadRawRows(t testing.TB, q store.Queryer) RawRows {
 	return raw
 }
 
-// eachRow scans each row query answers into scans and then calls keep, and stops t naming the
-// table name on a failed read.
 func eachRow(t testing.TB, q store.Queryer, name, query string, scans []any, keep func()) {
 	t.Helper()
 	rows, err := q.Query(t.Context(), query)
@@ -193,7 +190,6 @@ func ExpectedMembers(raw RawRows) []Member {
 	return members
 }
 
-// sortMembers orders rows by (priority_id, issue_key), as the census orders them.
 func sortMembers(members []Member) {
 	slices.SortFunc(members, func(a, b Member) int {
 		return cmp.Or(cmp.Compare(a.PriorityID, b.PriorityID), cmp.Compare(a.IssueKey, b.IssueKey))
@@ -207,7 +203,6 @@ func CheckStoredMembers(t testing.TB, q store.Queryer) {
 	CheckMembers(t, q, ExpectedMembers(ReadRawRows(t, q)))
 }
 
-// reportedMembers is how many differing rows CheckMembers names before it counts the rest.
 const reportedMembers = 10
 
 // CheckMembers holds every row of public.priority_members, read through q, to expected: each
@@ -266,8 +261,6 @@ func CheckMembers(t testing.TB, q store.Queryer, expected []Member) {
 		len(stored), len(expected), len(faults), strings.Join(shown, "\n"))
 }
 
-// storedMember is one row of priority_members as the table stores it, each value the table may
-// hold null a pointer.
 type storedMember struct {
 	priorityID, issueKey string
 	own, inherited       bool
@@ -289,7 +282,6 @@ func (m storedMember) String() string {
 		pointerText(m.rank), timeText(m.createdAt))
 }
 
-// pointerText is what p points to, and null for nil.
 func pointerText[T any](p *T) string {
 	if p == nil {
 		return "null"
@@ -297,7 +289,6 @@ func pointerText[T any](p *T) string {
 	return fmt.Sprint(*p)
 }
 
-// timeText is at in UTC, so one instant read in two time zones prints one text, and null for nil.
 func timeText(at *time.Time) string {
 	if at == nil {
 		return "null"

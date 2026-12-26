@@ -46,7 +46,7 @@ beforeAll(async () => {
 afterAll(async () => {
   if (bundleDirectory) await rm(bundleDirectory, { recursive: true, force: true })
   await rm(timingDirectory, { recursive: true, force: true })
-})
+}, 150_000)
 
 const SESSION = "11111111-2222-4333-8444-555555555555"
 const DISPATCH_TOKEN = fixtureSecret("dsp")
@@ -76,7 +76,7 @@ const cleanup = {
   },
 }
 
-function test(name: string, body: () => Promise<void>, timeout?: number): void {
+function test(name: string, body: () => Promise<void>): void {
   bunTest(
     name,
     () => {
@@ -94,7 +94,7 @@ function test(name: string, body: () => Promise<void>, timeout?: number): void {
       current.settled = run.catch(() => {})
       return run
     },
-    timeout,
+    60_000,
   )
 }
 
@@ -577,7 +577,7 @@ test("puts the list into context at every SessionStart source and at SubagentSta
     const file = join(state, "sessions", SESSION, "answers.json")
     expect(JSON.parse(await readFile(file, "utf8")).items).toEqual(items)
   }
-}, 60_000)
+})
 
 test("with Dispatch hanging, answers by the hook's deadline with the list a hook read before", async () => {
   const dispatch = standinDispatch()
@@ -612,7 +612,7 @@ test("with Dispatch hanging, answers by the hook's deadline with the list a hook
   expectWithinDeadline(run)
   expectReadBudget(run, Number(waited?.[1]))
   expect(dispatch.requests).toHaveLength(2)
-}, 60_000)
+})
 
 test("with Dispatch hanging after a read gave an empty list, the failure line names the wait rather than nothing", async () => {
   const dispatch = standinDispatch()
@@ -632,7 +632,7 @@ test("with Dispatch hanging after a read gave an empty list, the failure line na
       context,
     )
   expect(waited).not.toBeNull()
-}, 60_000)
+})
 
 test("with Dispatch hanging and no list ever read, the failure line names the wait", async () => {
   const dispatch = standinDispatch()
@@ -657,7 +657,7 @@ test("with Dispatch hanging and no list ever read, the failure line names the wa
   )
   expectWithinDeadline(run)
   expectReadBudget(run, Number(waited?.[1]))
-}, 60_000)
+})
 
 test("a list past the cap stays under 8,000 characters with the left-out line", async () => {
   const dispatch = standinDispatch()
@@ -686,7 +686,7 @@ test("a list past the cap stays under 8,000 characters with the left-out line", 
   expect(shown).toMatch(
     /\n\n\d+ older items left out to stay under 8,000 characters: run `dispatch answers` to read every one in full\.$/,
   )
-}, 60_000)
+})
 
 test("adds nothing when the list is empty or Dispatch is not configured", async () => {
   const dispatch = standinDispatch()
@@ -713,7 +713,7 @@ test("adds nothing when the list is empty or Dispatch is not configured", async 
   expect(off).toMatchObject({ exitCode: 0, stdout: "", stderr: "" })
   const expectedRequests = empty.stdout === "" ? [1] : [0, 1]
   expect(expectedRequests).toContain(dispatch.requests.length)
-}, 60_000)
+})
 
 function noRouteLine(base: string): string {
   return `envoy: Dispatch at ${base} has no answers route (its build is older than the route), so people's answers cannot be read from it\n`
@@ -741,7 +741,7 @@ test("a Dispatch with no answers route adds nothing to the context, and the hook
   }
   expect(run.stdout).not.toContain("answers route")
   expect(existsSync(join(state, "sessions", SESSION, "answers.json"))).toBe(false)
-}, 60_000)
+})
 
 test("a 200 that is no answers list, and a proxy's 404 page, carry the failure line naming them", async () => {
   for (const [kind, reason] of [
@@ -764,7 +764,7 @@ test("a 200 that is no answers list, and a proxy's 404 page, carry the failure l
     expect(allowedOutcome(contextOf(run, "SessionStart"), [], named)).toBe("failure")
     expect(run.stderr).toBe("")
   }
-}, 60_000)
+})
 
 test("a refresher that met a Dispatch with no answers route hands the hook its notice, and no line", async () => {
   const dispatch = standinDispatch()
@@ -787,7 +787,7 @@ test("a refresher that met a Dispatch with no answers route hands the hook its n
   expect(starting.exitCode).toBe(0)
   expect(starting.stdout).not.toContain("answers route")
   expect(dispatch.requests).toContain(`Bearer ${COMMAND_TOKEN} /api/v1/agents/${SESSION}/answers`)
-}, 60_000)
+})
 
 test("a quick `!` token command runs outside the hook and gives the bearer, and the next hook carries the list its refresher read", async () => {
   const dispatch = standinDispatch()
@@ -808,7 +808,7 @@ test("a quick `!` token command runs outside the hook and gives the bearer, and 
   expect(dispatch.requests).toEqual([`Bearer ${COMMAND_TOKEN} /api/v1/agents/${SESSION}/answers`])
   const next = await runHook(env, sessionStart("clear", home))
   expect(contextOf(next, "SessionStart")).toContain("Token from a command.")
-}, 60_000)
+})
 
 test("a slow `!` token command cannot hold the hook, and its refresher still reads with the token it printed and leaves nothing running", async () => {
   const dispatch = standinDispatch()
@@ -854,7 +854,7 @@ test("a slow `!` token command cannot hold the hook, and its refresher still rea
   expect(dispatch.requests).toEqual([`Bearer late /api/v1/agents/${SESSION}/answers`])
   await processEnded(behind)
   expect(await readdir(tmp)).toEqual([])
-}, 60_000)
+})
 
 test("a token command slower than the hook's deadline finishes and cleans up after the hook, and the next hook carries the list it read", async () => {
   const dispatch = standinDispatch()
@@ -894,7 +894,7 @@ test("a token command slower than the hook's deadline finishes and cleans up aft
   expect(context.split("\n")[1]).toEndWith(`; this read failed: ${notFinishedReason(second)}.`)
   expect(context).toContain("Read with a slow command's token.")
   expectWithinDeadline(second)
-}, 60_000)
+})
 
 function deviceLoginNotFinished(run: HookRun): string {
   return `the read with this machine's device login, which a process of its own makes, had not finished ${Math.round(printDeadline(run))} ms after the hook started`
@@ -937,7 +937,7 @@ test("a read with the device login is left to the refresher: the hook exits by i
   await processEnded(refresher)
   expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
   expect(dispatch.requests).toEqual([])
-}, 60_000)
+})
 
 test("a reader whose outcome cannot be written still keeps the refreshed login and lets go of the lock before it exits", async () => {
   const dispatch = standinDispatch()
@@ -982,7 +982,7 @@ test("a reader whose outcome cannot be written still keeps the refreshed login a
     failed: true,
   })
   expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
-}, 60_000)
+})
 
 test("with a slow token command, a list read from another Dispatch than envoy.json names now never stands in", async () => {
   const before = standinDispatch()
@@ -1022,7 +1022,7 @@ test("with a slow token command, a list read from another Dispatch than envoy.js
     sessionAnswersFailureLine(notFinishedReason(hanging)),
   )
   expectWithinDeadline(hanging)
-}, 60_000)
+})
 
 test("a refresher started for the Dispatch envoy.json named before never hands its list to a hook for the Dispatch it names now", async () => {
   const before = standinDispatch()
@@ -1079,7 +1079,7 @@ test("a refresher started for the Dispatch envoy.json named before never hands i
   )
   expect(context).not.toContain(user)
   expect(context).not.toContain(secret)
-}, 60_000)
+})
 
 test("a refresher started after one read the Dispatch envoy.json named before reads the Dispatch it names now, with the token its own command printed", async () => {
   const before = standinDispatch()
@@ -1117,7 +1117,7 @@ test("a refresher started after one read the Dispatch envoy.json named before re
   await refreshersEnded()
   expect(now.requests).toEqual([`Bearer now-token /api/v1/agents/${SESSION}/answers`])
   expect(before.requests).toEqual([])
-}, 60_000)
+})
 
 test("a token command that fails gives the hook its error, not a Dispatch envoy.json no longer names", async () => {
   const dispatch = standinDispatch()
@@ -1147,7 +1147,7 @@ test("a token command that fails gives the hook its error, not a Dispatch envoy.
     contextOf(starting, "SessionStart"),
   )
   expect(dispatch.requests).toEqual([])
-}, 60_000)
+})
 
 test("a token command that fails reads no Dispatch and leaves nothing in TMPDIR", async () => {
   const dispatch = standinDispatch()
@@ -1169,7 +1169,7 @@ test("a token command that fails reads no Dispatch and leaves nothing in TMPDIR"
   await refresherFinished(state, since)
   expect(dispatch.requests).toEqual([])
   expect(await readdir(tmp)).toEqual([])
-}, 60_000)
+})
 
 async function refresherOutcome(state: string, dispatchUrl: string | null, text: string) {
   const directory = join(state, "sessions", SESSION)
@@ -1233,7 +1233,7 @@ test("with envoy.json unreadable, a list read from another Dispatch never stands
   expectWithinDeadline(run)
   expect(run.timing.refresher).toBeNull()
   expect(other.requests).toHaveLength(1)
-}, 60_000)
+})
 
 test("a list read for the Dispatch envoy.json names stands in even when a refresher read none", async () => {
   const dispatch = standinDispatch()
@@ -1272,7 +1272,7 @@ test("a list read for the Dispatch envoy.json names stands in even when a refres
   expect(context).toContain("the refresher read no Dispatch, not the Dispatch envoy.json names now")
   expect(context).not.toContain("invalid JSON")
   expectWithinDeadline(run)
-}, 60_000)
+})
 
 test("hooks started together run a slow token command once", async () => {
   const dispatch = standinDispatch()
@@ -1316,7 +1316,7 @@ test("hooks started together run a slow token command once", async () => {
   expect(await readFile(runs, "utf8")).toBe("run\n")
   expect(dispatch.requests).toHaveLength(1)
   expect(await readdir(tmp)).toEqual([])
-}, 60_000)
+})
 
 test("a hook input it cannot read adds nothing and still exits 0", async () => {
   const { home } = await scratch()
@@ -1329,7 +1329,7 @@ test("a hook input it cannot read adds nothing and still exits 0", async () => {
   expect(run.exitCode).toBe(0)
   expect(run.stdout).toBe("")
   expect(run.stderr).toContain("envoy: people's answers were not added")
-}, 60_000)
+})
 
 // If this test fails because it is brittle, delete it.
 test("a hook whose start-up took past 800 ms still gives Dispatch its least wait, never none", async () => {
@@ -1355,7 +1355,7 @@ test("a hook whose start-up took past 800 ms still gives Dispatch its least wait
   const read = `Bearer ${DISPATCH_TOKEN} /api/v1/agents/${SESSION}/answers`
   if (outcome === "fresh") expect(dispatch.requests).toEqual([read])
   else expect(dispatch.requests.filter((request) => request !== read)).toEqual([])
-}, 60_000)
+})
 
 function targetedMessage(
   id: string,

@@ -436,7 +436,7 @@ task_pull() {
 
 plan_refusal() {
   claim_session_text "$1" architect 2>/dev/null |
-    jq -R -c 'fromjson? | select(.type == "message" and .message.role == "toolResult") | .message.content[]? | .text? // empty | select(test("PLAN_REFUSED"))' 2>/dev/null |
+    jq -R -c 'fromjson? | objects | select(.type == "message" and .message.role == "toolResult") | .message.content[]? | .text? // empty | select(test("PLAN_REFUSED"))' 2>/dev/null |
     sort -u || true
 }
 
@@ -546,7 +546,7 @@ issue_done() { dispatch_get "issues/$1" | jq -e '.status == "done"' >/dev/null |
 
 
 every_launch_endpoint_checked() {
-  [ -n "$(jq -R -r 'fromjson? | select(.msg == "supervise: launched") | .incarnation' "$evidence/logs/daemon.log")" ] ||
+  [ -n "$(jq -R -r 'fromjson? | objects | select(.msg == "supervise: launched") | .incarnation' "$evidence/logs/daemon.log")" ] ||
     fail "the daemon's log names no launch, so the watcher's record proves nothing"
   timeout_hook=report_unchecked_launches
   until_true 60 "every launched pane to be endpoint-checked" no_unchecked_launches
@@ -609,6 +609,7 @@ proof_prerequisites() {
   fi
   github_apps_client_preamble=$dispatch_broker_client_preamble
   write_role_apps
+  bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
   read_app_logins
   realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
   route_proof_human_gh
@@ -660,11 +661,18 @@ proof_rig() {
 
   (cd "$release/packages/daemon" && env -u GOWORK go build -o "$work/legion" ./cmd/legion) >>"$evidence/logs/build.log" 2>&1 ||
     fail "the release's legion did not build; see $evidence/logs/build.log"
+  local -a legion_bins=("$work/legion")
+
+  if [ -d "$release/packages/daemon/cmd/legiond" ]; then
+    (cd "$release/packages/daemon" && env -u GOWORK go build -o "$work/legiond" ./cmd/legiond) >>"$evidence/logs/build.log" 2>&1 ||
+      fail "the release's legiond did not build; see $evidence/logs/build.log"
+    legion_bins+=("$work/legiond")
+  fi
   (cd "$release/packages/envoy" && env -u GOWORK go build -o "$work/envoy-listener" ./cmd/listener &&
     env -u GOWORK go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
     env -u GOWORK go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) >>"$evidence/logs/build.log" 2>&1 ||
     fail "the release's listener, Dispatch or fixturebuckets did not build; see $evidence/logs/build.log"
-  built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$release" "$work/legion" "$work/envoy-listener" "$work/envoy-dispatch") ||
+  built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$release" "${legion_bins[@]}" "$work/envoy-listener" "$work/envoy-dispatch") ||
     fail "lib/built-from.sh could not say what the run built from $release"
   while IFS= read -r line; do note "$line"; done <<<"$built"
   printf '%s\n' "release tree: $release" "release commit: $release_commit" "release tags: ${release_tags% }" "$built" >"$evidence/release.txt"

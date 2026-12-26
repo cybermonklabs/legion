@@ -411,7 +411,6 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 				t.Fatalf("GET %s answered %s, want 200", read.target, answer)
 			}
 		}
-		// The caller can read the response before its handler writes the observation.
 		for _, read := range reads {
 			line := server.requestLineOf(t, read.userAgent)
 			t.Logf("GET %s: its request line names route %s, status %s and commit %q; /healthz names commit %s", read.target, line["route"], line["status"], line["commit"], *built.Commit)

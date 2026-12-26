@@ -418,16 +418,10 @@ func readCorpusLargestProjects(t *testing.T, database *store.Store, n int) []str
 	return projects
 }
 
-// readCorpusAnswerFaults is every way body, the full read's answer or the summary's with no
-// project named, differs from what the corpus at multiple 1 was built to answer: a timing or a
-// comparison of a wrong answer shows nothing.
 func readCorpusAnswerFaults(body displaymodel.Priorities, summary bool) []string {
 	return readCorpusAnswerFaultsAt(body, summary, 1)
 }
 
-// readCorpusAnswerFaultsAt is readCorpusAnswerFaults over the corpus written at multiple
-// (writePrioritiesReadCorpus): each count of work multiple times the corpus's, the priorities and
-// the fault rows each answer lists as many as at multiple 1.
 func readCorpusAnswerFaultsAt(body displaymodel.Priorities, summary bool, multiple int) []string {
 	faults := []string{}
 	if want := multiple * readCorpusUnplaced; body.WorkUnderNoPriority.Count != want {
@@ -485,8 +479,6 @@ func readCorpusAnswerFaultsAt(body displaymodel.Priorities, summary bool, multip
 	return faults
 }
 
-// holdReadCorpusAnswer fails the test where body, form's answer with no project named, is not
-// what the corpus was built to answer (readCorpusAnswerFaults); who names the read that answered.
 func holdReadCorpusAnswer(t *testing.T, body displaymodel.Priorities, form prioritiesReadForm, who string) {
 	t.Helper()
 	if faults := readCorpusAnswerFaults(body, form.summary); len(faults) > 0 {

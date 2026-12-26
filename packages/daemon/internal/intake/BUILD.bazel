@@ -24,6 +24,7 @@ go_library(
         "facts.go",
         "fixed_names.go",
         "giveup.go",
+        "goal_check.go",
         "handoff.go",
         "kept.go",
         "label_setter.go",
@@ -46,7 +47,6 @@ go_library(
     deps = [
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/engine",
@@ -64,6 +64,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelock",
         "//packages/envoy/cicase",
+        "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
@@ -197,6 +198,7 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS + _SOURCE_WALK),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/intake/intake_test.tsv",
     data = _INTAKE_TEST_DATA,  # keep
     embed = [":intake"],
     env = {
@@ -218,8 +220,6 @@ go_test(
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
@@ -246,6 +246,8 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/listenerwire",
@@ -276,6 +278,7 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/intake/intake_check_states_test.tsv",
     data = _INTAKE_TEST_DATA + ["//packages/contracts:check_state_contract"],
     race = "on",
 )
@@ -374,4 +377,13 @@ filegroup(
         "testdata/dispatch/server-started.json",
     ],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# keep
+exports_files(
+    [
+        "consume.go",
+        "giveup.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )
