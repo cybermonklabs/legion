@@ -409,7 +409,7 @@ func TestAnEndFactAwaitsTheFinalOfALaunchSupersededAfterSampling(t *testing.T) {
 	engine.cfg.Clock = func() time.Time { return run.StartedAt.Add(time.Minute) }
 	var snapshot record.LaunchRead
 	sampled := false
-	engine.cfg.ReadTotals = func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals) {
+	engine.cfg.OpenTotals = testTotals(func(agents []claim.Token) (FactReads, FactPendingFinals) {
 		if sampled || !slices.Contains(agents, agent) {
 			t.Fatalf("fact sampler called again (%t) or missing its worker %s in %v", sampled, agent, agents)
 		}
@@ -430,7 +430,7 @@ func TestAnEndFactAwaitsTheFinalOfALaunchSupersededAfterSampling(t *testing.T) {
 			return records.KeepFinal(ctx, tx, launch(4), read(1, 3*time.Second), "")
 		})
 		return FactReads{launch(3): snapshot}, nil
-	}
+	})
 	got := complete(t, pool, engine, "superseded-final-end", intake.HandoffComplete{
 		Issue: issue, Generation: run.Ref.Generation(), Task: run.Ref.Task().String(), Role: run.Role, Claim: agent,
 		Entry: run.Entry.Entry, Commit: headOne, HandoffRecord: "implementation", HandoffVersion: 1,
