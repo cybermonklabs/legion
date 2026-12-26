@@ -58,7 +58,7 @@ func newScratchRepo(t *testing.T) *scratchRepo {
 		t.Fatal(err)
 	}
 	repo.git("init", "-q", "-b", "main", ".")
-	repo.write(tableFile, fixture(t, oldTableFixture))
+	repo.write(tableFile, nonBearerTableFixture(t, oldTableFixture))
 	repo.write(shapesFile, fixture(t, oldShapesFixture))
 	repo.write("going_paths.go", goingPathsFile)
 	repo.commit("the old layout")
@@ -72,6 +72,11 @@ func fixture(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return string(content)
+}
+
+func nonBearerTableFixture(t *testing.T, name string) string {
+	t.Helper()
+	return strings.ReplaceAll(fixture(t, name), ", authBearer,", ", authAny,")
 }
 
 func (r *scratchRepo) git(args ...string) string {
@@ -143,7 +148,7 @@ func (r *scratchRepo) moveMain() map[string][]byte {
 
 func (r *scratchRepo) moveTheRead() string {
 	r.t.Helper()
-	r.write(tableFile, fixture(r.t, "testdata/main_routes_table.go.txt"))
+	r.write(tableFile, nonBearerTableFixture(r.t, "testdata/main_routes_table.go.txt"))
 	r.write(shapesFile, fixture(r.t, "testdata/main_routes_shapes.go.txt"))
 	r.write(readClassesFile, fixture(r.t, "testdata/old_read_classes.go.txt"))
 	return r.commit("the read moves into read_classes.go")
@@ -627,7 +632,7 @@ func TestTheStepRefusesATreeItDidNotStart(t *testing.T) {
 
 func TestARowUnderAnotherConditionIsRefused(t *testing.T) {
 	t.Parallel()
-	table := fixture(t, oldTableFixture)
+	table := nonBearerTableFixture(t, oldTableFixture)
 	if _, err := splitOldLayout(oneFileTree{tableFile: table, shapesFile: fixture(t, oldShapesFixture), "going_paths.go": goingPathsFile}); err != nil {
 		t.Fatalf("the control failed: the frozen table does not split: %v", err)
 	}
@@ -670,7 +675,7 @@ func (t oneFileTree) filesNaming(word string) ([]string, error) {
 
 func TestAStatementInTheHooksBlockIsSharedCode(t *testing.T) {
 	t.Parallel()
-	table := fixture(t, oldTableFixture)
+	table := nonBearerTableFixture(t, oldTableFixture)
 	const hooks = "if s.deps.TestHooksEnabled {\n"
 	at := strings.Index(table, hooks)
 	if at < 0 {
@@ -931,12 +936,11 @@ func TestReadClassesTheMergeBaseLacksIsCarriedFromNothing(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheSplitterIsDeterministic(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	for name, content := range map[string]string{
-		tableFile: fixture(t, oldTableFixture), shapesFile: fixture(t, oldShapesFixture), "going_paths.go": goingPathsFile,
+		tableFile: nonBearerTableFixture(t, oldTableFixture), shapesFile: fixture(t, oldShapesFixture), "going_paths.go": goingPathsFile,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
@@ -995,14 +999,80 @@ func TestTheSplitOfACommitTheCheckoutDoesNotHoldSaysTheCommitIsMissing(t *testin
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+func TestTheCommandsRefuseBearerRoutesBeforeWriting(t *testing.T) {
+	for _, pattern := range []string{
+		"/api/v1/issues/{key}/handoffs/{phase}",
+		"/api/v1/messages/{id}/deliveries/{attempt}/accept",
+		"/api/v1/messages/{id}/reply",
+		"/api/v1/comments/{id}/reply",
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			repo := newScratchRepo(t)
+			base := strings.TrimSpace(repo.git("rev-parse", "HEAD"))
+			repo.moveMain()
+			repo.git("checkout", "-q", "-b", "branch-bearer", base)
+			table := repo.read(tableFile)
+			bearer := strings.Replace(table, strconv.Quote(pattern)+", authAny,", strconv.Quote(pattern)+", authBearer,", 1)
+			if bearer == table {
+				t.Fatalf("the fixture holds no authAny row for POST %s", pattern)
+			}
+			repo.write(tableFile, bearer)
+			head := repo.commit("the branch requires a bearer caller")
+			found, err := findRepo(repo.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, command := range []string{"split", "adopt"} {
+				t.Run(command, func(t *testing.T) {
+					out := filepath.Join(t.TempDir(), "routes")
+					var stdout, stderr bytes.Buffer
+					var code int
+					if command == "split" {
+						code = runSplit(found, []string{"-rev", head, "-out", out}, &stdout, &stderr)
+					} else {
+						t.Chdir(repo.root)
+						code = run([]string{"-C", repo.root, "main"}, &stdout, &stderr)
+					}
+					if code != 1 || stdout.Len() != 0 {
+						t.Fatalf("%s exited %d with stdout %q and stderr %q, want refusal without output", command, code, stdout.String(), stderr.String())
+					}
+					for _, want := range []string{
+						"POST " + pattern,
+						"authBearer",
+						"route-specific Refusal for callerBearer",
+						"Convert this route manually",
+					} {
+						if !strings.Contains(stderr.String(), want) {
+							t.Errorf("%s refusal %q does not say %q", command, stderr.String(), want)
+						}
+					}
+					if command == "split" {
+						if _, err := os.Stat(out); !os.IsNotExist(err) {
+							t.Fatalf("the refused split created its output directory: %v", err)
+						}
+					}
+					if _, err := os.Stat(filepath.Join(repo.root, ".git", "MERGE_HEAD")); !os.IsNotExist(err) {
+						t.Fatal("the refused command started a merge")
+					}
+					if now := strings.TrimSpace(repo.git("rev-parse", "HEAD")); now != head {
+						t.Fatalf("the refused command moved HEAD from %s to %s", head, now)
+					}
+					if dirty := repo.git("status", "--porcelain"); strings.TrimSpace(dirty) != "" {
+						t.Fatalf("the refused command changed the tree:\n%s", dirty)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestTheSplitterReadsTheReadFromEitherLayout(t *testing.T) {
 	t.Parallel()
 	before := oneFileTree{
-		tableFile: fixture(t, oldTableFixture), shapesFile: fixture(t, oldShapesFixture), "going_paths.go": goingPathsFile,
+		tableFile: nonBearerTableFixture(t, oldTableFixture), shapesFile: fixture(t, oldShapesFixture), "going_paths.go": goingPathsFile,
 	}
 	after := oneFileTree{
-		tableFile: fixture(t, "testdata/main_routes_table.go.txt"), shapesFile: fixture(t, "testdata/main_routes_shapes.go.txt"),
+		tableFile: nonBearerTableFixture(t, "testdata/main_routes_table.go.txt"), shapesFile: fixture(t, "testdata/main_routes_shapes.go.txt"),
 		"read_classes.go": fixture(t, "testdata/old_read_classes.go.txt"), "going_paths.go": goingPathsFile,
 	}
 	read := func(t *testing.T, src tree, name string) string {
@@ -1034,7 +1104,7 @@ func TestTheSplitterReadsTheReadFromEitherLayout(t *testing.T) {
 		t.Errorf("the post-#4557 layout wrote %s without its write class and note:\n%s", writes, got)
 	}
 	neither := oneFileTree{
-		tableFile:  strings.Replace(fixture(t, "testdata/main_routes_table.go.txt"), "var routeScopes = map[string]routeScopeSet{", "var readScopeRoutes = []string{}\n\nvar routeScopes = map[string]routeScopeSet{", 1),
+		tableFile:  strings.Replace(nonBearerTableFixture(t, "testdata/main_routes_table.go.txt"), "var routeScopes = map[string]routeScopeSet{", "var readScopeRoutes = []string{}\n\nvar routeScopes = map[string]routeScopeSet{", 1),
 		shapesFile: fixture(t, "testdata/main_routes_shapes.go.txt"), "going_paths.go": goingPathsFile,
 	}
 	if _, err := splitOldLayout(neither); err != nil {
@@ -1042,14 +1112,13 @@ func TestTheSplitterReadsTheReadFromEitherLayout(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheSplitterReadsTheApproveList(t *testing.T) {
 	t.Parallel()
 	const (
 		listed   = "/api/v1/signins/{id}/revoke"
 		unlisted = "/api/v1/me/agent-tokens"
 	)
-	table := fixture(t, "testdata/main_routes_table.go.txt")
+	table := nonBearerTableFixture(t, "testdata/main_routes_table.go.txt")
 	withList := strings.Replace(table, "var routeScopes = map[string]routeScopeSet{",
 		"var approveScopeRoutes = []string{\n\t\"POST "+listed+"\",\n}\n\nvar routeScopes = map[string]routeScopeSet{", 1)
 	if withList == table {
@@ -1092,19 +1161,12 @@ func TestTheSplitterReadsTheApproveList(t *testing.T) {
 	}
 }
 
-// The old row's auth column and its routeScopes entry are written as one field, the route's caller
-// rule (Caller), and neither of the two as a field of its own: routeDecl holds
-// no Auth and no OAuthScopes, so a file that names either does not compile, and nor does one that
-// imports a package it names nothing of, which a route whose scopes alone named model would. Each
-// route of the frozen table is held to that; the count of each rule to the table's rows of it, one
-// route of each rule to its own, and a scope's comment to standing above Caller. A row no caller
-// rule states is refused, naming the route; the control is the frozen table, which splits.
 func TestTheSplitterWritesTheCallerRuleOfEachRow(t *testing.T) {
 	t.Parallel()
 	frozen := func(table string) oneFileTree {
 		return oneFileTree{tableFile: table, shapesFile: fixture(t, oldShapesFixture), "going_paths.go": goingPathsFile}
 	}
-	table := fixture(t, oldTableFixture)
+	table := nonBearerTableFixture(t, oldTableFixture)
 	files, err := splitOldLayout(frozen(table))
 	if err != nil {
 		t.Fatal(err)
@@ -1165,7 +1227,7 @@ func TestTheSplitterWritesTheCallerRuleOfEachRow(t *testing.T) {
 			}
 		}
 	}
-	want := map[string]int{"callerNone": 2, "callerBearer": 4, "callerSignedIn": 159, "callerPerson": 45, "callerPersonApprove": 12}
+	want := map[string]int{"callerNone": 2, "callerSignedIn": 163, "callerPerson": 45, "callerPersonApprove": 12}
 	for kind, count := range want {
 		if counts[kind] != count {
 			t.Errorf("%d routes state %s, want %d (all counts: %v)", counts[kind], kind, count, counts)
@@ -1173,7 +1235,7 @@ func TestTheSplitterWritesTheCallerRuleOfEachRow(t *testing.T) {
 	}
 	for _, route := range []struct{ method, pattern, kind string }{
 		{"GET", "/api/v1", "callerNone"},
-		{"POST", "/api/v1/messages/{id}/reply", "callerBearer"},
+		{"POST", "/api/v1/messages/{id}/reply", "callerSignedIn"},
 		{"GET", "/api/v1/limits", "callerSignedIn"},
 		{"GET", "/api/v1/users", "callerPerson"},
 		{"POST", "/api/v1/artifacts/{id}/reviews", "callerPersonApprove"},
@@ -1196,20 +1258,32 @@ func TestTheSplitterWritesTheCallerRuleOfEachRow(t *testing.T) {
 	}
 
 	const scopes = "var routeScopes = map[string]routeScopeSet{\n"
-	for _, row := range []struct{ why, from, to, want string }{
-		{"a bearer row with scopes", scopes, scopes + "\t\"POST /api/v1/messages/{id}/reply\": {model.ScopePerson},\n",
-			"POST /api/v1/messages/{id}/reply: its auth is authBearer"},
-		{"approve without person", scopes, scopes + "\t\"GET /api/v1/limits\": {model.ScopeApprove},\n",
+	for _, row := range []struct{ why, auth, scopes, want string }{
+		{"a bearer row without a refusal", "authBearer", "",
+			"GET /api/v1/limits: authBearer does not identify the route-specific Refusal for callerBearer"},
+		{"a bearer row with scopes", "authBearer", "{model.ScopePerson}",
+			"GET /api/v1/limits: its auth is authBearer and routeScopes names the scopes {model.ScopePerson} for it, and no caller rule states both"},
+		{"a public row with scopes", "authPublic", "{model.ScopePerson}",
+			"GET /api/v1/limits: its auth is authPublic and routeScopes names the scopes {model.ScopePerson} for it, and no caller rule states both"},
+		{"approve without person", "authAny", "{model.ScopeApprove}",
 			"GET /api/v1/limits: routeScopes names the scopes {model.ScopeApprove}"},
-		{"a scope no caller rule states", scopes, scopes + "\t\"GET /api/v1/limits\": {model.ScopePerson, model.ScopeP0},\n",
+		{"a scope no caller rule states", "authAny", "{model.ScopePerson, model.ScopeP0}",
 			"GET /api/v1/limits: routeScopes names model.ScopeP0"},
-		{"an auth this reader does not know", `"/api/v1/limits", authAny,`, `"/api/v1/limits", routeAuth("any"),`,
+		{"an auth this reader does not know", `routeAuth("any")`, "",
 			`GET /api/v1/limits: its auth is routeAuth("any")`},
 	} {
 		t.Run(row.why, func(t *testing.T) {
-			planted := strings.Replace(table, row.from, row.to, 1)
-			if planted == table {
-				t.Fatalf("the frozen table holds no %q to plant the row in", row.from)
+			const route = `"/api/v1/limits", authAny,`
+			if !strings.Contains(table, route) {
+				t.Fatalf("the frozen table holds no %q to plant the row in", route)
+			}
+			planted := strings.Replace(table, route, `"/api/v1/limits", `+row.auth+",", 1)
+			if row.scopes != "" {
+				withScopes := strings.Replace(planted, scopes, scopes+"\t\"GET /api/v1/limits\": "+row.scopes+",\n", 1)
+				if withScopes == planted {
+					t.Fatal("the frozen table holds no routeScopes map")
+				}
+				planted = withScopes
 			}
 			_, err := splitOldLayout(frozen(planted))
 			if err == nil || !strings.Contains(err.Error(), row.want) {

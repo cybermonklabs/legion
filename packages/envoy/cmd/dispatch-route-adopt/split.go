@@ -738,7 +738,7 @@ func callerKind(route *oldRoute) (string, error) {
 		if route.authExpr == "authPublic" {
 			return "callerNone", nil
 		}
-		return "callerBearer", nil
+		return "", errors.New("authBearer does not identify the route-specific Refusal for callerBearer. Convert this route manually. Set callerRule.Refusal to the handler's existing refusal code")
 	case "authAny":
 		switch {
 		case !scoped:
