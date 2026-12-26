@@ -20,7 +20,7 @@ function TabsHarness() {
   );
 }
 
-test("IssueTabs exposes the Conversation tab at its canonical route", async () => {
+test("IssueTabs opens Conversation and Threads at their canonical routes", async () => {
   const user = userEvent.setup();
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1/spec"]}>
@@ -35,6 +35,7 @@ test("IssueTabs exposes the Conversation tab at its canonical route", async () =
       "Verification",
       "Plan",
       "Conversation",
+      "Threads",
       "Children",
       "Artifacts",
       "Activity",
@@ -43,6 +44,8 @@ test("IssueTabs exposes the Conversation tab at its canonical route", async () =
     ]);
     await user.click(screen.getByRole("tab", { name: "Conversation" }));
     expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/conversation");
+    await user.click(screen.getByRole("tab", { name: "Threads" }));
+    expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/threads");
     await user.click(screen.getByRole("tab", { name: "Artifacts" }));
     expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/artifacts");
     await user.click(screen.getByRole("tab", { name: "Activity" }));

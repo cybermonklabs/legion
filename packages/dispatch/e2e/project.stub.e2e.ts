@@ -109,6 +109,7 @@ referencesTest(
       "Verification",
       "Plan",
       "Conversation",
+      "Threads",
       "Children",
       "Artifacts 2",
       "Activity",

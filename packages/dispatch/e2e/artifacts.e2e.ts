@@ -696,6 +696,7 @@ test.describe("with touch on, as on a phone", () => {
       "Verification",
       "Plan",
       "Conversation",
+      "Threads",
       "Children",
       "Artifacts 2",
       "Activity",

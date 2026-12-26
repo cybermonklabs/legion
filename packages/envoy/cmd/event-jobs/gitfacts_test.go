@@ -396,9 +396,9 @@ func TestGitFactsCountsTheLinesOfEachFixAfterARequestedChange(t *testing.T) {
 	stamp := x.run(3)
 	want := []gitReturnFixRow{
 		{Repo: survivalRepo, PR: 5, ReviewID: 51, Reviewer: reviewerLogin, ReviewedAt: factsAt(0.9).Format(millisLayout),
-			ReviewSHA: h0, NextSHA: h1, Comments: 2, RunAt: stamp},
+			ReviewSHA: h0, NextSHA: h1, Comments: 2, LineCountKind: exactLines, RunAt: stamp},
 		{Repo: survivalRepo, PR: 5, ReviewID: 52, Reviewer: reviewerLogin, ReviewedAt: factsAt(1.1).Format(millisLayout),
-			ReviewSHA: h1, NextSHA: h2, Production: 2, Tests: 1, RunAt: stamp},
+			ReviewSHA: h1, NextSHA: h2, Production: 2, Tests: 1, LineCountKind: exactLines, RunAt: stamp},
 	}
 	if !reflect.DeepEqual(x.store.fixes, want) {
 		t.Fatalf("git_return_fixes = %+v, want %+v", x.store.fixes, want)
@@ -410,6 +410,348 @@ func TestGitFactsCountsTheLinesOfEachFixAfterARequestedChange(t *testing.T) {
 	commentOpeners = saved
 	if err != nil || !ok || mutant.production != 2 {
 		t.Fatalf("control: the mutant classifier read %+v, %v, %v; want 2 production lines", mutant, ok, err)
+	}
+}
+
+func TestGitFactsCountsAnUpperBoundAfterARebaseOrAForcePush(t *testing.T) {
+	t.Parallel()
+	shared := func(top, bottom string) string {
+		return "package x\n\nfunc " + top + "() {}\n" + lines("filler", 1, 6) + "func " + bottom + "() {}\n"
+	}
+	reviewed := map[string]string{"code.go": "package x\n\n// note\nfunc a() {}\n", "more.go": "package x\n\nfunc m() {}\n"}
+	fix := map[string]string{"code.go": "package x\n\n// note, fixed\nfunc a() { return }\n", "code_test.go": "package x\n", "docs/code.md": "the fix\n"}
+	with := func(sets ...map[string]string) map[string]string {
+		files := map[string]string{}
+		for _, set := range sets {
+			maps.Copy(files, set)
+		}
+		return files
+	}
+	const fixLines = 6
+	for name, row := range map[string]struct {
+		review func(r *survivalRemote, c0, b2 string) string
+		push   func(r *survivalRemote, c0, b2 string) string
+	}{
+		"a rebase onto a newer base": {
+			review: func(r *survivalRemote, c0, _ string) string {
+				return r.commitOn(c0, factsAt(0.5), "code", with(reviewed, map[string]string{"shared.go": shared("pr", "bottom")}))
+			},
+			push: func(r *survivalRemote, _, b2 string) string {
+				r.commitOn(b2, factsAt(1.5), "code, rebased", with(reviewed, map[string]string{"shared.go": shared("pr", "base")}))
+				return r.commit(factsAt(1.6), "the fix", fix)
+			},
+		},
+		"a rebase onto an older base": {
+			review: func(r *survivalRemote, _, b2 string) string {
+				return r.commitOn(b2, factsAt(0.5), "code", with(reviewed, map[string]string{"shared.go": shared("pr", "base")}))
+			},
+			push: func(r *survivalRemote, c0, _ string) string {
+				r.commitOn(c0, factsAt(1.5), "code, rebased", with(reviewed, map[string]string{"shared.go": shared("pr", "bottom")}))
+				return r.commit(factsAt(1.6), "the fix", fix)
+			},
+		},
+		"a force-push that rewrites the reviewed commits and adds the fix": {
+			review: func(r *survivalRemote, c0, _ string) string {
+				r.commitOn(c0, factsAt(0.5), "code", map[string]string{"code.go": reviewed["code.go"]})
+				return r.commit(factsAt(0.55), "more", map[string]string{"more.go": reviewed["more.go"]})
+			},
+			push: func(r *survivalRemote, c0, _ string) string {
+				r.commitOn(c0, factsAt(1.5), "code, rewritten", map[string]string{"code.go": reviewed["code.go"]})
+				r.commit(factsAt(1.55), "more, rewritten", map[string]string{"more.go": reviewed["more.go"]})
+				return r.commit(factsAt(1.6), "the fix", fix)
+			},
+		},
+		"a force-push that squashes the reviewed commits with the fix": {
+			review: func(r *survivalRemote, c0, _ string) string {
+				r.commitOn(c0, factsAt(0.5), "code", map[string]string{"code.go": reviewed["code.go"]})
+				return r.commit(factsAt(0.55), "more", map[string]string{"more.go": reviewed["more.go"]})
+			},
+			push: func(r *survivalRemote, c0, _ string) string {
+				return r.commitOn(c0, factsAt(1.5), "code and more, with the fix", with(reviewed, fix))
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := newFactsFixture(t)
+			r := x.remote
+			c0 := r.commit(factsAt(-20), "base", map[string]string{"base.txt": "base\n", "shared.go": shared("top", "bottom")})
+			r.commit(factsAt(0.2), "docs and tests (#10)", map[string]string{"docs/guide.md": lines("guide", 1, 3), "base_test.go": "package x\n\n// a test\n"})
+			b2 := r.commit(factsAt(0.3), "code (#11)", map[string]string{"shared.go": shared("top", "base"), "base.go": "package x\n\n// b\nfunc b() {}\n"})
+			r.push(b2)
+			review := row.review(r, c0, b2)
+			r.pull(5, review)
+			x.github.addPull(5, factsAt(0.4), "open")
+			x.store.items = []storedItem{reviewOf(5, 51, "submitted", "changes_requested", review, reviewerLogin, factsAt(0.6))}
+			first := x.run(1)
+			if got, ok := x.store.fixRow(first, 51); !ok || got.NextSHA != review || got.Documents+got.Comments+got.Tests+got.Production != 0 {
+				t.Fatalf("control: the fix after review 51 before the push = %+v, %v; want no line, ending at the reviewed head", got, ok)
+			}
+			head := row.push(r, c0, b2)
+			r.pull(5, head)
+			stamp := x.run(2)
+			got, ok := x.store.fixRow(stamp, 51)
+			t.Logf("the fix after review 51 = %+v", got)
+			if total := got.Documents + got.Comments + got.Tests + got.Production; !ok || got.NextSHA != head || got.LineCountKind != upperBoundLines || total < fixLines {
+				t.Fatalf("the fix after review 51 = %+v, %v; want an upper bound of at least the fix's %d lines", got, ok, fixLines)
+			}
+		})
+	}
+}
+
+func TestGitFactsCountsEveryFixCommitOfAPullRequestThatLandedByFastForward(t *testing.T) {
+	t.Parallel()
+	x := newFactsFixture(t)
+	r := x.remote
+	c0 := r.commit(factsAt(-20), "base", map[string]string{"base.txt": "base\n"})
+	r.push(c0)
+	reviewed := r.commitOn(c0, factsAt(0.5), "reviewed", map[string]string{"code.go": "package x\n"})
+	r.commit(factsAt(0.6), "fix one", map[string]string{"one.md": "one\n"})
+	fixed := r.commit(factsAt(0.7), "fix two", map[string]string{"two.md": "two\n"})
+	r.push(fixed)
+	r.pull(5, fixed)
+	x.github.addPull(5, factsAt(0.4), "merged")
+	x.store.items = []storedItem{reviewOf(5, 51, "submitted", "changes_requested", reviewed, reviewerLogin, factsAt(0.55))}
+	stamp := x.run(3)
+	if got, ok := x.store.fixRow(stamp, 51); !ok || got.NextSHA != fixed || got.LineCountKind != exactLines || got.Documents != 2 || got.Comments+got.Tests+got.Production != 0 {
+		t.Fatalf("the fix after review 51 = %+v, %v; want exactly 2 document lines, one from each fix commit", got, ok)
+	}
+}
+
+func TestGitFactsCountsAnUpperBoundWhenNeitherBaseHoldsTheOther(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct{ reviewedOn, fixedOn int }{"A to B": {0, 1}, "B to A": {1, 0}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := newFactsFixture(t)
+			r := x.remote
+			c0 := r.commit(factsAt(-20), "root", map[string]string{"base.txt": "base\n"})
+			bases := []string{
+				r.commitOn(c0, factsAt(0.1), "A (#10)", map[string]string{"base-a.md": "a\n"}),
+				r.commitOn(c0, factsAt(0.2), "B (#11)", map[string]string{"base-b.md": "b\n"}),
+			}
+			r.push(r.forwardMerge(factsAt(0.3), bases[0], bases[1]))
+			reviewed := r.commitOn(bases[row.reviewedOn], factsAt(0.5), "pr", map[string]string{"pr.md": "one\n"})
+			r.pull(5, reviewed)
+			x.github.addPull(5, factsAt(0.4), "open")
+			x.store.items = []storedItem{reviewOf(5, 51, "submitted", "changes_requested", reviewed, reviewerLogin, factsAt(0.55))}
+			x.run(1)
+			r.commitOn(bases[row.fixedOn], factsAt(1.5), "pr on the other base", map[string]string{"pr.md": "one\n"})
+			fixed := r.commit(factsAt(1.6), "the fix", map[string]string{"pr.md": "one\ntwo\n"})
+			r.pull(5, fixed)
+			stamp := x.run(2)
+			got, ok := x.store.fixRow(stamp, 51)
+			t.Logf("the fix after review 51 = %+v", got)
+			if !ok || got.NextSHA != fixed || got.LineCountKind != upperBoundLines || got.Documents+got.Comments+got.Tests+got.Production < 1 {
+				t.Fatalf("the fix after review 51 = %+v, %v; want an upper bound of at least the fix's 1 line", got, ok)
+			}
+		})
+	}
+}
+
+func TestGitFactsCountsAnUpperBoundThatHoldsTheFixOfAPullRequestRebasedThroughAConflict(t *testing.T) {
+	t.Parallel()
+	doc := lines("doc", 1, 12)
+	type commits = []map[string]string
+	for name, row := range map[string]struct {
+		oldBase, newBase  map[string]string
+		reviewedOnNewBase bool
+		reviewed, later   commits
+		fixLines          uint32
+	}{
+		"modify/delete: the fix deletes a file the new base changed": {
+			map[string]string{"shared.md": "old base\n"}, map[string]string{"shared.md": "new base\n"}, true,
+			commits{{"pr.md": "PR code\n"}}, commits{{"shared.md": "", "pr.md": "PR code\n"}}, 1},
+		"modify/delete: the fix restores a file the review deleted and the new base changed": {
+			map[string]string{"shared.md": "old base\n"}, map[string]string{"shared.md": "new base\n"}, false,
+			commits{{"shared.md": "", "pr.md": "PR code\n"}}, commits{{"pr.md": "PR code\n"}}, 1},
+		"modify/modify: the fix changes the line the review and the new base changed": {
+			map[string]string{"shared.md": "old base\n"}, map[string]string{"shared.md": "new base\n"}, false,
+			commits{{"shared.md": "PR line\n"}}, commits{{"shared.md": "PR line, fixed\n"}}, 2},
+		"a conflict inside a file the new base renamed: the fix restores the document the review deleted": {
+			map[string]string{"a.md": "old\n" + doc}, map[string]string{"a.md": "", "b.md": "BASE\n" + doc}, true,
+			commits{{"b.md": "", "pr.md": "PR code\n"}}, commits{{"a.md": "FIX\n" + doc, "pr.md": "PR code\n"}}, 13},
+		"rename/delete: the fix deletes a file the new base renamed": {
+			map[string]string{"a.md": doc}, map[string]string{"a.md": "", "b.md": doc}, true,
+			commits{{"pr.md": "PR code\n"}}, commits{{"a.md": "", "pr.md": "PR code\n"}}, 12},
+		"rename/rename: the fix renames a file the new base renamed elsewhere, and changes a line": {
+			map[string]string{"a.md": doc}, map[string]string{"a.md": "", "b.md": doc}, true,
+			commits{{"pr.md": "PR code\n"}}, commits{{"a.md": "", "c.md": lines("doc", 1, 11) + "doc-12, fixed\n", "pr.md": "PR code\n"}}, 2},
+		"add/add: the fix adds a file the new base added": {
+			nil, map[string]string{"new.md": "base version\n"}, true,
+			commits{{"pr.md": "PR code\n"}}, commits{{"new.md": "PR version\n", "pr.md": "PR code\n"}}, 1},
+		"directory/file: the fix adds a file where the new base added a directory": {
+			nil, map[string]string{"dir/item.md": "item\n"}, true,
+			commits{{"pr.md": "PR code\n"}}, commits{{"dir": "PR file\n", "pr.md": "PR code\n"}}, 1},
+		"binary: the fix changes a binary file the new base changed, and a text line": {
+			map[string]string{"blob.bin": "\x00old\n"}, map[string]string{"blob.bin": "\x00base\n"}, true,
+			commits{{"pr.md": "PR code\n"}}, commits{{"blob.bin": "\x00fix\n", "pr.md": "PR code\nfixed\n"}}, 1},
+		"a conflicted rebase over other base commits": {
+			map[string]string{"shared.md": "old base\n", "code.go": "package x\n\nfunc a() {}\n"},
+			map[string]string{"shared.md": "new base\n", "docs/guide.md": lines("guide", 1, 3), "base.go": "package x\n\nfunc b() {}\n"}, false,
+			commits{{"shared.md": "PR line\n"}}, commits{{"shared.md": "PR line\n", "code.go": "package x\n\nfunc a() { return }\n"}}, 2},
+		"a fix commit that undoes the new base's change in a file the conflict did not touch": {
+			map[string]string{"shared.md": "old base\n", "target.md": "safe\n"}, map[string]string{"shared.md": "new base\n", "target.md": "unsafe\n"}, false,
+			commits{{"shared.md": "PR content\n"}}, commits{{"shared.md": "PR content\n"}, {"target.md": "safe\n"}}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			x := newFactsFixture(t)
+			r := x.remote
+			files := map[string]string{"base.txt": "base\n"}
+			maps.Copy(files, row.oldBase)
+			oldBase := r.commit(factsAt(-20), "old base", files)
+			newBase := r.commit(factsAt(0), "new base", row.newBase)
+			r.push(newBase)
+			reviewedOn, laterOn := oldBase, newBase
+			if row.reviewedOnNewBase {
+				reviewedOn, laterOn = newBase, oldBase
+			}
+			series := func(base string, at float64, changes commits) string {
+				r.checkout(base)
+				for i, files := range changes {
+					base = r.commit(factsAt(at+float64(i)/10), fmt.Sprintf("commit %d", i+1), files)
+				}
+				return base
+			}
+			reviewed := series(reviewedOn, 1, row.reviewed)
+			later := series(laterOn, 2, row.later)
+			if !r.handMergeTree(reviewed, laterOn) && !r.handMergeTree(later, reviewedOn) {
+				t.Fatal("control: neither commit merges with the other's base with a conflict")
+			}
+			r.pull(5, later)
+			r.pull(6, reviewed)
+			job := x.job(factsAt(3))
+			read, err := job.fetch(ctx, codeRepository{name: survivalRepo}, []pullState{{number: 5}, {number: 6}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok, err := job.fixLines(ctx, read, reviewed, later)
+			t.Logf("fix lines = %+v", got)
+			if total := got.documents + got.comments + got.tests + got.production; err != nil || !ok || got.kind != upperBoundLines || total < row.fixLines {
+				t.Fatalf("fix lines = %+v, %v, %v; want an upper bound of at least the fix's %d lines", got, ok, err, row.fixLines)
+			}
+		})
+	}
+}
+
+func (x *factsFixture) measureFix(reviewed, later string) (fixCount, bool, error) {
+	x.t.Helper()
+	x.remote.pull(5, later)
+	x.remote.pull(6, reviewed)
+	job := x.job(factsAt(3))
+	read, err := job.fetch(context.Background(), codeRepository{name: survivalRepo}, []pullState{{number: 5}, {number: 6}})
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	return job.fixLines(context.Background(), read, reviewed, later)
+}
+
+func TestGitFactsCountsAnUpperBoundThatHoldsTheFixAfterARewriteOrAMerge(t *testing.T) {
+	t.Parallel()
+	for name, build := range map[string]func(r *survivalRemote, c0 string) (reviewed, later string, fixLines uint32){
+		"repeated patches: the fix applies again a change the review had reverted": func(r *survivalRemote, c0 string) (string, string, uint32) {
+			r.commitOn(c0, factsAt(0.1), "change", map[string]string{"target.md": "new\n"})
+			reviewed := r.commit(factsAt(0.2), "revert the change", map[string]string{"target.md": "old\n"})
+			r.commitOn(c0, factsAt(1.1), "change, rewritten", map[string]string{"target.md": "new\n"})
+			r.commit(factsAt(1.2), "revert the change, rewritten", map[string]string{"target.md": "old\n"})
+			return reviewed, r.commit(factsAt(1.3), "the fix", map[string]string{"target.md": "new\n"}), 2
+		},
+		"the later commit is an old head that the default branch merged before the review": func(r *survivalRemote, c0 string) (string, string, uint32) {
+			oldHead := r.commitOn(c0, factsAt(0.1), "old head", map[string]string{"pr.md": "PR\n"})
+			base := r.commitOn(r.merge(factsAt(0.2), c0, oldHead), factsAt(0.3), "base only (#10)", map[string]string{"base-only.md": lines("base", 1, 3)})
+			r.push(base)
+			return r.commit(factsAt(0.4), "reviewed", map[string]string{"reviewed.md": "reviewed\n"}), oldHead, 1
+		},
+		"the head moved back onto an older default-branch commit": func(r *survivalRemote, c0 string) (string, string, uint32) {
+			r.push(r.commitOn(c0, factsAt(0.1), "base only (#10)", map[string]string{"base-only.md": lines("base", 1, 3)}))
+			return r.commit(factsAt(0.2), "pr", map[string]string{"pr.md": "PR\n"}), c0, 1
+		},
+		"the fix drops a reviewed commit": func(r *survivalRemote, c0 string) (string, string, uint32) {
+			kept := r.commitOn(c0, factsAt(0.1), "kept", map[string]string{"kept.md": "kept\n"})
+			return r.commit(factsAt(0.2), "dropped", map[string]string{"dropped.md": "one\ntwo\n"}), kept, 2
+		},
+		"a topic branch merged into the pull request carries the fix": func(r *survivalRemote, c0 string) (string, string, uint32) {
+			reviewed := r.commitOn(c0, factsAt(0.1), "pr", map[string]string{"pr.md": "PR\n"})
+			topic := r.commit(factsAt(0.2), "the fix", map[string]string{"fix.md": "fix\n"})
+			return reviewed, r.merge(factsAt(0.3), reviewed, topic), 1
+		},
+		"a forward merge after the fix": func(r *survivalRemote, c0 string) (string, string, uint32) {
+			reviewed := r.commitOn(c0, factsAt(0.1), "pr", map[string]string{"pr.md": "PR\n"})
+			fixed := r.commit(factsAt(0.2), "the fix", map[string]string{"fix.md": "fix\n"})
+			base := r.commitOn(c0, factsAt(0.3), "base (#10)", map[string]string{"base.md": "base\n"})
+			r.push(base)
+			return reviewed, r.forwardMerge(factsAt(0.4), fixed, base), 1
+		},
+		"a fast-forward landing after a rebase": func(r *survivalRemote, c0 string) (string, string, uint32) {
+			reviewed := r.commitOn(c0, factsAt(0.1), "pr", map[string]string{"pr.md": "PR\n"})
+			base := r.commitOn(c0, factsAt(0.2), "base (#10)", map[string]string{"base.md": "base\n"})
+			r.commitOn(base, factsAt(0.3), "pr, rebased", map[string]string{"pr.md": "PR\n"})
+			fixed := r.commit(factsAt(0.4), "the fix", map[string]string{"fix.md": "fix\n"})
+			r.push(fixed)
+			return reviewed, fixed, 1
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := newFactsFixture(t)
+			c0 := x.remote.commit(factsAt(-20), "base", map[string]string{"base.txt": "base\n", "target.md": "old\n"})
+			x.remote.push(c0)
+			reviewed, later, fixLines := build(x.remote, c0)
+			got, ok, err := x.measureFix(reviewed, later)
+			t.Logf("fix lines = %+v", got)
+			if total := got.documents + got.comments + got.tests + got.production; err != nil || !ok || got.kind != upperBoundLines || total < fixLines {
+				t.Fatalf("fix lines = %+v, %v, %v; want an upper bound of at least the fix's %d lines", got, ok, err, fixLines)
+			}
+		})
+	}
+}
+
+func TestGitFactsUpperBoundMissesAChangeMadeInsideAMergeCommit(t *testing.T) {
+	t.Parallel()
+	x := newFactsFixture(t)
+	r := x.remote
+	c0 := r.commit(factsAt(-20), "base", map[string]string{"base.txt": "base\n"})
+	reviewed := r.commitOn(c0, factsAt(0.1), "pr", map[string]string{"pr.md": "PR\n"})
+	base := r.commitOn(c0, factsAt(0.2), "base (#10)", map[string]string{"base.md": "base\n"})
+	r.push(base)
+	r.checkout(reviewed)
+	r.git(r.work, dated(factsAt(0.3)), "merge", "-q", "--no-ff", "--no-commit", base)
+	merged := r.commit(factsAt(0.3), "a forward merge that also adds the fix", map[string]string{"fix.md": "fix\n"})
+	if parents := strings.Fields(r.git(r.work, nil, "rev-list", "--parents", "-n", "1", merged)); len(parents) != 3 {
+		t.Fatalf("control: %s has parents %v, want a merge commit", merged, parents[1:])
+	}
+	got, ok, err := x.measureFix(reviewed, merged)
+	if err != nil || !ok || got != (fixCount{lineCounts{documents: 1}, upperBoundLines}) {
+		t.Fatalf("fix lines = %+v, %v, %v; want an upper bound of 1 document line, the base commit's: the merge commit's own fix.md line is not counted", got, ok, err)
+	}
+}
+
+func TestGitFactsCountsAFixExactlyWhenTheLaterCommitDescendsWithoutAMerge(t *testing.T) {
+	t.Parallel()
+	for name, build := range map[string]func(r *survivalRemote, c0 string) (reviewed, later string){
+		"a plain fix push": func(r *survivalRemote, c0 string) (string, string) {
+			reviewed := r.commitOn(c0, factsAt(0.1), "pr", map[string]string{"pr.md": "PR\n"})
+			return reviewed, r.commit(factsAt(0.2), "the fix", map[string]string{"fix.md": "one\ntwo\n"})
+		},
+		"a fix the default branch already merged, with the later commit on top of it": func(r *survivalRemote, c0 string) (string, string) {
+			reviewed := r.commitOn(c0, factsAt(0.1), "pr", map[string]string{"pr.md": "PR\n"})
+			first := r.commit(factsAt(0.2), "the first fix", map[string]string{"one.md": "one\n"})
+			r.push(r.merge(factsAt(0.3), c0, first))
+			return reviewed, r.commitOn(first, factsAt(0.4), "the second fix", map[string]string{"two.md": "two\n"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := newFactsFixture(t)
+			c0 := x.remote.commit(factsAt(-20), "base", map[string]string{"base.txt": "base\n"})
+			x.remote.push(c0)
+			reviewed, later := build(x.remote, c0)
+			if got, ok, err := x.measureFix(reviewed, later); err != nil || !ok || got != (fixCount{lineCounts{documents: 2}, exactLines}) {
+				t.Fatalf("fix lines = %+v, %v, %v; want exactly the fix's 2 document lines", got, ok, err)
+			}
+		})
 	}
 }
 
@@ -712,6 +1054,75 @@ func TestGitFactsReadsTheBaseCommitsAfterTheLastRunsTip(t *testing.T) {
 	want := []gitBaseCommitRow{{Repo: survivalRepo, SHA: b3, CommittedAt: factsAt(3.1).Format(millisLayout), PR: 13, Files: []string{"b1.txt", "b3.txt"}, RunAt: stamp}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("base commits of the second run = %+v, want b3 alone, naming its last pull request", got)
+	}
+}
+
+func TestGitFactsReadsPathsWithQuotesBackslashesTabsAndNewlinesExactly(t *testing.T) {
+	t.Parallel()
+	x := newFactsFixture(t)
+	r := x.remote
+	odd := "odd \"quoted\" back\\slash\ttab\nline"
+	doc := odd + ".md"
+	c0 := r.commit(factsAt(-20), "base", map[string]string{"base.txt": "base\n", doc: "doc\n"})
+	b1 := r.commit(factsAt(1), "Change the odd document (#10)", map[string]string{doc: "doc, on the base\n"})
+	r.push(b1)
+	h0 := r.commitOn(c0, factsAt(0.5), "code", map[string]string{doc: "doc, in five\n", odd + " before.md": lines("moved", 1, 4)})
+	h1 := r.commit(factsAt(0.6), "the fix", map[string]string{doc: "doc, in five\nand fixed\n", odd + "_test.go": "package x\n",
+		"with space.md": "spaced\n", odd + " before.md": "", odd + " after.md": lines("moved", 1, 3) + "moved-4b\n"})
+	m6 := r.forwardMerge(factsAt(1.5), r.commitOn(c0, factsAt(0.7), "six", map[string]string{doc: "doc, in six\n"}), b1)
+	r.pull(5, h1)
+	r.pull(6, m6)
+	x.github.addPull(5, factsAt(0.4), "open")
+	x.github.addPull(6, factsAt(0.45), "open")
+	x.store.items = []storedItem{reviewOf(5, 51, "submitted", "changes_requested", h0, reviewerLogin, factsAt(0.55))}
+	x.store.rootsAvailable = true
+	x.store.roots = []pullRoot{{survivalRepo, 5, "EXAMPLE-1"}, {survivalRepo, 6, "EXAMPLE-1"}}
+	if names := r.git(r.work, nil, "diff", "--name-only", h0, h1); !strings.Contains(names, `\t`) {
+		t.Fatalf("control: git quotes none of the odd names: %q", names)
+	}
+	stamp := x.run(3)
+	files := []string{doc}
+	if want := []gitBaseCommitRow{{Repo: survivalRepo, SHA: b1, CommittedAt: factsAt(1).Format(millisLayout), PR: 10, Files: files, RunAt: stamp}}; !reflect.DeepEqual(x.store.baseRows, want) {
+		t.Errorf("git_base_commits = %#v, want %#v", x.store.baseRows, want)
+	}
+	if got := x.store.mergesFinal(survivalRepo, 6)[m6]; got.Conflicted != 1 || !slices.Equal(got.ConflictFiles, files) {
+		t.Errorf("#6's forward merge = %#v, want it conflicted on %q", got, files)
+	}
+	if got := x.store.conflictsAt(stamp)[5]; got.Conflicted != 1 || !slices.Equal(got.Files, files) {
+		t.Errorf("#5's conflict row = %#v, want it conflicted on %q", got, files)
+	}
+	if len(x.store.pairs) != 1 || x.store.pairs[0].Conflicted != 1 || !slices.Equal(x.store.pairs[0].Files, files) {
+		t.Errorf("git_pair_conflicts = %#v, want #5 and #6 conflicted on %q", x.store.pairs, files)
+	}
+	if got, ok := x.store.fixRow(stamp, 51); !ok || got.LineCountKind != exactLines || got.Documents != 4 || got.Tests != 1 || got.Comments+got.Production != 0 {
+		t.Errorf("the fix after review 51 = %+v, %v; want exactly 4 document lines and 1 test line", got, ok)
+	}
+}
+
+func TestGitFactsCountsAFixThatTurnsAFileIntoASymlink(t *testing.T) {
+	t.Parallel()
+	x := newFactsFixture(t)
+	r := x.remote
+	c0 := r.commit(factsAt(-20), "base", map[string]string{"base.txt": "base\n"})
+	r.push(c0)
+	h0 := r.commitOn(c0, factsAt(0.5), "notes", map[string]string{"notes.md": lines("note", 1, 3)})
+	link := filepath.Join(r.work, "notes.md")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("base.txt", link); err != nil {
+		t.Fatal(err)
+	}
+	h1 := r.commit(factsAt(0.6), "a link", nil)
+	if raw := r.git(r.work, nil, "diff", "--raw", h0, h1); !strings.Contains(raw, " T\tnotes.md") {
+		t.Fatalf("control: git diff --raw = %q, want a type change of notes.md", raw)
+	}
+	r.pull(5, h1)
+	x.github.addPull(5, factsAt(0.4), "open")
+	x.store.items = []storedItem{reviewOf(5, 51, "submitted", "changes_requested", h0, reviewerLogin, factsAt(0.55))}
+	stamp := x.run(3)
+	if got, ok := x.store.fixRow(stamp, 51); !ok || got.LineCountKind != exactLines || got.Documents != 4 || got.Comments+got.Tests+got.Production != 0 {
+		t.Fatalf("the fix after review 51 = %+v, %v; want exactly 4 document lines: the file's 3 lines removed and the link's target added", got, ok)
 	}
 }
 

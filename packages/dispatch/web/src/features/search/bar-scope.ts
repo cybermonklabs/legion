@@ -1,12 +1,7 @@
 import { cutText } from "@legion/contracts/text-cut";
 
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
-import {
-  parseIssuePath,
-  parseProjectPath,
-  routeProjectOf,
-  unknownToShell,
-} from "../refs/page-routes";
+import { parseIssuePath, parseProjectPath, routeProjectOf } from "../refs/page-routes";
 
 const BLOCK_TEXT_MAX = 60;
 const NAMED_SELECTION_MAX = 3;
@@ -53,8 +48,7 @@ export function scopeAtCursor(): { label: string; id: string } | undefined {
     : { label: `the block “${text}”`, id: block?.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "" };
 }
 
-export function scopeOfProject(pathname: string, newPage = false): string | undefined {
-  if (unknownToShell(pathname, newPage)) return undefined;
+export function scopeOfProject(pathname: string): string | undefined {
   const project = routeProjectOf(pathname);
   return project === undefined ? undefined : `the project ${project}`;
 }
@@ -63,10 +57,8 @@ export function scopeOfPage(
   pathname: string,
   search: string,
   documentName: string | undefined,
-  selected: readonly string[],
-  newPage = false
+  selected: readonly string[]
 ): string | undefined {
-  if (unknownToShell(pathname, newPage)) return undefined;
   const issue = parseIssuePath(pathname, search);
   if (issue !== undefined) {
     return issue.key;
@@ -81,8 +73,7 @@ export function scopeOfPage(
   return selected.length === 0 ? scopeOfProject(pathname) : joinKeys(selected);
 }
 
-export function issueOfPage(pathname: string, search: string, newPage = false): string | undefined {
-  if (unknownToShell(pathname, newPage)) return undefined;
+export function issueOfPage(pathname: string, search: string): string | undefined {
   return parseIssuePath(pathname, search)?.key;
 }
 

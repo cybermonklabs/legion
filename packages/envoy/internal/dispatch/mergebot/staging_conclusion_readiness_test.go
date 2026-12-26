@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -23,12 +24,25 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 			pr := &r.readiness.Snapshot.PullRequests[0]
 			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
+			pr.FailedChecks, pr.RunningChecks = []string{"lint"}, []string{"slow"}
+			pr.StatusContexts = []string{"deploy/preview"}
+			wantSnapshot := mergebot.SnapshotChecks{
+				Repo:       stagingRepo,
+				Head:       "head-1",
+				Failed:     []string{"lint"},
+				Running:    []string{"slow"},
+				Statuses:   []string{"deploy/preview"},
+				Successful: []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
+			}
 			publishOpenGate(t, r, "TEST-1")
 			failed, unread, readErr, reads := false, false, false, 0
-			r.b.Results = func(_ context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+			r.b.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
 				reads++
 				if issue != "TEST-1" || head != "head-1" || repo != stagingRepo || base != "base" || number != 1 {
 					t.Errorf("readiness was not read at the staged pull request, head and base: %s #%d %s %s %s", issue, number, head, repo, base)
+				}
+				if got := mergebot.LegacySnapshotChecks(ctx); !reflect.DeepEqual(got, wantSnapshot) {
+					t.Errorf("the gate read snapshot checks %+v, want %+v", got, wantSnapshot)
 				}
 				if readErr {
 					return mergebot.IssueResults{}, errors.New("gate read unavailable")

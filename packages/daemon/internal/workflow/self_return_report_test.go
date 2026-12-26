@@ -121,6 +121,8 @@ func TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree(
 		keyedTask{id: "x", steps: []string{"tester:k"}, state: record.TaskWaiting},
 		keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "y", "x")
+	ranBefore(t, pool, root.Key, root.Generation, "x", "k")
+	ranBefore(t, pool, root.Key, root.Generation, "y", "k")
 	firstStep(t, pool, engine, root.Key)
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)

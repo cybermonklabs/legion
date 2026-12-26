@@ -32,6 +32,7 @@ async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<
     "Verification",
     "Plan",
     "Conversation",
+    /^Threads( \d+)?$/,
     "Children",
     "Artifacts 5",
     "Activity",

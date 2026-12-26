@@ -268,8 +268,17 @@ test("an empty input lists the person's recent items and the actions of that pag
   try {
     const page = await context.newPage();
 
-    await page.goto(`/issues/${fixture.firstKey}`);
+    const threads = `/issues/${fixture.firstKey}/threads`;
+    await page.goto(threads);
     await expect(page.getByRole("heading", { name: /Openers/ })).toBeVisible();
+    await expect(page).toHaveURL(threads);
+    await expect(page.getByRole("tab", { name: /^Threads(?: |$)/ })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    await openBar(page, [`${await modKey(page)}+k`]);
+    await expect(scope(page)).toContainText(fixture.firstKey);
+    await closeBar(page);
     await page.goto(`/projects/CORE/documents/${fixture.documentSlug}`);
     await expect(documentEditor(page)).toContainText(paragraph);
 

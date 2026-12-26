@@ -11,11 +11,13 @@ import (
 	"github.com/google/go-github/v93/github"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -51,7 +53,7 @@ type legacyCIRun struct {
 	startedAt time.Time
 }
 
-func (s *server) readLegacyCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}, gate *ciGate) []legacyCIHead {
+func (s *server) readLegacyCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}, gate *ciGate, ordinaryHeads map[ciHeadKey]bool) []legacyCIHead {
 	reads := make([]legacyCIHead, len(heads))
 	if gate != nil {
 		snapshot := mergebot.LegacySnapshotChecks(ctx)
@@ -71,12 +73,14 @@ func (s *server) readLegacyCIHeads(ctx context.Context, heads []delivery.NewestH
 			reads[i].runs = make(map[string]*legacyCIRun)
 			view := fmt.Sprintf("The merge window's view of %s at %s", head.Repo, head.HeadSHA)
 			for name := range names {
-				if slices.Contains(snapshot.Statuses, name) {
-					reads[i].unread[name] = view + " holds a commit status named " + name + "; a check CI proves reads check runs alone."
-					continue
-				}
 				var status, conclusion string
 				switch {
+				case slices.Contains(snapshot.Statuses, name):
+					status, conclusion = snapshotJobState(snapshot.Runs, name)
+					if status == "" {
+						reads[i].unread[name] = view + " holds a commit status named " + name + "; a check CI proves reads check runs alone."
+						continue
+					}
 				case slices.Contains(snapshot.Failed, name):
 					status, conclusion = ciRunCompleted, "failure"
 				case slices.Contains(snapshot.Running, name):
@@ -97,6 +101,9 @@ func (s *server) readLegacyCIHeads(ctx context.Context, heads []delivery.NewestH
 	group, readCtx := errgroup.WithContext(ctx)
 	group.SetLimit(ciHeadReadConcurrency)
 	for i, head := range heads {
+		if !ordinaryHeads[ciHeadKeyOf(head.Repo, head.HeadSHA)] {
+			continue
+		}
 		group.Go(func() error {
 			reads[i].runs, reads[i].err = s.readLegacyCIRuns(readCtx, head, names)
 			return nil
@@ -104,6 +111,29 @@ func (s *server) readLegacyCIHeads(ctx context.Context, heads []delivery.NewestH
 	}
 	_ = group.Wait()
 	return reads
+}
+
+func snapshotJobState(runs []mergewindow.CheckRun, name string) (status, conclusion string) {
+	var passed, unproved bool
+	for _, run := range runs {
+		if run.Name != name {
+			continue
+		}
+		switch class := cievidence.Conclusion(run.Conclusion).Class(); {
+		case run.Failed || class == cievidence.ClassFail || class == cievidence.ClassCancelled:
+			return ciRunCompleted, "failure"
+		case class == cievidence.ClassNotCompleted:
+			status = "in_progress"
+		case class == cievidence.ClassPass:
+			passed = true
+		default:
+			unproved = true
+		}
+	}
+	if status == "" && passed && !unproved {
+		return ciRunCompleted, "success"
+	}
+	return status, ""
 }
 
 func (s *server) readLegacyCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*legacyCIRun, error) {

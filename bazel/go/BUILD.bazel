@@ -48,6 +48,11 @@ tool_harness_test(
         "go_build_tags.py",
         "go_name_lists.py",
         "//bazel:bazel_patterns.py",
+        # Four cases read the export resolver of the Bun timeout census, which reads these.
+        "//bazel/casecap:bun_timeouts.py",
+        "//bazel/casecap:go_census.py",
+        "//bazel/casecap:graph.py",
+        "//bazel/casecap:stale.py",
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["go"],

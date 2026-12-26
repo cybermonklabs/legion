@@ -25,27 +25,39 @@ func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 		}
 		return string(token)
 	}
-	architectIn := func(t *testing.T, pool *pgxpool.Pool, issue string, state supervise.ClaimState) {
+	architectIn := func(t *testing.T, pool *pgxpool.Pool, issue string, state supervise.ClaimState, session string) {
 		t.Helper()
+		sessionFile := ""
+		if session != "" {
+			sessionFile = "/sessions/" + session + ".jsonl"
+		}
 		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, 'legion', $2, $3, 'architect', 1, 'ses', '/sessions/ses.jsonl', $4, 0, 0, 0, 0)`,
-			token(issue, claim.RoleArchitect), root, issue, string(state)); err != nil {
+			values ($1, 'legion', $2, $3, 'architect', 1, $5, $6, $4, 0, 0, 0, 0)`,
+			token(issue, claim.RoleArchitect), root, issue, string(state), session, sessionFile); err != nil {
 			t.Fatalf("seed the architect claim of %s: %v", issue, err)
 		}
 	}
 	for _, tc := range []struct {
-		name   string
-		state  supervise.ClaimState
-		at     phase.Phase
-		status string
-		owner  string
-		roles  []claim.Role
+		name        string
+		state       supervise.ClaimState
+		session     string
+		startQueued bool
+		at          phase.Phase
+		status      string
+		owner       string
+		roles       []claim.Role
 	}{
-		{"its architect working", supervise.StateWorking, phase.Testing, "testing", child, []claim.Role{claim.RoleTester, claim.RoleImplementer}},
-		{"its architect working, in accepting", supervise.StateWorking, phase.Accepting, "needs_review", child, []claim.Role{claim.RoleImplementer}},
-		{"its architect failed", supervise.StateFailed, phase.Testing, "testing", root, []claim.Role{claim.RoleTester, claim.RoleImplementer}},
-		{"its architect never started", "", phase.Testing, "testing", root, []claim.Role{claim.RoleTester, claim.RoleImplementer}},
+		{"its architect working", supervise.StateWorking, "ses", false, phase.Testing, "testing", child, []claim.Role{claim.RoleTester, claim.RoleImplementer}},
+		{"its architect working, in accepting", supervise.StateWorking, "ses", false, phase.Accepting, "needs_review", child, []claim.Role{claim.RoleImplementer}},
+		{"its architect failed", supervise.StateFailed, "ses", false, phase.Testing, "testing", root, []claim.Role{claim.RoleTester, claim.RoleImplementer}},
+		{"its architect never started", "", "", false, phase.Testing, "testing", root, []claim.Role{claim.RoleTester, claim.RoleImplementer}},
+		{"its architect's session ended, no start of it queued", supervise.StateQueued, "ses", false, phase.Testing, "testing", root,
+			[]claim.Role{claim.RoleTester, claim.RoleImplementer}},
+		{"its architect's session ended, a start of it queued", supervise.StateQueued, "ses", true, phase.Testing, "testing", child,
+			[]claim.Role{claim.RoleTester, claim.RoleImplementer}},
+		{"its architect queued, never launched", supervise.StateQueued, "", false, phase.Testing, "testing", child,
+			[]claim.Role{claim.RoleTester, claim.RoleImplementer}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -58,9 +70,12 @@ func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 			if role := recordtest.LineRole(tc.at); role != "" && role != claim.RoleImplementer {
 				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: role, Claim: claim.Token(string(role) + "-claim")})
 			}
-			architectIn(t, pool, root, supervise.StateWorking)
+			architectIn(t, pool, root, supervise.StateWorking, "ses")
 			if tc.state != "" {
-				architectIn(t, pool, child, tc.state)
+				architectIn(t, pool, child, tc.state, tc.session)
+			}
+			if tc.startQueued {
+				seedOutboxRow(t, pool, child, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleArchitect, Generation: 1, Task: "plan the child"})
 			}
 
 			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))

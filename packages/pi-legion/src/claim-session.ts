@@ -10,6 +10,7 @@ import {
 import { bootLegionClaim, claimStepRecord } from "@legion/pi-shared/legion-claim-core";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { registerRetryBudgetMs } from "@legion/pi-shared/register-retry-budget";
 import { claimEnvoyRole, onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
 import { roleClaimRetryFirstDelayMs } from "@legion/pi-shared/role-claim-retry-delay";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
@@ -97,6 +98,7 @@ export function createClaimSession(
       },
       firstTurnBoundMs: claimFirstTurnBoundMs(process.env, logger),
       roleClaimRetryFirstDelayMs: roleClaimRetryFirstDelayMs(process.env, logger),
+      registerRetryBudgetMs: registerRetryBudgetMs(process.env, logger),
       recordClaimStep: claimStepRecord(process.env),
       onRoleRegained: onEnvoyRoleRegained,
       log: (line) => console.error(`[legion] ${line}`),

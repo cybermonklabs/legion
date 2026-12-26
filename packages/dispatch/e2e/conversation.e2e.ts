@@ -130,6 +130,7 @@ test("Conversation owns the route, lists one card per message newest first, and 
       "Verification",
       "Plan",
       "Conversation",
+      /^Threads( \d+)?$/,
       "Children",
       "Artifacts 1",
       "Activity",
