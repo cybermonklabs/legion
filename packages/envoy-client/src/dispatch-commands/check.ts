@@ -14,7 +14,7 @@ import { z } from "zod";
 import { commandName } from "../dispatch-command";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import { defaultExec, resolveCwdRepo } from "../dispatch-cwd";
-import { type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
+import { isConversationNodeRef, type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
 import { localPictures, parseAgentArtifactRef } from "../dispatch-picture-tools";
 import { formatZodIssues } from "../tool-input-errors";
 import { RESULTS_AT_AS_OF_PROBLEM } from "./as-of";
@@ -472,6 +472,12 @@ export async function resolveOwnerArguments(
   if (typeof refArgument === "string") {
     const refText = await resolveDashboardRef(refArgument, context.serverUrls, context.whoami);
     if (refText !== refArgument) args = { ...input, ref: refText };
+    if (tool === "dispatch_read" && isConversationNodeRef(refText)) {
+      if (args.issue !== undefined || args.project !== undefined || args.artifact !== undefined) {
+        problems.push("a conversation node reference names its own issue and artifact");
+      }
+      return { args, ref: null, owner: null };
+    }
     const agentArtifact = parseAgentArtifactRef(refText);
     if (agentArtifact !== null) {
       if (tool !== "dispatch_doc_read") {
