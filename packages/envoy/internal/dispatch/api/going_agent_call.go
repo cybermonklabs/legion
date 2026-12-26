@@ -194,6 +194,9 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 		return agentwire.CallAnswer{}, refusal
 	}
 	answer := a.serveRead(ctx, caller, route)
+	if a.private != nil && answer.Status == http.StatusOK {
+		a.recordReleasedSource(ctx, request.Run, request.Tool, route.path, request.Arguments)
+	}
 	if request.Tool == agentwire.ReadRoster {
 		answer, err := a.s.goingRosterTold(ctx, goingReadCaller(caller).actor, answer)
 		return answer, goingWorkerError(agentwire.CallCall, request.Run, err)

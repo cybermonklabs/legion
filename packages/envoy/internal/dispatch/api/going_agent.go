@@ -430,9 +430,9 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 		if reason == "" {
 			reason = refusal.Code
 		}
-		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateStopped, Reason: reason})
+		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateStopped, Reason: reason}, nil)
 	case agentwire.CodeCallRefused:
-		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: refusal.Code})
+		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: refusal.Code}, nil)
 	default:
 		err = goingrun.ReleaseClaim(ctx, pool, run.ID, run.LeaseToken)
 	}
@@ -486,7 +486,8 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		text := string(req.Whole)
 		whole = &text
 	}
-	step := goingrun.NewStep{Number: req.Step, Kind: req.Kind, Body: req.Body, Note: req.Note, Whole: whole, Frames: goingFrames(req.Frames)}
+	step := goingrun.NewStep{Number: req.Step, Kind: req.Kind, Body: req.Body, Note: req.Note, Whole: whole, Frames: goingFrames(req.Frames),
+		Confirm: a.workerPublicationConfirm(req.Run, req.LeaseToken)}
 	if reply {
 		caller, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken})
 		if refusal != nil {
@@ -507,20 +508,17 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 	if len(req.Frames) == 0 || !goingFramesValid(req.Frames) {
 		return agentwire.FramesAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a frames call needs valid frames")
 	}
-	// A private worker's reply frame publishes the run's words, so it is held to the sources
-	// still visible to the person, as a block and a model draft are.
+	// Every shape a private worker publishes is held, inside the writing transaction, to the
+	// sources the server released to the run and to the person's grant as it stands there.
 	if slices.ContainsFunc(req.Frames, func(f agentwire.Frame) bool {
-		return f.Name == goingBlockFrame || isWorkerDraft(f) || (a.private != nil && f.Name == goingReplyFrame)
+		return f.Name == goingBlockFrame || isWorkerDraft(f)
 	}) {
 		if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
 			return agentwire.FramesAnswer{}, refusal
 		}
-	} else if a.private != nil {
-		if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
-			return agentwire.FramesAnswer{}, refusal
-		}
 	}
-	seq, err := goingrun.Append(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames))
+	seq, err := goingrun.Append(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames),
+		a.workerPublicationConfirm(req.Run, req.LeaseToken))
 	return agentwire.FramesAnswer{Sequence: seq}, goingWorkerError(agentwire.CallFrames, req.Run, err)
 }
 
@@ -556,7 +554,7 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 		}
 	}
 	if req.State == agentwire.StateWaiting {
-		err := goingrun.ParkPlan(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken)
+		err := goingrun.ParkPlan(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, a.workerPublicationConfirm(req.Run, req.LeaseToken))
 		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
 	}
 	if !goingrun.Ended(req.State) {
@@ -571,7 +569,7 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 		State: req.State, Reason: req.Reason, Offers: req.Offers,
 		Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
 			ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
-	})
+	}, a.workerPublicationConfirm(req.Run, req.LeaseToken))
 	return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
 }
 
