@@ -16,7 +16,6 @@ func shippedDecide(c genCase) (bool, string) {
 	return dec.Reuse, ""
 }
 
-// firstRecordOnly is the mutant c-core-proof names: a decision that reads only the first record.
 func firstRecordOnly(c genCase) (bool, string) {
 	req := c.request()
 	records := req.Records.Records()
@@ -30,8 +29,6 @@ func firstRecordOnly(c genCase) (bool, string) {
 	return dec.Reuse, ""
 }
 
-// oneDifferenceAllowed is the other mutant: it reuses a record refused for exactly one differing
-// answer. It is built from the shipped decision's own verdicts, so it mutates the shipped rule.
 func oneDifferenceAllowed(c genCase) (bool, string) {
 	req := c.request()
 	dec := reuse.Decide(req)

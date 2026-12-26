@@ -83,9 +83,9 @@ func decideFrom(t *testing.T, store Store, hash string) Decision {
 		Unit:      testUnit(),
 		Records:   mustRecords(t, store),
 		Answers:   AnswerMap{fileQ: {Hash: hash}},
-		Trust:     AllTrusted(),
+		Trust:     TrustedWriters{"full-suite"},
 		Invalid:   mustInvalidations(t, store),
-		Freshness: FreshRun(time.Now()),
+		Freshness: Freshness{Newest: time.Now(), Complete: true, Now: time.Now()},
 	})
 }
 
@@ -397,4 +397,70 @@ func TestAStoreRefusesAnInvalidUnit(t *testing.T) {
 			t.Error("Invalidations of a unit with no kind is nil")
 		}
 	})
+}
+
+func TestAddRepairsAFileHoldingAnotherRecord(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := Dir(root)
+	rec, other := recordOf("run-1", "h"), recordOf("run-2", "h")
+	mustAdd(t, store, other)
+	held, err := EncodeRecord(other, startClock().now)
+	if err != nil {
+		t.Fatalf("EncodeRecord: %v", err)
+	}
+	writeRecordFile(t, root, string(rec.ID)+".json", string(held))
+	mustAdd(t, store, rec)
+	for _, got := range mustRecords(t, store).Records() {
+		if got.ID == rec.ID {
+			return
+		}
+	}
+	t.Fatalf("Add over a file holding another record stored nothing; the unit holds %v", runsOf(mustRecords(t, store).Records()))
+}
+
+func TestInvalidateNamesNoRecordItCouldNotWrite(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := Dir(root)
+	rec := recordOf("run-1", "h")
+	mustAdd(t, store, rec)
+	blocked := filepath.Join(dirUnitPath(root, testUnit()), invalidDirName)
+	if err := os.WriteFile(blocked, []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	marked, err := store.Invalidate(t.Context(), testUnit(), AnswerMap{fileQ: {Hash: "h"}}, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+	if err == nil {
+		t.Fatal("Invalidate over an unwritable list returned no error")
+	}
+	if len(marked) != 0 {
+		t.Fatalf("Invalidate named %d records it could not write, want none", len(marked))
+	}
+}
+
+func TestInvalidateReadsAnAbsentRecordedAnswer(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		answers  Answers
+		withdraw bool
+	}{
+		"still absent":      {AnswerMap{}, true},
+		"no answers at all": {nil, true},
+		"now has a value":   {AnswerMap{fileQ: {Hash: "h"}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
+				reads := []Read{{Question: fileQ, Answer: Answer{Absent: true}}}
+				rec := NewRecord(testUnit(), Result{Kind: ResultPass}, "run-1", "commit-1", "full-suite", reads, true)
+				mustAdd(t, store, rec)
+				marked, err := store.Invalidate(t.Context(), testUnit(), tc.answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+				if err != nil {
+					t.Fatalf("Invalidate: %v", err)
+				}
+				if got := slices.Contains(marked, rec.ID); got != tc.withdraw || mustInvalidations(t, store).Has(rec.ID) != tc.withdraw {
+					t.Fatalf("Invalidate marked %v, want the record withdrawn=%t", marked, tc.withdraw)
+				}
+			})
+		})
+	}
 }

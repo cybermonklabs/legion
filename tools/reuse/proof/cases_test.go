@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/legion/tools/reuse"
 )
 
-// The difference test feeds the same cases to the shipped reuse.Decide and to the proved rule
-// (the Lean oracle). A case renders to the oracle's wire line and to a reuse.Request that drops
-// the record-run gates (trust, invalidation, freshness), so Decide reduces to the rule the
-// theorems speak about. Tokens hold none of the wire separators tab, comma, equals, semicolon or
-// colon; the generator builds them from a fixed alphabet so none can.
-
 type genAnswer struct {
 	absent bool
 	hash   string
@@ -51,7 +45,6 @@ type genCase struct {
 	combos  []string
 }
 
-// wire renders the case as one oracle input line: "<id>\t<world>\t<records>".
 func (c genCase) wire() string {
 	worlds := make([]string, 0, len(c.order))
 	for _, q := range c.order {
@@ -77,7 +70,6 @@ func (c genCase) wire() string {
 	return c.id + "\t" + strings.Join(worlds, ",") + "\t" + strings.Join(recStrs, ";")
 }
 
-// request renders the case as the Decide input, with every record-run gate neutralised.
 func (c genCase) request() reuse.Request {
 	answers := reuse.AnswerMap{}
 	for q, a := range c.world {
@@ -103,7 +95,7 @@ func (c genCase) request() reuse.Request {
 		Unit:      reuse.Unit{Kind: c.kind, Name: []string{c.id}},
 		Records:   reuse.RecordSetOf(records...),
 		Answers:   answers,
-		Trust:     reuse.AllTrusted(),
+		Trust:     reuse.TrustedWriters{"trusted-writer"},
 		Invalid:   reuse.NoInvalidations(),
 		Freshness: freshNow(),
 	}
@@ -116,9 +108,6 @@ func questionOf(token string) reuse.Question {
 
 var genKinds = []reuse.UnitKind{reuse.UnitTest, reuse.UnitModuleBuild, reuse.UnitPipelineStage, reuse.UnitAnalysisStep}
 
-// generateCases builds n cases. Class rotates on i%4 (so each of the four classes gets n/4);
-// unit kind rotates on (i/4)%4, independent of class, so every kind appears with records, not
-// only in the no-record class. The stream is deterministic in the fixed seed.
 func generateCases(n int) []genCase {
 	rng := rand.New(rand.NewPCG(0x9656, 0xC04E))
 	classes := []string{"reused", "answer-differs", "incomplete", "no-record"}
@@ -135,8 +124,6 @@ func generateCases(n int) []genCase {
 			qi++
 			q := fmt.Sprintf("decl_q%d", qi)
 			c.order = append(c.order, q)
-			// Every third case leaves its first question unanswered, so the difference test
-			// compares the absence path of the shipped answer set and of the oracle's world too.
 			if i%3 == 0 && j == 0 {
 				c.world[q] = genAnswer{absent: true}
 				c.combos = append(c.combos, "absent-answer")
@@ -215,8 +202,6 @@ func generateCases(n int) []genCase {
 	return cases
 }
 
-// requiredClasses and requiredCombos name what c-core-proof demands occur; the difference test
-// is incomplete when any is missing or under its floor.
 var requiredClasses = []string{"reused", "answer-differs", "incomplete", "no-record"}
 
 var requiredCombos = []string{
@@ -234,9 +219,6 @@ var requiredCombos = []string{
 	"absent-answer",
 }
 
-// verdict is what c-core-proof reports: pass, fail or incomplete, with the reason. The difference
-// test and its negative controls read the same judgement through judgeCounts and compare, so a
-// control exercises the gate the real run uses, not a copy of it.
 type verdict struct {
 	state  string
 	reason string
@@ -244,8 +226,6 @@ type verdict struct {
 
 func (v verdict) String() string { return v.state + ": " + v.reason }
 
-// judgeCounts applies the check's incomplete conditions to a set of cases, before any comparison:
-// too few cases, a class under the floor, or a required combination that never occurred.
 func judgeCounts(cases []genCase) verdict {
 	if len(cases) < diffCaseMinimum {
 		return verdict{"incomplete", fmt.Sprintf("fewer than %d cases", diffCaseMinimum)}
@@ -271,7 +251,6 @@ func judgeCounts(cases []genCase) verdict {
 	return verdict{"pass", "every class and combination present"}
 }
 
-// compare runs decide over the cases against the proved answers and reports the check's verdict.
 func compare(cases []genCase, answers []Answer, decide func(genCase) (bool, string)) verdict {
 	if len(answers) != len(cases) {
 		return verdict{"incomplete", "the oracle answered a different number of cases"}

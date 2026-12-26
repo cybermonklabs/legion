@@ -5,7 +5,8 @@ import (
 	"time"
 )
 
-// Answers gives the answer of now to a question. A question the set does not name is absent.
+// Answers gives the answer of now to a question. A question the set does not name is absent, and a
+// nil set names none.
 type Answers interface {
 	Answer(Question) Answer
 }
@@ -21,7 +22,7 @@ func (m AnswerMap) Answer(q Question) Answer {
 	return Answer{Absent: true}
 }
 
-// Trust says whose records may be reused.
+// Trust says whose records may be reused. A nil trust trusts no writer.
 type Trust interface {
 	Trusted(writer string) bool
 }
@@ -34,41 +35,20 @@ func (w TrustedWriters) Trusted(writer string) bool {
 	return slices.Contains(w, writer)
 }
 
-type everyWriter struct{}
-
-func (everyWriter) Trusted(string) bool { return true }
-
-// AllTrusted returns a trust that trusts every writer. It isolates the record rule from the trust
-// gate, as the difference test against the proof does.
-func AllTrusted() Trust { return everyWriter{} }
-
 // FullRunMaxAge is how old the newest complete full run may be before a stored pass of a single
 // unit is refused.
 const FullRunMaxAge = 8 * 24 * time.Hour
 
 // Freshness is what the full runs say when the decision is made. Newest is the newest complete full
-// run, zero when there is none; MaxAge of zero means FullRunMaxAge.
+// run, zero when there is none.
 type Freshness struct {
 	Newest   time.Time
 	Complete bool
 	Now      time.Time
-	MaxAge   time.Duration
-}
-
-// FreshRun returns the freshness of a run made beside a complete full run of the same moment.
-func FreshRun(now time.Time) Freshness {
-	return Freshness{Newest: now, Complete: true, Now: now}
 }
 
 func (f Freshness) inside() bool {
-	if !f.Complete || f.Newest.IsZero() {
-		return false
-	}
-	limit := f.MaxAge
-	if limit == 0 {
-		limit = FullRunMaxAge
-	}
-	return f.Now.Sub(f.Newest) <= limit
+	return f.Complete && !f.Newest.IsZero() && f.Now.Sub(f.Newest) <= FullRunMaxAge
 }
 
 // Reason says why a unit reused a record or ran.
@@ -155,24 +135,33 @@ func judge(rec Record, req Request) RecordVerdict {
 	switch {
 	case !rec.Complete:
 		verdict.Reason = ReasonIncomplete
-	case !req.Trust.Trusted(rec.Writer):
+	case req.Trust == nil || !req.Trust.Trusted(rec.Writer):
 		verdict.Reason = ReasonUntrusted
 	case req.Invalid.Has(rec.ID):
 		verdict.Reason = ReasonInvalidated
 	default:
-		for _, read := range rec.Reads {
-			now := req.Answers.Answer(read.Question)
-			if read.Answer.Equal(now) {
-				continue
-			}
-			question := read.Question
-			verdict.Reason = ReasonAnswerDiffers
-			verdict.Question = &question
-			verdict.Recorded = read.Answer
-			verdict.Now = now
-			return verdict
+		moved, now, differs := firstDifference(rec, req.Answers)
+		if !differs {
+			verdict.Reason = ReasonReused
+			break
 		}
-		verdict.Reason = ReasonReused
+		question := moved.Question
+		verdict.Reason = ReasonAnswerDiffers
+		verdict.Question = &question
+		verdict.Recorded = moved.Answer
+		verdict.Now = now
 	}
 	return verdict
+}
+
+func firstDifference(rec Record, answers Answers) (Read, Answer, bool) {
+	if answers == nil {
+		answers = AnswerMap(nil)
+	}
+	for _, read := range rec.Reads {
+		if now := answers.Answer(read.Question); !read.Answer.Equal(now) {
+			return read, now, true
+		}
+	}
+	return Read{}, Answer{}, false
 }

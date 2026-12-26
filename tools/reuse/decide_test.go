@@ -24,7 +24,7 @@ func baseRequest(records ...Record) Request {
 		Unit:      testUnit(),
 		Records:   RecordSetOf(records...),
 		Answers:   AnswerMap{qFile: {Hash: "f1"}, qDecl: {Hash: "d1"}},
-		Trust:     AllTrusted(),
+		Trust:     TrustedWriters{"full-suite"},
 		Invalid:   NoInvalidations(),
 		Freshness: freshRun(),
 	}
@@ -188,15 +188,25 @@ func TestDecideFreshnessGate(t *testing.T) {
 	}
 }
 
-func TestDecideUsesTheFreshnessMaxAgeWhenGiven(t *testing.T) {
+func TestDecideReusesAnAbsentRecordedAnswerThatIsStillAbsent(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
-	rec := passRecord(holdingReads(), "full-suite", true, "r1")
-	req := baseRequest(rec)
-	req.Freshness = Freshness{Newest: now.Add(-2 * time.Hour), Complete: true, Now: now, MaxAge: time.Hour}
-	dec := Decide(req)
-	if dec.Reuse || dec.Reason != ReasonNoFullRun {
-		t.Fatalf("Decide = (reuse=%v, reason=%q), want run with %q under a one-hour limit", dec.Reuse, dec.Reason, ReasonNoFullRun)
+	gone := Question{Kind: "file", Name: "looked-for"}
+	rec := passRecord([]Read{{Question: gone, Answer: Answer{Absent: true}}}, "full-suite", true, "r1")
+	dec := Decide(baseRequest(rec))
+	if !dec.Reuse {
+		t.Fatalf("a record whose absent read is still absent runs for %q", dec.Reason)
+	}
+}
+
+func TestDecideRunsWhenAnAbsentRecordedAnswerNowHasAValue(t *testing.T) {
+	t.Parallel()
+	rec := passRecord([]Read{{Question: qFile, Answer: Answer{Absent: true}}}, "full-suite", true, "r1")
+	dec := Decide(baseRequest(rec))
+	if dec.Reuse || dec.Reason != ReasonAnswerDiffers {
+		t.Fatalf("an absent read whose question now answers gives reuse=%t for %q, want a run for %q", dec.Reuse, dec.Reason, ReasonAnswerDiffers)
+	}
+	if dec.Verdicts[0].Recorded != (Answer{Absent: true}) || dec.Verdicts[0].Now != (Answer{Hash: "f1"}) {
+		t.Fatalf("the verdict reads recorded=%v now=%v, want absent and f1", dec.Verdicts[0].Recorded, dec.Verdicts[0].Now)
 	}
 }
 
@@ -215,5 +225,27 @@ func TestRecordSetOfWalksElementZeroFirst(t *testing.T) {
 	set := RecordSetOf(a, b)
 	if got := set.Records(); got[0].ID != a.ID {
 		t.Fatalf("RecordSetOf walked %q first, want element zero %q", got[0].ID, a.ID)
+	}
+}
+
+func TestDecideRunsWithNilTrust(t *testing.T) {
+	t.Parallel()
+	rec := passRecord(holdingReads(), "full-suite", true, "r1")
+	req := baseRequest(rec)
+	req.Trust = nil
+	dec := Decide(req)
+	if dec.Reuse || dec.Reason != ReasonUntrusted {
+		t.Fatalf("a nil trust gives reuse=%t reason=%q, want a run and %q", dec.Reuse, dec.Reason, ReasonUntrusted)
+	}
+}
+
+func TestDecideTreatsNilAnswersAsAbsent(t *testing.T) {
+	t.Parallel()
+	rec := passRecord(holdingReads(), "full-suite", true, "r1")
+	req := baseRequest(rec)
+	req.Answers = nil
+	dec := Decide(req)
+	if dec.Reuse || dec.Reason != ReasonAnswerDiffers {
+		t.Fatalf("nil answers gives reuse=%t reason=%q, want a run and %q", dec.Reuse, dec.Reason, ReasonAnswerDiffers)
 	}
 }

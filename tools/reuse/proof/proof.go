@@ -41,9 +41,6 @@ func MaterializeSources(dir string) error {
 	return nil
 }
 
-// leanCommand resolves the Lean executable. It looks up "lean" on PATH first, so a Bazel run that
-// puts the lean tool group on PATH finds it, and falls back to the LEGION_LEAN environment variable
-// when PATH has none, so a plain `go test` finds a Lean named only by that variable.
 func leanCommand() (string, error) {
 	if p, err := exec.LookPath("lean"); err == nil {
 		return p, nil
@@ -56,12 +53,9 @@ func leanCommand() (string, error) {
 
 // Built reports what a Build checked.
 type Built struct {
-	// Axioms maps each theorem that printed an axioms line to the axioms it depends on.
-	Axioms map[string][]string
-	// OleanDir holds Core.olean and is the LEAN_PATH the oracle runs under.
+	Axioms   map[string][]string
 	OleanDir string
-	// Output is everything lean printed while building and checking.
-	Output string
+	Output   string
 
 	dir string
 }

@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/tools/reuse"
 )
 
-// freshNow is a Freshness that passes the full-run gate, so Decide exercises only the record rule
-// the Lean theorems prove.
 func freshNow() reuse.Freshness {
 	now := time.Now()
 	return reuse.Freshness{Newest: now, Complete: true, Now: now}

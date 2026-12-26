@@ -68,7 +68,6 @@ func (r Report) JSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// reasonOrder is the order a report lists reasons in, from the reuse to the gates that refuse one.
 var reasonOrder = []Reason{
 	ReasonReused,
 	ReasonNoRecord,

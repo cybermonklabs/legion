@@ -15,7 +15,6 @@ go_library(
 go_test(
     name = "proof_test",
     size = "small",  # keep
-    tools = ["lean"],  # keep
     srcs = [
         "cases_test.go",
         "controls_test.go",
@@ -24,5 +23,6 @@ go_test(
         "proof_test.go",
     ],
     embed = [":proof"],
+    tools = ["lean"],  # keep
     deps = ["//tools/reuse"],
 )

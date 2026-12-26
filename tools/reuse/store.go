@@ -87,18 +87,7 @@ type storedInvalidation struct {
 	Cause   Cause     `json:"cause"`
 }
 
-// unreadCause stands for an invalidation the store could not read. The record stays withdrawn: a
-// cause that cannot be read is no ground to reuse the record it withdrew.
 var unreadCause = Cause{Reason: "the invalidation could not be read"}
-
-func holdsAt(rec Record, answers Answers) bool {
-	for _, read := range rec.Reads {
-		if !read.Answer.Equal(answers.Answer(read.Question)) {
-			return false
-		}
-	}
-	return true
-}
 
 type addedRecord struct {
 	record Record
@@ -179,7 +168,7 @@ func (m *memory) Invalidate(ctx context.Context, unit Unit, answers Answers, cau
 	name := unit.String()
 	marked := []RecordID{}
 	for _, rec := range set.Records() {
-		if !holdsAt(rec, answers) {
+		if _, _, differs := firstDifference(rec, answers); differs {
 			continue
 		}
 		marked = append(marked, rec.ID)
@@ -217,9 +206,6 @@ func Dir(root string) Store {
 	return dir{root: root, now: time.Now}
 }
 
-// dirUnitPath returns the directory that holds a unit's records. The directory is named by the
-// SHA-256 of the unit's name, so a name of any length and of any byte reaches a path, and a reader
-// finds a unit's records by its name alone.
 func dirUnitPath(root string, unit Unit) string {
 	sum := sha256.Sum256([]byte(unit.String()))
 	name := hex.EncodeToString(sum[:])
@@ -229,9 +215,7 @@ func dirUnitPath(root string, unit Unit) string {
 const (
 	invalidDirName = "invalid"
 	recordSuffix   = ".json"
-	// writingPrefix names a file a write is still filling. A crash leaves one behind, and a
-	// reader passes it by rather than counting the unit's records as unreadable.
-	writingPrefix = "."
+	writingPrefix  = "."
 )
 
 func (d dir) recordPath(unit Unit, id RecordID) string {
@@ -299,15 +283,15 @@ func readRecordFile(path string, unit Unit, name string) (Record, time.Time, err
 	return rec, added, nil
 }
 
-// Add writes the record under its own identity. A readable file already there holds this same
-// record, identity being the record's content, so the moment the store first took it stands.
+// Add writes the record under its own identity. Where the file there already holds this record, the
+// moment the store first took it stands; a file that holds anything else is replaced.
 func (d dir) Add(_ context.Context, rec Record) error {
 	if err := rec.Valid(); err != nil {
 		return err
 	}
 	path := d.recordPath(rec.Unit, rec.ID)
 	if held, err := os.ReadFile(path); err == nil {
-		if _, _, err := DecodeRecord(held); err == nil {
+		if existing, _, err := DecodeRecord(held); err == nil && existing.ID == rec.ID {
 			return nil
 		}
 	}
@@ -344,12 +328,12 @@ func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause C
 	}
 	marked := []RecordID{}
 	for _, rec := range set.Records() {
-		if !holdsAt(rec, answers) {
+		if _, _, differs := firstDifference(rec, answers); differs {
 			continue
 		}
-		marked = append(marked, rec.ID)
 		path := d.invalidPath(unit, rec.ID)
 		if _, err := os.Stat(path); err == nil {
+			marked = append(marked, rec.ID)
 			continue
 		}
 		data, err := json.Marshal(storedInvalidation{Version: InvalidationFormat, At: d.now().UTC(), Cause: cause})
@@ -359,6 +343,7 @@ func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause C
 		if err := writeWhole(path, data); err != nil {
 			return marked, err
 		}
+		marked = append(marked, rec.ID)
 	}
 	return marked, set.unreadableError()
 }
