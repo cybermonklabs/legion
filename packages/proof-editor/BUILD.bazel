@@ -315,6 +315,7 @@ with_tools_test(
     tools = [
         "bun",
         "tar",
+        "zstd",
     ],
 )
 
