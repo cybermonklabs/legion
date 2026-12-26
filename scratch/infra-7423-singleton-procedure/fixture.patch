@@ -1,0 +1,25 @@
+--- a/packages/envoy/cmd/dispatch/processes_test.go
++++ b/packages/envoy/cmd/dispatch/processes_test.go
+@@ -40,6 +40,10 @@
+ 	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+ 		t.Fatalf("provision CI evidence streams: %v", err)
+ 	}
++	durable := bus.ClickHouseDurableConfig()
++	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
++		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
++	}
+ 	return server, url
+ }
+ 
+@@ -70,11 +74,6 @@
+ 	t.Helper()
+ 	pair := newPair(t)
+ 	pair.binary = binary
+-	_, js := streamCheckBus(t, pair.nats)
+-	durable := bus.ClickHouseDurableConfig()
+-	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+-		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
+-	}
+ 	return pair
+ }
+ 
