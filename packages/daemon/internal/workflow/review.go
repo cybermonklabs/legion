@@ -1054,6 +1054,8 @@ func (r round) stuckAs(other round) bool {
 		r.cause == other.cause && r.head == other.head
 }
 
+const headChecksUnrecorded = "GitHub's read of the head found no check of it running, and no check run of it is stored"
+
 func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome) string {
 	held := ""
 	switch outcome {
@@ -1063,8 +1065,12 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 	case classify.MergeWaitsToldReviewRequested:
 		held = fmt.Sprintf(" GitHub holds %d review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet.", *pr.ReviewsRequested)
 	}
+	checks := headChecks(pr)
+	if checks == "" {
+		checks = headChecksUnrecorded
+	}
 	return fmt.Sprintf("the reviewer's approval stands on head %s of pull request %s, and GitHub reports that head %s.%s %s",
-		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, headChecks(pr))
+		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, checks)
 }
 
 func mergesInRound(pr record.PullRequest, own bool) bool {

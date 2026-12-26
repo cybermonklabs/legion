@@ -115,8 +115,7 @@ const planReason = legionPlanReasonRules(z.string({ error: PLAN_REASON_REQUIRED 
   long: `handoff_complete's plan_reason holds at most ${PLAN_REASON_MOST} characters`,
 });
 
-const REPORT_REFUSAL =
-  'handoff_complete\'s report is the text of one JSON object, as {"head":"<the 40-character commit your work was done against>","note":"<what the next role needs>"} is';
+const REPORT_REFUSAL = `handoff_complete's report is the text of one JSON object, as {"head":"<the commit your work was done against, ${COMMIT_ID_RULE_WORDS}>","note":"<what the next role needs>"} is`;
 
 const handoffReport = legionHandoffReportRules(z.string({ error: REPORT_REFUSAL }), {
   object: REPORT_REFUSAL,
@@ -279,10 +278,7 @@ export const PhaseOpArguments = z.discriminatedUnion(
         error: "submit_review's event is approve, request_changes or comment",
       }),
       body: z.string({ error: "submit_review's body is text" }).optional(),
-      head: z
-        .string()
-        .regex(/^[0-9a-f]{40}$/)
-        .optional(),
+      head: z.string().regex(COMMIT_ID_PATTERN).optional(),
       comments: z.array(reviewComment, { error: REVIEW_COMMENT_REFUSAL }).optional(),
       pull_request: reviewedPullRequest.optional(),
     }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
@@ -435,7 +431,7 @@ export function legionToolDescription(host: {
     "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
     "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
-    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
+    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the commit the work it reports was done against, its whole id of ${COMMIT_ID_RULE_WORDS}, and the fields your role's instructions give. ` +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
@@ -742,9 +738,9 @@ export async function executePhaseOp(
       // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
       const head =
         pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
-      if (pullRequest === undefined && (head === undefined || !/^[0-9a-f]{40}$/.test(head))) {
+      if (pullRequest === undefined && (head === undefined || !COMMIT_ID_PATTERN.test(head))) {
         throw new Error(
-          "submit_review requires LEGION_REVIEW_HEAD, the full 40-character lower-case commit your review pane read. Use the review pane that supplies legion review-read."
+          `submit_review requires LEGION_REVIEW_HEAD, the whole commit your review pane read (${COMMIT_ID_RULE_WORDS}). Use the review pane that supplies legion review-read.`
         );
       }
       return retryWhileDaemonRestarts(

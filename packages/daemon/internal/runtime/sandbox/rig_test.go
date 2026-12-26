@@ -293,6 +293,7 @@ type fakeStore struct {
 	live            map[claim.Token]bool
 	claims          []supervise.Claim
 	over            map[claim.Token]bool
+	claimsRead      func(context.Context) error
 	shownTrees      map[string]bool
 	agents          map[string]map[claim.Agent]claim.Role
 	planErr         error
@@ -443,11 +444,26 @@ func (s *fakeStore) ClaimLive(_ context.Context, token claim.Token) (bool, error
 	return s.live[token], nil
 }
 
-func (s *fakeStore) IssueClaims(_ context.Context, project, issue string) ([]supervise.Claim, error) {
+func (s *fakeStore) IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.read = append(s.read, fmt.Sprintf("IssueClaims(%s, %s)", project, issue))
+	if s.claimsRead != nil {
+		if err := s.claimsRead(ctx); err != nil {
+			return nil, err
+		}
+	}
 	return issueClaimsOf(s.claims, project, issue), nil
+}
+
+func (s *fakeStore) failIssueClaims(err error) {
+	s.onIssueClaims(func(context.Context) error { return err })
+}
+
+func (s *fakeStore) onIssueClaims(read func(context.Context) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.claimsRead = read
 }
 
 func (s *fakeStore) IssuesClaims(_ context.Context, project string, issues []string) ([]supervise.Claim, error) {

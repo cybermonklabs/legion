@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -116,28 +117,68 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	if _, issue := l.kind.(issuePod); !issue {
 		return
 	}
+	l.agentRoles = map[claim.Agent]claim.Role{}
 	reading, cancel := call(ctx)
 	defer cancel()
-	agents, err := r.store.PlanAgents(reading, r.project, l.spec.Issue)
-	var slots []claim.Agent
+	planned, err := r.store.PlanAgents(reading, r.project, l.spec.Issue)
 	if err == nil {
-		slots, err = r.agentSlots(reading, l.spec.Issue, l.roles, agents)
+		err = r.takeAgentSlots(reading, l, planned)
 	}
 	if err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan; its pod gets the slots of its roles and of its own claim, and its update round adds any other agent's slot once the plan reads again",
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan or the App of a role the plan names; its pod gets no slot of a plan agent that no unretired claim of the issue holds, and its update round adds that slot once they read again",
+			"claim", l.spec.Claim, "err", err)
+	}
+	if err := r.takeClaimSlots(ctx, l); err != nil {
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's claims, or the App of a role some of them hold; its pod keeps the slots of its plan's agents and gets no slot of a claim it could not resolve, whose start waits for the pod's update round",
 			"claim", l.spec.Claim, "err", err)
 	}
 	l.roles = slices.Clone(l.roles)
-	l.agentRoles = map[claim.Agent]claim.Role{}
-	for _, agent := range slots {
+	for _, agent := range slices.Sorted(maps.Keys(l.agentRoles)) {
 		l.roles = append(l.roles, launcherOf(agent))
-		l.agentRoles[agent] = agents[agent]
 	}
 	if own := l.slot(); !slices.Contains(l.roles, launcherOf(own)) {
 		if names, err := r.namesApp(reading, l.spec.Issue, l.spec.Role); err != nil || names {
 			l.roles = append(l.roles, launcherOf(own))
 		}
 	}
+}
+
+func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
+	reading, cancel := call(ctx)
+	defer cancel()
+	claims, err := r.store.IssueClaims(reading, r.project, l.spec.Issue)
+	if err != nil {
+		return err
+	}
+	byRole := map[claim.Role]map[claim.Agent]claim.Role{}
+	for _, c := range claims {
+		slot, ok := c.Token.Slot()
+		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || supervise.ClaimOver(&c) {
+			continue
+		}
+		if byRole[c.Role] == nil {
+			byRole[c.Role] = map[claim.Agent]claim.Role{}
+		}
+		byRole[c.Role][slot] = c.Role
+	}
+	var failed []error
+	for _, role := range slices.Sorted(maps.Keys(byRole)) {
+		if err := r.takeAgentSlots(reading, l, byRole[role]); err != nil {
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
+}
+
+func (r *Runtime) takeAgentSlots(ctx context.Context, l *launch, agents map[claim.Agent]claim.Role) error {
+	slots, err := r.agentSlots(ctx, l.spec.Issue, l.roles, agents)
+	if err != nil {
+		return err
+	}
+	for _, agent := range slots {
+		l.agentRoles[agent] = agents[agent]
+	}
+	return nil
 }
 
 func (r *Runtime) agentSlots(ctx context.Context, issue string, roles []claim.Role, agents map[claim.Agent]claim.Role) ([]claim.Agent, error) {

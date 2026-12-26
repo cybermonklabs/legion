@@ -527,6 +527,7 @@ func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 // ended, the answer names none. Its plant (prs1-plant-arch-wait.patch, run off-box): the route
 // reading no wait for an architect, under which the first read names none.
 func TestClaimOwedNamesAnArchitectsStandingWait(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Accepting)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)

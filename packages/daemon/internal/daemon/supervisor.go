@@ -570,6 +570,13 @@ func (p *pendingFinals) begin(key record.LaunchKey) func() {
 	}
 }
 
+func (p *pendingFinals) started(key record.LaunchKey) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	write := p.writes[key]
+	return write != nil && write.begun
+}
+
 func (p *pendingFinals) underWay(agents []claim.Token) []keptWrite {
 	p.mu.Lock()
 	defer p.mu.Unlock()

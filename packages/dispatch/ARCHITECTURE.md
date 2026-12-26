@@ -61,6 +61,8 @@ Each concern goes through one module (paths under `web/src/`):
 
 `bun run build:web` writes `web/dist`.
 The Envoy image (`packages/envoy/docker/Dockerfile`) builds and ships it; it has no release of its own.
+In Bazel, the route budget reads the production bundle and its Vite manifest; the image packages the same files without the manifest.
+The browser tests use a separate bundle that includes their test hooks.
 In a rolling release a tab can meet the other build's server, which the suite's two-process mode checks (`e2e/README.md`).
 
 The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.
