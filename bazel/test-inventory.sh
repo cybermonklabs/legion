@@ -110,7 +110,7 @@ from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E40
 
 sys.path.insert(0, "bazel/go")
 from go_name_lists import (  # noqa: E402
-    field as name_list_field, logged as name_list_log, read_manifest as name_list_manifest,
+    field as name_list_field, logged as name_list_log, read_manifest_text as name_list_manifest_text,
     verdict as name_list_verdict)
 
 scratch = Path(sys.argv[1])
@@ -177,7 +177,20 @@ with open(scratch / "wrappers.jsonl", "w") as wrappers:
 
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
-root_manifest = name_list_manifest("package.json")
+
+# Every package.json this run reads is read once, here, and its text is kept for the Bun timeout
+# ratchet, which reads the same manifests, so no manifest is read twice.
+manifest_texts = {}
+
+
+def read_lock_manifest(path):
+    value, trouble, warnings, text = name_list_manifest_text(path)
+    if text is not None:
+        manifest_texts[path] = text
+    return value, trouble, warnings
+
+
+root_manifest = read_lock_manifest("package.json")
 
 
 def label_of(path):
@@ -222,7 +235,7 @@ def workspace_inputs():
         inputs.append(manifest)
         # No permission question is asked of the path: the reader opens it and says what it found,
         # so a workspace a permission denies is a refusal of that workspace, not a silent nothing.
-        data, trouble, warnings = name_list_manifest(manifest)
+        data, trouble, warnings = read_lock_manifest(manifest)
         for warning in warnings:
             print(warning, file=sys.stderr)
         if data is None:
@@ -254,24 +267,26 @@ else:
         held_by(lock_inputs, installing, "every Bun test target that installs")
 if not problems:
     print("every Bun test target that installs holds the lock inputs")
-# One read of the root package.json serves every check that needs it: the Bun lock inputs and the
-# Bun timeout ratchet, which reads the same manifest. A root this check cannot read is the whole
-# run's one UNKNOWN, and every other finding still reports.
-if root_manifest[0] is None:
-    problems.append(f"test case ratchet: Bun timeout ratchet UNKNOWN: {root_manifest[1]}, so the manifest it reads "
-                    "is unread")
+# The test case ratchet (the Go case-cap check among it) reads no package.json and runs whatever
+# the root manifest says; the root's one UNKNOWN comes only from the Bun lock input check above.
 result = check_test_sizes(
-    graph, scratch, check_cases=check_test_cases if root_manifest[0] is not None else None,
+    graph, scratch, check_cases=check_test_cases,
     base_rules=Path(sys.argv[3]) if sys.argv[3] else None,
 )
 problems.extend(result.errors)
 for warning in result.warnings:
     print(f"::warning::{warning}")
-if any("--junit" in graph.values(name, "args") for name in tests):
+if root_manifest[0] is None:
+    # The root manifest is the run's one UNKNOWN, already reported; the Bun timeout ratchet reads
+    # it too, so it cannot run, and it adds no second UNKNOWN of its own.
+    pass
+elif any("--junit" in graph.values(name, "args") for name in tests):
     from casecap.bun_timeouts import check as check_bun_timeouts
 
     bun_problems = []
-    check_bun_timeouts(graph, result.base, result.base_graph, bun_problems)
+    # The Bun timeout ratchet reads the same manifests; hand it the ones this run already read, so
+    # no package.json is read a second time.
+    check_bun_timeouts(graph, result.base, result.base_graph, bun_problems, preloaded=manifest_texts)
     if bun_problems:
         problems.append("Bun timeout ratchet: " + "\n".join(bun_problems))
 else:

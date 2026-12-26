@@ -564,7 +564,7 @@ def stale_source_rows(previous, current, existing):
     return sorted(set(existing) & {tuple(row) for row in previous} - {tuple(row) for row in current})
 
 
-def check(graph, base, previous_graph, problems):
+def check(graph, base, previous_graph, problems, preloaded=None):
     try:
         has_trusted_base = bool(base)
         if not base:
@@ -592,7 +592,15 @@ def check(graph, base, previous_graph, problems):
         )
         if str(EXCEPTIONS) not in old_files:
             relevant.update(_TABLE_HEAD_FILES)
-        head = {path: Path(path).read_text() for path in relevant & head_files if Path(path).is_file()}
+        preloaded = preloaded or {}
+
+        def read_head(path):
+            return preloaded[path] if path in preloaded else Path(path).read_text()
+
+        def present(path):
+            return path in preloaded or Path(path).is_file()
+
+        head = {path: read_head(path) for path in relevant & head_files if present(path)}
         old = {path: text for path, text in head.items() if path in old_files and path not in changed}
         old.update(git_files(base, (changed | (old_files - head_files)) & relevant & old_files))
         current_commands = list(graph_commands(graph, head, problems))
@@ -623,7 +631,7 @@ def check(graph, base, previous_graph, problems):
             scope = None  # Other sources can inherit the changed command default.
             preload_sources.update(source_candidates())
         additional = preload_sources - relevant
-        head.update({path: Path(path).read_text() for path in additional & head_files if Path(path).is_file()})
+        head.update({path: read_head(path) for path in additional & head_files if present(path)})
         old.update({path: head[path] for path in additional & head.keys() & old_files - changed})
         old.update(git_files(base, (changed | (old_files - head_files)) & additional & old_files))
         for read in (manifest_commands, config_values):

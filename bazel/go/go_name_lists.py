@@ -218,8 +218,17 @@ def manifest_shape(path, data) -> str | None:
 
 def read_manifest(path) -> tuple:
     """(what the JSON file at `path` holds, why this check cannot read it or None, the warnings of
-    reading it). The value it gives is of the shape manifest_shape requires, with its workspaces a
-    list of strings whichever of Bun's two forms the file writes.
+    reading it). The whole-file read behind it (read_manifest_text) reads the bytes once."""
+    value, trouble, warnings, _text = read_manifest_text(path)
+    return (value, trouble, warnings)
+
+
+def read_manifest_text(path) -> tuple:
+    """(what the JSON file at `path` holds, why this check cannot read it or None, the warnings of
+    reading it, the text of its bytes or None). The value it gives is of the shape manifest_shape
+    requires, with its workspaces a list of strings whichever of Bun's two forms the file writes,
+    and the text is the file read once, for a caller that must give the same bytes to another check
+    rather than let it read the file again.
 
     A manifest goes through the one opener (file_bytes), so a path this check cannot open or read,
     bytes that are no UTF-8 text, JSON it cannot parse and JSON of another shape each give no
@@ -227,21 +236,22 @@ def read_manifest(path) -> tuple:
     the run. A close that fails once every byte is read loses none of them, so it is a warning."""
     raw, trouble = file_bytes(Path(path))
     if raw is None:
-        return (None, f"{path}: this check cannot read it ({trouble})", [])
+        return (None, f"{path}: this check cannot read it ({trouble})", [], None)
     warnings = [] if trouble is None else [f"{path}: it is read whole, and {trouble}"]
+    text = raw.decode(errors="surrogateescape")
     try:
         data = json.loads(raw.decode())
     except UnicodeDecodeError as error:
-        return (None, f"{path}: its bytes are no UTF-8 text ({error.reason})", warnings)
+        return (None, f"{path}: its bytes are no UTF-8 text ({error.reason})", warnings, text)
     except json.JSONDecodeError as error:
-        return (None, f"{path}: it is no JSON this check can read ({error.msg}, line {error.lineno})", warnings)
+        return (None, f"{path}: it is no JSON this check can read ({error.msg}, line {error.lineno})", warnings, text)
     wrong = manifest_shape(path, data)
     if wrong is not None:
-        return (None, wrong, warnings)
+        return (None, wrong, warnings, text)
     workspaces = data.get("workspaces")
     if isinstance(workspaces, dict):
         data = {**data, "workspaces": workspaces["packages"]}
-    return (data, None, warnings)
+    return (data, None, warnings, text)
 
 
 def logged(path) -> tuple:

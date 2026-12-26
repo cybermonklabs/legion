@@ -585,11 +585,28 @@ for shape, path in shapes.items():
     reasons += value is None and trouble is not None
     named += trouble is not None and trouble.startswith(str(path) + ':')
 denied.chmod(0o644)
-print(good_reads, bun_reads, len(shapes), reasons, named, raised, sep='|')
+
+# The root is read exactly once, and its text comes back with its value, so the Bun timeout
+# ratchet is handed the same bytes rather than reading the file again. A root this check cannot
+# read gives exactly one reason naming it: the inventory's one UNKNOWN for the whole run.
+opened = []
+real_open = os.open
+os.open = lambda path, *a, **k: (opened.append(str(path)), real_open(path, *a, **k))[1]
+try:
+    value, trouble, warnings, text = g.read_manifest_text(good)
+    read_once = opened.count(str(good)) == 1 and value == {'workspaces': ['a']} and text == good.read_text()
+    opened.clear()
+    denied.chmod(0)
+    v2, trouble2, w2, text2 = g.read_manifest_text(denied)
+    one_reason = v2 is None and text2 is None and trouble2.startswith(str(denied) + ':') and opened.count(str(denied)) == 1
+finally:
+    os.open = real_open
+    denied.chmod(0o644)
+print(good_reads, bun_reads, len(shapes), reasons, named, raised, read_once, one_reason, sep='|')
 INNER
 ) || status=$?
-check "every package.json this check cannot read, parse or shape is a reason naming it, none raises" \
-  "$(is "$status:$out" '0:True|True|13|13|13|0')"
+check "every package.json this check cannot read, parse or shape is a reason naming it, read once, none raises" \
+  "$(is "$status:$out" '0:True|True|13|13|13|0|True|True')"
 
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"
