@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,6 +91,31 @@ func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 		assertRoleMessages(t, pool, key, []record.RoleMessage{{
 			Role: treeRoleToken(t, key, claim.RoleTester), Body: record.ConflictNotice(&pr),
 		}})
+	})
+}
+
+func TestConflictNoticeStillTellsTheOwnPullOnANonstandardBranch(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
+	pr := recordedPR(t, pool, key)
+	pr.Branch = "topic/own"
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(t.Context(), tx, pr)
+	})
+	confirmsConflict(t, pool)
+	assertRoleMessages(t, pool, key, []record.RoleMessage{{
+		Role: treeRoleToken(t, key, claim.RoleImplementer), Body: record.ConflictNotice(&pr),
+	}})
+	engine := readsAfter(2 * time.Minute)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		notice := record.ConflictDelivery{Generation: 1, Phase: phase.Implementing, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA}
+		owner := claim.Token(treeRoleToken(t, key, claim.RoleImplementer))
+		_, target, err := ConflictNoticeAt(ctx, engine.store, tx, key, notice, owner)
+		if err == nil && (target == nil || target.Branch != "topic/own") {
+			t.Errorf("the issue's own pull request lost its notice before delivery: %+v", target)
+		}
+		return err
 	})
 }
 
@@ -271,6 +297,111 @@ func TestAConflictNoticeOfOneRepositoryStaysOnItsOwnPullRequest(t *testing.T) {
 			delivered := assigned
 			delivered.Delivered, delivered.SentLaunch = true, 1
 			noticeOnItsOwnRowAlone(t, pool, tc.repo, tc.peer, delivered, "the delivered end at launch 1")
+		})
+	}
+}
+
+func TestLinkedConflictNoticeKeepsTheTargetAndDropsAStaleLink(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ repo, change string }{
+		{"sjawhar/legion", "refused"},
+		{"acme/other", "refused"},
+		{"sjawhar/legion", "removed"},
+		{"acme/other", "removed"},
+		{"sjawhar/legion", "retargeted"},
+		{"acme/other", "retargeted"},
+		{"sjawhar/legion", "retarget read before webhook"},
+		{"acme/other", "retarget read before webhook"},
+	} {
+		t.Run(tc.repo+"/"+tc.change, func(t *testing.T) {
+			repo := tc.repo
+			const key = "LEGION-208"
+			const number = 87
+			const branch = "topic/prerequisite"
+			pool := migratedPool(t)
+			engine := twoRepositoryTasks(t, pool)
+			own := ownTaskPullRequest(t, pool, "b")
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				link := record.PullRequestLink{Issue: key, Repo: repo, Number: number}
+				if err := engine.store.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{link}); err != nil {
+					return err
+				}
+				pr := record.PullRequest{Issue: key, Repo: repo, Number: number, HeadSHA: ownTaskHeadB, Branch: branch,
+					Base: "main", State: record.PullRequestOpen, ConflictingHead: ownTaskHeadB, Mergeability: record.MergeabilityConflicting}
+				if err := engine.store.PutPullRequest(ctx, tx, pr); err != nil {
+					return err
+				}
+				current, err := engine.pullRequest(ctx, tx, repo, number)
+				if err != nil {
+					return err
+				}
+				if current == nil || !current.Linked || current.Task != "" {
+					return fmt.Errorf("want a current link without a task, got %+v", current)
+				}
+				scope, ok, err := engine.issueOfPullRequest(ctx, tx, *current)
+				if err != nil || !ok {
+					return fmt.Errorf("resolve the linked pull request scope: %t, %v", ok, err)
+				}
+				return engine.tellConfirmedConflict(ctx, tx, scope, current)
+			})
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				var payload []byte
+				if err := tx.QueryRow(ctx, `select payload from outbox where kind = $1 and issue = $2 and payload->'conflict' is not null`,
+					string(record.OutboxKindRoleMessage), key).Scan(&payload); err != nil {
+					return err
+				}
+				var row record.RoleMessage
+				if err := json.Unmarshal(payload, &row); err != nil {
+					return err
+				}
+				notice, owner := *row.Conflict, claim.Token(row.Role)
+				issue, pr, err := ConflictNoticeAt(ctx, engine.store, tx, key, notice, owner)
+				if err != nil || issue == nil || pr == nil || pr.Branch != branch || pr.Repo != repo || pr.Number != number {
+					return fmt.Errorf("the current notice lost its linked target: %+v, %v", pr, err)
+				}
+				if !strings.Contains(row.Body, repo+"/pull/87") || !strings.Contains(row.Body, branch) ||
+					strings.Contains(row.Body, "LEGION_WORKSPACE") || strings.Contains(row.Body, "push the issue branch") {
+					t.Errorf("the linked notice should identify the source branch without a workspace instruction: %s", row.Body)
+				}
+				switch tc.change {
+				case "refused":
+					if err := engine.store.SetPullRequestLinkRefused(ctx, tx, repo, number, record.LinkRefusedUnreadable); err != nil {
+						return err
+					}
+				case "removed":
+					fact := intake.DispatchIssue{Key: key, Seq: issue.LastDispatchSeq + 1, Type: "issue.updated",
+						Status: issue.Status, LinksKnown: true}
+					if result, err := engine.Apply(ctx, tx, fact); err != nil || result.Refusal != nil {
+						return fmt.Errorf("apply the unlink: %+v, %v", result.Refusal, err)
+					}
+					removed, err := engine.store.PullRequestRowByNumber(ctx, tx, repo, number)
+					if err != nil || removed != nil {
+						return fmt.Errorf("unlink kept the linked pull request: %+v, %v", removed, err)
+					}
+				case "retargeted", "retarget read before webhook":
+					var fact intake.Fact = intake.PullRequestSynchronized{Repo: repo, Number: number, Branch: branch,
+						Base: "release", HeadSHA: ownTaskHeadB, BaseOnly: true}
+					if tc.change == "retarget read before webhook" {
+						fact = intake.PullRequestMergeability{Repo: repo, Number: number, Base: "release", HeadSHA: ownTaskHeadB,
+							Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty}
+					}
+					if result, err := engine.Apply(ctx, tx, fact); err != nil || result.Refusal != nil {
+						return fmt.Errorf("observe the retarget: %+v, %v", result.Refusal, err)
+					}
+					retargeted, err := engine.store.PullRequestRowByNumber(ctx, tx, repo, number)
+					if err != nil || retargeted == nil || retargeted.Base != "release" || !retargeted.Linked {
+						return fmt.Errorf("retarget did not update the linked pull request: %+v, %v", retargeted, err)
+					}
+				}
+				issue, pr, err = ConflictNoticeAt(ctx, engine.store, tx, key, notice, owner)
+				if err == nil && (issue != nil || pr != nil) {
+					t.Errorf("the %s case still delivers the old conflict notice: %+v", tc.change, pr)
+				}
+				return err
+			})
+			if after := ownTaskPullRequest(t, pool, "b"); !reflect.DeepEqual(own, after) {
+				t.Errorf("the task's own pull request changed: before %+v, after %+v", own, after)
+			}
 		})
 	}
 }

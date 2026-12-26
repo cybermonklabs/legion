@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,6 +38,19 @@ func conflictNoticeOwed(s TaskScope, pr *record.PullRequest) bool {
 	return pr != nil && pr.State == record.PullRequestOpen && record.InWorkflow(s.issue) && classify.ConflictRound(*pr)
 }
 
+func conflictPullStillKept(ctx context.Context, records record.Store, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (bool, error) {
+	if pr.Linked || s.plan.HoldsBranch(s.issue, pr.Repo, pr.Branch) {
+		return true, nil
+	}
+	// Unlinking removes the recorded row unless a task holds its branch. Keep
+	// numbered own pulls in the issue repository, including older branches.
+	if !record.HoldsPullRequest(&s.issue, pr, strings.EqualFold) {
+		return false, nil
+	}
+	link, err := records.PullRequestLinkOf(ctx, tx, pr.Repo, pr.Number)
+	return err == nil && (link == nil || link.Issue != s.issue.Key), err
+}
+
 func conflictStepLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
 	if at != phase.Step {
 		return false, nil
@@ -58,6 +72,9 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 	issue := s.issue
 	if !conflictNoticeOwed(s, pr) {
 		return nil
+	}
+	if kept, err := conflictPullStillKept(ctx, e.store, tx, s, pr); err != nil || !kept {
+		return err
 	}
 	state := conflictNoticeOf(pr, issue.Generation)
 	at := conflictAt(s)
@@ -140,6 +157,9 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 		!conflictNoticeOwed(s, pr) || !matchesConflictNotice(pr, notice, token) {
 		return nil, nil, err
 	}
+	if kept, err := conflictPullStillKept(ctx, records, tx, s, pr); err != nil || !kept {
+		return nil, nil, err
+	}
 	issue = &s.issue
 	if lingers, err := record.TreeLingers(ctx, records, tx, issue.Tree); err != nil || lingers {
 		return nil, nil, err
@@ -154,6 +174,9 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, s T
 	notice := conflictNoticePayload(s, pr)
 	if !matchesConflictNotice(pr, notice, token) || launch <= pr.ConflictNotice.SentLaunch {
 		return nil
+	}
+	if kept, err := conflictPullStillKept(ctx, records, tx, s, pr); err != nil || !kept {
+		return err
 	}
 	if queued, err := records.QueuedConflictNotice(ctx, tx, issue.Key, token, notice); err != nil || queued {
 		return err

@@ -30,7 +30,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - `intake.ApplyFact` commits a processed event mark in the same transaction as its handlers' changes before the delivery is acknowledged.
   Delivery is at least once and unordered across topics.
   An unspent fact or a refused production-check report leaves no processed mark, so a later delivery is judged again.
-  This transaction path takes the pool's fact gate and the exclusive project barrier.
+  This path takes the pool's fact gate before it borrows a connection.
+  It takes the exclusive project barrier after the transaction's opening batch establishes its identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
 
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
@@ -75,8 +76,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
 
 - The daemon declares its contract number to Dispatch on each request it sends (`dispatch.New`), at boot and every 5 minutes after, paused or idle (`declareContract`), with the boot's credential.
-  Dispatch's list gate reads the contract it last recorded of each daemon, so a declaration lost to a Dispatch that recorded none, or a record a rollback of Dispatch left, is set right without a request that a paused daemon would never send.
-  The period is a fixed constant of the build, because Dispatch holds that record as a lease of two such periods.
+  Dispatch's server reads no `Legion-Daemon-Contract` header and records no daemon's contract, so no Dispatch read is gated on the declaration.
+  The period is a fixed constant of the build.
 
 ## Decisions
 
@@ -300,7 +301,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry or compact an agent, or give it a fresh session.
-  Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
+  Its `set_status` is fenced to the Dispatch sequence it read.
+  A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
+  A replacement check that finds the project paused holds the round.
+  The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
 
 - A failed role-lane delivery is the daemon's liveness signal.
   The outbox can retry the notice until it is delivered or a delivery rule ends it.

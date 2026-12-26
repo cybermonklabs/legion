@@ -104,18 +104,6 @@ export async function fakeGithubSnippetReads(): Promise<Record<string, Record<st
   return answer.snippets;
 }
 
-export async function seedDeliveryReconcileGithub(): Promise<void> {
-  if (process.env.PLAYWRIGHT_BASE_URL) return;
-  await putFakeGithubRepos({
-    "acme/widgets": {
-      actions: "read",
-      contents: "read",
-      installation_id: 690,
-      pull_requests: "read",
-    },
-  });
-}
-
 export async function resetFakeGithub(): Promise<void> {
   if (process.env.PLAYWRIGHT_BASE_URL) return;
   await putFakeGithubRepos({});
