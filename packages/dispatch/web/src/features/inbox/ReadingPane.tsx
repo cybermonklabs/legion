@@ -23,6 +23,7 @@ import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
+import { useDocumentQuoteReply } from "../doc/document-quote";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
@@ -277,6 +278,8 @@ function ApprovalBody({
     enabled: readsAsks,
   });
   const liveTextQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: readsAsks });
+  const [quoteRefusal, setQuoteRefusal] = useState<string>();
+  const quoteReply = useDocumentQuoteReply(artifact, false, latestVersion, setQuoteRefusal);
   const servedAsk = (blockId: string): ServedAsk | undefined =>
     servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifactId, blockId);
   const opened = isText(versionQuery.data) ? ask.id : undefined;
@@ -367,6 +370,7 @@ function ApprovalBody({
                   )}
                 </div>
               ) : null}
+              {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
               <VersionView
                 artifactId={artifact.id}
                 asks={[]}
@@ -379,6 +383,7 @@ function ApprovalBody({
                 highlight={undefined}
                 issueKey={artifact.issue_key}
                 keyScope="inbox"
+                onQuoteReply={quoteReply}
                 owner={
                   artifact.issue_key === null
                     ? { project: artifact.project, slug: artifact.slug }

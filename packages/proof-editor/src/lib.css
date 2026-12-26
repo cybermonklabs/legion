@@ -993,6 +993,8 @@ span[data-proof="suggestion"][data-kind="replace"] {
   top: auto;
   bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
   transform: translateX(-50%);
+  flex-wrap: wrap;
+  justify-content: center;
   max-width: calc(100vw - 24px);
 }
 
@@ -1001,6 +1003,7 @@ span[data-proof="suggestion"][data-kind="replace"] {
   min-height: 44px;
   padding: 0 14px;
   font-size: 14px;
+  white-space: nowrap;
 }
 
 .dispatch-action-bar button {

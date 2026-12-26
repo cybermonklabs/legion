@@ -417,8 +417,8 @@ export function useMarginSheet(
   );
   const closeComposer = useCallback(
     (composer: MarginComposer) => {
-      if (composer.seq !== undefined) cancelCompose(composer.anchor.artifact, composer.seq);
-      store.discard(marginComposeSendKey(composer.anchor.artifact));
+      if (composer.seq !== undefined) cancelCompose(composer.artifact, composer.seq);
+      store.discard(marginComposeSendKey(composer.artifact));
     },
     [cancelCompose, store]
   );
@@ -436,7 +436,7 @@ export function useMarginSheet(
       documentCompose.open.kind !== "comment" &&
       !composeOffers
     ) {
-      cancelCompose(documentCompose.open.anchor.artifact, documentCompose.seq);
+      cancelCompose(documentCompose.open.artifact, documentCompose.seq);
     }
   }, [cancelCompose, composeOffers, documentCompose, isClosed]);
   const arrivedAt = useRef<string | undefined>(undefined);
@@ -481,9 +481,10 @@ export function useMarginSheet(
   const turnedAway =
     shownCompose?.turnedAway === true && shownCompose.artifact === visibleArtifactId;
   const shownComposer = useMemo<MarginComposer | undefined>(() => {
-    if (heldRequest?.anchor !== undefined) {
+    if (heldRequest !== undefined && visibleArtifactId !== undefined) {
       return {
         anchor: heldRequest.anchor,
+        artifact: visibleArtifactId,
         kind: heldRequest.kind,
         owner: heldRequest.owner,
         seq: documentCompose?.seq,
@@ -491,15 +492,16 @@ export function useMarginSheet(
       };
     }
     if (documentCompose?.open === undefined || owner === undefined) return undefined;
-    const { anchor, kind } = documentCompose.open;
+    const { anchor, artifact, kind } = documentCompose.open;
     return {
       anchor,
+      artifact,
       kind,
       owner: composerOwner(owner),
       seq: documentCompose.seq,
       turnedAway: false,
     };
-  }, [documentCompose, heldRequest, owner, turnedAway]);
+  }, [documentCompose, heldRequest, owner, turnedAway, visibleArtifactId]);
   const documentItemId = documentRoute?.item?.id;
   useEffect(() => {
     if (documentItemId !== undefined && addressActs.current?.signal.aborted !== true) {

@@ -26,10 +26,11 @@ const (
 )
 
 type MarkSpec struct {
-	Kind  MarkKind
-	ID    string
-	By    model.Actor
-	Attrs *pmdoc.MarkAttrs
+	Kind       MarkKind
+	ID         string
+	By         model.Actor
+	Attrs      *pmdoc.MarkAttrs
+	BlockRange *model.AnchorBlockRange
 }
 
 type MarkReply struct {
@@ -95,6 +96,17 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 
 		var markErr error
 		transact(func(txn *crdt.Transaction) {
+			if selected := mark.BlockRange; selected != nil {
+				r, err := valid.BlockQuoteRange(selected.BlockID, selected.From, selected.To, selected.Quote)
+				if errors.Is(err, pmdoc.ErrTargetNotFound) {
+					markErr = fmt.Errorf("%w: the selected text changed. Select it again to comment", ErrAnchorOrphaned)
+				} else if err != nil {
+					markErr = err
+				} else if err := pmdoc.MarkRange(txn, fragment, r, mark.pmMark()); err != nil {
+					markErr = documentSchemaError(err)
+				}
+				return
+			}
 			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, occurrence, nil, mark)
 		})
 		return markErr

@@ -471,10 +471,18 @@ func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 
 // AnchorInput selects document text by quote or identifies a browser-owned mark.
 type AnchorInput struct {
-	Artifact   string  `json:"artifact" required:"true"`
-	Quote      *string `json:"quote,omitempty"`
-	Occurrence *int    `json:"occurrence,omitempty"`
-	MarkID     *string `json:"mark_id,omitempty"`
+	Artifact   string            `json:"artifact" required:"true"`
+	Quote      *string           `json:"quote,omitempty"`
+	Occurrence *int              `json:"occurrence,omitempty"`
+	MarkID     *string           `json:"mark_id,omitempty"`
+	BlockRange *AnchorBlockRange `json:"block_range,omitempty"`
+}
+
+type AnchorBlockRange struct {
+	BlockID string `json:"block_id" required:"true"`
+	From    int    `json:"from" required:"true" minimum:"0" description:"Start offset in UTF-16 units from the start of the block's editor content."`
+	To      int    `json:"to" required:"true" minimum:"1" description:"Exclusive end offset in UTF-16 units from the start of the block's editor content."`
+	Quote   string `json:"quote" required:"true"`
 }
 
 // Project groups native issues under a short key.

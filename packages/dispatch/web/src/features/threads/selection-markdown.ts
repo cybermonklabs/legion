@@ -407,7 +407,7 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
   const within = root instanceof Element ? root : root.parentElement;
   walk(root, {
     keepsLines: false,
-    markdown: within?.closest(`.${MARKDOWN_CLASS}`) != null,
+    markdown: within?.closest(`.${MARKDOWN_CLASS}, .ProseMirror`) != null,
     prefix: "",
   });
   writer.flush();
