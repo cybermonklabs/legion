@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -576,6 +577,184 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 	var title string
 	if err := w.db.Pool.QueryRow(t.Context(), `select title from issues where key = $1`, issue).Scan(&title); err != nil || title != revised {
 		t.Fatalf("private issue title after the approved write = %q, %v; want %q", title, err, revised)
+	}
+}
+
+func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{
+		"frameless_step", "text_frame", "terminal_reason", "reply_without_recorded_read", "plan_summary", "park_grant_race",
+	} {
+		t.Run(path, func(t *testing.T) {
+			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+			const marker = "Private ferry maintenance schedule"
+			issue := createInteractionIssue(t, mux, "HIDE", marker, "").Key
+			s7Exec(t, db, `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
+			s7Exec(t, db, `insert into project_access (project_key, principal_kind, principal, added_by)
+				values ('HIDE', 'person', 'alice', '{"kind":"user","id":"bob"}')`)
+			var target string
+			words := "Read progress"
+			if path == "plan_summary" || path == "park_grant_race" {
+				words = e4PlanWords
+				target = createTestIssue(t, mux, "FERRY", "Public ferry label")
+			}
+			id, sessions := s7SignedInQueue(t, mux, db, served, words)
+			listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, served, nil)
+			client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
+			run := s7Claim(t, client, id, "private-tls-revoked-publication")
+			read := agentwire.CallRequest{
+				Run: id, LeaseToken: run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ReadProgress,
+				Step: 1, Call: 1, Arguments: commandJSON(t, map[string]string{"issue": issue}),
+			}
+			answer, err := client.Call(t.Context(), read)
+			if err != nil || answer.Status != http.StatusOK || answer.Cut || !bytes.Contains(answer.Body, []byte(marker)) {
+				t.Fatalf("authorized read did not return the marker: status=%d cut=%t err=%v", answer.Status, answer.Cut, err)
+			}
+			if path == "frameless_step" || path == "text_frame" || path == "terminal_reason" {
+				s7SaveRead(t, client, run, read.Tool, read.Arguments, answer.Body, marker)
+			}
+			if path != "park_grant_race" {
+				removed, err := db.Pool.Exec(t.Context(), `delete from project_access
+					where project_key = 'HIDE' and principal_kind = 'person' and principal = 'alice'`)
+				if err != nil || removed.RowsAffected() != 1 {
+					t.Fatalf("revoke project access: %s %v", removed, err)
+				}
+				read.Call++
+				answer, err := client.Call(t.Context(), read)
+				if err != nil || answer.Status != http.StatusNotFound {
+					t.Fatalf("read after revocation: status=%d err=%v, want 404", answer.Status, err)
+				}
+			}
+
+			frameData := commandJSON(t, map[string]string{"text": marker})
+			var publishErr error
+			switch path {
+			case "frameless_step":
+				_, publishErr = client.Step(t.Context(), agentwire.StepRequest{
+					Run: id, LeaseToken: run.LeaseToken, Step: 2, Kind: agentwire.StepModel,
+					Body: frameData, Note: marker, Whole: frameData,
+				})
+			case "text_frame", "reply_without_recorded_read":
+				name := "text"
+				if path == "reply_without_recorded_read" {
+					name = "reply"
+				}
+				_, publishErr = client.Frames(t.Context(), agentwire.FramesRequest{
+					Run: id, LeaseToken: run.LeaseToken, Frames: []agentwire.Frame{{Name: name, Data: frameData}},
+				})
+			case "terminal_reason":
+				publishErr = client.End(t.Context(), agentwire.EndRequest{
+					Run: id, LeaseToken: run.LeaseToken, State: agentwire.StateFailed, Reason: marker,
+				})
+			case "plan_summary":
+				_, publishErr = client.Call(t.Context(), agentwire.CallRequest{
+					Run: id, LeaseToken: run.LeaseToken, Kind: agentwire.KindPlan, Step: 2, Call: 1,
+					Proposal: &agentwire.PlanProposal{Summary: marker, Changes: []agentwire.PlanChange{e4Rename(t, target, marker)}},
+				})
+			case "park_grant_race":
+				workerTLSProposeRename(t, client, run, target, "Renamed public ferry label")
+				publishErr = workerTLSParkAfterGrantRevoked(t, db, client, run, marker)
+				if got := workerTLSReadRun(t, db, id).state; got != "working" {
+					t.Errorf("run with a revoked grant reached %q, want working", got)
+				}
+			}
+
+			var leaked string
+			if err := db.Pool.QueryRow(t.Context(), `
+				select concat_ws(', ',
+					case when exists (select 1 from going_run_steps s
+						where s.run_id = r.id and s.step > 1 and strpos(to_jsonb(s)::text, $2) > 0) then 'step' end,
+					case when strpos(r.stop_reason, $2) > 0 then 'stop reason' end,
+					case when exists (select 1 from going_plans p
+						where p.run_id = r.id and strpos(to_jsonb(p)::text, $2) > 0) then 'plan' end,
+					case when exists (select 1 from going_plan_rows p
+						where p.run_id = r.id and strpos(to_jsonb(p)::text, $2) > 0) then 'plan row' end,
+					case when exists (select 1 from going_run_events e
+						where e.run_id = r.id and strpos(e.data::text, $2) > 0) then 'run event' end)
+				from going_runs r where r.id = $1`, id, marker).Scan(&leaked); err != nil {
+				t.Fatal(err)
+			}
+			if leaked != "" {
+				t.Errorf("private marker reached storage after revocation: %s", leaked)
+			}
+
+			generation, err := sessions.EnsureSession(t.Context(), "alice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice", generation, testSigningKey, true))
+			if err != nil {
+				t.Fatal(err)
+			}
+			origin := served.deps.Origins.Canonical()
+			runURL := origin + commandBarRuns + "/" + id
+			if workerTLSReadRun(t, db, id).ends == 0 {
+				stop := newDispatchRequest(t, http.MethodPut, runURL+"/state", map[string]string{"state": "stopped"}, "")
+				stop.AddCookie(cookie)
+				stop.Header.Set("Origin", origin)
+				stopped := httptest.NewRecorder()
+				mux.ServeHTTP(stopped, stop)
+				requireCommandStatus(t, "end the run so the stream finishes replaying", stopped, http.StatusOK)
+			}
+			stream := newDispatchRequest(t, http.MethodGet, runURL+"/events", nil, "")
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			stream.AddCookie(cookie)
+			received := httptest.NewRecorder()
+			mux.ServeHTTP(received, stream.WithContext(ctx))
+			if received.Code != http.StatusOK || !strings.Contains(received.Body.String(), "event: end\n") {
+				t.Fatalf("run stream did not replay through the terminal event: %d %s", received.Code, received.Body)
+			}
+			if strings.Contains(received.Body.String(), marker) {
+				t.Error("private marker reached the run stream after revocation")
+			}
+			switch path {
+			case "park_grant_race":
+				workerTLSRequireCode(t, publishErr, agentwire.CodeGrantEnded)
+			case "terminal_reason":
+				if publishErr == nil {
+					break
+				}
+				fallthrough
+			default:
+				workerTLSRequireCode(t, publishErr, agentwire.CodeCallRefused)
+			}
+		})
+	}
+}
+
+func workerTLSParkAfterGrantRevoked(t *testing.T, db *store.Store, client agentwire.Client, run *agentwire.ClaimedRun, marker string) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.WithoutCancel(ctx))
+	if _, err := holder.Exec(ctx, `select 1 from going_runs where id = $1 for no key update`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() {
+		ended <- client.End(ctx, agentwire.EndRequest{
+			Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateWaiting, Reason: marker,
+		})
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	removed, err := holder.Exec(ctx, `delete from going_run_grants where run_id = $1`, run.ID)
+	if err != nil || removed.RowsAffected() != 1 {
+		t.Fatalf("revoke the grant while park waits for the run lock: %s %v", removed, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-ended:
+		return err
+	case <-ctx.Done():
+		t.Fatal("worker did not answer after the run lock was released")
+		return ctx.Err()
 	}
 }
 
