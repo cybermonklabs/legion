@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -67,14 +68,15 @@ func TestAPausedProjectsHeldRowsAreNotClaimable(t *testing.T) {
 	records := NewStore()
 
 	ids := make([]int64, len(pauseQueue))
-	inTx(t, st, func(tx pgx.Tx) {
+	must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for i, queued := range pauseQueue {
 			row, err := NewOutboxRow(queued.issue, queued.payload, now)
 			must(t, err)
 			ids[i], err = records.EnqueueID(ctx, tx, row)
 			must(t, err)
 		}
-	})
+		return nil
+	}))
 	idsWhere := func(keep func(pauseQueued) bool) []int64 {
 		var out []int64
 		for i, queued := range pauseQueue {

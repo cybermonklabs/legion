@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -33,7 +34,11 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 			if kind == OutboxKindNotice {
 				row.Payload = []byte(`{"kind":"pull-request-missing","role":"architect"}`)
 			}
-			inTx(t, st, func(tx pgx.Tx) { var err error; row.ID, err = records.EnqueueID(ctx, tx, row); must(t, err) })
+			must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				row.ID, err = records.EnqueueID(ctx, tx, row)
+				return err
+			}))
 			read := func() OutboxRow {
 				t.Helper()
 				got, err := scanOutbox(st.Pool().QueryRow(ctx, "select "+outboxColumns+" from outbox where id=$1", row.ID))
@@ -75,7 +80,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 			notice := Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 			row, err := NewOutboxRow("LEGION-208", notice, at)
 			must(t, err)
-			inTx(t, st, func(tx pgx.Tx) {
+			must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				var err error
 				row.ID, err = records.EnqueueID(ctx, tx, row)
 				must(t, err)
@@ -85,9 +90,10 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				if !ok {
 					t.Fatal("no source lease")
 				}
-			})
+				return nil
+			}))
 			floor := at.Add(time.Hour)
-			copy := func(tx pgx.Tx) int64 {
+			copy := func(ctx context.Context, tx pgx.Tx) int64 {
 				t.Helper()
 				must(t, LockNoticeSend(ctx, tx, row.ID))
 				state, err := NoticeSendState(ctx, tx, row.ID)
@@ -106,26 +112,27 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 			var copied int64
 			conn := floorOperationConnection(t, st)
 			if copyFirst {
-				open, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
-				must(t, err)
-				defer open.Rollback(ctx)
-				copied = copy(open)
 				finished := make(chan error, 1)
-				go func() {
-					tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
-					if err != nil {
+				var id int64
+				must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(copyCtx context.Context, open pgx.Tx) error {
+					id = copy(copyCtx, open)
+					go func() {
+						tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
+						if err != nil {
+							finished <- err
+							return
+						}
+						defer tx.Rollback(ctx)
+						err = records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: at, RetryAfterAt: &floor, LastError: "429"})
+						if err == nil {
+							err = tx.Commit(ctx)
+						}
 						finished <- err
-						return
-					}
-					defer tx.Rollback(ctx)
-					err = records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: at, RetryAfterAt: &floor, LastError: "429"})
-					if err == nil {
-						err = tx.Commit(ctx)
-					}
-					finished <- err
-				}()
-				awaitFloorOperationLock(t, open, conn.PgConn().PID(), "advisory", "retry to block on the open copy's logical-key lock", finished)
-				must(t, open.Commit(ctx))
+					}()
+					awaitFloorOperationLock(t, open, conn.PgConn().PID(), "advisory", "retry to block on the open copy's logical-key lock", finished)
+					return nil
+				}))
+				copied = id
 				must(t, testwait.Receive(t, "retry after the open copy commits", finished))
 			} else {
 				open, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
@@ -135,40 +142,29 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				copyDone := make(chan int64, 1)
 				copyErr := make(chan error, 1)
 				go func() {
-					tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
-					if err != nil {
-						copyErr <- err
-						return
+					var id int64
+					err := store.Transact(pg.InClass(ctx, pg.ClassFacts), conn, func(ctx context.Context, tx pgx.Tx) error {
+						if err := LockNoticeSend(ctx, tx, row.ID); err != nil {
+							return err
+						}
+						state, err := NoticeSendState(ctx, tx, row.ID)
+						if err != nil {
+							return err
+						}
+						n := notice
+						n.ResendOf, n.Resends = row.ID, 1
+						queued, err := NewOutboxRow(row.Issue, n, at)
+						if err != nil {
+							return err
+						}
+						queued.RetryAfterAt = state.RetryAfterAt
+						id, err = records.EnqueueID(ctx, tx, queued)
+						return err
+					})
+					if err == nil {
+						copyDone <- id
 					}
-					defer tx.Rollback(ctx)
-					if err := LockNoticeSend(ctx, tx, row.ID); err != nil {
-						copyErr <- err
-						return
-					}
-					state, err := NoticeSendState(ctx, tx, row.ID)
-					if err != nil {
-						copyErr <- err
-						return
-					}
-					n := notice
-					n.ResendOf, n.Resends = row.ID, 1
-					queued, err := NewOutboxRow(row.Issue, n, at)
-					if err != nil {
-						copyErr <- err
-						return
-					}
-					queued.RetryAfterAt = state.RetryAfterAt
-					id, err := records.EnqueueID(ctx, tx, queued)
-					if err != nil {
-						copyErr <- err
-						return
-					}
-					if err := tx.Commit(ctx); err != nil {
-						copyErr <- err
-						return
-					}
-					copyDone <- id
-					copyErr <- nil
+					copyErr <- err
 				}()
 				awaitFloorOperationLock(t, open, conn.PgConn().PID(), "advisory", "rehold copy to block on retry's logical-key lock", copyErr)
 				must(t, open.Commit(ctx))
@@ -215,7 +211,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 		st, records := migratedStore(t), NewStore()
 		var source, sibling OutboxRow
 		floor := at.Add(time.Hour)
-		inTx(t, st, func(tx pgx.Tx) {
+		must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			row, err := NewOutboxRow("LEGION-208", Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, at)
 			must(t, err)
 			source.ID, err = records.EnqueueID(ctx, tx, row)
@@ -232,7 +228,8 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 			if !ok {
 				t.Fatal("sibling not leased for local evaluation")
 			}
-		})
+			return nil
+		}))
 		inTx(t, st, func(tx pgx.Tx) { must(t, records.DropOutboxRows(ctx, tx, []int64{source.ID})) })
 		inTx(t, st, func(tx pgx.Tx) {
 			state, err := records.OutboxSendState(ctx, tx, sibling.ID, sibling.LeaseToken)
@@ -258,7 +255,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				floor := at.Add(2 * time.Hour)
 				later := at.Add(3 * time.Hour)
 				var row OutboxRow
-				inTx(t, st, func(tx pgx.Tx) {
+				must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 					var err error
 					row, err = NewOutboxRow("LEGION-208", Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, later)
 					must(t, err)
@@ -270,7 +267,8 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 					if !ok {
 						t.Fatal("row not claimed")
 					}
-				})
+					return nil
+				}))
 				staleSnapshot := row
 				staleSnapshot.RetryAfterAt = nil
 				conn := floorOperationConnection(t, st)
@@ -333,7 +331,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 		t.Run("concurrent-same-key-drops", func(t *testing.T) {
 			st, records := migratedStore(t), NewStore()
 			var source, copyID int64
-			inTx(t, st, func(tx pgx.Tx) {
+			must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				row, err := NewOutboxRow("LEGION-208", Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, at)
 				must(t, err)
 				source, err = records.EnqueueID(ctx, tx, row)
@@ -342,7 +340,8 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				must(t, err)
 				copyID, err = records.EnqueueID(ctx, tx, c)
 				must(t, err)
-			})
+				return nil
+			}))
 			open, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 			must(t, err)
 			defer open.Rollback(ctx)
@@ -371,7 +370,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 			kept := KeptDecisions{Decisions: []DecisionMark{{Ref: ref, At: at, Issue: "LEGION-1"}}}
 			floor := at.Add(time.Hour)
 			var source int64
-			inTx(t, st, func(tx pgx.Tx) {
+			must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				putRoot(t, ctx, records, tx, "LEGION-1")
 				must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered, Actor: "user:alice", At: at}))
 				row, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "tree",
@@ -381,7 +380,8 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				source, err = records.EnqueueID(ctx, tx, row)
 				must(t, err)
 				must(t, records.ClaimKeptDecisions(ctx, tx, "LEGION-1", kept, source))
-			})
+				return nil
+			}))
 			handover, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 			must(t, err)
 			defer handover.Rollback(ctx)
@@ -477,7 +477,7 @@ func TestALogicalEndLeavesEveryRowOfItsNoticeToItsOwnFinish(t *testing.T) {
 			notice := Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 			var source, waiting, other int64
 			var held OutboxRow
-			inTx(t, st, func(tx pgx.Tx) {
+			must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				row, err := NewOutboxRow("LEGION-208", notice, at)
 				must(t, err)
 				source, err = records.EnqueueID(ctx, tx, row)
@@ -501,7 +501,8 @@ func TestALogicalEndLeavesEveryRowOfItsNoticeToItsOwnFinish(t *testing.T) {
 						t.Fatal("the source was not leased")
 					}
 				}
-			})
+				return nil
+			}))
 			inTx(t, st, func(tx pgx.Tx) {
 				if byRun {
 					must(t, records.EndNotice(ctx, tx, held, ended))
@@ -581,14 +582,14 @@ func TestALogicalEndMakesDueOnlyTheRowsItStops(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var id int64
-			inTx(t, st, func(tx pgx.Tx) {
+			must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				row, err := NewOutboxRow("LEGION-208", Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, backoff)
 				must(t, err)
 				row.CreatedAt = created
 				id, err = records.EnqueueID(ctx, tx, row)
 				must(t, err)
 				if tc.first == nil {
-					return
+					return nil
 				}
 				first := map[string]any{"message": "pull-request-missing on LEGION-208", "payload": `{"kind":"pull-request-missing"}`, "dedupe_key": "legion-outbox:208"}
 				maps.Copy(first, tc.first)
@@ -596,7 +597,8 @@ func TestALogicalEndMakesDueOnlyTheRowsItStops(t *testing.T) {
 				must(t, err)
 				_, err = tx.Exec(ctx, `update outbox set first_publish = $2::jsonb where id = $1`, id, string(encoded))
 				must(t, err)
-			})
+				return nil
+			}))
 			at := ended.Add(tc.after)
 			inTx(t, st, func(tx pgx.Tx) { must(t, EndNoticeSend(ctx, tx, id, at)) })
 			var due time.Time
@@ -652,7 +654,7 @@ func TestTheAnswerOfAKeptFirstPublishFollowsEverySendAndAnswer(t *testing.T) {
 		issues++
 		row, err := NewOutboxRow(fmt.Sprintf("LEGION-%d", issues), Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, sent)
 		must(t, err)
-		inTx(t, st, func(tx pgx.Tx) {
+		must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			row.ID, err = records.EnqueueID(ctx, tx, row)
 			must(t, err)
 			var ok bool
@@ -662,7 +664,7 @@ func TestTheAnswerOfAKeptFirstPublishFollowsEverySendAndAnswer(t *testing.T) {
 				t.Fatalf("setup: row %d was not leased", row.ID)
 			}
 			if from == nil {
-				return
+				return nil
 			}
 			state := map[string]any{"message": first.Message, "payload": first.Payload, "dedupe_key": first.DedupeKey}
 			if from.answer != "" {
@@ -678,7 +680,8 @@ func TestTheAnswerOfAKeptFirstPublishFollowsEverySendAndAnswer(t *testing.T) {
 			must(t, err)
 			_, err = tx.Exec(ctx, `update outbox set first_publish = $2::jsonb where id = $1`, row.ID, string(encoded))
 			must(t, err)
-		})
+			return nil
+		}))
 		return row
 	}
 	read := func(t *testing.T, id int64) (*kept, OutboxSendState) {

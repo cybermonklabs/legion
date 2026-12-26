@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -1875,7 +1876,7 @@ func TestUnfinishedLanesNamesEachLaneWithARowLeft(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	inTx(t, st, func(tx pgx.Tx) {
+	must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, row := range []OutboxRow{
 			{Kind: OutboxKindDispatchStatus, Issue: "LEGION-208", Payload: json.RawMessage(`{"status":"testing"}`)},
 			{Kind: OutboxKindSupervise, Issue: "LEGION-208", Payload: json.RawMessage(`{"op":"start"}`)},
@@ -1887,7 +1888,8 @@ func TestUnfinishedLanesNamesEachLaneWithARowLeft(t *testing.T) {
 			row.NextAt = now
 			must(t, records.Enqueue(ctx, tx, row))
 		}
-	})
+		return nil
+	}))
 	inTx(t, st, func(tx pgx.Tx) {
 		lanes, err := records.UnfinishedLanes(ctx, tx, "LEGION")
 		must(t, err)
@@ -1912,7 +1914,7 @@ func TestNextDueIsTheEarliestLaterMomentAnUnleasedRowComesDue(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	start := json.RawMessage(`{"op":"start"}`)
 	live, lapsed := now.Add(10*time.Minute), now.Add(-time.Minute)
-	inTx(t, st, func(tx pgx.Tx) {
+	must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, row := range []OutboxRow{
 			{Kind: OutboxKindSupervise, Issue: "LEGION-208", Payload: start, NextAt: now},
 			{Kind: OutboxKindSupervise, Issue: "LEGION-208", Payload: start, NextAt: now.Add(2 * time.Minute), LeaseToken: "running", LeaseUntil: &live},
@@ -1923,7 +1925,8 @@ func TestNextDueIsTheEarliestLaterMomentAnUnleasedRowComesDue(t *testing.T) {
 		} {
 			must(t, records.Enqueue(ctx, tx, row))
 		}
-	})
+		return nil
+	}))
 	inTx(t, st, func(tx pgx.Tx) {
 		next, ok, err := records.NextDue(ctx, tx, "LEGION-208", LaneKinds(LaneLifecycle), now)
 		must(t, err)
@@ -1963,12 +1966,13 @@ func TestTheOutboxIsEachProjectsOwn(t *testing.T) {
 	records := NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	status := json.RawMessage(`{"status":"in_progress"}`)
-	inTx(t, st, func(tx pgx.Tx) {
+	must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range []string{"LEGION-208", "OTHER-7", "LEGION2-5"} {
 			must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: issue, Payload: status, NextAt: now}))
 		}
 		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindNotice, Issue: "OTHER-7", Payload: json.RawMessage(`{"kind":"phase-finished"}`), NextAt: now}))
-	})
+		return nil
+	}))
 	inTx(t, st, func(tx pgx.Tx) {
 		claimed := claimEachDue(t, records, tx, "LEGION", now)
 		if got := outboxKeys(claimed); !reflect.DeepEqual(got, []string{"dispatch_status:LEGION-208:in_progress"}) {
@@ -1994,18 +1998,19 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	enqueue := func(tx pgx.Tx, issue string, payload OutboxPayload) {
+	enqueue := func(ctx context.Context, tx pgx.Tx, issue string, payload OutboxPayload) {
 		row, err := NewOutboxRow(issue, payload, now)
 		must(t, err)
 		must(t, records.Enqueue(ctx, tx, row))
 	}
-	inTx(t, st, func(tx pgx.Tx) {
-		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("testing", "in_progress", ""))
-		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("retro", "testing", ""))
-		enqueue(tx, "LEGION-208", TaskAttestationRead{Generation: 1, Task: "review", Attempt: 1})
-		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1})
-		enqueue(tx, "LEGION-209", Notice{Kind: "phase-finished", Role: claim.RoleTester, Summary: "Tests passed"})
-	})
+	must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		enqueue(ctx, tx, "LEGION-208", OrdinaryStatusWrite("testing", "in_progress", ""))
+		enqueue(ctx, tx, "LEGION-208", OrdinaryStatusWrite("retro", "testing", ""))
+		enqueue(ctx, tx, "LEGION-208", TaskAttestationRead{Generation: 1, Task: "review", Attempt: 1})
+		enqueue(ctx, tx, "LEGION-208", SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1})
+		enqueue(ctx, tx, "LEGION-209", Notice{Kind: "phase-finished", Role: claim.RoleTester, Summary: "Tests passed"})
+		return nil
+	}))
 	due := func(tx pgx.Tx, issue string, kinds []OutboxKind) []string {
 		rows, err := records.DueRows(ctx, tx, "LEGION", issue, kinds, now)
 		must(t, err)
@@ -2338,7 +2343,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 	ref := "dispatch://LEGION-1/ask/ask-1"
 	kept := KeptDecisions{Decisions: []DecisionMark{{Ref: ref, At: at, Issue: "LEGION-1"}}}
 	var catchUp int64
-	inTx(t, st, func(tx pgx.Tx) {
+	must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		putRoot(t, ctx, records, tx, "LEGION-1")
 		must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
 			Actor: "user:alice", At: at}))
@@ -2348,7 +2353,8 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 		catchUp, err = records.EnqueueID(ctx, tx, row)
 		must(t, err)
 		must(t, records.ClaimKeptDecisions(ctx, tx, "LEGION-1", kept, catchUp))
-	})
+		return nil
+	}))
 
 	txLane, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
@@ -2405,7 +2411,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	ref := "dispatch://LEGION-1/ask/ask-1"
 	kept := KeptDecisions{Decisions: []DecisionMark{{Ref: ref, At: at, Issue: "LEGION-1"}}}
 	var catchUp int64
-	inTx(t, st, func(tx pgx.Tx) {
+	must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		putRoot(t, ctx, records, tx, "LEGION-1")
 		must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
 			Actor: "user:alice", At: at}))
@@ -2415,7 +2421,8 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 		catchUp, err = records.EnqueueID(ctx, tx, row)
 		must(t, err)
 		must(t, records.ClaimKeptDecisions(ctx, tx, "LEGION-1", kept, catchUp))
-	})
+		return nil
+	}))
 	var leased OutboxRow
 	inTx(t, st, func(tx pgx.Tx) {
 		var ok bool
@@ -2471,7 +2478,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 		st2 := migratedStore(t)
 		floor := now.Add(time.Hour)
 		var src, cp int64
-		inTx(t, st2, func(tx pgx.Tx) {
+		must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st2.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			putRoot(t, ctx, records, tx, "LEGION-1")
 			must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered, Actor: "user:alice", At: at}))
 			row, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1",
@@ -2487,7 +2494,8 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 			cp, err = records.EnqueueID(ctx, tx, cRow)
 			must(t, err)
 			must(t, records.ClaimKeptDecisions(ctx, tx, "LEGION-1", kept, src))
-		})
+			return nil
+		}))
 		var leasedSrc OutboxRow
 		inTx(t, st2, func(tx pgx.Tx) {
 			var ok bool
@@ -2541,7 +2549,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 	ref := "dispatch://LEGION-1/ask/ask-1"
 	kept := KeptDecisions{Decisions: []DecisionMark{{Ref: ref, At: at, Issue: "LEGION-1"}}}
 	var catchUp int64
-	inTx(t, st, func(tx pgx.Tx) {
+	must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		putRoot(t, ctx, records, tx, "LEGION-1")
 		must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
 			Actor: "user:alice", At: at}))
@@ -2551,17 +2559,19 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 		catchUp, err = records.EnqueueID(ctx, tx, row)
 		must(t, err)
 		must(t, records.ClaimKeptDecisions(ctx, tx, "LEGION-1", kept, catchUp))
-	})
+		return nil
+	}))
 
 	var copyID int64
-	inTx(t, st, func(tx pgx.Tx) {
+	must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		row, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1",
 			Resends: 1, ResendOf: catchUp, CatchUp: &CatchUp{Generation: 1, Launch: 1, Decided: ref, Kept: &kept}}, now)
 		must(t, err)
 		copyID, err = records.EnqueueID(ctx, tx, row)
 		must(t, err)
 		must(t, records.MoveKeptClaims(ctx, tx, catchUp, copyID))
-	})
+		return nil
+	}))
 
 	txDrop, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
@@ -2629,7 +2639,7 @@ func (r *catchUpDrop) catchUp(kept bool, copies int64) int64 {
 		notice.Resends, notice.ResendOf = 1, copies
 	}
 	var id int64
-	inTx(r.t, r.st, func(tx pgx.Tx) {
+	must(r.t, store.Transact(pg.InClass(ctx, pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		row, err := NewOutboxRow("LEGION-1", notice, r.claimedAt)
 		must(r.t, err)
 		id, err = r.records.EnqueueID(ctx, tx, row)
@@ -2637,7 +2647,8 @@ func (r *catchUpDrop) catchUp(kept bool, copies int64) int64 {
 		if kept && copies == 0 {
 			must(r.t, r.records.ClaimKeptDecisions(ctx, tx, "LEGION-1", r.kept, id))
 		}
-	})
+		return nil
+	}))
 	return id
 }
 
@@ -2804,11 +2815,12 @@ func TestPendingStatusWritesListsEveryUnfinishedStatusEffect(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	inTx(t, st, func(tx pgx.Tx) {
+	must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-208", Payload: json.RawMessage(`{"status":"testing"}`), NextAt: now}))
 		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-209", Payload: json.RawMessage(`{"status":"retro"}`), NextAt: now}))
 		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindNotice, Issue: "LEGION-208", Payload: json.RawMessage(`{"kind":"phase-finished"}`), NextAt: now}))
-	})
+		return nil
+	}))
 
 	backoffUntil := now.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {

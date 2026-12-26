@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *testing.T) {
@@ -134,7 +136,7 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
 			approved := 2
-			inTx(t, st, func(tx pgx.Tx) {
+			must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				for i, issue := range issues {
 					seedAt(t, tx, issue, issue.Phase)
 					must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, ArtifactID: "artifact-" + issue.Key, LatestVersion: 3,
@@ -151,7 +153,8 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 					}
 				}
 				must(t, records.KeepReadmittedApproval(ctx, tx, root, KeptApproval{Step: DesignStepSpec, Approved: 2, Latest: 3}))
-			})
+				return nil
+			}))
 			var runs int
 			var tree string
 			var handed KeptDecisions
@@ -243,7 +246,7 @@ func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *te
 	accepted := map[int64]OutboxKind{}
 	queued := 0
 	var selected []QueuedChanges
-	inTx(t, st, func(tx pgx.Tx) {
+	must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, payload := range payloads {
 			row, err := NewOutboxRow(key, payload, at)
 			if err != nil {
@@ -259,7 +262,8 @@ func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *te
 		var err error
 		selected, err = queuedChanges(ctx, tx, clearedIssue, key)
 		must(t, err)
-	})
+		return nil
+	}))
 	if kinds := slices.Collect(maps.Values(accepted)); !slices.Contains(kinds, OutboxKindNotice) ||
 		!slices.Contains(kinds, OutboxKindControllerNotice) || len(accepted) == queued {
 		t.Fatalf("of %d queued rows ChangesRequest accepts %v, want some notice, some controller notice and "+

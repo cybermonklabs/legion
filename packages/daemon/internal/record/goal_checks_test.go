@@ -1,6 +1,7 @@
 package record
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func TestGoalCheckPersistsAtMicrosecondPrecision(t *testing.T) {
@@ -90,7 +93,7 @@ func TestGoalCheckEndRetainsNoticesForTheirOwnFinish(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st, records := migratedStore(t), NewStore()
-	inTx(t, st, func(tx pgx.Tx) {
+	must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		a, b, other := issueFixture("LEGION-801"), issueFixture("LEGION-802"), issueFixture("LEGION-803")
 		other.Project = "OTHER"
 		var now time.Time
@@ -191,7 +194,8 @@ func TestGoalCheckEndRetainsNoticesForTheirOwnFinish(t *testing.T) {
 		if len(goals) != 1 || goals[other.Key].Opening != opening {
 			t.Fatalf("goals of untouched project %s = %+v, want %s alone", other.Project, goals, other.Key)
 		}
-	})
+		return nil
+	}))
 }
 
 func TestAnEndedGoalCheckCopyDoesNotHoldItsOpeningPending(t *testing.T) {
@@ -199,7 +203,7 @@ func TestAnEndedGoalCheckCopyDoesNotHoldItsOpeningPending(t *testing.T) {
 	ctx := t.Context()
 	st, records := migratedStore(t), NewStore()
 	root := issueFixture("LEGION-805")
-	inTx(t, st, func(tx pgx.Tx) {
+	must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		seedAt(t, tx, root, phase.Implementing)
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		due := now.Add(time.Hour)
@@ -240,7 +244,8 @@ func TestAnEndedGoalCheckCopyDoesNotHoldItsOpeningPending(t *testing.T) {
 		if !pending {
 			t.Fatal("a live notice of the same opening was hidden with the ended copy")
 		}
-	})
+		return nil
+	}))
 }
 
 func TestGoalCheckPayloadFencesTheOpening(t *testing.T) {

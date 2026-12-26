@@ -20,7 +20,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type unsupportedOutboxPayload struct{}
@@ -282,9 +284,9 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewOutboxRow: %v", err)
 			}
-			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.Enqueue(ctx, tx, row))
-			})
+			must(t, store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return records.Enqueue(ctx, tx, row)
+			}))
 			var claimed OutboxRow
 			inTx(t, st, func(tx pgx.Tx) {
 				rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, now)
