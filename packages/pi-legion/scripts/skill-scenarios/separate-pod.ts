@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { runFields } from "./run-names";
+import { runFields } from "./run-names/run-names";
 import {
   SEPARATE_POD_KINDS,
   SeparatePodFixture,

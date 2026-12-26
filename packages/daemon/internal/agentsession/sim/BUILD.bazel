@@ -1,0 +1,158 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags simparts
+
+# keep
+QUINT_MAIN = "//tests/models:agentsession/agentsession.qnt"
+
+# keep
+QUINT_INPUTS = [
+    QUINT_MAIN,
+    "//tests/models:agentsession/protocol.qnt",
+]
+
+# keep
+SIM_PARTS = {
+    "quint": 24,
+    "random": 6,
+    "saved": 4,
+    "sweep": 8,
+}
+
+# keep
+SIM_PART_TESTS = [
+    (
+        kind,
+        part,
+        count,
+        "TestSimulation%s%d" % (
+            kind.capitalize(),
+            part + 1,
+        ),
+    )
+    for kind, count in SIM_PARTS.items()
+    for part in range(count)
+]
+
+# keep
+genrule(
+    name = "quint_replay_traces",
+    srcs = QUINT_INPUTS,
+    outs = ["quint_replay_traces.tar"],
+    cmd = """
+        set -euo pipefail
+        export LC_ALL=C NO_COLOR=1 FORCE_COLOR=0
+        export QUINT_HOME="$$PWD/$$(dirname "$(location //bazel/tools:quint_home)")"
+        out="$$PWD/$@"
+        traces=$$(mktemp -d)
+        trap 'rm -rf "$$traces"' EXIT
+        model="$(location %s)"
+        args=(--main=agentsession --n-traces=200 --max-samples=200 --max-steps=60 --seed=0x1234)
+        "$(location //bazel/tools:quint)" run "$$model" "$${args[@]}" --mbt \\
+            --out-itf="$$traces/trace_{seq}.itf.json" --n-threads=1 --backend=rust --verbosity=1
+        echo "$$model $${args[*]}" > "$$traces/options.txt"
+        cd "$$traces"
+        tar --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$$out" options.txt trace_*.itf.json
+    """ % QUINT_MAIN,
+    tags = ["block-network"],
+    tools = [
+        "//bazel/tools:quint",
+        "//bazel/tools:quint_evaluator",
+        "//bazel/tools:quint_home",
+    ],
+)
+
+go_library(
+    name = "sim",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/sim",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "sim_test",
+    size = "small",  # keep
+    srcs = [
+        "check_test.go",
+        "model_test.go",
+        "random_test.go",
+        "replay_test.go",
+        "sim_native_test.go",  # keep
+        "sim_parts_test.go",
+        "sim_test.go",
+        "world_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored([name for _, _, _, name in SIM_PART_TESTS]),
+    ],  # keep
+    deadline = 59,  # keep
+    embed = [":sim"],
+    gotags = ["simparts"],  # keep
+    shared_inner = True,  # keep
+    tags = [
+        "block-network",  # keep
+        "x86_64",  # keep
+    ],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
+    deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/driver",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/filetool",
+        "//packages/daemon/internal/agentsession/gateway",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/core/agentsession",
+        "//packages/daemon/internal/core/agentsession/leancopy",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/agentloop",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/legionacp",
+        "//packages/envoy/modelreplay",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = "sim_%s_%d_test" % (
+            kind,
+            part + 1,
+        ),
+        size = "small",
+        of = "sim_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+            "-sim-part-index=%d" % part,
+            "-sim-part-count=%d" % count,
+        ],
+        data = [":quint_replay_traces"] if kind == "quint" else None,
+        env = {"LEGION_TEST_SIM_TRACES": "$(rlocationpath :quint_replay_traces)"} if kind == "quint" else {},
+        services = ["postgres"],
+        shared = True,
+    )
+    for kind, part, count, test in SIM_PART_TESTS
+]
+
+# keep
+exports_files(
+    glob(["controls/*.patch"]) + ["controls/run.sh"],
+    visibility = [
+        "//packages/daemon/internal/agentsession:__subpackages__",
+        "//packages/daemon/internal/core/agentsession:__pkg__",
+    ],
+)
+
+filegroup(
+    name = "control_patches",
+    srcs = glob(["controls/*.patch"]),
+    visibility = ["//scripts:__pkg__"],
+)

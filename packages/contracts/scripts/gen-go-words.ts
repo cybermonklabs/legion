@@ -5,23 +5,27 @@ export function goWord(word: string): string {
     .join("");
 }
 
-export function goNamedValues(prefix: string, values: readonly string[]): string {
-  return values.map((value) => `\t${prefix}${goWord(value)} = ${JSON.stringify(value)}`).join("\n");
+export function goNamedValues(prefix: string, values: readonly string[], type?: string): string {
+  const typed = type === undefined ? "" : ` ${type}`;
+  return values
+    .map((value) => `\t${prefix}${goWord(value)}${typed} = ${JSON.stringify(value)}`)
+    .join("\n");
 }
 
-export function goTypedWords(
-  type: string,
+export function goWordList(
   prefix: string,
   list: string,
+  noun: string,
+  source: string,
   values: readonly string[],
-  listComment?: string
+  type?: string
 ): string {
-  const constants = values
-    .map((value) => `\t${prefix}${goWord(value)} ${type} = ${JSON.stringify(value)}`)
-    .join("\n");
-  const names = values.map((value) => `${prefix}${goWord(value)}`).join(", ");
-  const comment = listComment === undefined ? "" : `// ${listComment}\n`;
-  return `const (\n${constants}\n)\n\n${comment}var ${list} = []${type}{${names}}`;
+  return `const (
+${goNamedValues(prefix, values, type)}
+)
+
+// ${list} is every ${noun}, in ${source}'s order.
+var ${list} = []${type ?? "string"}{${values.map((value) => `${prefix}${goWord(value)}`).join(", ")}}`;
 }
 
 export function goRegexp(pattern: RegExp): string {
