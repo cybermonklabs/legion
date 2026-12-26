@@ -29,8 +29,12 @@ var __legionRec_full = __legionrechook.Package("example.com/legion/full", []stri
 	"example.com/legion/full.second",
 	"example.com/legion/full.paired",
 	"example.com/legion/full._#literals.go#0",
+	"example.com/legion/full._#literals.go#2",
 	"example.com/legion/full.pair",
 	"example.com/legion/full.Sort",
+	"example.com/legion/full.(Both).Key",
+	"example.com/legion/full.(Both).Val",
+	"example.com/legion/full.(Both).pushed",
 }, []string{
 	"0d8ec75bdf07ef0fee3cfa3e3c2728984a7c8eac067fb4adcb4539ba4d04ff24",
 	"4810d83f063ad18a101ef525f5728dda43fdf09c3163c15d62ac2c0dbf0551bf",
@@ -56,6 +60,10 @@ var __legionRec_full = __legionrechook.Package("example.com/legion/full", []stri
 	"8a281f007074750bd2a139a3962993cc7bd14046d5b520ffc778c7aa824ec624",
 	"23586ba61b6c3a828716cadd4966f98d1c4e63eef16b385a7bf183218fc09ce9",
 	"649f55112798726b7dda7f337048921a7f3eceb670a4903649ab1812dda554b9",
+	"eaa0446ee7d855a030675f4956a1b6b99ffcf3abe6cb8965428acb62e34052c3",
 	"ecd278ec29639b4e9684bd0cddc044f202f5808e0cccd06d8344a2e605dfb16a",
 	"9096ea6db1c92ed080313ad607734e135765107b2dc5fb10a7380a06e0c19b5d",
-}, 6)
+	"6604f4a84c3084cacc427b8c28bfed4c7f6a80748472c1779f899d5b012d0d7d",
+	"dc1aacff7bce4c7574e393a12d551705466f707d55450a62e236b6f25f544f96",
+	"be98e297c97a9ad58fedc057ed56069a60f2d473a044e661e3c4f14c50454527",
+}, 9)

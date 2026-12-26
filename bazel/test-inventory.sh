@@ -143,7 +143,7 @@ with open(scratch / "go-name-problems", "w") as names_out, open(scratch / "go-na
                                 stdout=names_out, stderr=names_err)
 tests = graph.tests()
 go_binaries = {name for name, rule in graph.rules.items()
-               if rule.kind == "go_test_binary" and graph.listed(name, "tags", r"\bci-inner\b")}
+               if rule.kind in ("go_test_binary", "recorded_binary") and graph.listed(name, "tags", r"\bci-inner\b")}
 
 test_names = set(tests)
 timed_services = {service for name in tests if graph.rules[name].kind == "timed_service_test"

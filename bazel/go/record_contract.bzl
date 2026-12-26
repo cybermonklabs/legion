@@ -11,10 +11,14 @@ def _run_impl(ctx):
         asserts.true(env, "%s/%s.recorded" % (test.label.package, test.label.name) in given, "a run of %s is not recorded: it is given %r" % (test.label, given))
     else:
         asserts.equals(env, [], given)
-    asserts.equals(env, [], [key for key in test[RunEnvironmentInfo].environment if key.startswith("LEGION_RECORD")])
+    asserts.true(env, "LEGION_CASE_CAPS" in ctx.attr.variables, "the variables of %s are not those of its run: %r" % (test.label, ctx.attr.variables))
+    asserts.equals(env, [], [name for name in ctx.attr.variables if name.startswith("LEGION_RECORD")])
     return analysistest.end(env)
 
-_ATTRS = {"recorded": attr.bool(mandatory = True)}
+_ATTRS = {
+    "recorded": attr.bool(mandatory = True),
+    "variables": attr.string_list(mandatory = True),
+}
 
 _run_test = analysistest.make(_run_impl, attrs = _ATTRS)
 
@@ -24,8 +28,15 @@ _run_under_the_setting_test = analysistest.make(
     config_settings = {str(Label(RECORD_FLAG)): True},
 )
 
+def _variables(test):
+    """The names of the variables a public Go test gives its run, from the rule that declares them."""
+    rule = native.existing_rule(test)
+    if rule["kind"] == "timed_service_test":
+        rule = native.existing_rule(test + "_service")
+    return rule["env"].keys()
+
 def record_contract_test(name, tests, twins = [], unnamed = []):
-    """Hold public Go tests of this package to when their runs are recorded.
+    """Hold public Go tests written earlier in this package to when their runs are recorded.
 
     Args:
       name: the prefix of the tests' names.
@@ -37,12 +48,14 @@ def record_contract_test(name, tests, twins = [], unnamed = []):
             name = "%s_%s" % (name, test),
             size = "small",
             recorded = test in twins,
+            variables = _variables(test),
             target_under_test = ":" + test,
         )
         _run_under_the_setting_test(
             name = "%s_%s_under_the_setting" % (name, test),
             size = "small",
             recorded = test not in unnamed,
+            variables = _variables(test),
             target_under_test = ":" + test,
         )
 

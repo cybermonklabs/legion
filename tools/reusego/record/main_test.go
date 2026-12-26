@@ -49,9 +49,6 @@ func flagsFor(store, raw string, extra ...string) []string {
 	return append(append(args, extra...), raw)
 }
 
-// answersFile writes the answers of the commit through the producer's own type, so that the
-// command reads the format a producer writes. What the contract between the two really gives is
-// proved in tools/testkeys, by a test that runs the producer itself.
 func answersFile(t *testing.T, decls map[string]string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "answers.json")
@@ -69,12 +66,14 @@ func answersFile(t *testing.T, decls map[string]string) string {
 	return path
 }
 
-// TestMain is the command itself where a test runs this binary as one.
-func TestMain(m *testing.M) {
-	if os.Getenv("REUSE_RECORD_COMMAND") != "" {
-		main()
+// TestIsTheProgram is the program in a process that another test starts.
+func TestIsTheProgram(t *testing.T) {
+	args, given := os.LookupEnv("REUSE_RECORD_ARGS")
+	if !given {
+		t.Skip("another test runs the program through this one")
 	}
-	os.Exit(m.Run())
+	os.Args = append(os.Args[:1], strings.Split(args, "\n")...)
+	main()
 }
 
 func TestTheProgramExitsWithWhatTheCommandGives(t *testing.T) {
@@ -84,16 +83,19 @@ func TestTheProgramExitsWithWhatTheCommandGives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for want, args := range [][]string{
-		flagsFor(filepath.Join(t.TempDir(), "store"), raw),
-		flagsFor(filepath.Join(t.TempDir(), "store"), filepath.Join(raw, "gone")),
-		{"-nothing"},
+	for want, tc := range []struct {
+		args []string
+		says string
+	}{
+		{flagsFor(filepath.Join(t.TempDir(), "store"), raw), ""},
+		{flagsFor(filepath.Join(t.TempDir(), "store"), filepath.Join(raw, "gone")), "gone"},
+		{[]string{"-nothing"}, "flag provided but not defined: -nothing"},
 	} {
-		run := exec.CommandContext(t.Context(), binary, args...)
-		run.Env = append(os.Environ(), "REUSE_RECORD_COMMAND=1")
+		run := exec.CommandContext(t.Context(), binary, "-test.run=^TestIsTheProgram$")
+		run.Env = append(os.Environ(), "REUSE_RECORD_ARGS="+strings.Join(tc.args, "\n"))
 		out, _ := run.CombinedOutput()
-		if got := run.ProcessState.ExitCode(); got != want {
-			t.Errorf("the program exits %d over %q, want %d:\n%s", got, args, want, out)
+		if got := run.ProcessState.ExitCode(); got != want || !strings.Contains(string(out), tc.says) {
+			t.Errorf("the program exits %d over %q, want %d and an output that holds %q:\n%s", got, tc.args, want, tc.says, out)
 		}
 	}
 }
@@ -106,9 +108,6 @@ func TestTheCommandWritesTheRecordsOfADirectoryOfRawFiles(t *testing.T) {
 	if code := command(t.Context(), flagsFor(store, raw), notes); code != 0 {
 		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, 0)
 	}
-	// Every record of a run the converter leaves a question class open for is incomplete, and the
-	// notes say which class, so that a reader of a job's log never takes an incomplete record for
-	// a reusable one.
 	if !strings.Contains(notes.String(), "no record of this run is complete") {
 		t.Fatalf("the command left the notes %q, want them to say that no record is complete", notes)
 	}

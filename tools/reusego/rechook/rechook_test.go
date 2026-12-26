@@ -30,8 +30,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// recordInto gives the process a raw file of this test's own and returns what has been written
-// to it. The tests of this package share what a process has one of, so none of them is parallel.
 func recordInto(t *testing.T) func() []map[string]any {
 	t.Helper()
 	path := t.TempDir() + "/raw.jsonl"
@@ -69,8 +67,6 @@ func recordInto(t *testing.T) func() []map[string]any {
 	}
 }
 
-// ids are the declarations the lines of that kind hold. A reader unions every unattributed line,
-// as the package says, and a run has one test line of a test.
 func ids(t *testing.T, lines []map[string]any, kind string) []int {
 	t.Helper()
 	var held []int
@@ -108,7 +104,6 @@ func decodeIDs(t *testing.T, encoded string) []int {
 	return held
 }
 
-// table registers a package of n declarations, as a rewritten package's generated file does.
 func table(t *testing.T, n int) *Pkg {
 	t.Helper()
 	decls := make([]string, n)
@@ -252,7 +247,6 @@ func TestASubtestsRecordHoldsItsOwnMarksAndTheOnesAroundIt(t *testing.T) {
 	}
 }
 
-// nameOf is the name a test line gives: its parts as a run prints them.
 func nameOf(t *testing.T, line map[string]any) string {
 	t.Helper()
 	var parts []string
