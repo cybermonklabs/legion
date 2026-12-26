@@ -8,6 +8,10 @@ Every script that installs a branch-built plugin packs through it:
 The worker image packs on its own, as the release does:
 `packages/daemon/docker/worker.Dockerfile`'s two plugin `RUN`s each rewrite `omp.extensions` with `jq` and run `bun pm pack`, and the prepack (`scripts/pi-plugin-prepack.sh`) refuses to pack any other `omp.extensions`, which holds all of them to the same manifest.
 
+`scripts/e2e/lib/plugin_pack.bzl` uses this helper in a Bazel build action, so the controller test's 60-second deadline includes installing both plugins into a fresh real OMP profile, not building and packing them.
+Its `rig_plugins` output holds `pi-envoy.tgz` and `pi-legion.tgz`; the rig accepts that directory through `SKILL_SCENARIOS_PREBUILT_PLUGINS` only when `current_prebuilt` accepts its checkout and tree key.
+With `SKILL_SCENARIOS_REQUIRE_PREBUILT=1`, a missing directory or archive, or a missing or mismatched tree key, refuses without a host pack; developer and historical-checkout paths keep their source packs.
+
 ```sh
 bun install --frozen-lockfile     # once, at the workspace root: it writes each package's node_modules and the root's node_modules/.bun store they link into
 envoy=$(scripts/e2e/lib/pack-plugin.sh pi-envoy "$work/pack/pi-envoy")

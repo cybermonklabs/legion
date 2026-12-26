@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Controller scenario tests use release-shaped plugin archives from Bazel instead of rebuilding both plugins during profile setup. Each test still installs and verifies both plugins in a fresh OMP profile, and required-prebuilt runs refuse missing archives or a mismatched source tree.
+time: 2026-12-26T06:59:25Z
+custom:
+  Issue: INFRA-8747

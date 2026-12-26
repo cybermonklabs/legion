@@ -64,6 +64,7 @@ const prebuilt = Object.fromEntries(
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
+    "SKILL_SCENARIOS_PREBUILT_PLUGINS",
   ].map((name) => {
     const value = process.env[name];
     return [
