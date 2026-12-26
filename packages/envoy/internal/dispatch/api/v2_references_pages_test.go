@@ -5,11 +5,14 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockIndexHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.New(time.Now()), referencesBound: referencesClosureBound})
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
 	issue := createReferenceAPIIssue(t, handler, "CORE")

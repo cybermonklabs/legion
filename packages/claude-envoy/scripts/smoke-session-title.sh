@@ -88,7 +88,7 @@ start_listener() {
   pid=$!
   service_pids+=("$pid")
   for _ in $(seq 60); do
-    addr="$(jq -Rr 'fromjson? | select(.msg == "envoy-listener listening") | .addr' "$log")"
+    addr="$(jq -Rr 'fromjson? | objects | select(.msg == "envoy-listener listening") | .addr' "$log")"
     [[ -n "$addr" ]] && break
     kill -0 "$pid" 2>/dev/null || fail "the listener exited at startup: $(cat "$log")"
     sleep 0.5

@@ -238,7 +238,7 @@ export const NO_DAEMON_PROJECT = "QUIET";
 export const RUN_AGENT = "legion-lgn-one-implementer";
 
 export const IMPLEMENTING: LegionStateSeed = {
-  claims: { architect: "working", implementer: "working", planner: "suspended", tester: "idle" },
+  claims: { architect: "working", implementer: "working", planner: "queued", tester: "idle" },
   phase: "implementing",
   slot: 0,
 };

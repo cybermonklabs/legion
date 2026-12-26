@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The delivery reconcile logs the warning of a successful deploy run that will never count as a
+  deploy, because it holds no job named in `production_job_names` or its production job lists no
+  step named `production_apply_step_name`. A read of the Delivery page used to log it, so a renamed
+  production job was named only once somebody opened the page. Each pass judges the runs on `main`
+  of the last 28 days that completed at least five minutes before it, and still logs one warning for
+  each run and configuration across the processes.
+time: 2026-12-25T16:52:01Z
+custom:
+    Issue: INFRA-979

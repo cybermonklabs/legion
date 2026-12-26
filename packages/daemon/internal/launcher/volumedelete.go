@@ -31,13 +31,15 @@ type entryRemover interface {
 
 var errRemoverGone = errors.New("the sweep's deleter is gone")
 
-func startRemover(guard *pidGuard, microVM bool) func(RoleCover, []*sweepDir) (entryRemover, error) {
+func startRemover(guard *pidGuard, microVM bool, launch trimDeleteLauncher) func(RoleCover, []*sweepDir) (entryRemover, error) {
 	return func(cover RoleCover, dirs []*sweepDir) (entryRemover, error) {
-		return startContainedRemover(guard, microVM, cover, dirs)
+		return startContainedRemover(guard, microVM, launch, cover, dirs)
 	}
 }
 
-var trimDeleteLaunch = func(cover RoleCover, microVM bool) (argv, env []string, err error) {
+type trimDeleteLauncher func(cover RoleCover, microVM bool) (argv, env []string, err error)
+
+func trimDeleteLaunch(cover RoleCover, microVM bool) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
@@ -65,12 +67,15 @@ type containedRemover struct {
 	grace    time.Duration
 }
 
-func startContainedRemover(guard *pidGuard, microVM bool, cover RoleCover, dirs []*sweepDir) (*containedRemover, error) {
+func startContainedRemover(guard *pidGuard, microVM bool, launch trimDeleteLauncher, cover RoleCover, dirs []*sweepDir) (*containedRemover, error) {
 	attr, err := roleNamespaceAttr(microVM)
 	if err != nil {
 		return nil, err
 	}
-	argv, extra, err := trimDeleteLaunch(cover, microVM)
+	if launch == nil {
+		launch = trimDeleteLaunch
+	}
+	argv, extra, err := launch(cover, microVM)
 	if err != nil {
 		return nil, err
 	}

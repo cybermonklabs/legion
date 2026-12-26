@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  `envoy-infra fanout marks check-read --owner-serves-label <key>
+  <project>/<location>/<cluster>/<namespace>/<deployment>` checks that the command's Google
+  credential reaches one owner's Deployment: it gets the GKE cluster, gets the Deployment from the
+  cluster's endpoint with the cluster's CA, refuses redirects without sending the credential to
+  another destination, retains the received status even with a malformed or missing Location
+  or a truncated unused body,
+  checks that the Deployment's label under the required
+  key, such as `example.com/owner-serves`, holds `restore-last-intent`, `lane-reader` and
+  `owner-lane`, and checks that a get of `envoy-turn-on-check-absent` in the same namespace is
+  refused with a Kubernetes `Forbidden` status naming that Deployment. It prints one JSON report
+  of the four steps on stdout, opens no NATS connection, writes nothing, and exits 0 when every
+  step passes, 1 when one fails, and 2 for a usage error (no key, a key that is not a Kubernetes
+  label key, or not one target), a malformed target or no Google credential, before any read.
+time: 2026-12-24T12:57:06Z
+custom:
+  Issue: INFRA-9901

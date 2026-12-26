@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "tools",
+    srcs = [
+        "driver.go",
+        "tools.go",
+        "workspace.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/tools",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/filetool",
+        "//packages/daemon/internal/agentsession/toolargs",
+        "//packages/envoy/agentloop",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "tools_test",
+    size = "small",  # keep
+    srcs = ["tools_test.go"],
+    embed = [":tools"],
+    deps = [
+        "//packages/daemon/internal/agentsession/event",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

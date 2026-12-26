@@ -253,7 +253,7 @@ func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, who mod
 	for index := range comments {
 		unhydrated[index] = comments[index].comment
 	}
-	hydrated, err := s.hydrateCommentSideTables(ctx, q, who, unhydrated)
+	hydrated, err := s.hydrateCommentReads(ctx, q, who, who, unhydrated)
 	if err != nil {
 		return nil, fmt.Errorf("hydrate inbox ask replies: %w", err)
 	}

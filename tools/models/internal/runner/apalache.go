@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
 type Server interface {
@@ -140,7 +141,7 @@ func (a *apalacheServer) start(ctx context.Context, q *search, deadline time.Tim
 		return err
 	}
 	env := maps.Clone(q.env)
-	env["JVM_ARGS"] = strings.TrimSpace(env["JVM_ARGS"] + " " + statisticsOptInDomain)
+	env["JVM_ARGS"] = strings.TrimSpace(fmt.Sprintf("%s -Xmx%dg -Xss16m %s", env["JVM_ARGS"], manifest.TranspileHeapGiB, statisticsOptInDomain))
 	launcher := filepath.Join(q.env["QUINT_HOME"], "apalache-dist-"+q.apalache, "apalache", "bin", "apalache-mc")
 	start := q.StartServer
 	if start == nil {

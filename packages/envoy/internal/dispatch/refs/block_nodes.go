@@ -323,6 +323,43 @@ func (b *BlockIndexing) planBlockParents(
 	return tuples, placement, nil
 }
 
+func (b *BlockIndexing) takeUpsertPlacements() ([]*string, []*int32) {
+	if len(b.ids) == 0 || len(b.placedIDs) == 0 {
+		return nil, nil
+	}
+	parents := make([]*string, len(b.ids))
+	positions := make([]*int32, len(b.ids))
+	var remainingIDs []string
+	var remainingParents []*string
+	var remainingPositions []int32
+	placed := 0
+	for i, id := range b.ids {
+		if placed == len(b.placedIDs) {
+			break
+		}
+		if b.placedIDs[placed] != id && b.held.blocks[id].node == "" {
+			continue
+		}
+		for b.placedIDs[placed] != id {
+			remainingIDs = append(remainingIDs, b.placedIDs[placed])
+			remainingParents = append(remainingParents, b.placedParents[placed])
+			remainingPositions = append(remainingPositions, b.placedPositions[placed])
+			placed++
+		}
+		parents[i], positions[i] = b.placedParents[placed], &b.placedPositions[placed]
+		placed++
+	}
+	b.placedIDs = b.placedIDs[placed:]
+	b.placedParents = b.placedParents[placed:]
+	b.placedPositions = b.placedPositions[placed:]
+	if len(remainingIDs) > 0 {
+		b.placedIDs = append(remainingIDs, b.placedIDs...)
+		b.placedParents = append(remainingParents, b.placedParents...)
+		b.placedPositions = append(remainingPositions, b.placedPositions...)
+	}
+	return parents, positions
+}
+
 func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 	if len(b.placedIDs) == 0 {
 		return
