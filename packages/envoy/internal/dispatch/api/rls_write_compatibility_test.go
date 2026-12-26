@@ -897,6 +897,7 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 			phase = "unrelated-project-private"
 		}
 		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
 			baseline, request := newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)
 			worlds := []*compatibilityWorld{baseline, request}
 			for _, world := range worlds {
