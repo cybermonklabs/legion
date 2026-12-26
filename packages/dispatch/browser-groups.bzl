@@ -6,6 +6,7 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/activity.e2e.ts",
             "e2e/ask-card-rewrite-instructions.e2e.ts",
+            "e2e/file-views-media.e2e.ts",
             "e2e/reference-picker.e2e.ts",
         ],
     },
