@@ -124,7 +124,7 @@ func TestAPageVersionOutsideAFrameIsADownload(t *testing.T) {
 					requirePagePolicy(t, response.Header().Get("Content-Security-Policy"))
 					requireHeaders(t, target, response.Header(), map[string]string{
 						"Cache-Control":          "private, no-cache",
-						"Content-Type":           "text/html",
+						"Content-Type":           "application/octet-stream",
 						"Referrer-Policy":        "no-referrer",
 						"X-Content-Type-Options": "nosniff",
 					})
@@ -204,6 +204,26 @@ func TestAPageVersionAnswers304ToItsOwnTag(t *testing.T) {
 			handler.ServeHTTP(top, topRequest)
 			if top.Code != http.StatusOK || !strings.HasPrefix(top.Header().Get("Content-Disposition"), "attachment;") {
 				t.Errorf("top-level read with frame tag: status %d disposition %q, want a new attachment", top.Code, top.Header().Get("Content-Disposition"))
+			}
+			topTag := top.Header().Get("ETag")
+			if topTag == "" || topTag == first.Header().Get("ETag") {
+				t.Fatalf("top-level ETag %q must exist and differ from frame ETag %q", topTag, first.Header().Get("ETag"))
+			}
+			topAgain := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+			topAgain.Header.Set("If-None-Match", topTag)
+			notModified := httptest.NewRecorder()
+			handler.ServeHTTP(notModified, topAgain)
+			if notModified.Code != http.StatusNotModified || notModified.Body.Len() != 0 {
+				t.Errorf("conditional top-level answer %d, body %q", notModified.Code, notModified.Body.String())
+			}
+			requirePagePolicy(t, notModified.Header().Get("Content-Security-Policy"))
+			requireHeaders(t, target, notModified.Header(), map[string]string{
+				"Cache-Control":   "private, no-cache",
+				"ETag":            topTag,
+				"Referrer-Policy": "no-referrer",
+			})
+			if !strings.Contains(strings.Join(notModified.Header().Values("Vary"), ","), "Sec-Fetch-Dest") {
+				t.Errorf("304 top-level Vary = %q", notModified.Header().Values("Vary"))
 			}
 		})
 	}

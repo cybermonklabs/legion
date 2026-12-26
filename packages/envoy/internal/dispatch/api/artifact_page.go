@@ -53,12 +53,13 @@ func (s *server) getArtifactPageV2(w http.ResponseWriter, r *http.Request) {
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
 	disposition := attachmentDisposition(filename)
+	answerType := "application/octet-stream"
 	if r.Header.Get("Sec-Fetch-Dest") == "iframe" {
 		disposition = "inline"
-	}
-	answerType := "text/html"
-	if _, params, err := mime.ParseMediaType(deref(storedType)); err == nil && params["charset"] != "" {
-		answerType = mime.FormatMediaType(answerType, map[string]string{"charset": params["charset"]})
+		answerType = "text/html"
+		if _, params, err := mime.ParseMediaType(deref(storedType)); err == nil && params["charset"] != "" {
+			answerType = mime.FormatMediaType(answerType, map[string]string{"charset": params["charset"]})
+		}
 	}
 	w.Header().Set("Content-Security-Policy", pagePolicy)
 	w.Header().Set("Referrer-Policy", "no-referrer")
