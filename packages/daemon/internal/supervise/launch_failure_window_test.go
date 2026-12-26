@@ -81,7 +81,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.wantStarts(h.token, failureLimit)
 
 		h.advance(time.Minute)
-		h.must(RequestRetry{Claim: h.token})
+		h.must(RequestRetry{Claim: h.token, From: WorkflowLaunch(1)})
 		wantWaitingOutTheHour(h, failureLimit, first.Add(time.Hour))
 		h.wantBudgets(Budgets{})
 
@@ -126,7 +126,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 
 	t.Run("a controller's retry of a claim that waits out the hour launches it at once with its count started over", func(t *testing.T) {
 		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
-		h.must(RequestRetry{Claim: h.token})
+		h.must(RequestRetry{Claim: h.token, From: WorkflowLaunch(1)})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
 		h.must(RequestAskedRetry{Claim: h.token, By: AskedByController})
@@ -144,7 +144,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 
 	t.Run("a person's retry that empties the window of a claim the workflow's retry holds launches it", func(t *testing.T) {
 		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
-		h.must(RequestRetry{Claim: h.token})
+		h.must(RequestRetry{Claim: h.token, From: WorkflowLaunch(1)})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
 		if _, err := h.m.PrepareAskedRetry(h.ctx, AskedByOperator, false); err != nil {
@@ -172,7 +172,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 			t.Fatalf("the store counts the failed launches %v, want none", stored.LaunchFailureTimes)
 		}
 
-		h.must(RequestRetry{Claim: h.token})
+		h.must(RequestRetry{Claim: h.token, From: WorkflowLaunch(1)})
 
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
@@ -186,7 +186,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		held.LaunchFailureTimes = failedWithinTheHour(failureLimit).LaunchFailureTimes
 		h := windowHarnessOf(t, held, true)
 
-		h.must(RequestRetry{Claim: h.token})
+		h.must(RequestRetry{Claim: h.token, From: AutomaticLaunch()})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 		h.wantBudgets(Budgets{})
 
@@ -216,7 +216,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.rt.ScriptSpawn(refused...)
 
 		for attempt := 1; attempt <= 3; attempt++ {
-			if err := h.handle(RequestRetry{Claim: h.token, Readmission: readmitted}); err != nil && attempt > 1 {
+			if err := h.handle(RequestRetry{Claim: h.token, From: WorkflowLaunch(1), Readmission: readmitted}); err != nil && attempt > 1 {
 				t.Fatalf("attempt %d of the re-admission's start answered %v, want nothing: the claim took the re-admission at the first", attempt, err)
 			}
 			if attempt == 1 {
@@ -236,7 +236,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		}
 
 		later := Readmission{Issue: "LEGION-209", Seq: 15}
-		h.must(RequestRetry{Claim: h.token, Readmission: later})
+		h.must(RequestRetry{Claim: h.token, From: WorkflowLaunch(2), Readmission: later})
 
 		h.wantCalls("Spawn", failureLimit+1)
 		h.wantState(StateLaunching)
@@ -259,7 +259,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.rt.ScriptSpawn(refused...)
 
 		for _, r := range []Readmission{child, root} {
-			_ = h.handle(RequestRetry{Claim: h.token, Readmission: r})
+			_ = h.handle(RequestRetry{Claim: h.token, From: WorkflowLaunch(1), Readmission: r})
 			h.wantState(StateFailed)
 			h.advance(65 * time.Second)
 		}
@@ -269,7 +269,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		}
 
 		for _, r := range []Readmission{child, older} {
-			_ = h.handle(RequestRetry{Claim: h.token, Readmission: r})
+			_ = h.handle(RequestRetry{Claim: h.token, From: WorkflowLaunch(2), Readmission: r})
 			h.wantCalls("Spawn", 2*failureLimit)
 			h.advance(65 * time.Second)
 		}
@@ -284,10 +284,10 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 
 	t.Run("a re-admission's start releases a launch already held for its failed launches", func(t *testing.T) {
 		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
-		h.must(RequestRetry{Claim: h.token})
+		h.must(RequestRetry{Claim: h.token, From: WorkflowLaunch(1)})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
-		h.must(RequestRetry{Claim: h.token, Readmission: readmitted})
+		h.must(RequestRetry{Claim: h.token, From: WorkflowLaunch(2), Readmission: readmitted})
 
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
@@ -311,7 +311,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.wantState(StateFailed)
 
 		h.advance(time.Minute)
-		h.must(RequestRetry{Claim: h.token, Readmission: readmitted})
+		h.must(RequestRetry{Claim: h.token, From: WorkflowLaunch(1), Readmission: readmitted})
 
 		wantWaitingOutTheHour(h, failureLimit, first.Add(time.Hour))
 		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
@@ -324,7 +324,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 
 	t.Run("a re-admission taken by a claim that waits out the hour ends the hold", func(t *testing.T) {
 		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
-		h.must(RequestRetry{Claim: h.token})
+		h.must(RequestRetry{Claim: h.token, From: WorkflowLaunch(1)})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
 		if err := h.m.TakeReadmission(h.ctx, readmitted); err != nil {
@@ -348,7 +348,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		held := failedWithinTheHour(failureLimit)
 		held.Readmissions = taken
 		h := windowHarnessOf(t, held, true)
-		h.must(RequestRetry{Claim: h.token})
+		h.must(RequestRetry{Claim: h.token, From: WorkflowLaunch(1)})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 		h.must(RequestEnd{Claim: h.token, Reason: "the tree of LEGION-209 is parked"})
 		h.wantState(StateQueued)
@@ -358,7 +358,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 	t.Run("a re-admission's resume of a claim its tree's park suspended while it waited out the hour launches it at once", func(t *testing.T) {
 		h := parkedWhileHeld(t, nil)
 
-		h.must(RequestSpawn{Claim: h.token, Readmission: readmitted})
+		h.must(RequestSpawn{Claim: h.token, From: WorkflowLaunch(2), Readmission: readmitted})
 
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
@@ -370,13 +370,13 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 	t.Run("a resume by rule of a re-admission the claim took waits out the hour, and a later one launches it", func(t *testing.T) {
 		h := parkedWhileHeld(t, took(readmitted))
 
-		h.must(RequestSpawn{Claim: h.token, Readmission: readmitted})
+		h.must(RequestSpawn{Claim: h.token, From: WorkflowLaunch(1), Readmission: readmitted})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
 		h.must(RequestEnd{Claim: h.token, Reason: "the tree of LEGION-209 is parked again"})
 		h.wantState(StateQueued)
 		later := Readmission{Issue: "LEGION-209", Seq: 15}
-		h.must(RequestSpawn{Claim: h.token, Readmission: later})
+		h.must(RequestSpawn{Claim: h.token, From: WorkflowLaunch(2), Readmission: later})
 
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
@@ -388,7 +388,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 	t.Run("a resume by rule no re-admission wrote waits out the hour", func(t *testing.T) {
 		h := parkedWhileHeld(t, nil)
 
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 	})
@@ -419,7 +419,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 
 	t.Run("a suspension of a claim that waits out the hour suspends it at once", func(t *testing.T) {
 		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
-		h.must(RequestRetry{Claim: h.token})
+		h.must(RequestRetry{Claim: h.token, From: WorkflowLaunch(1)})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
 		h.must(RequestEnd{Claim: h.token, Reason: "the daemon drains the issue"})
@@ -436,7 +436,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h := windowHarnessOf(t, failedWithinTheHour(failureLimit-1), false)
 		h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
 
-		if err := h.handle(RequestRetry{Claim: h.token}); !errors.Is(err, errBoom) {
+		if err := h.handle(RequestRetry{Claim: h.token, From: WorkflowLaunch(2)}); !errors.Is(err, errBoom) {
 			t.Fatalf("the retry answered %v, want the runtime's refusal of its one try", err)
 		}
 

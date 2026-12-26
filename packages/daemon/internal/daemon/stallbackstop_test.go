@@ -919,7 +919,7 @@ func TestTheStallBackstopTellsAReplacementWaitingForItsIssuePod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the tester: %v", err)
 	}
-	if err := loading.Handle(ctx, supervise.RequestSpawn{Claim: tester}); err != nil {
+	if err := loading.Handle(ctx, supervise.RequestSpawn{Claim: tester, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("start the tester: %v", err)
 	}
 

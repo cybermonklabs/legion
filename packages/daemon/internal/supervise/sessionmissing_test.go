@@ -59,7 +59,7 @@ func TestAResumeRefusedForAnyOtherReasonIsChargedAndKeepsTheSession(t *testing.T
 			h.ended()
 			h.rt.ScriptResume(fake.SpawnResult{Err: refusal})
 
-			h.must(RequestSpawn{Claim: testToken, Exempt: true})
+			h.must(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true})
 
 			h.wantCalls("Spawn", 1)
 			if c := h.claim(); c.Session != session || c.SessionFile != sessionFile || c.Budgets.LaunchFailures == 0 {

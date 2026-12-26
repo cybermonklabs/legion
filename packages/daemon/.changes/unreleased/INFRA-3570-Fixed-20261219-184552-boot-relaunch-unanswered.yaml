@@ -1,0 +1,28 @@
+kind: Fixed
+body: |-
+    A start a person, the controller or an architect asks — a spawn, a retry, a fresh session, a
+    review assignment's retry — while a role's claim writes are held after a claim write the
+    database refused is done when asked: the role is admitted and written `launching` at once, with
+    the task a spawn carries, so a restart relaunches it, and it is launched at the window's end; a
+    request the wake pacing holds can start its process later. A phase worker's retry records its
+    phase's restart at once, and the outbox starts it at the window's end. Every launch now reads
+    the role's row and its issue once more right before the runtime starts its process, so an end
+    or an issue status written after the launch began also launches nothing, unless a person asked
+    for it or its work still stands; a status written after that read is met by the move's own end,
+    which stops the process. A workflow start that a stop
+    or that read refuses before its role gets its task no longer leaves the workflow core owing that
+    start. A person's retry or fresh session, or an operator's spawn, still starts a role a stop
+    ended or whose issue left the workflow.
+    The claim keeps the unfinished launch's workflow start row and who asked for it across a
+    restart or a refused write. A refused boot release does not reserve an extra pacing turn.
+    A launch refused while preparing a new Claude Code profile keeps the old session.
+    New log line: `supervise: the claim is admitted; its launch waits out the window after a
+    refused claim write and is made at the window's end`.
+    Two store migrations add the fields: `20261225083748_claims_launch_from` and
+    `20261225083749_claims_start_fence`.
+    Before you start an older daemon, stop every daemon on the database and run the rollback
+    SQL in each migration's header. It drops the fields and removes the migration version.
+    An older daemon can leave stale launch data if you skip this step.
+time: 2026-12-19T18:45:52Z
+custom:
+    Issue: INFRA-3570

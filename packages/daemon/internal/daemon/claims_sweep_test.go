@@ -51,7 +51,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	}
 
 	machine, _ := sup.Machine(token)
-	if err := machine.Handle(ctx, supervise.RequestRetry{Claim: token}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestRetry{Claim: token, From: supervise.AskedLaunch()}); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)

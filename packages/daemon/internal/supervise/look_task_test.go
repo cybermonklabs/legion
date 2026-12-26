@@ -356,7 +356,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 					t.Fatalf("pending after RetireLookTask = %+v, want nil", p)
 				}
 
-				h.must(RequestSpawn{Claim: testToken, Exempt: true})
+				h.must(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true})
 				h.connect()
 				h.register()
 				h.ready()
@@ -385,7 +385,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				}
 
 				fence.open(look2, look2ID)
-				h.must(RequestRetry{Claim: testToken, OneAttemptLeft: true})
+				h.must(RequestRetry{Claim: testToken, From: WorkflowLaunch(2), OneAttemptLeft: true})
 				h.must(reqL2)
 				h.connect()
 				h.register()
@@ -808,7 +808,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 	resumesWithNothingOfLook1 := func(h *harness) {
 		h.t.Helper()
 		before := len(h.prompts())
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 		h.relaunched()
 		for _, sent := range h.prompts()[before:] {
 			if sent.DeliveryID == reqL1.ID || strings.Contains(sent.Message, reqL1.Task) {
@@ -907,7 +907,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				wantKeptUnconfirmed(h, reqL1.ID, "the daemon's end while look 1 holds")
 
 				before := len(h.prompts())
-				h.must(RequestSpawn{Claim: h.token})
+				h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 				h.relaunched()
 				wantTaskSentToTheNextProcess(h, reqL1.ID, reqL1.Task, before)
 				if sent := h.prompts()[before]; sent.DeliveryID != reqL1.ID {

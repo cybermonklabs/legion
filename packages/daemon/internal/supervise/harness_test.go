@@ -223,19 +223,22 @@ func (c *fakeClock) Live() int {
 }
 
 type memStore struct {
-	mu         sync.Mutex
-	claims     map[claim.Token]Claim
-	deliveries map[claim.Token]Delivery
-	confirmed  map[claim.Token]Delivery
-	puts       []Claim
-	writes     []string
-	failures   map[string]error
-	onPut      func(Claim)
-	holds      map[Hold]claim.Token
-	left       map[string]bool
-	stopIn     string
-	loseTold   bool
-	stop       func()
+	mu          sync.Mutex
+	claims      map[claim.Token]Claim
+	deliveries  map[claim.Token]Delivery
+	confirmed   map[claim.Token]Delivery
+	puts        []Claim
+	writes      []string
+	failures    map[string]error
+	onPut       func(Claim)
+	holds       map[Hold]claim.Token
+	issueStatus map[string]string
+	tryToken    claim.Token
+	tryFacts    TryFacts
+	left        map[string]bool
+	stopIn      string
+	loseTold    bool
+	stop        func()
 }
 
 func (s *memStore) stopIfNamed(ctx context.Context, method string) error {
@@ -254,13 +257,43 @@ func (s *memStore) stopIfNamed(ctx context.Context, method string) error {
 
 func newMemStore() *memStore {
 	return &memStore{
-		claims:     map[claim.Token]Claim{},
-		deliveries: map[claim.Token]Delivery{},
-		confirmed:  map[claim.Token]Delivery{},
-		failures:   map[string]error{},
-		holds:      map[Hold]claim.Token{},
-		left:       map[string]bool{},
+		claims:      map[claim.Token]Claim{},
+		deliveries:  map[claim.Token]Delivery{},
+		confirmed:   map[claim.Token]Delivery{},
+		failures:    map[string]error{},
+		holds:       map[Hold]claim.Token{},
+		issueStatus: map[string]string{},
+		left:        map[string]bool{},
 	}
+}
+
+func (s *memStore) setIssueStatus(issue, status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.issueStatus[issue] = status
+}
+
+func (s *memStore) AdmitTry(_ context.Context, token claim.Token) (TryFacts, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["AdmitTry"]; err != nil {
+		return TryFacts{}, err
+	}
+	row := s.claims[token]
+	facts := TryFactsOf(row)
+	facts.IssueStatus = s.issueStatus[row.Issue]
+	s.tryToken, s.tryFacts = token, facts
+	return facts, nil
+}
+
+func (s *memStore) lastTry(token claim.Token) (TryFacts, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tryFacts, s.tryToken == token
+}
+
+func leftWorkflow(status string) bool {
+	return slices.Contains([]string{"triage", "icebox", "backlog", "done"}, status)
 }
 
 func (s *memStore) HoldSessions(ctx context.Context, _ string, token claim.Token, holds []Hold) ([]claim.Token, error) {
@@ -1076,6 +1109,7 @@ func newBareHarness(t *testing.T) *harness {
 		Limits:         testLimits(),
 		Timeouts:       testTimeouts(),
 		PluginContract: 24,
+		LeftWorkflow:   leftWorkflow,
 	}
 	return h
 }
@@ -1322,7 +1356,7 @@ func (h *harness) wantCalls(method string, n int) []fake.Call {
 
 func (h *harness) launch() {
 	h.t.Helper()
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.wantState(StateLaunching)
 }
 

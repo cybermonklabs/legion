@@ -111,7 +111,7 @@ func TestAReopenedClaimResumesTheSessionItKept(t *testing.T) {
 	h.must(RequestIssueClose{Claim: testToken})
 	h.restart()
 
-	h.must(RequestRetry{Claim: testToken})
+	h.must(RequestRetry{Claim: testToken, From: AskedLaunch()})
 
 	h.wantState(StateLaunching)
 	h.wantCalls("Resume", 1)
@@ -136,7 +136,7 @@ func TestAReopenedClaimWhoseSessionTheStoreLostStartsFreshAndReportsIt(t *testin
 	h.must(RequestIssueClose{Claim: testToken})
 	h.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume %s: %w: the issue's volume went with its pod", testToken, runtime.ErrSessionFileMissing)})
 
-	h.must(RequestRetry{Claim: testToken})
+	h.must(RequestRetry{Claim: testToken, From: AskedLaunch()})
 
 	h.wantState(StateLaunching)
 	h.wantCalls("Resume", 1)

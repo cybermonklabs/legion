@@ -104,7 +104,7 @@ func TestARegistrationBelowAHeldTasksFloorIsAcceptedAndTheTaskStaysHeld(t *testi
 	h.m.deps.NoPluginInstall = h.deps.NoPluginInstall
 	h.m.deps.PluginRelaunchable = true
 	task := RequestDeliver{Claim: h.token, Task: markedTask, MinPluginContract: floorContract, Row: 7}
-	if err := h.m.StartedBy(h.ctx, task.Row, &task); err != nil {
+	if err := h.m.StartedBy(h.ctx, StartRow{ID: task.Row, Task: &task}); err != nil {
 		t.Fatal(err)
 	}
 	h.must(RequestSpawn{Claim: h.token})

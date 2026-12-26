@@ -280,7 +280,7 @@ func TestAWriteTheServerAppliedButAnsweredTimedOutIsLaunchedUncharged(t *testing
 		return true, nil, apierrors.NewTimeoutError("the request did not complete in time", 0)
 	})
 	g.launcher(spec.Claim)
-	if err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}); err != nil {
+	if err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn through a create applied and answered 504: %v", err)
 	}
 	if !answered.Load() {

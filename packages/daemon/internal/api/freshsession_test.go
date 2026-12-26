@@ -487,7 +487,7 @@ func TestAFreshSessionOutrunsTheStartThePhaseFactWakes(t *testing.T) {
 				if m.Claim().State != supervise.StateQueued {
 					return nil
 				}
-				return m.Handle(h.ctx, supervise.RequestSpawn{Claim: token})
+				return m.Handle(h.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 			}
 			spawns := len(h.runtime.CallsOf("Spawn"))
 

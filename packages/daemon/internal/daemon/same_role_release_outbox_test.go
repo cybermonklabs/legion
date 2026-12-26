@@ -294,7 +294,7 @@ func TestOnlyTheRecordedWorkerCanTakeAnOldPhaseRetroDelivery(t *testing.T) {
 			if tc.foreign {
 				target = mustClaimToken(t, issue.Key, claim.Role("implementer-2"))
 			}
-			m := launchedClaimAs(t, r.sup, issue.Tree, issue.Key, claim.RoleImplementer, "ses-retro-test", target)
+			m := launchedClaimFrom(t, r.sup, supervise.AskedLaunch(), issue.Tree, issue.Key, claim.RoleImplementer, "ses-retro-test", target)
 			run := r.openRetroOnEntry(issue, owner, retroPhaseEntry)
 			if tc.ended {
 				r.endRetroAfterClose(issue, run, record.RetroOutcomePassed, record.RetroEndReport)

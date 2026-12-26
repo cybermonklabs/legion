@@ -95,6 +95,7 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 				row = mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer,
 					Generation: 1, Phase: phase.Held, News: true}, time.Now())
 			}
+			row.ID = 1
 			if err := r.runner.execute(r.ctx, row); err != nil {
 				t.Fatalf("run the news-only start: %v", err)
 			}

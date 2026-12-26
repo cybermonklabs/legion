@@ -18,14 +18,30 @@ func Transact(ctx context.Context, pool TxPool, write func(context.Context, pgx.
 	return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, write)
 }
 
+// TransactWith runs write in a transaction on pool with options. A read-only request on a context
+// that carries a read transaction (WithReadTx) runs write in that transaction; any other request
+// opens its own.
 func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write func(context.Context, pgx.Tx) error) error {
+	if tx, held := ctx.Value(readTxKey{}).(pgx.Tx); held && options == readOnlyOptions {
+		return write(ctx, tx)
+	}
 	return pg.TransactRaw(ctx, pool, options, write)
+}
+
+var readOnlyOptions = pgx.TxOptions{AccessMode: pgx.ReadOnly}
+
+type readTxKey struct{}
+
+// WithReadTx returns ctx carrying tx, an open read-only transaction, so that each read-only
+// TransactWith or ReadOnly on the returned context reads in tx rather than opening a transaction.
+func WithReadTx(ctx context.Context, tx pgx.Tx) context.Context {
+	return context.WithValue(ctx, readTxKey{}, tx)
 }
 
 func ReadOnly[T any](ctx context.Context, pool TxPool, what string, read func(context.Context, pgx.Tx) (T, error)) (T, error) {
 	var value, zero T
 	var readErr error
-	err := pg.TransactRaw(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactWith(ctx, pool, readOnlyOptions, func(ctx context.Context, tx pgx.Tx) error {
 		value, readErr = read(ctx, tx)
 		return readErr
 	})

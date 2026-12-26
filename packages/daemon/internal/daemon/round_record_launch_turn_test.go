@@ -40,7 +40,7 @@ func TestASweepInsideALaunchsReplacementLeavesItsRecordStanding(t *testing.T) {
 
 	token := rig.tokens[claim.RoleImplementer]
 	rig.intoRoundPod(claim.RoleImplementer)
-	rig.handle(claim.RoleImplementer, supervise.RequestSpawn{Claim: token, Exempt: true})
+	rig.handle(claim.RoleImplementer, supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch(), Exempt: true})
 	mu.Lock()
 	standing := midLaunch
 	mu.Unlock()

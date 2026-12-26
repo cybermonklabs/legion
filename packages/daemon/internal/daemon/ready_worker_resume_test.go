@@ -101,9 +101,11 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	rig.token = token
 	rig.conn = fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
-	if err := rig.runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
+	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
 		Role: claim.RoleTester, Claim: run.Claim, Generation: issue.Generation, Entry: 1, Phase: phase.Testing, Task: "Test it.",
-		PlanTask: run.Ref.Task().String(), Agent: agent}, time.Now())); err != nil {
+		PlanTask: run.Ref.Task().String(), Agent: agent}, time.Now())
+	start.ID = nextOutboxID(t, pool)
+	if err := rig.runner.execute(ctx, start); err != nil {
 		t.Fatalf("start the tester: %v", err)
 	}
 	machine, found := sup.Machine(rig.token)

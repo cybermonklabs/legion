@@ -152,7 +152,7 @@ func TestAStaleAddressWhileLaunchingRelaunchesAgainChargingNothing(t *testing.T)
 	h.reach(StateReady)
 	h.must(RequestEnd{Claim: testToken})
 	h.wantState(StateQueued)
-	h.must(RequestSpawn{Claim: testToken, Exempt: true})
+	h.must(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true})
 	h.wantState(StateLaunching)
 
 	h.observe(runtime.StaleAddress)

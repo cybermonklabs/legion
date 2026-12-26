@@ -32,6 +32,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
+func gateReadScope(pool store.TxPool) func(context.Context, func(context.Context) error) error {
+	return func(ctx context.Context, read func(context.Context) error) error {
+		return store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			return read(store.WithReadTx(ctx, tx))
+		})
+	}
+}
+
 type supervision struct {
 	cfg                     config.Config
 	log                     *slog.Logger
@@ -188,6 +196,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		LookHolds:               p.lookHolds,
 		RetroWakeHolds:          p.retroWakeHolds,
 		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
+		SpecialStartHolds:       p.specialStartHolds,
 		PhaseRole:               p.phaseRole,
 		WaitsOnChildren:         p.waitsOnChildren,
 		RootHears:               p.rootHears,
@@ -208,6 +217,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		ClaimWriteRefused:       p.claimWriteRefused,
 		Worker:                  func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 		BoundWrite:              pg.BoundAfterAcquire,
+		LeftWorkflow:            record.OutOfWorkflow,
+		ReadScope:               gateReadScope(st.Pool()),
 		Limits: supervise.Limits{
 			LaunchFailures: cfg.LaunchFailureLimit,
 			PromptFailures: cfg.PromptFailureLimit,

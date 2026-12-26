@@ -66,7 +66,7 @@ func (r *podUpdateRig) refusedFirstLaunch(role claim.Role) {
 	if _, err := m.ReleaseUnfinishedLaunch(r.ctx); err != nil {
 		r.t.Fatalf("release the %s's unfinished launch: %v", role, err)
 	}
-	if err := m.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+	if err := m.Handle(r.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 		r.t.Fatalf("the %s's first launch answered %v, want the runtime's wait for its pod's round", role, err)
 	}
 	if c := r.claimOf(role); c.Session != "" || c.Locator != nil || c.AwaitsPod == nil {
@@ -685,7 +685,7 @@ func TestPodUpdateNamesNothingForAClaimWithNoSessionWhoseOwnRetryReplacesThePod(
 	if _, err := m.ReleaseUnfinishedLaunch(rig.ctx); err != nil {
 		t.Fatalf("release the implementer's unfinished launch: %v", err)
 	}
-	if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: token}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+	if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 		t.Fatalf("the implementer's first launch answered %v, want the runtime's wait for its pod's round", err)
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.Session != "" || c.Locator != nil || podOf(c.AwaitsPod) != podUpdatePod {
@@ -762,7 +762,7 @@ func TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheRe
 		if _, err := m.ReleaseUnfinishedLaunch(rig.ctx); err != nil {
 			t.Fatalf("release the %s's unfinished launch: %v", role, err)
 		}
-		if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: token}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+		if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 			t.Fatalf("the %s's first launch answered %v, want the runtime's wait for its pod's round", role, err)
 		}
 		if c := rig.claimOf(role); c.Session != "" || c.Locator != nil || podOf(c.AwaitsPod) != podUpdatePod {
@@ -844,7 +844,7 @@ func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *tes
 	if _, err := m.ReleaseUnfinishedLaunch(rig.ctx); err != nil {
 		t.Fatalf("release the implementer's unfinished launch: %v", err)
 	}
-	if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: implementer}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+	if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: implementer, From: supervise.AutomaticLaunch()}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 		t.Fatalf("the implementer's first launch answered %v, want the runtime's wait for its pod's round", err)
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.Session != "" || c.Locator != nil || podOf(c.AwaitsPod) != podUpdatePod {

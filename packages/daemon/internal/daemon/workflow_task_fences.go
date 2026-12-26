@@ -179,11 +179,22 @@ func (w *workflowRuntime) lookHolds(ctx context.Context, key string, role claim.
 }
 
 func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool, error) {
-	stands := true
+	return w.readRetroWake(ctx, key, nil)
+}
+
+func (w *workflowRuntime) readRetroWake(ctx context.Context, key string, generation *uint64) (bool, error) {
+	stands := false
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		root, err := w.records.Issue(ctx, tx, key)
-		if err != nil || root == nil {
+		if err != nil {
 			return err
+		}
+		if root == nil {
+			stands = generation == nil
+			return nil
+		}
+		if generation != nil && root.GenerationOf("start", claim.RoleArchitect) != *generation {
+			return nil
 		}
 		why, err := workflow.RetroWakeStands(ctx, w.records, tx, *root, w.clockNow())
 		stands = why == ""
@@ -195,19 +206,56 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 }
 
 func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
-	open := true
+	return w.readRetroAfterClose(ctx, key, run, "")
+}
+
+func (w *workflowRuntime) readRetroAfterClose(ctx context.Context, key string, run supervise.RetroRun, agent claim.Token) (bool, error) {
+	open := false
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, key)
-		if err != nil || issue == nil {
+		if err != nil {
 			return err
+		}
+		if issue == nil {
+			open = agent == ""
+			return nil
 		}
 		retro, err := w.records.RunRetro(ctx, tx, key, uint64(run))
 		open = retro != nil && retro.Open() && record.RetroTaskHolds(*issue, uint64(run))
+		if open && agent != "" {
+			open = retro.AfterClose() && retro.Agent == agent
+		}
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read whether the retro of no phase, after the close or beside the merge, of run %d of %s is open: %w", run, key, err)
 	}
 	return open, nil
+}
+
+func (w *workflowRuntime) specialStartHolds(ctx context.Context, key string, token claim.Token, start supervise.StartWork) (bool, error) {
+	switch fence := start.Fence; fence.Special {
+	case supervise.StartRetro:
+		return w.readRetroAfterClose(ctx, key, fence.RetroRun, token)
+	case supervise.StartRetroWake:
+		return w.readRetroWake(ctx, key, &start.Generation)
+	case supervise.StartCheckWake:
+		var holds bool
+		err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			issue, err := w.records.Issue(ctx, tx, key)
+			if err != nil || issue == nil {
+				return err
+			}
+			check, err := workflow.CheckWakeOf(ctx, w.records, tx, *issue, token, fence.CheckLook.OpenedAt)
+			holds = check != nil && check.Role == fence.Role
+			return err
+		})
+		if err != nil {
+			return false, fmt.Errorf("read the check between looks for claim %s: %w", token, err)
+		}
+		return holds, nil
+	default:
+		return false, nil
+	}
 }
 
 func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {

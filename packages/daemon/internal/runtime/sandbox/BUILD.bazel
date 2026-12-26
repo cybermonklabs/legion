@@ -109,6 +109,7 @@ go_test(
         "account_drift_test.go",
         "act_read_test.go",
         "addresses_test.go",
+        "admit_test.go",
         "agent_argv_omp_test.go",
         "agent_dirs_test.go",
         "boundary_test.go",

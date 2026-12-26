@@ -182,7 +182,9 @@ func (r *startsRig) merger() record.SuperviseRequest {
 
 func (r *startsRig) execute(key string, start record.SuperviseRequest) error {
 	r.t.Helper()
-	return r.runner.execute(r.ctx, mustOutboxRow(r.t, key, start, r.clock))
+	row := mustOutboxRow(r.t, key, start, r.clock)
+	row.ID = 1
+	return r.runner.execute(r.ctx, row)
 }
 
 func (r *startsRig) spawns() int { return len(r.rt.CallsOf("Spawn")) }

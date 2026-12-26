@@ -515,7 +515,7 @@ func TestAnOldProcessesRefusalLeavesTheNewSendsMark(t *testing.T) {
 	h.advance(2 * testRPC)
 
 	h.must(RequestEnd{Claim: testToken})
-	h.must(RequestSpawn{Claim: testToken, Exempt: true})
+	h.must(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true})
 	h.reach(StateReady)
 	h.observe(runtime.Alive)
 	if p := h.pending(); p.DeliveredAt.IsZero() {
@@ -540,7 +540,7 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	h.wantBudgets(Budgets{PromptFailures: 1})
 
 	h.must(RequestEnd{Claim: testToken})
-	h.must(RequestSpawn{Claim: testToken, Exempt: true})
+	h.must(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true})
 	gated := newGatedConn()
 	h.conns.Register(testToken, gated)
 	if err := h.m.Handle(h.ctx, StreamHello{Claim: testToken, Generation: h.generation()}); err != nil {

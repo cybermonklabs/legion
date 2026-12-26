@@ -307,8 +307,10 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	if _, err := trees.OpenTreeLifecycle(r.ctx, mnwToken, mnwRoot, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the tree of %s: %v", mnwRoot, err)
 	}
-	if err := r.runner.execute(r.ctx, mustOutboxRow(t, mnwRoot, record.SuperviseRequest{Op: "start", Tree: mnwRoot, Role: claim.RoleArchitect,
-		Generation: 1}, r.clock())); err != nil {
+	start := mustOutboxRow(t, mnwRoot, record.SuperviseRequest{Op: "start", Tree: mnwRoot, Role: claim.RoleArchitect,
+		Generation: 1}, r.clock())
+	start.ID = nextOutboxID(t, r.pool)
+	if err := r.runner.execute(r.ctx, start); err != nil {
 		t.Fatalf("start the architect: %v", err)
 	}
 	machine, found := sup.Machine(architect)

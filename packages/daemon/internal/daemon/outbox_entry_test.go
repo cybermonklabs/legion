@@ -800,6 +800,7 @@ func runTaskStart(t *testing.T, rig oneStartRig, task string, role claim.Role, a
 	token := mustClaimToken(t, rig.issue.Key, agent)
 	row := mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
 		Role: role, Claim: token, Generation: 1, Phase: at, PlanTask: task, Entry: entry, Task: "Work on task " + task + "."}, time.Now())
+	row.ID = nextOutboxID(t, rig.pool)
 	if err := rig.runner.execute(t.Context(), row); err != nil {
 		t.Fatalf("execute %s start for task %s: %v", at, task, err)
 	}
@@ -952,7 +953,7 @@ func TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren(t *testing.T) {
 				if err != nil {
 					t.Fatalf("create claim for %s: %v", task, err)
 				}
-				return m, m.Handle(t.Context(), supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{
+				return m, m.Handle(t.Context(), supervise.RequestSpawn{Claim: token, From: supervise.WorkflowLaunch(b.row.ID), Start: supervise.StartWork{
 					Phase: at, Generation: b.request.Generation, PlanTask: task,
 				}})
 			}

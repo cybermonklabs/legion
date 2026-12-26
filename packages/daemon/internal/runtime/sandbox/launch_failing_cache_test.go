@@ -117,7 +117,9 @@ func TestAClaimWhoseRepositoryCacheFailsFailsItsLaunchAndTakesTheEndOfItsRound(t
 		UpdateRound: round, UpdateOpenedAt: &opened,
 	}, io.Discard)
 	launched := make(chan error, 1)
-	go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
+	go func() {
+		launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()})
+	}()
 	stopped := func() bool { return len(launched) > 0 }
 	name := SandboxName(spec.Claim)
 	g.pendingPod(name, g.initializingNow())
@@ -346,7 +348,9 @@ func TestAStopOfAClaimWhoseLaunchWaitsOnAProvisioningPodActsAtOnce(t *testing.T)
 		Token: spec.Claim, Project: spec.Project, Tree: spec.Tree, Issue: spec.Issue, Role: spec.Role, State: supervise.StateQueued,
 	}, logs)
 	launched := make(chan error, 1)
-	go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
+	go func() {
+		launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()})
+	}()
 	ended := func() bool { return len(launched) > 0 }
 	g.pendingPod(SandboxName(spec.Claim), initializing)
 	began := g.launcherWaitBegun(fc, g.r.bootTimeout)
@@ -418,7 +422,9 @@ func TestAStopThatCannotActCancelsNoStart(t *testing.T) {
 			}
 			machine, _, _ := loggedSandboxMachine(t, g, spec, restored, io.Discard)
 			launched := make(chan error, 1)
-			go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
+			go func() {
+				launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()})
+			}()
 			ended := func() bool { return len(launched) > 0 }
 			name := SandboxName(spec.Claim)
 			g.pendingPod(name, initializing)

@@ -1,0 +1,208 @@
+package supervise
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
+
+type creepingClock struct {
+	*fakeClock
+	creep atomic.Bool
+}
+
+func (c *creepingClock) Now() time.Time {
+	if c.creep.Load() {
+		c.setNow(c.fakeClock.Now().Add(time.Microsecond))
+	}
+	return c.fakeClock.Now()
+}
+
+func unansweredCall(what string) error {
+	return fmt.Errorf("%s claim %s: %w", what, testToken, context.DeadlineExceeded)
+}
+
+func bootSweeps(t *testing.T, h *harness, sweeps int) {
+	t.Helper()
+	for range sweeps {
+		released, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
+		h.settle(h.m)
+		switch {
+		case err != nil:
+			h.advance(testProbe)
+			continue
+		case released:
+			_ = h.handle(RequestSpawn{Claim: testToken, Unfinished: true})
+		}
+		return
+	}
+}
+
+// The boot holds a claim whose release the store refused and launches it once a release stands,
+// but a decision that leaves it another way leaves its next launch to the machine: the boot's next
+// sweep drops the claim with no release. Here the boot's release is refused, the operator's stop
+// leaves the claim queued, the boot's sweep drops it, and the operator's resume writes the claim
+// launching and starts a process, whose record the store then refuses. The rebuild over that
+// launching row with no process stops the process memory alone records and makes the launch again
+// at the probe interval, so the claim starts once more.
+//
+// The negative control is the rebuild taking every claim whose release the store once refused for
+// the boot's (rebuild reading the mark of that refusal), under which it arms nothing and the claim
+// stays launching with no process and nothing to launch it.
+func TestABootReleaseRefusedThenLeftLeavesTheNextLaunchToTheMachine(t *testing.T) {
+	t.Parallel()
+	unfinished := queuedClaim()
+	unfinished.State, unfinished.Generation = StateLaunching, 1
+	unfinished.LaunchFrom = AutomaticLaunch()
+	h, s := refusingHarness(t, unfinished)
+	s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateQueued })
+	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); released || !errors.Is(err, s.err) {
+		t.Fatalf("the boot's release = %t, %v; want the store's refusal", released, err)
+	}
+	h.settle(h.m)
+	s.refuseWhere(nil)
+	h.advance(testProbe)
+	h.must(operatorStop)
+	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); released || err != nil {
+		t.Fatalf("the boot's sweep after the stop released = %t, %v; want nothing released and no error, which drops the claim", released, err)
+	}
+
+	refused := false
+	s.refuseWhere(func(method string, c Claim) bool {
+		if refused || method != "PutClaim" || c.State != StateLaunching || c.Locator == nil {
+			return false
+		}
+		refused = true
+		return true
+	})
+	if err := h.handle(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true}); !errors.Is(err, s.err) {
+		t.Fatalf("the operator's resume whose record of its process the store refused answered %v, want the store's refusal", err)
+	}
+	h.settle(h.m)
+	s.refuseWhere(nil)
+	if row := h.store.load(testToken); !row.UnfinishedLaunch() {
+		t.Fatalf("the row after the refused write is %s with process %+v, want the launch the resume wrote, with no process", row.State, row.Locator)
+	}
+	started := h.starts(testToken)
+	h.advance(2 * testProbe)
+	if n := h.starts(testToken) - started; n != 1 {
+		t.Fatalf("two probe intervals after the refused write the claim started %d processes, want its launch made once", n)
+	}
+	if got := h.claim(); got.State != StateLaunching || got.Locator == nil {
+		t.Fatalf("after the launch the claim is %s with process %+v, want it launching with the process it started", got.State, got.Locator)
+	}
+}
+
+// The boot's release of an unfinished launch is refused, so the boot holds the claim for its next
+// sweep. The operator's stop is refused too, and the read of the row after it fails, so the claim
+// decides nothing until a read lands. Once the store answers again, the claim's row still names the
+// launch the boot released, and it is launched once: by the boot's sweep, or by the machine, never
+// by both and never by neither.
+func TestABootReleaseRefusedWhoseStopTheStoreRefusedAndCouldNotReadLaunchesOnce(t *testing.T) {
+	t.Parallel()
+	unfinished := queuedClaim()
+	unfinished.State, unfinished.Generation = StateLaunching, 1
+	unfinished.LaunchFrom = AutomaticLaunch()
+	h, s := refusingHarness(t, unfinished)
+	s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateQueued })
+	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); released || !errors.Is(err, s.err) {
+		t.Fatalf("the boot's release = %t, %v; want the store's refusal", released, err)
+	}
+	h.settle(h.m)
+	s.refuseWhere(nil)
+	h.advance(testProbe)
+
+	h.store.fail("ReadClaim", brokenConnection())
+	s.refuseCalls("PutClaim")
+	if err := h.handle(operatorStop); !errors.Is(err, s.err) {
+		t.Fatalf("the operator's stop answered %v, want the store's refusal", err)
+	}
+	h.settle(h.m)
+	s.refuseWhere(nil)
+	if lines := h.logs.lines(rereadFailedLine); len(lines) == 0 {
+		t.Fatal("the row was read back after the refused stop, want the read to fail")
+	}
+	h.store.fail("ReadClaim", nil)
+
+	bootSweeps(t, h, 4)
+	h.advance(3 * testProbe)
+	if n := h.starts(testToken); n != 1 {
+		t.Fatalf("once the store answered, the claim whose release and stop the store refused started %d processes, want one", n)
+	}
+}
+
+// A claim's process dies in this daemon's run, long after the boot, and its relaunch writes the
+// claim launching and starts a process whose record the store then refuses. The rebuild over that
+// launching row with no process stops the process memory alone records and launches the claim
+// again at the probe interval, once: no boot holds this claim, so nothing else would.
+func TestADeathsRelaunchWhoseProcessRecordTheStoreRefusedLaunchesOnce(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
+	h.must(StreamTurnStart{Claim: testToken})
+	dead := h.locator()
+	refused := false
+	s.refuseWhere(func(method string, c Claim) bool {
+		if refused || (method != "PutClaim" && method != "PutClaimAndDelivery") || c.Locator == nil ||
+			c.Locator.Incarnation == dead.Incarnation {
+			return false
+		}
+		refused = true
+		return true
+	})
+	started := h.starts(testToken)
+	err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}})
+	if !errors.Is(err, s.err) {
+		t.Fatalf("the death whose relaunch's record the store refused answered %v, want the store's refusal", err)
+	}
+	s.refuseWhere(nil)
+	if row := h.store.load(testToken); !row.UnfinishedLaunch() {
+		t.Fatalf("the row after the refused record is %s with process %+v, want the launch the relaunch wrote, with no process", row.State, row.Locator)
+	}
+	if n := h.starts(testToken) - started; n != 1 {
+		t.Fatalf("the death's relaunch started %d processes, want the one whose record the store refused", n)
+	}
+	h.advance(2 * testProbe)
+	if n := h.starts(testToken) - started; n != 2 {
+		t.Fatalf("after the refused record the claim started %d processes in all, want one more", n-1)
+	}
+}
+
+// The boot restores a claim whose launch the previous daemon left unfinished, and the operator's
+// stop of it is written while the store does not answer, so memory holds the claim queued and the
+// write is owed. The boot's sweep then finds no launch to release and drops the claim. The store
+// refuses the owed write when the next decision repairs it, so the row still names the launch the
+// previous daemon left. The rebuild over that row launches the claim, once.
+func TestARestoredLaunchWhoseOwedStopTheStoreRefusedLaunchesOnce(t *testing.T) {
+	t.Parallel()
+	unfinished := queuedClaim()
+	unfinished.State, unfinished.Generation = StateLaunching, 1
+	unfinished.LaunchFrom = AutomaticLaunch()
+	h, s := refusingHarness(t, unfinished)
+	h.store.fail("PutClaim", brokenConnection())
+	if err := h.handle(operatorStop); err == nil {
+		t.Fatal("the stop whose write the store did not answer answered nil, want its owed write's failure")
+	}
+	h.store.fail("PutClaim", nil)
+	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); released || err != nil {
+		t.Fatalf("the boot's sweep after the owed stop released = %t, %v; want nothing released and no error, which drops the claim", released, err)
+	}
+	s.refuseCalls("PutClaim")
+	if err := h.handle(RequestDeliver{Claim: testToken, Task: "review the plan"}); !errors.Is(err, s.err) {
+		t.Fatalf("the decision that repairs the owed stop answered %v, want the store's refusal", err)
+	}
+	s.refuseWhere(nil)
+	if row := h.store.load(testToken); !row.UnfinishedLaunch() {
+		t.Fatalf("the row after the refused repair is %s with process %+v, want the launch the previous daemon left", row.State, row.Locator)
+	}
+	h.advance(2 * testProbe)
+	if n := h.starts(testToken); n != 1 {
+		t.Fatalf("after the refused repair the claim started %d processes, want one", n)
+	}
+}

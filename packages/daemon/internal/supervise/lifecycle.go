@@ -40,11 +40,33 @@ type StartWork struct {
 	Agent             plan.AgentID
 	Obligation        StartObligation
 	MinPluginContract int
+	Fence             StartFence `json:"-"`
+}
+
+type StartSpecial string
+
+const (
+	StartRetro     StartSpecial = "retro"
+	StartRetroWake StartSpecial = "retro_wake"
+	StartCheckLook StartSpecial = "check_look"
+	StartCheckWake StartSpecial = "check_wake"
+)
+
+type StartFence struct {
+	Role      claim.Role   `json:"role,omitempty"`
+	Special   StartSpecial `json:"special,omitempty"`
+	RetroRun  RetroRun     `json:"retroRun,omitempty"`
+	CheckLook CheckLook    `json:"checkLook,omitzero"`
+	LookID    string       `json:"lookId,omitempty"`
 }
 
 func (start StartWork) kept() StartWork {
 	start.Agent = ""
 	return start
+}
+
+func (start StartWork) ownsWork() bool {
+	return start.Phase != ""
 }
 
 var ErrStartLeft = errors.New("this start's step no longer stands: its run ended, its task is held, or its phase or generation changed")
@@ -60,7 +82,39 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 	return nil
 }
 
-func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, newSession string, admitted func()) error {
+func (m *Machine) specialStartHolds(ctx context.Context, start StartWork) (bool, error) {
+	fence := start.Fence
+	switch fence.Special {
+	case StartCheckLook:
+		if fence.CheckLook.Look <= 0 || fence.CheckLook.OpenedAt.IsZero() || fence.LookID == "" {
+			return false, nil
+		}
+		if m.deps.LookHolds != nil {
+			return m.deps.LookHolds(ctx, m.claim.Issue, m.claim.Role, fence.CheckLook, fence.LookID)
+		}
+	case StartRetro:
+		if fence.RetroRun == 0 {
+			return false, nil
+		}
+	case StartRetroWake:
+		if fence.Role != claim.RoleArchitect {
+			return false, nil
+		}
+	case StartCheckWake:
+		if fence.CheckLook.Look != 0 || fence.CheckLook.OpenedAt.IsZero() || fence.Role == "" {
+			return false, nil
+		}
+	default:
+		return false, nil
+	}
+	if fence.Special != StartCheckLook && m.deps.SpecialStartHolds != nil {
+		return m.deps.SpecialStartHolds(ctx, m.claim.Issue, m.claim.Token, start)
+	}
+	return m.deps.LeftWorkflow == nil, nil
+}
+
+func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, newSession string,
+	from LaunchFrom, admitted func()) error {
 	another := m.claim.SessionOfAnotherAgent(start.Agent)
 	leave := another || newSession != ""
 	if leave {
@@ -68,8 +122,8 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 			return err
 		}
 	}
-	if until, waits := m.writesWait(); waits {
-		m.reviveAfterWindow(until, request, exempt, requested, start, newSession, admitted)
+	if until, waits := m.writesWait(); waits && !m.askedWrites {
+		m.reviveAfterWindow(until, request, exempt, requested, start, newSession, from, admitted)
 		return nil
 	}
 	if err := m.writeCarried(ctx); err != nil {
@@ -77,6 +131,11 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	}
 	c := m.stored()
 	c.Start = start.kept()
+	if c.UnfinishedLaunch() {
+		c.LaunchFrom = from
+	} else {
+		c.LaunchFrom = LaunchFrom{}
+	}
 	c.ProjectReleaseStopped = false
 	held := m.claim.SessionAgent
 	var abandoned AbandonedSession
@@ -116,6 +175,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	}
 	m.claim.Tree, m.claim.TreeEpoch = bound.Tree, bound.TreeEpoch
 	m.claim.Start, m.claim.ProjectReleaseStopped = start.kept(), false
+	m.claim.LaunchFrom = c.LaunchFrom
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
 			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
@@ -130,7 +190,14 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	if admitted != nil {
 		admitted()
 	}
-	return m.launchAfter(ctx, false, exempt, requested, place, noEnd)
+	if until, waits := m.writesWait(); waits {
+		m.log.Info("supervise: the claim is admitted; its launch waits out the window after a refused claim write and is made at the window's end",
+			"request", request, "writesWaitUntil", until)
+		m.relaunchLater(until.Sub(m.deps.Clock.Now()), from, m.retryHolding(m.pluginRelaunch,
+			func(ctx context.Context) error { return m.launchAfter(ctx, false, exempt, requested, nil, noEnd, from) }))
+		return m.persist(ctx)
+	}
+	return m.launchAfter(ctx, false, exempt, requested, place, noEnd, from)
 }
 
 func (c Claim) SessionOfAnotherAgent(agent plan.AgentID) bool {
@@ -141,11 +208,11 @@ func otherAgent(held, agent plan.AgentID) bool {
 	return agent != "" && held != "" && held != agent
 }
 
-func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, requested bool, start StartWork, newSession string, admitted func()) {
+func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, requested bool, start StartWork, newSession string, from LaunchFrom, admitted func()) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
 		"request", request, "state", found, "writesWaitUntil", until)
-	m.relaunchLater(until.Sub(m.deps.Clock.Now()), func(ctx context.Context) error {
+	m.relaunchLater(until.Sub(m.deps.Clock.Now()), from, func(ctx context.Context) error {
 		m.claim.State = found
 		switch err := m.startHolds(ctx, start); {
 		case errors.Is(err, ErrStartLeft):
@@ -155,10 +222,10 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, req
 		case err != nil:
 			m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
 				"state", found, "error", err)
-			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, admitted)
+			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, from, admitted)
 			return nil
 		}
-		return m.revive(ctx, request, exempt, requested, nil, start, newSession, admitted)
+		return m.revive(ctx, request, exempt, requested, nil, start, newSession, from, admitted)
 	})
 }
 
@@ -171,7 +238,7 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 	return m.deps.Store.CheckLaunch(ctx, m.claim)
 }
 
-func (m *Machine) relaunchRefused(ctx context.Context, relaunch func(context.Context) error, err error) error {
+func (m *Machine) relaunchRefused(ctx context.Context, from LaunchFrom, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
 		if treeRefusal(err) && m.spendStart() {
 			return errors.Join(err, m.persistSpentStart(ctx))
@@ -185,9 +252,9 @@ func (m *Machine) relaunchRefused(ctx context.Context, relaunch func(context.Con
 	if !wait.OnlyRoutine(err) {
 		m.launchCheckWaiting = false
 		m.log.Warn(relaunchRefusedLine, "error", err)
-		return m.retryLaunchAtProbe(ctx, relaunch, err)
+		return m.retryLaunchAtProbe(ctx, from, relaunch, err)
 	}
-	m.relaunchLater(m.deps.Timeouts.Probe, m.retryHolding(m.pluginRelaunch, relaunch))
+	m.relaunchLater(m.deps.Timeouts.Probe, from, m.retryHolding(m.pluginRelaunch, relaunch))
 	level := slog.LevelDebug
 	if !m.launchCheckWaiting {
 		level = slog.LevelInfo
@@ -197,8 +264,8 @@ func (m *Machine) relaunchRefused(ctx context.Context, relaunch func(context.Con
 	return m.persist(ctx)
 }
 
-func (m *Machine) retryLaunchAtProbe(ctx context.Context, relaunch func(context.Context) error, err error) error {
-	m.relaunchLater(m.deps.Timeouts.Probe, m.retryHolding(m.pluginRelaunch, relaunch))
+func (m *Machine) retryLaunchAtProbe(ctx context.Context, from LaunchFrom, relaunch func(context.Context) error, err error) error {
+	m.relaunchLater(m.deps.Timeouts.Probe, from, m.retryHolding(m.pluginRelaunch, relaunch))
 	return errors.Join(err, m.persist(ctx))
 }
 
@@ -237,8 +304,8 @@ type waitingRelaunch struct {
 	until time.Time
 }
 
-func (m *Machine) relaunchLater(wait time.Duration, relaunch func(context.Context) error) {
-	m.claim.State = StateLaunching
+func (m *Machine) relaunchLater(wait time.Duration, from LaunchFrom, relaunch func(context.Context) error) {
+	m.claim.State, m.claim.LaunchFrom = StateLaunching, from
 	m.relaunch = &waitingRelaunch{retry: relaunch}
 	m.arm(TimerRelaunch, wait, "")
 }

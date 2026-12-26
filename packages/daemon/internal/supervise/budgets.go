@@ -77,11 +77,12 @@ var FailureCauses = []FailureCause{
 }
 
 func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, ending string, place *wakepace.Place) error {
+	from := AutomaticLaunch()
 	if !Charges(o) {
-		return m.launchAfter(ctx, false, false, false, place, ending)
+		return m.launchAfter(ctx, false, false, false, place, ending, from)
 	}
 	if err := m.checkLaunch(ctx); err != nil {
-		return m.relaunchRefused(ctx, func(ctx context.Context) error {
+		return m.relaunchRefused(ctx, from, func(ctx context.Context) error {
 			return m.relaunchAfterFailure(ctx, o, ending, nil)
 		}, err)
 	}
@@ -90,9 +91,9 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 		return err
 	}
 	if charging && Charges(o) && m.awaitingRecord.empty() {
-		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending))
+		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending, from))
 	}
-	return m.launchAfter(ctx, true, false, false, place, ending)
+	return m.launchAfter(ctx, true, false, false, place, ending, from)
 }
 
 func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool, error) {
@@ -176,7 +177,7 @@ func (c *Claim) lastLaunchFailureCause() string {
 	return c.LastDeathCause
 }
 
-func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool) error {
+func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool, from LaunchFrom) error {
 	m.takePluginRelaunch()
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
@@ -187,9 +188,7 @@ func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, ca
 		"limit", m.deps.Limits.LaunchFailures, "window", launchFailureWindow, "until", until,
 		"cause", m.claim.lastLaunchFailureCause(), "pendingCause", string(m.claim.PendingCause),
 		"launchFailures", m.claim.Budgets.LaunchFailures)
-	m.relaunchLater(until.Sub(m.deps.Clock.Now()), func(ctx context.Context) error {
-		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
-	})
+	m.relaunchAfter(launchTry{charged: charged, exempt: exempt, from: from}, until.Sub(m.deps.Clock.Now()))
 	m.relaunch.until = until
 	m.awaitRecord(after)
 	return m.persist(ctx)
@@ -305,7 +304,7 @@ func (m *Machine) endLaunchFailureHold() {
 func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (forgot string, err error) {
 	m.mu.Lock()
 	defer m.unlock()
-	m.section = "PrepareAskedRetry"
+	m.section, m.askedWrites = "PrepareAskedRetry", true
 	if err := m.rereadWait(); err != nil {
 		return "", err
 	}
@@ -313,27 +312,27 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 		return "", &RefusedError{State: m.claim.State, Request: "retry in a new session",
 			Reason: "the claim has a process now, so its session was kept; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
 	}
-	changed := false
-	if len(m.claim.LaunchFailureTimes) > 0 {
+	launches, session := len(m.claim.LaunchFailureTimes) > 0, fresh && m.claim.Session != ""
+	if !launches && !session {
+		return "", nil
+	}
+	var why string
+	if session {
+		if why, err = forgottenBy(by); err != nil {
+			return "", err
+		}
+	}
+	if launches {
 		m.log.Info("supervise: a retry a person or the controller asked starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
 			"by", string(by), "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
 		m.clearLaunchFailures()
 		m.endLaunchFailureHold()
-		changed = true
 	}
-	if fresh && m.claim.Session != "" {
-		why, err := forgottenBy(by)
-		if err != nil {
-			return "", err
-		}
+	if session {
 		forgot = m.claim.Session
 		m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before the workflow's start reaches the claim",
 			"by", string(by), "session", forgot, "state", m.claim.State)
 		m.forgetSession(why)
-		changed = true
-	}
-	if !changed {
-		return "", nil
 	}
 	if err := m.persist(ctx); err != nil {
 		return "", err

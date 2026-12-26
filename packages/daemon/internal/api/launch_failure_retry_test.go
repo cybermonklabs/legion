@@ -24,7 +24,7 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 		if !ok {
 			t.Fatalf("no machine holds %s", token)
 		}
-		if err := m.Handle(h.ctx, supervise.RequestRetry{Claim: token}); err != nil {
+		if err := m.Handle(h.ctx, supervise.RequestRetry{Claim: token, From: supervise.WorkflowLaunch(1)}); err != nil {
 			t.Fatalf("the workflow's retry of %s: %v", token, err)
 		}
 	}

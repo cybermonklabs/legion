@@ -61,7 +61,7 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
 	refused := errors.New("the runtime refused the planner's launch")
 	rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); !errors.Is(err, refused) {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner, From: supervise.AutomaticLaunch()}); !errors.Is(err, refused) {
 		t.Fatalf("spawn the planner = %v, want the runtime's refusal once its launch failures run out", err)
 	}
 	failed := machine.Claim()

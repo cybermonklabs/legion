@@ -38,7 +38,7 @@ func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 
 	replaced := h.generation()
 	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
-	h.must(RequestRetry{Claim: h.token, FreshSession: true})
+	h.must(RequestRetry{Claim: h.token, From: AskedLaunch(), FreshSession: true})
 	h.wantState(StateLaunching)
 	if got := h.m.LastAnswer(); got != (Answer{}) {
 		t.Fatalf("the answer once the session was abandoned = %+v, want none", got)
@@ -70,7 +70,7 @@ func TestAQueuedAnswerSurvivesAResumeOfTheSameSession(t *testing.T) {
 	before, generation := h.claim().Session, h.generation()
 	h.must(StreamAnswered{Claim: h.token, Model: "earlier/1", Generation: generation})
 	h.must(RequestEnd{Claim: h.token})
-	h.must(RequestSpawn{Claim: h.token, Exempt: true})
+	h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 	h.wantCalls("Resume", 1)
 	h.relaunched()
 	if before == "" || h.claim().Session != before || h.generation() == generation {

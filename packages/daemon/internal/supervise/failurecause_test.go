@@ -26,7 +26,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 				h := newHarness(t)
 				h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
 				at := h.clock.Now()
-				if err := h.handle(RequestSpawn{Claim: h.token}); !errors.Is(err, errBoom) {
+				if err := h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}); !errors.Is(err, errBoom) {
 					t.Fatalf("the spawn returned %v, want the runtime's last refusal", err)
 				}
 				return h, at
@@ -186,7 +186,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 				}
 				h.wantState(StateFailed)
 				h.wantFailure(CauseDied, "launch failures ran out", epoch)
-				h.must(RequestRetry{Claim: h.token})
+				h.must(RequestRetry{Claim: h.token, From: AskedLaunch()})
 				h.wantState(StateLaunching)
 				return h
 			},

@@ -36,7 +36,7 @@ func TestTheDaemonsEndKeepsTheSessionAndLeavesTheClaimQueued(t *testing.T) {
 	h.wantCalls("Stop", stops+1)
 
 	resumes := len(h.calls("Resume"))
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.wantState(StateLaunching)
 	h.wantCalls("Resume", resumes+1)
 }
@@ -275,6 +275,7 @@ func TestARestartMidStartRecordsTheProcessOrRelaunchesTheLaunch(t *testing.T) {
 		t.Parallel()
 		c := queuedClaim()
 		c.State, c.Generation = StateLaunching, 2
+		c.LaunchFrom = AutomaticLaunch()
 		h := newHarnessOf(t, c)
 		spawns := len(h.calls("Spawn"))
 		released, err := h.m.ReleaseUnfinishedLaunch(h.ctx)

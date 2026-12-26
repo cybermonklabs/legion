@@ -441,7 +441,7 @@ func (h *harness) launchAs(tree, issue string, role claim.Role, token claim.Toke
 	if err != nil {
 		h.t.Fatalf("create %s: %v", token, err)
 	}
-	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		h.t.Fatalf("spawn %s: %v", token, err)
 	}
 	return token, h.bootToken(token)

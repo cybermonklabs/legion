@@ -90,7 +90,9 @@ func TestALaunchTryThatRunsOutIsChargedAndTheNextTryRuns(t *testing.T) {
 	spec := workerSpec(t)
 	machine, _, _ := supervisedSandboxMachine(t, g, spec)
 	launched := make(chan error, 1)
-	go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
+	go func() {
+		launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()})
+	}()
 
 	testwait.Eventually(t, "the second try to begin", func() bool { return machine.View().Generation >= 2 })
 	if view := machine.View(); view.Generation != 2 || view.State != supervise.StateLaunching || view.Budgets.LaunchFailures != 1 || view.Locator != nil {
@@ -121,7 +123,9 @@ func TestALaunchTryItsContextEndsIsChargedNothing(t *testing.T) {
 	}, log)
 	ctx, cancel := context.WithCancel(g.ctx)
 	launched := make(chan error, 1)
-	go func() { launched <- machine.Handle(ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
+	go func() {
+		launched <- machine.Handle(ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()})
+	}()
 	g.pendingPod(SandboxName(spec.Claim), pulling)
 	cancel()
 

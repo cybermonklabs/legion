@@ -75,8 +75,10 @@ func newRootArchitectRig(t *testing.T) *rootArchitectRig {
 	}
 	rig := &rootArchitectRig{t: t, pool: pool, st: st, rt: rt, token: mustClaimToken(t, root.Key, claim.RoleArchitect), conn: fake.NewConn()}
 	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
-	if err := runner.execute(ctx, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree,
-		Role: claim.RoleArchitect, Generation: root.Generation}, time.Now())); err != nil {
+	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree,
+		Role: claim.RoleArchitect, Generation: root.Generation}, time.Now())
+	start.ID = nextOutboxID(t, pool)
+	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start the root architect: %v", err)
 	}
 	machine, found := sup.Machine(rig.token)

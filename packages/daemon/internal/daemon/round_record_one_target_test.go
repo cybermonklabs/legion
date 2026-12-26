@@ -39,7 +39,7 @@ func TestAReplacementByIssueThatALaunchsReplacementOvertookTellsTheArchitectOnce
 		}
 		rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{launchReadCommit}, Count: 1})
 		rig.intoRoundPod(claim.RoleImplementer)
-		rig.handle(claim.RoleImplementer, supervise.RequestSpawn{Claim: rig.tokens[claim.RoleImplementer], Exempt: true})
+		rig.handle(claim.RoleImplementer, supervise.RequestSpawn{Claim: rig.tokens[claim.RoleImplementer], From: supervise.AskedLaunch(), Exempt: true})
 	})
 	rig.tick()
 	if !launched {

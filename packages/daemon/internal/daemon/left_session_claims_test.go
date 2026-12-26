@@ -438,7 +438,7 @@ func (r *leftRig) launch(issue, tree string, role claim.Role) claim.Token {
 		State: supervise.StateQueued}); err != nil {
 		r.t.Fatalf("create the claim %s: %v", token, err)
 	}
-	r.must(token, supervise.RequestSpawn{Claim: token})
+	r.must(token, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 	return token
 }
 
@@ -1294,7 +1294,7 @@ var leftPaths = []leftPath{
 		r.dispatch.takes(leftRoot, "ses-gone")
 		r.must(token, supervise.RequestEnd{Claim: token})
 		r.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume ses-gone: %w", runtime.ErrSessionFileMissing)})
-		r.must(token, supervise.RequestSpawn{Claim: token, Exempt: true})
+		r.must(token, supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch(), Exempt: true})
 		return token, "ses-gone"
 	}},
 	{"startFresh, for a session the pod's launcher could not look up by its id (SessionLossNotResumedByID)", func(r *leftRig) (claim.Token, string) {
@@ -1304,7 +1304,7 @@ var leftPaths = []leftPath{
 			State: supervise.StateQueued, Session: "ses-by-id", AgentResumeGeneration: 1})
 		r.dispatch.takes(leftRoot, "ses-by-id")
 		r.rt.RefuseLookupByID = true
-		r.must(token, supervise.RequestSpawn{Claim: token})
+		r.must(token, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 		return token, "ses-by-id"
 	}},
 	{"startFresh, for a Claude Code session recorded with no transcript file (SessionLossClaudeNoFile)", func(r *leftRig) (claim.Token, string) {
@@ -1316,7 +1316,7 @@ var leftPaths = []leftPath{
 		r.seedClaim(supervise.Claim{Token: token, Project: "legion", Tree: leftRoot, Issue: leftRoot, Role: claim.RoleImplementer,
 			State: supervise.StateQueued, Session: "ses-claude"})
 		r.dispatch.takes(leftRoot, "ses-claude")
-		r.must(token, supervise.RequestSpawn{Claim: token})
+		r.must(token, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 		return token, "ses-claude"
 	}},
 	{"startFresh, for a Claude Code session whose last launch ran another role profile (SessionLossProfileChanged)", func(r *leftRig) (claim.Token, string) {
@@ -1328,7 +1328,7 @@ var leftPaths = []leftPath{
 		r.seedClaim(supervise.Claim{Token: token, Project: "legion", Tree: leftRoot, Issue: leftRoot, Role: claim.RoleImplementer,
 			State: supervise.StateQueued, Session: "ses-profile", SessionFile: leftSessionFile("ses-profile")})
 		r.dispatch.takes(leftRoot, "ses-profile")
-		r.must(token, supervise.RequestSpawn{Claim: token})
+		r.must(token, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 		return token, "ses-profile"
 	}},
 	{"retry's fresh session, from RequestRetry{FreshSession} of a RestartPhase fact", func(r *leftRig) (claim.Token, string) {

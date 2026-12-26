@@ -193,7 +193,7 @@ func TestTheByIssueReplacementWaitsForAMachineInADecision(t *testing.T) {
 
 	token := rig.tokens[claim.RoleImplementer]
 	holding, let := rig.holdNextResume(claim.RoleImplementer, podUpdatePod)
-	rig.sup.post(token, supervise.RequestSpawn{Claim: token, Exempt: true})
+	rig.sup.post(token, supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch(), Exempt: true})
 	select {
 	case <-holding:
 	case <-time.After(10 * time.Second):
@@ -266,7 +266,7 @@ func TestPodUpdateKeepReasonsNameTheSiblingClaim(t *testing.T) {
 				rig.s.launchRecord(podUpdateIssue, podUpdateRound, func(at *launchRound) { at.kept[siblingToken] = true })
 				reached, release := rig.holdNextResume(role, podUpdatePod)
 				defer release()
-				rig.sup.post(siblingToken, supervise.RequestSpawn{Claim: siblingToken, Exempt: true})
+				rig.sup.post(siblingToken, supervise.RequestSpawn{Claim: siblingToken, From: supervise.AskedLaunch(), Exempt: true})
 				testwait.Receive(t, "the sibling's kept launch to reach the runtime", reached)
 			}
 
@@ -295,7 +295,7 @@ func pacedUntil(letOut time.Time) func(supervise.Clock) supervise.WakePace {
 
 func (r *podUpdateRig) heldStart(role claim.Role) {
 	r.t.Helper()
-	r.handle(role, supervise.RequestSpawn{Claim: r.tokens[role]})
+	r.handle(role, supervise.RequestSpawn{Claim: r.tokens[role], From: supervise.AutomaticLaunch()})
 }
 
 func (r *podUpdateRig) wantLaunchParked(role claim.Role, letOut time.Time) {
@@ -319,7 +319,7 @@ func (r *podUpdateRig) runParkedLaunch(role claim.Role, parkedAt, letOut time.Ti
 }
 
 func (r *podUpdateRig) lookStart(role claim.Role) supervise.RequestSpawn {
-	return supervise.RequestSpawn{Claim: r.tokens[role]}
+	return supervise.RequestSpawn{Claim: r.tokens[role], From: supervise.AutomaticLaunch()}
 }
 
 func (r *podUpdateRig) intoRoundPod(role claim.Role) {
@@ -631,7 +631,7 @@ func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *
 			t.Fatalf("release the %s's unfinished launch: %v", holder, err)
 		}
 		rig.intoRoundPod(holder)
-		rig.handle(holder, supervise.RequestSpawn{Claim: rig.tokens[holder]})
+		rig.handle(holder, supervise.RequestSpawn{Claim: rig.tokens[holder], From: supervise.AutomaticLaunch()})
 		rig.launchedIntoRoundPod(holder)
 		rig.registerInto(holder, podUpdatePod)
 		rig.answersInATurn(launching)

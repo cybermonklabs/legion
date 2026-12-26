@@ -267,7 +267,7 @@ func (r *mainPathRig) launchArchitect() {
 	if err != nil {
 		r.t.Fatalf("create the architect claim: %v", err)
 	}
-	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: r.token}); err != nil {
+	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: r.token, From: supervise.AutomaticLaunch()}); err != nil {
 		r.t.Fatalf("spawn the architect: %v", err)
 	}
 	r.bringUp()

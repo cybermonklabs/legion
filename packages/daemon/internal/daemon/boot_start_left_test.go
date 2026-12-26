@@ -39,6 +39,7 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 			}
 			parked := supervise.Claim{Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleTester,
 				Generation: 1, State: supervise.StateLaunching, PluginContract: sup.deps.PluginContract,
+				LastStartRow: 1, LaunchFrom: supervise.LaunchFrom{Origin: "started", StartRow: 1},
 				Start: supervise.StartWork{Phase: phase.Testing, Generation: 1}}
 			if _, err := sup.deps.Store.PutClaim(ctx, parked); err != nil {
 				t.Fatalf("store the parked launch: %v", err)
@@ -49,12 +50,8 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 			}
 			s := &supervision{log: quietLogger(), supervisor: sup}
 
-			refused := startLeftWithin(t, "the boot's relaunch of the parked launch", func() map[claim.Token]bool {
-				out := map[claim.Token]bool{}
-				for token := range s.launchUnfinished(ctx, waitingLaunches(unfinished)) {
-					out[token] = true
-				}
-				return out
+			refused := startLeftWithin(t, "the boot's relaunch of the parked launch", func() []claim.Token {
+				return s.launchUnfinished(ctx, unfinished)
 			})
 			if len(refused) != 0 {
 				t.Fatalf("the relaunch refused %v", refused)

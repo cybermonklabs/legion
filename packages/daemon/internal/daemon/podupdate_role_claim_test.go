@@ -48,7 +48,7 @@ func (r *podUpdateRig) operatorResumes() error {
 	if !ok {
 		r.t.Fatal("the checker is not supervised")
 	}
-	return m.Handle(r.ctx, supervise.RequestSpawn{Claim: r.tokens[checkerRole], Exempt: true})
+	return m.Handle(r.ctx, supervise.RequestSpawn{Claim: r.tokens[checkerRole], From: supervise.AskedLaunch(), Exempt: true})
 }
 
 func suspendedChecker() podUpdateRole {

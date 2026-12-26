@@ -207,6 +207,7 @@ func (r *providerErrorLive) seed() {
 			Token: token, Project: r.project, Tree: seeded.key, Issue: seeded.key, Role: seeded.role,
 			Generation: 1, State: supervise.StateLaunching,
 			BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1, GivenEntry: entry,
+			LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 		}); err != nil {
 			t.Fatalf("record the unfinished launch of %s: %v", token, err)
 		}

@@ -124,7 +124,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 			supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-reviewer"})
 	}
 
-	handle(supervise.RequestSpawn{Claim: token})
+	handle(supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 	ready()
 	handle(supervise.RequestDeliver{Claim: token, Task: "review round one", Phase: phase.Reviewing, Generation: 1})
 	handle(supervise.StreamTurnStart{Claim: token}, supervise.StreamTurnEnd{Claim: token})

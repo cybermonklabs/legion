@@ -28,7 +28,7 @@ func markedClaim(failures int) Claim {
 func (r *byIDRig) startByAgentLookup() uint64 {
 	r.t.Helper()
 	from := len(r.rt.Calls())
-	r.must(RequestSpawn{Claim: r.token})
+	r.must(RequestSpawn{Claim: r.token, From: AutomaticLaunch()})
 	starts, g := r.starts(from), r.generation()
 	if len(starts) != 2 || !resumedByID(starts[0]) || !resumedByAgent(starts[1]) || r.claim().AgentResumeGeneration != g {
 		r.t.Fatalf("the launch through a launcher without the lookup made %s, and the claim's mark is %d at generation %d; want a Resume of %s by its id, then one with ResumeByAgent, and the mark at the launch's generation (row 1)",
@@ -92,7 +92,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 	t.Run("row 1: a launch whose first Resume the launcher cannot look up resumes by Oh My Pi's own lookup", func(t *testing.T) {
 		r := newByIDRig(t, byIDQueued(seeded), olderLauncher)
 
-		r.must(RequestSpawn{Claim: testToken})
+		r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 
 		g := r.generation()
 		starts := r.starts(0)
@@ -229,7 +229,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 	t.Run("row 7: the next try's first Resume is refused the lookup again", func(t *testing.T) {
 		r := newByIDRig(t, markedClaim(seeded), olderLauncher)
 
-		r.must(RequestSpawn{Claim: testToken})
+		r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 
 		r.wantForgotAfterAgentLookup(0, seeded)
 	})
@@ -238,7 +238,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		t.Run("the launcher finds the session", func(t *testing.T) {
 			r := newByIDRig(t, markedClaim(seeded), nil)
 
-			r.must(RequestSpawn{Claim: testToken})
+			r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 
 			r.wantResumedThroughTheLauncher(0)
 			r.connect()
@@ -255,7 +255,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 			r := newByIDRig(t, markedClaim(seeded), nil)
 			r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 
-			r.must(RequestSpawn{Claim: testToken})
+			r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 
 			r.wantNoSpawnWhileRecorded()
 			starts := r.starts(0)
@@ -273,7 +273,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		})
 		t.Run("the start ends before it registers", func(t *testing.T) {
 			r := newByIDRig(t, markedClaim(0), nil)
-			r.must(RequestSpawn{Claim: testToken})
+			r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 			r.wantResumedThroughTheLauncher(0)
 			slept := len(r.slept())
 
@@ -290,7 +290,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		r := newByIDRig(t, byIDQueued(0), olderLauncher)
 		r.rt.ScriptResume(fake.SpawnResult{Err: errBoom})
 
-		r.must(RequestSpawn{Claim: testToken})
+		r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 
 		starts := r.starts(0)
 		if len(starts) != 4 || !resumedByID(starts[0]) || !resumedByAgent(starts[1]) || !resumedByID(starts[2]) || !resumedByAgent(starts[3]) {
@@ -337,7 +337,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 			olderLauncher(h)
 			h.deps.PluginRelaunchable = true
 		})
-		r.must(RequestSpawn{Claim: testToken})
+		r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 		r.wantForgotAfterAgentLookup(0, 0)
 		r.connect()
 

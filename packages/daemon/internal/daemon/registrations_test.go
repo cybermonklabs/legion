@@ -142,7 +142,7 @@ func TestRegistrationsAreRenewedBeforeTheyLapse(t *testing.T) {
 	conn.SetAgentSecretsToken("token-of-" + pod)
 	conns.Register(token, conn)
 	for _, ev := range []supervise.Event{
-		supervise.RequestSpawn{Claim: token},
+		supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()},
 		supervise.StreamHello{Claim: token, Generation: 1, AgentSecrets: &supervise.AgentSecretsIdentity{Thumbprint: thumbprint, PodToken: "eyJhbGciOiJSUzI1NiJ9.e30.at-the-hello"}},
 		supervise.RequestRegister{Claim: token, Generation: 1, Session: session, SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()},
 		supervise.RequestReady{Claim: token, Generation: 1, Session: session},

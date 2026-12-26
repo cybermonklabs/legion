@@ -335,7 +335,7 @@ func TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence(t *testin
 			h := newHarness(t)
 			h.reach(StateIdle)
 			h.must(RequestStop{Claim: testToken, By: AskedByOperator})
-			h.must(RequestRetry{Claim: testToken, FreshSession: true})
+			h.must(RequestRetry{Claim: testToken, From: AskedLaunch(), FreshSession: true})
 			h.wantState(StateLaunching)
 			h.registerFresh()
 			fresh := h.generation()

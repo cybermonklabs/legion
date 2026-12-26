@@ -32,7 +32,7 @@ func TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct(t *testing.T) {
 			t.Fatalf("the suspension: %v", err)
 		}
 		holds = false
-		if err := h.m.Handle(ctx, RequestSpawn{Claim: testToken, Exempt: true}); err != nil {
+		if err := h.m.Handle(ctx, RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true}); err != nil {
 			t.Fatalf("the resume of the same request: %v", err)
 		}
 		if got := h.claim().State; got != StateLaunching || reads != 2 {

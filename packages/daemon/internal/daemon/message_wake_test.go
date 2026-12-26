@@ -90,8 +90,11 @@ func (r *priorityWakeRig) seedRole(state supervise.ClaimState, role claim.Role) 
 	c := liveClaim(r.issue, token, r.sup.deps.PluginContract)
 	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, "legion", issue, issue, role
 	c.State, c.ServingGeneration = state, 1
-	if state == supervise.StateQueued || state == supervise.StateLaunching {
+	if state == supervise.StateQueued {
 		c.Locator = nil
+	} else if state == supervise.StateLaunching {
+		c.Locator = nil
+		c.LaunchFrom = supervise.LaunchFrom{Origin: "automatic"}
 	}
 	if _, _, err := createPinnedForTest(r.t, r.sup, r.t.Context(), c); err != nil {
 		r.t.Fatal(err)

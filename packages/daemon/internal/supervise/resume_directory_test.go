@@ -89,7 +89,7 @@ func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t
 		r := newByIDRig(t, byIDQueued(seeded), keptOldPod)
 		from := len(r.rt.Calls())
 
-		r.must(RequestSpawn{Claim: r.token})
+		r.must(RequestSpawn{Claim: r.token, From: AutomaticLaunch()})
 
 		r.wantFreshInPlaceOfResume(from, resumedByID, idSession, seeded)
 		r.wantNoLoop(seeded)

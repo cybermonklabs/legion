@@ -338,7 +338,7 @@ func TestAnEndAtTheEndOfATurnAfterARunningReadRecordsNoTurnCutOff(t *testing.T) 
 		t.Fatalf("the suspension at the turn's end left the record %+v telling, want nothing told of a turn no end cut off", got)
 	}
 	sent := len(h.prompts())
-	h.must(RequestSpawn{Claim: h.token, Exempt: true})
+	h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 	if h.m.View().WakeWaiting != nil {
 		h.advanceToTurn(h.m)
 	}

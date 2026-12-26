@@ -194,7 +194,7 @@ func TestTheBackstopLeavesAClaimAlreadyQueuedForAWake(t *testing.T) {
 	backstop := StallBackstop{Claim: secondToken, Bound: backstopBound,
 		Deadline: stepped.Add(backstopBound), Step: working.Step}
 
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.mustPostTo(stalled, backstop)
 	parked := stalled.View().WakeWaiting
 	if parked == nil || parked.Kind != WakeLaunch {
@@ -370,7 +370,7 @@ func TestTheBackstopTellsTheOwnerOfAReplacementThePacingParkedOnce(t *testing.T)
 		DeliveredAt: stepped, ConfirmedAt: stepped}
 	stalled := h.machineFor(working)
 
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 
 	h.mustPostTo(stalled, StallBackstop{Claim: secondToken, Bound: backstopBound,
 		Deadline: stepped.Add(backstopBound), Step: working.Step})
@@ -415,7 +415,7 @@ func podBackstopReports(t *testing.T) (*harness, *[]StallBackstopStop, time.Time
 	h.start(c)
 	last, swept := stalledSweep(h)
 	loading := h.endedPodRole(claim.RoleArchitect)
-	h.mustPostTo(loading.m, RequestSpawn{Claim: loading.token, Exempt: true})
+	h.mustPostTo(loading.m, RequestSpawn{Claim: loading.token, From: AskedLaunch(), Exempt: true})
 	h.wantStarts(loading.token, 1)
 	return h, stops, last, swept, loading
 }

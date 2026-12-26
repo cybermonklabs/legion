@@ -141,8 +141,8 @@ func TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) 
 			stopped bool
 			retry   Event
 		}{
-			{"the daemon's own retry", false, RequestRetry{Claim: testToken}},
-			{"the daemon's own retry of a claim an operator stopped after it failed", true, RequestRetry{Claim: testToken}},
+			{"the daemon's own retry", false, RequestRetry{Claim: testToken, From: AutomaticLaunch()}},
+			{"the daemon's own retry of a claim an operator stopped after it failed", true, RequestRetry{Claim: testToken, From: AutomaticLaunch()}},
 			{"the operator's retry", false, RequestAskedRetry{Claim: testToken, By: AskedByOperator}},
 			{"the controller's retry", false, RequestAskedRetry{Claim: testToken, By: AskedByController}},
 		} {
@@ -179,7 +179,7 @@ func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing
 				t.Fatalf("the operator's retry of the controller returned %v, want ErrRetryNotTheController", err)
 			}
 			h.wantState(StateFailed)
-			h.must(RequestRetry{Claim: h.token})
+			h.must(RequestRetry{Claim: h.token, From: AutomaticLaunch()})
 			h.wantState(StateLaunching)
 			if c := h.claim(); c.Role != claim.RoleController || c.FailureCause != "" {
 				t.Fatalf("the retried controller is %+v, want it launching with no failure record", c)

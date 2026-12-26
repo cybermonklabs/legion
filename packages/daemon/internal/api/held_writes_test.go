@@ -1,0 +1,383 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+type refusedOnceStore struct {
+	supervise.Store
+	armed atomic.Bool
+}
+
+func (s *refusedOnceStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
+	if s.armed.CompareAndSwap(true, false) {
+		return false, &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
+			Severity: "ERROR", ConstraintName: "claims_state_check"}
+	}
+	return s.Store.PutClaim(ctx, c)
+}
+
+type windowClock struct {
+	*clocktest.Fake
+}
+
+func newWindowClock() windowClock { return windowClock{clocktest.New(stillClock{}.Now())} }
+
+func heldByWindowClock(kind supervise.TimerKind) bool {
+	return kind == supervise.TimerRelaunch || kind == supervise.TimerWindowEnd
+}
+
+func (windowClock) AfterFunc(time.Duration, func()) supervise.Cancel { return stopped{} }
+
+func (windowClock) At(time.Time, func()) supervise.Cancel { return stopped{} }
+
+func (windowClock) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+
+func (c windowClock) AfterFuncKind(kind supervise.TimerKind, d time.Duration, f func()) supervise.Cancel {
+	if !heldByWindowClock(kind) {
+		return stopped{}
+	}
+	return c.Fake.AfterFunc(d, f)
+}
+
+func (c windowClock) AtKind(kind supervise.TimerKind, at time.Time, f func()) supervise.Cancel {
+	return c.AfterFuncKind(kind, at.Sub(c.Now()), f)
+}
+
+func heldWindow(t *testing.T, h *harness) (*refusedOnceStore, windowClock) {
+	t.Helper()
+	refusing := &refusedOnceStore{Store: h.supervisor.deps.Store}
+	h.supervisor.deps.Store = refusing
+	clock := newWindowClock()
+	h.supervisor.deps.Clock = clock
+	return refusing, clock
+}
+
+func holdWrites(t *testing.T, refusing *refusedOnceStore, m *supervise.Machine) {
+	t.Helper()
+	refusing.armed.Store(true)
+	c := m.Claim()
+	if err := m.EntryGiven(context.Background(), c.Role, c.GivenEntry+1); err == nil || refusing.armed.Load() {
+		t.Fatalf("setup: the claim write must reach the store and be refused, got %v", err)
+	}
+}
+
+func heldFailedArchitect(t *testing.T) (*harness, windowClock) {
+	t.Helper()
+	h := newHarness(t)
+	refusing, clock := heldWindow(t, h)
+	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
+	h.runtime.ScriptSpawn(refused, refused, refused)
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("setup: spawn of an architect whose every launch the runtime refused = %d, want 500; body %s", recorder.Code, recorder.Body)
+	}
+	if failed := h.stored(architectToken); failed.State != supervise.StateFailed || len(failed.LaunchFailureTimes) != 3 {
+		t.Fatalf("setup: the architect is stored %s counting the failed launches %v, want failed with the harness's limit of three",
+			failed.State, failed.LaunchFailureTimes)
+	}
+	machine, _ := h.supervisor.Machine(architectToken)
+	holdWrites(t, refusing, machine)
+	return h, clock
+}
+
+func wantAdmittedForTheWindowsEnd(t *testing.T, h *harness, recorder *httptest.ResponseRecorder, status int, token claim.Token,
+	launches int) {
+	t.Helper()
+	if recorder.Code != status {
+		t.Fatalf("the request in the window = %d, want %d; body %s", recorder.Code, status, recorder.Body)
+	}
+	if got := recorder.Header().Get("Retry-After"); got != "" {
+		t.Errorf("Retry-After = %q, want none: the request was done", got)
+	}
+	if got := launchesOf(h) - launches; got != 0 {
+		t.Errorf("the request started %d processes inside the window, want none", got)
+	}
+	if stored := h.stored(token); stored.State != supervise.StateLaunching || stored.Locator != nil {
+		t.Errorf("the claim is stored %s with process %+v, want launching with none: its launch waits for the window's end", stored.State, stored.Locator)
+	}
+}
+
+func wantLaunchedAtTheWindowsEnd(t *testing.T, h *harness, clock windowClock, token claim.Token, launches int) {
+	t.Helper()
+	probe := h.supervisor.deps.Timeouts.Probe
+	clock.Advance(probe - time.Second)
+	if got := launchesOf(h) - launches; got != 0 {
+		t.Fatalf("%d processes started before the window's end, want none", got)
+	}
+	clock.Advance(time.Second)
+	if got := launchesOf(h) - launches; got != 1 {
+		t.Fatalf("at the window's end %d processes started, want the launch made once", got)
+	}
+	m, _ := h.supervisor.Machine(token)
+	if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator == nil {
+		t.Fatalf("at the window's end the claim is %s with process %+v, want launching with the process it started", c.State, c.Locator)
+	}
+	clock.Advance(probe)
+	if got := launchesOf(h) - launches; got != 1 {
+		t.Fatalf("a probe interval after the window %d processes started, want the one launch alone", got)
+	}
+}
+
+// The operator's retry of a claim whose writes are held after a claim write the store refused is
+// done: it is answered 200, the claim is admitted and written launching at once, and its launch
+// is made once at the window's end, when the machine makes claim writes again.
+func TestARetryWhileTheClaimsWritesAreHeldLaunchesAtTheWindowsEnd(t *testing.T) {
+	t.Parallel()
+	h, clock := heldFailedArchitect(t)
+	launches := launchesOf(h)
+
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/retry", nil)
+
+	wantAdmittedForTheWindowsEnd(t, h, recorder, http.StatusOK, architectToken, launches)
+	wantLaunchedAtTheWindowsEnd(t, h, clock, architectToken, launches)
+}
+
+// The operator's spawn of a claim whose writes are held after a claim write the store refused — an
+// architect the operator stopped — is done as the retry is: answered 200, the claim admitted and
+// written launching at once, and its agent resumed once at the window's end.
+func TestASpawnWhileTheClaimsWritesAreHeldLaunchesAtTheWindowsEnd(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	refusing, clock := heldWindow(t, h)
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
+		t.Fatalf("setup: spawn = %d, want 201; body %s", recorder.Code, recorder.Body)
+	}
+	h.ready(architectToken, "ses_architect", 1)
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/stop", nil); recorder.Code != http.StatusOK {
+		t.Fatalf("setup: stop = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	m, _ := h.supervisor.Machine(architectToken)
+	holdWrites(t, refusing, m)
+	launches := launchesOf(h)
+
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
+
+	wantAdmittedForTheWindowsEnd(t, h, recorder, http.StatusOK, architectToken, launches)
+	wantLaunchedAtTheWindowsEnd(t, h, clock, architectToken, launches)
+}
+
+// The operator's spawn with a task, of a claim whose writes are held after a claim write the store
+// refused, is done as a spawn without one is: answered 200, the claim admitted and written
+// launching at once with the task it is to be sent, since the person who asked the spawn asked
+// the task too, and its agent resumed once at the window's end, which is sent the task once it is
+// ready.
+func TestASpawnWithATaskWhileTheClaimsWritesAreHeldSendsItAfterTheWindow(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	refusing, clock := heldWindow(t, h)
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
+		t.Fatalf("setup: spawn = %d, want 201; body %s", recorder.Code, recorder.Body)
+	}
+	h.ready(architectToken, "ses_architect", 1)
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/stop", nil); recorder.Code != http.StatusOK {
+		t.Fatalf("setup: stop = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	m, _ := h.supervisor.Machine(architectToken)
+	holdWrites(t, refusing, m)
+	launches := launchesOf(h)
+	body := spawnBody()
+	body.Task = "Carry on with the plan."
+
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", body)
+
+	wantAdmittedForTheWindowsEnd(t, h, recorder, http.StatusOK, architectToken, launches)
+	if stored := h.stored(architectToken); stored.Pending == nil || stored.Pending.Task != body.Task {
+		t.Fatalf("the claim is stored holding %+v, want the spawn's task written with it", stored.Pending)
+	}
+	wantLaunchedAtTheWindowsEnd(t, h, clock, architectToken, launches)
+	conn := connected(h, architectToken)
+	h.ready(architectToken, "ses_architect", m.Claim().Generation)
+	settled(h, architectToken)
+	sent := 0
+	for _, prompt := range conn.Prompts() {
+		if strings.Contains(prompt.Message, body.Task) {
+			sent++
+		}
+	}
+	if sent != 1 {
+		t.Fatalf("the agent was sent %#v at its ready, want the spawn's task once", conn.Prompts())
+	}
+}
+
+// An architect's assignment that retries its reviewer, failed on a moved head, while that
+// reviewer's claim writes are held after a claim write the store refused is done: the assignment
+// is recorded and answered 200, the reviewer's failed launches are emptied and it is admitted,
+// both written at once, and the reviewer is launched once at the window's end.
+func TestAnAssignmentWhileItsReviewersWritesAreHeldLaunchesItAtTheWindowsEnd(t *testing.T) {
+	h := newReviewAssignHarness(t)
+	refusing, clock := heldWindow(t, h)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	m, token := failedReviewer(t, h, "LEGION-208", "LEGION-209")
+	holdWrites(t, refusing, m)
+	launches := launchesOf(h)
+
+	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
+
+	wantAdmittedForTheWindowsEnd(t, h, recorder, http.StatusOK, token, launches)
+	if got, stored := m.Claim(), h.stored(token); len(got.LaunchFailureTimes) != 0 || len(stored.LaunchFailureTimes) != 0 {
+		t.Errorf("after the assignment the reviewer counts the failed launches %v and its row %v, want none in either", got.LaunchFailureTimes, stored.LaunchFailureTimes)
+	}
+	wantLaunchedAtTheWindowsEnd(t, h, clock, token, launches)
+}
+
+func TestAPhaseWorkersRetryWhileItsWritesAreHeldRestartsItsPhase(t *testing.T) {
+	t.Parallel()
+	facts := &phaseRestarter{}
+	h := newHarness(t)
+	refusing := &refusedOnceStore{Store: h.supervisor.deps.Store}
+	h.supervisor.deps.Store = refusing
+	clock := &steppedClock{now: stillClock{}.Now()}
+	h.supervisor.deps.Clock = clock
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
+		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{facts},
+	}).Handler
+	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
+	refusedLaunch := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
+	h.runtime.ScriptSpawn(refusedLaunch, refusedLaunch, refusedLaunch)
+	worker := spawnBody()
+	worker.Issue, worker.Role = "LEGION-209", claim.RoleImplementer
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", worker); recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("spawn of a worker whose every launch the runtime refused = %d, want 500; body %s", recorder.Code, recorder.Body)
+	}
+	token, err := claim.NewToken(testProject, worker.Issue, worker.Role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workingIssue(t, h, phase.Implementing)
+	m, _ := h.supervisor.Machine(token)
+	if c := m.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) == 0 {
+		t.Fatalf("setup: the worker is %s counting the failed launches %v, want failed with some counted", c.State, c.LaunchFailureTimes)
+	}
+	holdWrites(t, refusing, m)
+
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
+
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("the retry in the window = %d, want 202, its phase restarted; body %s", recorder.Code, recorder.Body)
+	}
+	if got := recorder.Header().Get("Retry-After"); got != "" {
+		t.Errorf("Retry-After = %q, want none: the retry was done", got)
+	}
+	applied := facts.recorded()
+	if len(applied) != 1 {
+		t.Fatalf("the retry applied %d facts, want the phase's restart alone: %#v", len(applied), applied)
+	}
+	if fact, ok := applied[0].(intake.RestartPhase); !ok || fact.Issue != "LEGION-209" || fact.Role != claim.RoleImplementer {
+		t.Fatalf("the retry applied %#v, want RestartPhase{LEGION-209, implementer}", applied[0])
+	}
+	if got, stored := m.Claim(), h.stored(token); got.State != supervise.StateFailed || len(got.LaunchFailureTimes) != 0 ||
+		stored.State != supervise.StateFailed || len(stored.LaunchFailureTimes) != 0 {
+		t.Errorf("after the retry the worker is %s counting %v and stored %s counting %v; want it failed until the phase's start runs, counting none in either",
+			got.State, got.LaunchFailureTimes, stored.State, stored.LaunchFailureTimes)
+	}
+}
+
+// The operator's retry of a stopped phase worker, which clears no failed launch and leaves no
+// session, restarts the worker's phase whether or not its claim's writes are held after a claim
+// write the store refused: the route records the restart and queues the phase's start, whose
+// launch the outbox makes once the window is over, and asks the runtime for nothing itself.
+func TestAQueuedPhaseWorkersRetryRestartsItsPhaseWhileItsWritesAreHeld(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		held  bool
+		entry int64
+	}{
+		{name: "first entry in the window", held: true},
+		{name: "first entry after the window"},
+		{name: "existing entry in the window", held: true, entry: 7},
+		{name: "existing entry after the window", entry: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts := retryHarness(t)
+			refusing := &refusedOnceStore{Store: h.supervisor.deps.Store}
+			h.supervisor.deps.Store = refusing
+			clock := &steppedClock{now: stillClock{}.Now()}
+			h.supervisor.deps.Clock = clock
+			token, _ := h.launchIn(statusRoot, statusChild, claim.RoleImplementer)
+			h.ready(token, "ses_implementer", 1)
+			workingIssue(t, h, phase.Implementing)
+			if tc.entry != 0 {
+				seedEntryRun(t, h, statusChild, claim.RoleImplementer, record.RunEntry{Entry: tc.entry, Task: "Implement the change."})
+			}
+			route := "/legion/v1/operator/claims/" + string(token)
+			if recorder := h.operator(http.MethodPost, route+"/stop", nil); recorder.Code != http.StatusOK {
+				t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
+			}
+			m, ok := h.supervisor.Machine(token)
+			if !ok {
+				t.Fatalf("no machine for %s", token)
+			}
+			holdWrites(t, refusing, m)
+			if c := m.Claim(); c.State != supervise.StateQueued || len(c.LaunchFailureTimes) != 0 ||
+				c.Budgets.LaunchFailures != 0 || c.Session != "ses_implementer" {
+				t.Fatalf("setup: worker is %s on %q with %d launch failures (%v), want queued on ses_implementer with none",
+					c.State, c.Session, c.Budgets.LaunchFailures, c.LaunchFailureTimes)
+			}
+			before := readIssue(t, h, statusChild)
+			if before == nil || before.Phase != phase.Implementing {
+				t.Fatalf("setup: issue = %+v, want implementing", before)
+			}
+			factCount := len(facts.recorded())
+			spawns, resumes := len(h.runtime.CallsOf("Spawn")), len(h.runtime.CallsOf("Resume"))
+			if !tc.held {
+				clock.set(clock.Now().Add(h.supervisor.deps.Timeouts.Probe))
+			}
+
+			recorder := h.operator(http.MethodPost, route+"/retry", nil)
+
+			if recorder.Code != http.StatusAccepted {
+				t.Errorf("retry = %d, want 202; body %s", recorder.Code, recorder.Body)
+			}
+			if got := recorder.Header().Get("Retry-After"); got != "" {
+				t.Errorf("Retry-After = %q, want none", got)
+			}
+			if gotSpawns, gotResumes := len(h.runtime.CallsOf("Spawn"))-spawns, len(h.runtime.CallsOf("Resume"))-resumes; gotSpawns != 0 || gotResumes != 0 {
+				t.Errorf("the route asked the runtime for %d spawns and %d resumes, want neither", gotSpawns, gotResumes)
+			}
+			applied := facts.recorded()[factCount:]
+			want := intake.RestartPhase{Issue: statusChild, Role: claim.RoleImplementer, Claim: token}
+			if len(applied) != 1 || applied[0] != want {
+				t.Errorf("the retry applied %+v, want %+v", applied, want)
+			}
+			after := readIssue(t, h, statusChild)
+			if after == nil {
+				t.Fatal("the issue's record disappeared")
+			}
+			if after.Phase != phase.Implementing {
+				t.Errorf("the retry left the issue at %s, want implementing", after.Phase)
+			}
+			_, start := queuedStart(t, h, statusChild, claim.RoleImplementer)
+			if tc.entry == 0 {
+				if !after.MovedAt.After(before.MovedAt) || start.ResendEntry || start.Entry != 1 {
+					t.Errorf("the retry queued %+v and moved at %s, want a first entry and a move after %s",
+						start, after.MovedAt, before.MovedAt)
+				}
+			} else if !after.MovedAt.Equal(before.MovedAt) || !start.ResendEntry || start.Entry != tc.entry {
+				t.Errorf("the retry queued %+v and moved at %s, want a resend of entry %d and no phase move after %s",
+					start, after.MovedAt, tc.entry, before.MovedAt)
+			}
+		})
+	}
+}

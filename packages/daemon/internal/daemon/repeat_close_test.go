@@ -21,7 +21,7 @@ func TestASecondIssueCloseOfAnEndedClaimChangesNothingAnyoneSees(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the tester: %v", err)
 	}
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch(), Exempt: true}); err != nil {
 		t.Fatalf("start the tester: %v", err)
 	}
 	running := machine.Claim()

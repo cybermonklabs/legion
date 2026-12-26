@@ -112,7 +112,7 @@ func TestAResumedClaimEnrollsOnItsHello(t *testing.T) {
 	if got := broker.revocations(); len(got) != 1 || got[0] != first {
 		t.Fatalf("the suspension revoked %v, want [%s]", got, first)
 	}
-	h.must(RequestSpawn{Claim: h.token, Exempt: true})
+	h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 	h.wantState(StateLaunching)
 	h.helloWithIdentity()
 	enrollments := broker.enrolled()

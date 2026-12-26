@@ -295,7 +295,9 @@ func TestANoticeIsRoutedWhileItsArchitectLaunches(t *testing.T) {
 	architect := architectClaim(t, sup, "LEGION-1", supervise.StateQueued)
 	machine, _ := sup.Machine(architect)
 	rt.stalling.Store(true)
-	go func() { _ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: architect}) }()
+	go func() {
+		_ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: architect, From: supervise.AutomaticLaunch()})
+	}()
 	select {
 	case <-rt.entered:
 	case <-time.After(5 * time.Second):
@@ -333,7 +335,7 @@ func TestANoticeIsNotRoutedToASubArchitectWhoseSessionIsEnding(t *testing.T) {
 	sup.deps.Conns.(*fake.Conns).Register(sub, fake.NewConn())
 	machine, _ := sup.Machine(sub)
 	ctx := context.Background()
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: sub}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: sub, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the sub-architect: %v", err)
 	}
 	generation := machine.Claim().Generation
@@ -517,7 +519,7 @@ func TestANoticeOfAChildWhoseArchitectExitedGoesToTheArchitectAbove(t *testing.T
 			machine, _ := sup.Machine(child)
 			if tc.exited {
 				sup.deps.Conns.(*fake.Conns).Register(child, fake.NewConn())
-				if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: child}); err != nil {
+				if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: child, From: supervise.AutomaticLaunch()}); err != nil {
 					t.Fatalf("spawn the child's architect: %v", err)
 				}
 				generation := machine.Claim().Generation
@@ -786,7 +788,7 @@ func exitedRootArchitect(t *testing.T, sup *supervisor) claim.Token {
 		t.Fatalf("no machine supervises %s", token)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the root architect: %v", err)
 	}
 	generation := machine.Claim().Generation

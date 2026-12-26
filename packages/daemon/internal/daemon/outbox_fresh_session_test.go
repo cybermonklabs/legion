@@ -66,7 +66,7 @@ func newAgentStartRigOf(t *testing.T, suspended bool, agent stepplan.AgentID) *a
 			}},
 			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		}}
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Exempt: true, Start: supervise.StartWork{Agent: agent}}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.WorkflowLaunch(1), Exempt: true, Start: supervise.StartWork{Agent: agent}}); err != nil {
 		t.Fatalf("spawn the earlier agent: %v", err)
 	}
 	r.comesUp("ses-earlier")

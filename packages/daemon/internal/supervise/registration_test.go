@@ -114,7 +114,7 @@ func TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing(t *tes
 				h.start(queuedClaim())
 				stopping, stop := context.WithCancel(h.ctx)
 				launched := make(chan error, 1)
-				go func() { launched <- h.m.Handle(stopping, RequestSpawn{Claim: testToken}) }()
+				go func() { launched <- h.m.Handle(stopping, RequestSpawn{Claim: testToken, From: AutomaticLaunch()}) }()
 				select {
 				case <-gated.entered:
 				case <-time.After(5 * time.Second):

@@ -64,7 +64,7 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 				t.Fatal(err)
 			}
 			sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 				t.Fatalf("spawn the %s: %v", tc.role, err)
 			}
 			for death := 1; death <= sup.deps.Limits.LaunchFailures; death++ {

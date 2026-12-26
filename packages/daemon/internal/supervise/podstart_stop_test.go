@@ -57,10 +57,10 @@ func (h *harness) waitingTrio() (first, second, third *podRole) {
 	h.t.Helper()
 	first, second, third = h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer),
 		h.endedPodRole(claim.RoleTester)
-	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 	h.wantStarts(first.token, 1)
 	for _, r := range []*podRole{second, third} {
-		h.parks(r, RequestSpawn{Claim: r.token, Exempt: true}, 0)
+		h.parks(r, RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true}, 0)
 	}
 	return first, second, third
 }
@@ -175,9 +175,9 @@ func aGrantAfterTheDaemonsStop(t *testing.T) {
 	first := h.endedPodRole(claim.RoleArchitect)
 	second := h.podRoleUnder(stopping, claim.RoleImplementer, StateQueued, true)
 	third := h.endedPodRole(claim.RoleTester)
-	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 	for _, r := range []*podRole{second, third} {
-		h.parks(r, RequestSpawn{Claim: r.token, Exempt: true}, 0)
+		h.parks(r, RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true}, 0)
 	}
 
 	stop()
@@ -225,7 +225,7 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 					return errors.New("the place behind the bucket's one token was let out at its join")
 				}
 				return r.m.waitOnMachine(h.ctx, &wake{place: place, joined: h.clock.Now(), kind: WakeLaunch, state: StateLaunching,
-					run: func(context.Context) error { return nil }})
+					run: func(context.Context, LaunchFrom) error { return nil }})
 			})
 		}},
 		{name: "a decision that drops the wake alone", state: StateLaunching, ended: "failed launch", cut: func(h *harness, r *podRole) error {
@@ -245,9 +245,9 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 			second := h.endedPodRole(claim.RoleImplementer)
 			h.deps.Worker = nil
 			third := h.endedPodRole(claim.RoleTester)
-			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 			for _, r := range []*podRole{second, third} {
-				h.parks(r, RequestSpawn{Claim: r.token, Exempt: true}, 0)
+				h.parks(r, RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true}, 0)
 			}
 			parked := second.m.View().Claim.Generation
 			h.loadEnds(first)
@@ -284,7 +284,7 @@ func aRelaunchThatWaitsStopsAtThePark(t *testing.T) {
 	first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 	h.runs(second)
 	replaced := *second.m.View().Claim.Locator
-	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 	h.wantStarts(first.token, 1)
 
 	h.parks(second, RuntimeObservation{Observation: runtime.Observation{Locator: replaced, Kind: runtime.StaleAddress, At: h.clock.Now()}}, 1)
@@ -311,11 +311,11 @@ func aResumeParkedOverARefusedStop(t *testing.T) {
 	h.runs(second)
 	ran := *second.m.View().Claim.Locator
 	h.mustPostTo(second.m, RequestEnd{Claim: second.token, Reason: "a person stops the role"})
-	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 	h.wantStarts(first.token, 1)
 	h.rt.FailStop(errors.New("the runtime refused the stop"))
 
-	if err := h.postPromptly(second, RequestSpawn{Claim: second.token, Exempt: true}); err != nil {
+	if err := h.postPromptly(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}); err != nil {
 		t.Fatalf("the operator's resume of the second, whose launch parks over a stop the runtime refused, answered %v, want no failure", err)
 	}
 	h.wantWaitsForPod(second, 1)
@@ -348,9 +348,9 @@ func pausedPodWithAWaitingStart(t *testing.T, secondWorker func(context.Context)
 	h.deps.Worker = secondWorker
 	second = h.endedPodRole(claim.RoleImplementer)
 	h.deps.Worker = nil
-	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 	h.wantStarts(first.token, 1)
-	h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
+	h.parks(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}, 0)
 	flag.set(7)
 	return h, first, second, flag
 }

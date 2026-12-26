@@ -31,7 +31,7 @@ func TestAFailedClaimsPodEndReachesTheWorkflowLiveAndAtTheBootReplay(t *testing.
 		t.Fatal(err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the implementer: %v", err)
 	}
 	generation := machine.Claim().Generation

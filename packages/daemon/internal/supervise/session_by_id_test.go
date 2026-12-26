@@ -93,7 +93,16 @@ type spawnWatch struct {
 }
 
 func (w *spawnWatch) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	w.sessions = append(w.sessions, w.rig.m.claim.Session)
+	admit := spec.Admit
+	spec.Admit = func(ctx context.Context) error {
+		if admit != nil {
+			if err := admit(ctx); err != nil {
+				return err
+			}
+		}
+		w.sessions = append(w.sessions, w.rig.m.claim.Session)
+		return nil
+	}
 	return w.Runtime.Spawn(ctx, spec)
 }
 
@@ -242,7 +251,7 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 		trigger func(r *byIDRig)
 	}
 	suspendedByDaemon := byIDClaim(StateQueued, 3)
-	spawn := func(r *byIDRig) { r.must(RequestSpawn{Claim: testToken}) }
+	spawn := func(r *byIDRig) { r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()}) }
 	run := func(t *testing.T, p path) {
 		r := newByIDRig(t, p.claim, p.deps)
 		if p.before != nil {
@@ -267,13 +276,13 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 			{
 				name:    "the operator's resume",
 				claim:   byIDClaim(StateQueued, 3),
-				trigger: func(r *byIDRig) { r.must(RequestSpawn{Claim: testToken, Exempt: true}) },
+				trigger: func(r *byIDRig) { r.must(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true}) },
 			},
 			{
 				name:  "the resume by rule",
 				claim: suspendedByDaemon,
 				trigger: func(r *byIDRig) {
-					r.must(RequestSpawn{Claim: testToken})
+					r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 				},
 			},
 		}},
@@ -281,7 +290,7 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 			claim: byIDClaim(StateQueued, 3),
 			trigger: func(r *byIDRig) {
 				r.must(RequestDeliver{Claim: testToken, Task: "the next task"})
-				r.must(RequestSpawn{Claim: testToken})
+				r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 			},
 		}}},
 		{"the spawn of a queued claim", []path{
@@ -311,7 +320,7 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 				before: func(r *byIDRig) {
 					r.rt.ScriptResume(fake.SpawnResult{Err: storeDown})
 					r.rt.ScriptSpawn(fake.SpawnResult{Err: storeDown})
-					_ = r.handle(RequestSpawn{Claim: testToken})
+					_ = r.handle(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 				},
 				trigger: func(r *byIDRig) { r.advance(sessionStoreRetry) },
 			},
@@ -320,7 +329,7 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 				claim: byIDClaim(StateQueued, 2),
 				deps:  func(h *harness) { h.deps.Store = &refusingLaunchWrites{memStore: h.store, refuse: 1} },
 				before: func(r *byIDRig) {
-					_ = r.handle(RequestSpawn{Claim: testToken})
+					_ = r.handle(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 				},
 				trigger: func(r *byIDRig) { r.advance(testProbe) },
 			},
@@ -329,7 +338,7 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 				claim: byIDClaim(StateQueued, 2),
 				before: func(r *byIDRig) {
 					r.store.fail("HoldSessions", errBoom)
-					_ = r.handle(RequestSpawn{Claim: testToken})
+					_ = r.handle(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 					r.store.fail("HoldSessions", nil)
 				},
 				trigger: func(r *byIDRig) { r.advance(testProbe) },
@@ -360,7 +369,7 @@ func TestAClaimWithASessionAndNoFileResumesTheSessionItsStoreHolds(t *testing.T)
 	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 
-	r.must(RequestRetry{Claim: testToken})
+	r.must(RequestRetry{Claim: testToken, From: AskedLaunch()})
 
 	r.wantState(StateLaunching)
 	r.wantNoSpawnWhileRecorded()
@@ -400,7 +409,7 @@ func TestAClaimWithASessionAndNoFileWhoseStoreHoldsNoneForgetsItOnce(t *testing.
 	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 
-	r.must(RequestRetry{Claim: testToken})
+	r.must(RequestRetry{Claim: testToken, From: AskedLaunch()})
 
 	r.wantState(StateLaunching)
 	r.wantNoSpawnWhileRecorded()
@@ -441,7 +450,7 @@ func TestAForgottenSessionIsReportedOnceWhenTheFirstFreshSpawnFails(t *testing.T
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom})
 
-	r.must(RequestSpawn{Claim: testToken})
+	r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 
 	r.wantState(StateLaunching)
 	r.wantNoSpawnWhileRecorded()
@@ -466,7 +475,7 @@ func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *test
 	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
-	r.must(RequestRetry{Claim: testToken})
+	r.must(RequestRetry{Claim: testToken, From: AskedLaunch()})
 	if built := r.specs.last(t); built.SessionLost != SessionLossGone {
 		t.Fatalf("the fresh spawn after the forget was built with SessionLost %q; want %q", built.SessionLost, SessionLossGone)
 	}
@@ -500,7 +509,7 @@ func TestAFreshSessionRetryBeforeTheFreshAgentRegistersKeepsTheForgetsCause(t *t
 	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
-	if err := r.handle(RequestRetry{Claim: testToken}); !errors.Is(err, errBoom) {
+	if err := r.handle(RequestRetry{Claim: testToken, From: AskedLaunch()}); !errors.Is(err, errBoom) {
 		t.Fatalf("the retry whose fresh spawns the runtime refused = %v; want the runtime's last refusal", err)
 	}
 	r.wantState(StateFailed)
@@ -530,7 +539,7 @@ func TestAClaudeCodeClaimWithASessionAndNoFileForgetsItWithoutALookup(t *testing
 	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) { h.deps.Specs = claudeSpecs{h.specs} })
 
-	r.must(RequestSpawn{Claim: testToken})
+	r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 
 	r.wantState(StateLaunching)
 	r.wantNoSpawnWhileRecorded()
@@ -566,7 +575,7 @@ func TestAResumeByIDHoldsTheSessionAndItsFileID(t *testing.T) {
 				r := newByIDRig(t, c, nil)
 				r.store.setHold(Hold{Kind: HoldFileID, Name: idSession}, other)
 
-				err := r.handle(RequestSpawn{Claim: testToken})
+				err := r.handle(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 				wantRefusedResume(t, r.harness, err)
 
 				if starts := r.starts(0); len(starts) != 0 {
@@ -587,7 +596,7 @@ func TestAResumeByIDHoldsTheSessionAndItsFileID(t *testing.T) {
 				r := newByIDRig(t, c, nil)
 				r.store.setHold(Hold{Kind: HoldFileID, Name: idSession}, other)
 
-				err := r.handle(RequestSpawn{Claim: testToken, Exempt: true})
+				err := r.handle(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true})
 
 				wantRefusedResume(t, r.harness, err)
 				if want := "ask a fresh session of the agent"; !strings.Contains(err.Error(), want) {

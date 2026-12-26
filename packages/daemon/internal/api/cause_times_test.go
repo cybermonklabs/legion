@@ -156,7 +156,7 @@ func TestALastStartFailureCarriesItsTimeUntilReady(t *testing.T) {
 		t.Fatalf("create %s: %v", token, err)
 	}
 	h.runtime.ScriptSpawn(fake.SpawnResult{Err: errors.New("the launcher refused the start: the pod was not ready within the worker boot timeout")})
-	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn %s: %v", token, err)
 	}
 

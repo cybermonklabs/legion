@@ -751,7 +751,7 @@ func checkReopenedMembers(t *testing.T) {
 			t.Fatalf("create the %s of %s: %v", role, issue, err)
 		}
 		defer release()
-		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: tok}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: tok, From: supervise.AutomaticLaunch()}); err != nil {
 			t.Fatalf("spawn the %s of %s: %v", role, issue, err)
 		}
 		testwait.Returns(t, "the "+string(role)+"'s machine's decisions in flight to end", machine.Wait)

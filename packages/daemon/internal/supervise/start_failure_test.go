@@ -33,7 +33,8 @@ func TestActualStartFailureIsRecordedBeforeBackoff(t *testing.T) {
 			cancel()
 		}
 	}
-	_ = h.m.Handle(ctx, RequestSpawn{Claim: testToken, Start: StartWork{Phase: phase.Implementing, Generation: 1, Obligation: identity}})
+	_ = h.m.Handle(ctx, RequestSpawn{Claim: testToken, From: WorkflowLaunch(1),
+		Start: StartWork{Phase: phase.Implementing, Generation: 1, Obligation: identity}})
 	if recorded != identity || recordedErr != errBoom.Error() {
 		t.Fatalf("recorded %+v %q, want the actual failure of %+v", recorded, recordedErr, identity)
 	}
@@ -61,7 +62,8 @@ func TestStartFailureRecorderIgnoresSuccessWaitAndMissingIdentity(t *testing.T) 
 				calls++
 				return true, nil
 			}
-			_ = h.m.Handle(h.ctx, RequestSpawn{Claim: testToken, Start: StartWork{Phase: phase.Implementing, Generation: 1, Obligation: tc.identity}})
+			_ = h.m.Handle(h.ctx, RequestSpawn{Claim: testToken, From: WorkflowLaunch(1),
+				Start: StartWork{Phase: phase.Implementing, Generation: 1, Obligation: tc.identity}})
 			if calls != 0 {
 				t.Fatalf("recorded %d start failures, want none", calls)
 			}
@@ -76,7 +78,8 @@ func TestUnavailableFailureRecordDoesNotBlockNextLaunch(t *testing.T) {
 	h.m.deps.RecordStartFailure = func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error) {
 		return false, errors.New("the failure store is unavailable")
 	}
-	err := h.m.Handle(h.ctx, RequestSpawn{Claim: testToken, Start: StartWork{Phase: phase.Implementing, Generation: 1, Obligation: identity}})
+	err := h.m.Handle(h.ctx, RequestSpawn{Claim: testToken, From: WorkflowLaunch(1),
+		Start: StartWork{Phase: phase.Implementing, Generation: 1, Obligation: identity}})
 	starts := 0
 	for _, call := range h.rt.Calls() {
 		if call.Method == "Spawn" || call.Method == "Resume" {

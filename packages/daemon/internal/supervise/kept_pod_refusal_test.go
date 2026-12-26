@@ -31,7 +31,7 @@ func TestALaunchRefusedForAnUnrecordedKeptPodIsChargedAndNamesThePodAndItsVolume
 		h.rt.ScriptSpawn(fake.SpawnResult{Err: refused})
 	}
 
-	err := h.handle(RequestSpawn{Claim: h.token})
+	err := h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	var unrecorded runtime.KeptPodUnrecorded
 	if !errors.As(err, &unrecorded) || unrecorded.PodUID != keptPodUID {
 		t.Fatalf("the spawn returned %v, want the runtime's refusal of pod %s", err, keptPodUID)

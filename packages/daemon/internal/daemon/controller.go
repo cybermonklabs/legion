@@ -108,7 +108,7 @@ func (k *controllerKeeper) keep() error {
 	}
 	switch state {
 	case supervise.StateQueued:
-		request = supervise.RequestSpawn{Claim: token}
+		request = supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}
 	case supervise.StateFailed:
 		now := k.now()
 		if k.retryAt.IsZero() {
@@ -128,7 +128,7 @@ func (k *controllerKeeper) keep() error {
 			retrying = append(retrying, "reason", k.heldReason)
 		}
 		k.log.Warn("controller: retrying the daemon's controller", retrying...)
-		request = supervise.RequestRetry{Claim: token}
+		request = supervise.RequestRetry{Claim: token, From: supervise.AutomaticLaunch()}
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		k.retryAt, k.backoff = time.Time{}, 0
 		return k.mind(ctx, m)
@@ -137,8 +137,8 @@ func (k *controllerKeeper) keep() error {
 	}
 	err = m.Handle(ctx, request)
 	if retry, ok := request.(supervise.RequestRetry); ok && !retry.FreshSession && supervise.IsSessionHeldElsewhere(err) {
-		request = supervise.RequestRetry{Claim: token, FreshSession: true}
-		err = m.Handle(ctx, request)
+		retry.FreshSession = true
+		err = m.Handle(ctx, retry)
 	}
 	var refusedLookup *notify.RoleLookupRefused
 	var unreadableLookup *notify.UnreadableRoleLookup

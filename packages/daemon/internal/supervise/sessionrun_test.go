@@ -76,7 +76,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 	t.Run("a: a resumed session dies before ready twice", func(t *testing.T) {
 		h := controllerUp(t)
 		h.must(RequestEnd{Claim: h.token})
-		h.must(RequestSpawn{Claim: h.token, Exempt: true})
+		h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 		h.wantState(StateLaunching)
 		h.wantEnds(0)
 
@@ -164,7 +164,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.must(RequestEnd{Claim: h.token})
 		h.wantState(StateQueued)
 		resumes, spawns = h.startsSoFar()
-		h.must(RequestSpawn{Claim: h.token, Exempt: true})
+		h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(1)
@@ -222,7 +222,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		}
 		h.advance(time.Hour)
 		resumes, spawns = h.startsSoFar()
-		h.must(RequestRetry{Claim: h.token})
+		h.must(RequestRetry{Claim: h.token, From: AutomaticLaunch()})
 		h.wantResumedSince(resumes, spawns, replacingSession)
 		if lines := h.records.of(sessionNotReplacedLine); len(lines) != 1 {
 			t.Errorf("%d lines say the session is not replaced, want the one", len(lines))
@@ -261,7 +261,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		}
 		h.advance(time.Hour)
 		resumes, spawns = h.startsSoFar()
-		h.must(RequestRetry{Claim: h.token})
+		h.must(RequestRetry{Claim: h.token, From: AutomaticLaunch()})
 		h.wantResumedSince(resumes, spawns, session)
 		if lines := h.records.of(sessionReplacedLine); len(lines) != 0 {
 			t.Errorf("%d replacement lines, want none: the first session is never replaced", len(lines))

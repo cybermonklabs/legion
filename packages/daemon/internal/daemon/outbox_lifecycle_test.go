@@ -54,7 +54,7 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 		t.Fatal(err)
 	}
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
-	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token})
+	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 	if got := machine.Claim().State; got != supervise.StateFailed {
 		t.Fatalf("implementer = %s, want failed", got)
 	}
@@ -126,7 +126,7 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
-	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token})
+	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 	if got := machine.Claim().State; got != supervise.StateFailed {
 		t.Fatalf("implementer = %s, want failed", got)
 	}
@@ -161,7 +161,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(planner, conn)
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
 	generation := machine.Claim().Generation
@@ -321,7 +321,7 @@ func TestAnIssuesCloseCutsTheWorkersTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
 	generation := machine.Claim().Generation
@@ -414,7 +414,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		}
 		conn := fake.NewConn()
 		sup.deps.Conns.(*fake.Conns).Register(token, conn)
-		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 			t.Fatalf("spawn the %s: %v", role, err)
 		}
 		generation := machine.Claim().Generation
@@ -526,7 +526,7 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(planner, conn)
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
 	boot := func() {
@@ -814,8 +814,10 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		}
 	}
 
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
-		Generation: 1, Phase: phase.Retro, Task: "Continue Workflow. Issue: LEGION-208. Phase: retro."}, clock)); err != nil {
+	retroStart := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+		Generation: 1, Phase: phase.Retro, Task: "Continue Workflow. Issue: LEGION-208. Phase: retro."}, clock)
+	retroStart.ID = nextOutboxID(t, pool)
+	if err := runner.execute(ctx, retroStart); err != nil {
 		t.Fatalf("start the implementer's retro: %v", err)
 	}
 	boot()
@@ -874,7 +876,7 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatal(err)
 	}
 	generation := machine.Claim().Generation
@@ -958,7 +960,7 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 			t.Fatal(err)
 		}
 		generation := machine.Claim().Generation

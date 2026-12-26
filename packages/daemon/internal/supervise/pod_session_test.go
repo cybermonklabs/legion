@@ -215,7 +215,7 @@ func TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite(t *testing.T) {
 			relaunched <- err
 			return
 		}
-		if err := h.handle(RequestSpawn{Claim: h.token, Exempt: true}); err != nil {
+		if err := h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true}); err != nil {
 			relaunched <- err
 			return
 		}
@@ -307,7 +307,7 @@ func TestEachProcessRegistersAtItsLaunchGeneration(t *testing.T) {
 	h.ready()
 	h.rt.ScriptResume(inPod(2))
 	h.must(RequestEnd{Claim: h.token})
-	h.must(RequestSpawn{Claim: h.token, Exempt: true})
+	h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 	hello()
 	h.restart()
 	hello()
@@ -356,7 +356,7 @@ func TestARegistrationReadsTheClaimsCurrentGenerationWhenItIsAnswered(t *testing
 	}
 	h.rt.ScriptResume(inPod(2))
 	h.must(RequestEnd{Claim: h.token})
-	h.must(RequestSpawn{Claim: h.token, Exempt: true})
+	h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 	if got := first(); got != 2 {
 		t.Fatalf("after the relaunch the first process's registration reads the claim's generation as %d, want 2, the claim's current one", got)
 	}

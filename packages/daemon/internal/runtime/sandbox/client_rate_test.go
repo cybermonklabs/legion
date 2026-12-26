@@ -308,7 +308,9 @@ func TestLaunchesInFlightAtARestartOutwaitTheReconnectingLaunchersReads(t *testi
 	for i, spec := range specs {
 		g.launcher(spec.Claim)
 		machines[i], _, _ = supervisedSandboxMachine(t, g, spec)
-		go func() { launched <- machines[i].Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
+		go func() {
+			launched <- machines[i].Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()})
+		}()
 	}
 	for range specs {
 		select {

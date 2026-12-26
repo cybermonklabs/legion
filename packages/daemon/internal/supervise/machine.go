@@ -97,6 +97,7 @@ type Claim struct {
 	ServingCheckLook             CheckLook
 	ServingRetroRun              RetroRun
 	LastStartRow                 int64
+	LaunchFrom                   LaunchFrom `json:"-"`
 	Start                        StartWork
 	DeliveredRows                []int64
 	Locator                      *runtime.Locator
@@ -316,6 +317,7 @@ type Event interface{ isEvent() }
 type Store interface {
 	AdmitClaim(ctx context.Context, c Claim) (Claim, error)
 	CheckLaunch(ctx context.Context, c Claim) error
+	AdmitTry(ctx context.Context, token claim.Token) (TryFacts, error)
 	PutClaim(ctx context.Context, c Claim) (bool, error)
 	PutDelivery(ctx context.Context, token claim.Token, d Delivery) error
 	PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error)
@@ -405,6 +407,7 @@ type Deps struct {
 	LookHolds               func(ctx context.Context, issue string, role claim.Role, look CheckLook, lookID string) (bool, error)
 	RetroWakeHolds          func(ctx context.Context, issue string) (bool, error)
 	RetroAfterCloseHolds    func(ctx context.Context, issue string, run RetroRun) (bool, error)
+	SpecialStartHolds       func(ctx context.Context, issue string, token claim.Token, start StartWork) (bool, error)
 	RootHears               func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
 	DesignNews              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
@@ -432,6 +435,8 @@ type Deps struct {
 	PausedController        func() (int64, bool)
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
+	LeftWorkflow            func(status string) bool
+	ReadScope               func(ctx context.Context, read func(context.Context) error) error
 }
 
 func (d Deps) check() error {
@@ -588,7 +593,6 @@ type Machine struct {
 	relaunch              *waitingRelaunch
 	launchCheckWaiting    bool
 	bootRelaunchOwed      bool
-	bootReleaseRefused    bool
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
 	startStopped          bool
@@ -624,6 +628,7 @@ type Machine struct {
 	decidingMu            sync.Mutex
 	deciding              Event
 	section               string
+	askedWrites           bool
 	launchWritten         chan struct{}
 }
 
@@ -862,6 +867,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		m.settleRefusal(ctx)
 	}()
 	m.decide(ev)
+	m.askedWrites = asked(ev)
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
@@ -995,10 +1001,8 @@ func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 	m.claim.State = StateQueued
 	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		m.claim.State = restored
-		m.bootReleaseRefused = true
 		return false, err
 	}
-	m.bootReleaseRefused = false
 	m.bootRelaunchOwed = true
 	return true, nil
 }
@@ -1108,21 +1112,54 @@ func (c Claim) UnfinishedLaunch() bool {
 	return c.Locator == nil && slices.Contains(live, c.State)
 }
 
-func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver) error {
+type StartRow struct {
+	ID          int64
+	Work        StartWork
+	Readmission Readmission
+	Task        *RequestDeliver
+}
+
+var ErrStartBehindLaunch = wait.New("the claim's unfinished launch is another start's, of other work: this start waits for that launch to start its process or end")
+
+func (m *Machine) StartedBy(ctx context.Context, start StartRow) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "StartedBy"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
+	row := start.ID
+	if m.startWaitsBehindLaunch(start) {
+		from, waiting := m.claim.LaunchFrom, m.claim.Start
+		return fmt.Errorf("start row %d of %s, for task %q of %s, waits behind the claim's unfinished %s launch of start row %d, for task %q of %s: %w",
+			row, m.claim.Token, start.Work.PlanTask, start.Work.Phase, from.Origin, from.StartRow,
+			waiting.PlanTask, waiting.Phase, ErrStartBehindLaunch)
+	}
 	if row <= m.claim.LastStartRow {
-		return m.releaseHeld(ctx, row, task)
+		return m.releaseHeld(ctx, row, start.Task)
 	}
 	m.claim.LastStartRow = row
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	return m.releaseHeld(ctx, row, task)
+	return m.releaseHeld(ctx, row, start.Task)
+}
+
+func (m *Machine) startWaitsBehindLaunch(start StartRow) bool {
+	from, waiting := m.claim.LaunchFrom, m.claim.Start
+	switch {
+	case !m.claim.UnfinishedLaunch() || from.Origin == launchAsked || from.StartRow == start.ID:
+		return false
+	case !waiting.ownsWork() || !start.Work.ownsWork():
+		return false
+	case m.readmissionNew(start.Readmission) && m.waitsOutLaunchFailures():
+		return false
+	}
+	return !m.sameStartWork(waiting, start.Work)
+}
+
+func (m *Machine) sameStartWork(a, b StartWork) bool {
+	return a.Phase == b.Phase && a.Generation == b.Generation && a.PlanTask == b.PlanTask
 }
 
 func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliver) error {
@@ -1372,7 +1409,7 @@ func (m *Machine) stoppingProcess() func() {
 
 func (m *Machine) unlock() {
 	if m.evicted.Load() {
-		m.section = ""
+		m.section, m.askedWrites = "", false
 		m.mu.Unlock()
 		return
 	}
@@ -1389,7 +1426,7 @@ func (m *Machine) unlock() {
 		m.publish()
 	}
 	m.decide(nil)
-	m.section = ""
+	m.section, m.askedWrites = "", false
 	callback := m.quiescentLocked()
 	m.mu.Unlock()
 	if callback != nil {
@@ -1750,37 +1787,39 @@ func (m *Machine) dropStale(event, fence, got, held string) {
 }
 
 func (m *Machine) launch(ctx context.Context, cause string) error {
-	return m.launchAfter(ctx, false, false, false, nil, cause)
+	return m.launchAfter(ctx, false, false, false, nil, cause, AutomaticLaunch())
 }
 
-func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {
-	return m.launchGated(ctx, charged, exempt, requested, place, cause, nil)
+func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string, from LaunchFrom) error {
+	return m.launchGated(ctx, charged, exempt, requested, place, cause, from, nil)
 }
 
 func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string,
-	gate func(context.Context) (bool, error)) error {
-	again := func(ctx context.Context) error { return m.launchGated(ctx, charged, exempt, false, nil, cause, gate) }
+	from LaunchFrom, gate func(context.Context, LaunchFrom) (bool, error)) error {
+	again := wakeLaunch(func(ctx context.Context, from LaunchFrom) error {
+		return m.launchGated(ctx, charged, exempt, false, nil, cause, from, gate)
+	})
 	if err := m.checkLaunch(ctx); err != nil {
-		return m.relaunchRefused(ctx, again, err)
+		return m.relaunchRefused(ctx, from, again.bind(from), err)
 	}
 	m.launchCheckWaiting = false
-	if left, err := m.startLeftWhileParked(ctx, again); left {
+	if left, err := m.startLeftWhileParked(ctx, from, again.bind(from)); left {
 		return err
 	}
 	if until, full := m.launchFailuresFull(); full {
-		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt)
+		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt, from)
 	}
 	if gate != nil {
-		if waits, err := gate(ctx); waits || err != nil {
+		if waits, err := gate(ctx, from); waits || err != nil {
 			return err
 		}
 	}
-	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
-		return m.launchNow(ctx, charged, exempt, requested, cause)
+	return m.reserveWake(ctx, exempt, place, from, func(ctx context.Context, from LaunchFrom) error {
+		return m.launchNow(ctx, charged, exempt, requested, cause, from)
 	}, again)
 }
 
-func (m *Machine) startLeftWhileParked(ctx context.Context, again func(context.Context) error) (bool, error) {
+func (m *Machine) startLeftWhileParked(ctx context.Context, from LaunchFrom, again func(context.Context) error) (bool, error) {
 	if m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.bootRelaunchOwed) {
 		return false, nil
 	}
@@ -1791,7 +1830,7 @@ func (m *Machine) startLeftWhileParked(ctx context.Context, again func(context.C
 	case errors.Is(err, ErrStartLeft):
 		holds, read := m.pendingWorkHolds(ctx)
 		if read != nil {
-			return true, m.startReadFailed(ctx, again, "supervise: the read of whether the task the claim holds is still its work failed, where the launch it waited for is of work its issue has left; trying the launch again at the probe interval", start, read)
+			return true, m.startReadFailed(ctx, from, again, "supervise: the read of whether the task the claim holds is still its work failed, where the launch it waited for is of work its issue has left; trying the launch again at the probe interval", start, read)
 		}
 		if holds {
 			p := m.claim.Pending
@@ -1801,13 +1840,13 @@ func (m *Machine) startLeftWhileParked(ctx context.Context, again func(context.C
 		}
 		return true, m.startLeft(ctx, err)
 	default:
-		return true, m.startReadFailed(ctx, again, "supervise: the read of the phase of the start this launch waited for failed; trying the launch again at the probe interval", start, err)
+		return true, m.startReadFailed(ctx, from, again, "supervise: the read of the phase of the start this launch waited for failed; trying the launch again at the probe interval", start, err)
 	}
 }
 
-func (m *Machine) startReadFailed(ctx context.Context, again func(context.Context) error, line string, start StartWork, err error) error {
+func (m *Machine) startReadFailed(ctx context.Context, from LaunchFrom, again func(context.Context) error, line string, start StartWork, err error) error {
 	m.log.Warn(line, "phase", string(start.Phase), "generation", start.Generation, "error", err)
-	return m.retryLaunchAtProbe(ctx, again, err)
+	return m.retryLaunchAtProbe(ctx, from, again, err)
 }
 
 func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
@@ -1822,11 +1861,14 @@ func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
 func (m *Machine) startLeft(ctx context.Context, err error) error {
 	m.log.Info("supervise: the launch this start waited for is of work its issue has left; ending the claim's session with no process started", "error", err)
 	m.claim.Start = StartWork{}
+	if m.claim.Session == "" && m.lostCause == "" {
+		m.claim.SessionAgent = ""
+	}
 	m.claim.endSignOffMark()
 	return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 }
 
-func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string) error {
+func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string, from LaunchFrom) error {
 	intent := m.pluginRelaunch
 	m.commitPluginRelaunch()
 	waiting, awaits, credentialWaits, credentialSince := m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince
@@ -1837,12 +1879,13 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 		m.replaceAgedSession(ctx, exempt)
 	}
 	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
-		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits}, nil)
+		stopFirst: stopsFirst(cause), from: from, credentialWaits: credentialWaits}, nil)
 }
 
 type launchTry struct {
 	intent                                                 *pluginIntent
 	charged, exempt, requested, waiting, stopFirst, review bool
+	from                                                   LaunchFrom
 	credentialWaits                                        int
 }
 
@@ -1902,7 +1945,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				return err
 			}
 			if l.charged {
-				if left, err := m.startLeftWhileParked(ctx, m.launchFromTop(l)); left {
+				if left, err := m.startLeftWhileParked(ctx, l.from, m.launchFromTop(l)); left {
 					return err
 				}
 			}
@@ -1921,7 +1964,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				}
 			}
 		}
-		loc, way, specRepository, err := m.start(starting, token)
+		loc, way, specRepository, err := m.start(starting, token, l)
+		if refused := (tryRefused{}); errors.As(err, &refused) {
+			m.awaitsPod = nil
+			m.podStartFailed(hold)
+			return refused.err
+		}
 		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
 			m.awaitsPod = nil
 		}
@@ -1935,6 +1983,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.credentialSince = time.Time{}
 			m.claim.Locator = &loc
 			m.claim.Start = StartWork{MinPluginContract: m.claim.Start.MinPluginContract}
+			m.claim.LaunchFrom = LaunchFrom{}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
 			profile := m.launchProfiles.Load()
 			m.claim.LaunchProfile = profile.profile
@@ -1942,7 +1991,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.leftPodRoundAt(loc)
 			m.armBoot()
 			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
-				"resumed", way != wayNone, "resumedBy", string(way))
+				"resumed", way != wayNone, "resumedBy", string(way), "origin", l.from.Origin.String(), "startRow", l.from.StartRow)
 			m.podStarted(hold, loc)
 			recorded := false
 			if m.deps.LaunchStarted != nil {
@@ -2001,13 +2050,13 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return errors.Join(err, m.persist(starting))
 		}
 		if errors.Is(err, runtime.ErrSessionStore) {
-			return m.startWaitsForStore(starting, err, l.charged, l.exempt)
+			return m.startWaitsForStore(starting, err, l.charged, l.exempt, l.from)
 		}
 		if errors.Is(err, runtime.ErrProjectReleased) {
-			return m.startWaitsForRelease(starting, err, l.charged, l.exempt)
+			return m.startWaitsForRelease(starting, err, l.charged, l.exempt, l.from)
 		}
 		if errors.Is(err, runtime.ErrAwaitingPodRound) {
-			return m.startWaitsForPodRound(starting, err, l.charged, l.exempt, l.waiting)
+			return m.startWaitsForPodRound(starting, err, l.charged, l.exempt, l.waiting, l.from)
 		}
 		var tooLarge *runtime.PromptTooLarge
 		if errors.As(err, &tooLarge) {
@@ -2025,7 +2074,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.failLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
 		}
 		if until, full := m.launchFailuresFull(); full {
-			return errors.Join(err, m.waitOutLaunchFailures(starting, until, noEnd, true, l.exempt))
+			return errors.Join(err, m.waitOutLaunchFailures(starting, until, noEnd, true, l.exempt, l.from))
 		}
 		l.charged = true
 		l.waiting = false
@@ -2033,12 +2082,19 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 }
 
 func (m *Machine) heldTryWake(l launchTry, token string) *wake {
-	held := &wake{kind: l.intent.waitsUnder(), state: m.claim.State, paid: true, ran: true, again: m.launchFromTop(l)}
-	held.run = func(ctx context.Context) error {
+	held := &wake{kind: l.intent.waitsUnder(), state: m.claim.State, paid: true, ran: true, from: l.from}
+	held.again = func(ctx context.Context, from LaunchFrom) error {
+		next := l
+		next.from = from
+		return m.retryTry(ctx, next)
+	}
+	held.run = func(ctx context.Context, from LaunchFrom) error {
+		next := l
+		next.from = from
 		if held.park == nil {
-			return m.launchTries(ctx, l, nil)
+			return m.launchTries(ctx, next, nil)
 		}
-		return m.launchTries(ctx, l, &podGrant{token: token, hold: held.park})
+		return m.launchTries(ctx, next, &podGrant{token: token, hold: held.park})
 	}
 	return held
 }
@@ -2051,7 +2107,7 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 }
 
 func (m *Machine) writeTry(starting context.Context, l launchTry) (token string, err error) {
-	m.claim.State = StateLaunching
+	m.claim.State, m.claim.LaunchFrom = StateLaunching, l.from
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
 	m.claim.CapabilityHash = nil
@@ -2107,17 +2163,26 @@ func (m *Machine) relaunchAtProbe(l launchTry) {
 }
 
 func (m *Machine) relaunchAfter(l launchTry, delay time.Duration) {
-	m.relaunchLater(delay, m.launchFromTop(l))
+	m.relaunchLater(delay, l.from, m.launchFromTop(l))
 }
 
 func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
-	return m.retryHolding(l.intent, func(ctx context.Context) error {
-		var gate func(context.Context) (bool, error)
-		if l.review {
-			gate = func(ctx context.Context) (bool, error) { return m.reviewPullRequestWaits(ctx, l) }
+	return func(ctx context.Context) error { return m.retryTry(ctx, l) }
+}
+
+func (m *Machine) retryTry(ctx context.Context, l launchTry) error {
+	if l.intent != nil {
+		m.holdPluginRelaunch(l.intent)
+	}
+	var gate func(context.Context, LaunchFrom) (bool, error)
+	if l.review {
+		gate = func(ctx context.Context, from LaunchFrom) (bool, error) {
+			next := l
+			next.from = from
+			return m.reviewPullRequestWaits(ctx, next)
 		}
-		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, gate)
-	})
+	}
+	return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, l.from, gate)
 }
 
 func (m *Machine) reviewPullRequestWaits(ctx context.Context, l launchTry) (bool, error) {
@@ -2198,23 +2263,21 @@ const (
 	sessionStoreReport = time.Hour
 )
 
-func (m *Machine) startWaitsForStore(ctx context.Context, cause error, charged, exempt bool) error {
+func (m *Machine) startWaitsForStore(ctx context.Context, cause error, charged, exempt bool, from LaunchFrom) error {
 	err := errors.Join(cause, m.stopPrevious(ctx))
 	m.logFarSideError(ctx, slog.LevelError, "supervise: the session store could not answer this start; trying it again every minute, charging nothing",
 		err, "generation", m.claim.Generation, "retry", sessionStoreRetry)
 	m.tellStoreFault(cause)
-	m.relaunchLater(sessionStoreRetry, func(ctx context.Context) error {
-		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
-	})
+	m.relaunchAfter(launchTry{charged: charged, exempt: exempt, from: from}, sessionStoreRetry)
 	return errors.Join(err, m.persist(ctx))
 }
 
-func (m *Machine) startWaitsForRelease(ctx context.Context, cause error, charged, exempt bool) error {
+func (m *Machine) startWaitsForRelease(ctx context.Context, cause error, charged, exempt bool, from LaunchFrom) error {
 	stopped := m.stopPrevious(ctx)
 	m.log.Info("supervise: the project release holds every pod of the project; this start charges nothing and waits",
 		"generation", m.claim.Generation, "retry", m.deps.Timeouts.Probe, "error", errors.Join(cause, stopped))
-	m.relaunchLater(m.deps.Timeouts.Probe, func(ctx context.Context) error {
-		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
+	m.relaunchLater(m.deps.Timeouts.Probe, from, func(ctx context.Context) error {
+		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd, from)
 	})
 	if failed := errors.Join(stopped, m.persist(ctx)); failed != nil {
 		return errors.Join(cause, failed)
@@ -2226,14 +2289,12 @@ const podRoundRetry = time.Minute
 
 const podRoundWaitLine = "supervise: this start waits for its pod's update round; trying it again every minute, charging nothing"
 
-func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charged, exempt, waiting bool) error {
+func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charged, exempt, waiting bool, from LaunchFrom) error {
 	err := errors.Join(cause, m.stopPrevious(ctx))
 	if !waiting {
 		m.log.Warn(podRoundWaitLine, "generation", m.claim.Generation, "retry", podRoundRetry, "error", err)
 	}
-	m.relaunchLater(podRoundRetry, func(ctx context.Context) error {
-		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
-	})
+	m.relaunchAfter(launchTry{charged: charged, exempt: exempt, from: from}, podRoundRetry)
 	m.podRoundWaiting = true
 	prior := m.awaitsPod
 	m.awaitsPod = nil
@@ -2277,8 +2338,8 @@ func (m *Machine) credentialRetry(ctx, starting context.Context, l launchTry, an
 		m.logFarSideError(ctx, slog.LevelWarn, credentialWaitLine, report, "generation", m.claim.Generation, "retryAfter", delay, "waits", waits)
 		m.credentialWaits = waits
 	}
-	m.relaunchLater(delay, func(ctx context.Context) error {
-		return m.launchAfter(ctx, l.charged, l.exempt, false, nil, noEnd)
+	m.relaunchLater(delay, l.from, func(ctx context.Context) error {
+		return m.launchAfter(ctx, l.charged, l.exempt, false, nil, noEnd, l.from)
 	})
 	return errors.Join(stopped, m.persist(starting))
 }
@@ -2386,15 +2447,16 @@ const (
 	wayNone        resumeWay = "none"
 )
 
-func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+func (m *Machine) start(ctx context.Context, token string, l launchTry) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	ctx = githubrate.WithCaller(ctx, LaunchCaller)
+	a := &admission{try: l}
 	launched := cmp.Or(m.claim.SessionRun.Profile, m.claim.LaunchProfile, runtime.LegacyRoleProfile)
 	spec, err := m.spawnSpec(ctx, token, false)
 	if err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
 	}
 	if m.claim.SessionFile == "" && m.claim.Session == "" {
-		loc, err := m.spawn(ctx, spec)
+		loc, err := m.spawn(ctx, a, spec, nil)
 		return loc, wayNone, spec.Repository, err
 	}
 	if m.claim.SessionFile != "" {
@@ -2407,55 +2469,55 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	recorded := worksession.Launch{Backend: string(m.claim.recordedSessionBackend()), Role: string(m.claim.SessionRun.Role)}
 	next := worksession.Launch{Backend: string(backend), Role: string(spec.Role)}
 	if change := worksession.ChangeOfLaunch(recorded, next, claude); change != "" {
-		return m.startFresh(ctx, token, SessionLoss(change), nil,
+		return m.startFresh(ctx, token, a, SessionLoss(change), nil,
 			"sessionBackend", recorded.Backend, "launchBackend", next.Backend,
 			"sessionRole", recorded.Role, "launchRole", next.Role)
 	}
 	switch {
 	case m.claim.SessionFile == "" && claude:
-		return m.startFresh(ctx, token, SessionLossClaudeNoFile, nil)
+		return m.startFresh(ctx, token, a, SessionLossClaudeNoFile, nil)
 	case m.claim.SessionFile == "":
-		return m.resumeByID(ctx, token, spec)
+		return m.resumeByID(ctx, token, a, spec)
 	}
 	if profile := spec.RoleProfile(); claude && profile != launched {
-		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
+		return m.startFresh(ctx, token, a, SessionLossProfileChanged, nil,
 			"generation", m.claim.Generation, "sessionProfile", launched, "launchProfile", profile)
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
-	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
+	loc, err := m.resume(ctx, a, spec)
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
-		return m.startFresh(ctx, token, SessionLossGone, err)
+		return m.startFresh(ctx, token, a, SessionLossGone, err)
 	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
-		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
+		return m.startFresh(ctx, token, a, SessionLossResumeDirectoryUnknown, err)
 	}
 	return loc, wayFile, spec.Repository, err
 }
 
-func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.SpawnSpec) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+func (m *Machine) resumeByID(ctx context.Context, token string, a *admission, spec runtime.SpawnSpec) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	if err := m.holdByID(ctx, m.claim.Session); err != nil {
 		return runtime.Locator{}, wayID, ghrepo.Repository{}, err
 	}
 	spec.ResumeSession = m.claim.Session
-	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
+	loc, err := m.resume(ctx, a, spec)
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
-		return m.startFresh(ctx, token, SessionLossGone, err)
+		return m.startFresh(ctx, token, a, SessionLossGone, err)
 	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
-		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
+		return m.startFresh(ctx, token, a, SessionLossResumeDirectoryUnknown, err)
 	case !errors.Is(err, runtime.ErrSessionLookupUnavailable):
 		return loc, wayID, spec.Repository, err
 	case m.claim.AgentResumeGeneration != 0:
-		return m.startFresh(ctx, token, SessionLossNotResumedByID, err)
+		return m.startFresh(ctx, token, a, SessionLossNotResumedByID, err)
 	}
 	spec, err = m.spawnSpec(ctx, token, true)
 	if err != nil {
 		return runtime.Locator{}, wayAgentLookup, ghrepo.Repository{}, err
 	}
 	spec.ResumeSession, spec.ResumeByAgent = m.claim.Session, true
-	loc, err = m.deps.Runtime.Resume(ctx, m.previous, spec)
+	loc, err = m.resume(ctx, a, spec)
 	if errors.Is(err, runtime.ErrResumeDirectoryUnknown) {
-		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
+		return m.startFresh(ctx, token, a, SessionLossResumeDirectoryUnknown, err)
 	}
 	if err != nil {
 		return loc, wayAgentLookup, spec.Repository, err
@@ -2470,7 +2532,15 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	if byAgent {
 		building.AgentResumeGeneration = m.claim.Generation
 	}
-	spec, err := m.deps.Specs.SpawnSpec(ctx, building)
+	spec, err := m.buildSpawnSpec(ctx, token, &building)
+	if err == nil {
+		m.rememberSpawnSpec(&spec)
+	}
+	return spec, err
+}
+
+func (m *Machine) buildSpawnSpec(ctx context.Context, token string, building *Claim) (runtime.SpawnSpec, error) {
+	spec, err := m.deps.Specs.SpawnSpec(ctx, *building)
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 	}
@@ -2485,8 +2555,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.Generation, spec.BootToken = m.claim.Generation, token
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
-	spec.InPlaceOfResume = spec.InPlaceOfResume || m.lostCause == SessionLossResumeDirectoryUnknown
-	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend))
+	spec.InPlaceOfResume = spec.InPlaceOfResume || building.SessionLost == SessionLossResumeDirectoryUnknown
 	if spec.PhaseCommits.Known {
 		m.committing = rolePhase{generation: m.claim.Generation, entry: m.roleEntry(), commits: spec.PhaseCommits.Commits, read: true}
 	}
@@ -2495,13 +2564,17 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 	}
 	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
-	if plan.ReviewWorker(m.claim.Role, commits) {
+	return spec, nil
+}
+
+func (m *Machine) rememberSpawnSpec(spec *runtime.SpawnSpec) {
+	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend))
+	if plan.ReviewWorker(m.claim.Role, spec.PhaseCommits.Commits) {
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 		if m.reviewRaisedFor.known && spec.ReviewHead != "" && spec.ReviewHead != m.reviewRaisedFor.head {
 			m.reviewRaisedFor = reviewAt{}
 		}
 	}
-	return spec, nil
 }
 
 type launchProfileAt struct {
@@ -2535,32 +2608,64 @@ func (m *Machine) LaunchProfileAt(generation uint64) string {
 	return ""
 }
 
-var errForgetUnwritten = errors.New("the forget of a session another role profile ran was not written")
+var errForgetUnwritten = errors.New("the forget of a lost session was not written before its fresh start")
 
-func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
-	line, kept := forgetLine(cause), ""
-	fields = append([]any{"session", m.claim.Session, "sessionFile", m.claim.SessionFile}, fields...)
+func (m *Machine) startFresh(ctx context.Context, token string, a *admission, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+	var text, kept string
 	if answer != nil {
-		kept = m.logFarSideError(ctx, slog.LevelWarn, line, answer, fields...)
-	} else {
-		m.log.Warn(line, fields...)
+		text = answer.Error()
+		kept = storetext.FarSideError(text)
 	}
 	why, detail := forgetWords(cause, m.claim.Session, kept)
-	m.forgetSession(why)
-	m.lostCause = cause
-	if m.deps.SessionLost != nil {
-		m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: cause, detail: detail}})
-	}
-	if cause == SessionLossProfileChanged {
-		if err := m.persist(ctx); err != nil {
-			return runtime.Locator{}, wayNone, ghrepo.Repository{}, fmt.Errorf("%w: %w", errForgetUnwritten, err)
-		}
-	}
-	spec, err := m.spawnSpec(ctx, token, false)
+	abandoned := m.abandonedSession(why)
+	building := m.claim
+	forgetStored(&building, abandoned)
+	building.SessionLost = cause
+	spec, err := m.buildSpawnSpec(ctx, token, &building)
 	if err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
 	}
-	loc, err := m.spawn(ctx, spec)
+	forget := func() {
+		line := forgetLine(cause)
+		args := append([]any{"session", m.claim.Session, "sessionFile", m.claim.SessionFile}, fields...)
+		if answer != nil {
+			m.logFarSideText(ctx, slog.LevelWarn, line, text, kept, args)
+		} else {
+			m.log.Warn(line, args...)
+		}
+		m.forget(abandoned)
+		m.lostCause = cause
+	}
+	tellLost := func() {
+		if m.deps.SessionLost != nil {
+			m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: cause, detail: detail}})
+		}
+	}
+	// The forgetting of the lost session is a write, so it runs outside the runtime's start, like
+	// any launch write: the start is admitted (a gate refusal keeps the session, as the fresh
+	// fallback a gate refuses keeps its old session), the forget is written, and only then the
+	// process starts. A refusal after admission, such as a pod round's, leaves the session
+	// forgotten. The report of the lost session waits for the write after this one, the launching
+	// write of the start itself, so a reader hears of it once the fresh start is under way.
+	if err := m.admitOnce(ctx, a); err != nil {
+		return runtime.Locator{}, wayNone, ghrepo.Repository{}, m.denied(ctx, err)
+	}
+	forget()
+	// A changed role profile tells its forget with the forget's own write: that claim keeps running
+	// its old session until the write lands, so a reader that sees the write sees the report with it.
+	// Every other cause lost its session already, and its report waits for the launching write of the
+	// start itself.
+	if cause == SessionLossProfileChanged {
+		tellLost()
+	}
+	if err := m.persist(ctx); err != nil {
+		return runtime.Locator{}, wayNone, ghrepo.Repository{}, fmt.Errorf("%w: %w", errForgetUnwritten, err)
+	}
+	if cause != SessionLossProfileChanged {
+		tellLost()
+	}
+	m.rememberSpawnSpec(&spec)
+	loc, err := m.spawn(ctx, a, spec, nil)
 	return loc, wayNone, spec.Repository, err
 }
 
@@ -2622,9 +2727,70 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 		fmt.Sprintf("the session %s this claim recorded is in no session store the runtime could resume it from, so it runs a fresh agent that has read none of its own earlier work: %s", session, answer)
 }
 
-func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	m.sessionFrom = m.claim.Generation
-	return m.deps.Runtime.Spawn(ctx, spec)
+func (m *Machine) spawn(ctx context.Context, a *admission, spec runtime.SpawnSpec, admitted func()) (runtime.Locator, error) {
+	spec.Admit = m.admit(a, func() {
+		if admitted != nil {
+			admitted()
+		}
+		m.sessionFrom = m.claim.Generation
+	})
+	loc, err := m.deps.Runtime.Spawn(ctx, spec)
+	return loc, m.denied(ctx, err)
+}
+
+func (m *Machine) resume(ctx context.Context, a *admission, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	spec.Admit = m.admit(a, nil)
+	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
+	return loc, m.denied(ctx, err)
+}
+
+type admission struct {
+	try      launchTry
+	admitted bool
+}
+
+type tryDenied struct{ verdict tryVerdict }
+
+func (d tryDenied) Error() string {
+	if d.verdict.err == nil {
+		return "the launch gate refused the start"
+	}
+	return d.verdict.err.Error()
+}
+
+func (m *Machine) admit(a *admission, admitted func()) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if err := m.admitOnce(ctx, a); err != nil {
+			return err
+		}
+		if admitted != nil {
+			admitted()
+		}
+		return nil
+	}
+}
+
+func (m *Machine) admitOnce(ctx context.Context, a *admission) error {
+	if a.admitted {
+		return nil
+	}
+	v, err := m.decideTry(ctx, a.try)
+	switch {
+	case err != nil:
+		return err
+	case v.refusal != tryAdmitted:
+		return tryDenied{v}
+	}
+	a.admitted = true
+	return nil
+}
+
+func (m *Machine) denied(ctx context.Context, err error) error {
+	var denial tryDenied
+	if !errors.As(err, &denial) {
+		return err
+	}
+	return tryRefused{m.applyRefusal(ctx, denial.verdict)}
 }
 
 func (m *Machine) stopPrevious(ctx context.Context) error {
@@ -2741,7 +2907,7 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 	}
 	relaunching()
 	if outside {
-		return m.launchAfter(ctx, false, false, false, recorded.Place, endFromOutside)
+		return m.launchAfter(ctx, false, false, false, recorded.Place, endFromOutside, AutomaticLaunch())
 	}
 	return m.relaunchDeath(func() error {
 		return m.relaunchAfterFailure(ctx, m.endOutcome(runtime.OutcomeProcessDied, "died"), noEnd, recorded.Place)
@@ -2897,10 +3063,14 @@ const farSideErrorInFull = "supervise: a far side's error in full; the line it i
 func (m *Machine) logFarSideError(ctx context.Context, level slog.Level, msg string, err error, args ...any) string {
 	text := err.Error()
 	kept := storetext.FarSideError(text)
+	m.logFarSideText(ctx, level, msg, text, kept, args)
+	return kept
+}
+
+func (m *Machine) logFarSideText(ctx context.Context, level slog.Level, msg, text, kept string, args []any) {
 	args = slices.Clip(args)
 	m.log.Log(ctx, level, msg, append(args, "error", kept)...)
 	storetext.LogWhole(m.log, farSideErrorInFull, text, append([]any{"of", msg}, args...)...)
-	return kept
 }
 
 func (m *Machine) release(ctx context.Context) error {
@@ -2947,6 +3117,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
 	m.claim.ProcessEnded = EndedProcess{}
+	m.claim.LaunchFrom = LaunchFrom{}
 	m.claim.PodReplacement = PodReplacementHold{}
 	after := afterRecord{forgetProcess: true}
 	if enrollment := ClearEnrollment(&m.claim); enrollment != nil {

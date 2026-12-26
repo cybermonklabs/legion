@@ -29,7 +29,7 @@ func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
-	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn %s: %v", token, err)
 	}
 	h.ready(token, "ses_"+string(agent), 1)

@@ -31,19 +31,11 @@ const (
 	releaseRefused
 )
 
-func waitingLaunches(tokens []claim.Token) map[claim.Token]*wakepace.Place {
-	waiting := make(map[claim.Token]*wakepace.Place, len(tokens))
-	for _, token := range tokens {
-		waiting[token] = nil
-	}
-	return waiting
-}
-
-func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.Token]*wakepace.Place, deaths ...claim.Token) map[claim.Token]*wakepace.Place {
+func (s *supervision) launchUnfinished(ctx context.Context, waiting []claim.Token, deaths ...claim.Token) []claim.Token {
 	launches := make([]*bootRelaunch, 0, len(waiting)+len(deaths))
-	for token, place := range waiting {
+	for _, token := range waiting {
 		if m, ok := s.supervisor.Machine(token); ok {
-			launches = append(launches, &bootRelaunch{token: token, m: m, place: place})
+			launches = append(launches, &bootRelaunch{token: token, m: m})
 		}
 	}
 	var releasing sync.WaitGroup
@@ -55,14 +47,12 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 		}()
 	}
 	releasing.Wait()
+	var refused []claim.Token
 	launches = slices.DeleteFunc(launches, func(l *bootRelaunch) bool {
-		if l.release != releaseSettled {
-			return false
+		if l.release == releaseRefused {
+			refused = append(refused, l.token)
 		}
-		if l.place != nil {
-			l.place.Leave()
-		}
-		return true
+		return l.release != releaseQueued
 	})
 	for _, token := range deaths {
 		if l, ok := s.recordedDeath(token); ok {
@@ -71,12 +61,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 	}
 	s.placeRelaunches(launches)
 	var launching sync.WaitGroup
-	refused := map[claim.Token]*wakepace.Place{}
 	for _, l := range launches {
-		if l.release == releaseRefused {
-			refused[l.token] = l.place
-			continue
-		}
 		launching.Add(1)
 		go func() {
 			defer launching.Done()
@@ -142,70 +127,25 @@ func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 		launch *bootRelaunch
 		since  time.Time
 	}
-	var queues [2]struct {
-		owed []owed
-		kept []*wakepace.Place
-	}
+	var queues [2][]owed
 	for _, l := range launches {
 		c := l.m.View().Claim
 		charging := l.death && c.PendingCause != supervise.CauseDied
 		if !supervise.PacedLaunch(deps, &c) || supervise.LaunchHeldForFailures(deps, &c, charging) {
-			if l.place != nil {
-				l.place.Leave()
-			}
-			l.place = nil
 			continue
 		}
 		queue := supervise.WakeQueue(&c)
-		if l.place != nil {
-			if _, out := l.place.Let(); out {
-				if l.release == releaseRefused {
-					continue
-				}
-			} else {
-				if queue == wakepace.First {
-					l.place.Mark()
-				}
-				queue = l.place.Queue()
-				queues[queue].kept = append(queues[queue].kept, l.place)
-			}
-			l.place = nil
-		}
-		queues[queue].owed = append(queues[queue].owed, owed{launch: l, since: owedSince(c)})
+		queues[queue] = append(queues[queue], owed{launch: l, since: owedSince(c)})
 	}
 	for _, queue := range []wakepace.Queue{wakepace.First, wakepace.Second} {
-		pool, waiting := queues[queue].kept, queues[queue].owed
-		slices.SortStableFunc(pool, func(a, b *wakepace.Place) int {
-			switch {
-			case a.Before(b):
-				return -1
-			case b.Before(a):
-				return 1
-			}
-			return 0
-		})
+		waiting := queues[queue]
 		slices.SortStableFunc(waiting, func(a, b owed) int {
 			return cmp.Or(compareOwed(a.since, b.since), cmp.Compare(a.launch.token, b.launch.token))
 		})
-		next := 0
 		for _, w := range waiting {
-			var place *wakepace.Place
-			if place, next = handPlace(pool, next); place == nil {
-				place = deps.WakePace.Pacer.Join(queue)
-			}
-			w.launch.place = place
+			w.launch.place = deps.WakePace.Pacer.Join(queue)
 		}
 	}
-}
-
-func handPlace(pool []*wakepace.Place, next int) (*wakepace.Place, int) {
-	for ; next < len(pool); next++ {
-		place := pool[next]
-		if _, out := place.Let(); !out {
-			return place, next + 1
-		}
-	}
-	return nil, next
 }
 
 func owedSince(c supervise.Claim) time.Time {
@@ -232,7 +172,7 @@ func (s *supervision) relaunchUnfinished(tokens, deaths []claim.Token, reconcile
 	go func() {
 		defer s.wg.Done()
 		relaunching := pg.Worker(s.supervisor.ctx, pg.ClassSupervise)
-		waiting := waitingLaunches(tokens)
+		waiting := tokens
 		if reconciled {
 			waiting = s.launchUnfinished(relaunching, waiting, deaths...)
 		} else if len(deaths) > 0 {

@@ -33,10 +33,11 @@ func acceptingRoot(t *testing.T, pool *pgxpool.Pool, key string) {
 
 func oweMemberStart(t *testing.T, pool *pgxpool.Pool, root, key string, stands phase.Phase) {
 	t.Helper()
+	role, task := recordtest.LineRole(stands), "Continue "+key+"."
 	inTx(t, pool, func(tx pgx.Tx) {
+		entry := raiseOwedEntry(t, tx, key, role, 1, task)
 		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), key, record.SuperviseRequest{Op: "start",
-			Tree: root, Role: recordtest.LineRole(stands), Generation: 1, Phase: stands, Task: "Continue " + key + ".",
-			Entry: 1}, fixedNow); err != nil {
+			Tree: root, Role: role, Generation: 1, Phase: stands, Task: task, Entry: entry}, fixedNow); err != nil {
 			t.Fatalf("owe %s a start: %v", key, err)
 		}
 	})

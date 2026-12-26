@@ -46,7 +46,7 @@ func (r *priorityWakeRig) bootOwing(owed ...owedWork) []supervise.Claim {
 		r.t.Fatal(err)
 	}
 	s := supervision{supervisor: r.sup, log: quietLogger()}
-	if refused := s.launchUnfinished(r.t.Context(), waitingLaunches(unfinished), recordedDeaths(claims)...); len(refused) != 0 {
+	if refused := s.launchUnfinished(r.t.Context(), unfinished, recordedDeaths(claims)...); len(refused) != 0 {
 		r.t.Fatalf("boot relaunches refused: %v", refused)
 	}
 	return claims

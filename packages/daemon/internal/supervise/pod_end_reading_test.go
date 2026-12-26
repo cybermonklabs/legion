@@ -497,7 +497,7 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			sent := len(h.prompts())
 			if tc.held {
 				h.wantState(StateQueued)
-				h.must(RequestSpawn{Claim: h.token, Exempt: true})
+				h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 				h.reach(StateReady)
 			} else {
 				h.relaunched()

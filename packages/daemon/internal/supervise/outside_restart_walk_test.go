@@ -598,7 +598,7 @@ func (w *outsideWalk) relaunch() {
 	}
 	if h.claim().State == StateQueued {
 		w.step("the operator's start", func() error {
-			return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
+			return h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 		})
 		if h.m.View().WakeWaiting != nil {
 			w.step("the resumed launch's turn", func() error { h.advanceToTurn(h.m); return nil })

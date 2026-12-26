@@ -212,6 +212,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 					now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 				row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
 					Generation: 1, Phase: phase.Testing, Task: "Test it.", FreshSession: true}, clock)
+				row.ID = 1
 				err := runner.execute(context.Background(), row)
 				var refused *supervise.RefusedError
 				if !errors.As(err, &refused) {

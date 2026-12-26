@@ -85,11 +85,15 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 	st := outboxTreeStore(t, pool, issues[0].Tree)
 	rt := fake.NewRuntime()
 	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
+	answers := &workflowRuntime{pool: pool, records: records}
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-		RootHears:            (&workflowRuntime{pool: pool, records: records}).rootHears,
-		RetroWakeHolds:       (&workflowRuntime{pool: pool, records: records}).retroWakeHolds,
-		RetroAfterCloseHolds: (&workflowRuntime{pool: pool, records: records}).retroAfterCloseHolds,
+		RootHears:            answers.rootHears,
+		LookHolds:            answers.lookHolds,
+		RetroWakeHolds:       answers.retroWakeHolds,
+		RetroAfterCloseHolds: answers.retroAfterCloseHolds,
+		SpecialStartHolds:    answers.specialStartHolds,
+		LeftWorkflow:         record.OutOfWorkflow,
 		Limits:               supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:             supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:       24,
@@ -875,7 +879,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := plannerMachine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
+	if err := plannerMachine.Handle(ctx, supervise.RequestSpawn{Claim: planner, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
 	generation := plannerMachine.Claim().Generation
@@ -985,7 +989,7 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 			}},
 		{name: "queued behind a turn of the agent's own", free: supervise.StateIdle,
 			before: func(r *retroOutboxRig, machine *supervise.Machine, token claim.Token, conn *fake.Conn) {
-				if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+				if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch()}); err != nil {
 					r.t.Fatalf("resume %s: %v", token, err)
 				}
 				readyUp(r.ctx, r.t, machine, token)
@@ -1284,7 +1288,7 @@ const retroPhaseEntry = 5
 
 func (w *retroWindow) resume() {
 	w.t.Helper()
-	if err := w.machine.Handle(w.r.ctx, supervise.RequestSpawn{Claim: w.token}); err != nil {
+	if err := w.machine.Handle(w.r.ctx, supervise.RequestSpawn{Claim: w.token, From: supervise.AutomaticLaunch()}); err != nil {
 		w.t.Fatalf("resume %s: %v", w.token, err)
 	}
 }

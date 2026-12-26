@@ -257,7 +257,7 @@ func fenced(ev Event, c Claim) Event {
 	case RoundHoldReleased:
 		return RoundHoldReleased{Claim: c.Token, Hold: PodReplacementHold{Incarnation: "an-incarnation", Operation: "an-operation", PodUID: "pod-uid"}}
 	case RequestSpawn:
-		return RequestSpawn{Claim: c.Token}
+		return RequestSpawn{Claim: c.Token, From: AutomaticLaunch()}
 	case RequestSpawnRetire:
 		return RequestSpawnRetire{Claim: c.Token}
 	case RequestRegister:
@@ -271,7 +271,7 @@ func fenced(ev Event, c Claim) Event {
 	case RequestStop:
 		return RequestStop{Claim: c.Token, By: AskedByOperator}
 	case RequestRetry:
-		return RequestRetry{Claim: c.Token}
+		return RequestRetry{Claim: c.Token, From: AskedLaunch()}
 	case RequestAskedRetry:
 		return RequestAskedRetry{Claim: c.Token, By: AskedByOperator}
 	case RequestDeliver:
@@ -370,7 +370,7 @@ func TestARowCannotMoveTheClaimOutsideTheStatesItNames(t *testing.T) {
 		return nil
 	}}
 
-	err := h.handle(RequestSpawn{Claim: testToken})
+	err := h.handle(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 	if !errors.Is(err, errOutsideRow) || !strings.Contains(err.Error(), "a rogue row") {
 		t.Fatalf("a row that moved the claim to working, outside [launching], returned %v, want errOutsideRow naming the row", err)
 	}
@@ -381,7 +381,7 @@ func TestAnEventForAnotherClaimIsAnError(t *testing.T) {
 	h := newHarness(t)
 	other := claim.Token("legion-LEGION-209-tester")
 	for _, ev := range []Event{
-		RequestSpawn{Claim: other},
+		RequestSpawn{Claim: other, From: AutomaticLaunch()},
 		StreamHello{Claim: other, Generation: 1},
 		RuntimeObservation{Observation: runtime.Observation{Locator: runtime.Locator{Claim: other}}},
 	} {

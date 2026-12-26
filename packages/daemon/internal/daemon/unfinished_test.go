@@ -32,6 +32,7 @@ func putUnfinished(t *testing.T, cfg config.Config, issue string, role claim.Rol
 	putClaim(t, cfg, supervise.Claim{
 		Token: token, Project: project, Tree: "LEGION-1", Issue: issue, Role: role,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken(bootToken),
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 	})
 	writePrompt(t, cfg, token)
 	return token, bootToken
@@ -284,13 +285,14 @@ func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, err
 func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocksOutTheNext(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	cfg.ProbeInterval = refusedWriteWindow
 	token, oldBootToken := putUnfinished(t, cfg, "LEGION-3", claim.RolePlanner)
 	letRelease := refuseRelease(t, cfg, token)
 	rt := &stopsEarlierRuntime{Runtime: fake.NewRuntime(), earlier: map[claim.Token]net.Conn{}}
 	var record built
 	o := fakeRuntime(rt, &record)
 	o.orphanSweep = 20 * time.Millisecond
+	clock := relaunchClock()
+	o.clock = clock
 	d := startDaemon(t, cfg, o)
 
 	old := dialShim(t, record.address, oldBootToken)
@@ -308,8 +310,11 @@ func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocks
 	rt.earlier[token] = old.conn
 	rt.mu.Unlock()
 
+	testwait.Eventually(t, "the machine rebuilt over the refused release to arm its relaunch", func() bool {
+		return clock.liveOfKind(supervise.TimerRelaunch) > 0
+	})
 	letRelease()
-	testwait.Eventually(t, "the claim to relaunch once the store takes its release", func() bool {
+	relaunch(t, clock, cfg.ProbeInterval, "the claim to relaunch once the store takes its release", func() bool {
 		c := d.claim(token)
 		return claimHeldIn(c, supervise.StateLaunching, nil) && c.Locator != nil
 	})

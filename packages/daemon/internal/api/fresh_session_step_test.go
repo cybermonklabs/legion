@@ -92,7 +92,7 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 			if err != nil {
 				t.Fatalf("create key a's claim: %v", err)
 			}
-			if err := m.Handle(ctx, supervise.RequestSpawn{Claim: keyed}); err != nil {
+			if err := m.Handle(ctx, supervise.RequestSpawn{Claim: keyed, From: supervise.AutomaticLaunch()}); err != nil {
 				t.Fatalf("spawn key a's agent: %v", err)
 			}
 			h.ready(keyed, "ses_keyed", m.Claim().Generation)
@@ -223,7 +223,7 @@ func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 				if err != nil {
 					t.Fatalf("create %s: %v", token, err)
 				}
-				if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+				if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 					t.Fatalf("spawn %s: %v", token, err)
 				}
 				h.ready(token, "ses_"+string(token), m.Claim().Generation)

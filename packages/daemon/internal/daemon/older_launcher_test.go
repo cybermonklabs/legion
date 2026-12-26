@@ -661,7 +661,7 @@ func (r *olderLauncherRig) spawnAfterBoot() error {
 			r.t.Fatal(err)
 		}
 	}
-	return r.handle(supervise.RequestSpawn{Claim: r.token})
+	return r.handle(supervise.RequestSpawn{Claim: r.token, From: supervise.AutomaticLaunch()})
 }
 
 func TestAnOlderLauncherResumesTheSessionByItsIDWithTheRecreatedSentence(t *testing.T) {
@@ -843,7 +843,7 @@ func TestAForgetADaemonStopCutShortIsToldOnce(t *testing.T) {
 		t.Fatalf("release the claim's unfinished launch: %v", err)
 	}
 	from := len(r.rt.Calls())
-	r.must(supervise.RequestSpawn{Claim: r.token})
+	r.must(supervise.RequestSpawn{Claim: r.token, From: supervise.AutomaticLaunch()})
 
 	starts := r.starts(from)
 	if len(starts) != 2 || !resumedByID(starts[0]) || starts[1].Method != "Spawn" {

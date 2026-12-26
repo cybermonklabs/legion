@@ -527,6 +527,7 @@ type SpawnSpec struct {
 	MergedHeads       []string
 	PlanRole          bool
 	PhaseCommits      PhaseCommits
+	Admit             func(context.Context) error
 }
 
 type PhaseCommits struct {

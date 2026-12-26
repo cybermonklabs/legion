@@ -51,8 +51,9 @@ type wake struct {
 	dueAtJoin     time.Time
 	kind          WakeKind
 	state         ClaimState
-	run           func(context.Context) error
-	again         func(context.Context) error
+	from          LaunchFrom
+	run           wakeLaunch
+	again         wakeLaunch
 	pluginMark    *pluginIntent
 	pause         int64
 	deathRelaunch bool
@@ -62,20 +63,29 @@ type wake struct {
 	park          *podHold
 }
 
-func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepace.Place, run, again func(context.Context) error) error {
+type wakeLaunch func(context.Context, LaunchFrom) error
+
+func (run wakeLaunch) bind(from LaunchFrom) func(context.Context) error {
+	if run == nil {
+		return nil
+	}
+	return func(ctx context.Context) error { return run(ctx, from) }
+}
+
+func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepace.Place, from LaunchFrom, run, again wakeLaunch) error {
 	if m.claim.OwedStartSince().IsZero() ||
 		(!m.launchMet() && !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero()) {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = m.deps.Clock.Now(), m.claim.Generation
 	}
 	kind := m.pluginRelaunch.waitsUnder()
 	if pause, holds := m.pauseHolds(); holds {
-		return m.pauseGate(ctx, &wake{joined: m.deps.Clock.Now(), kind: kind, state: m.claim.State, run: run, again: again,
-			pluginMark: m.takePluginRelaunch()}, pause)
+		return m.pauseGate(ctx, &wake{joined: m.deps.Clock.Now(), kind: kind, state: m.claim.State, from: from,
+			run: run, again: again, pluginMark: m.takePluginRelaunch()}, pause)
 	}
 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
 	if exempt || !gatePaces(&m.deps, controller) {
 		m.wakeRan(kind, false, 0, m.spendKeptPlace(), nil)
-		return run(ctx)
+		return run(ctx, from)
 	}
 	now := m.deps.Clock.Now()
 	place := m.placeFor(carried, now)
@@ -83,15 +93,15 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 		m.endKeptPlace()
 		if !place.Joined().Waited {
 			m.wakeRan(kind, true, let.At.Sub(let.JoinedAt), let, nil)
-			return run(ctx)
+			return run(ctx, from)
 		}
 		ran := &wake{place: place, joined: let.JoinedAt, kind: kind}
 		m.wakeQueued(ran, "the wake gate parked this launch, and its turn came before the gate bound it")
 		m.wakeRan(kind, true, m.deps.Clock.Now().Sub(ran.joined), let, ran)
-		return run(ctx)
+		return run(ctx, from)
 	}
-	waiting := &wake{place: place, joined: place.JoinedAt(), kind: kind, state: m.claim.State, paid: true, run: run, again: again,
-		pluginMark: m.takePluginRelaunch()}
+	waiting := &wake{place: place, joined: place.JoinedAt(), kind: kind, state: m.claim.State, paid: true,
+		from: from, run: run, again: again, pluginMark: m.takePluginRelaunch()}
 	m.wakeQueued(waiting, "the wake gate parked this launch")
 	return m.waitOnMachine(ctx, waiting)
 }
@@ -195,7 +205,7 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 			m.disarm(kind)
 		}
 	} else {
-		m.claim.State = StateLaunching
+		m.claim.State, m.claim.LaunchFrom = StateLaunching, waiting.from
 	}
 	return m.persist(ctx)
 }
@@ -250,11 +260,16 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		}
 		return nil
 	}
+	from := waiting.from
+	if m.claim.Locator == nil {
+		from = m.claim.LaunchFrom
+	}
+	again := m.retryHolding(waiting.pluginMark, waiting.again.bind(from))
 	if StartsProcess(waiting.kind) {
 		if err := m.checkLaunch(ctx); err != nil {
 			m.dropLoggedWake(waiting, wakeDropCause(err.Error()))
 			m.watchAgain()
-			return m.relaunchRefused(ctx, m.retryHolding(waiting.pluginMark, waiting.again), err)
+			return m.relaunchRefused(ctx, from, again, err)
 		}
 		if m.claim.Locator != nil {
 			if err := m.interrupted(ctx, "the process this launch replaces is let go now that its turn has come", ordinaryEnd); err != nil {
@@ -265,12 +280,12 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 			}
 		}
 	}
-	if !waiting.asked && !m.claim.ProcessEndedAt().IsZero() {
+	if !waiting.asked && from != AskedLaunch() && !m.claim.ProcessEndedAt().IsZero() {
 		if ended, err := m.endWhileChildrenWait(ctx); ended {
 			return err
 		}
 	}
-	if left, err := m.startLeftWhileParked(ctx, m.retryHolding(waiting.pluginMark, waiting.again)); left {
+	if left, err := m.startLeftWhileParked(ctx, from, again); left {
 		return err
 	}
 	m.holdPluginRelaunch(waiting.pluginMark)
@@ -280,7 +295,7 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		}
 		m.wakeRan(waiting.kind, paced, m.deps.Clock.Now().Sub(waiting.joined), let, waiting)
 	}
-	return waiting.run(ctx)
+	return waiting.run(ctx, from)
 }
 
 func (m *Machine) retryHolding(intent *pluginIntent, again func(context.Context) error) func(context.Context) error {
@@ -455,7 +470,9 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 	m.log.Info("supervise: an operator's retry reached a claim whose paced launch waits over no process; that launch runs now",
 		"kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	dropped.leave()
-	m.claim.State, m.claim.Start, dropped.asked = StateLaunching, StartWork{MinPluginContract: m.claim.Start.MinPluginContract}, true
+	from := AskedLaunch()
+	dropped.asked = true
+	m.claim.State, m.claim.Start, m.claim.LaunchFrom = StateLaunching, StartWork{MinPluginContract: m.claim.Start.MinPluginContract}, from
 	return true, m.runWake(ctx, dropped, false)
 }
 

@@ -695,6 +695,7 @@ func TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook(t *testing.T) 
 			const own = "Review the change. Issue: LEGION-600. Phase: reviewing."
 			row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer,
 				Generation: 1, Phase: phase.Reviewing, Entry: 1, Task: own}, time.Now())
+			row.ID = 1
 
 			if err := r.runner.execute(r.ctx, row); err != nil {
 				t.Fatalf("run the reviewer's start: %v", err)

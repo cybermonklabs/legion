@@ -66,6 +66,12 @@ func launchedClaim(t *testing.T, sup *supervisor, tree, issue string, role claim
 
 func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role claim.Role, session string, token claim.Token) *supervise.Machine {
 	t.Helper()
+	return launchedClaimFrom(t, sup, supervise.AutomaticLaunch(), tree, issue, role, session, token)
+}
+
+func launchedClaimFrom(t *testing.T, sup *supervisor, from supervise.LaunchFrom, tree, issue string, role claim.Role, session string,
+	token claim.Token) *supervise.Machine {
+	t.Helper()
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
 	})
@@ -73,7 +79,7 @@ func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role cla
 		t.Fatalf("create %s: %v", token, err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token, From: from}); err != nil {
 		t.Fatalf("spawn %s: %v", token, err)
 	}
 	readyClaimAs(t, sup, token, role, session)

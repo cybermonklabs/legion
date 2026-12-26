@@ -23,7 +23,7 @@ func TestABootGivesNoPlaceToAnUnfinishedLaunchHeldForItsFailedLaunches(t *testin
 		claims[1].LaunchFailureTimes = []time.Time{now.Add(-20 * time.Minute), now.Add(-10 * time.Minute)}
 	})
 
-	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims))); len(refused) != 0 {
+	if refused := r.s.launchUnfinished(context.Background(), unfinishedOf(r.claims)); len(refused) != 0 {
 		t.Fatalf("the relaunch refused %v", refused)
 	}
 
@@ -39,7 +39,7 @@ func TestABootGivesNoPlaceToARecordedDeathWhoseChargeFillsTheHour(t *testing.T) 
 	r := newBootRig(t, 1, &outboxClaimStore{}, death)
 	dead := 1
 
-	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims[:1])), r.claims[dead].Token); len(refused) != 0 {
+	if refused := r.s.launchUnfinished(context.Background(), unfinishedOf(r.claims[:1]), r.claims[dead].Token); len(refused) != 0 {
 		t.Fatalf("the relaunch refused %v", refused)
 	}
 

@@ -105,7 +105,7 @@ func TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt(t *testing.T) {
 			h.start(c)
 			storeDown := fmt.Errorf("resume %s: %w: dial tcp: connection refused", testToken, runtime.ErrSessionStore)
 			h.rt.OnResume = func(context.Context) error { return storeDown }
-			if err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase}); !errors.Is(err, runtime.ErrSessionStore) {
+			if err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(1)}); !errors.Is(err, runtime.ErrSessionStore) {
 				t.Fatalf("control: the start's resume answered %v, want the store's refusal", err)
 			}
 			h.must(RequestDeliver{Claim: testToken, Task: endTaskText, Phase: startOfPhase.Phase, Generation: startOfPhase.Generation})

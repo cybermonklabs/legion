@@ -83,7 +83,7 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 	refused := fake.SpawnResult{Err: refusal}
 	rt.ScriptSpawn(refused, refused)
 
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err == nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err == nil {
 		t.Fatalf("the starts the leak check refused answered no error")
 	}
 	if got := machine.Claim().State; got != supervise.StateFailed {

@@ -390,7 +390,7 @@ func failedReviewerOn(t *testing.T, h *harness, tree, issue string, refusal erro
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
-	_ = m.Handle(h.ctx, supervise.RequestSpawn{Claim: token})
+	_ = m.Handle(h.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 	if c := m.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 3 || !strings.HasSuffix(c.Failure, refusal.Error()) {
 		t.Fatalf("setup: the reviewer is %s counting the failed launches %v, failed %q; want failed with the harness's limit of three on %q",
 			c.State, c.LaunchFailureTimes, c.Failure, refusal)

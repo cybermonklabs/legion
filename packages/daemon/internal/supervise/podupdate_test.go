@@ -1092,7 +1092,7 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 
 			if tc.suspend {
 				h.wantPrompts(sent + 1)
-				h.must(RequestSpawn{Claim: h.token, Exempt: true})
+				h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 				h.relaunched()
 			}
 

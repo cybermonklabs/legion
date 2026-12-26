@@ -634,7 +634,9 @@ func TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce(t *test
 		}},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
-	if err := runner.execute(ctx, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: 1}, time.Now())); err != nil {
+	first := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: 1}, time.Now())
+	first.ID = nextOutboxID(t, pool)
+	if err := runner.execute(ctx, first); err != nil {
 		t.Fatalf("start the architect: %v", err)
 	}
 	token, err := claim.NewToken("legion", root.Key, claim.RoleArchitect)
@@ -676,6 +678,7 @@ func TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce(t *test
 		t.Fatalf("the start task = %q naming %#v, want it to name %s", task, kept, answer.Ref)
 	}
 	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: 2, Task: task, Kept: kept}, time.Now())
+	start.ID = nextOutboxID(t, pool)
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start the running architect for generation 2: %v", err)
 	}

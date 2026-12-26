@@ -20,6 +20,7 @@ func TestASpawnOfAReleasedLaunchForAnotherAgentLeavesItsSessionBehind(t *testing
 			h := newBareHarness(t)
 			uncertain := queuedClaim()
 			uncertain.State, uncertain.Generation = StateLaunching, 1
+			uncertain.LaunchFrom = AutomaticLaunch()
 			uncertain.Session, uncertain.SessionFile, uncertain.SessionAgent = session, sessionFile, stepAgentA
 			if _, err := h.store.PutClaim(h.ctx, uncertain); err != nil {
 				t.Fatal(err)
@@ -34,7 +35,7 @@ func TestASpawnOfAReleasedLaunchForAnotherAgentLeavesItsSessionBehind(t *testing
 
 			resumes, spawns := h.startsSoFar()
 
-			h.must(RequestSpawn{Claim: h.token, Start: StartWork{Agent: tc.agent}})
+			h.must(RequestSpawn{Claim: h.token, From: WorkflowLaunch(1), Start: StartWork{Agent: tc.agent}})
 
 			got := h.claim()
 			if tc.fresh {

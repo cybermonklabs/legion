@@ -26,6 +26,7 @@ func TestTheMergersStartWaitsWhileItsMembersChangeSetIsUnrecorded(t *testing.T) 
 	const own = "Merge it."
 	row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleMerger,
 		Generation: 1, Phase: phase.Merging, Entry: 1, Task: own}, time.Now())
+	row.ID = 1
 
 	if err := r.runner.execute(r.ctx, row); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the merger's start with its news unrecorded = %v, want it held (wait.ErrWaiting)", err)
@@ -64,6 +65,7 @@ func TestThreeFailedHistoryReadsRecordTheHistoryUnreadWithNoVersionAndReleaseThe
 	const own = "Merge it."
 	row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleMerger,
 		Generation: 1, Phase: phase.Merging, Entry: 1, Task: own}, time.Now())
+	row.ID = 1
 	question := record.DesignHistoryQuestion{ArtifactID: reconcileDoc, To: 5}
 
 	for attempts := range designChangesAttempts - 1 {
@@ -170,6 +172,7 @@ func TestAPendingReconcileHoldsTheMergerOffAnUnreadHistoryUntilItReadsItAgain(t 
 	const own = "Merge it."
 	start := record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Entry: 1, Task: own}
 	row := mustOutboxRow(t, reconcileRoot, start, time.Now())
+	row.ID = 1
 
 	r.queueReconcile(designChangesAttempts - 1)
 	if err := r.runner.RunOnce(r.ctx); err != nil {
@@ -262,8 +265,10 @@ func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T
 				_ = r.reconcile(attempts)
 			}
 			const own = "Merge it."
-			if err := r.runner.execute(r.ctx, mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
-				Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Entry: 1, Task: own}, time.Now())); err != nil {
+			row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
+				Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Entry: 1, Task: own}, time.Now())
+			row.ID = 1
+			if err := r.runner.execute(r.ctx, row); err != nil {
 				t.Fatalf("the merger's start on the unread history = %v, want it released", err)
 			}
 			released, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))

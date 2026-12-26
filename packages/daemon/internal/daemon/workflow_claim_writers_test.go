@@ -69,7 +69,7 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil {
+		if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch(), Exempt: true}); err != nil {
 			t.Fatal(err)
 		}
 		readyClaimAs(t, sup, token, role, "ses-"+string(token))

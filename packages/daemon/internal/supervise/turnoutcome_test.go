@@ -250,7 +250,9 @@ func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 		}
 	}
 	byWorkflow := func(fresh bool) func(claim.Token) Event {
-		return func(token claim.Token) Event { return RequestRetry{Claim: token, FreshSession: fresh} }
+		return func(token claim.Token) Event {
+			return RequestRetry{Claim: token, From: WorkflowLaunch(1), FreshSession: fresh}
+		}
 	}
 	byOperator := func(fresh bool) func(claim.Token) Event {
 		return func(token claim.Token) Event {

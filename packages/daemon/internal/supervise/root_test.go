@@ -68,7 +68,7 @@ func TestARootClaimsExitReleasesItAndKeepsItsSession(t *testing.T) {
 				t.Errorf("stored %+v, want the release persisted", stored)
 			}
 
-			h.must(RequestSpawn{Claim: rootToken, Exempt: true})
+			h.must(RequestSpawn{Claim: rootToken, From: AskedLaunch(), Exempt: true})
 			if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != loc || resume.Spec.ResumeSessionFile != sessionFile {
 				t.Errorf("resumed %+v waiting out %+v, want the session after the released incarnation", resume.Spec, resume.Previous)
 			}
@@ -93,7 +93,7 @@ func TestARootExitWhoseReleaseFailsStillEndsIt(t *testing.T) {
 		t.Errorf("logged %v, want the failed release named once", lines)
 	}
 	h.rt.FailRelease(nil)
-	h.must(RequestSpawn{Claim: rootToken, Exempt: true})
+	h.must(RequestSpawn{Claim: rootToken, From: AskedLaunch(), Exempt: true})
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != loc {
 		t.Errorf("resumed waiting out %+v, want the exited process %+v", resume.Previous, loc)
 	}
@@ -141,13 +141,13 @@ func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *
 	h.wantState(StateQueued)
 	still := errors.New("previous incarnation still running")
 	h.rt.ScriptResume(fake.SpawnResult{Err: still}, fake.SpawnResult{Err: still}, fake.SpawnResult{Err: still})
-	if err := h.handle(RequestSpawn{Claim: rootToken, Exempt: true}); !errors.Is(err, still) {
+	if err := h.handle(RequestSpawn{Claim: rootToken, From: AskedLaunch(), Exempt: true}); !errors.Is(err, still) {
 		t.Fatalf("resume returned %v, want the runtime's refusal", err)
 	}
 	h.wantState(StateFailed)
 	h.advance(time.Hour)
 
-	h.must(RequestRetry{Claim: rootToken})
+	h.must(RequestRetry{Claim: rootToken, From: AskedLaunch()})
 
 	resumes := h.wantCalls("Resume", 4)
 	for i, resume := range resumes {
@@ -209,7 +209,7 @@ func TestARegisteredRootCanBeSuspendedAndResumed(t *testing.T) {
 		t.Errorf("stored %+v, want it suspended with its capability revoked and its session kept", stored)
 	}
 
-	h.must(RequestSpawn{Claim: rootToken, Exempt: true})
+	h.must(RequestSpawn{Claim: rootToken, From: AskedLaunch(), Exempt: true})
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Spec.ResumeSessionFile != sessionFile || resume.Previous == nil || *resume.Previous != loc {
 		t.Errorf("resumed %+v, want the recorded session after the suspended process", resume)
 	}

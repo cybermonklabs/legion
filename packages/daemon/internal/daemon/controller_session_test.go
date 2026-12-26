@@ -82,6 +82,34 @@ func keepOnce(t *testing.T, k *controllerKeeper) {
 	}
 }
 
+func TestTheControllerKeeperRetriesWithAutomaticLaunchOrigin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	st := &observedRetryStore{outboxClaimStore: sup.deps.Store.(*outboxClaimStore)}
+	sup.deps.Store = st
+	token := claim.ControllerToken("legion")
+	m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
+		State: supervise.StateFailed, Generation: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := newControllerKeeper(ctx, sup, "legion", time.Minute, 0, quietLogger())
+	now := time.Now()
+	k.now = func() time.Time { return now }
+	keepOnce(t, k)
+	wantUntouched(t, sup, rt, supervise.StateFailed, "")
+	now = now.Add(time.Minute)
+	keepOnce(t, k)
+	if c := m.Claim(); len(rt.CallsOf("Spawn")) != 1 || c.State != supervise.StateLaunching || c.Locator == nil {
+		t.Fatalf("the keeper's retry started %d processes and left the claim %s with locator %v; want one launched process",
+			len(rt.CallsOf("Spawn")), c.State, c.Locator)
+	}
+	if len(st.atGate) != 1 || st.atGate[0].LaunchFrom != (supervise.LaunchFrom{Origin: "automatic"}) {
+		t.Fatalf("the launch gate read %+v; want one automatic, rowless controller launch", st.atGate)
+	}
+}
+
 func wantUntouched(t *testing.T, sup *supervisor, rt *fake.Runtime, state supervise.ClaimState, session string) {
 	t.Helper()
 	for _, method := range []string{"Stop", "Spawn", "Resume"} {

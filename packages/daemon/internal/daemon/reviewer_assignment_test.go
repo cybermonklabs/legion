@@ -177,7 +177,7 @@ func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 	t.Parallel()
 	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedHead))
 
-	rig.handle(supervise.RequestSpawn{Claim: rig.token})
+	rig.handle(supervise.RequestSpawn{Claim: rig.token, From: supervise.AutomaticLaunch()})
 	if got := rig.machine.Claim(); got.State != supervise.StateFailed || !strings.Contains(got.LastStartFailure, "no pull request is recorded for CAPTURE-1") {
 		t.Fatalf("the reviewer with nothing to review is %s, last refused %q; want failed on the refusal of its launch", got.State, got.LastStartFailure)
 	}
@@ -278,7 +278,7 @@ func TestAnAssignedReviewerWhosePullRequestMovedFailsAtOnce(t *testing.T) {
 	t.Parallel()
 	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedMovedHead))
 	rig.assign(42, assignedHead)
-	rig.handle(supervise.RequestSpawn{Claim: rig.token})
+	rig.handle(supervise.RequestSpawn{Claim: rig.token, From: supervise.AutomaticLaunch()})
 	got := rig.machine.Claim()
 	if got.State != supervise.StateFailed {
 		t.Fatalf("the reviewer is %s, last refused %q; want failed once its launch budget ran out", got.State, got.LastStartFailure)
@@ -301,7 +301,7 @@ func TestAnAssignedReviewerWhosePullRequestMovedFailsAtOnce(t *testing.T) {
 	if _, err := rig.machine.PrepareAskedRetry(context.Background(), "legion-CAPTURE-1-architect", false); err != nil {
 		t.Fatalf("forget the reviewer's failed launches: %v", err)
 	}
-	rig.handle(supervise.RequestRetry{Claim: rig.token})
+	rig.handle(supervise.RequestRetry{Claim: rig.token, From: supervise.AskedLaunch()})
 	if spawns := rig.rt.CallsOf("Spawn"); len(spawns) != 1 || spawns[0].Spec.ReviewHead != assignedMovedHead {
 		t.Fatalf("the retry after the new assignment launched %+v, want once at %s", spawns, assignedMovedHead)
 	}

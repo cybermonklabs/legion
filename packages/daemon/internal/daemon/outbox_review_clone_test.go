@@ -153,7 +153,7 @@ func TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires(t *testing.T) {
 			t.Fatal(err)
 		}
 		machines = append(machines, machine)
-		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -595,6 +595,70 @@ func TestAReadOnlyTransactionReadsNoID(t *testing.T) {
 	}
 }
 
+type countedBegins struct {
+	pool  TxPool
+	begun atomic.Int32
+}
+
+func (p *countedBegins) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	p.begun.Add(1)
+	return p.pool.BeginTx(ctx, options)
+}
+
+// A read-only TransactWith or ReadOnly on a context that carries a read transaction (WithReadTx)
+// reads in that transaction and begins none, and any other request on that context begins its own:
+// a write, and a read that asks for another isolation.
+//
+// The negative control is TransactWith ignoring the carried transaction, under which each read
+// begins a transaction of its own and reads another transaction's time.
+func TestAReadOnTheContextOfAReadTransactionReadsInIt(t *testing.T) {
+	t.Parallel()
+	rig := newCommitRig(t)
+	ctx := context.Background()
+	held, err := rig.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin the read transaction: %v", err)
+	}
+	defer func() { _ = held.Rollback(ctx) }()
+	readAt := func(ctx context.Context, tx pgx.Tx) (time.Time, error) {
+		var at time.Time
+		err := tx.QueryRow(ctx, "select now()").Scan(&at)
+		return at, err
+	}
+	heldAt, err := readAt(ctx, held)
+	if err != nil {
+		t.Fatalf("read the read transaction's time: %v", err)
+	}
+	carrying := WithReadTx(ctx, held)
+	counted := &countedBegins{pool: rig.pool}
+	var read time.Time
+	if err := TransactWith(carrying, counted, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		read, err = readAt(ctx, tx)
+		return err
+	}); err != nil {
+		t.Fatalf("the read-only TransactWith on the carrying context = %v", err)
+	}
+	through, err := ReadOnly(carrying, counted, "read the time", readAt)
+	if err != nil {
+		t.Fatalf("the ReadOnly on the carrying context = %v", err)
+	}
+	if got := counted.begun.Load(); got != 0 || !read.Equal(heldAt) || !through.Equal(heldAt) {
+		t.Fatalf("the reads on the carrying context began %d transactions and read the times %s and %s; want none begun and the read transaction's %s",
+			got, read, through, heldAt)
+	}
+	for _, other := range []pgx.TxOptions{{}, {AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}} {
+		if err := TransactWith(carrying, counted, other, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := readAt(ctx, tx)
+			return err
+		}); err != nil {
+			t.Fatalf("the request with options %+v on the carrying context = %v", other, err)
+		}
+	}
+	if got := counted.begun.Load(); got != 2 {
+		t.Fatalf("the write and the repeatable read on the carrying context began %d transactions, want one each", got)
+	}
+}
+
 func TestAReadOnlyTransactionRefusesEveryWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

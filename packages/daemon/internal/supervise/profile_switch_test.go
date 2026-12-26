@@ -77,7 +77,7 @@ var (
 		raise: func(r *profileRig) {
 			r.restart()
 			r.must(RequestDeliver{Claim: r.token, Task: proofTask})
-			r.must(RequestSpawn{Claim: r.token})
+			r.must(RequestSpawn{Claim: r.token, From: AutomaticLaunch()})
 		},
 	}
 )
@@ -244,7 +244,7 @@ func TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession(t *tes
 	r.store.fail("HoldSessions", errors.New("connection refused"))
 	from := len(r.rt.Calls())
 
-	if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, errHoldUnanswered) {
+	if err := r.handle(RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true}); !errors.Is(err, errHoldUnanswered) {
 		t.Fatalf("the resume with the store not answering the hold = %v, want errHoldUnanswered", err)
 	}
 	if starts := r.starts(from); len(starts) != 0 {
@@ -300,7 +300,7 @@ func TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow(t *testing
 				r.store.fail("PutClaim", tc.err)
 				return nil
 			}
-			if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, tc.err) {
+			if err := r.handle(RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true}); !errors.Is(err, tc.err) {
 				t.Fatalf("the locator write = %v, want %v", err, tc.err)
 			}
 			if atSpawn.Session != "" || atSpawn.SessionFile != "" || atSpawn.Abandoned.Session != session ||
@@ -331,7 +331,7 @@ func TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow(t *testing
 				if released, err := r.m.ReleaseUnfinishedLaunch(r.ctx); err != nil || !released {
 					t.Fatalf("release after the crash = %t, %v; want the unfinished launch released", released, err)
 				}
-				r.must(RequestSpawn{Claim: r.token})
+				r.must(RequestSpawn{Claim: r.token, Unfinished: true})
 			}
 			starts := r.starts(from)
 			if len(starts) != 1 || starts[0].Method != "Spawn" {
@@ -372,7 +372,7 @@ func TestAClaudeCodeProfileSwitchWaitsForItsForgetWrite(t *testing.T) {
 			r.deps.Store = store
 			r.restart()
 			from := len(r.rt.Calls())
-			if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, tc.err) {
+			if err := r.handle(RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true}); !errors.Is(err, tc.err) {
 				t.Fatalf("the forget write = %v, want %v", err, tc.err)
 			}
 			if starts := r.starts(from); len(starts) != 0 {
@@ -397,6 +397,128 @@ func TestAClaudeCodeProfileSwitchWaitsForItsForgetWrite(t *testing.T) {
 					stored.Session, stored.SessionFile, stored.LaunchProfile)
 			}
 			r.wantLost(SessionLossProfileChanged)
+		})
+	}
+}
+
+type leavesDuringFreshBuild struct {
+	Specs
+	store   *memStore
+	leaveOn SessionLoss
+}
+
+func (s *leavesDuringFreshBuild) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.Specs.SpawnSpec(ctx, c)
+	if c.SessionLost != "" && c.SessionLost == s.leaveOn {
+		s.store.setIssueStatus(c.Issue, "backlog")
+	}
+	return spec, err
+}
+
+func TestAClaudeCodeProfileSwitchKeepsItsSessionWhenItsIssueLeavesDuringTheFreshBuild(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		leave bool
+	}{
+		{name: "moves to backlog during the fresh build", leave: true},
+		{name: "stays in the workflow"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newProfileRig(t, runtime.BackendClaude, "legacy")
+			deliveredAfterARestart.bring(r)
+			r.store.setIssueStatus(r.claim().Issue, "in_progress")
+			r.profiles.set("rebuilt")
+			var leaveOn SessionLoss
+			if tc.leave {
+				leaveOn = SessionLossProfileChanged
+			}
+			r.deps.Specs = &leavesDuringFreshBuild{Specs: r.profiles, store: r.store, leaveOn: leaveOn}
+			holds := true
+			stepStandsAnswering(&holds, nil)(&r.deps)
+			r.restart()
+			const row = 7
+			if err := r.m.StartedBy(r.ctx, StartRow{ID: row}); err != nil {
+				t.Fatalf("record the workflow start: %v", err)
+			}
+			from := len(r.rt.Calls())
+			err := r.handle(RequestSpawn{Claim: r.token, Start: startOfPhase, From: WorkflowLaunch(row)})
+			built := r.specs.last(t)
+			if built.SessionLost != SessionLossProfileChanged || built.Session != "" || built.SessionFile != "" || built.Abandoned.Session != session {
+				t.Fatalf("fresh build got loss %q, session %q (%s), abandoned %q; want a profile change with the old session absent and marked abandoned",
+					built.SessionLost, built.Session, built.SessionFile, built.Abandoned.Session)
+			}
+			starts := r.starts(from)
+			if !tc.leave {
+				if err != nil || len(starts) != 1 || starts[0].Method != "Spawn" || starts[0].Spec.RoleProfile() != "rebuilt" {
+					t.Fatalf("start over the issue still in the workflow answered %v and made %s; want one fresh Spawn on rebuilt", err, startsText(starts))
+				}
+				return
+			}
+			if !errors.Is(err, ErrStartLeft) || len(starts) != 0 {
+				t.Errorf("start after the backlog move answered %v and made %s; want ErrStartLeft and no Spawn or Resume", err, startsText(starts))
+			}
+			if stored := r.store.load(r.token); stored.State != StateQueued || stored.Locator != nil ||
+				stored.Session != session || stored.SessionFile != sessionFile || stored.Abandoned.Session != "" {
+				t.Errorf("after the refusal the store holds %s with process %v, session %q (%s), abandoned %q; want queued with no process and the old session intact",
+					stored.State, stored.Locator, stored.Session, stored.SessionFile, stored.Abandoned.Session)
+			}
+			r.wantNothingLost()
+		})
+	}
+}
+
+func TestARefusedFreshFallbackKeepsTheOldSession(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		cause     SessionLoss
+		resumeErr error
+	}{
+		{cause: SessionLossClaudeNoFile},
+		{cause: SessionLossGone, resumeErr: runtime.ErrSessionFileMissing},
+		{cause: SessionLossResumeDirectoryUnknown, resumeErr: runtime.ErrResumeDirectoryUnknown},
+	} {
+		t.Run(string(tc.cause), func(t *testing.T) {
+			claim := byIDClaim(StateQueued, 2)
+			if tc.resumeErr != nil {
+				claim.SessionFile = idSessionFile
+			}
+			r := newByIDRig(t, claim, func(h *harness) {
+				specs := Specs(h.specs)
+				if tc.resumeErr == nil {
+					specs = claudeSpecs{h.specs}
+				}
+				h.deps.Specs = &leavesDuringFreshBuild{Specs: specs, store: h.store, leaveOn: tc.cause}
+				holds := true
+				stepStandsAnswering(&holds, nil)(&h.deps)
+			})
+			r.store.setIssueStatus(claim.Issue, "in_progress")
+			r.rt.OnResume = func(context.Context) error { return tc.resumeErr }
+			const row = 7
+			if err := r.m.StartedBy(r.ctx, StartRow{ID: row}); err != nil {
+				t.Fatalf("record the workflow start: %v", err)
+			}
+			err := r.handle(RequestSpawn{Claim: r.token, Start: startOfPhase, From: WorkflowLaunch(row)})
+			if built := r.specs.last(t); built.SessionLost != tc.cause || built.Session != "" || built.SessionFile != "" || built.Abandoned.Session != idSession {
+				t.Fatalf("fresh build got loss %q, session %q (%s), abandoned %q; want %q with the old session absent and marked abandoned",
+					built.SessionLost, built.Session, built.SessionFile, built.Abandoned.Session, tc.cause)
+			}
+			if !errors.Is(err, ErrStartLeft) {
+				t.Errorf("start after the backlog move answered %v; want ErrStartLeft", err)
+			}
+			wantResumes := 0
+			if tc.resumeErr != nil {
+				wantResumes = 1
+			}
+			if starts := r.starts(0); len(starts) != wantResumes || (wantResumes == 1 && starts[0].Method != "Resume") {
+				t.Errorf("launch made %s; want %d refused Resume calls and no Spawn", startsText(starts), wantResumes)
+			}
+			if stored := r.store.load(r.token); stored.State != StateQueued || stored.Locator != nil ||
+				stored.Session != idSession || stored.SessionFile != claim.SessionFile || stored.Abandoned.Session != "" {
+				t.Errorf("after the refusal the store holds %s with process %v, session %q (%s), abandoned %q; want queued with no process and the old session intact",
+					stored.State, stored.Locator, stored.Session, stored.SessionFile, stored.Abandoned.Session)
+			}
+			r.wantNothingLost()
 		})
 	}
 }

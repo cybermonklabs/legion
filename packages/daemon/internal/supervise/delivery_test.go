@@ -198,7 +198,7 @@ func TestAClaimServingARetroKeepsItAcrossARestartAndARelaunchOfItsSession(t *tes
 
 	before := h.generation()
 	h.must(RequestEnd{Claim: testToken, Reason: "the issue left the workflow"})
-	h.must(RequestSpawn{Claim: testToken})
+	h.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 	h.wantCalls("Resume", 1)
 	h.relaunched()
 	if h.generation() == before {
@@ -2683,7 +2683,7 @@ func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 		t.Fatalf("stored delivery across the suspension = %+v (%v), want the operator's task kept", stored, ok)
 	}
 
-	h.must(RequestSpawn{Claim: testToken, Exempt: true})
+	h.must(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true})
 	h.reach(StateReady)
 
 	if sent := h.wantPrompts(1)[0]; sent.Message != "look at the tree" {

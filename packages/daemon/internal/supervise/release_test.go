@@ -47,7 +47,7 @@ func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGen
 				t.Fatalf("release = %t, %v; want the uncertain launch released", released, err)
 			}
 
-			if err := h.m.Handle(ctx, RequestSpawn{Claim: testToken}); !errors.Is(err, context.Canceled) {
+			if err := h.m.Handle(ctx, RequestSpawn{Claim: testToken, From: AutomaticLaunch()}); !errors.Is(err, context.Canceled) {
 				t.Fatalf("spawn = %v, want the stop's cancellation", err)
 			}
 
@@ -74,7 +74,7 @@ func TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing(t 
 		t.Fatalf("release = %t, %v; want the uncertain launch released", released, err)
 	}
 
-	if err := h.handle(RequestSpawn{Claim: h.token}); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
+	if err := h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
 		t.Fatalf("relaunch during a reserved cleanup = %v, want the reservation's wait", err)
 	}
 

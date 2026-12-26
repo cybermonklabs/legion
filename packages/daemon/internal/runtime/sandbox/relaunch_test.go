@@ -427,7 +427,7 @@ func TestStaleTreeStartDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	}
 	machine, clock := sandboxRelaunchMachine(t, g, spec, c, time.Minute)
 
-	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: reviewer, Exempt: true})
+	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: reviewer, Exempt: true, From: supervise.AskedLaunch()})
 	after := machine.Claim()
 	if err == nil || !strings.Contains(after.LastStartFailure, "still runs roles") ||
 		after.State != supervise.StateFailed || after.Budgets.LaunchFailures != 3 || clock.fire != nil {
@@ -2000,7 +2000,7 @@ func TestASpawnRefusalForAnUnregisteredClaimNeverLeavesItsChildRunning(t *testin
 	spec := workerSpec(t)
 	machine, store, _ := supervisedSandboxMachine(t, g, spec)
 	g.launcher(spec.Claim)
-	if err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}); err != nil {
+	if err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("initial Spawn: %v", err)
 	}
 	first := machine.Claim().Locator
@@ -2047,7 +2047,7 @@ func startSupervisedSandboxRole(
 	t.Helper()
 
 	g.launcher(spec.Claim)
-	if err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}); err != nil {
+	if err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("initial Spawn: %v", err)
 	}
 	first := machine.Claim().Locator
@@ -2361,6 +2361,12 @@ func (s *supervisedSandboxStore) AdmitClaim(ctx context.Context, c supervise.Cla
 }
 
 func (*supervisedSandboxStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+// AdmitTry is the launch gate's read of the row ReadClaim answers; this store keeps no issue record.
+func (s *supervisedSandboxStore) AdmitTry(ctx context.Context, token claim.Token) (supervise.TryFacts, error) {
+	row, _, err := s.ReadClaim(ctx, token)
+	return supervise.TryFactsOf(row), err
+}
 
 func (s *supervisedSandboxStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	c := &s.claim

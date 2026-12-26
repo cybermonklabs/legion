@@ -54,7 +54,7 @@ func TestASpawnOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 			}
 			h.start(queuedClaim())
 
-			err := h.handle(RequestSpawn{Claim: testToken, Start: tc.start})
+			err := h.handle(RequestSpawn{Claim: testToken, Start: tc.start, From: WorkflowLaunch(1)})
 
 			if asked != tc.asked {
 				t.Fatalf("the spawn asked the judge %d times, want %d", asked, tc.asked)
@@ -96,7 +96,7 @@ func TestAStartOfAnEndedSessionForWorkTheIssueLeftResumesNoSession(t *testing.T)
 			}
 			h.start(suspended)
 
-			err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase})
+			err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(1)})
 
 			if tc.holds {
 				if err != nil {
@@ -136,7 +136,7 @@ func TestARetryOfWorkTheIssueLeftLeavesTheFailedClaimAsItWas(t *testing.T) {
 			}
 			h.start(failed)
 
-			err := h.handle(RequestRetry{Claim: testToken, FreshSession: true, Start: startOfPhase})
+			err := h.handle(RequestRetry{Claim: testToken, FreshSession: true, Start: startOfPhase, From: WorkflowLaunch(1)})
 
 			if tc.holds {
 				if err != nil {
@@ -169,8 +169,8 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 			holds := true
 			h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
 			second := h.machineFor(wakeClaim(secondToken, StateQueued))
-			h.must(RequestSpawn{Claim: h.token})
-			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase})
+			h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, From: WorkflowLaunch(1)})
 			h.mustPostTo(second, RequestDeliver{Claim: secondToken, Task: "test the change", Phase: phase.Testing, Generation: 1})
 			if state := h.claimOf(second).State; state != StateLaunching {
 				t.Fatalf("the parked start's claim is %s, want %s", state, StateLaunching)
@@ -241,8 +241,8 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 				deps.RetroAfterCloseHolds = func(context.Context, string, RetroRun) (bool, error) { return tc.fenceHolds, nil }
 			})
 			other := h.machineFor(wakeClaim(secondToken, StateQueued))
-			h.mustPostTo(other, RequestSpawn{Claim: secondToken})
-			h.must(RequestSpawn{Claim: h.token, Start: StartWork{Phase: phase.Testing, Generation: 1}})
+			h.mustPostTo(other, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
+			h.must(RequestSpawn{Claim: h.token, From: WorkflowLaunch(1), Start: StartWork{Phase: phase.Testing, Generation: 1}})
 			h.wantState(StateLaunching)
 			h.wantStarts(h.token, 0)
 
@@ -284,8 +284,8 @@ func TestAnOperatorsRetryOfAParkedStartOfWorkTheIssueLeftRunsItsLaunch(t *testin
 	holds := true
 	h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, From: WorkflowLaunch(1)})
 	if held := second.View().WakeWaiting; held == nil {
 		t.Fatal("the second claim's launch is not waiting its turn")
 	}
@@ -313,8 +313,8 @@ func TestAFailedReadOfAParkedStartsWorkIsLoggedAsThatRead(t *testing.T) {
 		}
 	})
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, From: WorkflowLaunch(1)})
 	h.wantStarts(secondToken, 0)
 
 	failing = true
@@ -345,10 +345,10 @@ func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
 			stepStandsAnswering(&holds, nil)(&h.deps)
 			first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 			third := h.endedPodRole(claim.RoleTester)
-			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 			h.wantStarts(first.token, 1)
-			h.parks(second, RequestSpawn{Claim: second.token, Start: startOfPhase}, 0)
-			h.parks(third, RequestSpawn{Claim: third.token, Exempt: true}, 0)
+			h.parks(second, RequestSpawn{Claim: second.token, Start: startOfPhase, From: WorkflowLaunch(1)}, 0)
+			h.parks(third, RequestSpawn{Claim: third.token, From: AskedLaunch(), Exempt: true}, 0)
 
 			holds = tc.holds
 			h.loadEnds(first)
@@ -395,7 +395,7 @@ func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T)
 			storeDown := fmt.Errorf("resume %s: %w: dial tcp: connection refused", testToken, runtime.ErrSessionStore)
 			h.rt.OnResume = func(context.Context) error { return storeDown }
 
-			if err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase}); !errors.Is(err, runtime.ErrSessionStore) {
+			if err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(1)}); !errors.Is(err, runtime.ErrSessionStore) {
 				t.Fatalf("the start's resume answered %v, want the store's refusal", err)
 			}
 			h.wantState(StateLaunching)
@@ -440,6 +440,10 @@ func TestAStartWhoseSpawnMetTheWindowIsJudgedAtTheWindowsEnd(t *testing.T) {
 			if err := h.handle(RequestSpawn{Claim: h.token, Start: startOfPhase}); err != nil {
 				t.Fatalf("the spawn inside the window answered %v, want it taken", err)
 			}
+			if stored := h.store.load(h.token); stored.State == StateLaunching || h.starts(h.token) != 0 {
+				t.Fatalf("the spawn inside the window left the row %s and %d processes started, want nothing written or started before the window's end",
+					stored.State, h.starts(h.token))
+			}
 
 			holds = tc.holds
 			h.advance(until.Sub(h.clock.Now()))
@@ -461,18 +465,18 @@ func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 		claim func() Claim
 		ev    Event
 	}{
-		{"a spawn", queuedClaim, RequestSpawn{Claim: testToken, Start: startOfPhase}},
+		{"a spawn", queuedClaim, RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(1)}},
 		{"a spawn of an ended session", func() Claim {
 			c := queuedClaim()
 			c.State, c.Generation, c.Session, c.SessionFile = StateQueued, 1, session, sessionFile
 			return c
-		}, RequestSpawn{Claim: testToken, Start: startOfPhase}},
+		}, RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(1)}},
 		{"a retry", func() Claim {
 			c := queuedClaim()
 			c.State, c.Generation, c.Session, c.SessionFile = StateFailed, 1, session, sessionFile
 			c.Failure, c.FailureCause = "launch failures ran out", CauseNeverRegistered
 			return c
-		}, RequestRetry{Claim: testToken, FreshSession: true, Start: startOfPhase}},
+		}, RequestRetry{Claim: testToken, FreshSession: true, Start: startOfPhase, From: WorkflowLaunch(1)}},
 	} {
 		for _, tc := range []struct {
 			name     string
@@ -537,8 +541,8 @@ func TestARebuiltParkedStartOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 				stepStandsAnswering(&holds, nil)(&h.deps)
 			})
 			other := h.machineFor(wakeClaim(secondToken, StateQueued))
-			h.mustPostTo(other, RequestSpawn{Claim: secondToken})
-			h.must(RequestSpawn{Claim: h.token, Start: startOfPhase})
+			h.mustPostTo(other, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
+			h.must(RequestSpawn{Claim: h.token, Start: startOfPhase, From: WorkflowLaunch(1)})
 			h.wantState(StateLaunching)
 			h.wantStarts(h.token, 0)
 			if stored := h.store.load(h.token); stored.State != StateLaunching || stored.Start != startOfPhase {
@@ -626,6 +630,7 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 			}
 			released := queuedClaim()
 			released.State, released.Generation, released.Start, released.Pending = StateLaunching, 1, startOfPhase, tc.task
+			released.LaunchFrom = WorkflowLaunch(7)
 			if _, err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}

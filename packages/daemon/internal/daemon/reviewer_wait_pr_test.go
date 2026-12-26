@@ -108,10 +108,10 @@ func waitingReviewer(t *testing.T, sup *supervisor, pool *store.Pool) (*supervis
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := machine.StartedBy(ctx, row, nil); err != nil {
+	if err := machine.StartedBy(ctx, supervise.StartRow{ID: row}); err != nil {
 		t.Fatalf("record the first-message start against the reviewer's claim: %v", err)
 	}
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{Generation: 1}}); !errors.Is(err, supervise.ErrLaunchWaits) {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.WorkflowLaunch(row), Start: supervise.StartWork{Generation: 1}}); !errors.Is(err, supervise.ErrLaunchWaits) {
 		t.Fatalf("first launch = %v, want wait for the pull request", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
@@ -451,7 +451,7 @@ func TestAReviewerWokenInAProductionCheckGenerationFailsAsOnMain(t *testing.T) {
 		t.Fatalf("open LEGION-208's production check of generation 2: %v", err)
 	}
 	machine := queuedClaim(t, sup, claim.RoleReviewer)
-	launched := machine.Handle(ctx, supervise.RequestSpawn{Claim: machine.Claim().Token})
+	launched := machine.Handle(ctx, supervise.RequestSpawn{Claim: machine.Claim().Token, From: supervise.AutomaticLaunch()})
 	failsAsOnMain(t, sup, machine, launched)
 }
 
@@ -487,10 +487,10 @@ func TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := machine.StartedBy(ctx, step, nil); err != nil {
+	if err := machine.StartedBy(ctx, supervise.StartRow{ID: step}); err != nil {
 		t.Fatalf("record the step's start against the reviewer's claim: %v", err)
 	}
-	launched := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{Phase: phase.Reviewing, Generation: 1}})
+	launched := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.WorkflowLaunch(step), Start: supervise.StartWork{Phase: phase.Reviewing, Generation: 1}})
 	failsAsOnMain(t, sup, machine, launched)
 }
 
@@ -524,10 +524,10 @@ func TestAClaimedReviewerWhoseStepHasComeFailsAsOnMain(t *testing.T) {
 	noReviewPullRequest(t, pool)
 	step := queueReviewerStart(t, pool, reviewerStep(1))
 	machine := queuedClaim(t, sup, claim.RoleReviewer)
-	if err := machine.StartedBy(ctx, step, nil); err != nil {
+	if err := machine.StartedBy(ctx, supervise.StartRow{ID: step}); err != nil {
 		t.Fatalf("record the step's start against the reviewer's claim: %v", err)
 	}
-	launched := machine.Handle(ctx, supervise.RequestSpawn{Claim: machine.Claim().Token,
+	launched := machine.Handle(ctx, supervise.RequestSpawn{Claim: machine.Claim().Token, From: supervise.WorkflowLaunch(step),
 		Start: supervise.StartWork{Phase: phase.Reviewing, Generation: 1}})
 	failsAsOnMain(t, sup, machine, launched)
 }

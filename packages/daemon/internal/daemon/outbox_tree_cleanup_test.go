@@ -87,6 +87,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 			start := func(issue record.Issue, role claim.Role, task string) *supervise.Machine {
 				t.Helper()
 				row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task, Generation: issue.Generation}, time.Now())
+				row.ID = nextOutboxID(t, pool)
 				if err := runner.execute(ctx, row); err != nil {
 					t.Fatalf("start the %s of %s: %v", role, issue.Key, err)
 				}
@@ -213,6 +214,7 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 			}
 			start := mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "start", Tree: child.Key, Role: claim.RolePlanner, Generation: 2, Phase: phase.Planning, Task: "Plan it."}, time.Now())
+			start.ID = nextOutboxID(t, pool)
 			if err := runner.execute(ctx, start); err != nil {
 				t.Fatalf("the orphan's planner start: %v", err)
 			}
@@ -389,7 +391,11 @@ func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
 				default:
 					payload.Reason = "the tree of " + rootKey + " lingers"
 				}
-				return mustOutboxRow(t, issue, payload, clock)
+				row := mustOutboxRow(t, issue, payload, clock)
+				if op == "start" {
+					row.ID = nextOutboxID(t, pool)
+				}
+				return row
 			}
 
 			enqueueOutbox(t, pool, records, stopRow(rootKey, "tree_close", claim.RoleArchitect, 1))
@@ -481,6 +487,7 @@ func TestAStartThatFindsAnAlreadySuspendedCarriedClaimDoesNotWakeAnOldTreeClose(
 		Role: claim.RoleArchitect, Generation: 1, Linger: 1}, future))
 	start := mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "start", Tree: childKey, Role: claim.RolePlanner,
 		Generation: 2, Phase: phase.Planning, Task: "Plan it."}, now)
+	start.ID = nextOutboxID(t, fixture.pool)
 	if err := fixture.runner.execute(fixture.ctx, start); err != nil {
 		t.Fatalf("start the child with its planner already suspended in the old tree: %v", err)
 	}
@@ -640,7 +647,7 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 		if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'`, childKey).Scan(&suspendRow); err != nil {
 			t.Fatalf("read the linger's suspend row: %v", err)
 		}
-		if err := machine.StartedBy(ctx, suspendRow+1, nil); err != nil {
+		if err := machine.StartedBy(ctx, supervise.StartRow{ID: suspendRow + 1}); err != nil {
 			t.Fatalf("record the look's start: %v", err)
 		}
 		run("the linger's suspend, superseded by the look's start")

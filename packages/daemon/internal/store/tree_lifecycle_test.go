@@ -131,6 +131,32 @@ func TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen(t *testing.T) {
 	}
 }
 
+func TestARetroAfterTheCloseKeepsItsPhaseWorkWithNoStartOfItsTaskAtItsEntry(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	openLingeringTree(t, store)
+	putRunIssue(t, store, record.Issue{Key: childIssue, Tree: rootIssue, Project: "LEGION", Title: "child", Phase: phase.Done, Generation: 1,
+		Status: "done", Rank: "B", LastDispatchSeq: 1})
+	token := claim.Token("legion-legion-legion-209-implementer")
+	if _, err := store.Pool().Exec(ctx, `insert into run_retros
+		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry)
+		values ($1, 1, $2, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour',
+			now() + interval '23 hours', $3, 3)`, childIssue, rootIssue, string(token)); err != nil {
+		t.Fatalf("open the child's retro after its close: %v", err)
+	}
+	c := tmuxClaim(token)
+	c.State, c.Locator, c.Start = supervise.StateLaunching, nil, supervise.StartWork{Phase: phase.Retro, Generation: 1, PlanTask: "a"}
+	if _, err := store.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := store.AdmitTry(ctx, token)
+	if err != nil || !facts.RetainedPhaseRetro {
+		t.Fatalf("the try of the open retro's agent reads its retro work kept %t, error %v; want it kept by the open retro alone",
+			facts.RetainedPhaseRetro, err)
+	}
+}
+
 func TestMalformedWorkflowCloseCannotSelectOperatorAuthority(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)

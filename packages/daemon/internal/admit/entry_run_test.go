@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,6 +21,29 @@ func seedEntryRun(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role,
 			t.Fatal(err)
 		}
 	})
+}
+
+func raiseOwedEntry(t *testing.T, tx pgx.Tx, key string, role claim.Role, entry int64, task string) int64 {
+	t.Helper()
+	ctx, records := context.Background(), record.NewStore()
+	current, err := records.Issue(ctx, tx, key)
+	if err != nil || current == nil {
+		t.Fatalf("read %s to raise its %s's entry: %v (recorded %t)", key, role, err, current != nil)
+	}
+	open, err := records.OpenRuns(ctx, tx, []string{key})
+	if err != nil {
+		t.Fatalf("read the open runs of %s: %v", key, err)
+	}
+	if !slices.ContainsFunc(open, func(run record.Run) bool {
+		return run.Role == role && run.Ref.Generation() == current.Generation
+	}) {
+		return entry
+	}
+	run, err := recordtest.SeedEntry(ctx, tx, records, key, role, record.RunEntry{Entry: entry, Task: task, Given: task}, fixedNow)
+	if err != nil {
+		t.Fatalf("raise entry %d of %s's %s: %v", entry, key, role, err)
+	}
+	return run.Entry.Entry
 }
 
 func seedStandingEntry(t *testing.T, pool *pgxpool.Pool, row record.PhaseRow, entry int64, task string, raisedAt time.Time) {

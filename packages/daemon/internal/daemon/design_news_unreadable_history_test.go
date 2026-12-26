@@ -49,8 +49,10 @@ func TestAnUnreadableReviewHistoryIsReadAgainOnceDispatchAnswers(t *testing.T) {
 			}
 
 			const review = "Review the change. Issue: LEGION-600. Phase: reviewing."
-			if err := r.runner.execute(r.ctx, mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
-				Role: claim.RoleReviewer, Generation: 1, Phase: phase.Reviewing, Entry: 1, Task: review}, time.Now())); err != nil {
+			reviewStart := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
+				Role: claim.RoleReviewer, Generation: 1, Phase: phase.Reviewing, Entry: 1, Task: review}, time.Now())
+			reviewStart.ID = 1
+			if err := r.runner.execute(r.ctx, reviewStart); err != nil {
 				t.Fatalf("run the reviewer's start: %v", err)
 			}
 			reviewer, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleReviewer))
@@ -74,8 +76,10 @@ func TestAnUnreadableReviewHistoryIsReadAgainOnceDispatchAnswers(t *testing.T) {
 			}
 
 			const merge = "Merge it."
-			if err := r.runner.execute(r.ctx, mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
-				Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Entry: 1, Task: merge}, time.Now())); err != nil {
+			mergeStart := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
+				Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Entry: 1, Task: merge}, time.Now())
+			mergeStart.ID = 2
+			if err := r.runner.execute(r.ctx, mergeStart); err != nil {
 				t.Fatalf("run the merger's start: %v", err)
 			}
 			merger, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))

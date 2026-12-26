@@ -296,7 +296,7 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 		{"AdmitClaim", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.ended()
 			refuse()
-			return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
+			return h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 		}},
 		{"ReleaseHolds", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateReady)
@@ -335,6 +335,7 @@ var rebuildFields = map[string]string{
 	"decidingMu":            "kept: the lock of the decision's event",
 	"deciding":              "kept: the event of the decision that holds the lock",
 	"section":               "kept: the name of the section outside Handle that holds the lock",
+	"askedWrites":           "kept: the window permission of the decision or section that holds the lock, set and cleared by it",
 	"ctx":                   "kept: the value NewMachine was given",
 	"deps":                  "kept: the value NewMachine was given",
 	"log":                   "kept: the value NewMachine was given",
@@ -375,7 +376,6 @@ var rebuildFields = map[string]string{
 	"podLoad":               "kept: where the row records its process, since a load has a bound once started",
 	"askDelivered":          "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
 	"bootRelaunchOwed":      "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
-	"bootReleaseRefused":    "kept: whether the boot's release of the claim's unfinished launch met a refused write, so the boot, not the rebuild, launches the claim; the release that stands clears it",
 	"refusal":               "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":            "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":         "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",
@@ -589,6 +589,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 	ended.State, ended.Generation = StateQueued, 1
 	unfinished := queuedClaim()
 	unfinished.State, unfinished.Generation = StateLaunching, 1
+	unfinished.LaunchFrom = AutomaticLaunch()
 	for _, tc := range []struct {
 		name     string
 		claim    Claim
@@ -601,7 +602,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 		{
 			name: "queued: a spawn's launching write", claim: queuedClaim(),
 			refuse: refuseMethod("PutClaim"),
-			decide: func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token}) },
+			decide: func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}) },
 		},
 		{
 			name: "an unfinished launch: the boot's release", claim: unfinished,
@@ -610,6 +611,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 				_, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
 				return err
 			},
+			relaunch: true,
 		},
 		{
 			name: "launching: the shim's hello", claim: queuedClaim(),
@@ -665,7 +667,9 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			name: "queued: the operator's start", claim: queuedClaim(),
 			before: func(h *harness) *orderedConn { h.ended(); return nil },
 			refuse: refuseMethod("AdmitClaim"),
-			decide: func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, Exempt: true}) },
+			decide: func(h *harness) error {
+				return h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
+			},
 		},
 		{
 			name: "idle: an operator's suspension, over the plugin gate's mark of a task the row does not hold", claim: queuedClaim(),
@@ -679,17 +683,17 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 		{
 			name: "failed: a retry", claim: failed,
 			refuse: refuseMethod("AdmitClaim"),
-			decide: func(h *harness) error { return h.handle(RequestRetry{Claim: h.token}) },
+			decide: func(h *harness) error { return h.handle(RequestRetry{Claim: h.token, From: AskedLaunch()}) },
 		},
 		{
 			name: "queued after a launch: a retry", claim: ended,
 			refuse: refuseMethod("AdmitClaim"),
-			decide: func(h *harness) error { return h.handle(RequestRetry{Claim: h.token}) },
+			decide: func(h *harness) error { return h.handle(RequestRetry{Claim: h.token, From: AskedLaunch()}) },
 		},
 		{
 			name: "a refused locator write after a start", claim: queuedClaim(),
 			refuse:   func(method string, c Claim) bool { return method == "PutClaim" && c.Locator != nil },
-			decide:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token}) },
+			decide:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}) },
 			relaunch: true,
 		},
 		{
@@ -699,7 +703,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 				return nil
 			},
 			refuse:   func(method string, c Claim) bool { return method == "PutClaim" && c.Generation == 2 },
-			decide:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token}) },
+			decide:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}) },
 			relaunch: true,
 		},
 	} {
@@ -895,8 +899,8 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		h.deps.Store = s
 		first := h.endedPodRole(claim.RoleImplementer)
 		second := h.endedPodRole(claim.RoleTester)
-		h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
-		h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
+		h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
+		h.parks(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}, 0)
 
 		s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.Token == second.token })
 		if err := h.postTo(second.m, RequestEnd{Claim: second.token}); !errors.Is(err, s.err) {
@@ -957,7 +961,7 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 			specs: func(h *harness) { h.deps.Specs = claudeSpecs{h.specs} },
 			decide: func(_ *testing.T, h *harness, refuse func(func(string, Claim) bool)) error {
 				refuse(func(method string, c Claim) bool { return method == "PutClaim" && c.Locator != nil })
-				return h.handle(RequestSpawn{Claim: h.token})
+				return h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 			},
 		},
 		{
@@ -1237,6 +1241,7 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 	t.Parallel()
 	unfinished := queuedClaim()
 	unfinished.State, unfinished.Generation = StateLaunching, 1
+	unfinished.LaunchFrom = AutomaticLaunch()
 	for _, tc := range []struct {
 		name   string
 		claim  Claim
@@ -1253,21 +1258,14 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 				_, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
 				return err
 			},
-			inside: func(t *testing.T, h *harness, until time.Time) bool {
-				released, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
-				if at, waits := wait.UntilAt(err); released || !errors.Is(err, wait.ErrWaiting) || !waits || !at.Equal(until) {
-					t.Errorf("the release inside the window = %t, %v; want a wait until the window's end, %s", released, err, until)
+			inside: func(t *testing.T, h *harness, _ time.Time) bool {
+				if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); released || err != nil {
+					t.Errorf("the release inside the window = %t, %v; want nothing released, the claim's relaunch the machine's", released, err)
 				}
 				if got, stored := h.claim().State, h.store.load(h.token).State; got != StateLaunching || stored != StateLaunching {
 					t.Errorf("after the release inside the window the machine holds %s and the store %s, want both launching", got, stored)
 				}
-				return err != nil
-			},
-			after: func(t *testing.T, h *harness) {
-				if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
-					t.Fatalf("the sweep's release after the window = %t, %v; want it released", released, err)
-				}
-				h.must(RequestSpawn{Claim: h.token})
+				return false
 			},
 		},
 		{
@@ -1286,11 +1284,16 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 			before: func(h *harness) { h.ended() },
 			refuse: func(method string, _ Claim) bool { return method == "AdmitClaim" },
 			open: func(h *harness) error {
-				return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
+				return h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 			},
 			inside: func(t *testing.T, h *harness, _ time.Time) bool {
-				if err := h.handle(RequestSpawn{Claim: h.token, Exempt: true}); err != nil {
+				if err := h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true}); err != nil {
 					t.Errorf("the resume inside the window answered %v, want it taken", err)
+				}
+				if got, stored := h.claim(), h.store.load(h.token); got.State != StateLaunching || got.Locator != nil ||
+					stored.State != StateLaunching || stored.Locator != nil {
+					t.Errorf("after the resume inside the window the machine holds %s over %+v and the store %s over %+v, want both launching with no process",
+						got.State, got.Locator, stored.State, stored.Locator)
 				}
 				return false
 			},

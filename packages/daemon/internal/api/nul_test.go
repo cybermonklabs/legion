@@ -53,7 +53,7 @@ func refusedStart(t *testing.T, h *harness, issue string, refusal error) supervi
 	refused := fake.SpawnResult{Err: refusal}
 	h.runtime.ScriptSpawn(refused, refused, refused)
 
-	launched := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token})
+	launched := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 
 	if refusedWrite := storeRefusal(launched); refusedWrite != "" {
 		t.Fatalf("the store refused a write of %s: %s", token, refusedWrite)

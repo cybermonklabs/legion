@@ -78,7 +78,7 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 	if err != nil {
 		t.Fatalf("new machine: %v", err)
 	}
-	if err := handle(m, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := handle(m, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
 	conns.Register(token, fake.NewConn())

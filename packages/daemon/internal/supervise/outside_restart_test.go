@@ -509,7 +509,7 @@ func (o outsideOrder) reach(h *harness, ev nextEvent, ended runtime.Locator, rea
 		h.must(RuntimeObservation{Observation: outside})
 	case atReportOutsideQueued:
 		next := waveToken(1)
-		h.mustPostTo(h.machineFor(wakeClaim(next, StateQueued)), RequestSpawn{Claim: next})
+		h.mustPostTo(h.machineFor(wakeClaim(next, StateQueued)), RequestSpawn{Claim: next, From: AutomaticLaunch()})
 		h.must(RuntimeObservation{Observation: outside})
 	case atReportNeither:
 		h.must(RuntimeObservation{Observation: neither})

@@ -45,7 +45,7 @@ func (h *harness) abandonSession() string {
 	h.reach(StateIdle)
 	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 	h.wantState(StateQueued)
-	h.must(RequestRetry{Claim: h.token, FreshSession: true})
+	h.must(RequestRetry{Claim: h.token, From: AskedLaunch(), FreshSession: true})
 	return "the retry asked for a new session"
 }
 
@@ -101,7 +101,7 @@ func TestEveryAbandonmentIsRecordedWithItsOwnReason(t *testing.T) {
 			"an operator asked for a fresh session of this agent", false},
 		{"the controller's fresh session", RequestFreshSession{Claim: testToken, By: AskedByController},
 			"the project's controller asked for a fresh session of this agent", false},
-		{"a retry asking for a new session", RequestRetry{Claim: testToken, FreshSession: true}, "the retry asked for a new session", true},
+		{"a retry asking for a new session", RequestRetry{Claim: testToken, From: AskedLaunch(), FreshSession: true}, "the retry asked for a new session", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)

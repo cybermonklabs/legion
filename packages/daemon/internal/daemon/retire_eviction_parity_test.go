@@ -45,9 +45,11 @@ func overTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Promp
 		},
 	}
 	const stopped = "Continue Parent. Issue: LEGION-208. Phase: implementing. Reason: a review asked for changes."
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1, Task: stopped,
-	}, time.Now())); err != nil {
+	}, time.Now())
+	start.ID = nextOutboxID(t, pool)
+	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("keep=%t: start the implementer on its phase: %v", keep, err)
 	}
 	if err := machine.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator, Asked: true}); err != nil {

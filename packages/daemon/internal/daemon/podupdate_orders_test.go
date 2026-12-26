@@ -340,7 +340,7 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 			return c.State == supervise.StateQueued
 		})
 		pause.id.Store(0)
-		if err := rig.machineOf(implementer).Handle(rig.ctx, supervise.RequestSpawn{Claim: rig.tokens[implementer]}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+		if err := rig.machineOf(implementer).Handle(rig.ctx, supervise.RequestSpawn{Claim: rig.tokens[implementer], From: supervise.AutomaticLaunch()}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 			t.Fatalf("the implementer's resume after the pause answered %v, want its launch refused for the pod's round", err)
 		}
 		if c := rig.claimOf(implementer); c.Session != "" || c.Locator != nil || podOf(c.AwaitsPod) != podUpdatePod {
@@ -766,7 +766,7 @@ func (r *podUpdateRig) resumedRefused(role claim.Role) {
 			r.t.Fatalf("release the %s's unfinished launch: %v", role, err)
 		}
 	}
-	if err := m.Handle(r.ctx, supervise.RequestSpawn{Claim: r.tokens[role], Exempt: true}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+	if err := m.Handle(r.ctx, supervise.RequestSpawn{Claim: r.tokens[role], From: supervise.AskedLaunch(), Exempt: true}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 		r.t.Fatalf("the resume of the %s answered %v, want its launch refused for the pod's round", role, err)
 	}
 	if c := r.claimOf(role); c.Locator != nil || c.AwaitsPod == nil {
@@ -1060,7 +1060,7 @@ func (r *podUpdateRig) keptVolumeReplaced() {
 }
 
 func (r *podUpdateRig) wakeFor(role claim.Role) supervise.RequestSpawn {
-	return supervise.RequestSpawn{Claim: r.tokens[role]}
+	return supervise.RequestSpawn{Claim: r.tokens[role], From: supervise.AutomaticLaunch()}
 }
 
 func (r *podUpdateRig) relaunchedUnregistered(role claim.Role, pod string) {

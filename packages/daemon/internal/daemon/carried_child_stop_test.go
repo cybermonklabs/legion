@@ -234,7 +234,9 @@ func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
 	architect := architectClaim(t, sup, "LEGION-1", supervise.StateQueued)
 	machine, _ := sup.Machine(architect)
 	rt.stalling.Store(true)
-	go func() { _ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: architect}) }()
+	go func() {
+		_ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: architect, From: supervise.AutomaticLaunch()})
+	}()
 	select {
 	case <-rt.entered:
 	case <-time.After(5 * time.Second):

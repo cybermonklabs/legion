@@ -2100,7 +2100,7 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 				if err := machine.Handle(context.Background(), supervise.RequestEnd{Claim: tester.token, Reason: "the daemon ended the session"}); err != nil {
 					t.Fatalf("end the session: %v", err)
 				}
-				if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: tester.token}); err != nil {
+				if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: tester.token, From: supervise.AutomaticLaunch()}); err != nil {
 					t.Fatalf("start the session again: %v", err)
 				}
 				tester.replaceRegistration(t)

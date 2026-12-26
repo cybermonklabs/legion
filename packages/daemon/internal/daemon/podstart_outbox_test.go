@@ -45,7 +45,7 @@ func loadingPair(t *testing.T, sup *supervisor, waiting supervise.ClaimState) po
 	if err != nil {
 		t.Fatalf("create the implementer: %v", err)
 	}
-	if err := p.loading.Handle(ctx, supervise.RequestSpawn{Claim: p.loadingToken}); err != nil {
+	if err := p.loading.Handle(ctx, supervise.RequestSpawn{Claim: p.loadingToken, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("start the implementer: %v", err)
 	}
 	if c := p.loading.View().Claim; c.State != supervise.StateLaunching || c.Locator == nil {
@@ -70,7 +70,7 @@ func parkedBehindALoad(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *te
 	p := loadingPair(t, sup, supervise.StateQueued)
 	resumed := make(chan error, 1)
 	go func() {
-		resumed <- p.waiting.Handle(context.Background(), supervise.RequestSpawn{Claim: p.waitingToken})
+		resumed <- p.waiting.Handle(context.Background(), supervise.RequestSpawn{Claim: p.waitingToken, From: supervise.AutomaticLaunch()})
 	}()
 	if err := actsPromptly(t, "the tester's resume by rule", resumed); err != nil {
 		t.Fatalf("resume the tester by rule: %v", err)

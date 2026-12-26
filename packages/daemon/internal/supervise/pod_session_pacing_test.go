@@ -69,7 +69,7 @@ func TestANewProcessesRegistrationIsWrittenInItsHelloDecision(t *testing.T) {
 
 	r.h.rt.ScriptResume(r.inPod(2))
 	r.h.must(RequestEnd{Claim: r.h.token})
-	r.h.must(RequestSpawn{Claim: r.h.token, Exempt: true})
+	r.h.must(RequestSpawn{Claim: r.h.token, From: AskedLaunch(), Exempt: true})
 	r.fillQueue(100)
 	writesBefore := len(r.broker.writesFor(session))
 	if err := r.hello(newKey); err != nil {
@@ -110,7 +110,7 @@ func TestARestartBeforeTheFirstRegistrationIsTakenKeepsItABindingWrite(t *testin
 
 		r.h.rt.ScriptResume(r.inPod(2))
 		r.h.must(RequestEnd{Claim: r.h.token})
-		r.h.must(RequestSpawn{Claim: r.h.token, Exempt: true})
+		r.h.must(RequestSpawn{Claim: r.h.token, From: AskedLaunch(), Exempt: true})
 		r.broker.setStatus(session, http.StatusServiceUnavailable)
 		if err := r.hello(newKey); err != nil {
 			t.Fatal(err)
@@ -374,7 +374,7 @@ func TestATakenEventOfAnOlderIncarnationRecordsNothing(t *testing.T) {
 			relaunched <- err
 			return
 		}
-		relaunched <- r.h.handle(RequestSpawn{Claim: r.h.token, Exempt: true})
+		relaunched <- r.h.handle(RequestSpawn{Claim: r.h.token, From: AskedLaunch(), Exempt: true})
 	}()
 	testwait.Eventually(t, "end waiting on held registration write", func() bool {
 		_, ok := r.h.m.Deciding().(RequestEnd)

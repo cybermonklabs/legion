@@ -333,7 +333,7 @@ func TestASpawnTheRuntimeRefusesIsALaunchFailure(t *testing.T) {
 	h := newHarness(t)
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom})
 
-	h.must(RequestSpawn{Claim: testToken})
+	h.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
@@ -354,7 +354,7 @@ func TestASpawnCutShortByItsContextIsChargedNothing(t *testing.T) {
 	h.start(queuedClaim())
 	ctx, cancel := context.WithCancel(h.ctx)
 	launched := make(chan error, 1)
-	go func() { launched <- h.m.Handle(ctx, RequestSpawn{Claim: testToken}) }()
+	go func() { launched <- h.m.Handle(ctx, RequestSpawn{Claim: testToken, From: AutomaticLaunch()}) }()
 	select {
 	case <-gated.entered:
 	case <-time.After(5 * time.Second):
@@ -394,7 +394,7 @@ func TestSpawnsTheRuntimeKeepsRefusingEndInFailed(t *testing.T) {
 	h := newHarness(t)
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
 
-	err := h.handle(RequestSpawn{Claim: testToken})
+	err := h.handle(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 
 	if !errors.Is(err, errBoom) {
 		t.Errorf("spawn returned %v, want the runtime's last refusal", err)
@@ -412,7 +412,7 @@ func TestChargedLaunchFailuresAreSpacedByTheBackoff(t *testing.T) {
 	for name, fail := range map[string]func(*harness){
 		"a launch the runtime refuses": func(h *harness) {
 			h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
-			if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, errBoom) {
+			if err := h.handle(RequestSpawn{Claim: testToken, From: AutomaticLaunch()}); !errors.Is(err, errBoom) {
 				t.Fatalf("spawn returned %v, want the runtime's last refusal", err)
 			}
 		},
@@ -457,7 +457,7 @@ func TestAChargeOutlivesADaemonStopDuringTheBackoff(t *testing.T) {
 		}
 	}
 
-	if err := h.m.Handle(stopping, RequestSpawn{Claim: testToken}); !errors.Is(err, context.Canceled) {
+	if err := h.m.Handle(stopping, RequestSpawn{Claim: testToken, From: AutomaticLaunch()}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("spawn whose backoff the stop cut short = %v, want the stop's context error", err)
 	}
 
@@ -473,7 +473,7 @@ func TestALaunchWhoseSpecCannotBeBuiltIsALaunchFailure(t *testing.T) {
 	h := newHarness(t)
 	h.specs.err = errBoom
 
-	err := h.handle(RequestSpawn{Claim: testToken})
+	err := h.handle(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 
 	if !errors.Is(err, errBoom) {
 		t.Errorf("spawn returned %v, want the spec's error", err)
@@ -487,7 +487,7 @@ func TestALaunchWhoseSpecWaitsChargesNothingAndIsTriedAgain(t *testing.T) {
 	h := newHarness(t)
 	h.specs.err = errors.Join(errors.New("GitHub answered pull request #42 at another head than the record's"), ErrLaunchWaits)
 
-	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, ErrLaunchWaits) {
+	if err := h.handle(RequestSpawn{Claim: testToken, From: AutomaticLaunch()}); !errors.Is(err, ErrLaunchWaits) {
 		t.Fatalf("spawn whose spec waits = %v, want the spec's wait", err)
 	}
 	h.wantState(StateLaunching)
@@ -852,7 +852,7 @@ func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 		claim Claim
 		retry Event
 	}{
-		{"the architect's retry of a worker", queuedClaim(), RequestRetry{Claim: testToken}},
+		{"the architect's retry of a worker", queuedClaim(), RequestRetry{Claim: testToken, From: AskedLaunch()}},
 		{"the operator's retry of an architect", rootClaim(), RequestAskedRetry{Claim: rootToken, By: AskedByOperator}},
 		{"the operator's retry of a phase worker", queuedClaim(), RequestAskedRetry{Claim: testToken, By: AskedByOperator}},
 	} {
@@ -926,7 +926,7 @@ func TestRetryWaitsOutTheProcessTheClaimLastRan(t *testing.T) {
 		t.Helper()
 		h.advance(time.Hour)
 		resumes := len(h.calls("Resume"))
-		h.must(RequestRetry{Claim: testToken})
+		h.must(RequestRetry{Claim: testToken, From: AskedLaunch()})
 		calls := h.wantCalls("Resume", resumes+1)
 		if prev := calls[len(calls)-1].Previous; prev == nil || *prev != last {
 			t.Errorf("retry resumed waiting out %+v, want the process the claim last ran %+v", prev, last)

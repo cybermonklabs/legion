@@ -137,7 +137,7 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 				if err != nil {
 					t.Fatalf("create the %s's claim: %v", role, err)
 				}
-				if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Exempt: true, Start: supervise.StartWork{Agent: tc.held}}); err != nil {
+				if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.WorkflowLaunch(1), Exempt: true, Start: supervise.StartWork{Agent: tc.held}}); err != nil {
 					t.Fatalf("spawn the held agent: %v", err)
 				}
 				launch := machine.Claim().Generation

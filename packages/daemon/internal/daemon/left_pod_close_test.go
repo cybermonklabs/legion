@@ -130,7 +130,7 @@ func resumeAsOperator(t *testing.T, rig *idleRig) {
 	t.Helper()
 	ctx := context.Background()
 	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, fake.NewConn())
-	if err := rig.machine.Handle(ctx, supervise.RequestSpawn{Claim: rig.token, Exempt: true}); err != nil {
+	if err := rig.machine.Handle(ctx, supervise.RequestSpawn{Claim: rig.token, From: supervise.AskedLaunch(), Exempt: true}); err != nil {
 		t.Fatalf("the operator's start of %s: %v", rig.token, err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)

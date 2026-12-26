@@ -45,7 +45,7 @@ func TestAnOlderClaudeCodeSessionPinsItsProfileBeforeResume(t *testing.T) {
 		return nil
 	}
 	from := len(r.rt.Calls())
-	r.must(RequestSpawn{Claim: r.token, Exempt: true})
+	r.must(RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true})
 	starts := r.starts(from)
 	if len(starts) != 1 || starts[0].Method != "Resume" || starts[0].Spec.ResumeSessionFile != sessionFile {
 		t.Fatalf("the older same-profile session made %s; want its usual Resume", startsText(starts))
@@ -71,7 +71,7 @@ func TestAClaudeCodeSessionWithAnUnknownLatestLaunchUsesItsOwnProfile(t *testing
 		t.Fatalf("after the unknown launch row the claim holds public profile %q and transcript %q on %q; want an unknown public profile and the same rebuilt transcript", c.LaunchProfile, c.SessionFile, c.SessionRun.Profile)
 	}
 	from := len(r.rt.Calls())
-	r.must(RequestSpawn{Claim: r.token, Exempt: true})
+	r.must(RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true})
 	starts := r.starts(from)
 	if len(starts) != 1 || starts[0].Method != "Spawn" || starts[0].Spec.ResumeSessionFile != "" || starts[0].Spec.RoleProfile() != "legacy" {
 		t.Fatalf("the legacy relaunch after an unknown launch row made %s; want a fresh Spawn, never a Resume of the rebuilt transcript", startsText(starts))

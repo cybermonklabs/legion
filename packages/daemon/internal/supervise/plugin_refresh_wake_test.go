@@ -222,6 +222,7 @@ func TestTheRetryOfARefusedRefreshWaitsUnderTheLanesOwnKind(t *testing.T) {
 	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 	h.m.deps.Store = store
 	h.m.claim.State, h.m.claim.Locator = StateLaunching, nil
+	h.m.claim.LaunchFrom = AutomaticLaunch()
 
 	h.advance(waiting.At.Sub(h.clock.Now()))
 
@@ -324,7 +325,7 @@ func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *t
 
 	store.refuse = false
 	queueAhead(h, 4)
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 
 	h.wantWaitingWake(WakeLaunch)
 

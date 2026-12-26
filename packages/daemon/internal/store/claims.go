@@ -57,6 +57,8 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	c.work_revision, c.work_revision_op, c.completed_phase_revision,
 	c.process_ended_at, c.process_ended_generation, c.process_turn_start, c.process_turn_closed_at,
 	c.process_turn_end_before, c.start_owed_since, c.process_ended_incarnation, c.start_owed_generation,
+	c.launch_origin, c.launch_start_row,
+	nullif(c.start_fence, '{}'::jsonb),
 	c.pod_replacement_operation, c.pod_replacement_incarnation, c.pod_replacement_pod_uid,
 	coalesce((select l.role_profile from claim_launches l where l.claim = c.token order by l.generation desc limit 1), ''),
 	d.delivery_id, d.task, d.phase, d.generation, d.entry, d.check_look, d.check_opened_at, d.retro_run,
@@ -402,6 +404,17 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (rowWritten,
 	if c.SignOffMarkAt.IsZero() {
 		endedSignOff = c.SignOffMarkRow
 	}
+	from := c.LaunchFrom
+	if from != (supervise.LaunchFrom{}) && !c.UnfinishedLaunch() {
+		from = supervise.LaunchFrom{}
+	}
+	var startFence []byte
+	if from.StartRow > 0 && c.Start.Fence != (supervise.StartFence{}) {
+		held := startFenceRecord{Row: from.StartRow, StartFence: c.Start.Fence}
+		if startFence, err = json.Marshal(held); err != nil {
+			return rowWritten{}, fmt.Errorf("put claim %s: encode its start fence: %w", c.Token, err)
+		}
+	}
 	var written rowWritten
 	var mark *time.Time
 	err = tx.QueryRow(ctx, `with launched as (insert into claim_launches (claim, generation, role_profile)
@@ -427,12 +440,13 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (rowWritten,
 		starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
-		release_stopped, terminal_capability_hash, terminal_capability_generation)
+		launch_origin, launch_start_row, start_fence, release_stopped, terminal_capability_hash, terminal_capability_generation)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95,
+		coalesce($96::jsonb, '{}'::jsonb), $97, $98, $99)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -537,6 +551,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (rowWritten,
 		start_owed_since = excluded.start_owed_since,
 		process_ended_incarnation = excluded.process_ended_incarnation,
 		start_owed_generation = excluded.start_owed_generation,
+		launch_origin = excluded.launch_origin,
+		launch_start_row = excluded.launch_start_row,
+		start_fence = excluded.start_fence,
 		-- Preparation has a narrow writer: a stale same-process snapshot must not erase it.
 		pod_replacement_operation = case when excluded.locator->>'incarnation' = claims.pod_replacement_incarnation
 			and excluded.locator#>>'{sandbox,podUid}' = claims.pod_replacement_pod_uid
@@ -599,7 +616,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (rowWritten,
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
-		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
+		answeredModel, startObligation, string(from.Origin), from.StartRow, startFence,
+		c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
 	).Scan(&written.over, &mark)
 	if err != nil {
 		return rowWritten{}, fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -924,6 +942,60 @@ func (s *Store) StoredClaimMayRun(ctx context.Context, token claim.Token, row in
 		return false, fmt.Errorf("read stored claim %s: %w", token, err)
 	}
 	return may, nil
+}
+
+var admitTrySQL = `select c.state, c.generation, c.launch_origin, c.launch_start_row, coalesce(i.status, ''),
+		c.start_phase, c.start_generation, c.start_plan_task, nullif(c.start_fence, '{}'::jsonb),
+		coalesce(c.start_phase = 'retro' and exists (select 1 from run_retros retro
+			where retro.issue = c.issue and retro.generation = i.generation and retro.agent = c.token
+			and retro.opened_at is not null and retro.ended_at is null), false)
+		from claims c left join issues i on i.key = c.issue
+		where c.token = $1`
+
+func (s *Store) AdmitTry(ctx context.Context, token claim.Token) (supervise.TryFacts, error) {
+	var facts supervise.TryFacts
+	var state string
+	var generation int64
+	var startPhase string
+	var startGeneration int64
+	var startFence []byte
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, admitTrySQL, string(token)).
+			Scan(&state, &generation, &facts.LaunchFrom.Origin, &facts.LaunchFrom.StartRow, &facts.IssueStatus,
+				&startPhase, &startGeneration, &facts.Start.PlanTask, &startFence, &facts.RetainedPhaseRetro)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return supervise.TryFacts{}, nil
+	}
+	if err != nil {
+		return supervise.TryFacts{}, fmt.Errorf("read the launch of claim %s: %w", token, err)
+	}
+	facts.State, facts.Generation = supervise.ClaimState(state), uint64(generation)
+	facts.Start.Phase, facts.Start.Generation = phase.Phase(startPhase), uint64(startGeneration)
+	facts.Start.Fence, err = readStartFence(facts.LaunchFrom, startFence)
+	if err != nil {
+		return supervise.TryFacts{}, fmt.Errorf("read the launch of claim %s: %w", token, err)
+	}
+	return facts, nil
+}
+
+type startFenceRecord struct {
+	Row int64 `json:"row"`
+	supervise.StartFence
+}
+
+func readStartFence(from supervise.LaunchFrom, raw []byte) (supervise.StartFence, error) {
+	if len(raw) == 0 || from.StartRow <= 0 {
+		return supervise.StartFence{}, nil
+	}
+	var held startFenceRecord
+	if err := json.Unmarshal(raw, &held); err != nil {
+		return supervise.StartFence{}, fmt.Errorf("decode start fence: %w", err)
+	}
+	if held.Row != from.StartRow {
+		return supervise.StartFence{}, nil
+	}
+	return held.StartFence, nil
 }
 
 func (s *Store) StoredClaimMayRunIn(ctx context.Context, token claim.Token, tree string) (bool, error) {
@@ -1351,6 +1423,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		pluginContractFloor                                  []byte
 		answeredFailures                                     []byte
 		ownerStep                                            []byte
+		startFence                                           []byte
 		sessionAgent                                         string
 		roleEntries                                          []byte
 		deliveryRole                                         string
@@ -1388,7 +1461,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.CompletedPhase.Session, &completedGeneration, &completedPhase, &c.CompletedPhase.PlanTask, &c.CompletedPhase.Entry,
 		&workRevision, &c.WorkRevisionOp, &completionRevision,
 		&processEnded, &endedGeneration, &endedTurn, &endedTurnClosed, &turnBefore, &startOwed,
-		&c.ProcessEnded.Incarnation, &startOwedGeneration,
+		&c.ProcessEnded.Incarnation, &startOwedGeneration, &c.LaunchFrom.Origin, &c.LaunchFrom.StartRow, &startFence,
 		&c.PodReplacement.Operation, &c.PodReplacement.Incarnation, &c.PodReplacement.PodUID, &c.LaunchProfile,
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
@@ -1513,6 +1586,12 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 		}
 		c.Locator = &loc
+	}
+	if c.LaunchFrom != (supervise.LaunchFrom{}) && !c.UnfinishedLaunch() {
+		c.LaunchFrom = supervise.LaunchFrom{}
+	}
+	if c.Start.Fence, err = readStartFence(c.LaunchFrom, startFence); err != nil {
+		return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 	}
 	if c.WorkingRepository, err = workingRepositoryOf(working, workingIncarnation, c.Locator); err != nil {
 		return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)

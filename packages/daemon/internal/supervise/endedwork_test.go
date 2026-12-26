@@ -941,7 +941,7 @@ func TestARelaunchRecordsNoTurnForAnEndAskedAgainAtTheTurnsEnd(t *testing.T) {
 				Background: true, Kinds: []string{"subagent"}, Reported: true})
 			h.wantEndedLine(cause)
 			sent := len(h.prompts())
-			h.must(RequestSpawn{Claim: h.token, Exempt: true})
+			h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 			h.reach(StateReady)
 			told := h.wantPrompts(sent + 1)[sent]
 			if !strings.Contains(told.Message, tc.says) {

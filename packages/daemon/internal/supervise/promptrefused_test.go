@@ -21,7 +21,7 @@ func TestAPromptPastTheStartFrameFailsTheClaimChargingNoLaunchFailure(t *testing
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: architectFrameRefusal()})
 	since := h.clock.Now()
 
-	err := h.handle(RequestSpawn{Claim: rootToken})
+	err := h.handle(RequestSpawn{Claim: rootToken, From: AutomaticLaunch()})
 
 	var tooLarge *runtime.PromptTooLarge
 	if !errors.As(err, &tooLarge) {

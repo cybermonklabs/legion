@@ -1855,6 +1855,17 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   claim's session, keeps it, retires the task of its phase, and leaves the claim `queued`. Nothing
   launches it until a start of its role reaches it: the workflow's next start of the role, or the
   daemon's next boot, which starts the queued owners of their issues' phases.
+- **`supervise: the claim is admitted; its launch waits out the window after a refused claim write
+  and is made at the window's end`**, with `request=` and `writesWaitUntil=`, means a person, the
+  controller or an architect asked a start — `legion claims spawn`, `legion claims retry`, the
+  controller's `retry` or fresh session, or an architect's `assign_review` — while the claim's
+  writes were held after a claim write the daemon's Postgres refused. The request is done: the
+  claim is written `launching` with no process at once, with the task a spawn carries, and it is
+  launched at `writesWaitUntil`, at most `probe_interval_seconds` later; a request the wake pacing
+  holds, such as the controller's retry, can start its process later than that. The agent is sent
+  the spawn's task once ready. A daemon restart before then relaunches the claim. A phase worker's
+  retry that restarts its phase does not log it: it records its phase's restart at once, and the
+  outbox starts it at the window's end.
 - **`supervise: the launch could not be written; trying it again at the probe interval`** means
   the daemon's Postgres did not take a launch's write, after the launch had let the claim's process
   go. The process is stopped and nothing is started; the claim waits `launching` with no process,

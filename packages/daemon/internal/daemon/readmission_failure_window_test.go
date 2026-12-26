@@ -78,7 +78,7 @@ func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.
 	}
 	refused := errors.New("the cluster refused the Sandbox")
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
-	_ = machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token})
+	_ = machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 	testwait.Returns(r.t, "the decisions in flight of "+string(token)+"'s machine to end", machine.Wait)
 	if c := machine.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
 		r.t.Fatalf("%s is %s counting the failed launches %v, want failed with its hour full", token, c.State, c.LaunchFailureTimes)
@@ -278,7 +278,7 @@ func TestAReadmissionReleasesALaunchAlreadyHeldForItsFailedLaunches(t *testing.T
 	t.Parallel()
 	r := newTodoMoveRig(t, heldRoot())
 	token, machine := r.failedWithinTheHour(r.root.Key, claim.RoleArchitect)
-	if err := machine.Handle(r.ctx, supervise.RequestRetry{Claim: token}); err != nil {
+	if err := machine.Handle(r.ctx, supervise.RequestRetry{Claim: token, From: supervise.WorkflowLaunch(1)}); err != nil {
 		t.Fatalf("the workflow's retry of the failed architect: %v", err)
 	}
 	testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)

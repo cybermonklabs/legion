@@ -398,11 +398,12 @@ func podStartDue(m *Machine, ctx context.Context, _ Event) error {
 		return m.pauseGate(ctx, waiting, pause)
 	}
 	m.wake = nil
-	if left, err := m.startLeftWhileParked(ctx, waiting.again); left {
+	from := m.claim.LaunchFrom
+	if left, err := m.startLeftWhileParked(ctx, from, waiting.again.bind(from)); left {
 		return err
 	}
 	m.podPark = nil
-	return waiting.run(ctx)
+	return waiting.run(ctx, from)
 }
 
 func (m *Machine) phaseWorker(ctx context.Context) bool {

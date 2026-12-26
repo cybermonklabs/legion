@@ -67,7 +67,8 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 		}
 		r.claims = append(r.claims, supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleTester,
 			Generation: 1, State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(),
-			Pending: &supervise.Delivery{ID: fmt.Sprintf("row-%d", i+1), Task: "test the change", QueuedAt: r.start.Add(-time.Duration(i+1) * time.Minute)}})
+			LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
+			Pending:    &supervise.Delivery{ID: fmt.Sprintf("row-%d", i+1), Task: "test the change", QueuedAt: r.start.Add(-time.Duration(i+1) * time.Minute)}})
 	}
 	if edit != nil {
 		edit(r.claims)
@@ -141,7 +142,7 @@ func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.
 	const n = 6
 	r := newBootRig(t, n, &outboxClaimStore{})
 
-	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims))); len(refused) != 0 {
+	if refused := r.s.launchUnfinished(context.Background(), unfinishedOf(r.claims)); len(refused) != 0 {
 		t.Fatalf("the relaunch refused %v", refused)
 	}
 
@@ -161,7 +162,7 @@ func TestABootRelaunchesRecordedDeathsAheadOfTheUnfinishedLaunches(t *testing.T)
 		t.Fatal("the fresh pacer's first place waits, want it let out at its join")
 	}
 
-	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims[:n])), r.claims[dead].Token); len(refused) != 0 {
+	if refused := r.s.launchUnfinished(context.Background(), unfinishedOf(r.claims[:n]), r.claims[dead].Token); len(refused) != 0 {
 		t.Fatalf("the relaunch refused %v", refused)
 	}
 
@@ -240,7 +241,7 @@ func TestABootRelaunchOfAClaimHoldingOnlyItsRelaunchNoticeGoesBehindOwedWork(t *
 		claims[n-1].Pending.ID = "relaunch:the-last-process-ended"
 	})
 
-	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims))); len(refused) != 0 {
+	if refused := r.s.launchUnfinished(context.Background(), unfinishedOf(r.claims)); len(refused) != 0 {
 		t.Fatalf("the relaunch refused %v", refused)
 	}
 
@@ -250,7 +251,7 @@ func TestABootRelaunchOfAClaimHoldingOnlyItsRelaunchNoticeGoesBehindOwedWork(t *
 	r.wantWaitingAt(n-1, 3)
 }
 
-func TestABootRelaunchWhoseReleaseIsRefusedKeepsItsTurnForTheRetry(t *testing.T) {
+func TestABootRelaunchWhoseReleaseIsRefusedIsLeftToItsMachine(t *testing.T) {
 	t.Parallel()
 	const n = 4
 	store := &releaseRefusingStore{outboxClaimStore: &outboxClaimStore{}}
@@ -258,56 +259,76 @@ func TestABootRelaunchWhoseReleaseIsRefusedKeepsItsTurnForTheRetry(t *testing.T)
 	third := r.claims[1].Token
 	store.refuse = map[claim.Token]bool{third: true}
 
-	refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims)))
-
-	if place, kept := refused[third]; len(refused) != 1 || !kept || !place.Estimate().Equal(r.start.Add(2*testWakeInterval)) {
-		t.Fatalf("the relaunch refused %v, want only %s, keeping its place, due two intervals on", refused, third)
+	refused := r.s.launchUnfinished(context.Background(), unfinishedOf(r.claims))
+	if len(refused) != 1 || refused[0] != third {
+		t.Fatalf("the relaunch refused %v, want only %s", refused, third)
 	}
 	r.wantSpawned(n - 1)
-	r.wantWaitingAt(2, 1)
-	r.wantWaitingAt(0, 3)
 
 	r.clock.advance(bootRigProbe)
+	m, _ := r.sup.Machine(third)
+	testwait.Returns(t, string(third)+"'s machine's decisions in flight to end", m.Wait)
 	if again := r.s.launchUnfinished(context.Background(), refused); len(again) != 0 {
-		t.Fatalf("the retry refused %v", again)
+		t.Fatalf("the retry refused %v, want the claim left to its machine", again)
 	}
-
+	if held := m.View().WakeWaiting; held == nil || held.Kind != supervise.WakeLaunch {
+		t.Fatalf("after the sweep's retry %s holds wake %+v, want its own launch waiting in the pacing", third, held)
+	}
 	r.wantSpawned(n - 1)
-	r.wantWaitingAt(1, 2)
-	r.wantNextTurn(n)
+	r.passTurns(10)
+	r.wantSpawned(0, 1, 2, 3)
 }
 
-func TestABootRelaunchRefusedPastItsTurnIsPacedAgainAtTheRetry(t *testing.T) {
+func TestARefusedBootReleaseDoesNotSpendALaterWakesTurn(t *testing.T) {
 	t.Parallel()
-	const n = 4
+	ctx := context.Background()
 	store := &releaseRefusingStore{outboxClaimStore: &outboxClaimStore{}}
-	r := newBootRig(t, n, store)
-	oldest, second := r.claims[n-1].Token, r.claims[n-2].Token
-	store.refuse = map[claim.Token]bool{oldest: true, second: true}
+	r := newBootRig(t, 3, store)
+	youngest := r.claims[0].Token
+	store.refuse = map[claim.Token]bool{youngest: true}
 
-	refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims)))
-	if len(refused) != 2 {
-		t.Fatalf("the relaunch refused %v, want %s and %s", refused, oldest, second)
+	refused := r.s.launchUnfinished(ctx, unfinishedOf(r.claims))
+	if len(refused) != 1 || refused[0] != youngest {
+		t.Fatalf("the relaunch refused %v, want only %s", refused, youngest)
 	}
-	for range 10 {
-		r.clock.advance(testWakeInterval)
-	}
-	for _, c := range r.claims {
-		m, _ := r.sup.Machine(c.Token)
-		testwait.Returns(t, string(c.Token)+"'s machine's decisions in flight to end", m.Wait)
-	}
-	r.wantSpawned(0, 1)
+	r.wantSpawned(2)
 
-	if again := r.s.launchUnfinished(context.Background(), refused); len(again) != 0 {
-		t.Fatalf("the retry refused %v", again)
+	r.clock.advance(bootRigProbe / 2)
+	const issue = "LEGION-4"
+	project := r.claims[0].Project
+	token, err := claim.NewToken(project, issue, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
 	}
+	later := supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleTester,
+		State: supervise.StateQueued, PluginContract: api.DaemonAPIVersion()}
+	m, created, err := createPinnedForTest(t, r.sup, ctx, later)
+	if err != nil || !created {
+		t.Fatalf("create the later claim: created %t, error %v", created, err)
+	}
+	r.claims = append(r.claims, later)
+	if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
+		t.Fatalf("queue the later wake: %v", err)
+	}
+	r.wantSpawned(2)
 
-	r.wantSpawned(0, 1, n-1)
-	r.wantWaitingAt(n-2, 11)
-	r.wantNextTurn(12)
+	r.clock.advanceTo(r.start.Add(bootRigProbe))
+	r.clock.advanceTo(r.start.Add(testWakeInterval))
+	r.wantSpawned(2, 1)
+	r.passTurns(1)
+	if got := len(launchesOf(r.rt, token)); got != 1 {
+		t.Fatalf("the later wake made %d starts at its turn before the orphan sweep, want 1", got)
+	}
+	r.wantSpawned(2, 1, 3)
+
+	if again := r.s.launchUnfinished(ctx, refused); len(again) != 0 {
+		t.Fatalf("the sweep retry refused %v, want the claim left to its machine", again)
+	}
+	r.passTurns(1)
+	r.wantSpawned(2, 1, 3, 0)
 }
 
-func TestABootRelaunchRefusedAcrossPassingTurnsKeepsTheOwedOrder(t *testing.T) {
+func TestABootRelaunchWhoseEveryReleaseIsRefusedLaunchesEachClaimOnce(t *testing.T) {
 	t.Parallel()
 	const n = 4
 	store := &releaseRefusingStore{outboxClaimStore: &outboxClaimStore{}}
@@ -317,51 +338,32 @@ func TestABootRelaunchRefusedAcrossPassingTurnsKeepsTheOwedOrder(t *testing.T) {
 		store.refuse[c.Token] = true
 	}
 
-	refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims)))
+	refused := r.s.launchUnfinished(context.Background(), unfinishedOf(r.claims))
 	if len(refused) != n {
 		t.Fatalf("the relaunch refused %v, want all %d claims", refused, n)
 	}
-	r.clock.advance(testWakeInterval + testWakeInterval/2)
-
-	if again := r.s.launchUnfinished(context.Background(), refused); len(again) != 0 {
-		t.Fatalf("the retry refused %v", again)
-	}
-
 	r.wantSpawned()
-	for i := n - 1; i >= 0; i-- {
-		r.wantWaitingAt(i, n+1-i)
+	r.clock.advance(bootRigProbe)
+	for _, c := range r.claims {
+		m, _ := r.sup.Machine(c.Token)
+		testwait.Returns(t, string(c.Token)+"'s machine's decisions in flight to end", m.Wait)
 	}
-	r.wantNextTurn(n + 2)
+	if again := r.s.launchUnfinished(context.Background(), refused); len(again) != 0 {
+		t.Fatalf("the retry refused %v, want every claim left to its machine", again)
+	}
+	r.passTurns(10)
+	r.wantSpawned(0, 1, 2, 3)
 }
 
-func TestABootRelaunchRefusedAtEverySweepTakesOneTurn(t *testing.T) {
-	t.Parallel()
-	store := &releaseRefusingStore{outboxClaimStore: &outboxClaimStore{}}
-	r := newBootRig(t, 1, store)
-	token := r.claims[0].Token
-	refuse := func() {
-		store.mu.Lock()
-		store.refuse = map[claim.Token]bool{token: true}
-		store.mu.Unlock()
+func (r *bootRig) passTurns(turns int) {
+	r.t.Helper()
+	for range turns {
+		r.clock.advance(testWakeInterval)
 	}
-	refuse()
-	waiting := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims)))
-	kept := waiting[token]
-	if len(waiting) != 1 || kept == nil {
-		t.Fatalf("the boot refused %v, want %s alone, holding the place the boot took for it", waiting, token)
+	for _, c := range r.claims {
+		m, _ := r.sup.Machine(c.Token)
+		testwait.Returns(r.t, string(c.Token)+"'s machine's decisions in flight to end", m.Wait)
 	}
-	if _, out := kept.Let(); !out {
-		t.Fatalf("the place the boot took for %s waits, want it let out at its join by the fresh pacer", token)
-	}
-	for range 3 {
-		r.clock.advance(time.Minute)
-		refuse()
-		if waiting = r.s.launchUnfinished(context.Background(), waiting); len(waiting) != 1 || waiting[token] != kept {
-			t.Fatalf("the sweep's retry refused %v, want %s again, holding the one place the boot took for it", waiting, token)
-		}
-	}
-
-	r.wantSpawned()
 }
 
 func unfinishedOf(claims []supervise.Claim) []claim.Token {

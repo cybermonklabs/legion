@@ -158,7 +158,7 @@ func (r *workingCopyRig) run(start entryStartRow) {
 func (r *workingCopyRig) launch() {
 	r.t.Helper()
 	machine := startedClaim(r.t, r.sup, claim.RoleImplementer)
-	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: r.token}); err != nil {
+	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: r.token, From: supervise.AutomaticLaunch()}); err != nil {
 		r.t.Fatalf("spawn the implementer: %v", err)
 	}
 	readyClaimOf(r.t, r.sup, r.token, claim.RoleImplementer)

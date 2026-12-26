@@ -2699,9 +2699,9 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 	return nil
 }
 
-func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork) supervise.RequestRetry {
+func startRetry(token claim.Token, row int64, payload record.SuperviseRequest, work supervise.StartWork) supervise.RequestRetry {
 	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession,
-		Readmission: readmissionOf(payload), Start: work}
+		Readmission: readmissionOf(payload), Start: work, From: supervise.WorkflowLaunch(row)}
 }
 
 const reportGivesItsLookIDEntry = 20261127185859
@@ -2719,6 +2719,13 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 		return supervise.Readmission{}
 	}
 	return supervise.Readmission{Issue: payload.Readmission.Issue, Seq: payload.Readmission.Seq}
+}
+
+func (r *outbox) behindLaunchWait(machine *supervise.Machine, token claim.Token, err error) error {
+	if turn, parked := parkedLaunch(machine.View()); parked {
+		return r.parkedWait(turn, fmt.Sprintf("record the start of claim %s: %v", token, err))
+	}
+	return wait.Routine(fmt.Errorf("record the start of claim %s: %w", token, err))
 }
 
 func checkerWakeEnded(payload record.SuperviseRequest, state supervise.ClaimState) bool {
@@ -3066,6 +3073,19 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		floor := lookTaskFloor(payload.MinPluginContract, payload.LookID)
 		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent,
 			PlanTask: payload.PlanTask, MinPluginContract: floor}
+		switch {
+		case payload.CheckLook > 0:
+			work.Fence.Role, work.Fence.Special = payload.Role, supervise.StartCheckLook
+			work.Fence.CheckLook = supervise.CheckLook{Look: payload.CheckLook, OpenedAt: check.OpenedAt}
+			work.Fence.LookID = payload.LookID
+		case checkWaitStart(payload):
+			work.Fence.Role, work.Fence.Special = payload.Role, supervise.StartCheckWake
+			work.Fence.CheckLook.OpenedAt = payload.CheckOpenedAt
+		case payload.RetroRun > 0:
+			work.Fence.Role, work.Fence.Special, work.Fence.RetroRun = payload.Role, supervise.StartRetro, supervise.RetroRun(payload.RetroRun)
+		case payload.RetroWake:
+			work.Fence.Role, work.Fence.Special = payload.Role, supervise.StartRetroWake
+		}
 		if payload.Obligation != nil {
 			work.Obligation = supervise.StartObligation{
 				Project: issue.Project, Issue: issue.Key, Generation: payload.ObligationGeneration,
@@ -3143,7 +3163,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				task.Entry = 0
 			}
 		}
-		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
+		if err := machine.StartedBy(ctx, supervise.StartRow{ID: row.ID, Work: work, Readmission: readmissionOf(payload), Task: task}); err != nil {
+			if errors.Is(err, supervise.ErrStartBehindLaunch) {
+				return r.behindLaunchWait(machine, token, err)
+			}
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
 		}
 		if kind := payload.WakeKind; !payload.RuleResume && (kind == pods.WakeRoleMessage || kind == pods.WakeAgentMessage || kind == pods.WakeFollowedTopic) {
@@ -3179,17 +3202,19 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 			if payload.FreshSession || (current.Session != "" && !payload.RuleResume) {
-				if err := machine.Handle(ctx, startRetry(token, payload, work)); err != nil {
+				if err := machine.Handle(ctx, startRetry(token, row.ID, payload, work)); err != nil {
 					brought = fmt.Errorf("retry claim %s: %w", token, err)
 				}
-			} else if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
+			} else if err := machine.Handle(ctx, supervise.RequestSpawn{
+				Claim: token, Start: work, From: supervise.WorkflowLaunch(row.ID), Readmission: readmissionOf(payload),
+			}); err != nil {
 				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
 		case supervise.StateLaunching:
 			if wake := machine.View().WakeWaiting; payload.Readmission == nil || wake == nil || wake.Kind != supervise.WakeLaunchHeld {
 				break
 			}
-			if err := machine.Handle(ctx, startRetry(token, payload, work)); err != nil {
+			if err := machine.Handle(ctx, startRetry(token, row.ID, payload, work)); err != nil {
 				brought = fmt.Errorf("release the held launch of claim %s: %w", token, err)
 			}
 			readmission := readmissionOf(payload)
@@ -3204,7 +3229,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					"cause", current.FailureCause)
 				return nil
 			}
-			again := startRetry(token, payload, work)
+			again := startRetry(token, row.ID, payload, work)
 			again.OneAttemptLeft = payload.CheckLook > 0
 			if err := machine.Handle(ctx, again); err != nil {
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
@@ -3224,12 +3249,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; it starts no process for it", "row", row.ID,
 				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "readmissionTaken", payload.Readmission != nil, "error", brought)
-			return nil
+			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
 		if errors.Is(brought, supervise.ErrStartStopped) {
-			r.log.Info("outbox start's launch was cut short by a stop of its claim; finished without launching it again",
-				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
-			return nil
+			r.log.Info("outbox start ended by a stop written after it; finished without acting", "row", row.ID,
+				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
+			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
 		if brought != nil {
 			return r.checkLookStartError(ctx, row, issue, check, brought)

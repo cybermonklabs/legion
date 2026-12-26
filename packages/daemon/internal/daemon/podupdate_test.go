@@ -141,6 +141,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 			}
 			c.Locator = podUpdateLocator(token, podUpdateIssue, pod)
 		}
+		if c.UnfinishedLaunch() {
+			c.LaunchFrom = supervise.LaunchFrom{Origin: "automatic"}
+		}
 		if role.round != "" {
 			opened := podUpdateStart
 			c.UpdateRound, c.UpdateReasons, c.UpdateOpenedAt = role.round, role.reasons, &opened
@@ -478,7 +481,7 @@ func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
 	}
 	r.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, pod)})
 	r.launcherStarts(pod)
-	r.handle(role, supervise.RequestSpawn{Claim: token})
+	r.handle(role, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 	r.registerInto(role, pod)
 }
 
@@ -1157,7 +1160,7 @@ func (r *podUpdateRig) resumeInPod(role claim.Role) {
 	r.conns.Register(token, conn)
 	r.workers[role] = conn
 	r.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdatePod)})
-	r.handle(role, supervise.RequestSpawn{Claim: token, Exempt: true})
+	r.handle(role, supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch(), Exempt: true})
 	generation := r.claimOf(role).Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},

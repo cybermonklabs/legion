@@ -149,7 +149,7 @@ func (s *server) retryFailedReviewer(r *http.Request, issue string, architect cl
 		s.logRequestFailure(r, err, "api: empty the failed launches of the reviewer an assignment retries", "claim", token)
 		return ""
 	}
-	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestRetry{Claim: token})
+	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestRetry{Claim: token, From: supervise.AskedLaunch()})
 	switch {
 	case stopping != "":
 		s.log.Info("api: the daemon's stop refused the retry of the reviewer an assignment names", "issue", issue, "claim", token, "refusal", stopping)

@@ -221,6 +221,12 @@ func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
+// AdmitTry is the launch gate's read of the row ReadClaim answers; this fake keeps no issue record.
+func (s *relaunchingStore) AdmitTry(ctx context.Context, token claim.Token) (supervise.TryFacts, error) {
+	row, _, err := s.ReadClaim(ctx, token)
+	return supervise.TryFactsOf(row), err
+}
+
 func (s *relaunchingStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -434,7 +440,9 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 	m, _ := first.Machine(token)
 	stopping, stop := context.WithCancel(context.Background())
 	launched := make(chan error, 1)
-	go func() { launched <- m.Handle(stopping, supervise.RequestSpawn{Claim: token}) }()
+	go func() {
+		launched <- m.Handle(stopping, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
+	}()
 	select {
 	case <-launches.entered:
 	case <-time.After(5 * time.Second):
@@ -500,6 +508,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 			enrollment := supervise.Enrollment{ID: "enr-" + string(state), Incarnation: "pod-" + string(state)}
 			stored := supervise.Claim{Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
 				Generation: 1, State: state, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl", PluginContract: api.DaemonAPIVersion(),
+				LaunchFrom:     supervise.LaunchFrom{Origin: "automatic"},
 				CapabilityHash: []byte("known-registration-secret"), Enrollment: &enrollment}
 			claims := []supervise.Claim{stored}
 
@@ -534,7 +543,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 			}
 
 			s := &supervision{log: quietLogger(), supervisor: sup}
-			if refused := s.launchUnfinished(context.Background(), waitingLaunches(unfinished)); len(refused) != 0 {
+			if refused := s.launchUnfinished(context.Background(), unfinished); len(refused) != 0 {
 				t.Fatalf("the relaunch refused %v", refused)
 			}
 
@@ -620,7 +629,7 @@ func (r *issueRig) readyOn(issue string, role claim.Role, conn runtime.Conn) (cl
 		r.t.Fatalf("create %s: %v", token, err)
 	}
 	r.conns.Register(token, conn)
-	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		r.t.Fatalf("spawn %s: %v", token, err)
 	}
 	r.sayReady(token, machine)

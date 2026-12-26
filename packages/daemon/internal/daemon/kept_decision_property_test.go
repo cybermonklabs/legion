@@ -775,7 +775,7 @@ func (r *keptRun) restart() {
 	}
 	if len(unfinished) > 0 {
 		boot := &supervision{log: quietLogger(), supervisor: sup}
-		refused := boot.launchUnfinished(r.ctx, waitingLaunches(unfinished))
+		refused := boot.launchUnfinished(r.ctx, unfinished)
 		r.waitMachines()
 		r.tracef("restart relaunched the unfinished launches %v, the store refusing the release of %d", unfinished, len(refused))
 	}

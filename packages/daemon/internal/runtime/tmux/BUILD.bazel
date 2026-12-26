@@ -56,6 +56,7 @@ go_library(
 go_test(
     name = "tmux_test",
     srcs = [
+        "admit_test.go",
         "argv_test.go",
         "claude_agent_test.go",
         "claude_test.go",

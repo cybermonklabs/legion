@@ -54,7 +54,7 @@ func (h *harness) launchController() (claim.Token, string) {
 	if err != nil {
 		h.t.Fatalf("create %s: %v", token, err)
 	}
-	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		h.t.Fatalf("spawn %s: %v", token, err)
 	}
 	return token, h.bootToken(token)

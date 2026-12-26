@@ -38,18 +38,24 @@ func (m *Machine) withheld() error {
 	if err := m.refused(); err != nil {
 		return err
 	}
-	if _, waits := m.writesWait(); waits && !asksAnEnd(m.Deciding()) {
+	if _, waits := m.writesWait(); waits && !m.askedWrites {
 		return errWritesWait
 	}
 	return nil
 }
 
-func asksAnEnd(ev Event) bool {
+func asked(ev Event) bool {
 	switch r := ev.(type) {
 	case RequestStop:
 		return r.Asked
-	case RequestOperatorClose:
+	case RequestOperatorClose, RequestAskedRetry, RequestFreshSession:
 		return true
+	case RequestSpawn:
+		return r.From.Origin == launchAsked
+	case RequestRetry:
+		return r.From.Origin == launchAsked
+	case RequestDeliver:
+		return r.Asked
 	}
 	return false
 }
@@ -209,8 +215,8 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 				"incarnation", process.Incarnation, "error", err)
 		}
 	}
-	if row.UnfinishedLaunch() && !m.bootReleaseRefused {
-		m.relaunchLater(m.deps.Timeouts.Probe, m.launchFromTop(launchTry{}))
+	if row.UnfinishedLaunch() {
+		m.relaunchAtProbe(launchTry{from: row.LaunchFrom})
 		m.publish()
 	}
 }

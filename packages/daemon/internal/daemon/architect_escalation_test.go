@@ -107,7 +107,7 @@ func noticeGrant(t *testing.T, ctx context.Context, sup *supervisor, grants *cre
 		t.Fatalf("create the %s's claim: %v", role, err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the %s: %v", role, err)
 	}
 	readyUpAs(ctx, t, machine, token, "ses-"+string(role))

@@ -86,7 +86,7 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 
 			flag.set(0)
 			h.must(ResumePause{Claim: h.token, Pause: 7})
-			h.must(RequestSpawn{Claim: h.token})
+			h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 
 			launchedOnceAfterThePause(t, h, ended)
 		})

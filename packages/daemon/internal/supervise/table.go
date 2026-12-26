@@ -240,6 +240,7 @@ type RequestSpawn struct {
 	Claim       claim.Token
 	Exempt      bool
 	Start       StartWork
+	From        LaunchFrom
 	Readmission Readmission
 	Unfinished  bool
 	Place       *wakepace.Place
@@ -325,6 +326,7 @@ type RequestRetry struct {
 	Readmission    Readmission
 	OneAttemptLeft bool
 	Start          StartWork
+	From           LaunchFrom
 }
 
 type RequestAskedRetry struct {
@@ -366,6 +368,7 @@ type RequestDeliver struct {
 	NewsOnly             bool
 	StartAt              StartAt
 	Agent                plan.AgentID
+	Asked                bool
 }
 
 type RequestExit struct {
@@ -1900,12 +1903,12 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func spawn(m *Machine, ctx context.Context, ev Event) error {
-	spawn, start := ev.(RequestSpawn), m.claim.Start
-	if !spawn.Unfinished {
-		start = spawn.Start
-		if err := m.startHolds(ctx, start); err != nil {
-			return err
-		}
+	spawn := ev.(RequestSpawn)
+	start, from := spawn.Start, spawn.From.named()
+	if spawn.Unfinished {
+		start, from = m.claim.Start, m.claim.LaunchFrom
+	} else if err := m.startHolds(ctx, start); err != nil {
+		return err
 	}
 	if m.claim.Launched() {
 		if err := m.resumeRefusal(ctx, "spawn", start); err != nil {
@@ -1913,7 +1916,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	requested := exemptWake(ev) || !m.claim.ProjectReleased()
-	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, "", m.takingReadmission(spawn.Readmission))
+	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, "", from, m.takingReadmission(spawn.Readmission))
 }
 
 func register(m *Machine, ctx context.Context, ev Event) error {
@@ -2033,8 +2036,15 @@ func (m *Machine) resumeRefusal(ctx context.Context, request string, start Start
 
 func retry(m *Machine, ctx context.Context, ev Event) error {
 	var start StartWork
-	if r, ok := ev.(RequestRetry); ok {
-		start = r.Start
+	var from LaunchFrom
+	var oneAttemptLeft bool
+	switch r := ev.(type) {
+	case RequestRetry:
+		start, from, oneAttemptLeft = r.Start, r.From.named(), r.OneAttemptLeft
+	case RequestAskedRetry:
+		from = AskedLaunch()
+	default:
+		return fmt.Errorf("supervise: cannot retry from %T", ev)
 	}
 	if err := m.startHolds(ctx, start); err != nil {
 		return err
@@ -2046,12 +2056,8 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	} else if err := m.resumeRefusal(ctx, "retry", start); err != nil {
 		return err
 	}
-	oneAttemptLeft := false
-	if r, ok := ev.(RequestRetry); ok {
-		oneAttemptLeft = r.OneAttemptLeft
-	}
 	leftSession, refusedRun, lastRefusal := m.claim.Session, m.claim.RefusedRun(), m.claim.LastRefusal()
-	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, newSession, func() {
+	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, newSession, from, func() {
 		if fresh {
 			m.log.Info("supervise: retrying in a new session", "why", why, "session", leftSession,
 				"refusedRun", refusedRun, "lastRefusal", lastRefusal)

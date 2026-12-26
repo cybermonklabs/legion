@@ -157,7 +157,7 @@ func TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing(t *testing.T) {
 	t.Run("this daemon run's own resume by id comes back as another session and dies", func(t *testing.T) {
 		c := byIDQueued(failures)
 		r := newByIDRig(t, c, limit)
-		r.must(RequestSpawn{Claim: testToken})
+		r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 		r.wantFirstStartResumesByID(0)
 		refuse(r, r.deps.PluginContract)
 		wantRollEdgeLines(r, 0)
@@ -187,7 +187,7 @@ func TestTheLaunchedLineNamesTheWayTheLaunchResumed(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				r := newByIDRig(t, tc.claim, nil)
 
-				r.must(RequestSpawn{Claim: testToken})
+				r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 
 				launched := r.records.of(launchedLine)
 				if len(launched) != 1 {
@@ -221,7 +221,7 @@ func TestTheLaunchedLineNamesTheWayTheLaunchResumed(t *testing.T) {
 					r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 				}
 
-				r.must(RequestSpawn{Claim: testToken})
+				r.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 
 				if lines := r.records.prefixed(tc.line); len(lines) != 1 {
 					t.Errorf("the forget wrote %d lines starting %q; want one", len(lines), tc.line)

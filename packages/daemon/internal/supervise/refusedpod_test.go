@@ -44,7 +44,7 @@ func TestARegistrationAddsItsPodToTheSetAndNothingTakesItOut(t *testing.T) {
 	h := newHarness(t)
 	h.wantRegistered(RegisteredPods{}, "before any launch,")
 	h.rt.OnSpawn = refusedFor(refusedPod)
-	if err := h.handle(RequestSpawn{Claim: h.token}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+	if err := h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 		t.Fatalf("the launch answered %v, want the runtime's wait for the pod's round", err)
 	}
 	h.wantRegistered(RegisteredPods{}, "at a refusal for a pod,")

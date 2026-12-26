@@ -484,7 +484,7 @@ func TestAStartRelaunchesTheSameSessionAfterTheEndedIncarnation(t *testing.T) {
 	suspended := h.locator()
 	h.must(RequestEnd{Claim: testToken})
 
-	h.must(RequestSpawn{Claim: testToken, Exempt: true})
+	h.must(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true})
 
 	resume := h.wantCalls("Resume", 1)[0]
 	if resume.Previous == nil || *resume.Previous != suspended || resume.Spec.ResumeSessionFile != sessionFile || resume.Spec.Generation != 2 {
@@ -502,7 +502,7 @@ func TestAStartAfterARestartHasNoIncarnationToWaitOut(t *testing.T) {
 	h.ended()
 	h.restart()
 
-	h.must(RequestSpawn{Claim: testToken, Exempt: true})
+	h.must(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true})
 
 	resume := h.wantCalls("Resume", 1)[0]
 	if resume.Previous != nil || resume.Spec.ResumeSessionFile != sessionFile {
@@ -521,7 +521,7 @@ func TestADeliveryToAnEndedClaimWaitsForItsStart(t *testing.T) {
 
 	h.wantCalls("Resume", 0)
 	h.wantState(StateQueued)
-	h.must(RequestSpawn{Claim: testToken})
+	h.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 	h.wantCalls("Resume", 1)
 	h.relaunched()
 	prompts := h.wantPrompts(2)
@@ -557,7 +557,7 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 	t.Run("failed", func(t *testing.T) {
 		h := newHarness(t)
 		h.specs.err = errBoom
-		if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, errBoom) {
+		if err := h.handle(RequestSpawn{Claim: testToken, From: AutomaticLaunch()}); !errors.Is(err, errBoom) {
 			t.Fatalf("spawn returned %v", err)
 		}
 		h.wantState(StateFailed)
@@ -667,7 +667,7 @@ func TestASuspensionWhoseTaskCannotBeRetiredStillRevokesTheCapability(t *testing
 			if tc.restart {
 				h.restart()
 			}
-			h.must(RequestSpawn{Claim: h.token, Exempt: true})
+			h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 			if d, ok := h.store.delivery(h.token); ok {
 				t.Errorf("stored delivery %+v after the resume, want the finished phase's task retired", d)
 			}
@@ -782,7 +782,7 @@ func TestAstraSuspensionNotYetComplete(t *testing.T) {
 		t.Fatalf("handle: %v", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.must(RequestSpawn{Claim: testToken})
+	h.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 
 	methods := h.rt.Methods()
 	if slices.Index(methods, "Resume") < slices.Index(methods, "Stop") {
@@ -917,8 +917,8 @@ func TestAstraAFailedClaimStaysFailedAcrossARestart(t *testing.T) {
 		h.must(ev)
 	}
 	for _, ev := range []Event{
-		RequestSpawn{Claim: testToken},
-		RequestSpawn{Claim: testToken, Exempt: true},
+		RequestSpawn{Claim: testToken, From: AutomaticLaunch()},
+		RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true},
 		RequestDeliver{Claim: testToken, Task: "try again"},
 		RequestRegister{Claim: testToken, Generation: h.generation(), Session: session, SessionFile: sessionFile},
 	} {
