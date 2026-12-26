@@ -196,27 +196,41 @@ func TestALinkPagedReadIsConditionalAndComplete(t *testing.T) {
 
 func TestAPagedCommitListThatGainsAPageBehindANotModifiedIsComplete(t *testing.T) {
 	t.Parallel()
-	client, github := newLinkGitHub(t)
-	token := linkToken(t, client)
-	github.addCommits(100)
-	linkRead(t, "first", linkCommitMessages, client, token, linkIDs("commit", 1, 100))
-	first := github.take()
-	github.addCommits(1)
-	linkRead(t, "second", linkCommitMessages, client, token, linkIDs("commit", 1, 101))
-	second := github.take()
-	linkRevalidated(t, first, second, nil)
-	var ok, notModified int
-	for _, request := range second {
-		switch request.status {
-		case http.StatusOK:
-			ok++
-		case http.StatusNotModified:
-			notModified++
-		}
-	}
-	t.Logf("GitHub's answers to the second reading of the commits: %d 200, %d 304", ok, notModified)
-	if notModified == 0 {
-		t.Errorf("GitHub answered no page of the second reading 304: no page was replayed")
+	for _, row := range []struct {
+		name string
+		read linkReader
+	}{
+		{name: "pull request", read: linkCommitMessages},
+		{name: "comparison", read: func(ctx context.Context, client *Client, token string) ([]string, error) {
+			list, err := client.CompareCommits(ctx, "acme", "widgets", "main", "c0ffee", 10, responseLimit, func() (string, error) { return token, nil }, nil)
+			return list.Messages, err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, github := newLinkGitHub(t)
+			token := linkToken(t, client)
+			github.addCommits(100)
+			linkRead(t, "first", row.read, client, token, linkIDs("commit", 1, 100))
+			first := github.take()
+			github.addCommits(1)
+			linkRead(t, "second", row.read, client, token, linkIDs("commit", 1, 101))
+			second := github.take()
+			linkRevalidated(t, first, second, nil)
+			var ok, notModified int
+			for _, request := range second {
+				switch request.status {
+				case http.StatusOK:
+					ok++
+				case http.StatusNotModified:
+					notModified++
+				}
+			}
+			t.Logf("GitHub's answers to the second reading of the commits: %d 200, %d 304", ok, notModified)
+			if notModified == 0 {
+				t.Errorf("GitHub answered no page of the second reading 304: no page was replayed")
+			}
+		})
 	}
 }
 
@@ -394,8 +408,8 @@ func TestTheRulesReReadAfterANotModifiedIsUnconditional(t *testing.T) {
 }
 
 func linkCommitMessages(ctx context.Context, client *Client, token string) ([]string, error) {
-	messages, _, err := client.PullRequestCommitMessages(ctx, "acme", "widgets", 7, 10, responseLimit, func() (string, error) { return token, nil }, nil)
-	return messages, err
+	list, err := client.PullRequestCommits(ctx, "acme", "widgets", 7, 10, responseLimit, func() (string, error) { return token, nil }, nil)
+	return list.Messages, err
 }
 
 func linkSuiteCheckRuns(ctx context.Context, client *Client, token string) ([]string, error) {
@@ -632,7 +646,7 @@ func newLinkGitHub(t *testing.T) (*Client, *linkGitHub) {
 		_, _ = fmt.Fprint(w, `{"id":1,"app_slug":"dispatch-test","permissions":{"contents":"read","metadata":"read","pull_requests":"read"}}`)
 	})
 	for _, repository := range []string{"/repos/acme/widgets", "/repositories/42"} {
-		for _, list := range []string{"issues/7/comments", "issues/7/events", "pulls/7/commits", "pulls/7/files", "commits/" + mainCommit + "/pulls", "check-suites/9001/check-runs", "check-runs/7/annotations"} {
+		for _, list := range []string{"issues/7/comments", "issues/7/events", "pulls/7/commits", "compare/main...c0ffee", "pulls/7/files", "commits/" + mainCommit + "/pulls", "check-suites/9001/check-runs", "check-runs/7/annotations"} {
 			mux.HandleFunc("GET "+repository+"/"+list, func(w http.ResponseWriter, r *http.Request) {
 				f.numbered(w, r, list)
 			})
@@ -730,7 +744,7 @@ func (f *linkGitHub) numbered(w http.ResponseWriter, r *http.Request, list strin
 			event := f.events[n-1]
 			return fmt.Sprintf(`{"event":%q,"actor":{"login":%q,"type":%q},"created_at":%q}`, event.kind, event.login, event.actorType, linkMoment(n))
 		}
-	case "pulls/7/commits":
+	case "pulls/7/commits", "compare/main...c0ffee":
 		count = f.commits
 		item = func(n int) string {
 			return fmt.Sprintf(`{"sha":"%040d","commit":{"message":"commit %d"}}`, n, n)
@@ -777,6 +791,8 @@ func (f *linkGitHub) numbered(w http.ResponseWriter, r *http.Request, list strin
 	body := "[" + strings.Join(items, ",") + "]"
 	if list == "check-suites/9001/check-runs" {
 		body = `{"check_runs":` + body + `}`
+	} else if list == "compare/main...c0ffee" {
+		body = `{"commits":` + body + `}`
 	}
 	f.answer(w, r, path.Base(list)+" page "+strconv.Itoa(page), body, strings.Join(links, ", "))
 }

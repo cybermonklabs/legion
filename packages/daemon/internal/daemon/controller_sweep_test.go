@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-type liveTrees struct{ unretired claim.Token }
+type liveTrees struct{ live claim.Token }
 
 func (liveTrees) TreeLive(context.Context, string, string) (bool, error) { return true, nil }
 func (liveTrees) IssueRunsElsewhere(context.Context, string, string, string) (string, error) {
@@ -29,8 +29,8 @@ func (liveTrees) IssueRunsElsewhere(context.Context, string, string, string) (st
 func (liveTrees) IssueSandboxHome(context.Context, string, string) (string, error) {
 	return "", nil
 }
-func (s liveTrees) ClaimUnretired(_ context.Context, token claim.Token) (bool, error) {
-	return token != "" && token == s.unretired, nil
+func (s liveTrees) ClaimLive(_ context.Context, token claim.Token) (bool, error) {
+	return token != "" && token == s.live, nil
 }
 func (liveTrees) IssueClaims(context.Context, string, string) ([]supervise.Claim, error) {
 	return nil, nil
@@ -60,18 +60,24 @@ func (liveTrees) RaiseGatewayClass(context.Context, string, string, int64, bool)
 	return runtime.GatewayClass{}, nil
 }
 
-func TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes(t *testing.T) {
+func TestTheOrphanSweepKeepsAQueuedControllersSandboxAndDeletesAReleasedOnes(t *testing.T) {
 	t.Parallel()
 	controller := claim.ControllerToken("legion")
+	queued := supervise.Claim{
+		Token: controller, Project: "legion", Role: claim.RoleController, State: supervise.StateQueued, Generation: 4,
+		Session: "ses_controller", SessionFile: "/home/legion/.omp/agent/sessions/--legion--/controller.jsonl",
+	}
 	for _, tc := range []struct {
-		state supervise.ClaimState
-		known []runtime.Known
-		want  string
+		name   string
+		claims []supervise.Claim
+		stored bool
+		known  []runtime.Known
+		want   string
 	}{
-		{supervise.StateSuspended, []runtime.Known{{Claim: controller}}, "Running"},
-		{supervise.StateRetired, nil, "deleted"},
+		{"queued", []supervise.Claim{queued}, true, []runtime.Known{{Claim: controller}}, "Running"},
+		{"released", nil, false, []runtime.Known{}, "deleted"},
 	} {
-		t.Run(string(tc.state), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 			api := newIssueSandboxAPI(map[string]any{
@@ -86,8 +92,8 @@ func TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes(t
 			server := httptest.NewServer(api)
 			t.Cleanup(func() { cancel(); server.Close() })
 			trees := liveTrees{}
-			if tc.state != supervise.StateRetired {
-				trees.unretired = controller
+			if tc.stored {
+				trees.live = controller
 			}
 			rt, err := sandbox.New(ctx, sandboxRESTConfig(server.URL), sandbox.Options{
 				Namespace: "legion", Project: "legion", DispatchProject: "LEGION", Store: trees, Image: "ghcr.io/example/worker@sha256:" + strings.Repeat("a", 64),
@@ -103,19 +109,15 @@ func TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes(t
 			if err != nil {
 				t.Fatal(err)
 			}
-			stopped := supervise.Claim{
-				Token: controller, Project: "legion", Role: claim.RoleController, State: tc.state, Generation: 4,
-				Session: "ses_controller", SessionFile: "/home/legion/.omp/agent/sessions/--legion--/controller.jsonl",
-			}
-			known := knownClaims([]supervise.Claim{stopped})
+			known := knownClaims(tc.claims, nil)
 			if !reflect.DeepEqual(known, tc.known) {
-				t.Fatalf("knownClaims tells the sweep %+v of a %s controller, want %+v", known, tc.state, tc.known)
+				t.Fatalf("knownClaims tells the sweep %+v of the %s controller, want %+v", known, tc.name, tc.known)
 			}
 			if err := rt.ReconcileOrphans(ctx, known, orphanGrace); err != nil {
 				t.Fatal(err)
 			}
 			if got := api.mode("legion-legion-controller"); got != tc.want {
-				t.Fatalf("the %s controller's Sandbox after the sweep is %s, want %s", tc.state, got, tc.want)
+				t.Fatalf("the %s controller's Sandbox after the sweep is %s, want %s", tc.name, got, tc.want)
 			}
 		})
 	}

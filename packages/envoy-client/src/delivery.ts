@@ -916,6 +916,12 @@ function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null;
 }
 
+function withoutAttributionInputs(payload: unknown): unknown {
+  if (!isObject(payload) || !("body_inputs" in payload)) return payload;
+  const { body_inputs: _inputs, ...shown } = payload;
+  return shown;
+}
+
 function withWholeBody(event: DispatchEvent, body: string | undefined): DispatchEvent {
   if (body === undefined || !isObject(event.payload)) return event;
   const { body_truncated: _cut, payload_omitted: _omitted, ...carried } = event.payload;
@@ -1299,6 +1305,7 @@ export function renderInbound(
     } catch {
       parsedPayload = envelope.payload;
     }
+    if (envelope.source === "github") parsedPayload = withoutAttributionInputs(parsedPayload);
   }
 
   const payloadSummary = envelope.payload_summary ?? "unknown";
@@ -1317,7 +1324,11 @@ export function renderInbound(
         : envelope.payload_summary
     );
   let foreignSession: string | undefined;
-  for (const part of [envelope.payload_summary ?? "", envelope.payload ?? ""]) {
+  const scannedPayload =
+    envelope.source === "github" && envelope.payload !== undefined
+      ? JSON.stringify(withoutAttributionInputs(parsedPayload ?? envelope.payload))
+      : (envelope.payload ?? "");
+  for (const part of [envelope.payload_summary ?? "", scannedPayload]) {
     for (const match of part.matchAll(FOREIGN_SESSION_ID)) {
       if (
         match[0] !== envelope.source_session &&

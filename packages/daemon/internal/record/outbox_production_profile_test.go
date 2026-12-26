@@ -29,11 +29,9 @@ type outboxExactCounts struct {
 	Claims     int    `json:"claims"`
 	Issues     int    `json:"issues"`
 	LiveClaims int    `json:"claims_not_retired"`
-	Resumes    int    `json:"pod_resumes"`
 	Pauses     int    `json:"project_pauses"`
 	Slots      int    `json:"slots"`
 	Deliveries int    `json:"pending_task_deliveries"`
-	Releases   int    `json:"issue_releases"`
 }
 
 func readOutboxProductionProfile(t testing.TB) *outboxProductionProfile {
@@ -61,11 +59,11 @@ func readOutboxProductionProfile(t testing.TB) *outboxProductionProfile {
 		if _, err := time.Parse(time.RFC3339Nano, read.At); err != nil {
 			t.Fatalf("production count transaction time %q: %v", read.At, err)
 		}
-		if read.Outbox < 3 || read.Claims <= 0 || read.Issues <= read.Slots || read.LiveClaims < 0 || read.LiveClaims > read.Claims || read.Resumes < 0 || read.Pauses < 1 {
+		if read.Outbox < 3 || read.Claims <= 0 || read.Issues <= read.Slots || read.LiveClaims < 0 || read.LiveClaims > read.Claims || read.Pauses < 1 {
 			t.Fatalf("invalid production counts: %+v", read)
 		}
-		if read.Slots < 2 || read.Deliveries <= 0 || read.Releases <= 0 {
-			t.Fatal("production profile needs positive estimates for slots, pending deliveries and issue releases")
+		if read.Slots < 2 || read.Deliveries <= 0 {
+			t.Fatal("production profile needs positive estimates for slots and pending deliveries")
 		}
 	}
 	t.Logf("production profile: %s", raw)
@@ -101,23 +99,16 @@ func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, pr
 		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		 select 'legion-' || lower($4) || '-' || lower(issue) || '-' || role,
 		        lower($4), issue, issue, role, 1, '', '',
-		        case when i * $2::int / $1::int > (i - 1) * $2::int / $1::int then 'idle' else 'retired' end,
+		        case when i * $2::int / $1::int > (i - 1) * $2::int / $1::int then 'idle' else 'queued' end,
 		        0, 0, 0, 0
 		 from (select i, $4 || '-' || (100001 + (i - 1) % $3::int) as issue,
 		              (array['architect','planner','implementer','tester','reviewer','merger'])[((i - 1) / $3::int) + 1] as role
 		       from generate_series(1, $1::int) i) fixture`, []any{size.Claims, size.LiveClaims, size.Issues - 2, project}},
 		{`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
-		 select token, 'fixture-' || token, 'fixture', now() from claims where state <> 'retired' order by token limit $1`, []any{size.Deliveries}},
-		{`insert into pod_resumes (release_id, project, issue, role, claim, kind, at, closed_at)
-		 with numbered as (select project, issue, role, token, row_number() over (order by token) as rn from claims)
-		 select 0, c.project, c.issue, c.role, c.token, 'checks', now() - interval '1 day', now()
-		 from generate_series(1, $1::int) i join numbered c on c.rn = ((i - 1) % $2::int) + 1`, []any{size.Resumes, size.Claims}},
+		 select token, 'fixture-' || token, 'fixture', now() from claims where state <> 'queued' order by token limit $1`, []any{size.Deliveries}},
 		{`insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
 		 select $2, now() - interval '1 day', 'operator', 'fixture', now(), 'operator', ''
 		 from generate_series(1, $1::int) i`, []any{size.Pauses - 1, project}},
-		{`insert into issue_releases (project, issue, generation, boundary_row, started_row, role, first_row, last_row)
-		 select lower($2), $2 || '-' || (100000 + i), 1, 1, 0, 'implementer', 1, 1 from generate_series(1, $1::int) i`,
-			[]any{size.Releases, project}},
 	}
 	for _, q := range queries {
 		if _, err := db.Exec(ctx, q.sql, q.args...); err != nil {
@@ -125,7 +116,7 @@ func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, pr
 		}
 	}
 	var actual, active int
-	if err := db.QueryRow(ctx, "select count(*), count(*) filter (where state <> 'retired') from claims").Scan(&actual, &active); err != nil {
+	if err := db.QueryRow(ctx, "select count(*), count(*) filter (where state <> 'queued') from claims").Scan(&actual, &active); err != nil {
 		return err
 	}
 	if actual != size.Claims || active != size.LiveClaims {
@@ -141,11 +132,9 @@ func (p *outboxProductionProfile) requirePlanCensus(t testing.TB, capture *outbo
 		"outbox":                  selected.Outbox,
 		"claims":                  selected.Claims,
 		"issues":                  selected.Issues,
-		"pod_resumes":             selected.Resumes,
 		"project_pauses":          selected.Pauses,
 		"slots":                   selected.Slots,
 		"pending_task_deliveries": selected.Deliveries,
-		"issue_releases":          selected.Releases,
 	}
 	counts := map[string]int64{}
 	for _, relation := range capture.relations {

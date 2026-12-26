@@ -215,12 +215,19 @@ jobs:
         with:
           name: worker-oci
           path: ${{ runner.temp }}
-      - name: Push the built worker image by digest
-        id: worker_push
+      - name: Verify the worker archive digest
+        id: worker_layout
         if: ${{ !cancelled() && steps.worker_archive.outcome == 'success' }}
-        run: skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/worker.oci.tar" "docker://$WORKER_IMAGE@$WORKER_DIGEST"
+        run: |
+          skopeo copy --all --preserve-digests --digestfile "$RUNNER_TEMP/worker.digest" \
+            "oci-archive:$RUNNER_TEMP/worker.oci.tar" "oci:$RUNNER_TEMP/worker-oci"
+          digest=$(cat "$RUNNER_TEMP/worker.digest")
+          if [ "$digest" != "$WORKER_DIGEST" ]; then
+            printf '::error::Worker archive has digest %s; expected %s.\n' "$digest" "$WORKER_DIGEST" >&2
+            exit 1
+          fi
       - id: worker_attest
-        if: ${{ !cancelled() && steps.worker_push.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.worker_layout.outcome == 'success' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.WORKER_IMAGE }}
@@ -234,7 +241,7 @@ jobs:
           PRESENT: ${{ steps.held.outputs.present }}
         run: |
           if [ "$PRESENT" != true ]; then
-            docker buildx imagetools create --prefer-index=false --tag "$WORKER_IMAGE:sha-${GITHUB_SHA::12}" "$WORKER_IMAGE@$WORKER_DIGEST"
+            skopeo copy --all --preserve-digests "oci:$RUNNER_TEMP/worker-oci" "docker://$WORKER_IMAGE:sha-${GITHUB_SHA::12}"
           fi
       - name: Match Legion plugin versions to the release
         id: legion_pair
@@ -271,12 +278,18 @@ jobs:
       - name: Tag the verified worker image with the Legion version
         id: worker_version
         if: ${{ !cancelled() && steps.legion_assets.outcome == 'success' }}
-        env: *release_token
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRESENT: ${{ steps.held.outputs.present }}
         run: |
           held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$WORKER_IMAGE:$LEGION" worker-image.yaml "$WORKER_DIGEST")
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "legion-v$LEGION"
           if [ -z "$held" ]; then
-            docker buildx imagetools create --prefer-index=false --tag "$WORKER_IMAGE:$LEGION" "$WORKER_IMAGE@$WORKER_DIGEST"
+            source="oci:$RUNNER_TEMP/worker-oci"
+            if [ "$PRESENT" = true ]; then
+              source="docker://$WORKER_IMAGE@$WORKER_DIGEST"
+            fi
+            skopeo copy --all --preserve-digests "$source" "docker://$WORKER_IMAGE:$LEGION"
           fi
       - id: legion_attest
         if: ${{ !cancelled() && steps.worker_version.outcome == 'success' }}
