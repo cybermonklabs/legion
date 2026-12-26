@@ -1198,6 +1198,9 @@ func TestMarksVLongStop6(t *testing.T) {
 
 	writes := fanouttest.NewMarkHooks()
 	var armPause atomic.Bool
+	var holdReads atomic.Bool
+	reads := newVcopyHold(t)
+	defer reads.Release()
 	paused, resumeA := make(chan struct{}), make(chan struct{})
 	var pauseOnce, resumeOnce sync.Once
 	releaseA := func() { resumeOnce.Do(func() { close(resumeA) }) }
@@ -1259,7 +1262,13 @@ func TestMarksVLongStop6(t *testing.T) {
 
 	h.startLate(t, h.quietOptions())
 	awaitPendingWrittenBack("the takeover's reconcile to leave A's view pending")
-	h.restart(t, h.quietOptions())
+	opts := h.quietOptions()
+	opts.Marks.TestHooks = &service.MarksTestHooks{Writes: store.MarkWriteHooks{AfterRecordRead: func(sid string) {
+		if sid == heldSession && holdReads.Load() {
+			reads.wait()
+		}
+	}}}
+	h.restart(t, opts)
 	awaitPendingWrittenBack("the restarted replica to keep A's view pending")
 	frontier := awaitFrontier(t, r, "the running owner to carry the ends frontier", 0)
 
@@ -1267,12 +1276,14 @@ func TestMarksVLongStop6(t *testing.T) {
 	r.WatchKeys(t, cpWatch, native.FanoutBucket, listenerwire.CheckpointKey(0))
 	depCommits := a.Proxy.RecordPublishes("$KV." + topology.FanoutStateBucket + "." + listenerwire.CheckpointKey(0))
 
+	holdReads.Store(true)
 	holdCreate.Release()
 	releaseA()
 	testwait.Until(t, "the deposed owner's create of A to land", func() (native.MarkRecord, bool) {
 		rec, ok := r.Record(t, heldSession)
 		return rec, ok && rec.N == 1
 	})
+	reads.await(t, "the current owner's pending re-read after A's create landed")
 	testwait.Until(t, "the deposed owner to try a checkpoint commit without a frontier", func() (int, bool) {
 		n := len(depCommits.Publishes())
 		return n, n > 0
@@ -1294,12 +1305,10 @@ func TestMarksVLongStop6(t *testing.T) {
 	}
 
 	h.awaitCollected(t)
+	awaitPendingWrittenBack("after collection and the deposed owner's loop, A remains pending")
 	ended := time.Now()
-	id, _ := r.Mark(t, heldSession, 1, 1)
-	if answer := r.AwaitAnswer(t, heldSession, id); answer.Applied == nil {
-		t.Fatalf("the owner's retry of A's mark is answered %+v, want applied", answer.MarkAnswer)
-	}
-	testwait.Until(t, "A's pending view to settle once the owner retried N 1", func() (marks.Pending, bool) {
+	reads.Release()
+	testwait.Until(t, "A's pending view to settle from the landed create", func() (marks.Pending, bool) {
 		owner := h.f.Owner(0)
 		if owner == nil {
 			return nil, false
