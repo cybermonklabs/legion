@@ -6,6 +6,11 @@ import (
 	"slices"
 	"sort"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestTheProjectKindDueIndexMatchesTheCodeDefinition(t *testing.T) {
@@ -39,5 +44,29 @@ func TestTheProjectKindDueIndexMatchesTheCodeDefinition(t *testing.T) {
 
 	if !slices.Equal(indexKinds, codeKinds) {
 		t.Fatalf("outbox_project_kind_due predicate kinds differ from projectKindDueKinds:\n  index:  %v\n  code:   %v", indexKinds, codeKinds)
+	}
+}
+
+func TestTheOverdueGaugeCountsEveryKindOfTheLifecycleLane(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	due := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	for _, kind := range LaneKinds(LaneLifecycle) {
+		inTx(t, st, func(tx pgx.Tx) {
+			var id int64
+			must(t, tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, next_at, attempts, last_error)
+				values ($1, $2, '{}'::jsonb, $3, 0, '') returning id`,
+				string(kind), testpg.Project+"-1", due).Scan(&id))
+			seconds, err := records.OldestOverdueLifecycle(ctx, tx, testpg.Project, due.Add(30*time.Second))
+			must(t, err)
+			if seconds != 30 {
+				t.Errorf("a %s row due 30 s ago gives the gauge %g seconds, want 30: the lane holds the kind and the gauge counts it", kind, seconds)
+			}
+			if _, err := tx.Exec(ctx, `delete from outbox where id = $1`, id); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

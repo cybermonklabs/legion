@@ -347,9 +347,10 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 			rows, err := records.DueRows(ctx, tx, project, "", nil, at)
 			must(t, err)
 			for _, row := range rows {
-				if LaneOf(row.Kind) == LaneState {
+				switch row.Kind {
+				case "state_change", "state_admission", "state_boot":
 					state = append(state, row)
-				} else {
+				default:
 					other = append(other, row.Kind)
 				}
 			}
@@ -357,7 +358,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 		return state, other
 	}
 	state, other := due(project, now)
-	if seqs := stateSeqs(state); !slices.Equal(seqs, []int64{1}) || !slices.Equal(other, []OutboxKind{OutboxKindGatedStepsPublish}) {
+	if seqs := stateSeqs(state); !slices.Equal(seqs, []int64{1}) || !slices.Equal(other, []OutboxKind{"gated_steps_publish"}) {
 		t.Fatalf("LEGION's due rows = state rows at %v and %v, want the state row at 1 alone and the gated-steps publish its project key also carries", seqs, other)
 	}
 	if infra, _ := due("INFRA", now); len(infra) != 1 || infra[0].StateSeq != 1 || stateSeq("INFRA") != 1 {
@@ -381,7 +382,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RetryOutbox(ctx, tx, head.ID, head.LeaseToken, now.Add(time.Minute), "the listener refused the publish", nil))
+		must(t, records.RetryOutbox(ctx, tx, head.ID, head.LeaseToken, OutboxRetry{NextAt: now.Add(time.Minute), LastError: "the listener refused the publish"}))
 	})
 	if state, _ := due(project, now); len(state) != 0 {
 		t.Fatalf("LEGION's due state rows while the row at 1 waits for its retry = %v, want none", stateSeqs(state))
@@ -486,7 +487,7 @@ func TestTheStateLanesListOffersWhatTheOutboxRulesOffer(t *testing.T) {
 
 	head := claim(project, 1, lapsed)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RetryOutbox(ctx, tx, head.ID, head.LeaseToken, now.Add(10*time.Minute), "the listener refused the publish", nil))
+		must(t, records.RetryOutbox(ctx, tx, head.ID, head.LeaseToken, OutboxRetry{NextAt: now.Add(10 * time.Minute), LastError: "the listener refused the publish"}))
 	})
 	agree("the head inside its backoff", project, project, now.Add(5*time.Minute))
 	retried := now.Add(11 * time.Minute)

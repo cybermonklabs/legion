@@ -31,6 +31,7 @@ var listedFencedReads = []string{
 	"record Postgres.SlottedIssues", "record Postgres.OpenPullRequestsOnBase", "record Postgres.Slots",
 	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
 	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
+	"record Postgres.OldestOverdueLifecycle",
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
 	"record Postgres.InitFlowBoot", "record Postgres.FlowRunsTx", "record Postgres.FlowReadingsTx",
 	"record FlowRepositoriesTx", "record FlowIssueFactsTx",
@@ -186,7 +187,7 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record Postgres.MarkPauseHeldRows": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.MarkPauseHeldRows(ctx, tx, "TEST", 1, time.Now())
+			_, err := records.MarkPauseHeldRows(ctx, tx, "TEST", 1, time.Now(), time.Now())
 			return err
 		},
 		"record Postgres.StartsWaitingForPodSince": func(ctx context.Context, tx pgx.Tx) error {

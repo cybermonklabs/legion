@@ -190,7 +190,7 @@ func TestAPausedProjectsHeldRowsAreNotClaimable(t *testing.T) {
 	resumed, err := st.Resume(ctx, store.ResumeRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator}, At: now,
 		MarkHeld: func(ctx context.Context, tx pgx.Tx, held store.Pause) error {
 			var err error
-			released, err = records.MarkPauseHeldRows(ctx, tx, "LEGION", held.ID, now)
+			released, err = records.MarkPauseHeldRows(ctx, tx, "LEGION", held.ID, now, now)
 			return err
 		}})
 	must(t, err)
@@ -289,7 +289,7 @@ func TestPauseHeldRowsNamesAKeyedClaim(t *testing.T) {
 	_, err = st.Resume(ctx, store.ResumeRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator}, At: now,
 		MarkHeld: func(ctx context.Context, tx pgx.Tx, held store.Pause) error {
 			var err error
-			marked, err = records.MarkPauseHeldRows(ctx, tx, "LEGION", held.ID, now)
+			marked, err = records.MarkPauseHeldRows(ctx, tx, "LEGION", held.ID, now, now)
 			return err
 		}})
 	must(t, err)

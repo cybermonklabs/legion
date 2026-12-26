@@ -781,9 +781,10 @@ func (r *goalTimerRig) resume(keepOldOpening bool) {
 		}
 		return
 	}
-	resumed, err := r.trees.Resume(r.ctx, store.ResumeRequest{Project: r.cfg.Project, By: pauseOperator, At: r.clock.Now(),
+	resumedAt := r.clock.Now()
+	resumed, err := r.trees.Resume(r.ctx, store.ResumeRequest{Project: r.cfg.Project, By: pauseOperator, At: resumedAt,
 		MarkHeld: func(ctx context.Context, tx pgx.Tx, held store.Pause) error {
-			_, err := r.records.MarkPauseHeldRows(ctx, tx, r.cfg.Project, held.ID, r.clock.Now())
+			_, err := r.records.MarkPauseHeldRows(ctx, tx, r.cfg.Project, held.ID, r.clock.Now(), resumedAt)
 			return err
 		}})
 	if err != nil {

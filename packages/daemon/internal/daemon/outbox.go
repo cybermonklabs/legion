@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/ownergauge"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
@@ -126,6 +127,8 @@ type outbox struct {
 	failFinish              func(record.OutboxRow) error
 	issueLocks              *issuelock.Locks
 	refreshPause            func(context.Context) error
+	ownerMetrics            *ownergauge.Gauges
+	ownerFaults             string
 	unheldWarned            sync.Map
 	controllerLaunched      bool
 	marks                   runtime.GatewayClassWriter
@@ -759,7 +762,11 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 		nextAt = at.UTC()
 		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
 	}
-	return r.retryAt(ctx, row, nextAt, cause)
+	var failedAt *time.Time
+	if record.LaneOf(row.Kind) == record.LaneLifecycle && !errors.Is(cause, wait.ErrWaiting) && !wait.OnlyRoutine(cause) {
+		failedAt = &now
+	}
+	return r.retryAt(ctx, row, nextAt, cause, failedAt)
 }
 
 var readAgainKinds = []record.OutboxKind{record.OutboxKindCloseRead, record.OutboxKindPullRequestLinkRead}
@@ -771,7 +778,7 @@ func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
 	return fault.Backoff(attempts)
 }
 
-func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error) error {
+func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error, failedAt *time.Time) error {
 	var awaitsPodAt *time.Time
 	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {
 		now := r.now().UTC()
@@ -781,7 +788,9 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, record.OutboxRetry{
+			NextAt: nextAt, LastError: cause.Error(), AwaitsPodAt: awaitsPodAt, FailedAt: failedAt,
+		})
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
 	}

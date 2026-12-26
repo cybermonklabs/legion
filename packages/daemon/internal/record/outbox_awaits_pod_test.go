@@ -34,7 +34,7 @@ func triedOnce(t *testing.T, records *Postgres, tx pgx.Tx, id int64, at time.Tim
 	if !ok {
 		t.Fatalf("outbox row %d was not claimable at %s", id, at)
 	}
-	must(t, records.RetryOutbox(context.Background(), tx, id, leased.LeaseToken, at, lastErr, awaitsPodAt))
+	must(t, records.RetryOutbox(context.Background(), tx, id, leased.LeaseToken, OutboxRetry{NextAt: at, LastError: lastErr, AwaitsPodAt: awaitsPodAt}))
 }
 
 func awaitsPodSince(t *testing.T, tx pgx.Tx, id int64) *time.Time {

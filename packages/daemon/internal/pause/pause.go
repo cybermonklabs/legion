@@ -209,15 +209,16 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	if err != nil {
 		return store.Pause{}, nil, err
 	}
-	at := s.now()
+	recordedEnd := s.now()
 	var held []record.PauseHeldRow
 	var dropped []record.DroppedGoalNotice
-	req := store.ResumeRequest{Project: s.project, By: by, At: at, MarkHeld: func(ctx context.Context, tx pgx.Tx, pause store.Pause) error {
+	req := store.ResumeRequest{Project: s.project, By: by, At: recordedEnd, MarkHeld: func(ctx context.Context, tx pgx.Tx, pause store.Pause) error {
 		var err error
 		if dropped, err = s.records.EndGoalChecksOfProject(ctx, tx, s.project); err != nil {
 			return err
 		}
-		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
+		dueUnderTheLock := s.now()
+		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, dueUnderTheLock, recordedEnd)
 		return err
 	}}
 	if tell {

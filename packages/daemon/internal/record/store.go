@@ -967,8 +967,12 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 			and coalesce(attested.payload->>'attester_block_id', '') = coalesce(outbox.payload->>'attester_block_id', '')
 			and attested.id < outbox.id))`)
 
-const startWaitsForSlot = `outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'
-			and not exists (select 1 from slots where slots.issue = outbox.issue)`
+const startNeedsSlot = `outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'`
+
+// startWaitsForSlot is outboxInOrder's rule for a supervise row the statement names outbox: a start
+// marked as waiting for its issue's admission slot (SuperviseRequest.NeedsSlot) while the slots
+// table names no slot of that issue.
+const startWaitsForSlot = startNeedsSlot + ` and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
 func supervisedClaimSQL(alias string) string {
 	return `coalesce(nullif(` + alias + `.payload->>'claim', ''), 'legion-' || lower(` + alias + `.project) || '-' || lower(` +
@@ -1008,13 +1012,17 @@ var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspe
 
 var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
 
-var lifecycleKindInList = builtSQL(func() string {
-	names := make([]string, len(lifecycleIndexKinds))
-	for i, kind := range lifecycleIndexKinds {
+func kindInList(kinds []OutboxKind) builtSQL {
+	names := make([]string, len(kinds))
+	for i, kind := range kinds {
 		names[i] = sqlText(string(kind))
 	}
-	return `(` + strings.Join(names, ", ") + `)`
-}())
+	return builtSQL(`(` + strings.Join(names, ", ") + `)`)
+}
+
+var lifecycleKindInList = kindInList(lifecycleIndexKinds)
+
+var lifecycleLaneKindInList = kindInList(laneKinds[LaneLifecycle])
 
 var stateKindNames = kindNames(laneKinds[LaneState])
 
@@ -1032,7 +1040,9 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 		order by head.state_seq limit 1) outbox
 		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
 
-var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8
+var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8,
+		lease_slot_admitted_at = case when outbox.kind = $3 and ` + startNeedsSlot + `
+			then (select slots.admitted_at from slots where slots.issue = outbox.issue) end
 		where outbox.id = $6 and ` + outboxClaimable + `
 		returning ` + outboxColumns
 
@@ -1049,7 +1059,8 @@ var (
 	pauseHeldRowsSQL builtSQL = `select ` + outboxColumns + `, coalesce(outbox.payload->>'role', ''), coalesce(outbox.payload->>'claim', '') from outbox
 		where ` + pauseHeld + `
 		order by next_at, id`
-	markPauseHeldRowsSQL builtSQL = `with held as (update outbox set held_by_pause = $3 where ` + pauseHeld + `
+	markPauseHeldRowsSQL builtSQL = `with held as (update outbox
+		set held_by_pause = $3, hold_released_at = greatest(hold_released_at, $4) where ` + pauseHeld + `
 			returning ` + outboxColumns + `, coalesce(outbox.payload->>'role', '') as role, coalesce(outbox.payload->>'claim', '') as named)
 		select * from held order by next_at, id`
 )

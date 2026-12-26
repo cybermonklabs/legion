@@ -124,7 +124,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
-			returning attempts, next_at, last_error, created_at, payload),
+			returning attempts, next_at, last_error, failing_since, hold_released_at, created_at, payload),
 		stopped as (
 			insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
 			select 'supervise', $1,
@@ -143,7 +143,8 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					where issue_claims.token = case when owed.payload ? 'claim' then owed.payload->>'claim'
 						else 'legion-' || issue_claims.project || '-' || lower(issue_claims.issue) || '-' || (owed.payload->>'role') end
 					and issue_claims.state = $7 and issue_claims.release_stopped))
-		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
+			failing_since, hold_released_at)
 		select 'supervise', $1,
 			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
 					and owed.payload->'generation' = ($2::jsonb)->'generation'
@@ -159,7 +160,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					'obligationGeneration', owed.payload->'obligationGeneration'))
 				else '{}'::jsonb end,
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
-			coalesce(owed.created_at, now()), '', null
+			coalesce(owed.created_at, now()), '', null, owed.failing_since, owed.hold_released_at
 		from (values (1)) as caller(one) left join owed on true`,
 		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles,
 		string(supervise.StateQueued), string(claim.RoleArchitect)); err != nil {
