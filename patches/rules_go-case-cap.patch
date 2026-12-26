@@ -102,13 +102,14 @@ index 0000000..49f9872
 +}
 diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go
 new file mode 100644
-index 0000000..cfc871f
+index 0000000..dcc2fdd
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap.go
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,509 @@
 +package bzltestutil
 +
 +import (
++	"bytes"
 +	"encoding/json"
 +	"flag"
 +	"fmt"
@@ -136,6 +137,7 @@ index 0000000..cfc871f
 +	since              time.Time
 +	beforePause        time.Duration
 +	paused             bool
++	bodyReturned       bool
 +	parallelDescendant bool
 +}
 +
@@ -152,6 +154,76 @@ index 0000000..cfc871f
 +	budgets            []caseBudget
 +	lastSubEnd         time.Time
 +	parallelDescendant bool
++	running            map[string]int
++	parent             map[string]string
++	released           map[string]bool
++	blocked            bool
++	waitStart          time.Time
++	waits              []caseSpan
++}
++
++func (clock *caseClock) updateWait(now time.Time) {
++	blocked := clock.allWaiting()
++	if blocked && !clock.blocked {
++		clock.waitStart = now
++	} else if !blocked && clock.blocked && clock.waitStart.Before(now) {
++		clock.waits = append(clock.waits, caseSpan{clock.waitStart, now})
++	}
++	clock.blocked = blocked
++}
++
++func (clock *caseClock) allWaiting() bool {
++	if clock.root.paused {
++		return false
++	}
++	waiting := false
++	for name, open := range clock.running {
++		if open > 0 {
++			waiting = true
++		} else if !clock.idleAbove(name) {
++			return false
++		}
++	}
++	return waiting
++}
++
++func (clock *caseClock) idleAbove(name string) bool {
++	for test, open := range clock.running {
++		if open == 0 {
++			continue
++		}
++		for child := test; ; {
++			parent, ok := clock.parent[child]
++			if !ok {
++				break
++			}
++			if parent == name {
++				if clock.released[child] {
++					return true
++				}
++				break
++			}
++			child = parent
++		}
++	}
++	return false
++}
++
++func (clock *caseClock) certainParent(top, name string) string {
++	var parent string
++	if !clock.root.bodyReturned {
++		parent = top
++	}
++	for at := strings.LastIndexByte(name, '/'); at > len(top); at = strings.LastIndexByte(name[:at], '/') {
++		prefix := name[:at]
++		if test, ok := clock.subtests[prefix]; ok && !test.bodyReturned {
++			if parent != "" {
++				return ""
++			}
++			parent = prefix
++		}
++	}
++	return parent
 +}
 +
 +func (clock *caseClock) addSpan(span caseSpan) {
@@ -160,11 +232,11 @@ index 0000000..cfc871f
 +	}
 +}
 +
-+func (clock *caseClock) total(now time.Time, seconds float64) time.Duration {
++func (clock *caseClock) total(now time.Time, seconds float64) (time.Duration, time.Duration) {
 +	start := clock.root.since
 +	beforePause := clock.beforePause.end.Sub(clock.beforePause.start)
-+	if clock.subtests == nil {
-+		return beforePause + now.Sub(start)
++	if clock.subtests == nil && len(clock.waits) == 0 {
++		return beforePause + now.Sub(start), 0
 +	}
 +	clock.addSpan(clock.beforePause)
 +	end := now
@@ -177,6 +249,9 @@ index 0000000..cfc871f
 +		clock.addSpan(caseSpan{clock.lastSubEnd, now})
 +	}
 +	clock.addSpan(caseSpan{start, end})
++	for _, span := range clock.waits {
++		clock.addSpan(span)
++	}
 +	return clock.elapsed()
 +}
 +
@@ -236,24 +311,28 @@ index 0000000..cfc871f
 +	return remaining
 +}
 +
-+func (clock *caseClock) elapsed() time.Duration {
++func (clock *caseClock) elapsed() (time.Duration, time.Duration) {
 +	known, total := mergeCaseSpans(clock.spans)
++	var wait time.Duration
++	for _, span := range clock.waits {
++		wait += span.end.Sub(span.start) - uncoveredCaseTime(known, span)
++	}
 +	if len(clock.budgets) == 0 {
-+		return total
++		return total, wait
 +	}
 +	estimate := total
 +	for _, budget := range clock.budgets {
 +		estimate += min(budget.limit, uncoveredCaseTime(known, budget.span))
 +	}
 +	if estimate == total {
-+		return total
++		return total, wait
 +	}
 +	envelope := known
 +	for _, budget := range clock.budgets {
 +		envelope = append(envelope, budget.span)
 +	}
 +	_, full := mergeCaseSpans(envelope)
-+	return min(estimate, full)
++	return min(estimate, full), wait
 +}
 +
 +type caseCap struct {
@@ -273,6 +352,12 @@ index 0000000..cfc871f
 +		now:        time.Now,
 +		active:     make(map[string]*caseClock),
 +		allowEmpty: allowEmpty,
++	}
++}
++
++func (c *caseCap) fault(format string, args ...any) {
++	if c.err == nil {
++		c.err = fmt.Errorf(format, args...)
 +	}
 +}
 +
@@ -296,34 +381,60 @@ index 0000000..cfc871f
 +			test, active = clock.root, true
 +		}
 +	}
-+	terminal := action == "pass" || action == "skip" || action == "fail"
 +	if (subtest && clock == nil) || (action == "run") == active ||
-+		(active && (action == "cont") != test.paused) ||
-+		(terminal && !subtest && len(clock.subtests) != 0) {
-+		if c.err == nil {
-+			c.err = fmt.Errorf("unexpected framed %s for %s", action, name)
-+		}
++		(active && (action == "cont") != test.paused) {
++		c.fault("unexpected framed %s for %s", action, name)
 +		return
 +	}
 +	c.ended = false
 +	now := c.now()
-+	switch action {
-+	case "run":
-+		if !subtest {
-+			c.active[top] = &caseClock{root: caseTest{since: now}}
++	if clock == nil {
++		clock = &caseClock{running: make(map[string]int), parent: make(map[string]string), released: make(map[string]bool)}
++		c.active[top] = clock
++	}
++	if subtest {
++		if clock.running[name] > 0 {
++			c.fault("framed %s for %s while it waits for a slot", action, name)
++		}
++	} else if action != "run" && action != "cont" {
++		for test, open := range clock.running {
++			if open > 0 {
++				c.fault("framed %s for %s while %s waits for a slot", action, name, test)
++			}
++		}
++		if action != "pause" && len(clock.subtests) != 0 {
++			c.fault("unexpected framed %s for %s", action, name)
 +			return
 +		}
++	}
++	switch action {
++	case "run":
 +		test.since = now
-+		if clock.subtests == nil {
-+			clock.subtests = make(map[string]caseTest)
++		clock.running[name] = 0
++		if subtest {
++			if parent := clock.certainParent(top, name); parent != "" {
++				clock.parent[name] = parent
++			}
++			if clock.subtests == nil {
++				clock.subtests = make(map[string]caseTest)
++			}
 +		}
 +	case "cont":
++		clock.running[name] = 0
 +		test.since = now
 +		if subtest {
++			clock.released[name] = true
++			if parent := clock.parent[name]; parent == top {
++				clock.root.bodyReturned = true
++			} else if owner, ok := clock.subtests[parent]; ok {
++				owner.bodyReturned = true
++				clock.subtests[parent] = owner
++			}
 +			clock.resumeDescendant(top, name)
 +		}
 +		test.paused = false
 +	case "pause":
++		delete(clock.running, name)
 +		span := caseSpan{test.since, now}
 +		test.paused = true
 +		if subtest {
@@ -333,6 +444,10 @@ index 0000000..cfc871f
 +			clock.beforePause = span
 +		}
 +	default:
++		delete(clock.running, name)
++		delete(clock.parent, name)
++		delete(clock.released, name)
++		clock.updateWait(now)
 +		if subtest {
 +			clock.lastSubEnd = now
 +			clock.addDescendant(test, now, seconds)
@@ -341,12 +456,13 @@ index 0000000..cfc871f
 +		}
 +		delete(c.active, top)
 +		c.completed++
-+		elapsed := clock.total(now, seconds)
++		elapsed, wait := clock.total(now, seconds)
 +		record := struct {
 +			Case    string  `json:"case"`
 +			Status  string  `json:"status"`
 +			Seconds float64 `json:"seconds"`
-+		}{name, action, elapsed.Seconds()}
++			Wait    float64 `json:"wait,omitempty"`
++		}{name, action, elapsed.Seconds(), wait.Seconds()}
 +		if c.err == nil {
 +			c.err = c.out.Encode(record)
 +		}
@@ -357,6 +473,41 @@ index 0000000..cfc871f
 +	} else {
 +		clock.root = test
 +	}
++	clock.updateWait(now)
++}
++
++var (
++	slotWait = []byte("=== WAIT  ")
++	slotWake = []byte("=== WAKE  ")
++)
++
++func (c *caseCap) slot(line []byte) bool {
++	name, begin := bytes.CutPrefix(line, slotWait)
++	if !begin {
++		var end bool
++		if name, end = bytes.CutPrefix(line, slotWake); !end {
++			return false
++		}
++	}
++	test := string(name)
++	top, _, _ := strings.Cut(test, "/")
++	clock := c.active[top]
++	open, running := 0, false
++	if clock != nil && !clock.root.paused {
++		open, running = clock.running[test]
++	}
++	if !running || (!begin && open == 0) {
++		c.fault("unexpected framed %s", strings.TrimSpace(string(line)))
++		return true
++	}
++	if begin {
++		open++
++	} else {
++		open--
++	}
++	clock.running[test] = open
++	clock.updateWait(c.now())
++	return true
 +}
 +
 +func (c *caseCap) unfinished() error {
@@ -380,11 +531,11 @@ index 0000000..cfc871f
 +}
 +
 +func (c *caseCap) finish(passed bool) error {
-+	if err := c.unfinished(); err != nil {
-+		return err
-+	}
 +	if c.err != nil {
 +		return c.err
++	}
++	if err := c.unfinished(); err != nil {
++		return err
 +	}
 +	if !passed {
 +		return nil
@@ -466,10 +617,10 @@ index 0000000..cfc871f
 +}
 diff --git a/go/tools/bzltestutil/casecap_test.go b/go/tools/bzltestutil/casecap_test.go
 new file mode 100644
-index 0000000..ee76ae8
+index 0000000..c6bbec6
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap_test.go
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,536 @@
 +package bzltestutil
 +
 +import (
@@ -692,9 +843,10 @@ index 0000000..ee76ae8
 +	clock := caseClock{
 +		spans:   []caseSpan{span(0, 34), span(40, 41), span(86, 120)},
 +		budgets: []caseBudget{{span(0, 120), 34 * time.Second}},
++		waits:   []caseSpan{span(35, 87)},
 +	}
-+	if got := clock.elapsed(); got != 103*time.Second {
-+		t.Fatalf("cleanup may run between the occupied endpoints: got %v, want 103s", got)
++	if elapsed, wait := clock.elapsed(); elapsed != 103*time.Second || wait != 2*time.Second {
++		t.Fatalf("got elapsed %v, wait %v; want 103s elapsed and 2s of wait inside observed spans", elapsed, wait)
 +	}
 +}
 +
@@ -772,8 +924,241 @@ index 0000000..ee76ae8
 +		})
 +	}
 +}
++
++func TestCaseClockLessSlotWaits(t *testing.T) {
++	type step struct {
++		ms    int
++		frame string
++	}
++	for _, tc := range []struct {
++		name    string
++		steps   []step
++		records string
++		fault   string
++	}{
++		{"no wait", []step{{0, "=== RUN   TestOne"}, {61000, "--- PASS: TestOne (61.00s)"}},
++			`{"case":"TestOne","status":"pass","seconds":61}`, ""},
++		{"own wait", []step{{0, "=== RUN   TestOne"}, {0, "=== WAIT  TestOne"}, {100000, "=== WAKE  TestOne"}, {103000, "--- PASS: TestOne (103.00s)"}},
++			`{"case":"TestOne","status":"pass","seconds":103,"wait":100}`, ""},
++		{"work after a wait", []step{{0, "=== RUN   TestOne"}, {0, "=== WAIT  TestOne"}, {50000, "=== WAKE  TestOne"}, {111000, "--- PASS: TestOne (111.00s)"}},
++			`{"case":"TestOne","status":"pass","seconds":111,"wait":50}`, ""},
++		{"wait after the parallel pause", []step{{0, "=== RUN   TestOne"}, {10, "=== PAUSE TestOne"}, {5000, "=== CONT  TestOne"}, {5000, "=== WAIT  TestOne"}, {6000, "=== WAKE  TestOne"}, {6010, "--- PASS: TestOne (1.01s)"}},
++			`{"case":"TestOne","status":"pass","seconds":1.02,"wait":1}`, ""},
++		{"two waits of one test", []step{{0, "=== RUN   TestOne"}, {0, "=== WAIT  TestOne"}, {0, "=== WAIT  TestOne"}, {1000, "=== WAKE  TestOne"}, {2000, "=== WAKE  TestOne"}, {2000, "--- PASS: TestOne (2.00s)"}},
++			`{"case":"TestOne","status":"pass","seconds":2,"wait":2}`, ""},
++		{"sequential subtest", []step{{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== WAIT  TestOne/a"}, {2000, "=== WAKE  TestOne/a"}, {2500, "--- PASS: TestOne/a (2.50s)"}, {3000, "--- PASS: TestOne (3.00s)"}},
++			`{"case":"TestOne","status":"pass","seconds":3}`, ""},
++		{"subtest run from a goroutine beside the parent's work", []step{{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/w"}, {0, "=== WAIT  TestOne/w"}, {50000, "=== WAKE  TestOne/w"}, {50000, "--- PASS: TestOne/w (50.00s)"}, {61000, "--- PASS: TestOne (61.00s)"}},
++			`{"case":"TestOne","status":"pass","seconds":61}`, ""},
++		{"sibling named a/b", []step{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== RUN   TestOne/a/b"}, {0, "=== PAUSE TestOne/a/b"},
++			{0, "=== CONT  TestOne/a"}, {0, "=== CONT  TestOne/a/b"}, {0, "=== WAIT  TestOne/a/b"}, {50000, "=== WAKE  TestOne/a/b"}, {50000, "--- PASS: TestOne/a/b (50.00s)"},
++			{61000, "--- PASS: TestOne/a (61.00s)"}, {61000, "--- PASS: TestOne (61.00s)"}},
++			`{"case":"TestOne","status":"pass","seconds":61}`, ""},
++		{"nested parallel subtest", []step{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== CONT  TestOne/a"}, {0, "=== RUN   TestOne/a/b"}, {0, "=== PAUSE TestOne/a/b"},
++			{0, "=== CONT  TestOne/a/b"}, {0, "=== WAIT  TestOne/a/b"}, {2000, "=== WAKE  TestOne/a/b"}, {2500, "--- PASS: TestOne/a/b (2.50s)"},
++			{2500, "--- PASS: TestOne/a (2.50s)"}, {3000, "--- PASS: TestOne (3.00s)"}},
++			`{"case":"TestOne","status":"pass","seconds":3,"wait":2}`, ""},
++		{"parallel subtest waits, then runs a parallel child", []step{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== CONT  TestOne/a"},
++			{0, "=== WAIT  TestOne/a"}, {100000, "=== WAKE  TestOne/a"}, {100000, "=== RUN   TestOne/a/b"}, {100000, "=== PAUSE TestOne/a/b"},
++			{100000, "=== CONT  TestOne/a/b"}, {101000, "--- PASS: TestOne/a/b (1.00s)"}, {101000, "--- PASS: TestOne/a (100.00s)"}, {101000, "--- PASS: TestOne (0.00s)"}},
++			`{"case":"TestOne","status":"pass","seconds":101,"wait":100}`, ""},
++		{"sibling works", []step{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== RUN   TestOne/b"}, {0, "=== PAUSE TestOne/b"},
++			{0, "=== CONT  TestOne/a"}, {0, "=== CONT  TestOne/b"}, {0, "=== WAIT  TestOne/a"}, {1000, "--- PASS: TestOne/b (1.00s)"},
++			{1500, "=== WAKE  TestOne/a"}, {1500, "--- PASS: TestOne/a (1.50s)"}, {1500, "--- PASS: TestOne (1.50s)"}},
++			`{"case":"TestOne","status":"pass","seconds":1.5,"wait":0.5}`, ""},
++		{"paused sibling", []step{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== RUN   TestOne/b"}, {0, "=== PAUSE TestOne/b"},
++			{0, "=== CONT  TestOne/a"}, {0, "=== WAIT  TestOne/a"}, {1000, "=== WAKE  TestOne/a"}, {1000, "--- PASS: TestOne/a (1.00s)"},
++			{1000, "=== CONT  TestOne/b"}, {1200, "--- PASS: TestOne/b (0.20s)"}, {1200, "--- PASS: TestOne (1.20s)"}},
++			`{"case":"TestOne","status":"pass","seconds":1.2,"wait":1}`, ""},
++		{"another case's wait", []step{{0, "=== RUN   TestOne"}, {0, "=== PAUSE TestOne"}, {0, "=== RUN   TestTwo"}, {0, "=== PAUSE TestTwo"},
++			{0, "=== CONT  TestOne"}, {0, "=== CONT  TestTwo"}, {0, "=== WAIT  TestTwo"}, {61000, "--- PASS: TestOne (61.00s)"}, {62000, "=== WAKE  TestTwo"}, {62000, "--- PASS: TestTwo (62.00s)"}},
++			`{"case":"TestOne","status":"pass","seconds":61}` + "\n" + `{"case":"TestTwo","status":"pass","seconds":62,"wait":62}`, ""},
++		{"unframed lookalike", []step{{0, "=== RUN   TestOne"}, {0, "\x00=== WAIT  TestOne"}, {61000, "--- PASS: TestOne (61.00s)"}},
++			`{"case":"TestOne","status":"pass","seconds":61}`, ""},
++		{"wait of an ended case", []step{{0, "=== RUN   TestOne"}, {1000, "--- PASS: TestOne (1.00s)"}, {1000, "=== WAIT  TestOne"}}, "", "unexpected framed === WAIT  TestOne"},
++		{"wait of a paused case", []step{{0, "=== RUN   TestOne"}, {0, "=== PAUSE TestOne"}, {0, "=== WAIT  TestOne"}, {0, "=== CONT  TestOne"}, {0, "--- PASS: TestOne (0.00s)"}}, "", "unexpected framed === WAIT  TestOne"},
++		{"wait of a subtest not running", []step{{0, "=== RUN   TestOne"}, {0, "=== WAIT  TestOne/a"}, {0, "--- PASS: TestOne (0.00s)"}}, "", "unexpected framed === WAIT  TestOne/a"},
++		{"wake without a wait", []step{{0, "=== RUN   TestOne"}, {0, "=== WAKE  TestOne"}, {0, "--- PASS: TestOne (0.00s)"}}, "", "unexpected framed === WAKE  TestOne"},
++		{"case ends while it waits", []step{{0, "=== RUN   TestOne"}, {0, "=== WAIT  TestOne"}, {100000, "--- PASS: TestOne (100.00s)"}}, "", "framed pass for TestOne while TestOne waits for a slot"},
++		{"case ends while a subtest waits", []step{{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== WAIT  TestOne/a"}, {100000, "--- PASS: TestOne (100.00s)"}}, "", "framed pass for TestOne while TestOne/a waits for a slot"},
++		{"subtest ends while it waits", []step{{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== WAIT  TestOne/a"}, {100000, "--- PASS: TestOne/a (100.00s)"}, {100000, "--- PASS: TestOne (100.00s)"}}, "", "framed pass for TestOne/a while it waits for a slot"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var records bytes.Buffer
++			c := NewConverter(io.Discard, "test", Timestamp)
++			c.caseCap = newCaseCap(&records, true)
++			start := time.Now()
++			now := start
++			c.caseCap.now = func() time.Time { return now }
++			for _, s := range tc.steps {
++				now = start.Add(time.Duration(s.ms) * time.Millisecond)
++				frame := "\x16" + s.frame
++				if s.frame[0] == 0 {
++					frame = s.frame[1:]
++				}
++				io.WriteString(c, frame+"\n")
++			}
++			io.WriteString(c, "\x16PASS\n")
++			c.Close()
++			err := c.caseCap.finish(true)
++			if tc.fault != "" {
++				if err == nil || !strings.Contains(err.Error(), tc.fault) {
++					t.Fatalf("got %v, want %q", err, tc.fault)
++				}
++				return
++			}
++			if want := tc.records + "\n" + `{"complete":true}` + "\n"; err != nil || records.String() != want {
++				t.Fatalf("got %v and records %q, want %q", err, records.String(), want)
++			}
++		})
++	}
++}
++
++type budgetFrame struct {
++	ms   int
++	line string
++}
++
++func TestCaseClockUnlocatedBudgetKeepsAmbiguousTime(t *testing.T) {
++	type frame = budgetFrame
++	for _, tc := range []struct {
++		name       string
++		wait, work float64
++		frames     []frame
++	}{
++		{"CONT does not prove the timer has reset", 100, 71, []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== CONT  TestOne/a"},
++			{0, "=== WAIT  TestOne/a"}, {100000, "=== WAKE  TestOne/a"}, {100000, "=== RUN   TestOne/a/b"}, {100000, "=== PAUSE TestOne/a/b"},
++			{170000, "=== CONT  TestOne/a/b"}, {171000, "--- PASS: TestOne/a/b (1.00s)"}, {171000, "--- PASS: TestOne/a (100.00s)"},
++			{171000, "--- PASS: TestOne (0.00s)"},
++		}},
++		{"shorter child queue after nested process waits", 100, 31, []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== CONT  TestOne/a"},
++			{0, "=== WAIT  TestOne/a"}, {10000, "=== WAIT  TestOne/a"}, {40000, "=== WAKE  TestOne/a"}, {100000, "=== WAKE  TestOne/a"},
++			{100000, "=== RUN   TestOne/a/b"}, {100000, "=== PAUSE TestOne/a/b"}, {130000, "=== CONT  TestOne/a/b"},
++			{131000, "--- PASS: TestOne/a/b (1.00s)"}, {131000, "--- PASS: TestOne/a (100.00s)"}, {131000, "--- PASS: TestOne (0.00s)"},
++		}},
++		{"unlocated cleanup and child queue", 100, 81, []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== CONT  TestOne/a"},
++			{0, "=== WAIT  TestOne/a"}, {100000, "=== WAKE  TestOne/a"}, {100000, "=== RUN   TestOne/a/b"}, {100000, "=== PAUSE TestOne/a/b"},
++			{130000, "=== CONT  TestOne/a/b"}, {131000, "--- PASS: TestOne/a/b (1.00s)"}, {181000, "--- PASS: TestOne/a (150.00s)"},
++			{181000, "--- PASS: TestOne (0.00s)"},
++		}},
++		{"overlapping waits and child queues", 100, 71, []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== RUN   TestOne/b"}, {0, "=== PAUSE TestOne/b"},
++			{0, "=== CONT  TestOne/a"}, {0, "=== CONT  TestOne/b"}, {0, "=== WAIT  TestOne/a"}, {0, "=== WAIT  TestOne/b"},
++			{100000, "=== WAKE  TestOne/a"}, {100000, "=== WAKE  TestOne/b"}, {100000, "=== RUN   TestOne/a/x"}, {100000, "=== PAUSE TestOne/a/x"},
++			{100000, "=== RUN   TestOne/b/x"}, {100000, "=== PAUSE TestOne/b/x"}, {170000, "=== CONT  TestOne/a/x"}, {170000, "=== CONT  TestOne/b/x"},
++			{171000, "--- PASS: TestOne/a/x (1.00s)"}, {171000, "--- PASS: TestOne/b/x (1.00s)"},
++			{171000, "--- PASS: TestOne/a (100.00s)"}, {171000, "--- PASS: TestOne/b (100.00s)"}, {171000, "--- PASS: TestOne (0.00s)"},
++		}},
++		{"a wait before PAUSE does not reduce work after CONT", 0, 76, []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== WAIT  TestOne/a"}, {25000, "=== WAKE  TestOne/a"},
++			{25000, "=== PAUSE TestOne/a"}, {25000, "=== CONT  TestOne/a"}, {75000, "=== RUN   TestOne/a/b"}, {75000, "=== PAUSE TestOne/a/b"},
++			{145000, "=== CONT  TestOne/a/b"}, {146000, "--- PASS: TestOne/a/b (1.00s)"}, {146000, "--- PASS: TestOne/a (75.00s)"},
++			{146000, "--- PASS: TestOne (25.00s)"},
++		}},
++		{"case-wide process wait before PAUSE", 25, 51, []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== WAIT  TestOne"}, {0, "=== WAIT  TestOne/a"},
++			{25000, "=== WAKE  TestOne/a"}, {25000, "=== WAKE  TestOne"}, {25000, "=== PAUSE TestOne/a"}, {25000, "=== CONT  TestOne/a"},
++			{75000, "=== RUN   TestOne/a/b"}, {75000, "=== PAUSE TestOne/a/b"}, {145000, "=== CONT  TestOne/a/b"},
++			{146000, "--- PASS: TestOne/a/b (1.00s)"}, {146000, "--- PASS: TestOne/a (75.00s)"}, {146000, "--- PASS: TestOne (25.00s)"},
++		}},
++		{"nested waits retain later work when timing is ambiguous", 100, 100, []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== CONT  TestOne/a"},
++			{0, "=== WAIT  TestOne/a"}, {25000, "=== WAIT  TestOne/a"}, {70000, "=== WAKE  TestOne/a"}, {100000, "=== WAKE  TestOne/a"},
++			{165000, "=== RUN   TestOne/a/b"}, {165000, "=== PAUSE TestOne/a/b"}, {195000, "=== CONT  TestOne/a/b"},
++			{200000, "--- PASS: TestOne/a/b (5.00s)"}, {200000, "--- PASS: TestOne/a (165.00s)"}, {200000, "--- PASS: TestOne (0.00s)"},
++		}},
++		{"wait on parent handle while child runs", 0, 61, []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== CONT  TestOne/a"},
++			{31000, "=== RUN   TestOne/a/b"}, {31000, "=== PAUSE TestOne/a/b"}, {31000, "=== CONT  TestOne/a/b"}, {31000, "=== WAIT  TestOne/a"},
++			{61000, "=== WAKE  TestOne/a"}, {61000, "--- PASS: TestOne/a/b (30.00s)"}, {61000, "--- PASS: TestOne/a (31.00s)"},
++			{61000, "--- PASS: TestOne (0.00s)"},
++		}},
++		{"wait on parent handle while child queues and runs", 9, 61, []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== CONT  TestOne/a"},
++			{31000, "=== RUN   TestOne/a/b"}, {31000, "=== PAUSE TestOne/a/b"}, {31000, "=== WAIT  TestOne/a"}, {40000, "=== CONT  TestOne/a/b"},
++			{70000, "=== WAKE  TestOne/a"}, {70000, "--- PASS: TestOne/a/b (30.00s)"}, {70000, "--- PASS: TestOne/a (31.00s)"},
++			{70000, "--- PASS: TestOne (0.00s)"},
++		}},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			checkBudgetCharge(t, tc.frames, tc.wait, tc.work, tc.work+0.25)
++		})
++	}
++}
++
++func TestCaseClockSiblingNameDoesNotImplyParent(t *testing.T) {
++	for _, tc := range []struct {
++		name string
++		work int
++	}{
++		{"a/b", 100},
++		{"b", 55},
++	} {
++		for _, waitingFirst := range []bool{false, true} {
++			t.Run(tc.name+"/waiting_first="+strconv.FormatBool(waitingFirst), func(t *testing.T) {
++				sibling := "TestOne/" + tc.name
++				frames := []budgetFrame{
++					{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== RUN   " + sibling},
++					{0, "=== PAUSE " + sibling}, {0, "=== PAUSE TestOne/a"},
++				}
++				if waitingFirst {
++					frames = append(frames, budgetFrame{0, "=== CONT  " + sibling}, budgetFrame{0, "=== WAIT  " + sibling}, budgetFrame{0, "=== CONT  TestOne/a"})
++				} else {
++					frames = append(frames, budgetFrame{0, "=== CONT  TestOne/a"}, budgetFrame{0, "=== CONT  " + sibling}, budgetFrame{0, "=== WAIT  " + sibling})
++				}
++				end := tc.work * 1000
++				duration := " (" + strconv.Itoa(tc.work) + ".00s)"
++				frames = append(frames, budgetFrame{end, "--- PASS: TestOne/a" + duration}, budgetFrame{end, "=== WAKE  " + sibling},
++					budgetFrame{end, "--- PASS: " + sibling + duration}, budgetFrame{end, "--- PASS: TestOne (0.00s)"})
++				checkBudgetCharge(t, frames, 0, float64(tc.work), float64(tc.work))
++			})
++		}
++	}
++}
++
++func checkBudgetCharge(t *testing.T, frames []budgetFrame, wait, minWork, maxWork float64) {
++	t.Helper()
++	var output bytes.Buffer
++	c := NewConverter(io.Discard, "test", Timestamp)
++	c.caseCap = newCaseCap(&output, false)
++	start := time.Unix(0, 0)
++	now := start
++	c.caseCap.now = func() time.Time { return now }
++	for _, frame := range frames {
++		now = start.Add(time.Duration(frame.ms) * time.Millisecond)
++		io.WriteString(c, "\x16"+frame.line+"\n")
++	}
++	io.WriteString(c, "\x16PASS\n")
++	c.Close()
++	if err := c.caseCap.finish(true); err != nil {
++		t.Fatal(err)
++	}
++	dec := json.NewDecoder(&output)
++	var row struct {
++		Case, Status  string
++		Seconds, Wait float64
++	}
++	if err := dec.Decode(&row); err != nil || row.Case != "TestOne" || row.Status != "pass" {
++		t.Fatalf("case record = %+v, %v", row, err)
++	}
++	var done struct{ Complete bool }
++	if err := dec.Decode(&done); err != nil || !done.Complete || dec.More() {
++		t.Fatalf("completion record = %+v, %v", done, err)
++	}
++	if own := row.Seconds - row.Wait; row.Wait != wait || own < minWork || own > maxWork {
++		t.Fatalf("charged %g s after %g s wait; want %g to %g s charged and %g s wait", own, row.Wait, minWork, maxWork, wait)
++	}
++}
 diff --git a/go/tools/bzltestutil/test2json.go b/go/tools/bzltestutil/test2json.go
-index b1d8fc4..5fa3b8f 100644
+index b1d8fc4..f69865d 100644
 --- a/go/tools/bzltestutil/test2json.go
 +++ b/go/tools/bzltestutil/test2json.go
 @@ -66,6 +66,7 @@ type Converter struct {
@@ -792,7 +1177,17 @@ index b1d8fc4..5fa3b8f 100644
  
  	// Trim is line without \n or \r\n.
  	trim := line
-@@ -225,6 +227,9 @@ func (c *Converter) handleInputLine(line []byte) {
+@@ -216,6 +218,9 @@ func (c *Converter) handleInputLine(line []byte) {
+ 			trim = trim[:len(trim)-1]
+ 		}
+ 	}
++	if framed && c.caseCap.slot(trim) {
++		return
++	}
+ 
+ 	// === CONT followed by an empty test name can lose its trailing spaces.
+ 	if bytes.Equal(trim, emptyName) {
+@@ -225,6 +230,9 @@ func (c *Converter) handleInputLine(line []byte) {
  
  	// Final PASS or FAIL.
  	if bytes.Equal(trim, bigPass) || bytes.Equal(trim, bigFail) || bytes.HasPrefix(trim, bigFailErrorPrefix) {
@@ -802,7 +1197,7 @@ index b1d8fc4..5fa3b8f 100644
  		c.flushReport(0)
  		c.testName = ""
  		c.needMarker = sawMarker
-@@ -312,10 +317,12 @@ func (c *Converter) handleInputLine(line []byte) {
+@@ -312,10 +320,12 @@ func (c *Converter) handleInputLine(line []byte) {
  	}
  	if line[0] == '-' { // PASS or FAIL report
  		// Parse out elapsed time.
@@ -815,7 +1210,7 @@ index b1d8fc4..5fa3b8f 100644
  					if c.mode&Timestamp != 0 {
  						e.Elapsed = &t
  					}
-@@ -329,6 +336,9 @@ func (c *Converter) handleInputLine(line []byte) {
+@@ -329,6 +339,9 @@ func (c *Converter) handleInputLine(line []byte) {
  			c.output.write(origLine)
  			return
  		}
@@ -825,7 +1220,7 @@ index b1d8fc4..5fa3b8f 100644
  		// Flush reports at this indentation level or deeper.
  		c.needMarker = sawMarker
  		c.flushReport(indent)
-@@ -338,6 +348,9 @@ func (c *Converter) handleInputLine(line []byte) {
+@@ -338,6 +351,9 @@ func (c *Converter) handleInputLine(line []byte) {
  		c.output.write(origLine)
  		return
  	}
@@ -835,7 +1230,7 @@ index b1d8fc4..5fa3b8f 100644
  	// === update.
  	// Finish any pending PASS/FAIL reports.
  	c.needMarker = sawMarker
-@@ -402,6 +415,9 @@ func (c *Converter) writeOutputEvent(out []byte) {
+@@ -402,6 +418,9 @@ func (c *Converter) writeOutputEvent(out []byte) {
  // writeEvent writes a single event.
  // It adds the package, time (if requested), and test name (if needed).
  func (c *Converter) writeEvent(e *event) {

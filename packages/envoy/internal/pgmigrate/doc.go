@@ -29,8 +29,7 @@
 // time under -race. The stores' tests run [Load] on the embedded sets. At boot
 // [ExecNonTransactional] reads a pending marked statement with this package's own scanner of
 // Postgres's SQL (scanConcurrentIndex) when its turn comes, so a bad statement can fail at its
-// turn after earlier pending Dispatch migrations have applied. When a marked broker migration is
-// pending, the broker parses the set with [Load] before applying any migration.
+// turn after earlier pending migrations have applied.
 //
 // Both stores embed with all:, which includes names starting with an underscore or a dot.
 // An embedded editor swap file therefore fails the load until it is removed and the binary is
