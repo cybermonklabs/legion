@@ -1093,7 +1093,8 @@ The setup restores the existing Bazel repository cache but requests no cache cre
 Download the `test-target-<run-id>-<attempt>` artifact from the run.
 It retains the request key, exact labels, both full actual commit SHAs, the Bazel argument array, full console log, JSON Build Event Protocol (BEP), exit code and each attempt's XML and log.
 The evidence collector runs after failures and step timeouts, and artifact upload runs even when collection fails.
-`proof.json` lists the commits, labels, case counts and refusal reasons.
+For a valid request, `proof.json` lists the commits, labels, case counts and refusal reasons.
+If request validation fails, `inputs.json` retains the raw request and the validation step reports the refusal.
 A passing command alone is not proof: every requested label needs a passing summary, every declared run and shard needs its result, every attempt needs its XML and log, and each XML needs cases with no missing declared count, skips, disabled cases, errors or failures.
 Missing, incompatible, aborted, incomplete, remote or unrequested results fail the run.
 Required named-case inventories remain the tested targets' responsibility; this command does not invent an expected inventory for an arbitrary target.
