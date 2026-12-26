@@ -30,13 +30,16 @@ run_case() {
     kill -KILL -- "-$shell" 2>/dev/null
     return
   fi
-  runner=$(pgrep -f 'playwright.*--project=stub' | head -1)
-  listening "$port" || { printf 'PROBE %s: port %s answered nothing before the signal\n' "$name" "$port"; }
+  runner=$(pgrep -s "$shell" -f 'playwright/lib/(cli|program)' | head -1)
+  [ -n "$runner" ] || runner=$(pgrep -s "$shell" -f 'playwright' | head -1)
+  listening "$port" || printf 'PROBE %s: port %s answered nothing before the signal\n' "$name" "$port"
   case $target in
     playwright) kill "-$signal" "$runner" 2>/dev/null ;;
     shell) kill "-$signal" "$shell" 2>/dev/null ;;
   esac
   sleep 3
+  printf 'PROBE %s: signalled pid %s (%s), it is %s after SIG%s\n' "$name" "${runner:-$shell}" "$target" \
+    "$(kill -0 "${runner:-$shell}" 2>/dev/null && echo alive || echo gone)" "$signal"
   if listening "$port"; then
     printf 'PROBE %s: SIG%s to the %s LEFT the server on %s serving\n' "$name" "$signal" "$target" "$port"
   else

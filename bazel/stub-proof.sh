@@ -31,6 +31,16 @@ if [ "${STUB_PROOF_SHARD:-1}" = 1 ]; then
   store "$out/shard.log" shard.log
 fi
 
+query=("--repo_env=LEGION_BASE_SHA=$base" --repo_env=LEGION_BASE_KIND=pull-request
+  "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots")
+"$bin/bazel" query "${query[@]}" --output=label \
+  'rdeps(//packages/dispatch:all, //packages/dispatch:e2e/dispatch-browser-ports.py)' \
+  2>"$out/select.err" | sort >"$out/ports-readers.txt"
+say "targets that take the loopback port helper: $(wc -l <"$out/ports-readers.txt")"
+say "  stub targets among them: $(grep -cE ':e2e_stub_|:e2e_full_shard_3' "$out/ports-readers.txt" || true)"
+store "$out/ports-readers.txt" ports-readers.txt
+store "$out/select.err" select.err
+
 "$bin/bazel" build "${common[@]}" //packages/dispatch:web_dist >"$out/web-dist.log" 2>&1
 say "web_dist build: exit $?"
 dist=$("$bin/bazel" info "${common[@]}" bazel-bin 2>/dev/null)/packages/dispatch/web_dist
