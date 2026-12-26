@@ -277,7 +277,7 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 // the document and its live edit before the test lowers the role's default to
 // storetest.LockWaitRoleDefault (lowerRoleDefault) for the service's pool, and every statement of
 // the test's own runs on a pool that keeps the database's default at connect
-// (atTheDatabasesDefault), so only the settlement it measures runs under the lowered default. The
+// (atTheDatabasesDefault), so the lowered default reaches only the service's sessions. The
 // settlement writes a version that adds two paragraphs and an ask block, whose ask.opened it
 // appends after the version's tuple append. A transaction of the test's holds document_blocks in
 // access exclusive mode, so a read of the settlement's queues behind the lock, and the test holds
@@ -322,13 +322,23 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 	}
 }
 
+func blockAskIn(t *testing.T, database *store.Store, document, blockID string) model.Ask {
+	t.Helper()
+	ask, err := ScanAsk(database.Pool.QueryRow(context.Background(),
+		`select `+AskColumns+` from asks a where a.block_artifact_id = $1 and a.block_id = $2`, document, blockID))
+	if err != nil {
+		t.Fatalf("read the ask of %s: %v", blockID, err)
+	}
+	return ask
+}
+
 // The block-index reconciliation's pass over an owed document (indexOwedDocument) runs every
 // statement of its transaction under wholeVersionStatementTimeout, not the role's default, as a
 // settlement does: a document whose write left its blocks to the pass (deferBlockIndexBlocks) is
 // indexed in that transaction alone. The service writes the owed document before the test lowers
 // the role's default to storetest.LockWaitRoleDefault (lowerRoleDefault) for the service's pool,
 // and every statement of the test's own runs on a pool that keeps the database's default at
-// connect (atTheDatabasesDefault), so only the pass it measures runs under the lowered default. The
+// connect (atTheDatabasesDefault), so the lowered default reaches only the service's sessions. The
 // service's timeouts end at the test's give-up (clocktest.TimeoutsAtGiveUp), so the setup's cold
 // read of the owed document has no wall-clock bound of its own. A transaction of the test's holds
 // document_blocks in access exclusive mode, so a read of the pass's queues behind the lock, and the

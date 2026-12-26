@@ -505,12 +505,7 @@ const shipBlock = ":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Mon
 
 func blockAskOn(t *testing.T, service *Service, document, blockID string) model.Ask {
 	t.Helper()
-	return blockAskIn(t, service.store, document, blockID)
-}
-
-func blockAskIn(t *testing.T, database *store.Store, document, blockID string) model.Ask {
-	t.Helper()
-	ask, err := ScanAsk(database.Pool.QueryRow(context.Background(),
+	ask, err := ScanAsk(service.store.Pool.QueryRow(context.Background(),
 		`select `+AskColumns+` from asks a where a.block_artifact_id = $1 and a.block_id = $2`, document, blockID))
 	if err != nil {
 		t.Fatalf("read the ask of %s: %v", blockID, err)
