@@ -45,7 +45,8 @@ def _tracked():
 
 def run_plan(args):
     graph = RuleGraph.load(saved=args.rules)
-    document = plan.plan(graph, _tracked(), targets=tuple(args.target or ()), architecture=args.arch)
+    document = plan.plan(graph, _tracked(), targets=tuple(args.target or ()),
+                         architecture=args.arch, root=pathlib.Path(args.root))
     write_json(args.out, document)
     if plan.complete(document):
         return 0
@@ -108,6 +109,7 @@ def parser():
 
     make = sub.add_parser("plan", help="the rule graph to one plan entry for each public test target")
     make.add_argument("--rules", required=True)
+    make.add_argument("--root", default=".")
     make.add_argument("--target", action="append")
     make.add_argument("--arch", default="amd64")
     make.add_argument("--out", required=True)

@@ -2,6 +2,8 @@
 
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from bazel_patterns import RuleGraph
 from inventory import plan
@@ -80,6 +82,44 @@ class PlanTests(unittest.TestCase):
         document = plan.plan(RuleGraph([]), [])
         self.assertFalse(plan.complete(document))
         self.assertTrue(any("names no target" in line for line in document["unknown"]))
+
+
+class BunCommandTests(unittest.TestCase):
+    """A Bun runner that runs `bun run <script>` names its command only in the package.json of
+    its directory, so the plan must read that manifest from the tree."""
+
+    BUN = "$(rlocationpath @bun//:bun)"
+
+    def graph(self):
+        return RuleGraph([
+            rule("//c:bun_test", "sh_test",
+                 args=[self.BUN, "--directory", "packages/contracts", "--junit", "--",
+                       "bun", "run", "test"],
+                 tags=["bun-case-cap", "bun-runner"]),
+        ])
+
+    def test_the_manifest_expands_the_command_and_picks_the_files(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "packages/contracts").mkdir(parents=True)
+            (root / "packages/contracts/package.json").write_text(
+                json.dumps({"scripts": {"test": "bun test"}}))
+            files = ["packages/contracts/package.json", "packages/contracts/src/x.test.ts",
+                     "packages/contracts/src/x.ts"]
+            document = plan.plan(self.graph(), files, root=root)
+        target = by_label(document)["//c:bun_test"]
+        self.assertEqual(target["unknown"], [])
+        self.assertEqual(target["runner"], "bun")
+        self.assertEqual(target["bun"]["directory"], "packages/contracts")
+        self.assertEqual(target["bun"]["files"], ["packages/contracts/src/x.test.ts"])
+
+    def test_without_the_manifest_it_says_what_it_could_not_read(self):
+        with TemporaryDirectory() as temp:
+            document = plan.plan(self.graph(), ["packages/contracts/src/x.test.ts"],
+                                 root=Path(temp))
+        target = by_label(document)["//c:bun_test"]
+        self.assertFalse(plan.complete(document))
+        self.assertTrue(any("Bun command" in line for line in target["unknown"]))
 
 
 if __name__ == "__main__":

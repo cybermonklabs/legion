@@ -4,6 +4,8 @@ The mapping of a public target to its inner Go binary, its variant and its Bun c
 `bazel/casecap`'s; this module calls it rather than reading the graph a second way.
 """
 
+from pathlib import Path
+
 from bazel_patterns import path_of
 from casecap import bun_timeouts
 from casecap.go_census import go_inputs, go_request
@@ -48,17 +50,26 @@ def go_binary(graph, label, chain, request):
     return found[0]
 
 
-def bun_section(graph, label, files):
-    """The Bun command's directory and the tracked repository files it runs."""
+def bun_section(graph, label, files, root):
+    """The Bun command's directory and the tracked repository files it runs. A runner that runs
+    `bun run <script>` names its command only in the package.json of its directory, so the
+    manifests are read from the tree rather than left empty."""
     runner = bun_timeouts.expanded_bun_runner(graph, label)
-    directory, words = bun_timeouts.runner_command(graph, runner, {})
+    manifests = {}
+    for path in files:
+        if path.rsplit("/", 1)[-1] == "package.json":
+            try:
+                manifests[path] = (root / path).read_text()
+            except OSError:
+                continue
+    directory, words = bun_timeouts.runner_command(graph, runner, manifests)
     return {
         "directory": directory,
         "files": sorted(path for path in files if bun_timeouts.applies(path, directory, words)),
     }
 
 
-def entry(graph, label, architecture, files):
+def entry(graph, label, architecture, files, root):
     """One plan entry: the label, its runner and the sections that runner needs."""
     unknown = []
     found = {"label": label, "runner": "target", "unknown": unknown}
@@ -84,13 +95,13 @@ def entry(graph, label, architecture, files):
             unknown.append(f"{label}: cannot read its Go variant: {error}")
     if "bun" in runners:
         try:
-            found["bun"] = bun_section(graph, label, files)
+            found["bun"] = bun_section(graph, label, files, root)
         except (ValueError, KeyError, IndexError) as error:
             unknown.append(f"{label}: cannot read its Bun command: {error}")
     return found
 
 
-def plan(graph, files, *, targets=(), architecture="amd64"):
+def plan(graph, files, *, targets=(), architecture="amd64", root=Path(".")):
     """The plan: one entry for each public test target, the exclusions with their reasons, and
     what could not be read. A plan with no target is UNKNOWN."""
     public, excluded = public_tests(graph)
@@ -104,8 +115,7 @@ def plan(graph, files, *, targets=(), architecture="amd64"):
                 unknown.append(f"{label}: --target names a rule the plan excludes, or no test")
             else:
                 named.append(label)
-        public = named
-    entries = [entry(graph, label, architecture, files) for label in public]
+    entries = [entry(graph, label, architecture, files, root) for label in public]
     if not entries:
         unknown.append("the plan names no target: nothing was enumerated")
     return {
