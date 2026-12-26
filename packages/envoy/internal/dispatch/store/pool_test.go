@@ -26,7 +26,6 @@ import (
 // rooms pool - and a caller that only needs to read does it through its transaction.
 func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	t.Parallel()
-	// The health probe reads the applied schema version, which openTestStore's copy carries.
 	database := openTestStore(t)
 	ctx := poolguard.WithTransactionTracking(context.Background())
 
@@ -55,8 +54,6 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	if _, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("second transaction with options: %v, want ErrNestedAcquire", err)
 	}
-	// Healthy is the deliberate exception: it probes its own pool, so it cannot close the
-	// cycle the guard prevents and must answer even for a caller holding a connection.
 	if _, err := database.Pool.Healthy(ctx); err != nil {
 		t.Fatalf("health probe inside a transaction: %v, want success", err)
 	}
@@ -103,8 +100,6 @@ func TestPoolRefusesASecondConnectionInsideAnOpenCursor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the cursor: %v", err)
 	}
-	// A cursor a failed assertion left open holds its connection, and t.Cleanup's pool close
-	// waits for it: without this the test would hang the package instead of naming itself.
 	defer rows.Close()
 	if !rows.Next() {
 		t.Fatalf("read the first row: %v", rows.Err())
@@ -136,9 +131,6 @@ func TestPoolRefusesASecondConnectionInsideAnOpenCursor(t *testing.T) {
 		t.Fatalf("pool read after the cursor ran out: %v", err)
 	}
 
-	// pgx treats a scan failure as fatal: it closes the rows and hands the connection back,
-	// so the mark has to go back with it. A null array element is a value the destination
-	// cannot take.
 	failing, err := database.Pool.Query(ctx, "select array['a', null]::text[]")
 	if err != nil {
 		t.Fatalf("open the third cursor: %v", err)
@@ -501,7 +493,6 @@ func TestRoomAppendsIsAPoolOfItsOwnThatUseCounts(t *testing.T) {
 // the health probe's pool has closed too.
 func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	t.Parallel()
-	// The health probe reads the applied schema version, which openTestStore's copy carries.
 	database := openTestStore(t)
 	ctx := context.Background()
 	held, err := database.Pool.Acquire(ctx)
@@ -520,7 +511,6 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 		defer close(closed)
 		database.Pool.Close()
 	}()
-	// Close refuses the other separate pools from the moment it begins.
 	testwait.Until(t, "Close to begin, which Rooms shows by answering ErrPoolClosed", func() (error, bool) {
 		_, err := database.Pool.Rooms()
 		return err, errors.Is(err, ErrPoolClosed)
@@ -628,7 +618,6 @@ func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 //nolint:paralleltest // it clears and reads the process's loggedSites and swaps the default logger (logtest.SetDefault) to count the refusal lines, both of which every refusal in the process writes.
 func TestEachBeginRefusalIsKeyedToItsCaller(t *testing.T) {
 	database := openTestStore(t)
-	// The guard logs each call site once per process, so a repeat run has nothing left to log.
 	loggedSites.Clear()
 	ctx, release := poolguard.HoldsConnection(context.Background())
 	defer release()
@@ -659,7 +648,6 @@ func TestEachBeginRefusalIsKeyedToItsCaller(t *testing.T) {
 	}
 }
 
-// refusalSites names the function of every call site the guard has logged a refusal for.
 func refusalSites() []string {
 	var sites []string
 	loggedSites.Range(func(key, _ any) bool {
@@ -763,74 +751,5 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 				t.Fatalf("the probe table holds %d rows after a commit that failed, want none", rows)
 			}
 		})
-	}
-}
-
-// A layer that installs its commit step inside another's keeps both: the step already on the
-// context runs first, an error from it ends the commit before the later step, and
-// WithoutBeforeCommit takes every step off.
-func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
-	t.Parallel()
-	var ran []string
-	step := func(name string, err error) BeforeCommit {
-		return func(context.Context, pgx.Tx) error {
-			ran = append(ran, name)
-			return err
-		}
-	}
-	stepOf := func(ctx context.Context) BeforeCommit {
-		got, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-		return got
-	}
-
-	both := WithBeforeCommit(WithBeforeCommit(context.Background(), step("outer", nil)), step("inner", nil))
-	if err := stepOf(both)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"outer", "inner"}) {
-		t.Fatalf("the chained steps ran %q with error %v, want outer then inner and no error", ran, err)
-	}
-
-	ran = nil
-	refused := errors.New("the outer step refuses")
-	stopped := WithBeforeCommit(WithBeforeCommit(context.Background(), step("outer", refused)), step("inner", nil))
-	if err := stepOf(stopped)(context.Background(), nil); !errors.Is(err, refused) || !slices.Equal(ran, []string{"outer"}) {
-		t.Fatalf("a refusing outer step ran %q with error %v, want outer alone and its error", ran, err)
-	}
-
-	ran = nil
-	laterRefusal := errors.New("the inner step refuses")
-	laterStopped := WithBeforeCommit(WithBeforeCommit(context.Background(), step("outer", nil)), step("inner", laterRefusal))
-	if err := stepOf(laterStopped)(context.Background(), nil); !errors.Is(err, laterRefusal) || !slices.Equal(ran, []string{"outer", "inner"}) {
-		t.Fatalf("a refusing inner step ran %q with error %v, want both steps and its error", ran, err)
-	}
-
-	if got := stepOf(WithBeforeCommit(WithoutBeforeCommit(both), step("after", nil))); got == nil {
-		t.Fatal("a step installed after WithoutBeforeCommit is missing")
-	} else if ran = nil; got(context.Background(), nil) != nil || !slices.Equal(ran, []string{"after"}) {
-		t.Fatalf("after WithoutBeforeCommit the steps ran %q, want the later step alone", ran)
-	}
-}
-
-// begin composes request-write steps, in installation order, before ordinary steps.
-// WithoutRequestWriteCommit removes only the request-write steps; WithoutBeforeCommit removes both.
-func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
-	t.Parallel()
-	var ran []string
-	step := func(name string) BeforeCommit {
-		return func(context.Context, pgx.Tx) error {
-			ran = append(ran, name)
-			return nil
-		}
-	}
-	ctx := WithBeforeCommit(context.Background(), step("ordinary"))
-	ctx = WithBeforeRequestWriteCommit(ctx, step("first"))
-	ctx = WithBeforeRequestWriteCommit(ctx, step("second"))
-	if err := beforeCommitOf(ctx)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
-		t.Fatalf("composed steps ran %q with error %v, want first, second, ordinary", ran, err)
-	}
-	ran = nil
-	if err := beforeCommitOf(WithoutRequestWriteCommit(ctx))(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
-		t.Fatalf("steps without request-write ran %q with error %v, want ordinary alone", ran, err)
-	}
-	if beforeCommitOf(WithoutBeforeCommit(ctx)) != nil {
-		t.Fatal("WithoutBeforeCommit left a composed step")
 	}
 }

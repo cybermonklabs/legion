@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -32,6 +33,7 @@ type serverSearchState struct {
 	duplicateBound         time.Duration
 	beforeDuplicateRead    func(ctx context.Context) error
 	nearCopyRowID          func() string
+	nearCopyRecordPool     *store.Pool
 	referencesBound        time.Duration
 	searchFallbackBudget   time.Duration
 	slotWait               time.Duration

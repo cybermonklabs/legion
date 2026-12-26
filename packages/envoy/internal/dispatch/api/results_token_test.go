@@ -90,10 +90,10 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 			markedV2++
 		}
 		ran := 0
-		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+		route.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
 			ran++
 			w.WriteHeader(http.StatusNoContent)
-		}
+		})
 		mux := http.NewServeMux()
 		mux.Handle(name, rig.served.routeHandler(route))
 		response := httptest.NewRecorder()

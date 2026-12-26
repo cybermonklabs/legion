@@ -123,10 +123,7 @@ func qualifiedColumns(alias string, columns []string) string {
 }
 
 func beginCensus(ctx context.Context, database *store.Store, table string) (pgx.Tx, error) {
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{
-		IsoLevel:   pgx.RepeatableRead,
-		AccessMode: pgx.ReadOnly,
-	})
+	tx, err := database.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin %s census transaction: %w", table, err)
 	}

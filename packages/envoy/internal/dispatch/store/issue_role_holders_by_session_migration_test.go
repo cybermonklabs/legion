@@ -33,14 +33,14 @@ func wayBackOf(t *testing.T, file string) string {
 	var lines []string
 	in := false
 	for _, line := range strings.Split(string(text), "\n") {
-		if line == "-- begin;" {
-			in = true
+		if in && line == "-- commit;" {
+			return strings.Join(lines, "\n")
 		}
 		if in {
 			lines = append(lines, strings.TrimPrefix(line, "-- "))
 		}
-		if in && line == "-- commit;" {
-			return strings.Join(lines, "\n")
+		if line == "-- begin;" {
+			in = true
 		}
 	}
 	t.Fatalf("%s holds no way back between `-- begin;` and `-- commit;`", file)
@@ -151,8 +151,16 @@ func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
 			t.Fatalf("seed %q: %v", statement, err)
 		}
 	}
-	if _, err := store.Pool.Exec(ctx, wayBackOf(t, "20261203183106_issue_role_holders_by_session.up.sql")); err != nil {
+	wayBack, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the way back: %v", err)
+	}
+	defer wayBack.Rollback(ctx)
+	if _, err := wayBack.Exec(ctx, wayBackOf(t, "20261203183106_issue_role_holders_by_session.up.sql")); err != nil {
 		t.Fatalf("the way back: %v", err)
+	}
+	if err := wayBack.Commit(ctx); err != nil {
+		t.Fatalf("commit the way back: %v", err)
 	}
 	var exists bool
 	if err := store.Pool.QueryRow(ctx, `select exists (select 1 from information_schema.tables where table_name = 'issue_role_session_holders')`).Scan(&exists); err != nil || exists {

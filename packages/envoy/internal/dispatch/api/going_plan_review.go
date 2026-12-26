@@ -65,7 +65,7 @@ func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 		return "", nil, false
 	}
 	if signIn.kind == goingGrantSignIn {
-		if err := s.goingSignInStands(ctx, pool, signIn, true, currentGoingMembership); err != nil {
+		if err := s.goingSignInStands(ctx, goingGrantCheck{q: pool, held: true}, s.goingMembershipRecorded, signIn); err != nil {
 			var ended goingGrantEnded
 			if errors.As(err, &ended) {
 				writeError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
@@ -148,6 +148,26 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) keepGoingReview(ctx context.Context, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
+	holders := make(map[string]planHolder)
+	var unjudged map[string]model.IssueClaim
+	return resolveThenLock(ctx, func(ctx context.Context) (struct{}, error) {
+		for key, claim := range unjudged {
+			live, err := s.fetchHolderLiveness(ctx, claim)
+			holders[key] = planHolder{judged: judgement{holder: &claim, live: live}, err: err}
+		}
+		return struct{}{}, nil
+	}, func(ctx context.Context, _ struct{}) (*goingplan.Plan, error) {
+		plan, err := s.keepGoingReviewOn(ctx, id, person, signIn, input, holders)
+		var pending planClaimsUnjudged
+		if errors.As(err, &pending) {
+			unjudged = pending.claims
+			return nil, errStaleResolution
+		}
+		return plan, err
+	}, errorf(apicode.GoingPlanChanged, "the issue's claim changed while the plan was checked"))
+}
+
+func (s *server) keepGoingReviewOn(ctx context.Context, id string, person model.Actor, signIn goingGrant, input goingReviewInput, holders map[string]planHolder) (*goingplan.Plan, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -168,11 +188,11 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	if plan.Number != input.Plan || plan.Version != input.Version || plan.State != "waiting" || (state != "waiting" && state != "working") {
 		return nil, errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
 	}
-	caller, err := s.goingGrantCallerOn(ctx, tx, id, until, true)
+	caller, err := s.goingGrantCaller(ctx, goingGrantCheck{q: tx, held: true}, s.goingMembershipRecorded, id, until)
 	if err != nil || !caller.actor.SameAs(person) {
 		return nil, errorf(apicode.GoingPlanChanged, "the run's original credential no longer permits approval")
 	}
-	reader, err := s.goingPlanBackend(ctx, tx, caller.actor)
+	reader, err := s.goingPlanBackend(ctx, tx, caller.actor, holders)
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +213,9 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	}
 	if err != nil {
 		return nil, err
+	}
+	if len(reader.unjudged) != 0 {
+		return nil, planClaimsUnjudged{claims: reader.unjudged}
 	}
 	if err := goingplan.UpdateReview(ctx, tx, next); err != nil {
 		return nil, err
@@ -225,7 +248,7 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.goingGrantCallerOn(ctx, tx, id, until, true); err != nil {
+	if _, err := s.goingGrantCaller(ctx, goingGrantCheck{q: tx, held: true}, s.goingMembershipRecorded, id, until); err != nil {
 		return nil, errorf(apicode.GoingPlanChanged, "the run's original sign-in ended during review")
 	}
 	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
@@ -246,7 +269,7 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 
 func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goingGrant) error {
 	if grant.kind == goingGrantSignIn {
-		if err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership); err != nil {
+		if err := s.goingSignInStands(ctx, goingGrantCheck{q: q, held: true}, s.goingMembershipRecorded, grant); err != nil {
 			return errorf(apicode.GoingPlanChanged, "your sign-in ended")
 		}
 	}

@@ -8,8 +8,8 @@ body: |-
   `graph_tuples_as_of_in` and looks each source up in `graph_nodes` by its key, so it reads only the
   ask's own links.
 
-  Every transaction of the worker, each unit and its read of the asks left to fill, now begins in
-  one message that sets, before the transaction takes its snapshot, a 4.5 s `transaction_timeout`
+  Every transaction of the worker, each unit and its read of the asks left to fill, now sets as its
+  first statement, before the transaction takes its snapshot, a 4.5 s `transaction_timeout`
   and a 3.5 s `statement_timeout`, far under the 5-minute `lock_timeout` a migration's concurrent
   index build waits for older snapshots. A unit a bound ends rolls back and is logged as a failed
   unit, and the worker rests 5 s, or as long as the unit took where that is longer. From then on it

@@ -42,11 +42,25 @@ func asOfCorpusDerivation(t *testing.T) string {
 	return string(statements)
 }
 
+func execAsOfCorpusDerivation(t *testing.T, database *store.Store, statements string) error {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, statements); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string) {
 	t.Helper()
 	ctx := t.Context()
 	started := time.Now()
-	if _, err := database.Pool.Exec(ctx, statements); err != nil {
+	if err := execAsOfCorpusDerivation(t, database, statements); err != nil {
 		t.Fatalf("derive the present tables from the copy: %v", err)
 	}
 	t.Logf("derived the present tables from corpus.events in %v", time.Since(started).Round(time.Millisecond))

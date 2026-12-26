@@ -35,7 +35,7 @@ func (s *Store) InsertWritingCheckEvent(ctx context.Context, event WritingCheckE
 	if fields == nil {
 		fields = []string{}
 	}
-	tx, err := s.Pool.Begin(WithoutBeforeCommit(ctx))
+	tx, err := s.Pool.Begin(WithoutAttempt(ctx))
 	if err != nil {
 		return fmt.Errorf("record writing check event: %w", err)
 	}

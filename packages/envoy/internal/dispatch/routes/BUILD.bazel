@@ -90,6 +90,8 @@ go_test(
         "session_expiry_test.go",
         "unreadable_key_set_test.go",
         "whoami_test.go",
+        "write_attempts_test.go",
+        "write_mount_attempts_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/routes/routes_test.tsv",
     embed = [":routes"],

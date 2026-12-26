@@ -14,23 +14,35 @@ import (
 
 func TestAKeyedStoreThatMakesItsVersionsPartitionLeavesTheKeyUnmarked(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
 	const key = "partition-ensure-writes-nothing"
-	if _, err := database.Pool.Exec(ctx, keyedBookkeepingSeed, key); err != nil {
-		t.Fatalf("seed the key: %v", err)
-	}
-	var running atomic.Bool
-	running.Store(true)
-	keyed := store.WithBeforeCommit(ctx, markRequestKeyCommitted(requestKeyClaim{login: "alice", key: key, attempt: 1}, &running))
+	const text = "A text whose store makes its version's partition."
 	version := pmdoc.DisplayTreeVersionNow()
 	partition := fmt.Sprintf("text_trees_v%d", version)
-	if attachedTextTreePartition(t, database, partition) {
-		t.Fatalf("precondition: %s is attached before the store, so the store would make no partition", partition)
+	keyedRequest := func(t *testing.T) (*store.Store, context.Context) {
+		t.Helper()
+		database := storetest.Open(t)
+		if _, err := database.Pool.Exec(t.Context(), keyedBookkeepingSeed, key); err != nil {
+			t.Fatalf("seed the key: %v", err)
+		}
+		if attachedTextTreePartition(t, database, partition) {
+			t.Fatalf("precondition: %s is attached before the store, so the store would make no partition", partition)
+		}
+		var running atomic.Bool
+		running.Store(true)
+		request, _ := store.WithAttempt(t.Context())
+		return database, store.WithBeforeCommit(request, markRequestKeyCommitted(requestKeyClaimOf(t, database, "alice", key), &running))
 	}
 
-	if err := texttrees.For(database).Store(keyed, pmdoc.DisplayLatest, "A text whose store makes its version's partition."); err != nil {
-		t.Fatalf("store a display tree: %v", err)
+	database, keyed := keyedRequest(t)
+	served := directServer(Deps{Store: database})
+	var stored error
+	served.storeTreesDetached(keyed, func(ctx context.Context, table texttrees.Table) error {
+		stored = table.Store(ctx, pmdoc.DisplayLatest, text)
+		return stored
+	})
+	served.detached.Wait()
+	if stored != nil {
+		t.Fatalf("store a display tree: %v", stored)
 	}
 	if !attachedTextTreePartition(t, database, partition) {
 		t.Fatalf("the store did not make %s: the ensure this test is about did not run", partition)
@@ -43,15 +55,26 @@ func TestAKeyedStoreThatMakesItsVersionsPartitionLeavesTheKeyUnmarked(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('the control'), 0, $1, '\x7b7d')`, version); err != nil {
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(keyed, `insert into text_trees (sum, mode, version, tree) values (sha256('the control'), 0, $1, '\x7b7d')`, version); err != nil {
 		t.Fatalf("control: write a row: %v", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(keyed); err != nil {
 		t.Fatalf("control: commit the write: %v", err)
 	}
 	if !committedAt(t, database, key) {
-		t.Errorf("control: a transaction of the keyed context that wrote a row left key %q unmarked, want it committed", key)
+		t.Errorf("control: a transaction of the attempt's context that wrote a row left key %q unmarked, want it committed", key)
+	}
+
+	attached, onAttempt := keyedRequest(t)
+	if err := texttrees.For(attached).Store(onAttempt, pmdoc.DisplayLatest, text); err != nil {
+		t.Fatalf("second control: store a display tree on the attempt's context: %v", err)
+	}
+	if !attachedTextTreePartition(t, attached, partition) {
+		t.Fatalf("second control: the store did not make %s", partition)
+	}
+	if !committedAt(t, attached, key) {
+		t.Errorf("second control: the store that made %s on the attempt's own context left key %q unmarked, want it committed", partition, key)
 	}
 }
 

@@ -8,37 +8,26 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const scratchAgentKeyLogin = "agent-token"
 
 const expireScratchKey = `update request_keys set created_at = now() - interval '25 hours'
 	where login = $1 and idempotency_key = $2`
-
-const loseScratchAnswer = `update request_keys set status = null, headers = null, response = null,
-	leased_at = now() - interval '2 minutes'
-	where login = $1 and idempotency_key = $2 and status = 409 and committed_at is not null`
 
 type scratchKeyRow struct {
 	status    int
@@ -363,6 +352,10 @@ func TestAnExpiredKeysFreshRefusalKeepsTheOriginalRequestAgainstScratchDispatch(
 	}
 }
 
+const loseCommitted409ScratchAnswer = `update request_keys set status = null, headers = null, response = null,
+	leased_at = now() - interval '2 minutes'
+	where login = $1 and idempotency_key = $2 and status = 409 and committed_at is not null`
+
 type keyCommittedSend struct {
 	write   dispatch.AcceptanceWrite
 	written dispatch.Issue
@@ -378,8 +371,6 @@ type keyCommittedClose struct {
 	lost     int64
 	lostErr  error
 }
-
-var errCloseAnswerLost = errors.New("the connection ended before Dispatch's answer to the close arrived")
 
 func (d *keyCommittedClose) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	written, err := d.Client.SetAcceptanceStatus(ctx, write)
@@ -416,7 +407,7 @@ func (d *keyCommittedClose) SetAcceptanceStatus(ctx context.Context, write dispa
 		d.lostErr = fmt.Errorf("the issue before losing the close's answer = %+v, want in_progress past %d by the settlement alone", shown, write.Sequence)
 		return written, d.lostErr
 	}
-	if d.lost, d.lostErr = updateScratchKey(ctx, d.database, loseScratchAnswer, write.Key); d.lostErr != nil {
+	if d.lost, d.lostErr = updateScratchKey(ctx, d.database, loseCommitted409ScratchAnswer, write.Key); d.lostErr != nil {
 		return written, d.lostErr
 	}
 	if d.lost != 1 {
@@ -432,269 +423,9 @@ func (d *keyCommittedClose) outcome() ([]keyCommittedSend, scratchKeyRow, int64,
 	return slices.Clone(d.sent), d.kept, d.lost, d.lostErr
 }
 
-const keyCommittedAsk = "# Close decision\n\n:::ask{#close-unchanged urgency=\"med\" multiple=\"false\"}\nDoes the tree close with no change?\n:::\n"
-
-const closeRootReason = "The human decided no change is needed."
-
-func scratchSettlementOf(t *testing.T, database, artifact, issue string) (pending, asks, open int) {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, database)
-	if err != nil {
-		t.Fatalf("connect to Dispatch's database: %v", err)
-	}
-	defer conn.Close(ctx)
-	if err := conn.QueryRow(ctx, `select (select count(*) from doc_settlements_pending where artifact_id = $1::uuid),
-		(select count(*) from asks where issue_key = $2), (select count(*) from asks where issue_key = $2 and state = 'open')`,
-		artifact, issue).Scan(&pending, &asks, &open); err != nil {
-		t.Fatalf("read the settlement of %s and the asks of %s: %v", artifact, issue, err)
-	}
-	return pending, asks, open
-}
-
-func statusWritesOf(t *testing.T, r *mnwRig, issue string) []record.StatusWrite {
-	t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select payload from outbox where issue = $1 and kind = $2 order by id`, issue, string(record.OutboxKindDispatchStatus))
-	if err != nil {
-		t.Fatalf("read the status writes of %s: %v", issue, err)
-	}
-	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	if err != nil {
-		t.Fatalf("read the status writes of %s: %v", issue, err)
-	}
-	writes := make([]record.StatusWrite, 0, len(payloads))
-	for _, payload := range payloads {
-		var write record.StatusWrite
-		if err := json.Unmarshal(payload, &write); err != nil {
-			t.Fatalf("decode a status write of %s from %s: %v", issue, payload, err)
-		}
-		writes = append(writes, write)
-	}
-	return writes
-}
-
-func deliverLogged(t *testing.T, r *causalRig, events []loggedEvent) {
-	t.Helper()
-	for _, event := range events {
-		switch fact := event.fact.(type) {
-		case nil:
-		case intake.DispatchIssue:
-			r.consumerApply(t, fact)
-		default:
-			r.apply("dispatch", fact)
-		}
-	}
-}
-
-func newKeyCommittedRig(t *testing.T) (*causalRig, string) {
-	t.Helper()
-	server := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_SETTLE_DELAY=1h"}})
-	d := &mnwDispatch{t: t, server: server}
-	dispatchCall(t, server.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": mnwProject, "name": "Key committed close"}, nil)
-	dispatchCall(t, server.base, http.MethodPut, "/api/v1/projects/"+mnwProject+"/default-repository", map[string]string{"repo": liveRepo}, nil)
-	dispatchCall(t, server.base, http.MethodPost, "/api/v1/issues", map[string]any{"project": mnwProject, "title": mnwRoot}, &d.root)
-	if d.root.Key != mnwRoot {
-		t.Fatalf("Dispatch made the project's issue %q, want %s", d.root.Key, mnwRoot)
-	}
-	var uploaded struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}
-	dispatchCall(t, server.base, http.MethodPost, "/api/v1/issues/"+mnwRoot+"/artifacts",
-		map[string]string{"name": "close-decision.md", "content": keyCommittedAsk}, &uploaded)
-	artifact := uploaded.Artifact.ID
-	if artifact == "" {
-		t.Fatal("Dispatch's answer to the upload names no document")
-	}
-	if pending, asks, _ := scratchSettlementOf(t, server.database, artifact, mnwRoot); pending != 1 || asks != 0 {
-		t.Fatalf("after the upload the document owes %d settlements and %s holds %d asks, want its one settlement owed and no ask yet",
-			pending, mnwRoot, asks)
-	}
-	seq := d.patch(mnwRoot, map[string]any{"status": "in_progress", "labels": []string{"legion"}})
-	client := dispatch.New(server.base, api.DaemonAPIVersion(), dispatch.BearerTransport(server.token, nil))
-	shown, err := client.IssueRow(context.Background(), mnwRoot)
-	if err != nil || shown.LastSeq != seq || shown.Status != "in_progress" {
-		t.Fatalf("Dispatch's %s after the person's move = %+v, %v; want in_progress at %d", mnwRoot, shown, err, seq)
-	}
-	if pending, asks, _ := scratchSettlementOf(t, server.database, artifact, mnwRoot); pending != 1 || asks != 0 {
-		t.Fatalf("after the person's move the document owes %d settlements and %s holds %d asks, want its one settlement still owed and no ask",
-			pending, mnwRoot, asks)
-	}
-
-	return newAdmittedCloseRootRig(t, d, client, seq), artifact
-}
-
-func newAdmittedCloseRootRig(t *testing.T, d *mnwDispatch, client *dispatch.HTTPClient, seq int64) *causalRig {
-	t.Helper()
-	root := d.root.Key
-	r := newMNWRigOn(t, isolatedOutboxPool(t), client, "")
-	r.transact(func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := recordtest.SeedAt(ctx, tx, r.records, mnwIssue(root, root, nil, phase.Admitted, "in_progress", seq), phase.Admitted); err != nil {
-			return err
-		}
-		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: r.clock()}); err != nil {
-			return err
-		}
-		_, err := r.records.OpenTreeLifecycle(ctx, tx, mnwToken, root, treelifecycle.AuthorityWorkflow)
-		return err
-	})
-	owner, err := claim.NewToken(mnwToken, root, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedSessionClaim(t, r.pool, string(owner), mnwToken, root, root, "ses-key-committed-owner")
-	sup, _ := newOutboxSupervisor(t, mnwToken, t.TempDir())
-	machine, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: root, Issue: root,
-		Role: claim.RoleArchitect, State: supervise.StateReady, Session: "ses-key-committed-owner",
-		CapabilityHash: []byte("key-committed-owner-capability"), PluginContract: api.DaemonAPIVersion()}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &causalRig{mnwRig: r, d: d, client: client, sup: sup, grants: credential.New(nil), owner: owner, architect: machine.Claim()}
-}
-
-func keyCommittedAPI(r *causalRig, client dispatch.Client) http.Handler {
-	return api.NewServer("127.0.0.1", 0, api.Options{Project: mnwToken, DispatchProject: mnwProject,
-		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records,
-		Handlers: r.handlers, Dispatch: client, Acceptance: r.engine, AcceptanceRetryWait: time.Millisecond,
-		PrepareRepository: r.w.prepareObserved, Log: quietLogger(),
-	}).Handler
-}
-
-type lateCloseRefusal struct {
-	dispatch.Client
-	after     func(context.Context) error
-	deferUndo bool
-	closed    bool
-}
-
-func (d *lateCloseRefusal) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
-	issue, err := d.Client.SetAcceptanceStatus(ctx, write)
-	if err != nil {
-		return issue, err
-	}
-	d.closed = issue.Status == record.DoneStatus
-	return issue, d.after(ctx)
-}
-
-func (d *lateCloseRefusal) SetStatusAtKeyed(ctx context.Context, read dispatch.Issue, status, key string) (dispatch.Issue, error) {
-	if d.deferUndo {
-		return dispatch.Issue{}, errors.New("the direct undo did not reach Dispatch")
-	}
-	return d.Client.SetStatusAtKeyed(ctx, read, status, key)
-}
-
-func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
-	t.Parallel()
-	board := startScratchDispatchOn(t, scratchDispatchOptions{})
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": mnwProject, "name": "Refused close"}, nil)
-	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+mnwProject+"/default-repository", map[string]string{"repo": liveRepo}, nil)
-	if !board.stop() {
-		t.Fatal("stop the scratch Dispatch before enabling the parent status rule")
-	}
-	board.env = append(board.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+mnwProject)
-	board.start()
-	for _, c := range []struct {
-		name                    string
-		childTitle, parentTitle string
-		direct                  bool
-		personClosesParent      bool
-	}{
-		{name: "direct undo", direct: true, childTitle: "Export invoice receipts", parentTitle: "Improve monthly billing"},
-		{name: "queued set-back", childTitle: "Move expired logs", parentTitle: "Reduce storage use"},
-		{name: "person closes parent before direct undo", direct: true, personClosesParent: true, childTitle: "Show payment dates", parentTitle: "Revise account history"},
-		{name: "person closes parent before set-back", personClosesParent: true, childTitle: "Check requests for gaps", parentTitle: "Inspect daily orders"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			var parent, child scratchIssue
-			dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": mnwProject, "title": c.childTitle}, &child)
-			dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": mnwProject, "title": c.parentTitle}, &parent)
-			dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"parent": parent.Key}, nil, asPerson)
-			opened := movedByPerson(t, board.base, child.Key, "in_progress")
-
-			cfg := config.Config{Project: mnwProject, DispatchURL: board.base, DispatchTokenBroker: true}
-			environ := sharedScratchBroker().withDaemonIdentity(nil)
-			transport, err := settledDispatch(t.Context(), cfg, func(name string) string {
-				value, _ := envValue(environ, name)
-				return value
-			}, quietLogger())
-			if err != nil {
-				t.Fatalf("authenticate the daemon to scratch Dispatch: %v", err)
-			}
-			client := daemonDispatchClient(cfg, transport, "", quietLogger())
-			r := newAdmittedCloseRootRig(t, &mnwDispatch{t: t, server: board, root: createdIssue{Key: child.Key, LastSeq: opened.LastSeq}}, client, opened.LastSeq)
-			running := r.issue(child.Key)
-			direct, closesParent := c.direct, c.personClosesParent
-			remote := &lateCloseRefusal{Client: client, deferUndo: !direct}
-			var parentClosed atomic.Int64
-			remote.after = func(ctx context.Context) error {
-				if closesParent && direct {
-					status, _ := dispatchAnswerAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+parent.Key, map[string]any{"status": "done"}, asPerson)
-					parentClosed.Store(int64(status))
-				}
-				return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := recordtest.SeedAt(ctx, tx, r.records, running, phase.Planning)
-					return err
-				})
-			}
-			grant, err := r.grants.Mint(r.architect)
-			if err != nil {
-				t.Fatal(err)
-			}
-			answer := startFenceOrderHTTP(t, keyCommittedAPI(r, remote), "/legion/v1/roots/close", map[string]any{
-				"grantId": grant.ID, "issue": child.Key, "reason": closeRootReason,
-			}).finish(t)
-			if answer.Code != http.StatusConflict || failureOf(t, answer).Code != "CLOSE_AFTER_PHASE_STARTED" || !remote.closed {
-				t.Fatalf("close_root returned %d %s, Dispatch close committed=%t; want a late refusal after the close", answer.Code, answer.Body, remote.closed)
-			}
-			if closesParent && direct && parentClosed.Load() != http.StatusOK {
-				t.Fatalf("the person's close of the parent before the direct undo answered %d, want 200", parentClosed.Load())
-			}
-			var unsettled []string
-			if remote.deferUndo {
-				if shown := scratchIssueOf(t, board.base, child.Key); shown.Status != "done" {
-					t.Fatalf("before the outbox runs Dispatch shows %s, want done", shown.Status)
-				}
-				if rows := statusWritesOf(t, r.mnwRig, child.Key); len(rows) != 1 || rows[0].Kind != record.ReassertStatusRow {
-					t.Fatalf("pending status writes are %+v, want one set-back", rows)
-				}
-				unsettled = ownWriteRowsIn(t, r.pool, child.Key)
-				if closesParent {
-					movedByPerson(t, board.base, parent.Key, "done")
-				}
-			}
-			if remote.deferUndo || closesParent {
-				r.at(time.Now().UTC().Add(time.Minute))
-				r.runAll()
-			}
-			shown := scratchIssueOf(t, board.base, child.Key)
-			if closesParent {
-				if ancestor := scratchIssueOf(t, board.base, parent.Key); shown.Status != "done" || ancestor.Status != "done" {
-					t.Errorf("the undo left child %s and parent %s, want the person's close kept", shown.Status, ancestor.Status)
-				}
-				if rows := statusWritesOf(t, r.mnwRig, child.Key); len(rows) != 0 {
-					t.Errorf("the kept undo left %d status writes queued, want none", len(rows))
-				}
-				for _, row := range ownWriteRowsIn(t, r.pool, child.Key) {
-					if strings.Contains(row, ",in_progress,") && !slices.Contains(unsettled, row) {
-						t.Errorf("the kept undo left the daemon's row %s of its status write, which the next event of %s would take as the daemon's own", row, child.Key)
-					}
-				}
-				return
-			}
-			held := r.issue(child.Key)
-			if shown.Status != "in_progress" || shown.Parent == nil || *shown.Parent != parent.Key || held.Phase != phase.Planning || held.Status != shown.Status {
-				t.Errorf("after refused close: Dispatch %+v, daemon phase %s status %s; want both in_progress and Dispatch parent %s",
-					shown, held.Phase, held.Status, parent.Key)
-			}
-		})
-	}
-}
-
 func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	r, artifact := newKeyCommittedRig(t)
+	r, artifact := newCloseRootRig(t, closeDecisionAsk)
 	database := r.d.server.database
 	reading, err := r.client.IssueRow(r.ctx, mnwRoot)
 	if err != nil {
@@ -702,16 +433,6 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 	}
 	remote := &keyCommittedClose{Client: r.client, database: database}
 	handler := keyCommittedAPI(r, remote)
-	closeRoot := func() *httptest.ResponseRecorder {
-		t.Helper()
-		grant, err := r.grants.Mint(r.architect)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return startFenceOrderHTTP(t, handler, "/legion/v1/roots/close", map[string]any{
-			"grantId": grant.ID, "issue": mnwRoot, "reason": closeRootReason,
-		}).finish(t)
-	}
 	admitted := func(when string) {
 		t.Helper()
 		got := r.issue(mnwRoot)
@@ -724,7 +445,7 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 		}
 	}
 
-	answer := closeRoot()
+	answer := closeRootThrough(t, r, handler)
 	sent, kept, lost, lostErr := remote.outcome()
 	if lostErr != nil || lost != 1 || kept.status != http.StatusConflict || !kept.committed || kept.expired {
 		t.Fatalf("the first request's key row = %+v, lost %d rows, %v; want the saved 409 explicitly marked committed by the fixture, then its answer lost",
@@ -796,7 +517,7 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 	reserved("after the consumer delivered what the close committed")
 	admitted("after the consumer delivered what the close committed")
 
-	answer = closeRoot()
+	answer = closeRootThrough(t, r, handler)
 	if answer.Code != http.StatusOK {
 		t.Fatalf("the close made again = %d %s, want 200", answer.Code, answer.Body)
 	}

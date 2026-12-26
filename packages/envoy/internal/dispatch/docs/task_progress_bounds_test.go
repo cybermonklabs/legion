@@ -11,8 +11,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -22,6 +20,30 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestATaskProgressTransactionRunsReadCommittedUnderItsBounds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service, _ := taskProgressService(t, database)
+	var isolation string
+	var transaction, statement, lock, idle int64
+	if err := service.runTaskProgressTransaction(context.Background(), "snapshot", 0, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select current_setting('transaction_isolation'),
+			(select setting::bigint from pg_settings where name = 'transaction_timeout'),
+			(select setting::bigint from pg_settings where name = 'statement_timeout'),
+			(select setting::bigint from pg_settings where name = 'lock_timeout'),
+			(select setting::bigint from pg_settings where name = 'idle_in_transaction_session_timeout')`).
+			Scan(&isolation, &transaction, &statement, &lock, &idle)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []int64{taskProgressLimits.transaction.Milliseconds(), store.StatementTimeout(taskProgressLimits.statement).Milliseconds(),
+		taskProgressLimits.lock.Milliseconds(), taskProgressLimits.idle.Milliseconds()}
+	if got := []int64{transaction, statement, lock, idle}; isolation != "read committed" || !slices.Equal(got, want) {
+		t.Fatalf("the reconciliation's transaction runs at isolation %q under transaction, statement, lock and idle timeouts %v ms, want read committed and %v",
+			isolation, got, want)
+	}
+}
 
 // Each transaction a batch opens ends within five seconds of its start, by the worker's own begin
 // and end and by pg_stat_activity, whatever holds it: no transaction waits on a lock another
@@ -292,10 +314,11 @@ func (f postgresFacts) record(t *testing.T, format string, args ...any) {
 }
 
 type lifetimeRig struct {
-	facts   postgresFacts
-	service *Service
-	test    *taskProgressTest
-	logs    *storetest.LockedLog
+	database *store.Store
+	facts    postgresFacts
+	service  *Service
+	test     *taskProgressTest
+	logs     *storetest.LockedLog
 
 	mu      sync.Mutex
 	records []*taskProgressTransaction
@@ -317,8 +340,7 @@ func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func
 		if publish.taken.Load() {
 			return
 		}
-		conn := tx.Conn().PgConn()
-		parked := &parkedTaskProgressPublish{pid: conn.PID()}
+		parked := &parkedTaskProgressPublish{pid: store.BackendPID(tx)}
 		var transaction, idle int64
 		parked.setupErr = tx.QueryRow(ctx, `
 			select now(),
@@ -331,15 +353,14 @@ func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func
 		parked.index = len(r.records)
 		r.mu.Unlock()
 		publish.park(parked.pid)
-		readCtx, cancel := context.WithTimeout(t.Context(), testwait.UntilGiveUp(t))
-		defer cancel()
-		for parked.ended == nil {
-			message, err := conn.ReceiveMessage(readCtx)
-			if response, ok := message.(*pgproto3.ErrorResponse); ok {
-				parked.ended = pgconn.ErrorResponseToPgError(response)
-			} else if err != nil {
-				parked.ended = err
-			}
+		parked.ended = testwait.InHelper("parkUntilSessionEnds", "the server to end the parked publish's session", func() bool {
+			var sessions int
+			err := r.database.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where pid = $1`, int64(parked.pid)).Scan(&sessions)
+			return err == nil && sessions == 0
+		})
+		if parked.ended == nil {
+			var one int
+			parked.ended = tx.QueryRow(t.Context(), `select 1`).Scan(&one)
 		}
 		r.mu.Lock()
 		r.parked = parked
@@ -357,7 +378,7 @@ func newLifetimeRig(t *testing.T, database *store.Store) *lifetimeRig {
 
 func newLifetimeRigOn(t *testing.T, database *store.Store, serviceClock clock.Clock) *lifetimeRig {
 	t.Helper()
-	rig := &lifetimeRig{facts: requirePostgres18(t, database)}
+	rig := &lifetimeRig{database: database, facts: requirePostgres18(t, database)}
 	rig.service, rig.logs = hookedTaskProgressService(t, database, Deps{Clock: serviceClock, NoCompactionQueue: true})
 	rig.test = &taskProgressTest{afterTransaction: func(record taskProgressTransaction) {
 		rig.mu.Lock()

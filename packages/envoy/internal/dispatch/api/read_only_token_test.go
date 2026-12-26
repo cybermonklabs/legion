@@ -78,6 +78,14 @@ func readOnlyTable() []apiRoute {
 	return (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 }
 
+func (route *apiRoute) replaceHandler(handler http.HandlerFunc) {
+	if route.Recovery.handler != nil {
+		route.Recovery.handler = handler
+	} else {
+		route.Handler = handler
+	}
+}
+
 type readOnlyWalkToken struct {
 	name       string
 	token      string
@@ -254,10 +262,10 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
 			ran := 0
-			route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+			route.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
 				ran++
 				w.WriteHeader(http.StatusNoContent)
-			}
+			})
 			response := httptest.NewRecorder()
 			rig.served.routeHandler(route).ServeHTTP(response, token.probe(t, caller, route))
 			want := readOnlyAnswer(route, token)

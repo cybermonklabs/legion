@@ -264,11 +264,8 @@ func (body patchIssueV2Input) isStatusChange() bool {
 	return false
 }
 
-func (s *server) patchIssueKeyedRoute(r *http.Request) (keyedRoute, bool) {
-	if !v2Body[patchIssueV2Input](r).isStatusChange() {
-		return keyedRoute{}, false
-	}
-	return s.statusChangeKeyedRoute(), true
+func patchIssueHasStatusChange(r *http.Request) bool {
+	return v2Body[patchIssueV2Input](r).isStatusChange()
 }
 
 func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
@@ -735,30 +732,32 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	return rows, nil
 }
 
-func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	body := v2Body[patchIssueV2Input](r)
-	if body.isStatusChange() {
-		input, err := body.statusChangeInput()
-		if err != nil {
-			s.writeStatusChangeRefusal(w, r, err, nil)
+func (s *server) patchIssueV2(handle recoveryHandle[statusChangeRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 			return
 		}
-		s.changeIssueStatusFrom(w, r, input)
-		return
-	}
-	var gates []issueDesignGate
-	if body.DesignGates != nil {
-		valid, err := validDesignGates(r, *body.DesignGates)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
+		body := v2Body[patchIssueV2Input](r)
+		if body.isStatusChange() {
+			input, err := body.statusChangeInput()
+			if err != nil {
+				s.writeStatusChangeRefusal(w, r, err, nil)
+				return
+			}
+			s.changeIssueStatusFrom(w, r, input, handle)
 			return
 		}
-		gates = valid
+		var gates []issueDesignGate
+		if body.DesignGates != nil {
+			valid, err := validDesignGates(r, *body.DesignGates)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			gates = valid
+		}
+		s.answerIssueWrite(w, r, issueWriteCall{fields: body.updateIssueInput, gates: gates})
 	}
-	s.answerIssueWrite(w, r, issueWriteCall{fields: body.updateIssueInput, gates: gates})
 }
 
 func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {

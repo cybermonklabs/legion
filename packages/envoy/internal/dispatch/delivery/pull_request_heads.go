@@ -686,10 +686,6 @@ type headComparisons struct {
 	headColumn, stateColumn, merged string
 }
 
-// headLaidRules also answers facts, the rule of facts_at for a laying that names it: the read
-// time of the write that last carried the pull request's facts. It follows checked_at's rule branch
-// for branch, taking the write's checked_at exactly where checked_at takes it and keeping the stored
-// facts_at on every other branch, so a write the row keeps its own read time for proves nothing new.
 func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead string, compare headComparisons) (rules []string, guard, facts string) {
 	rowState, writeState := "stored."+compare.stateColumn, "excluded."+compare.stateColumn
 	headDiffers := "excluded." + compare.headColumn + " <> stored." + compare.headColumn
@@ -1775,9 +1771,6 @@ var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
 // could make each wait for the other. A process that stops between the commit and this write
 // loses the mark, and the link then reaches the row at the pull request's next event, as the
 // attribution inputs no write reaches do; the window's read, owed in the transaction, is not lost.
-// The mark commits in a transaction of the shared pool of its own, which takes no commit step a
-// keyed request's context carries (store.WithoutBeforeCommit): it is the reconcile's bookkeeping of
-// a write that has committed and marked its request's Idempotency-Key, and no part of that write.
 func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Pool, urls []string) error {
 	repos, numbers := linkedPulls(urls)
 	if len(repos) == 0 {
@@ -2289,7 +2282,7 @@ func (a *Attributor) freshPullRequestHead(
 	head := &read.head
 	head.windowAttributionPending = !mode.owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
-	if err := UpsertPullRequestHead(store.WithoutBeforeCommit(ctx), pool, broker, *head); err != nil {
+	if err := UpsertPullRequestHead(store.WithoutAttempt(ctx), pool, broker, *head); err != nil {
 		return headRefresh{}, err
 	}
 	if err := a.leaveUnreadIfOvertaken(ctx, pool, &read); err != nil {
@@ -2636,7 +2629,7 @@ func (a *Attributor) ReadCommitPulls(
 // branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and stops at
 // the first write that fails.
 func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.WithoutAttempt(ctx)
 	written := 0
 	for _, head := range pulls.Heads {
 		if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {

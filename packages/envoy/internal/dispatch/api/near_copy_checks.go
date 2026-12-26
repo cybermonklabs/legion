@@ -138,7 +138,11 @@ func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopy
 }
 
 func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) error {
-	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	pool := s.deps.Store.Pool
+	if s.nearCopyRecordPool != nil {
+		pool = s.nearCopyRecordPool
+	}
+	tx, err := pool.Begin(store.WithoutAttempt(ctx))
 	if err != nil {
 		return fmt.Errorf("begin the near_copy_checks row %s: %w", row.id, err)
 	}
@@ -146,7 +150,11 @@ func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckR
 	if err := s.writeNearCopyCheck(ctx, tx, row, check); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	err = tx.Commit(ctx)
+	if store.CommitHadNoAnswer(err) {
+		store.AttemptFrom(ctx).RecordDurable("the near-copy check's row may have landed: its COMMIT had no answer")
+	}
+	return err
 }
 
 func (s *server) recordNearCopyRefusal(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) bool {
@@ -171,7 +179,7 @@ func (s *server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, 
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, write, "dispatch: the near-copy check's record was not written",
+	s.retryRecord(ctx, err, write, "dispatch: the near-copy check's record was not written",
 		"project", row.project, "outcome", check.outcome, "issue", row.issue, "id", row.id)
 }
 

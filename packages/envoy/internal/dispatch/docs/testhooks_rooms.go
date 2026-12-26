@@ -74,6 +74,7 @@ type testHooks struct {
 	holds         map[string]time.Time
 	flushHolds    map[string]chan struct{}
 	pauses        map[livePauseKey]*livePause
+	recoveryHolds map[string]func()
 	socketPauses  map[socketPauseKey]*livePause
 	writePauses   map[writePauseKey]*livePause
 	taskProgress  *taskProgressWorker
@@ -164,6 +165,33 @@ func newTestHooks() *testHooks {
 		writePauses:   make(map[writePauseKey]*livePause),
 		taskProgress:  newTaskProgressWorker(),
 		answers:       make(map[string]*answerLog),
+	}
+}
+
+func (s *Service) HoldFailedEviction(artifactID string, hold func()) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.hooks.mu.Lock()
+	defer s.hooks.mu.Unlock()
+	if hold == nil {
+		delete(s.hooks.recoveryHolds, artifactID)
+		return nil
+	}
+	if s.hooks.recoveryHolds == nil {
+		s.hooks.recoveryHolds = make(map[string]func())
+	}
+	s.hooks.recoveryHolds[artifactID] = hold
+	return nil
+}
+
+func (s *Service) waitForFailedEvictionHold(room string) {
+	s.hooks.mu.Lock()
+	hold := s.hooks.recoveryHolds[room]
+	delete(s.hooks.recoveryHolds, room)
+	s.hooks.mu.Unlock()
+	if hold != nil {
+		hold()
 	}
 }
 

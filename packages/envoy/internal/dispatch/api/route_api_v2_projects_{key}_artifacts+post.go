@@ -12,7 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 			artifactUploadText + " " + artifactUploadPreconditionText + " " + artifactUploadAnswerText + " " +
 			artifactUploadRefusals("") + " 404 PROJECT_NOT_FOUND for a project that does " +
 			"not exist.",
-		Handler:  s.uploadProjectArtifactV2,
+		Recovery: bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadProjectArtifactV2, s.replayUpload(s.replayedUploadV2), nil),
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
 		Shape: routeShape{
@@ -21,7 +21,6 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Scope: scopeProject, ProjectOf: projectPathProject,
 		WritesContent: true,
-		Replay:        replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
 		Refusals: documentContentRefusals(uploadBodyRefusals(projectMissingRefusal, documentPreconditionRefusal, documentDeletedRefusal,
 			earlierPageRefusedRefusal, deletedSinceReadRefusal)...),
 	}

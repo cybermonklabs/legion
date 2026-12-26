@@ -28,6 +28,8 @@ go_library(
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/store/internal/sqlclass",
+        "//packages/envoy/internal/dispatch/store/internal/txrecord",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
@@ -44,18 +46,23 @@ go_library(
     ],
 )
 
+SOURCE_GUARDS = [
+    "TestOnlyTheKeyedLayerAndItsQueuesWriteABookkeepingTable",
+]
+
 go_test(
     name = "store_test",
     timeout = "eternal",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values()),
+        anchored(SOURCE_GUARDS + ISOLATED.values()),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
+        "//packages/envoy/internal/lint/keyedwrite:writing_functions_generated.go",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
         "@dispatch_migrations_base//:base",  # keep
@@ -84,6 +91,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
@@ -113,6 +121,11 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/dbcompare",
+        "//packages/envoy/internal/dispatch/store/internal/functionlist",
+        "//packages/envoy/internal/dispatch/store/internal/sqlclass",
+        "//packages/envoy/internal/dispatch/store/internal/sqlparse",
+        "//packages/envoy/internal/dispatch/store/internal/txrecord",
+        "//packages/envoy/internal/dispatch/store/internal/txsample",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/textversions",
@@ -147,6 +160,24 @@ go_test(
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//reflect/protoreflect",
     ],
+)
+
+# keep
+go_test_part(
+    name = "store_source_guards_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(SOURCE_GUARDS),
+    ],
+    data = [
+        "//packages/envoy/cmd/dispatch:tree",
+        "//packages/envoy/internal/dispatch:tree",
+    ],
+    deadline = 60,
+    env = {},
 )
 
 # keep

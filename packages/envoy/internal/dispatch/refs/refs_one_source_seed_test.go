@@ -19,19 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// unbatchedOneSourceSeed is the one-statement seed #10408 carried before the batched one, the
-// reference the batched seed is held to.
-//
 //go:embed testdata/unbatched_one_source_seed.sql
 var unbatchedOneSourceSeed string
 
-// oneSourceSeedSample is the read-only sampled count an operator runs on production.
-//
 //go:embed testdata/refs_one_source_seed_sample.sql
 var oneSourceSeedSample string
 
-// steppingClock is a clock whose every Now is step later than the one before it, so a batch's
-// held time reads two steps' worth whatever the machine.
 func steppingClock(step time.Duration) clock.Clock {
 	at := time.Date(2026, 12, 19, 6, 0, 0, 0, time.UTC)
 	return clocktest.WithNow(clock.Real(), func() time.Time {
@@ -40,21 +33,6 @@ func steppingClock(step time.Duration) clock.Clock {
 	})
 }
 
-// seedCorpus writes, in tx, a text of each kind the one source seed owes and one beside it it
-// must pass over, and answers the rows it owes, the rows its pre-filter holds for and it parses
-// without owing them, and the rows only the one-statement seed it replaced owed, each as
-// "kind id" in kind then id order. It owes every ask whose block its document's block index holds;
-// every document whose latest version holds `:::` and an `answer=` or a `selected=`; and every
-// comment, ask, issue message and document whose code (a code span, a tilde fence, a tab or four
-// spaces at a line's start past its containers' markers, a block quote's among them, an ask's
-// option read part by part) holds a bare key. It parses and does not owe a comment and an ask that
-// write a code span and a key in prose beside it, the control that the parse, not the pre-filter,
-// decides, nor a block ask whose block left its document and whose question holds no code, which
-// both rules read whole. It passes over a comment, an ask and a document with no marker, a direct
-// message holding code, which no index reads, a document with no markdown version, and a document
-// whose earlier version holds code where its latest does not, since the drain indexes the latest.
-// The old seed owed the three it parses, and a comment with code and no key and one with four
-// spaces mid-line besides.
 func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -126,16 +104,12 @@ func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	return want, parsedOnly, onlyOld
 }
 
-// resetOneSourceSeed empties the bootstrap queue and puts the seed's cursor back at the start of
-// every kind, as the migration leaves it.
 func resetOneSourceSeed(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	execAll(t, tx, nil, `delete from refs_one_source_seed_owed`,
 		`update refs_one_source_seed_cursor set after_id = null, done_at = null`)
 }
 
-// seedInBatches runs SeedOneSourceBatch with limit until it reports the seed done, and answers
-// each batch.
 func seedInBatches(t *testing.T, tx pgx.Tx, limit int, clk clock.Clock) []OneSourceSeedBatch {
 	t.Helper()
 	var batches []OneSourceSeedBatch
@@ -220,7 +194,6 @@ func TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed(t *testing.T) {
 	}
 }
 
-// sampleSection is the statement between the sample file's markers, which a test runs on its own.
 func sampleSection(t *testing.T, sample string) string {
 	t.Helper()
 	_, rest, begun := strings.Cut(sample, "-- sample:begin\n")
@@ -231,8 +204,6 @@ func sampleSection(t *testing.T, sample string) string {
 	return strings.TrimSuffix(strings.TrimSpace(section), ";")
 }
 
-// sampledCounts runs section, the sample's statement with its sample taken to every block of each
-// table, in tx, and answers its rows by kind as "owed sampled with_issue".
 func sampledCounts(t *testing.T, tx pgx.Tx, section string) map[string]string {
 	t.Helper()
 	whole := strings.ReplaceAll(section, "tablesample system (1)", "tablesample system (100)")
@@ -299,10 +270,15 @@ func TestTheSampledCountReadsTheSeedsOwnPredicates(t *testing.T) {
 
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, oneSourceSeedSample); err != nil {
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, oneSourceSeedSample); err != nil {
 		t.Fatalf("run the sample file whole: %v", err)
 	}
-	_, err := database.Pool.Exec(ctx, `begin transaction read only; insert into refs_one_source_seed_owed (kind, id) values ('comment', gen_random_uuid()); rollback;`)
+	_, err = conn.Exec(ctx, `begin transaction read only; insert into refs_one_source_seed_owed (kind, id) values ('comment', gen_random_uuid()); rollback;`)
 	var refused *pgconn.PgError
 	if !errors.As(err, &refused) || refused.Code != "25006" {
 		t.Fatalf("a write in a read-only transaction answered %v, want it refused (25006)", err)
@@ -349,7 +325,6 @@ func TestTheSampledCountReadsTheSeedsOwnPredicates(t *testing.T) {
 	}
 }
 
-// sqlBody is sql with its leading comment lines and blank lines dropped.
 func sqlBody(sql string) string {
 	lines := strings.Split(sql, "\n")
 	for len(lines) > 0 && (strings.HasPrefix(strings.TrimSpace(lines[0]), "--") || strings.TrimSpace(lines[0]) == "") {

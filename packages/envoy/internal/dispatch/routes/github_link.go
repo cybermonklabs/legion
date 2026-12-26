@@ -141,8 +141,11 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	if connections := r.ctx.apiDeps.GitHubConnections; connections != nil {
 		if err := connections.StartLink(req.Context(), nonce, email, principal, githubLinkTTL); err != nil {
-			slog.Error("dispatch: record a GitHub account link's start failed", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "pending link", codeGitHubLinkStartFailed)
+			answer, conflict := api.WriteMountFailure(w, req, err)
+			if !conflict {
+				slog.Error("dispatch: record a GitHub account link's start failed", "email", email, "error", err)
+			}
+			writeCodeError(answer, http.StatusInternalServerError, "pending link", codeGitHubLinkStartFailed)
 			return
 		}
 	}
@@ -246,8 +249,6 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
-	setNoStoreNoReferrer(w.Header())
-	http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
 		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "a GitHub account link completes in the browser that started it, and this request carries a machine credential")
 		return
@@ -294,8 +295,11 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
-		slog.Error("dispatch: take a GitHub account link's pending flow failed", "email", email, "error", err)
-		writeCodeError(w, http.StatusInternalServerError, "the pending link could not be read", codeGitHubLinkFailed)
+		answer, conflict := api.WriteMountFailure(w, req, err)
+		if !conflict {
+			slog.Error("dispatch: take a GitHub account link's pending flow failed", "email", email, "error", err)
+		}
+		writeCodeError(answer, http.StatusInternalServerError, "the pending link could not be read", codeGitHubLinkFailed)
 		return
 	}
 	work, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), githubLinkCompletionTimeout)
@@ -314,7 +318,8 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	if err := connections.CompleteLink(work, claim, user, tokens, client); err != nil {
 		if errors.Is(err, store.ErrGitHubLinkOutcomeUnknown) {
 			slog.Error("dispatch: a GitHub account link's outcome is unknown", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "GitHub may have been linked. Open Settings to see whether it is connected.", codeGitHubLinkOutcomeUnknown)
+			answer, _ := api.WriteMountFailure(w, req, err)
+			writeCodeError(answer, http.StatusInternalServerError, "GitHub may have been linked. Open Settings to see whether it is connected.", codeGitHubLinkOutcomeUnknown)
 			return
 		}
 		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
@@ -323,11 +328,20 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		slog.Error("dispatch: record a GitHub account link failed", "email", email, "error", err)
-		writeCodeError(w, http.StatusInternalServerError, "the link could not be recorded", codeGitHubLinkFailed)
+		answer, _ := api.WriteMountFailure(w, req, err)
+		writeCodeError(answer, http.StatusInternalServerError, "the link could not be recorded", codeGitHubLinkFailed)
 		return
 	}
 	slog.Info("dispatch: GitHub account linked", "email", email, "github_user_id", user.ID, "origin", flow.Origin)
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (r *router) clearingGitHubLinkFlow(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		setNoStoreNoReferrer(w.Header())
+		http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
+		next(w, req)
+	}
 }
 
 func (r *router) githubLinkInFlight(req *http.Request, signed string) (githubLinkFlow, bool) {
@@ -371,6 +385,13 @@ func revokeUnkeptGitHubToken(ctx context.Context, client *githuboauth.Client, to
 }
 
 func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bool, error) {
+	if resolved, ok := req.Context().Value(browserPrincipalKey{}).(resolvedBrowserPrincipal); ok {
+		return resolved.email, resolved.principal, resolved.verified, resolved.err
+	}
+	return r.readBrowserPrincipal(req)
+}
+
+func (r *router) readBrowserPrincipal(req *http.Request) (string, auth.Principal, bool, error) {
 	email, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		return "", auth.Principal{}, false, err
@@ -380,6 +401,26 @@ func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bo
 		return "", auth.Principal{}, false, err
 	}
 	return email, principal, found, nil
+}
+
+type browserPrincipalKey struct{}
+
+type resolvedBrowserPrincipal struct {
+	email     string
+	principal auth.Principal
+	verified  bool
+	err       error
+}
+
+func (r *router) resolveWriteMountPrincipal(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		if strings.TrimSpace(req.Header.Get("Authorization")) == "" {
+			var resolved resolvedBrowserPrincipal
+			resolved.email, resolved.principal, resolved.verified, resolved.err = r.readBrowserPrincipal(req)
+			req = req.WithContext(context.WithValue(req.Context(), browserPrincipalKey{}, resolved))
+		}
+		next(w, req)
+	}
 }
 
 func (r *router) principalOf(req *http.Request, email string) (auth.Principal, bool, error) {

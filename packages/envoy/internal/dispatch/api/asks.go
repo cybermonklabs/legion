@@ -182,13 +182,11 @@ func (readBack askReadBack) read(ctx context.Context, q queryer, id string) erro
 	return readBack(ctx, q, id)
 }
 
-func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id string) error {
+func (readBack askReadBack) forCommit(id string) func(context.Context, pgx.Tx) error {
 	if readBack == nil {
-		return ledger.Commit(ctx)
+		return nil
 	}
-	return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return readBack(ctx, tx, id)
-	})
+	return func(ctx context.Context, tx pgx.Tx) error { return readBack(ctx, tx, id) }
 }
 
 func (s *server) openAsk(
@@ -409,7 +407,7 @@ func (s *server) openAsk(
 	}
 	ask.WaitingOnPerson = waitingOnPerson
 	appended = append(appended, event)
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+	if err := ledger.CommitReading(r.Context(), readBack.forCommit(ask.ID)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
@@ -571,7 +569,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+	if err := ledger.CommitReading(r.Context(), readBack.forCommit(ask.ID)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
@@ -659,11 +657,6 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		return model.Ask{}, previous, nil, err
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	// The ask's own references are read from the text its refs rows hold, before the edit and
-	// after it (refs.AskIndexedText): the question for an ask no document block holds, and
-	// nothing for one a block holds, whose text this edit wrote into the document itself
-	// (docs.SetAskBlockText) and whose index is the document's. Whether the block still stands is
-	// read from the document's block index (refs.AskBlockHeld).
 	held, err := refs.AskBlockHeld(ctx, tx, ask)
 	if err != nil {
 		return model.Ask{}, previous, nil, err

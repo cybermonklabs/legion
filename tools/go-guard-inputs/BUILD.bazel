@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "go-guard-inputs_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/go-guard-inputs",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/testguardinputs"],
+)
+
+go_binary(
+    name = "go-guard-inputs",
+    embed = [":go-guard-inputs_lib"],
+    visibility = ["//visibility:public"],
+)

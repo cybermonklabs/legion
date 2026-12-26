@@ -145,7 +145,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	args = append(args, refs.VisibilityArg(caller))
 	scopeColumn := askReaderScopeColumn(len(args))
 	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

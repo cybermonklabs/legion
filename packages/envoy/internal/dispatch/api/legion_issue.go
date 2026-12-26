@@ -74,7 +74,7 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.Issue) (legionIssueResponse, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return legionIssueResponse{}, err
 	}

@@ -73,10 +73,6 @@ func (s *PgPeopleStore) RecordRequest(ctx context.Context, email string) error {
 	return nil
 }
 
-// retirePlainBeforeSignIn retires email's refresh token when the row holds it in plain text, so a
-// sign-in that replaces it (SignIn or SignInSubject) never forgets one the pool still accepts.
-// When the pool does not revoke it, this logs that at ERROR, naming the person to sign out at the
-// pool since no later boot will see the token, and proceeds.
 func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email string) error {
 	var stored *string
 	err := s.pool.QueryRow(ctx, `select refresh_token from people where email = $1`, email).Scan(&stored)
@@ -97,11 +93,6 @@ func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email strin
 // MaxPersonNameRunes is the most Unicode code points a stored person name keeps.
 const MaxPersonNameRunes = 256
 
-// safePersonName is the name a sign-in stores, which every token reads from the directory. It
-// drops control characters (Cc) and invisible format characters (Cf, which include the bidi
-// controls and the tag characters that can carry hidden text), keeping the zero-width
-// non-joiner and joiner that names and emoji use, and then keeps at most MaxPersonNameRunes
-// code points.
 func safePersonName(name string) string {
 	name = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || (unicode.Is(unicode.Cf, r) && r != '\u200c' && r != '\u200d') {
@@ -151,18 +142,6 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 	return err
 }
 
-// signIn records a sign-in of email in one transaction, the write SignIn, SignInSubject and the
-// principal sign-ins (SignInPrincipal, SignInSubjectPrincipal) share: subject is the Workspace
-// account a domain sign-in records (SignInSubject's), nil for a sign-in that neither reads nor
-// writes people.sub; name is the verified name claim, written as SignIn or SignInSubject writes
-// it (safePersonName); principal, where it is not nil, is the verified account the sign-in binds
-// to email's browsers (bindPrincipal), and the answer is that binding's run, "" for none. It
-// retires a refresh token the row holds in plain text first (retirePlainBeforeSignIn). Then it
-// creates email's row when there is none and takes it `for update`, reading its subject and its
-// sign-in epoch, so two sign-ins to one address take turns; ends every session of the address
-// under a domain sign-in whose subject another account held (SignInSubject); binds the principal;
-// and writes the sign-in, whose write of signed_in_at moves the epoch (migration 20261208222018),
-// all in that one transaction, the locks in that order: people, user_sessions, browser_principals.
 func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *string, refreshToken, name string, principal *auth.Principal) (string, error) {
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return "", err
@@ -228,31 +207,27 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 	return run, nil
 }
 
-// Membership reads email's membership; found is false for a person who never signed in. The
-// confirmation's age is the database's: now() minus confirmed_at, both on its clock, so no server
-// process's clock takes part and every process judges a confirmation alike. A refresh token that
-// does not open (sealed under no key of the signing key set, for another person, or stored in plain
-// text) is no refresh token: the read answers none, so the person signs in again, and logs that
-// without the value. The read writes nothing: the next boot retires a token stored in plain text
-// (RetirePlainRefreshTokens), and the person's next sign-in replaces whatever the row holds. The
-// subject is read whatever the refresh token holds.
+// Membership reads email's membership; found is false for a person who never signed in. A refresh
+// token that does not open (sealed under no key of the signing key set, for another person, or
+// stored in plain text) is no refresh token: the read answers none, so the person signs in again,
+// and logs that without the value. The read writes nothing: the next boot retires a token stored in
+// plain text (RetirePlainRefreshTokens), and the person's next sign-in replaces whatever the row
+// holds. The subject is read whatever the refresh token holds.
 func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
 	return s.MembershipOn(ctx, s.pool, email)
 }
 
-// MembershipOn reads the same confirmation on the caller's connection.
-func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email string) (auth.PersonMembership, bool, error) {
+func (s *PgPeopleStore) MembershipOn(ctx context.Context, q store.Queryer, email string) (auth.PersonMembership, bool, error) {
 	var sealed *string
 	var age *time.Duration
 	membership := auth.PersonMembership{}
-	err := q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject)
+	err := q.QueryRow(ctx, `select refresh_token, clock_timestamp() - confirmed_at, coalesce(sub, '') from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil
 	}
 	if err != nil {
 		return auth.PersonMembership{}, false, fmt.Errorf("read a person's membership: %w", err)
 	}
-	// people's check pairs the two: a row holds both or neither.
 	if sealed == nil {
 		return membership, true, nil
 	}
@@ -324,7 +299,6 @@ func (s *PgPeopleStore) RetirePlainRefreshTokens(ctx context.Context, forget fun
 			slog.Error("dispatch: the sign-in pool did not revoke a refresh token stored in plain text", "email", p.email, "error", err)
 			failed++
 		case err != nil:
-			// The pool revoked the token, and the write that forgets it failed but may have landed.
 			if forget != nil {
 				forget(p.email)
 			}
@@ -343,13 +317,6 @@ var errNotRevoked = errors.New("the sign-in pool did not revoke the refresh toke
 
 var errNoSignInPool = errors.New("no sign-in pool is configured (DISPATCH_SIGNIN_*) to revoke it at")
 
-// retire revokes plain, a refresh token email's row holds in plain text, at the sign-in pool, then
-// forgets it with its confirmation while the row still holds it, so a sign-in recorded since keeps
-// its own. Anyone holding a copy of a plain token (a database backup, say) can redeem it with the
-// client's secret until the pool revokes it, which forgetting alone never does. A revocation that
-// fails leaves the row as it is and returns errNotRevoked wrapping the pool's error, which never
-// carries the token; the caller logs it. Only a value without the sealed format's prefix reaches
-// it: a sealed one is never sent to the pool.
 func (s *PgPeopleStore) retire(ctx context.Context, email, plain string) error {
 	if s.revoker == nil {
 		return fmt.Errorf("%w: %w", errNotRevoked, errNoSignInPool)

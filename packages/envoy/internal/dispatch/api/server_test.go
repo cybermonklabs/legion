@@ -178,6 +178,7 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 }
 
 type testServerOptions struct {
+	wrapWriteAttempts        bool
 	newIssueLabel            string
 	newIssueSession          string
 	specRoots                string

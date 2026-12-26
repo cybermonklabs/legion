@@ -138,6 +138,9 @@
       }
     },
     "x-auth": "any",
+    "x-refusal-codes": {
+      "WRITE_CONFLICT": 503
+    },
     "x-write-scope": "project"
   },
   "patch": {
@@ -211,6 +214,9 @@
       }
     },
     "x-auth": "any",
+    "x-refusal-codes": {
+      "WRITE_CONFLICT": 503
+    },
     "x-write-scope": "project"
   }
 }

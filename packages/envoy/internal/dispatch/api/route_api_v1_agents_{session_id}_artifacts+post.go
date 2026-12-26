@@ -33,7 +33,9 @@ var _ = declareRoute(routeDecl{
 		"does not see every row gets the 404 of a conversation it may not read first, whatever the " +
 		"session_id's shape; every read of a conversation's files answers such a caller 403 " +
 		"RESTRICTED_MEMBER until a later slice holds its rows to that caller.",
-	Handler:    (*server).uploadAgentArtifact,
+	Recovery: func(s *server) recoveryRoute {
+		return bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadAgentArtifact, s.replayUpload(s.replayedUploadV1), nil)
+	},
 	Successor:  successorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
 	WriteClass: scopeSession,
 	Shape: routeShape{

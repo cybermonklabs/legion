@@ -48,13 +48,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED but on a server with its test " +
 			"hooks that lists the model it names (DISPATCH_TEST_MODELS).",
-		Handler:  s.createDefinition,
 		Resource: "definitions", Kind: kindCollection, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: defineInput{}},
 		Shape:       routeShape{Status: http.StatusCreated, Response: definitionRead{}},
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeSession,
-		Replay:      replayRecovered(s, s.replayDefinition),
+		Recovery:    bindRecoveryRoute(recoveryHandle[definitionRecovery]{server: s}, s.createDefinition, s.replayDefinition, nil),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, defineModelRefusal,
 			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal, documentDeletedRefusal, definitionMissingRefusal,

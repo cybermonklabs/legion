@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -69,6 +70,7 @@ type SentStatement struct {
 	Rows            int
 	MaxColumnBytes  int
 	ResultBytes     int
+	Conn            uint64
 	oids            []uint32
 	formats         []int16
 	values          [][]byte
@@ -207,6 +209,9 @@ func (r *SentStatements) Blind() []string {
 }
 
 func (r *SentStatements) record(statement SentStatement) {
+	if HiddenObservation(statement.SQL) {
+		return
+	}
 	r.mu.Lock()
 	r.sent = append(r.sent, statement)
 	r.mu.Unlock()
@@ -216,6 +221,14 @@ func (r *SentStatements) blindTo(what string) {
 	r.mu.Lock()
 	r.blind = append(r.blind, what)
 	r.mu.Unlock()
+}
+
+func SentConn(conn *pgx.Conn) (uint64, bool) {
+	wrapped, ok := conn.PgConn().Conn().(*sendingConn)
+	if !ok {
+		return 0, false
+	}
+	return wrapped.id, true
 }
 
 type SentStoreOption func(*pgxpool.Config)
@@ -290,6 +303,7 @@ type sentPortal struct {
 type sendingConn struct {
 	net.Conn
 	recorder       *SentStatements
+	id             uint64
 	mu             sync.Mutex
 	written        []byte
 	answered       []byte
@@ -308,6 +322,7 @@ type sendingConn struct {
 	nextPreparedID uint64
 	listedPrepared []uint64
 	ran            bool
+	hidden         bool
 }
 
 func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
@@ -316,7 +331,8 @@ func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
 	number := recorder.nextConnection
 	recorder.mu.Unlock()
 	return &sendingConn{
-		Conn: conn, recorder: recorder, prepared: map[string]sentPrepared{}, portals: map[string]sentPortal{},
+		Conn: conn, recorder: recorder, id: uint64(number),
+		prepared: map[string]sentPrepared{}, portals: map[string]sentPortal{},
 		trip: RoundTrip{Connection: number},
 	}
 }
@@ -560,12 +576,18 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 		}
 		c.done()
 	case kind == '3' && head.kind == 'C':
+		query := c.portals[head.name].SQL
 		if head.object == 'S' {
+			query = c.prepared[head.name].query
 			delete(c.prepared, head.name)
 		} else {
 			delete(c.portals, head.name)
 		}
-		c.trip.Closes++
+		if HiddenObservation(query) {
+			c.hidden = true
+		} else {
+			c.trip.Closes++
+		}
 		c.done()
 	case kind == 't' && head.kind == 'D' && head.object == 'S':
 		var params pgproto3.ParameterDescription
@@ -619,8 +641,12 @@ func (c *sendingConn) described(message *sent) (string, uint64) {
 }
 
 func (c *sendingConn) listPrepared(sql string, id uint64) {
-	c.trip.Prepared = append(c.trip.Prepared, sql)
 	c.listedPrepared = append(c.listedPrepared, id)
+	if HiddenObservation(sql) {
+		c.hidden = true
+		return
+	}
+	c.trip.Prepared = append(c.trip.Prepared, sql)
 }
 
 func (c *sendingConn) dataRow(body []byte) {
@@ -651,21 +677,37 @@ func (c *sendingConn) dataRow(body []byte) {
 }
 
 func (c *sendingConn) record(statement SentStatement) {
-	statement.ConnectionFirst = !c.ran
-	c.ran = true
 	statement.Rows, statement.MaxColumnBytes, statement.ResultBytes = c.rows, c.maxColumn, c.resultBytes
 	c.rows, c.maxColumn, c.resultBytes = 0, 0, 0
+	if HiddenObservation(statement.SQL) {
+		c.hidden = true
+		return
+	}
+	statement.Conn = c.id
+	statement.ConnectionFirst = !c.ran
+	c.ran = true
 	c.recorder.record(statement)
 	c.trip.Statements = append(c.trip.Statements, statement)
 }
 
 func (c *sendingConn) endTrip(kind RoundTripKind) {
 	c.trip.Kind = kind
-	c.recorder.mu.Lock()
-	c.recorder.trips = append(c.recorder.trips, c.trip)
-	c.recorder.mu.Unlock()
+	if !c.hidden || len(c.trip.Statements) != 0 || len(c.trip.Prepared) != 0 || c.trip.Closes != 0 || len(c.trip.Refused) != 0 {
+		c.recorder.mu.Lock()
+		c.recorder.trips = append(c.recorder.trips, c.trip)
+		c.recorder.mu.Unlock()
+	}
 	c.trip = RoundTrip{Connection: c.trip.Connection, ApplicationName: c.trip.ApplicationName}
 	c.listedPrepared = c.listedPrepared[:0]
+	c.hidden = false
+}
+
+func (c *sendingConn) recordRefusal(sql string, phase RefusalPhase, code string) {
+	if HiddenObservation(sql) {
+		c.hidden = true
+		return
+	}
+	c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: sql, Phase: phase, Code: code})
 }
 
 func (c *sendingConn) done() {
@@ -742,13 +784,13 @@ func (c *sendingConn) refused(body []byte) {
 			statement.Failed, statement.Code = true, refusal.Code
 			c.record(statement)
 		case 'P':
-			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: head.query, Phase: RefusalParse, Code: refusal.Code})
+			c.recordRefusal(head.query, RefusalParse, refusal.Code)
 		case 'D':
 			query, _ := c.described(head)
-			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: query, Phase: RefusalDescribe, Code: refusal.Code})
+			c.recordRefusal(query, RefusalDescribe, refusal.Code)
 		case 'B':
 			statement := c.prepared[head.statement]
-			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: statement.query, Phase: RefusalBind, Code: refusal.Code})
+			c.recordRefusal(statement.query, RefusalBind, refusal.Code)
 		}
 	}
 	if ends {

@@ -122,6 +122,7 @@ type issueWriteCallStep struct {
 	named       string
 	fence       *issueWriteFence
 	claim       *requestKeyClaim
+	recovery    recoveryHandle[statusChangeRecovery]
 	leaves      func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error)
 	moved       func(before model.Issue) statusChangeMove
 	sweepsLater bool
@@ -1004,7 +1005,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				entries = movedAbove.appendEntries(ctx, entries, call.writer.callerProject, func(key string) int {
 					return appendedIssueLastSeq(key, appended)
 				})
-				return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, closedAsks, &namedEvents)
+				return queueStatusChangeStep(step.recovery, b, step, entries, moved, namedLastSeq, holdsNamed, closedAsks, &namedEvents)
 			}); err != nil {
 				return issueWriteResult{}, err
 			}

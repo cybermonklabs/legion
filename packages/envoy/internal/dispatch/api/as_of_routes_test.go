@@ -196,7 +196,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	for _, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		recorder := &cutRecorder{}
-		route.Handler = recorder.handler
+		route.replaceHandler(recorder.handler)
 		chain := served.routeHandler(route)
 
 		response := httptest.NewRecorder()
@@ -281,14 +281,14 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 			route = row
 		}
 	}
-	if route.Handler == nil {
+	if route.handler() == nil {
 		t.Fatalf("the table mounts no row %s", name)
 	}
 	past := databaseNow(t, database.Pool).Add(-time.Hour).UTC().Truncate(time.Second)
 	pastText := past.Format(time.RFC3339)
 	send := func(query string) (*httptest.ResponseRecorder, *cutRecorder) {
 		recorder := &cutRecorder{}
-		route.Handler = recorder.handler
+		route.replaceHandler(recorder.handler)
 		response := httptest.NewRecorder()
 		served.routeHandler(route).ServeHTTP(response, asOfProbe(route, query))
 		return response, recorder

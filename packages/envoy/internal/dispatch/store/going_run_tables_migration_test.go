@@ -35,7 +35,6 @@ func TestTheRunTablesHoldTheirRules(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	// The preceding build uses owner-lock protocol 1 but does not register a run shape.
 	const register = `insert into server_processes (instance, signing_keys, owner_lock_protocol) values ($1::uuid, '{fingerprint}', 1)`
 	const before = "00000000-0000-4000-8000-0000000000b1"
 	const after = "00000000-0000-4000-8000-0000000000b2"
@@ -163,13 +162,17 @@ func TestGoingRunMigrationLocks(t *testing.T) {
 		}
 		return locks
 	}
-	if _, err := tx.Exec(ctx, `savepoint control; lock table only issues in access exclusive mode`); err != nil {
+	control, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the control lock's savepoint: %v", err)
+	}
+	if _, err := control.Exec(ctx, `lock table only issues in access exclusive mode`); err != nil {
 		t.Fatalf("plant a lock on an unrelated table: %v", err)
 	}
 	if got, want := readLocks(), []string{"issues:AccessExclusiveLock"}; !slices.Equal(got, want) {
 		t.Fatalf("lock control = %v, want %v", got, want)
 	}
-	if _, err := tx.Exec(ctx, `rollback to savepoint control`); err != nil {
+	if err := RollbackAndRelease(ctx, control); err != nil {
 		t.Fatalf("remove the control lock: %v", err)
 	}
 	if _, err := tx.Exec(ctx, string(body)); err != nil {

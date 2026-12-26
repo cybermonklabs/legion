@@ -351,7 +351,7 @@ func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testin
 	requireWholeVersionInserts(t, "the block-index pass", recorded, queued)
 }
 
-// The index of a whole version in a transaction that wholeVersionBeginQuery did not begin - the
+// The index of a whole version in a transaction that beginWholeVersion did not begin - the
 // decisions step's restore, whose writes run at once (joinAtOnce), and a request's write, whose
 // writes are queued for its write phase (Join) - runs its reads and its writes under
 // wholeVersionStatementTimeout and gives the transaction back the bound it had, so the
@@ -389,14 +389,14 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 			defer ledger.Discard()
 			issue := "CORE-1"
 			var indexed error
-			queued := holdDocumentBlocksPastTheDefault(t, database, "the index", tx.Conn().PgConn().PID(), func() {
+			queued := holdDocumentBlocksPastTheDefault(t, database, "the index", store.BackendPID(tx), func() {
 				_, indexed = service.indexStoredVersion(joined, tx, artifactOwner{IssueKey: &issue}, owed, 1, time.Now(), markdown, blocks, nil)
 			})
 			if indexed != nil {
 				t.Fatalf("the index answered %v after its read waited %s past the caller's own bound of %s, want nil",
 					indexed, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
 			}
-			if pid := tx.Conn().PgConn().PID(); !slices.Contains(queued, pid) {
+			if pid := store.BackendPID(tx); !slices.Contains(queued, pid) {
 				t.Fatalf("the backends whose reads queued behind the held document_blocks are %v, want the caller's, backend %d, among them", queued, pid)
 			}
 			got := seen(tx)
@@ -543,7 +543,7 @@ func readsBehind(t *testing.T, database *store.Store, holder pgx.Tx, pid uint32,
 			  and l.database = (select oid from pg_database where datname = current_database())
 			  and l.relation = 'document_blocks'::regclass and $1::integer = any(pg_blocking_pids(l.pid))
 			  and ($2::integer = 0 or l.pid = $2::integer)
-		`, int32(holder.Conn().PgConn().PID()), int32(pid))
+		`, int32(store.BackendPID(holder)), int32(pid))
 		if err != nil {
 			t.Fatalf("read the reads of document_blocks behind the held lock: %v", err)
 		}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -475,10 +476,12 @@ func TestAShutdownSettlementsCursorLockWaitHandsItsTransactionBack(t *testing.T)
 			if err != nil {
 				t.Fatalf("acquire the settlement's connection: %v", err)
 			}
-			conn := pooled.Hijack()
-			defer conn.Close(context.Background())
+			defer func() {
+				_ = pooled.Conn().Close(context.Background())
+				pooled.Release()
+			}()
 			if row.warmed {
-				warm, err := conn.Begin(ctx)
+				warm, err := store.BeginOn(ctx, pooled, pgx.TxOptions{})
 				if err != nil {
 					t.Fatalf("begin the warming transaction: %v", err)
 				}
@@ -489,18 +492,10 @@ func TestAShutdownSettlementsCursorLockWaitHandsItsTransactionBack(t *testing.T)
 					t.Fatalf("roll back the warming transaction: %v", err)
 				}
 			}
-			var prepared bool
-			if err := conn.QueryRow(ctx, `select exists(select 1 from pg_prepared_statements where statement = $1)`,
-				`release savepoint shutdown_settlement_lock`).Scan(&prepared); err != nil {
-				t.Fatalf("read whether the connection holds the release prepared: %v", err)
-			}
-			if prepared != row.warmed {
-				t.Fatalf("the connection holds the release prepared = %v, want %v", prepared, row.warmed)
-			}
 			if row.held {
 				defer holdDocumentLock(t, service.store, artifactID)()
 			}
-			tx, err := conn.Begin(ctx)
+			tx, err := store.BeginOn(ctx, pooled, pgx.TxOptions{})
 			if err != nil {
 				t.Fatalf("begin the settlement's transaction: %v", err)
 			}

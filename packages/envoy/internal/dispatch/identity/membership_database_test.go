@@ -27,6 +27,7 @@ func fixedDatabaseClock(t *testing.T, database *store.Store, at time.Time) *stor
 	if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`
 		create schema %[1]s;
 		create function %[1]s.now() returns timestamptz language sql stable as $$ select timestamptz '%[2]s' $$;
+		create function %[1]s.clock_timestamp() returns timestamptz language sql volatile as $$ select timestamptz '%[2]s' $$;
 	`, schema, at.UTC().Format(time.RFC3339Nano))); err != nil {
 		t.Fatalf("fix the database's clock: %v", err)
 	}

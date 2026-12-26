@@ -396,9 +396,10 @@ func (c rawCall) native() []json.RawMessage {
 }
 
 func (c *caller) drain(stream *aisdk.StreamTextResult) {
-	partials := make(chan struct{})
+	var partials sync.WaitGroup
+	partials.Add(1)
 	go func() {
-		defer close(partials)
+		defer partials.Done()
 		for tagged := range stream.PartialOutputStream() {
 			if c.onPartial == nil || c.failure() != nil {
 				continue
@@ -430,7 +431,7 @@ func (c *caller) drain(stream *aisdk.StreamTextResult) {
 			c.callback("OnText", func() error { return c.onText(part.Text) })
 		}
 	}
-	<-partials
+	partials.Wait()
 }
 
 func (c *caller) reply(bytes int) {

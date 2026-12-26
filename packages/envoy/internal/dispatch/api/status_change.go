@@ -61,7 +61,6 @@ func answeredStatusChangeEntry(issue model.Issue, previousLastSeq int) statusCha
 	return statusChangeEntry{Key: issue.Key, Status: issue.Status, Parent: issue.Parent, PreviousLastSeq: previousLastSeq, Issue: &issue}
 }
 
-// and its request key's (refuseStatusChangeKey): its code and its message, and the entries of the
 type statusChangeRefusal struct {
 	Code    string              `json:"code"`
 	Error   string              `json:"error"`
@@ -111,16 +110,18 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 	}, nil
 }
 
-func (s *server) changeIssueStatus(w http.ResponseWriter, r *http.Request) {
-	var input statusChangeInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeStatusChangeRefusal(w, r, err, []statusChangeEntry{})
-		return
+func (s *server) changeIssueStatus(handle recoveryHandle[statusChangeRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var input statusChangeInput
+		if err := decodeJSON(r, &input); err != nil {
+			s.writeStatusChangeRefusal(w, r, err, []statusChangeEntry{})
+			return
+		}
+		s.changeIssueStatusFrom(w, r, input, handle)
 	}
-	s.changeIssueStatusFrom(w, r, input)
 }
 
-func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input statusChangeInput) {
+func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input statusChangeInput, handle recoveryHandle[statusChangeRecovery]) {
 	none := []statusChangeEntry{}
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
@@ -133,7 +134,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	resumed, err := s.resumedStatusChange(ctx)
+	resumed, err := handle.resumedStatusChange(ctx)
 	if err != nil {
 		s.writeStatusChangeRefusal(w, r, err, none)
 		return
@@ -144,7 +145,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	run := &statusChangeRun{
 		server: s, key: key, change: change, writer: writer, callerName: statusChangeCallerName(writer.actor),
 		outliving: outlivingTheClient(r), resumed: resumed, pointed: resumed != nil,
-		adviceRoute: routeName(r.Context()),
+		adviceRoute: routeName(r.Context()), recovery: handle,
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
 	if err == nil && change.status == "done" {
@@ -426,6 +427,7 @@ type statusChangeRun struct {
 	writer      issueWriter
 	callerName  string
 	outliving   context.Context
+	recovery    recoveryHandle[statusChangeRecovery]
 	resumed     *statusChangeRecovery
 	pointed     bool
 	named       issueWriteResult
@@ -601,7 +603,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 	}
 	defer tx.Rollback(ctx)
 	if body == "" {
-		if err := markStatusChangeFinished(ctx, tx, issue); err != nil {
+		if err := markStatusChangeFinished(run.recovery, ctx, tx, issue); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
@@ -616,7 +618,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 		return err
 	}
 	if run.pointed {
-		if err := markStatusChangeFinished(ctx, tx, issue); err != nil {
+		if err := markStatusChangeFinished(run.recovery, ctx, tx, issue); err != nil {
 			return err
 		}
 	}
@@ -637,6 +639,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 		adviceRoute: run.adviceRoute,
 		step: &issueWriteCallStep{
 			named: run.key, fence: fence, claim: claim, sweepsLater: step.key == run.key,
+			recovery: run.recovery,
 		},
 	}
 	if step.reparent {

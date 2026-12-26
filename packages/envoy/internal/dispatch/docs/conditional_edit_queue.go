@@ -102,7 +102,7 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 	if gate.full() {
 		return ErrPreconditionBusy
 	}
-	tx, err := s.store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the conditional edit queue's admission: %w", err)
 	}

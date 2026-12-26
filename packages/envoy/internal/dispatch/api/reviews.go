@@ -669,7 +669,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	ask.WaitingOnPerson = waitingOnPerson
 	approval := approvalAfterRequest(*artifact.Approval, *ask)
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+	if err := ledger.CommitReading(r.Context(), readBack.forCommit(ask.ID)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

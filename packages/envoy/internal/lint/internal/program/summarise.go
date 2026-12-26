@@ -115,6 +115,7 @@ type target struct {
 	node  *node
 	fn    *types.Func
 	iface *types.Func
+	via   types.Type
 }
 
 func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
@@ -278,6 +279,7 @@ func (b *builder) resolveCall(c *call) {
 	info := b.pass.TypesInfo
 	fun := withoutInstance(c.expr.Fun)
 	var object types.Object
+	var selection *types.Selection
 	switch f := fun.(type) {
 	case *ast.FuncLit:
 		if lit := b.literals[f]; lit != nil {
@@ -286,9 +288,9 @@ func (b *builder) resolveCall(c *call) {
 	case *ast.Ident:
 		object = info.Uses[f]
 	case *ast.SelectorExpr:
-		if selection, ok := info.Selections[f]; ok {
-			object = selection.Obj()
-			if selection.Kind() == types.MethodVal {
+		if selected, ok := info.Selections[f]; ok {
+			object, selection = selected.Obj(), selected
+			if selected.Kind() == types.MethodVal {
 				c.field = b.fieldOf(f.X)
 			}
 		} else {
@@ -297,7 +299,7 @@ func (b *builder) resolveCall(c *call) {
 	}
 	switch object := object.(type) {
 	case *types.Func:
-		c.names = b.targetOf(object)
+		c.names = b.selected(object, selection)
 	case *types.Var:
 		c.variable = object.Origin()
 	}
@@ -371,6 +373,19 @@ func (b *builder) targetOf(fn *types.Func) target {
 	return target{fn: fn}
 }
 
+func (b *builder) selected(fn *types.Func, selection *types.Selection) target {
+	t := b.targetOf(fn)
+	if t.iface == nil || selection == nil {
+		return t
+	}
+	recv := selection.Recv()
+	if _, parameter := recv.(*types.TypeParam); parameter || !types.IsInterface(recv) || types.Identical(recv, t.iface.Signature().Recv().Type()) {
+		return t
+	}
+	t.via = recv
+	return t
+}
+
 func (b *builder) functionValue(value ast.Expr) []target {
 	info := b.pass.TypesInfo
 	switch v := withoutInstance(value).(type) {
@@ -385,7 +400,7 @@ func (b *builder) functionValue(value ast.Expr) []target {
 	case *ast.SelectorExpr:
 		if selection, ok := info.Selections[v]; ok {
 			if fn, ok := selection.Obj().(*types.Func); ok && selection.Kind() != types.FieldVal {
-				return []target{b.targetOf(fn)}
+				return []target{b.selected(fn, selection)}
 			}
 		} else if fn, ok := info.Uses[v.Sel].(*types.Func); ok {
 			return []target{b.targetOf(fn)}
@@ -451,12 +466,23 @@ func (b *builder) readEffects(n *node) {
 	})
 	projections := n.object != nil || n.declaring != nil
 	inner := map[*ast.BinaryExpr]bool{}
+	cleared := map[*ast.SelectorExpr]bool{}
 	ast.Inspect(n.body, func(visited ast.Node) bool {
 		switch x := visited.(type) {
 		case *ast.FuncLit:
 			return false
+		case *ast.AssignStmt:
+			if x.Tok == token.ASSIGN && len(x.Lhs) == len(x.Rhs) {
+				for index, left := range x.Lhs {
+					selector, isSelector := left.(*ast.SelectorExpr)
+					value, isName := ast.Unparen(x.Rhs[index]).(*ast.Ident)
+					if isSelector && isName && b.pass.TypesInfo.Uses[value] == types.Universe.Lookup("nil") {
+						cleared[selector] = true
+					}
+				}
+			}
 		case *ast.SelectorExpr:
-			if selection, ok := b.pass.TypesInfo.Selections[x]; ok && selection.Obj().Pkg() != nil &&
+			if selection, ok := b.pass.TypesInfo.Selections[x]; ok && !cleared[x] && selection.Obj().Pkg() != nil &&
 				slices.Contains(rawQueryReads, selection.Obj().Pkg().Path()+"."+selection.Obj().Name()) {
 				fn.RawQueries = append(fn.RawQueries, Selector{At: b.pos(x.Pos()), Name: x.Sel.Name})
 			}
@@ -593,10 +619,14 @@ func (b *builder) markHandlers() {
 		return
 	}
 	for _, declared := range read.Declared {
-		if declared.Handler == nil {
-			continue
+		var n *node
+		switch {
+		case declared.Literal != nil:
+			n = b.literals[declared.Literal]
+		case declared.Handler != nil:
+			n = b.declared[declared.Handler.Origin()]
 		}
-		if n := b.declared[declared.Handler.Origin()]; n != nil {
+		if n != nil {
 			n.handler = true
 		}
 	}
@@ -823,7 +853,7 @@ func (b *builder) value(t target) (Value, bool) {
 	case t.fn != nil && t.fn.Pkg() != nil:
 		return Value{Func: -(b.ref(Ref{Path: t.fn.Pkg().Path(), Name: functionName(t.fn)}) + 1)}, true
 	case t.iface != nil:
-		return b.interfaceMethod(t.iface), true
+		return b.interfaceMethod(t), true
 	}
 	return Value{}, false
 }
@@ -877,8 +907,11 @@ func (b *builder) inSource(p token.Pos) bool {
 	return file != nil && strings.HasSuffix(file.Name(), ".go") && !strings.HasSuffix(file.Name(), "_test.go")
 }
 
-func (b *builder) interfaceMethod(fn *types.Func) Value {
-	recv := fn.Signature().Recv().Type()
+func (b *builder) interfaceMethod(t target) Value {
+	fn, recv := t.iface, t.via
+	if recv == nil {
+		recv = fn.Signature().Recv().Type()
+	}
 	key := types.TypeString(recv, nil)
 	index, ok := b.ifaces[key]
 	if !ok {
@@ -942,31 +975,66 @@ func (b *builder) recordTypes() {
 		if !ok || named.TypeParams().Len() > 0 || types.IsInterface(named) {
 			continue
 		}
-		set := types.NewMethodSet(types.NewPointer(named))
-		recorded := Type{Name: name}
-		runs := false
-		for selection := range set.Methods() {
-			method, ok := selection.Obj().(*types.Func)
-			if !ok {
-				continue
-			}
-			method = method.Origin()
-			if method.Pkg() == b.pass.Pkg && !b.inSource(method.Pos()) {
-				continue
-			}
-			entry := Method{ID: method.Id(), Sig: b.str(signature(method.Signature()))}
-			if t := b.targetOf(method); t.iface == nil && b.targetLive(t) {
-				if value, ok := b.value(t); ok {
-					entry.Func = value.Func
-					runs = true
-				}
-			}
-			recorded.Methods = append(recorded.Methods, entry)
-		}
-		if runs {
-			b.pkg.Types = append(b.pkg.Types, recorded)
-		}
+		b.recordType(name, named)
 	}
+	byName := func(pkg *types.Package) string {
+		if pkg == b.pass.Pkg {
+			return ""
+		}
+		return pkg.Name()
+	}
+	for _, instance := range b.instances() {
+		b.recordType(types.TypeString(instance, byName), instance)
+	}
+}
+
+func (b *builder) recordType(name string, named *types.Named) {
+	set := types.NewMethodSet(types.NewPointer(named))
+	recorded := Type{Name: name}
+	runs := false
+	for selection := range set.Methods() {
+		method, ok := selection.Obj().(*types.Func)
+		if !ok {
+			continue
+		}
+		if origin := method.Origin(); origin.Pkg() == b.pass.Pkg && !b.inSource(origin.Pos()) {
+			continue
+		}
+		entry := Method{ID: method.Id(), Sig: b.str(signature(method.Signature()))}
+		if t := b.targetOf(method); t.iface == nil && b.targetLive(t) {
+			if value, ok := b.value(t); ok {
+				entry.Func = value.Func
+				runs = true
+			}
+		}
+		recorded.Methods = append(recorded.Methods, entry)
+	}
+	if runs {
+		b.pkg.Types = append(b.pkg.Types, recorded)
+	}
+}
+
+func (b *builder) instances() []*types.Named {
+	found := map[string]*types.Named{}
+	for expression, held := range b.pass.TypesInfo.Types {
+		if !b.inSource(expression.Pos()) {
+			continue
+		}
+		t := held.Type
+		if pointer, ok := t.(*types.Pointer); ok {
+			t = pointer.Elem()
+		}
+		named, ok := t.(*types.Named)
+		if !ok || named.TypeArgs().Len() == 0 || types.IsInterface(named) || named.Obj().Pkg() == nil || !report.InModule(named.Obj().Pkg().Path()) {
+			continue
+		}
+		found[types.TypeString(named, nil)] = named
+	}
+	instances := make([]*types.Named, 0, len(found))
+	for _, key := range slices.Sorted(maps.Keys(found)) {
+		instances = append(instances, found[key])
+	}
+	return instances
 }
 
 func (b *builder) recordStores() {

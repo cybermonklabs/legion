@@ -652,6 +652,7 @@ func New(deps Deps) *Service {
 	}
 	if deps.TestHooks {
 		service.hooks = newTestHooks()
+		service.beforeFailedEviction = service.waitForFailedEvictionHold
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	if deps.NoCompactionQueue {
@@ -1213,7 +1214,7 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 	}
 	state.settleFailures++
 	if fails {
-		s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err))
+		s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err), nil)
 		return
 	}
 	s.scheduleSettleLocked(room, state)
@@ -1566,32 +1567,33 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	if !s.shuttingDown(room) {
 		return lockDocumentRoom(ctx, tx, room)
 	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("open the shutdown settlement savepoint: %w", err)
+	}
+	defer savepoint.Rollback(ctx)
 	var previous string
 	wait := &pgx.Batch{}
-	wait.Queue(`savepoint shutdown_settlement_lock`)
 	wait.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
-	err := tx.SendBatch(ctx, wait).Close()
+	err = savepoint.SendBatch(ctx, wait).Close()
 	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		if _, err := tx.Exec(ctx, `rollback to savepoint shutdown_settlement_lock`); err != nil {
+		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `release savepoint shutdown_settlement_lock`); err != nil {
-			return fmt.Errorf("release the document cursor lock's wait during shutdown: %w", err)
 		}
 		return errors.New("document cursor lock remained held during shutdown")
 	}
 	if err != nil {
 		return fmt.Errorf("lock document cursor during shutdown: %w", err)
 	}
-	restore := &pgx.Batch{}
-	restore.Queue(`select set_config('lock_timeout', $1, true)`, previous)
-	restore.Queue(`release savepoint shutdown_settlement_lock`)
-	if err := tx.SendBatch(ctx, restore).Close(); err != nil {
+	if _, err := savepoint.Exec(ctx, `select set_config('lock_timeout', $1, true)`, previous); err != nil {
 		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		return fmt.Errorf("release the shutdown settlement savepoint: %w", err)
 	}
 	return nil
 }
@@ -1717,7 +1719,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	if err := s.srv.BroadcastUpdate(backfillCtx, artifactID, update); err != nil {
 		return abandon(fmt.Errorf("broadcast identity update: %w", err))
 	}
-	ledger := &Ledger{service: s, ownTx: true}
+	ledger := &Ledger{service: s, ownTx: true, attempt: store.RoomWaitAttempt(ctx)}
 	defer ledger.Discard()
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
 	tx, err := s.store.Pool.Begin(storeCtx)
@@ -2245,13 +2247,18 @@ func (s *Service) delayObserver() {
 }
 
 func (s *Service) failRoom(room string, cause error) {
-	state := s.lockState(room)
-	defer s.unlockState(room, state)
-	s.failRoomLocked(room, state, cause)
+	s.failRoomForAttempt(room, cause, nil)
 }
 
-func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
+func (s *Service) failRoomForAttempt(room string, cause error, attempt *store.Attempt) {
+	state := s.lockState(room)
+	defer s.unlockState(room, state)
+	s.failRoomLocked(room, state, cause, attempt)
+}
+
+func (s *Service) failRoomLocked(room string, state *roomState, cause error, attempt *store.Attempt) {
 	if state.failed != nil {
+		s.recordFailedRoomWait(state.recovery, attempt)
 		return
 	}
 	s.log().Warn("dispatch: a document room failed", "room", room, "error", roomFailureClass(cause), roomFailureSQLState(cause))
@@ -2260,6 +2267,11 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	state.failedDone = make(chan struct{})
 	done := state.failedDone
 	state.roomGeneration = s.nextRoomGeneration()
+	failure := &failedRoomRecovery{done: done, room: store.RoomRecovery{
+		ArtifactID: room, FailedAt: time.Now(), Generation: state.roomGeneration,
+	}}
+	state.recovery = failure
+	s.recordFailedRoomWait(failure, attempt)
 	s.stopSettleTimer(state.settle)
 	s.purgeSuppressedPersistence(room)
 	failed := s.liveInstance(room)
@@ -2276,9 +2288,49 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		s.awaitCloseFrames(room, failed)
 		if err := s.evictFailed(room, state); err != nil {
 			s.log().Warn("dispatch: a failed document room's eviction failed", "room", room, "error", err)
+		} else {
+			failure.recovered = time.Now()
 		}
 		close(done)
 	}()
+}
+
+func (s *Service) recordFailedRoomWait(failure *failedRoomRecovery, attempt *store.Attempt) {
+	if attempt == nil {
+		return
+	}
+	attempt.AddRoomWait(failure.room, func(ctx context.Context) (time.Time, error) {
+		return s.waitForFailedRoom(ctx, failure)
+	})
+}
+
+type failedRoomRecovery struct {
+	room      store.RoomRecovery
+	done      <-chan struct{}
+	recovered time.Time
+}
+
+func (s *Service) waitForFailedRoom(ctx context.Context, failure *failedRoomRecovery) (time.Time, error) {
+	if ledgerFrom(ctx).inTransaction() {
+		return time.Time{}, fmt.Errorf("%w: cannot wait for room recovery inside a joined transaction", ErrServiceUnavailable)
+	}
+	select {
+	case <-ctx.Done():
+		return time.Time{}, ctx.Err()
+	case <-failure.done:
+	}
+	room := failure.room.ArtifactID
+	if state := s.lockExistingState(room); state != nil {
+		err := state.failed
+		s.unlockState(room, state)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		}
+	}
+	if failure.recovered.IsZero() {
+		return time.Now(), nil
+	}
+	return failure.recovered, nil
 }
 
 func (s *Service) awaitRoomRecovery(ctx context.Context, room string) error {

@@ -23,6 +23,9 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 		literal := func(line int, message string) string {
 			return at(line, fmt.Sprintf("the function literal at internal/dispatch/api/server.go:%d in api.server.postComment, %s", line, message))
 		}
+		recovered := func(line int, message string) string {
+			return fmt.Sprintf("%s: internal/dispatch/api/recovery.go:%d: keyedwrite: a keyed route's handler reaches, in %s", root, line, message)
+		}
 		want = append(want,
 			at(108, "api.server.putNote, a bare write: update notes set body = $2 where id = $1"),
 			at(112, "api.server.patchNote, a bare write: update notes set title = $2 where id = $1"),
@@ -42,6 +45,11 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			at(80, "api.server.postComment, a bare write: update conns set used = true"),
 			at(81, "api.server.postComment, a bare write: update dials set used = true"),
 			at(104, "api.server.reset, a bare write: truncate notes"),
+			recovered(33, "the function literal at internal/dispatch/api/recovery.go:32 in api.server.createReply, a bare write: insert into replies (id) values ($1)"),
+			recovered(44, "api.server.storeReply, a bare write: update replies set body = $2 where id = $1"),
+			recovered(60, "api.server.storeNote, a bare write: insert into notes (id) values ($1)"),
+			recovered(74, "api.server.storePin, a bare write: insert into pins (id) values ($1)"),
+			fmt.Sprintf("%s: internal/dispatch/api/routes_table.go:100: keyedwrite: the route reader cannot read the Handler of a route of package api (a Recovery the reader cannot read", root),
 		)
 	}
 	slices.Sort(want)

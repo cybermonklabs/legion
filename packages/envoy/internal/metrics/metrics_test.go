@@ -18,6 +18,22 @@ func scrape(t *testing.T, r *Registry) string {
 	return recorder.Body.String()
 }
 
+func TestADeclaredSeriesRendersZero(t *testing.T) {
+	t.Parallel()
+	registry := New()
+	counter := registry.NewCounter("envoy_test_writes_total", "Writes.")
+	route := [2]string{"route", "PATCH /items/{id}"}
+	counter.Declare(route)
+	if got := scrape(t, registry); !strings.Contains(got, "\nenvoy_test_writes_total{route=\"PATCH /items/{id}\"} 0\n") {
+		t.Fatalf("the series is not visible at zero:\n%s", got)
+	}
+	counter.Inc(route)
+	counter.Declare(route)
+	if got := scrape(t, registry); !strings.Contains(got, "\nenvoy_test_writes_total{route=\"PATCH /items/{id}\"} 1\n") {
+		t.Fatalf("the series did not retain its increment:\n%s", got)
+	}
+}
+
 func TestAnOptionalGaugeWritesNoSampleWhenItsFunctionReportsNone(t *testing.T) {
 	var value atomic.Int64
 	var known atomic.Bool

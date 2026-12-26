@@ -33,7 +33,7 @@ type keyedBookkeepingOperation struct {
 	name    string
 	seed    func(t *testing.T, database *store.Store)
 	hold    func(t *testing.T, holder pgx.Tx)
-	call    func(served *server, response *httptest.ResponseRecorder, request *http.Request) keyedBookkeepingEnd
+	call    func(served *server, response *httptest.ResponseRecorder, request *http.Request, seeded requestKeyClaim) keyedBookkeepingEnd
 	freed   func(t *testing.T, database *store.Store, end keyedBookkeepingEnd, response *httptest.ResponseRecorder)
 	expired func(t *testing.T, end keyedBookkeepingEnd, response *httptest.ResponseRecorder)
 }
@@ -60,8 +60,10 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 	database := storetest.Open(t)
 	callStore, pid := oneConnectionStore(t, Deps{Store: database})
 	served := directServer(Deps{Store: callStore, Clock: fake})
+	var seeded requestKeyClaim
 	if operation.seed != nil {
 		operation.seed(t, database)
+		seeded = requestKeyClaimOf(t, database, "alice", keyedBookkeepingKey)
 	}
 	before := requestKeyRow(t, database)
 	holder, err := database.Pool.Begin(ctx)
@@ -76,7 +78,7 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 	request := httptest.NewRequestWithContext(client, http.MethodPost, "/test/a/writes", nil)
 	response := httptest.NewRecorder()
 	finished := make(chan keyedBookkeepingEnd, 1)
-	go func() { finished <- operation.call(served, response, request) }()
+	go func() { finished <- operation.call(served, response, request, seeded) }()
 	if end, early := storetest.WaitForQueuedBehind(t, holder, pid, finished); early {
 		t.Fatalf("%s returned before its backend queued behind the held key: answered=%t attempt=%d status=%d",
 			name, end.answered, end.claim.attempt, response.Code)
@@ -135,7 +137,6 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 			t.Fatalf("lock the seeded key: %v", err)
 		}
 	}
-	seeded := requestKeyClaim{login: "alice", key: keyedBookkeepingKey, attempt: 1}
 	return []keyedBookkeepingOperation{
 		{
 			name: "claim",
@@ -145,7 +146,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 					t.Fatalf("hold the claim's key: %v", err)
 				}
 			},
-			call: func(served *server, response *httptest.ResponseRecorder, request *http.Request) keyedBookkeepingEnd {
+			call: func(served *server, response *httptest.ResponseRecorder, request *http.Request, _ requestKeyClaim) keyedBookkeepingEnd {
 				claim, answered := served.claimRequestKey(response, request, "alice", keyedBookkeepingKey, "digest", keyedRoute{})
 				return keyedBookkeepingEnd{claim: claim, answered: answered}
 			},
@@ -182,7 +183,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 			name: "settlement",
 			seed: seed,
 			hold: lockSeed,
-			call: func(served *server, response *httptest.ResponseRecorder, request *http.Request) keyedBookkeepingEnd {
+			call: func(served *server, response *httptest.ResponseRecorder, request *http.Request, seeded requestKeyClaim) keyedBookkeepingEnd {
 				answer := &keyedAnswer{w: response}
 				answer.Header().Set("Content-Type", "text/plain")
 				answer.WriteHeader(http.StatusCreated)
@@ -213,7 +214,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 			name: "release",
 			seed: seed,
 			hold: lockSeed,
-			call: func(served *server, _ *httptest.ResponseRecorder, request *http.Request) keyedBookkeepingEnd {
+			call: func(served *server, _ *httptest.ResponseRecorder, request *http.Request, seeded requestKeyClaim) keyedBookkeepingEnd {
 				served.releaseRequestKey(request.Context(), seeded)
 				return keyedBookkeepingEnd{}
 			},

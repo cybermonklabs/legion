@@ -47,7 +47,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	const prepared = "meaning_value_aware_cache"
-	if _, err := tx.Conn().Prepare(ctx, prepared, searchKinds(0).statements().meaningScoped); err != nil {
+	if _, err := store.InnerConnForTest(tx).Prepare(ctx, prepared, searchKinds(0).statements().meaningScoped); err != nil {
 		t.Fatal(err)
 	}
 	vector := embed.Literal(queryVector())
@@ -59,7 +59,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 		strings.Join(searchSplitValues(literals, vector), ", ") + ")"
 	for execution := 1; execution <= 6; execution++ {
 		var raw []byte
-		if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
+		if err := store.InnerConnForTest(tx).QueryRow(ctx, explain).Scan(&raw); err != nil {
 			t.Fatalf("execution %d: %v", execution, err)
 		}
 		explaintest.OnePlan(t, raw)

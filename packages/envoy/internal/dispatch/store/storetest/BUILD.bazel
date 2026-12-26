@@ -9,6 +9,7 @@ go_library(
         "causes.go",
         "check_rows.go",
         "clones.go",
+        "commit_cut.go",
         "document_storage.go",
         "elsewhere.go",
         "holds.go",
@@ -33,6 +34,7 @@ go_library(
         "storetest.go",
         "text_tree_partitions.go",
         "traced.go",
+        "tx_observe.go",
         "version_form.go",
     ],
     embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
@@ -41,10 +43,14 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/internal/sqlclass",
+        "//packages/envoy/internal/dispatch/store/internal/txrecord",
+        "//packages/envoy/internal/dispatch/store/internal/txsample",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testservicetiming",
@@ -78,6 +84,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/internal/txrecord",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
@@ -90,9 +97,6 @@ go_test(
     ],
 )
 
-# A file the tests of another package read, named in the data of that test:
-# question_map_revision_triggers_test.go of //packages/envoy/internal/dispatch/store reads the
-# migration's first text, which this package embeds, from its runfiles.
 # keep
 exports_files(
     ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],

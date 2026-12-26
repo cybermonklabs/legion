@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -429,6 +430,55 @@ func TestSentStatementsCountNothingTheServerRefuses(t *testing.T) {
 	}
 }
 
+func TestSentStatementsNameTheConnectionThatSentEach(t *testing.T) {
+	ctx := context.Background()
+	database := Open(t)
+	sent := &SentStatements{}
+	recorded := SentStore(t, database, sent)
+	first, err := recorded.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the first connection: %v", err)
+	}
+	defer first.Release()
+	second, err := recorded.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the second connection: %v", err)
+	}
+	defer second.Release()
+	firstID, firstRecorded := SentConn(first.Conn())
+	secondID, secondRecorded := SentConn(second.Conn())
+	if !firstRecorded || !secondRecorded || firstID == 0 || secondID == 0 || firstID == secondID {
+		t.Fatalf("SentConn named %d (%t) and %d (%t), want two different ids of recorded connections",
+			firstID, firstRecorded, secondID, secondRecorded)
+	}
+	before := len(sent.Statements())
+	order := []*pgxpool.Conn{first, second, first}
+	for _, conn := range order {
+		if _, err := conn.Exec(ctx, "select 1"); err != nil {
+			t.Fatalf("select 1: %v", err)
+		}
+	}
+	var got []uint64
+	for _, statement := range sent.Statements()[before:] {
+		if statement.SQL != "select 1" {
+			t.Fatalf("recorded %q, want only the three select 1", statement.SQL)
+		}
+		got = append(got, statement.Conn)
+	}
+	if want := []uint64{firstID, secondID, firstID}; !slices.Equal(got, want) || len(sent.Blind()) != 0 {
+		t.Fatalf("recorded the three statements with the connections %v, blind %v; want %v and nothing it could not read",
+			got, sent.Blind(), want)
+	}
+	plain, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection the recorder does not wrap: %v", err)
+	}
+	defer plain.Release()
+	if id, wrapped := SentConn(plain.Conn()); wrapped {
+		t.Fatalf("SentConn named %d for a connection the recorder does not wrap", id)
+	}
+}
+
 func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := Open(t)
@@ -746,5 +796,58 @@ func TestSentStatementStringsReadsABoundArray(t *testing.T) {
 				t.Fatal("Strings(1) read an argument that was not bound")
 			}
 		})
+	}
+}
+
+func TestSentStatementsHidesObservationTrafficFromFlatAndRoundTripRecords(t *testing.T) {
+	t.Parallel()
+	oracleQuery := txrecord.OracleComment + " select 1"
+	censusQuery := txrecord.CensusComment + " select 2"
+	visibleQuery := "select 3"
+	written := append(startup(), encoded[pgproto3.FrontendMessage](t,
+		&pgproto3.Parse{Name: "oracle_stmt", Query: oracleQuery},
+		&pgproto3.Bind{DestinationPortal: "oracle_portal", PreparedStatement: "oracle_stmt"},
+		&pgproto3.Describe{ObjectType: 'S', Name: "oracle_stmt"},
+		&pgproto3.Execute{Portal: "oracle_portal"},
+		&pgproto3.Close{ObjectType: 'S', Name: "oracle_stmt"},
+		&pgproto3.Sync{},
+		&pgproto3.Parse{Name: "census_bad", Query: censusQuery},
+		&pgproto3.Sync{},
+		&pgproto3.Parse{Name: "vis_stmt", Query: visibleQuery},
+		&pgproto3.Bind{DestinationPortal: "vis_portal", PreparedStatement: "vis_stmt"},
+		&pgproto3.Execute{Portal: "vis_portal"},
+		&pgproto3.Sync{},
+	)...)
+	answered := encoded[pgproto3.BackendMessage](t,
+		&pgproto3.AuthenticationOk{},
+		&pgproto3.ReadyForQuery{TxStatus: 'I'},
+		&pgproto3.ParseComplete{},
+		&pgproto3.BindComplete{},
+		&pgproto3.ParameterDescription{},
+		&pgproto3.NoData{},
+		&pgproto3.DataRow{Values: [][]byte{[]byte("1")}},
+		&pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")},
+		&pgproto3.CloseComplete{},
+		&pgproto3.ReadyForQuery{TxStatus: 'I'},
+		&pgproto3.ErrorResponse{Severity: "ERROR", Code: pgerrcode.SyntaxError, Message: "bad"},
+		&pgproto3.ReadyForQuery{TxStatus: 'I'},
+		&pgproto3.ParseComplete{},
+		&pgproto3.BindComplete{},
+		&pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")},
+		&pgproto3.ReadyForQuery{TxStatus: 'I'},
+	)
+	sent, _ := fed(written, answered, len(written)+len(answered))
+	got := sent.Statements()
+	if len(got) != 1 || got[0].SQL != visibleQuery || !got[0].ConnectionFirst || got[0].Rows != 0 || got[0].ResultBytes != 0 || len(sent.Blind()) != 0 {
+		t.Fatalf("flat statements = %+v, blind %v; want only %q as ConnectionFirst with zero leaked row bytes", got, sent.Blind(), visibleQuery)
+	}
+	trips := sent.RoundTrips()
+	if len(trips) != 2 || trips[0].Kind != RoundTripStartup || trips[1].Kind != RoundTripSync {
+		t.Fatalf("round trips = %+v; want startup and the one visible sync", trips)
+	}
+	syncTrip := trips[1]
+	if !slices.Equal(syncTrip.Prepared, []string{visibleQuery}) || syncTrip.Closes != 0 || len(syncTrip.Refused) != 0 ||
+		len(syncTrip.Statements) != 1 || syncTrip.Statements[0].SQL != visibleQuery || !syncTrip.Statements[0].ConnectionFirst {
+		t.Fatalf("visible sync trip = %+v; want only %q prepared and executed, no closes or refusals", syncTrip, visibleQuery)
 	}
 }

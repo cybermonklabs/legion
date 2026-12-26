@@ -136,6 +136,40 @@ func scanSQL(text string, visit func(sqlToken) error) error {
 	return failure
 }
 
+type MigrationToken struct {
+	Start, End                 int
+	Identifier                 string
+	Word, String, DollarString bool
+}
+
+func MigrationTokens(text string) ([]MigrationToken, error) {
+	var tokens []MigrationToken
+	at := lexSQL(text, true, func(t sqlToken) {
+		if t.kind == sqlSpace || t.kind == sqlComment {
+			return
+		}
+		token := MigrationToken{Start: t.start, End: t.end}
+		switch t.kind {
+		case sqlWord:
+			token.Word = true
+			token.Identifier = strings.ToLower(text[t.start:t.end])
+		case sqlQuotedIdentifier:
+			token.Identifier = t.identifier
+		case sqlString:
+			token.String = true
+		case sqlUnicodeEscape:
+			token.String = text[t.start+2] == '\''
+		case sqlDollarString:
+			token.String, token.DollarString = true, true
+		}
+		tokens = append(tokens, token)
+	}, nil)
+	if at >= 0 {
+		return nil, fmt.Errorf("cannot read SQL token at byte %d", at)
+	}
+	return tokens, nil
+}
+
 func WithoutComments(text string) string {
 	out := []byte(text)
 	blankComments(text, out, 0, false)

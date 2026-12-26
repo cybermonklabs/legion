@@ -644,8 +644,6 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 	return answered, nil
 }
 
-var r3Statements = map[bool]string{true: "r3_ranking_first", false: "r3_reading_whole"}
-
 func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]string, queries []r3Query) ([]r3Answer, error) {
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -657,16 +655,17 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 			return nil, fmt.Errorf("%s: %w", setting, err)
 		}
 	}
-	for ranksFirst, statement := range bound {
-		if _, err := tx.Prepare(ctx, r3Statements[ranksFirst], statement); err != nil {
-			return nil, fmt.Errorf("prepare the statement %s: %w", r3Statements[ranksFirst], err)
+	conn := storetest.InnerConn(tx)
+	for _, statement := range bound {
+		if _, err := conn.Prepare(ctx, statement, statement); err != nil {
+			return nil, fmt.Errorf("prepare the bound statement: %w", err)
 		}
-		defer func() { _ = tx.Conn().Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
+		defer func() { _ = conn.Deallocate(context.WithoutCancel(ctx), statement) }()
 	}
 	var batch pgx.Batch
 	for _, query := range queries {
 		if query.sent {
-			batch.Queue(r3Statements[query.ranksFirst], query.arguments...)
+			batch.Queue(bound[query.ranksFirst], query.arguments...)
 		}
 	}
 	results := tx.SendBatch(ctx, &batch)

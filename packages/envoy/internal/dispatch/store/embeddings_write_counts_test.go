@@ -13,39 +13,23 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The write counts of embeddings (migration 20261224022140_embeddings_write_counts, with the
-// triggers the server installs, InstallEmbeddingsWriteCountsTriggers): three statement-level AFTER
-// triggers append to embeddings_write_counts one row for each class a write statement wrote,
-// stamped with the writing transaction's now(), inside that transaction.
-
 const embeddingsWriteCountsVersion = 20261224022140
 
-// embeddingsWriteCountsMigrationFiles is the migration of the write counts: it creates its table,
-// its index and its function, and takes no lock on an existing table.
 var embeddingsWriteCountsMigrationFiles = []migrationLockSpec{
 	{"20261224022140_embeddings_write_counts.up.sql", map[string][]string{}, []string{"embeddings_write_counts"}},
 }
 
-// keptByToastValue is the test of the trigger function that takes an updated row's vector as
-// kept, without reading it, when the old and the new row hold the same TOAST value. The controls
-// below replace it in the function's text, so it is written here exactly as the migration writes it.
 const keptByToastValue = "pg_catalog.pg_column_toast_chunk_id(o.embedding) = pg_catalog.pg_column_toast_chunk_id(n.embedding)"
 
-// writeCountsVector is the SQL of a vector(1536) whose every element is x.
 func writeCountsVector(x string) string {
 	return `('[' || array_to_string(array_fill(` + x + `::real, array[1536]), ',') || ']')::vector`
 }
 
-// writeCountsSettle is the queue's settle of a row whose text has nothing to embed, the SET clause
-// of embedqueue's settledNothingToEmbed with the identity written out: it sets embedded_at and
-// every hash and retry column, and leaves the vector null.
 const writeCountsSettle = `update embeddings e set embedding = null, embedded_hash = e.content_hash,
 	model = 'wc-model'::text, embedded_at = now(), attempt_count = 0, confirmed_failures = 0, dead = false,
 	dead_model = null, next_attempt_at = now()
 	where e.kind = 'comment' and e.id = 'wc-settle'`
 
-// writeCountsUpsert is one statement that inserts wc-upsert-new and updates wc-upsert-old, the
-// conflict update embeddings_enqueue makes on a text change: the update keeps the vector.
 const writeCountsUpsert = `insert into embeddings (kind, id, text_snapshot, content_hash)
 	values ('comment', 'wc-upsert-new', 'a new text', 'upsert-new'), ('comment', 'wc-upsert-old', 'a changed text', 'upsert-changed')
 	on conflict (kind, id) do update
@@ -53,9 +37,6 @@ const writeCountsUpsert = `insert into embeddings (kind, id, text_snapshot, cont
 	    confirmed_failures = 0, next_attempt_at = now(), dead = false
 	where embeddings.content_hash is distinct from excluded.content_hash`
 
-// seedWriteCountRows inserts, in one committed statement of its own, the rows the writes below
-// change: comments' rows, a kind no meaning-vector trigger copies. It answers the start of the
-// seed's transaction and how many rows it inserted.
 func seedWriteCountRows(t *testing.T, database *Store) (time.Time, int64) {
 	t.Helper()
 	started := countedTx(t, database, `
@@ -72,10 +53,6 @@ func seedWriteCountRows(t *testing.T, database *Store) (time.Time, int64) {
 	return started, 8
 }
 
-// countedTx runs statements in one transaction of its own on database, commits it and answers
-// the transaction's start, now() as the transaction reads it before its first statement. It
-// sleeps 20 ms between that read and the first statement, so a count stamped at any later moment
-// of the transaction, its statement's start or its trigger's clock, is not that start.
 func countedTx(t *testing.T, database *Store, statements ...string) time.Time {
 	t.Helper()
 	ctx := context.Background()
@@ -96,7 +73,6 @@ func countedTx(t *testing.T, database *Store, statements ...string) time.Time {
 	return started
 }
 
-// transactionStart reads now() in tx, then sleeps 20 ms (countedTx says why).
 func transactionStart(t *testing.T, tx pgx.Tx) time.Time {
 	t.Helper()
 	var started time.Time
@@ -109,13 +85,11 @@ func transactionStart(t *testing.T, tx pgx.Tx) time.Time {
 	return started
 }
 
-// firstLine is the first line of a statement, trimmed, for a failure to name it.
 func firstLine(statement string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(statement), "\n")
 	return line
 }
 
-// writeCountsAt is the counts embeddings_write_counts holds stamped at exactly at, summed by class.
 func writeCountsAt(t *testing.T, database *Store, at time.Time) map[string]int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -138,14 +112,11 @@ func writeCountsAt(t *testing.T, database *Store, at time.Time) map[string]int64
 	return counts
 }
 
-// writeCountHour is one hour of the hourly read, its start in UTC, and one class.
 type writeCountHour struct {
 	hour  time.Time
 	class string
 }
 
-// hourlyWriteCounts is the hourly read of the counts: the rows summed by the UTC hour of their
-// time and by class.
 func hourlyWriteCounts(t *testing.T, database *Store) map[writeCountHour]int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -169,7 +140,6 @@ func hourlyWriteCounts(t *testing.T, database *Store) map[writeCountHour]int64 {
 	return counts
 }
 
-// hourOf is the start of the UTC hour that holds at.
 func hourOf(at time.Time) time.Time {
 	return at.UTC().Truncate(time.Hour)
 }
@@ -206,9 +176,6 @@ func TestEmbeddingsCarriesThreeStatementTriggersThatKeepTheWriteCounts(t *testin
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read pg_trigger: %v", err)
 	}
-	// tgtype's bits (PostgreSQL's catalog/pg_trigger.h): 1 a row trigger, 2 BEFORE, 4 INSERT,
-	// 8 DELETE, 16 UPDATE, 32 TRUNCATE, 64 INSTEAD OF. A statement-level AFTER trigger of one event
-	// holds that event's bit alone.
 	want := map[string]trigger{
 		"embeddings_write_counts_insert": {4, "O", "", "n", "embeddings_write_counts_append"},
 		"embeddings_write_counts_update": {16, "O", "o", "n", "embeddings_write_counts_append"},
@@ -242,7 +209,15 @@ func TestTheWriteCountsRemovalScriptDropsEverythingAndTheServerRestoresIt(t *tes
 	if err != nil {
 		t.Fatalf("read the removal script: %v", err)
 	}
-	execFixture(t, ctx, database, "run the removal script", string(script))
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(ctx, string(script))
+	conn.Release()
+	if err != nil {
+		t.Fatalf("run the removal script: %v", err)
+	}
 	var triggers, recorded int
 	var function, table *string
 	if err := database.Pool.QueryRow(ctx, `
@@ -272,9 +247,6 @@ func TestTheWriteCountsRemovalScriptDropsEverythingAndTheServerRestoresIt(t *tes
 	}
 }
 
-// countedStatement commits statement in a transaction of its own (countedTx) and answers the
-// transaction's start and the rows of embeddings_write_counts the commit added, every new row
-// whatever its time, by time, then class, then count.
 func countedStatement(t *testing.T, database *Store, statement string) (time.Time, []writeCountRow) {
 	t.Helper()
 	before := writeCountRows(t, database)
@@ -288,8 +260,6 @@ func countedStatement(t *testing.T, database *Store, statement string) (time.Tim
 	return started, added
 }
 
-// statementRows is the rows one statement of a transaction that started at started must add:
-// one for each class of want, with its count, at that start.
 func statementRows(started time.Time, want map[string]int64) []writeCountRow {
 	rows := make([]writeCountRow, 0, len(want))
 	for _, class := range slices.Sorted(maps.Keys(want)) {
@@ -298,7 +268,6 @@ func statementRows(started time.Time, want map[string]int64) []writeCountRow {
 	return rows
 }
 
-// sameRows reports whether a and b hold the same rows in the same order.
 func sameRows(a, b []writeCountRow) bool {
 	return slices.EqualFunc(a, b, func(x, y writeCountRow) bool { return x.at.Equal(y.at) && x.class == y.class && x.n == y.n })
 }
@@ -368,9 +337,6 @@ func TestAWriteThatChangesNoRowOfEmbeddingsCountsNothing(t *testing.T) {
 	}
 }
 
-// updateRowsOfSeveralKinds seeds rows of four kinds that share one id, then updates them in one
-// statement: it changes the vector of two (one where there was none) and keeps the vector of two.
-// It answers the statement's transaction start and the rows it added (countedStatement).
 func updateRowsOfSeveralKinds(t *testing.T, database *Store) (time.Time, []writeCountRow) {
 	t.Helper()
 	countedTx(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash, embedding)
@@ -532,12 +498,6 @@ func TestTwoWritersThatCommitAtOnceAreBothCounted(t *testing.T) {
 	}
 }
 
-// writeCountsVectorShape is one way an update can leave a row's vector, from the vector the row
-// held (old, SQL or null) to the new one the update writes (set, a SET clause), with the class
-// that update must count. A stored vector(1536) is 6,152 bytes, which PostgreSQL always moves out
-// of line (vector's storage is EXTERNAL), so no stored vector is inline; the inline side of a
-// comparison is the new row of an update that writes a vector, which the update has not yet
-// stored as a TOAST value, and a null vector, whose TOAST value is null too.
 type writeCountsVectorShape struct {
 	id, what, old, set, want string
 }
@@ -552,10 +512,6 @@ var writeCountsVectorShapes = []writeCountsVectorShape{
 	{"wc-shape-null-to-null", "an update of a row with no vector that leaves it none keeps it", "null", "embedded_at = now()", "update_keep"},
 }
 
-// statementCounts is the counts a statement's added rows hold, by class, for a statement of a
-// transaction that started at started. A row stamped at another time, or a second row of a class,
-// is kept under its own key ("<class>@<time>", "<class>#2"), so it never passes as a count of the
-// statement.
 func statementCounts(started time.Time, added []writeCountRow) map[string]int64 {
 	counts := map[string]int64{}
 	for _, row := range added {
@@ -571,8 +527,6 @@ func statementCounts(started time.Time, added []writeCountRow) map[string]int64 
 	return counts
 }
 
-// classifyVectorShapes seeds a row for each shape, then makes each shape's update in a
-// transaction of its own, and answers the counts of the rows each added (statementCounts).
 func classifyVectorShapes(t *testing.T, database *Store) map[string]map[string]int64 {
 	t.Helper()
 	values := make([]string, 0, len(writeCountsVectorShapes))
@@ -602,9 +556,6 @@ func TestAnUpdateCountsAVectorChangeExactlyWhenTheVectorDiffers(t *testing.T) {
 	}
 }
 
-// replaceInWriteCountsFunction rewrites the trigger function on database with old replaced by
-// replacement, as a wrong build of it would be, and fails unless the function's text holds old
-// exactly once.
 func replaceInWriteCountsFunction(t *testing.T, database *Store, old, replacement string) {
 	t.Helper()
 	ctx := context.Background()
@@ -621,15 +572,11 @@ func replaceInWriteCountsFunction(t *testing.T, database *Store, old, replacemen
 	}
 }
 
-// replaceWriteCountsTest puts replacement in the place of the trigger function's test of a kept
-// TOAST value (replaceInWriteCountsFunction).
 func replaceWriteCountsTest(t *testing.T, database *Store, replacement string) {
 	t.Helper()
 	replaceInWriteCountsFunction(t, database, keptByToastValue, replacement)
 }
 
-// firstVector is the trigger function's test of an update that gives a row its first vector, as
-// the migration writes it.
 const firstVector = "when o.embedding is null and n.embedding is not null then 'update_embed'"
 
 // TestTheVectorShapesCatchAFirstVectorCountedAsAChange is the control of update_embed: with the
@@ -727,11 +674,6 @@ func TestTheVectorShapesCatchATestThatTakesANullToastValueAsKept(t *testing.T) {
 	}
 }
 
-// toastBlocksOfAKeptVectorUpdate updates next_attempt_at, and no other column, of every row of
-// embeddings in one statement, on one connection, and answers the blocks of embeddings' TOAST
-// table that the statement read or found in shared buffers (pg_statio_user_tables), and the
-// counts of the rows the statement added (statementCounts). The statistics are flushed before
-// each reading (pg_stat_force_next_flush), on the connection that made the update.
 func toastBlocksOfAKeptVectorUpdate(t *testing.T, database *Store) (int64, map[string]int64) {
 	t.Helper()
 	ctx := context.Background()

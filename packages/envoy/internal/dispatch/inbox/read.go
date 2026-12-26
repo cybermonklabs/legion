@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// importFirstKey marks a context whose list read holds its ask statement until the importer holds
-// its connection (WithImportFirst).
 type importFirstKey struct{}
 
 // WithImportFirst is ctx for a test that pins the statements of the list's import shape: Read
@@ -37,11 +34,6 @@ func importsFirst(ctx context.Context) bool {
 }
 
 // Read reads r's page of the reader's Inbox on pool and answers its rows. Its two halves (build)
-// read one snapshot: the ask half's repeatable-read transaction exports its snapshot, and the
-// thread half runs on a second connection that imports it, or, where that connection is not yet
-// held when the ask statement ends, on the exporter's own transaction; Read refuses an answer
-// whose halves report two snapshots. A read that counts runs its halves side by side on the pool
-// with no transaction (readCounts). A read at the cut ctx carries is the ask half alone, one
 // statement on the pool: it answers the asks open at the cut and no thread and no agent
 // conversation, which user_threads and the agent marks keep no history of.
 func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
@@ -73,8 +65,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	if err != nil {
 		return Page{}, err
 	}
-	snapshotOptions := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-	exporter, err := pool.BeginTx(exportCtx, snapshotOptions)
+	exporter, err := pool.Snapshot(exportCtx)
 	if err != nil {
 		return Page{}, fmt.Errorf("read the inbox: %w", err)
 	}
@@ -83,14 +74,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	if err := exporter.QueryRow(exportCtx, `select pg_export_snapshot()`).Scan(&snapshot); err != nil {
 		return Page{}, fmt.Errorf("export the inbox read's snapshot: %w", err)
 	}
-	if !snapshotID.MatchString(snapshot) {
-		return Page{}, fmt.Errorf("export the inbox read's snapshot: %q is no snapshot id", snapshot)
-	}
 	var askPage, threadPage Page
-	// The importer may import the snapshot only while the exporter's transaction is open. The ask
-	// half waits for the import where the importer already holds its connection; where it holds
-	// none yet, the ask half reads the thread half itself on the exporter's transaction, the same
-	// snapshot, since waiting for a connection while it holds one could take every connection.
 	const (
 		importPending int32 = iota
 		importHeld
@@ -98,8 +82,6 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	)
 	var importState atomic.Int32
 	imported := make(chan struct{})
-	// held closes once the importer holds its connection or gives up; only a read under
-	// WithImportFirst waits for it.
 	held := make(chan struct{})
 	var heldOnce sync.Once
 	markHeld := func() { heldOnce.Do(func() { close(held) }) }
@@ -114,7 +96,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		if err != nil {
 			return err
 		}
-		importer, err := pool.BeginTx(importCtx, snapshotOptions)
+		importer, err := pool.Snapshot(importCtx)
 		if !importState.CompareAndSwap(importPending, importHeld) {
 			if err == nil {
 				endReadOnly(importCtx, importer)
@@ -126,7 +108,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 			return fmt.Errorf("read the inbox: %w", err)
 		}
 		defer endReadOnly(importCtx, importer)
-		_, err = importer.Exec(importCtx, `set transaction snapshot '`+snapshot+`'`)
+		err = store.ImportSnapshot(importCtx, importer, snapshot)
 		done()
 		if err != nil {
 			return fmt.Errorf("import the inbox read's snapshot: %w", err)
@@ -159,19 +141,10 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	return mergeHalves(askPage, threadPage), nil
 }
 
-// endReadOnly ends a half's read-only transaction with its rollback, which changes nothing. Each
-// half ends its own as soon as it has read its row, so each rollback runs beside the other half's
-// read, and the read returns only once both connections are back in the pool. A second call, on
-// a path that returns early, finds the transaction closed and sends nothing.
 func endReadOnly(ctx context.Context, tx pgx.Tx) {
 	_ = tx.Rollback(context.WithoutCancel(ctx))
 }
 
-// readCounts runs the two halves' counting statements side by side, each on a connection of its
-// own and in no transaction, and sums their counts. Each count is the count at its own statement's
-// moment, as the two reads the Inbox number replaces each counted at theirs: a snapshot shared the
-// way Read shares one costs a transaction on each connection, the export and the import, four
-// round trips more than the statements themselves, which take a few milliseconds.
 func readCounts(ctx context.Context, pool *store.Pool, asks, threads statement) (Page, error) {
 	var askPage, threadPage Page
 	readOn := func(built statement, page *Page) func(context.Context) error {
@@ -190,10 +163,6 @@ func readCounts(ctx context.Context, pool *store.Pool, asks, threads statement) 
 	return mergeHalves(askPage, threadPage), nil
 }
 
-// beside runs aside on a goroutine of its own and here on the calling goroutine, side by side,
-// and answers the error of here, else that of aside, once both are done; either's error cancels
-// the context the other runs under. The ask half runs here: it starts without waiting for a
-// goroutine to be scheduled, and the read wakes for one finished half, not two.
 func beside(ctx context.Context, aside, here func(context.Context) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -215,11 +184,6 @@ func beside(ctx context.Context, aside, here func(context.Context) error) error 
 	return hereErr
 }
 
-// snapshotID is what pg_export_snapshot answers, which Read writes into the importer's SET
-// TRANSACTION SNAPSHOT: that statement takes no parameter.
-var snapshotID = regexp.MustCompile(`^[0-9A-F]+-[0-9A-F]+-[0-9]+$`)
-
-// readHalf runs one half's statement on q and reads its one row.
 func readHalf(ctx context.Context, q store.Queryer, built statement) (Page, error) {
 	rows, err := q.Query(ctx, built.text, built.args...)
 	if err != nil {
@@ -243,11 +207,6 @@ func readHalf(ctx context.Context, q store.Queryer, built statement) (Page, erro
 	return page, nil
 }
 
-// mergeHalves is the page of the ask half and the thread half: the entries of both newest first,
-// ids breaking ties as the statements order them, the counts and the total summed, the gates of
-// both, and the time of the ask half's transaction, which exported the snapshot both read. The
-// ask half holds every ask row and the trees; the thread half every thread and agent row and the
-// sessions' names, so each entry's index stays the index of its row.
 func mergeHalves(asks, threads Page) Page {
 	page := asks
 	page.Threads, page.Agents, page.Titles = threads.Threads, threads.Agents, threads.Titles
@@ -281,8 +240,6 @@ func mergeHalves(asks, threads Page) Page {
 	return page
 }
 
-// newerEntry says whether entry a, of id aID, comes before entry b, of id bID: the newer first,
-// and of two at one moment the greater id, as each half's statement orders its entries.
 func newerEntry(a Entry, aID string, b Entry, bID string) bool {
 	if !a.At.Equal(b.At) {
 		return a.At.After(b.At)
@@ -290,10 +247,8 @@ func newerEntry(a Entry, aID string, b Entry, bID string) bool {
 	return aID > bID
 }
 
-// errNoRow is a statement that answered no row, which it never does: its select reads no table.
 var errNoRow = errors.New("the inbox statement answered no row")
 
-// columns is what a half's statement's one row holds, in its select's order (build).
 type columns struct {
 	asOf                                  time.Time
 	snapshot                              string
@@ -321,8 +276,6 @@ func (c *columns) targets(counting bool) []any {
 		&c.trees)
 }
 
-// scanPage reads the statement's one row into a page: the counts, and the page's rows with each
-// part of what they draw kept by the row it belongs to.
 func scanPage(rows pgx.Rows, built statement) (Page, error) {
 	var c columns
 	if err := rows.Scan(c.targets(built.counting)...); err != nil {
@@ -340,8 +293,6 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 	if built.counting {
 		return page, nil
 	}
-	// The records are decoded after the row's connection goes back to the pool, so they decode with
-	// a type map of their own: a connection's map memoizes plans and is not safe to share.
 	types := pgtype.NewMap()
 	asks, threads, agents := map[string]int{}, map[string]int{}, map[string]int{}
 	for _, record := range records(types, c.entries) {
@@ -372,8 +323,6 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 		}
 		return &page.Asks[index], nil
 	}
-	// each reads one column's records, each keyed by its field at (an index from the end where
-	// negative), into the row of the page that key names.
 	each := func(raw []pgtype.UndecodedBytes, at int, into func(key string, record Record) error) error {
 		for _, record := range records(types, raw) {
 			key, err := record.text(at)
@@ -453,8 +402,6 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 	return page, nil
 }
 
-// ofIndex is a part's reader for the rows of one kind, keyed by id in index; what names a row that
-// is not one of them.
 func ofIndex(index map[string]int, what string, set func(int, Record)) func(string, Record) error {
 	return func(key string, record Record) error {
 		at, held := index[key]
@@ -466,7 +413,6 @@ func ofIndex(index map[string]int, what string, set func(int, Record)) func(stri
 	}
 }
 
-// text is the record's field at, counted from the end where negative, as text.
 func (record Record) text(at int) (string, error) {
 	scanner := pgtype.NewCompositeBinaryScanner(record.types, record.raw)
 	if at < 0 {

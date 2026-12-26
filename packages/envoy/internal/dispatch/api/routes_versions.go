@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -239,13 +238,27 @@ type routeRow struct {
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 	ProjectScopedCallers   bool
-	Replay                 keyedReplay
+	Recovery               recoveryRoute
 	Reread                 keyedReread
-	Resumes                bool
-	RefuseKey              func(http.ResponseWriter, *http.Request, error, json.RawMessage)
-	KeyedFor               func(*http.Request) (keyedRoute, bool)
 	AnswerHoldsSecret      bool
 	DocumentOwner          documentOwnerKind
+}
+
+func (row routeRow) handler() http.HandlerFunc {
+	if row.Recovery.handler != nil {
+		return row.Recovery.handler
+	}
+	return row.Handler
+}
+
+func (row *routeRow) keyed(r *http.Request) keyedRoute {
+	var keyed keyedRoute
+	if row.Recovery.when == nil || row.Recovery.when(r) {
+		keyed = row.Recovery.keyed
+	}
+	keyed.reread = row.Reread
+	keyed.authorizeStoredSuccess = row.AuthorizeStoredSuccess
+	return keyed
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {
@@ -298,13 +311,18 @@ func (route apiRoute) shape() routeShape {
 	return shape
 }
 
-func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
+func v1Route(s *server, declaration routeDecl) apiRoute {
 	row := routeRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight,
-		Description: declaration.Description, Handler: s.bound(declaration.Handler),
-		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
+		Description: declaration.Description,
+		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
 		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		VariesOnAsks: declaration.VariesOnAsks,
+	}
+	if declaration.Recovery != nil {
+		row.Recovery = declaration.Recovery(s)
+	} else {
+		row.Handler = s.bound(declaration.Handler)
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)
@@ -314,8 +332,6 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	limit, tooLarge := routeBody(row.Method, row.Pattern)
 	row.BodyLimit = routeBodyLimit{limit, tooLarge}
 	row.RefusesClosedOwner = name == issueUploadRoute
-	keyed := replays[name]
-	row.Replay, row.Resumes, row.RefuseKey = keyed.replay, keyed.resumes, keyed.refuse
 	row.Reread = keyedRereads[name]
 	row.AnswerHoldsSecret = answerHoldsSecret[name]
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
@@ -357,7 +373,7 @@ func mountRow(row routeRow) []apiRoute {
 }
 
 func testHookRoutes(s *server, hook routeDecl) []apiRoute {
-	atV1 := v1Route(s, hook, nil)
+	atV1 := v1Route(s, hook)
 	atV2 := atV1
 	atV2.Pattern = testHookV2Pattern(hook.Pattern)
 	atV2.Version = apiV2

@@ -57,7 +57,7 @@ func conditionWordsPlan(tb testing.TB, ctx context.Context, database *store.Stor
 	if strings.Contains(statement, "condition") || strings.Contains(statement, "most") {
 		tb.Fatalf("the words function's statement still names condition or most: %s", statement)
 	}
-	results, err := tx.Conn().PgConn().Exec(ctx, explain+statement).ReadAll()
+	results, err := store.InnerConnForTest(tx).PgConn().Exec(ctx, explain+statement).ReadAll()
 	if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
 		tb.Fatalf("explain the words function's statement %q: %v", statement, err)
 	}

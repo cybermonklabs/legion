@@ -51,7 +51,7 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 	if err != nil {
 		return 0, err
 	}
-	if found && m.fresh(membership) {
+	if found && ConfirmationStands(membership) {
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
 	refresh := func() (any, error) {
@@ -80,21 +80,6 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 	return stands.(time.Duration), nil
 }
 
-func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func(context.Context, string) (auth.PersonMembership, bool, error)) error {
-	membership, found, err := read(ctx, email)
-	if err != nil {
-		return err
-	}
-	switch {
-	case found && m.fresh(membership):
-		return nil
-	case !found || membership.RefreshToken == "":
-		return ErrNoIdentity
-	default:
-		return ErrSignInUnavailable
-	}
-}
-
 func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, error) {
 	membership, found, err := m.People.Membership(ctx, email)
 	if err != nil {
@@ -103,7 +88,7 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	if !found || membership.RefreshToken == "" {
 		return 0, ErrNoIdentity
 	}
-	if m.fresh(membership) {
+	if ConfirmationStands(membership) {
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
 	if !m.Rule.CanRefresh(membership.Subject) {
@@ -140,6 +125,6 @@ func (m *Membership) end(ctx context.Context, email, subject, reason string) err
 	return err
 }
 
-func (m *Membership) fresh(membership auth.PersonMembership) bool {
+func ConfirmationStands(membership auth.PersonMembership) bool {
 	return membership.Confirmed && membership.ConfirmedAge < MembershipMaxAge
 }
