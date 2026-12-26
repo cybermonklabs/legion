@@ -93,7 +93,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			}
 			if tc.merged {
 				recordPullRequest(t, h, record.PullRequestOpen)
-				takeTheMerge(t, h, engine, key, 42, retroStepStartedAt.Add(30*time.Minute))
+				takeTheMerge(t, h, engine, key, "a", 42, retroStepStartedAt.Add(30*time.Minute))
 				assertIssuePhase(t, h, phase.Verifying)
 				if retro := runRetroRow(t, h, key, run); !retro.Open() {
 					t.Fatalf("the record of %s run %d after its merge = %+v, want the retro beside the merge still open: this case proves nothing", key, run, retro)
