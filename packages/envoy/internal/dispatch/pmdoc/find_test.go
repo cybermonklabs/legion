@@ -47,6 +47,29 @@ func TestFindQuoteDisambiguatesByOccurrenceAndNearest(t *testing.T) {
 	}
 }
 
+func TestBlockQuoteRangeUsesTheBlockAndUTF16Offsets(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse("ledger\n\n📒 ledger\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Children[0].Attrs.BlockID = Some("first")
+	doc.Children[1].Attrs.BlockID = Some("second")
+	valid, err := ValidateDocument(doc, "test block quote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := valid.BlockQuoteRange("second", 3, 9, "ledger"); err != nil || got != (Range{From: 12, To: 18}) {
+		t.Fatalf("second block's ledger = %v, %v, want {12 18}", got, err)
+	}
+	if _, err := valid.BlockQuoteRange("second", 2, 8, "ledger"); !errors.Is(err, ErrTargetNotFound) {
+		t.Fatalf("a quote at different offsets returned %v", err)
+	}
+	if _, err := valid.BlockQuoteRange("removed", 0, 6, "ledger"); !errors.Is(err, ErrTargetNotFound) {
+		t.Fatalf("a quote in a missing block returned %v", err)
+	}
+}
+
 func TestFindQuoteStripsInlineMarkdownFromQuote(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

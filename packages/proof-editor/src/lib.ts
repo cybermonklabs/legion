@@ -306,6 +306,7 @@ export interface CreateProofEditorOptions {
   undo?: "shared" | "local";
   onMarkAction?: (action: MarkAction) => void | Promise<void>;
   onDefine?: () => void;
+  onQuoteReply?: (view: EditorView, selection: Range) => void;
   onMarkClick?: (markId: string) => void;
   onMarkHover?: (markId: string | null) => void;
   heatMapMode?: HeatMapMode;
@@ -577,6 +578,7 @@ async function theConstruction(
         by: opts.user.name,
         onMarkAction: opts.onMarkAction,
         onDefine: opts.onDefine,
+        onQuoteReply: opts.onQuoteReply,
       })
     );
 
