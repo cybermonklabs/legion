@@ -24,6 +24,9 @@ older=${1:?usage: controls.sh <older> <newer> <program dir> <variant>}
 newer=${2:?usage: controls.sh <older> <newer> <program dir> <variant>}
 program=${3:?usage: controls.sh <older> <newer> <program dir> <variant>}
 variant=${4:-plain}
+# The fifth argument names one control to run by itself (c1 to c5). A --script Job gives the pod
+# its arguments and not this caller's environment, so the choice is an argument, not a variable.
+SF_ONLY=${5:-${SF_ONLY:-}}
 
 D=${SF_CONTROLS_OUT:-${TMPDIR:-/tmp}/storedfresh-controls}
 mkdir -p "$D" || { echo "FATAL: cannot make $D; give SF_CONTROLS_OUT a directory this user can write" >&2; exit 70; }

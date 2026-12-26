@@ -323,14 +323,25 @@ if ((${#pending[@]} == 0)); then
 fi
 
 running=0
+started=()
 for row in "${pending[@]}"; do
 	dir=${row%%$'\t'*}
 	variant=${row#*$'\t'}
 	one_program "$dir" "$variant" &
+	started+=($!)
 	running=$((running + 1))
-	if ((running % JOBS == 0)); then wait; fi
+	# `wait` with no name waits for every job of the shell, and bash 5.1 and later count the
+	# process substitution of this script's own log among them: the tee of
+	# `exec > >(tee -a ...)` reads until its pipe closes, which happens when this script ends,
+	# so a bare `wait` here never returns. Six Jobs of this check sat in that wait for hours at
+	# about 25 millicores, and three runs of it on the session's own machine sat there for four.
+	# Naming the programs' own jobs waits for them and for nothing else.
+	if ((running % JOBS == 0)); then
+		wait "${started[@]}" 2>/dev/null
+		started=()
+	fi
 done
-wait
+((${#started[@]} == 0)) || wait "${started[@]}" 2>/dev/null
 
 failed=0
 for row in "${pending[@]}"; do
