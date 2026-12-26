@@ -25,7 +25,10 @@ jobs:
   ci:
     # GitHub evaluates a name only when the job runs; a skipped draft must not post a passing `ci`.
     name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}
-    if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft
+    if: >-
+      github.event_name == 'push'
+      || github.event_name == 'pull_request'
+      && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
@@ -357,14 +360,18 @@ jobs:
           printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
 
       - name: Install the proposed Go release for the build
-        if: github.event_name == 'pull_request' && env.LEGION_BUILD_GO_VERSION != ''
+        if: >-
+          github.event_name == 'pull_request'
+          && env.LEGION_BUILD_GO_VERSION != ''
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.LEGION_BUILD_GO_VERSION }}
           cache: false
 
       - name: Export the Go release used by the build
-        if: github.event_name == 'pull_request' && env.LEGION_BUILD_GO_VERSION != ''
+        if: >-
+          github.event_name == 'pull_request'
+          && env.LEGION_BUILD_GO_VERSION != ''
         run: |
           set -euo pipefail
           unset GOROOT
@@ -443,7 +450,11 @@ jobs:
           if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
 
       - name: Stop isolated test Docker
-        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        if: >-
+          always()
+          && (steps.test-docker.outcome == 'success'
+          || steps.test-docker.outcome == 'failure'
+          || steps.test-docker.outcome == 'cancelled')
         run: bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
