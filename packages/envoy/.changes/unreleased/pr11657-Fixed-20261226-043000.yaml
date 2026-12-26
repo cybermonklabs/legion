@@ -28,6 +28,9 @@ body: |-
   predicate before the scoped-query union on both API versions.
   The first-word timing proof waits for its rewrite's deferred run record before checking
   the record's count and timings.
+  Document-scope checks use independent database worlds without overlapping a world's
+  visibility mutations. The node-read advice check runs alone while retaining the production
+  advice deadline.
 time: 2026-12-26T04:30:00Z
 custom:
   Issue: pr11657

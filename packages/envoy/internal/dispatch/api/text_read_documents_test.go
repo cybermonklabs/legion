@@ -54,13 +54,34 @@ var scopedReaders = []scopedReader{{login: "alice", actor: privateNodeAuthor()},
 // comment names no document at all. Last, on an issue whose spec is reserved for its author, the
 // open questions of the decisions read name that spec to its author and null to bob
 // (requireReservedSpecOpenQuestions).
+//
+//nolint:paralleltest // two independent live-server worlds can settle their document rooms at once, beyond one test connection slot.
 func TestEachTextReadNamesItsDocument(t *testing.T) {
-	t.Parallel()
 	reads := scopedReadInventory()
 	requireScopedReadCoverage(t, reads)
 	t.Run("each display tree of a read's answer schema has a case, a holder or a reason", func(t *testing.T) {
 		requireScopedTreeCoverage(t, reads)
 	})
+	const worlds = 2
+	t.Run("worlds", func(t *testing.T) {
+		var running sync.WaitGroup
+		for first := range worlds {
+			running.Go(func() {
+				t.Run(fmt.Sprintf("world %d of %d", first+1, worlds), func(t *testing.T) {
+					requireScopedDocumentWorld(t, reads, first, worlds)
+				})
+			})
+		}
+		running.Wait()
+	})
+}
+
+func requireScopedDocumentWorld(t *testing.T, inventory []scopedRead, first, worlds int) {
+	t.Helper()
+	reads := make([]scopedRead, 0, (len(inventory)+worlds-1)/worlds)
+	for index := first; index < len(inventory); index += worlds {
+		reads = append(reads, inventory[index])
+	}
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	f := seedScopedReads(t, rig.handler, rig.database)
 	requireScopedReadKinds(t, f, reads)
@@ -125,15 +146,21 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 		for _, route := range []string{
 			"/api/v1/issues/{key}/comments", "/api/v2/issues/{key}/comments", "/api/v1/issues/{key}/events", "/api/v2/issues/{key}/events",
 		} {
-			index := slices.IndexFunc(reads, func(read scopedRead) bool { return read.route == route && read.form == "" })
+			index := slices.IndexFunc(inventory, func(read scopedRead) bool { return read.route == route && read.form == "" })
 			if index < 0 {
 				t.Fatalf("the inventory holds no plain read of %s", route)
 			}
-			t.Run(reads[index].name(), func(t *testing.T) {
-				scopes.requireChangeInsideARead(t, gated, gatedServed, reads[index])
+			if index%worlds != first {
+				continue
+			}
+			t.Run(inventory[index].name(), func(t *testing.T) {
+				scopes.requireChangeInsideARead(t, gated, gatedServed, inventory[index])
 			})
 		}
 	})
+	if first != 0 {
+		return
+	}
 	t.Run("the live frame of a new comment names no document", func(t *testing.T) {
 		requireLiveFrameNamesNoDocument(t, rig, f)
 	})
