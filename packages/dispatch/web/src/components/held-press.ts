@@ -21,14 +21,14 @@ export function armHeldClick(event: MouseEvent<HTMLElement>): void {
 
 export function heldPress(
   held: boolean,
-  press: () => void
+  press: (control?: HTMLElement) => void
 ): { "aria-disabled": true | undefined; onClick: (event: MouseEvent<HTMLElement>) => void } {
   return {
     "aria-disabled": held || undefined,
     onClick: (event) => {
       if (held) return;
       armHeldClick(event);
-      press();
+      press(event.currentTarget);
     },
   };
 }
