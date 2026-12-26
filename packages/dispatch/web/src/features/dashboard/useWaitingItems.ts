@@ -230,6 +230,7 @@ export interface WaitingView {
 }
 
 export function useWaitingItems(issueKey: string, fullIssue = false): WaitingView {
+  const queryClient = useQueryClient();
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
   const issue = useQuery({ ...issueQuery(issueKey, fullIssue), ...EVENT_FRESH }).data;
@@ -242,7 +243,6 @@ export function useWaitingItems(issueKey: string, fullIssue = false): WaitingVie
   const changes = useQueries({
     combine: everyDocumentsChanges,
     queries: changeDocuments.map((artifact) => ({
-  const queryClient = useQueryClient();
       ...decisionChangesQuery(issueKey, artifact),
       ...EVENT_FRESH,
     })),
