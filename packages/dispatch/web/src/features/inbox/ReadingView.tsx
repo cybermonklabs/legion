@@ -11,12 +11,16 @@ export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
 export const PANE_CONTENT_SELECTOR = "[data-inbox-pane-content]";
 
 export type ReadingViewTarget =
+  | { readonly kind: "answer" }
   | { readonly kind: "copy-ref" }
   | { readonly kind: "option"; readonly index: number }
+  | { readonly kind: "reply" }
   | { readonly kind: "scroller" }
   | { readonly kind: "snooze" };
 
 export const READING_VIEW_SCROLLER: ReadingViewTarget = { kind: "scroller" };
+
+export const INBOX_REPLY_BOX = "[data-inbox-thread-body] textarea";
 
 type Landing = { readonly focus: HTMLElement } | { readonly press: HTMLElement };
 
@@ -26,6 +30,16 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
     return element === null ? null : { focus: element };
   };
   switch (target.kind) {
+    case "answer": {
+      const field = view.querySelector<HTMLElement>(
+        `[data-ask-card="${CSS.escape(askId)}"] [data-ask-answer]`
+      );
+      return field === null ? null : { focus: field };
+    }
+    case "reply": {
+      const field = view.querySelector<HTMLElement>(INBOX_REPLY_BOX);
+      return field === null ? null : { focus: field };
+    }
     case "scroller":
       return scroller();
     case "snooze": {

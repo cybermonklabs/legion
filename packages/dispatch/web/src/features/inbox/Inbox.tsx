@@ -247,6 +247,7 @@ import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
 import {
+  INBOX_REPLY_BOX,
   PANE_SCROLLER_SELECTOR,
   type ReadingViewTarget,
   useReadingViewLanding,
@@ -3164,15 +3165,17 @@ function InboxBody({
   // The card's own `1`–`9` and Enter, which act on the card the reading column or the focused
   // row shows. Below 1280 px with no row open the list's own `1`–`9` and Enter open the focused
   // row instead (`open-option`, `open-row`), so these stand down there.
+  const answerKeys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] as const;
+  const optionIndex = (key: string): number => (key === "0" ? 9 : Number(key) - 1);
   const cardLead: KeyBinding[] = [
     {
       effect: "moves nothing",
       id: "option",
-      keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+      keys: answerKeys,
       label: "Pick an option",
       run: (event) => {
         const options = cardHand()?.querySelectorAll<HTMLElement>("[data-ask-option]");
-        options?.[Number(event.key) - 1]?.click();
+        options?.[optionIndex(event.key)]?.click();
       },
       when: () => mode !== "list" && cardHand()?.querySelector("[data-ask-option]") != null,
     },
@@ -3303,7 +3306,12 @@ function InboxBody({
       id: "open-row",
       keys: "Enter",
       label: "Open the focused row",
-      run: (event) => openFocused(undefined, event),
+      run: (event) => {
+        const row = handRow();
+        const target: ReadingViewTarget | undefined =
+          row?.kind === "ask" && row.ask.kind !== "approval" ? { kind: "answer" } : undefined;
+        openFocused(target, event);
+      },
       when: () => mode === "list" && focusedRow() !== null,
     },
     {
@@ -3312,14 +3320,26 @@ function InboxBody({
       // reader.
       effect: "moves the reader",
       id: "open-option",
-      keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
-      label: `Select option 1–9 of the ${acted} ask`,
+      keys: answerKeys,
+      label: `Pick an option of the ${acted} ask`,
       run: (event) => {
         if (focusedAskWithOptions() !== undefined) {
-          openFocused({ index: Number(event.key) - 1, kind: "option" }, event);
+          openFocused({ index: optionIndex(event.key), kind: "option" }, event);
         }
       },
       when: () => mode === "list" && focusedAskWithOptions() !== undefined,
+    },
+    {
+      effect: "moves the reader",
+      id: "reply",
+      keys: "r",
+      label: "Put the cursor in the thread's reply box",
+      run: (event) => {
+        if (mode === "list") openFocused({ kind: "reply" }, event);
+        else inHand(INBOX_REPLY_BOX)?.focus();
+      },
+      when: () =>
+        handRow()?.kind === "thread" && (mode === "list" || inHand(INBOX_REPLY_BOX) !== null),
     },
     {
       effect: "moves the reader",

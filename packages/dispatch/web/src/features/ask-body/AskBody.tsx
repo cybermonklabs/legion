@@ -227,6 +227,12 @@ export function AskBody({
   const askBackRefusedRef = useRef<(() => void) | undefined>(undefined);
   const answerPress = usePressCapture();
   const focusReasonOnShow = useRef(false);
+  const focusOtherOnPick = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusOtherOnPick.current) return;
+    focusOtherOnPick.current = false;
+    if (otherSelected) answerFieldRef.current?.textarea()?.focus();
+  });
   useEffect(() => {
     if (reasonRequired === reasonFieldShownBefore.current) return;
     reasonFieldShownBefore.current = reasonRequired;
@@ -637,9 +643,13 @@ export function AskBody({
             <AskChoiceRow
               checked={otherSelected}
               held={refusing}
+              hotkey
               multiple={displayedAsk.multiple}
               name={`ask-${displayedAsk.id}`}
-              onChange={toggleOther}
+              onChange={() => {
+                focusOtherOnPick.current = !displayedAsk.multiple || !otherSelected;
+                toggleOther();
+              }}
               option={{ label: ASK_FORM_WORDS.other }}
               palette={palette}
               renderText={renderText}
