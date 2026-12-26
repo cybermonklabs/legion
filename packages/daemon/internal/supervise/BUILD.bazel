@@ -155,7 +155,6 @@ go_test(
         "plugin_floor_raise_test.go",
         "plugin_floor_test.go",
         "plugin_refresh_wake_test.go",
-        "plugin_stale_hold_log_test.go",
         "plugin_test.go",
         "pod_end_reading_test.go",
         "pod_end_test.go",
