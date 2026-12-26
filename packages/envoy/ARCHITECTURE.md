@@ -69,7 +69,7 @@ The three share one module, which pins their dependency versions, and one image;
   A loop that reads the event log up to its safe horizon and leaves an event above it unread reads again on a short timer that doubles up to a bound (the Legion facts consumer's `horizonRetry`, the keyword fill's `rereadFirst`): the event write that holds the horizon back can roll back, and Postgres sends a transaction's notifications only when it commits, so a rollback wakes no loop.
   A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`api.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows, the answer runs past their deadline and the deliveries a dead process left owed.
 
-- A check's `ci_check` cannot name a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`).
+- A check's `ci_check` cannot name `merge-bot` or `merge-window` (`INVALID_CI_CHECK`).
   An agent result for an individual CI job requires verified absence at the tested repository and commit: no runs or only skipped runs.
   Dispatch treats the whole-suite job `ci` as absent for individual checks even when it ran, but still requires a verified CI record at that repository and commit.
   A map entry cannot give `ci` authority over an individual check.
@@ -82,7 +82,6 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself; it does not delete them, because deleting a consumer of interest-retention `ENVOY_NOTIFICATIONS` can remove its unread messages.
-  In the legacy notification-stream path, it can add a missing receipt filter without replacing the durable or resetting its position.
   Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub an object named by an unapplied receipt only after its raw copy is proved lost and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
   A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
   `check.state_changed` carries that failure as evidence without making it the check's verdict.

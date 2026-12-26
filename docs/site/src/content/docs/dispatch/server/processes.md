@@ -243,7 +243,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   a consumer that does not know the member would act on the message without it.
   A member or a kind is removed only after no running build reads it.
   A new envelope `source`, `urgency` or `expects_reply` value is reader-first:
-  the listener's durable delivery path drops an envelope that holds a value it does not know (`cmd/listener/delivery.go`, `listenerDeliveryHandler`; `Envelope.Validate` in `listenerwire/envelope_generated.go`), while the session relay forwards a stored message's bytes unchanged unless edge or private-project projection replaces them, and a role lane's copy keeps each value its envelope's fields can hold and leaves out an `expects_reply` word it does not know (`cmd/listener/role_frame.go`, `roleFrame.envelope`), so the session's own reader judges the value.
+  the listener's durable delivery path drops an envelope that holds a value it does not know (`cmd/listener/delivery.go`, `listenerDeliveryHandler`; `Envelope.Validate` in `listenerwire/envelope_generated.go`), while the session relay forwards a stored message's bytes unchanged unless edge or private-project projection, or the resolution of a GitHub CI copy reference, replaces them, and a role lane's copy keeps each value its envelope's fields can hold and leaves out an `expects_reply` word it does not know (`cmd/listener/role_frame.go`, `roleFrame.envelope`), so the session's own reader judges the value.
 
 - **Settings.**
   A loop interval may change: a periodic loop records its passes per lease and period (`duty_passes`, the row `<lease>/<period_ns>`;

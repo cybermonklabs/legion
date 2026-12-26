@@ -379,7 +379,7 @@ An isolated test can set `GITHUB_API_URL` and `GIT_FACTS_GIT_BASE` to its own en
 ## The edge listener's deployment
 
 The edge listener is the listener that `ENVOY_EDGE_PROJECTS` sets, which an outside person's agents reach Envoy through.
-The header of `cmd/listener/project_scope.go` holds its rules and names the function that holds each one.
+`cmd/listener/project_scope.go` defines its admission rules and startup checks.
 `cmd/listener/edge_frames.go` holds the frame rules, and `cmd/listener/edge_forwarded.go` reads the caller's address, as it does on every listener for a peer in `ENVOY_TRUSTED_PROXY_RANGES` (`deploy/README.md`).
 `readyzHandler` (`cmd/listener/starting_gate.go`) serves `/readyz`.
 `proofReleasingWriter` (`cmd/listener/brokerauth.go`) handles the DPoP proof a `503` gives back.

@@ -1019,7 +1019,7 @@ It leaves the candidate out in these cases:
 ## Operator checks
 
 `merge-bot-check --help` lists its subcommands.
-Each subcommand's `--help` gives its inputs, evidence, refusal rules and exit statuses.
+Each subcommand's `--help` gives its inputs, evidence and exit statuses.
 The verdict-producing checks take `--from-file` to read recorded JSON and `--record` to retain collected evidence, including an unsuccessful check.
 
 - `required-set` checks that ruleset 12331919 requires the pull-request job `ci` from GitHub
