@@ -44,6 +44,7 @@ exports_files(
     [
         "cli.py",
         "collect.sh",
+        "executables.sh",
     ],
     visibility = ["//visibility:public"],
 )
@@ -90,6 +91,7 @@ tool_harness_test(
     src = "collect.test.sh",
     data = [
         "collect.sh",
+        "executables.sh",
         "unreported-cases.tsv",
         "//bazel:bazel_patterns.py",
         "//bazel/casecap:graph.py",

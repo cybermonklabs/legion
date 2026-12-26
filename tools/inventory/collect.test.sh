@@ -19,6 +19,7 @@ export STUB_CLI_LOG=$work/cli.log
 mkdir -p "$root/tools/inventory" "$root/bazel/casecap" "$stubs" "$STUB_BIN"
 
 cp "$script_dir/collect.sh" "$root/tools/inventory/collect.sh"
+cp "$script_dir/executables.sh" "$root/tools/inventory/executables.sh"
 cp "$source_root/bazel/bazel_patterns.py" "$root/bazel/bazel_patterns.py"
 cp "$source_root/bazel/casecap/graph.py" "$root/bazel/casecap/graph.py"
 git -C "$root" init -q
@@ -78,11 +79,17 @@ case $command in
   build) ;;
   cquery)
     # The configured graph's answer: one `<label>\t<file Bazel runs>` a line, which for these
-    # rules is the target's own path. The fault `cquery-fails` answers as a refused query does.
+    # rules is the target's own path. The fault `cquery-fails` answers as a refused query does,
+    # and `cquery-batch-fails` refuses every batch that holds //demo:beta_test, as Bazel refuses
+    # a batch it runs out of heap on: the gatherer must split the batch and keep the rest.
     [ "$STUB_FAULT" != cquery-fails ] || { echo "stub bazel: the cquery is refused" >&2; exit 2; }
     for argument in "$@"; do
       case $argument in
         --query_file=*)
+          if [ "$STUB_FAULT" = cquery-batch-fails ] && grep -q beta_test "${argument#*=}"; then
+            echo "stub bazel: java.lang.OutOfMemoryError: Java heap space" >&2
+            exit 33
+          fi
           python3 - "${argument#*=}" <<'PY'
 import re
 import sys
@@ -356,6 +363,8 @@ check "complete: the plan reads the file Bazel runs for each target" \
   "$(contains "$cli_log" "plan .*--executables $out/executables.tsv")"
 check "complete: the configured graph is asked with the flags of the run" \
   "$(contains "$log" 'cquery --config=ci --nocache_test_results --test_arg=-test.v --output=starlark')"
+check "complete: a batch nothing refuses is asked once" \
+  "$(is "$(grep -c '^cquery ' "$STUB_BAZEL_LOG")" 1)"
 check "complete: the inventory reads every gathered file" \
   "$(contains "$cli_log" "build .*--census $out/census.jsonl.*--lists $out/lists")"
 check "complete: the inventory reads the hand-written list" \
@@ -401,10 +410,25 @@ check "listing-fails: the inventory is still built" \
 collect cquery-fails 2 //demo:alpha_test //demo:beta_test
 check "cquery-fails: the refused query is named" \
   "$(contains "$(cat "$work/out-cquery-fails/unknown.txt")" 'bazel cquery of the test executables failed')"
+check "cquery-fails: each target of the refused query is named" \
+  "$(is "$(grep -c 'bazel cquery of //demo:.*exited 2' "$work/out-cquery-fails/unknown.txt")" 2)"
 check "cquery-fails: the plan is given no answer of the configured graph" \
   "$(is "$(grep -c '^plan ' "$STUB_CLI_LOG") $(grep -c '^plan .*--executables' "$STUB_CLI_LOG" || true)" '1 0')"
 check "cquery-fails: no empty answer is left behind" \
   "$(test ! -e "$work/out-cquery-fails/executables.tsv" && echo true || echo false)"
+
+# A batch Bazel refuses is split and asked again, down to one target. The answered targets keep
+# their answer and the refused one is UNKNOWN and named: a gather that lost the whole batch, or
+# one that reported the refused target as a target with no file of its own, reads alike otherwise.
+collect cquery-batch-fails 2 //demo:alpha_test //demo:beta_test
+check "cquery-batch-fails: the target the batch was refused for is named" \
+  "$(contains "$(cat "$work/out-cquery-batch-fails/unknown.txt")" '//demo:beta_test exited 33.*nothing names the file Bazel runs for it')"
+check "cquery-batch-fails: the answered target keeps its answer" \
+  "$(is "$(cat "$work/out-cquery-batch-fails/executables.tsv")" "$(printf '//demo:alpha_test\tdemo/alpha_test')")"
+check "cquery-batch-fails: the refused batch is split and each half asked again" \
+  "$(is "$(grep -c '^cquery ' "$STUB_BAZEL_LOG")" 3)"
+check "cquery-batch-fails: the plan still reads the answer the gather holds" \
+  "$(contains "$(cat "$STUB_CLI_LOG")" 'plan .*--executables')"
 
 collect nothing 2 //demo:alpha_test
 check "nothing: the run says it gathered nothing" \

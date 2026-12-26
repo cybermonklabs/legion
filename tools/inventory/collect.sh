@@ -57,7 +57,8 @@ if [[ -n $rules ]]; then
   rules=$(cd "$(dirname "$rules")" && pwd)/$(basename "$rules")
 fi
 
-cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+collector=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+cd "$collector/../.."
 
 bazel=${BAZEL:-bazel}
 if [[ $bazel == */* && $bazel != /* ]]; then
@@ -324,16 +325,23 @@ done
 
 # The one case of a report Bazel writes itself is named after the file Bazel ran. A rule declares
 # that file in its implementation, so no `bazel query` holds it: the configured graph is asked for
-# it here, with the flags of the run it serves, since another configuration can build another file.
+# it here, with the flags of the run it serves, since another configuration can build another
+# file. The query goes in batches that a refusal splits, and each target it leaves unanswered is
+# named in unknown.txt by the gatherer itself.
 executables=$out/executables.tsv
-executable_of='str(target.label) + "\t" + (target.files_to_run.executable.short_path if target.files_to_run and target.files_to_run.executable else "")'
-printf 'set(%s)\n' "${labels[*]}" > "$scratch/executables.query"
-if "$bazel" cquery "${run_flags[@]}" --output=starlark "--starlark:expr=$executable_of" \
-  "--query_file=$scratch/executables.query" > "$executables" 2> "$out/bazel-cquery.log"; then
+executables_args=(--out "$executables" --unknown "$unknown" --log "$out/bazel-cquery.log")
+for flag in "${run_flags[@]}"; do executables_args+=(--flag "$flag"); done
+executables_status=0
+"$collector/executables.sh" "${executables_args[@]}" "${labels[@]}" \
+  >> "$out/bazel-cquery.log" 2>&1 || executables_status=$?
+if (( executables_status != 0 && executables_status != 2 )); then
+  note "tools/inventory/executables.sh exited $executables_status, as $out/bazel-cquery.log says: nothing asked the configured graph for the file Bazel runs"
+fi
+if [[ -s $executables ]]; then
   target_args+=(--executables "$executables")
 else
   rm -f "$executables"
-  note "bazel cquery of the test executables failed, as $out/bazel-cquery.log says: nothing names the file Bazel runs for a target, and each target whose report Bazel writes is UNKNOWN"
+  note "bazel cquery of the test executables failed, as $out/bazel-cquery.log says: it names the file Bazel runs for no target of this run, and each target whose report Bazel writes is UNKNOWN"
 fi
 python3 tools/inventory/cli.py plan --rules "$rules_file" --out "$plan" "${target_args[@]}" || plan_status=$?
 if [[ ! -f $plan ]]; then
