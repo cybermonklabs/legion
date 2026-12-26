@@ -228,13 +228,9 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		return rejectPlan("the plan is inconsistent: " + why)
 	}
 	if len(parts) == 0 {
-		for _, part := range p.Parts {
-			if part.Arch == BuildArchArm && len(t.Settings.ArmJob) == 0 {
-				return t.abandon(ctx, s, push.N, jobs, "the plan has an Arm part, and the deployment gives no Arm Job")
-			}
-		}
-		for _, part := range p.Parts {
-			job := &preparedBuildJob{}
+		prepared := make([]preparedBuildJob, len(p.Parts))
+		for i, part := range p.Parts {
+			job := &prepared[i]
 			job.req = buildJobRequest{Role: BuildRolePart, Part: part.Part, Parts: len(p.Parts), Arch: part.Arch, PlanJob: plan.name,
 				Ref: push.Ref, TargetsSHA256: p.TargetsSHA256, Labels: part.Targets}
 			if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
@@ -245,7 +241,9 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 				return rejectPlan(fmt.Sprintf("part %d (%s) cannot be rendered; affected tests %q: %v",
 					part.Part, part.Arch, buildPartTests(part, inventory), err))
 			}
-			if err := t.launch(ctx, s, push.N, job, now); err != nil {
+		}
+		for i := range prepared {
+			if err := t.launch(ctx, s, push.N, &prepared[i], now); err != nil {
 				return BuildRead{}, err
 			}
 		}
