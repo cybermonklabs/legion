@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -46,7 +47,7 @@ func (g *pastResultsGitHub) serve(mux *http.ServeMux) http.HandlerFunc {
 	}
 }
 
-func newPastResultsRig(t *testing.T) (http.Handler, *pastResultsGitHub, *server) {
+func newPastResultsRig(t *testing.T) (*brokerTokenRig, *pastResultsGitHub) {
 	t.Helper()
 	pemText := fixtureAppPEM(t)
 	github := &pastResultsGitHub{t: t}
@@ -81,12 +82,12 @@ func newPastResultsRig(t *testing.T) (http.Handler, *pastResultsGitHub, *server)
 		fmt.Fprint(w, `{"status":"behind"}`)
 	})
 	github.record = newCIRecordRig(t)
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+	rig := newBrokerTokenRigOn(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.serve(mux)}),
 		ciRecord:      github.record,
 	})
-	return handler, github, served
+	return rig, github
 }
 
 const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\n" +
@@ -98,11 +99,13 @@ const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" ne
 
 func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	t.Parallel()
-	handler, github, served := newPastResultsRig(t)
-	database := served.deps.Store
+	rig, github := newPastResultsRig(t)
+	handler, database, served := rig.handler, rig.database, rig.served
 	issue := issueInRepository(t, handler, "RPST", "acme/widgets", "Results read at a cut")
 	uploaded := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-		pastResultsChecks+"\n"+ciCheckBlock("c1", ciCheckKept)+"\n"+ciCheckBlock("c2", `negative_control="Make the fixture fail." ci_check="runme"`))
+		pastResultsChecks+"\n"+ciCheckBlock("c1", ciCheckKept)+"\n"+ciCheckBlock("c2", `negative_control="Make the fixture fail." ci_check="runme"`)+
+			"\n"+ciCheckBlock("c3", `negative_control="Make the fixture fail." ci_check="runme-no-role"`)+
+			"\n"+ciCheckBlock("c4", `negative_control="Make the fixture fail." ci_check="runme-acceptance"`))
 	for _, result := range []struct{ check, commit string }{{"k1", newHeadCommit}, {"k2", mergeCommit}} {
 		if recorded := recordResult(t, handler, issue.Key, resultBody(result.check, "pass", result.commit, nil)); recorded.Code != http.StatusCreated {
 			t.Fatalf("record a result of %s: status=%d body=%s", result.check, recorded.Code, recorded.Body.String())
@@ -130,6 +133,28 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	`, fallbackID).Scan(&storedAbsent, &storedRole, &storedRepo); err != nil || !storedAbsent || storedRole != "reviewer" || storedRepo != "acme/widgets" {
 		t.Fatalf("stored absent-job result: ci_absent=%t role=%q repo=%q err=%v", storedAbsent, storedRole, storedRepo, err)
 	}
+	type resultOnlyRole struct{ id, role string }
+	resultOnly := map[string]resultOnlyRole{}
+	for _, row := range []struct{ check, role string }{{"c3", ""}, {"c4", workflowstore.RoleAcceptance}} {
+		session := "ses-" + row.check
+		if row.role != "" {
+			holdRole(t, handler, issue.Key, row.role, session)
+		}
+		body := resultBody(row.check, "pass", headCommit, map[string]any{"actor": map[string]any{"kind": "session", "id": session}})
+		delete(body, "role")
+		recorded := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", body)
+		if recorded.Code != http.StatusCreated {
+			t.Fatalf("record the absent-job result of %s held by %q: status=%d body=%s", row.check, row.role, recorded.Code, recorded.Body.String())
+		}
+		id := decodeBody[recordedResult](t, recorded).Result.ID
+		if err := database.Pool.QueryRow(t.Context(), `
+			select ci_absent, role, commit_repo from check_results where id = $1::uuid
+		`, id).Scan(&storedAbsent, &storedRole, &storedRepo); err != nil || !storedAbsent || storedRole != row.role || storedRepo != "acme/widgets" {
+			t.Fatalf("stored absent-job result of %s: ci_absent=%t role=%q repo=%q err=%v, want the stored role %q",
+				row.check, storedAbsent, storedRole, storedRepo, err, row.role)
+		}
+		resultOnly[row.check] = resultOnlyRole{id: id, role: row.role}
+	}
 	beforeCutLoaded, err := loadCheckResults(t.Context(), database.Pool, uploaded.Artifact.ID)
 	if err != nil {
 		t.Fatalf("load check results before the cut: %v", err)
@@ -137,12 +162,20 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	if got := beforeCutLoaded["c2"]; len(got) != 1 || got[0].ID != fallbackID || got[0].NotCounted != "" {
 		t.Fatalf("c2 before the cut: %+v, want one counted reviewer fallback %s", got, fallbackID)
 	}
+	for check, wanted := range resultOnly {
+		if got := beforeCutLoaded[check]; len(got) != 1 || got[0].ID != wanted.id || got[0].NotCounted != notCIResultRole {
+			t.Fatalf("%s before the cut: %+v, want %s refused by its stored role %q", check, got, wanted.id, notCIResultRole)
+		}
+	}
 	cut := settledResultsCut(t, database, served)
 	putPlanRecordOK(t, handler, issue.Key, uuid.NewString(), map[string]any{
 		"actor": daemonSessionOf("RPST"), "generation": 2, "source": "default",
 		"tasks": []map[string]any{{"id": "default", "steps": []string{"implementer", "tester", "reviewer"}}},
 	})
 	settleServed(t, served)
+	caller := newBrokerCaller(t)
+	const token = "past-results-cut"
+	sayCutToken(t, rig, caller, token, cut)
 	results := "/api/v1/issues/" + issue.Key + "/results"
 	read := func(target string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -181,8 +214,8 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the read at the cut: %v", err)
 	}
-	if len(answer.Checks) != 4 {
-		t.Fatalf("the read at the cut holds %d checks, want k1, k2, c1 and c2: %s", len(answer.Checks), response.Body.String())
+	if len(answer.Checks) != 6 {
+		t.Fatalf("the read at the cut holds %d checks, want k1, k2, c1, c2, c3 and c4: %s", len(answer.Checks), response.Body.String())
 	}
 	for _, check := range answer.Checks {
 		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256", "repo"} {
@@ -209,7 +242,22 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 					t.Errorf("absent-job result of check c2 gives not_counted %v at the cut, want it left out (post-cut plan must not qualify past-time results)", value)
 				}
 			}
+			if wanted, held := resultOnly[fmt.Sprint(check["block_id"])]; held {
+				if result["id"] != wanted.id || result["role"] != wanted.role {
+					t.Errorf("%v result at the cut = %v, want id %s role %q", check["block_id"], result, wanted.id, wanted.role)
+				}
+				if value, given := result["not_counted"]; !given || value != notCIResultRole {
+					t.Errorf("absent-job result of check %v gives not_counted %v (present=%t), want stored-role refusal %q", check["block_id"], value, given, notCIResultRole)
+				}
+			}
 		}
+	}
+	explicit := asOfAnswer{status: response.Code, header: response.Header().Clone(), body: response.Body.Bytes()}
+	tokenResponse := rig.serve(caller.presenting(t, http.MethodGet, results, token, nil))
+	if difference := cutTokenAnswerDifference(explicit, asOfAnswer{
+		status: tokenResponse.Code, header: tokenResponse.Header(), body: tokenResponse.Body.Bytes(),
+	}); difference != "" {
+		t.Errorf("the broker-token results read differs from the explicit cut: %s", difference)
 	}
 	if rows := storedRowContents(t, database); rows != beforeRows {
 		t.Errorf("the read at the cut changed the stored rows of pull_request_heads, branch_commits or events:\nbefore:\n%s\nafter:\n%s", beforeRows, rows)
@@ -254,6 +302,12 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		afterSupersession.Header().Get(contracts.DispatchAsOfAbsentHeader) != response.Header().Get(contracts.DispatchAsOfAbsentHeader) {
 		t.Errorf("post-cut supersession changed the cut answer: status=%d body=%s, want status=%d body=%s",
 			afterSupersession.Code, afterSupersession.Body.String(), response.Code, response.Body.String())
+	}
+	tokenAfterSupersession := rig.serve(caller.presenting(t, http.MethodGet, results, token, nil))
+	if difference := cutTokenAnswerDifference(explicit, asOfAnswer{
+		status: tokenAfterSupersession.Code, header: tokenAfterSupersession.Header(), body: tokenAfterSupersession.Body.Bytes(),
+	}); difference != "" {
+		t.Errorf("post-cut supersession changed the broker-token cut answer: %s", difference)
 	}
 
 }

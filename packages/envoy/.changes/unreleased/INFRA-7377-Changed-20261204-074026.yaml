@@ -28,6 +28,9 @@ body: |-
   `store.Pool`. A server process opens at most 138 connections to Postgres,
   summed in `cmd/dispatch` (`connectionsPerProcess`), which a test holds equal to
   `testlimits.ConnectionsPerProcess`.
+  A historical results read keeps the recorded results but leaves out `not_counted` where
+  qualification depends on the current deploy or workflow, without reading current workflow
+  state. An absent-job result with an empty or acceptance role keeps its role-only reason.
 time: 2026-12-04T07:40:26Z
 custom:
   Issue: INFRA-7377

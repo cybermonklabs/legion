@@ -382,11 +382,29 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	database := storetest.Open(t)
 	createAsOfProbe(t, database)
 	probe := newRelationProbe()
+	ci := &listenerBridgeFixture{}
+	ci.set(settledBridgeFixture(""), true, nil)
 	rig := newAsOfRigOn(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = probe
 		config.PrepareConn = probe.prepare
-	}), testServerOptions{})
+	}), testServerOptions{ciRecords: ci, stagedCI: true})
 	world := seedAsOfWorld(t, rig.handler, rig.database)
+	setDefaultRepository(t, rig.handler, asOfProject, "acme/widgets")
+	asOfUpload(t, rig.handler, "/api/v1/issues/"+world.parent, "verification.md",
+		twoChecks+"\n"+ciCheckBlock("ci-absent", `negative_control="Make the fixture fail." ci_check="runme"`))
+	writeHead(t, rig.database, "acme/widgets", 70, headCommit, "open", world.parent)
+	recordedResponse := recordResult(t, rig.handler, world.parent, resultBody("ci-absent", "pass", headCommit, map[string]any{"role": "reviewer"}))
+	if recordedResponse.Code != http.StatusCreated {
+		t.Fatalf("record an absent-job reviewer result before the cut: status=%d body=%s", recordedResponse.Code, recordedResponse.Body.String())
+	}
+	resultID := decodeBody[recordedResult](t, recordedResponse).Result.ID
+	var absent bool
+	var role, repo string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select ci_absent, role, commit_repo from check_results where id = $1::uuid
+	`, resultID).Scan(&absent, &role, &repo); err != nil || !absent || role != "reviewer" || repo != "acme/widgets" {
+		t.Fatalf("stored absent-job reviewer result: ci_absent=%t role=%q repo=%q err=%v", absent, role, repo, err)
+	}
 	callers := rig.callers(t)
 	rig.settle(t)
 	cut := rig.cut(t)
@@ -546,6 +564,16 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 					served.missing = read.missing || read.removed
 					if problem := servedAtTheCut(row.route, served, caller, answer); problem != "" {
 						t.Errorf("%s: %s", sent, problem)
+					}
+					if row.route == "GET /api/v1/issues/{key}/results" && answer.status == http.StatusOK {
+						var results issueResults
+						if err := json.Unmarshal(answer.body, &results); err != nil {
+							t.Fatalf("%s: decode the results at the cut: %v", sent, err)
+						}
+						check := checkOf(t, results, "ci-absent")
+						if len(check.Results) != 1 || check.Results[0].ID != resultID || check.Results[0].Role != "reviewer" {
+							t.Errorf("%s: absent-job result at the cut = %+v, want recorded reviewer result %s", sent, check.Results, resultID)
+						}
 					}
 				}
 			}

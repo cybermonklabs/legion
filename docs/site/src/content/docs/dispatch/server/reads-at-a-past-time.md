@@ -72,6 +72,8 @@ Where that newest version stores no markdown, no bytes and no hash, its row name
 The text route, the block routes by slug and `GET /api/v1/issues/{key}/results`, for the issue's Verification document, then refuse the read at that cut as `GET /api/v1/artifacts/{id}/versions/{number}` refuses that version (`bytelessVersionRefusal`): `500 FILE_MISSING`, or `503 FILE_STORE_UNAVAILABLE` where no file store is configured.
 A version that stores the empty markdown reads as the empty document it is.
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
+It keeps each recorded result but omits `not_counted` where qualification depends on the current deploy or on the issue's current workflow steps, selected plan or role holders.
+An absent-job result whose recorded role is empty or `acceptance` still gives its role-only reason for not counting.
 A [search at a cut](/legion/dispatch/server/search/) still stores its record.
 It removes the cut from the context for that write (`asof.WithoutCut`), since the cut decorator refuses writes at a cut.
 The search record stores the cut as its `as_of` filter.
