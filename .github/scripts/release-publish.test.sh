@@ -239,11 +239,13 @@ def test_image_tags():
     [source] = [s["run"] for s in steps if s.get("id") == "source"]
     [publish] = [s["run"] for s in steps if s.get("name") == "Publish only commit-tagged test images"]
     repo, sha, digest = "example/project", "7" * 40, "sha256:" + "8" * 64
+    postgres_digest = "sha256:" + "6" * 64
     index_digest = "sha256:" + hashlib.sha256(b"fixture index").hexdigest()
     root = work / "test-images"
     archives = {
         "worker": [("worker-oci/worker.oci.tar", "index.json")],
         "ci": [("nats-hub-oci/nats-hub.oci.tar", "./index.json")],
+        "postgres-fixture": [("postgres-fixture-oci/postgres-fixture.oci.tar", "./index.json")],
         **{
             image: [(f"{artifact}-{arch}/{archive}-{arch}.oci.tar", "index.json") for arch in ("amd64", "arm64")]
             for image, artifact, archive in (
@@ -254,11 +256,12 @@ def test_image_tags():
             )
         },
     }
-    for entries in archives.values():
+    for image, entries in archives.items():
         for archive, member in entries:
             path = root / "oci" / archive
             path.parent.mkdir(parents=True)
-            index = json.dumps({"manifests": [{"digest": digest}]}).encode()
+            entry_digest = postgres_digest if image == "postgres-fixture" else digest
+            index = json.dumps({"manifests": [{"digest": entry_digest}]}).encode()
             info = tarfile.TarInfo(member)
             info.size = len(index)
             with tarfile.open(path, "w") as image_archive:
@@ -272,6 +275,7 @@ if [ "${0##*/}" = docker ]; then
     'buildx imagetools create --dry-run '*) printf '%s\\n' 'fixture index' ;;
     *'inspect '*'ghcr.io/example/project-worker:test-'*) printf '%s\\n' "$WORKER_DIGEST" ;;
     *'inspect '*'ghcr.io/example/project/ci:test-'*) printf '%s\\n' "$DIGEST" ;;
+    *'inspect '*'ghcr.io/example/project/postgres-fixture:test-'*) printf '%s\\n' "$POSTGRES_DIGEST" ;;
     'buildx imagetools inspect '*) printf '%s\\n' "$INDEX_DIGEST" ;;
   esac
 fi
@@ -280,6 +284,7 @@ fi
     calls, summary, output = (root / name for name in ("calls", "summary", "output"))
     env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
                DIGEST=digest, INDEX_DIGEST=index_digest, WORKER_DIGEST=digest, RUNNER_TEMP=str(root),
+               POSTGRES_DIGEST=postgres_digest,
                GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY=repo,
                BUILD_URL="https://example.com/build/123")
 
@@ -308,7 +313,8 @@ fi
             entries = archives[name]
             image = f"ghcr.io/{repo}{'-' if name == 'worker' else '/'}{name}"
             tag = f"{image}:test-{sha}"
-            stored = index_digest if len(entries) > 1 else digest
+            archived = postgres_digest if name == "postgres-fixture" else digest
+            stored = index_digest if len(entries) > 1 else archived
             if len(entries) > 1:
                 tags.add(tag)
             for archive, _ in entries:
@@ -329,12 +335,58 @@ fi
     for artifact in (amd64, arm64):
         shutil.rmtree(artifact)
     assert_published(archives.keys() - {"loadtest"})
+    postgres = root / "oci" / archives["postgres-fixture"][0][0]
+    postgres.unlink()
+    incomplete = run(publish, RELEASE_SHA=selected)
+    assert incomplete.returncode != 0 and postgres.name in incomplete.stderr, incomplete.stderr
+    postgres.parent.rmdir()
+    assert_published(archives.keys() - {"loadtest", "postgres-fixture"})
     wrong = run(publish, RELEASE_SHA=selected, WORKER_DIGEST="sha256:" + "9" * 64)
     assert wrong.returncode != 0 and f"test-{sha} holds digest" in wrong.stderr, wrong
 
 
 test_image_tags()
-print("PASS: branch image tags name the selected commit, with or without loadtest archives")
+print("PASS: branch image tags name the selected commit, with or without optional image archives")
+
+
+def test_postgres_fixture_source():
+    release = yaml.safe_load((workflows / "release.yaml").read_text())
+    jobs = release["jobs"]
+    job = jobs["postgres_fixture_test"]
+    assert job["if"] == "github.event_name == 'workflow_dispatch'"
+    assert job["needs"] == "image_source"
+    assert job["env"]["RELEASE_SHA"] == "${{ needs.image_source.outputs.commit }}"
+    assert job["permissions"] == {"contents": "read"} and job["cache-mode"] == "read"
+    assert "postgres_fixture_test" not in jobs["infra_publish"]["needs"]
+    steps = job["steps"]
+    [checkout] = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+    [probe] = [s for s in steps if s.get("id") == "postgres_recipe"]
+    [setup] = [s for s in steps if s.get("uses") == "./.github/actions/setup-bazel"]
+    [build] = [s for s in steps if s.get("name") == "Test and archive the PostgreSQL fixture"]
+    [upload] = [s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")]
+    assert checkout["with"] == {"ref": "${{ env.RELEASE_SHA }}", "persist-credentials": False}
+    assert steps.index(checkout) < steps.index(probe) < steps.index(setup) < steps.index(build) < steps.index(upload)
+    for step in (setup, build, upload):
+        assert step["if"] == "steps.postgres_recipe.outputs.present == 'true'"
+        assert not step.get("continue-on-error")
+    assert upload["with"]["name"] == "postgres-fixture-oci"
+    assert upload["with"]["if-no-files-found"] == "error"
+
+    source = work / "postgres-source"
+    recipe = source / "bazel/images/postgres/BUILD.bazel"
+    recipe.parent.mkdir(parents=True)
+    output = work / "postgres-recipe-output"
+    for present in ("false", "true"):
+        if present == "true":
+            recipe.touch()
+        output.unlink(missing_ok=True)
+        subprocess.run(["bash", "-eo", "pipefail", "-c", probe["run"]], cwd=source,
+                       env=dict(os.environ, GITHUB_OUTPUT=str(output)), check=True)
+        assert output.read_text() == f"present={present}\n"
+
+
+test_postgres_fixture_source()
+print("PASS: the selected checkout controls fixture applicability and only dispatch can build its test artifact")
 
 
 def test_loadtest_recipe():

@@ -303,3 +303,7 @@ jobs:
           publish_index "$registry/envoy-merge-window" "$tag" merge-window-image-oci envoy-merge-window
           publish_index "$registry/envoy-intake-receiver" "$tag" intake-receiver-image-oci envoy-intake-receiver
           publish_archive "$registry/ci" "$tag" nats-hub-oci/nats-hub.oci.tar ./index.json
+          # NATS already uses ci:test-<commit>, so the fixture needs its own package.
+          if [[ -e "$RUNNER_TEMP/oci/postgres-fixture-oci" ]]; then
+            publish_archive "$registry/postgres-fixture" "$tag" postgres-fixture-oci/postgres-fixture.oci.tar ./index.json
+          fi

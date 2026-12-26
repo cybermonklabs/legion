@@ -1027,6 +1027,51 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
+  postgres_fixture_test:
+    if: github.event_name == 'workflow_dispatch'
+    needs: image_source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    cache-mode: read
+    permissions:
+      contents: read
+    env:
+      RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
+    steps:
+      - *image_checkout
+      - name: Check the selected commit for the PostgreSQL fixture
+        id: postgres_recipe
+        shell: bash
+        run: |
+          recipe=bazel/images/postgres/BUILD.bazel
+          if [[ -e $recipe || -L $recipe ]]; then
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'present=false' >> "$GITHUB_OUTPUT"
+            echo 'The selected commit predates the PostgreSQL fixture.'
+          fi
+      - uses: ./.github/actions/setup-bazel
+        if: &has_postgres_recipe steps.postgres_recipe.outputs.present == 'true'
+      - name: Test and archive the PostgreSQL fixture
+        if: *has_postgres_recipe
+        shell: bash
+        run: |
+          bazel test --config=ci \
+            //bazel/images/postgres:postgres_image_test \
+            //bazel/images/postgres:postgres_image_arbitrary_user_test \
+            //bazel/images/postgres:postgres_index_test
+          layout="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files //bazel/images/postgres:index)"
+          digest=$(jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))' "$layout/index.json")
+          tar -C "$layout" --dereference --mode=u+w -cf "$RUNNER_TEMP/postgres-fixture.oci.tar" .
+          printf 'PostgreSQL fixture image index: %s\n' "$digest"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: *has_postgres_recipe
+        with:
+          name: postgres-fixture-oci
+          path: ${{ runner.temp }}/postgres-fixture.oci.tar
+          if-no-files-found: error
+      - *image_credential_tripwire
+
   loadtest_image_build:
     if: github.event_name == 'workflow_dispatch'
     needs: image_source
