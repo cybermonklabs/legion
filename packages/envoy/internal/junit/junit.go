@@ -84,6 +84,9 @@ func Parse(raw []byte) ([]Case, error) {
 				if root || kind != suiteElement && kind != suiteListElement {
 					return nil, errors.New("the report must contain one JUnit suite or suite list")
 				}
+				if reportNamespace == xmlURI || reportNamespace == xsiURI {
+					return nil, fmt.Errorf("JUnit report uses reserved namespace %q", reportNamespace)
+				}
 				root = true
 			}
 			switch kind {
@@ -162,48 +165,61 @@ func nextToken(decoder *xml.Decoder) (xml.Token, error) {
 
 func localName(name xml.Name) string { return strings.ToLower(name.Local) }
 
-func xmlMetadata(name xml.Name) bool {
-	if name.Space != xmlURI {
-		return namespaceDeclaration(name)
-	}
-	switch name.Local {
-	case "base", "id", "lang", "space":
-		return true
-	default:
-		return false
-	}
+func junitAttribute(element, attr xml.Name) bool {
+	return !namespaceDeclaration(attr) && (attr.Space == "" || attr.Space == element.Space)
 }
 
-func foreignAttribute(element, attr xml.Name) bool {
-	return attr.Space != "" && attr.Space != element.Space
-}
-
-func unexpectedAttributeNamespace(element, attr xml.Name) error {
-	return fmt.Errorf("unrecognised JUnit <%s> attribute %q in namespace %q", element.Local, attr.Local, attr.Space)
-}
-
-func isOutcomeAttribute(field string) bool {
-	switch field {
-	case "status", "result", "outcome", "state", "executed", "enabled", "disabled", "skipped":
-		return true
-	default:
-		return false
+func rejectNil(element xml.StartElement) error {
+	for _, attr := range element.Attr {
+		if attr.Name != (xml.Name{Space: xsiURI, Local: "nil"}) {
+			continue
+		}
+		switch strings.Trim(attr.Value, " \t\r\n") {
+		case "false", "0":
+			return nil
+		case "true", "1":
+			return fmt.Errorf("JUnit <%s> is nil (xsi:nil=%q)", element.Name.Local, attr.Value)
+		default:
+			return fmt.Errorf("JUnit <%s> has invalid xsi:nil value %q", element.Name.Local, attr.Value)
+		}
 	}
+	return nil
+}
+
+type outcomeAttributeKind uint8
+
+const (
+	unsupportedOutcomeAttribute outcomeAttributeKind = iota
+	statusAttribute
+	resultAttribute
+	suppressionAttribute
+)
+
+var outcomeAttributes = map[string]outcomeAttributeKind{
+	"status":   statusAttribute,
+	"result":   resultAttribute,
+	"disabled": suppressionAttribute,
+	"skipped":  suppressionAttribute,
+	"outcome":  unsupportedOutcomeAttribute,
+	"state":    unsupportedOutcomeAttribute,
+	"executed": unsupportedOutcomeAttribute,
+	"enabled":  unsupportedOutcomeAttribute,
 }
 
 func validateSuiteOutcomes(element xml.StartElement) error {
+	if err := rejectNil(element); err != nil {
+		return err
+	}
 	for _, attr := range element.Attr {
-		if xmlMetadata(attr.Name) {
+		if !junitAttribute(element.Name, attr.Name) {
 			continue
 		}
 		field := localName(attr.Name)
-		if !isOutcomeAttribute(field) {
+		kind, outcome := outcomeAttributes[field]
+		if !outcome {
 			continue
 		}
-		if attr.Name.Space == xmlURI || foreignAttribute(element.Name, attr.Name) {
-			return unexpectedAttributeNamespace(element.Name, attr.Name)
-		}
-		if field != "disabled" && field != "skipped" {
+		if kind != suppressionAttribute {
 			return fmt.Errorf("JUnit <%s> has a testcase outcome attribute %q", element.Name.Local, field)
 		}
 		// Suites use these names for counts. Their values do not apply to individual cases.
@@ -217,20 +233,22 @@ func validateSuiteOutcomes(element xml.StartElement) error {
 // suppression reports whether a supported testcase attribute says the case did
 // not run. An unknown JUnit attribute or outcome value leaves the testcase unreadable.
 func suppression(field, value string) (bool, error) {
-	switch field {
-	case "status", "result", "disabled", "skipped":
-	case "name", "classname", "file", "line", "time", "duration", "timestamp", "group",
-		"assertions", "type_param", "value_param", "note":
-		return false, nil
-	default:
-		return false, fmt.Errorf("unrecognised JUnit testcase attribute %q", field)
+	kind := outcomeAttributes[field]
+	if kind == unsupportedOutcomeAttribute {
+		switch field {
+		case "name", "classname", "file", "line", "time", "duration", "timestamp", "group",
+			"assertions", "type_param", "value_param", "note":
+			return false, nil
+		default:
+			return false, fmt.Errorf("unrecognised JUnit testcase attribute %q", field)
+		}
 	}
 	switch {
-	case field == "status" && value == "run", field == "result" && value == "completed",
-		(field == "disabled" || field == "skipped") && (value == "false" || value == "0"):
+	case kind == statusAttribute && value == "run", kind == resultAttribute && value == "completed",
+		kind == suppressionAttribute && (value == "false" || value == "0"):
 		return false, nil
-	case field == "status" && value == "notrun", field == "result" && (value == "suppressed" || value == "skipped"),
-		(field == "disabled" || field == "skipped") && (value == "true" || value == "1"):
+	case kind == statusAttribute && value == "notrun", kind == resultAttribute && (value == "suppressed" || value == "skipped"),
+		kind == suppressionAttribute && (value == "true" || value == "1"):
 		return true, nil
 	default:
 		return false, fmt.Errorf("unrecognised JUnit outcome %s=%q", field, value)
@@ -238,22 +256,18 @@ func suppression(field, value string) (bool, error) {
 }
 
 func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
+	if err := rejectNil(start); err != nil {
+		return Case{}, err
+	}
 	var c Case
 	var failed, skipped bool
 	seenIdentity := make(map[string]bool, 2)
 	for _, attr := range start.Attr {
-		if xmlMetadata(attr.Name) {
+		if !junitAttribute(start.Name, attr.Name) {
 			continue
 		}
 		name := attr.Name.Local
 		field := localName(attr.Name)
-		foreign := foreignAttribute(start.Name, attr.Name)
-		if foreign || attr.Name.Space == xmlURI {
-			if isOutcomeAttribute(field) || !foreign && (name == "name" || name == "classname") {
-				return Case{}, unexpectedAttributeNamespace(start.Name, attr.Name)
-			}
-			continue
-		}
 		switch name {
 		case "name", "classname":
 			if seenIdentity[name] {
