@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AGENT_INTERRUPT_NO_ANSWER_CAUSES } from "./dispatch-api-constants";
 import { ActorSchema, InboundBySchema } from "./dispatch-api-core";
 
 export const subscriptionRemovedEventPayloadFields = {
@@ -39,7 +40,7 @@ export const RoleUndeliveredEventPayloadSchema = z
 
 export type RoleUndeliveredEventPayload = z.output<typeof RoleUndeliveredEventPayloadSchema>;
 
-export const AgentInterruptNoAnswerCauseSchema = z.enum(["no_responder", "timeout", "unreadable"]);
+export const AgentInterruptNoAnswerCauseSchema = z.enum(AGENT_INTERRUPT_NO_ANSWER_CAUSES);
 export type AgentInterruptNoAnswerCause = z.output<typeof AgentInterruptNoAnswerCauseSchema>;
 
 export const AgentInterruptNoAnswerResponseSchema = z.object({
