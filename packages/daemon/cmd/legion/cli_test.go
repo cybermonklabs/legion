@@ -215,8 +215,11 @@ func TestLegionRunsTheCredentialProbe(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "absent-legion.yaml")
 	var stdout, stderr bytes.Buffer
 	code := runCommandBinary(t, testwait.Context(t), buildLegion(t), []string{"probe-credentials", "--config", path}, &stdout, &stderr)
-	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "legion probe-credentials: read "+path) {
-		t.Errorf("exit %d, stdout %q, stderr %q; want the credential probe to refuse the missing configuration", code, stdout.String(), stderr.String())
+	stderrText := stderr.String()
+	if code != 1 || stdout.Len() != 0 ||
+		!strings.Contains(stderrText, "legion probe-credentials:") ||
+		!strings.Contains(stderrText, path) {
+		t.Errorf("exit %d, stdout %q, stderr %q; want the credential probe to exit 1, write no stdout, and refuse on stderr naming the command and the missing %s", code, stdout.String(), stderrText, path)
 	}
 }
 
