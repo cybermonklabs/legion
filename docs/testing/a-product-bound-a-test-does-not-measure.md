@@ -88,3 +88,8 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   In a cluster every build refuses it too, but for the test-only link `cipherd_test_time_unit_in_cluster` (config's `testGiveUpInCluster`), which a test that starts its broker in a cluster takes (`brokerGivingUpInCluster`).
   A test of one of those bounds starts the ordinary build without the setting, as `TestATokenOfAnIssuerWhoseDiscoveryHangsIsAnswered503OnEveryRoute` does.
   An in-process test that calls `config.Load` and `boot.Open` itself can arm the returned settings with `Settings.WithWaitArm`.
+
+- The released-scalar verifier test builds its hold-window candidate with `cipher_test_time_unit` and retains that actual VCS-identified binary and one give-up across all serving starts.
+  It authenticates an unrelated inactive-token request before starting the unchanged six-second future-hold window.
+  The released verifier still runs inside that window with its whole-second guard.
+  Its `BROKER_TEST_RELEASED_CLIENT` input must name the actual selected release's verifier bundle; a build recipe or matching stamp alone proves no executable provenance.
