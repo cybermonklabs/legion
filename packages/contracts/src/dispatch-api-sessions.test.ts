@@ -4,7 +4,9 @@ import noAnswer from "../fixtures/agent-interrupt-no-answer.json";
 import { AgentInterruptNoAnswerResponseSchema } from "./dispatch-api";
 import { readAgentInterruptNoAnswerCause } from "./dispatch-api-constants";
 
-const expectedFixtureCauses: Readonly<Record<string, string | undefined>> = {
+const expectedFixtureCauses: Readonly<
+  Record<string, "no_responder" | "timeout" | "unreadable" | undefined>
+> = {
   "no responder": "no_responder",
   timeout: "timeout",
   "unreadable answer": "unreadable",
