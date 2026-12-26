@@ -39,7 +39,7 @@ func TestIsLegionReportSubjectNamesEveryReportSubjectAndNoOther(t *testing.T) {
 	}
 	for _, subject := range []string{"notifications.legion.EXAMPLE.reports", "notifications.legion.acme.reports", "notifications.legion.*.reports"} {
 		if !bus.IsLegionReportSubject(subject) {
-			t.Errorf("IsLegionReportSubject(%q) = false, want true: a Legion daemon acts on a report it reads there", subject)
+			t.Errorf("IsLegionReportSubject(%q) = false, want true: the listener stores the receipts and dead letters of a daemon's role messages there", subject)
 		}
 	}
 	for _, subject := range []string{"notifications.legion.reports", "notifications.legion..reports", "notifications.legion.a.b.reports",

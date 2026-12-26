@@ -1,0 +1,13 @@
+kind: Removed
+body: |-
+  Dispatch has no Delivery page, and neither the sidebar nor the icon rail links to one. An old
+  `/delivery` address opens the Inbox. The routes only that page used are gone, so a call answers
+  404: `GET /delivery/timeline`, `GET /delivery/measures` and `GET /delivery/pipeline` at both
+  versions, `GET /api/v1/delivery/runs/{id}` and `GET /api/v2/deploy-runs/{id}`, and the `POST`,
+  `PATCH` and `DELETE` of `/api/v1/delivery/session-groups` and `/api/v2/session-groups`. The live
+  socket still answers the `timeline`, `measures` and `pipeline` views, which no page opens.
+  **Settings → Delivery timeline**, `GET` and `PUT /settings/delivery`, the deploy routes and the
+  recording of deploys stay as they were.
+time: 2026-12-25T16:52:00Z
+custom:
+    Issue: INFRA-979

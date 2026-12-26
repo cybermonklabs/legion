@@ -1,0 +1,26 @@
+kind: Fixed
+body: >-
+  A live worker is no longer stopped for prompt failures. A prompt that failed with an answer is
+  charged nothing and ends the claim's run of silent prompt failures: the agent refusing the
+  prompt before or after acknowledging it, with a code or with none, Oh My Pi running no turn for
+  it, and the busy form of each. Only a prompt the agent acknowledged and then started no turn for
+  and never answered is charged, as before. The count of retirements counts those silent runs and
+  resets only when a task is delivered, a production check look's report is recorded or a turn
+  starts, the agent's own turn included, so a claim whose silent runs reach `prompt_retire_limit`
+  is still failed, answers between them or not. Every failed send is recorded on the pending task
+  (`sendFailures`, `lastSendFailureAt`, `lastSendError`). Each answered failure other than a busy
+  answer is counted on the delivery itself, which a restart keeps, as it keeps the sends this
+  daemon issued, so an answer to a send issued before a restart counts once; when a task's count reaches
+  `prompt_failure_limit`, the issue's architect gets one `worker-stalled` notice for the life of
+  the task, naming the claim, the task and the last failed send's error; a notice whose write
+  fails is told at a later sweep. Each send is written to the store before its prompt goes out, and
+  waits while the store does not take that write; an answer's record on its send and the task's
+  count, busy answers included, are written only in the write that stores the end of the silent
+  run, and the notice goes only after that write lands. If that write fails, the daemon drops the
+  record and the count, so the store never holds an answer's record without the end of the run:
+  after a write the store did not take, the claim's repair writes the end of the run; after a
+  refused write, the claim is rebuilt from its row and the end of the run goes too. A replay of the
+  answer counts once and ends the run.
+time: 2026-12-24T00:38:21Z
+custom:
+  Issue: INFRA-3916

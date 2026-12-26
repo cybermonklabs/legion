@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A pane user's helper that runs on past its op's end is ended one orderly stop's span after it was told to stop, not that span and one more second: the host's wait for its exit counts the time its read already gave it. On a host with 22,575 processes the test of that stop took 5.1 to 6.1 s and now takes 4.0 to 4.7 s.
+time: 2026-12-17T03:59:27Z
+custom:
+  Issue: INFRA-3570

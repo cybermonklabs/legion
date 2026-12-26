@@ -35,6 +35,8 @@ go_test(
     size = "small",  # keep
     srcs = [
         "bazelformat_internal_test.go",
+        "goextract_env_internal_test.go",
+        "goextract_fallback_internal_test.go",
         "goextract_test.go",
         "modpath_test.go",
         "provenance_continuity_test.go",

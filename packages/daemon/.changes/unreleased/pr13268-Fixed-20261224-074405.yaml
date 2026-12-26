@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'A stop of a claim that is not its tree''s root reserves its place in the outbox order again. Since the leader-epoch gate, each such stop logged `supervise: could not reserve the stop''s order`, let an in-flight launch run until the stop took the claim, and dropped a start queued while the stop waited.'
-time: 2026-12-24T07:44:05.239089896Z
-custom:
-    Issue: pr13268

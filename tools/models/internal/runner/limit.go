@@ -77,11 +77,7 @@ func (s *session) runTimed(ctx context.Context, model selection.Model, depth man
 }
 
 func (s *session) capture(ctx context.Context, command checker.Command) checker.Output {
-	return s.captureSlots(ctx, command, 1)
-}
-
-func (s *session) captureSlots(ctx context.Context, command checker.Command, n int) checker.Output {
-	release, out := s.holdSlots(ctx, n)
+	release, out := s.holdSlots(ctx, 1, false)
 	if release == nil {
 		return out
 	}
@@ -89,7 +85,7 @@ func (s *session) captureSlots(ctx context.Context, command checker.Command, n i
 	return s.captureHeld(ctx, command)
 }
 
-func (s *session) holdSlots(ctx context.Context, n int) (func(), checker.Output) {
+func (s *session) holdSlots(ctx context.Context, n int, java bool) (func(), checker.Output) {
 	if ctx.Err() != nil {
 		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, checker.Interrupted)}
 	}
@@ -97,10 +93,11 @@ func (s *session) holdSlots(ctx context.Context, n int) (func(), checker.Output)
 		return func() {}, checker.Output{}
 	}
 	n = s.slots.weight(n)
-	if err := s.slots.acquire(ctx, n); err != nil {
+	exclusive := java && s.isolateJava
+	if err := s.slots.acquire(ctx, n, exclusive); err != nil {
 		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, checker.Interrupted)}
 	}
-	return func() { s.slots.release(n) }, checker.Output{}
+	return func() { s.slots.release(n, exclusive) }, checker.Output{}
 }
 
 func (s *session) captureHeld(ctx context.Context, command checker.Command) checker.Output {
