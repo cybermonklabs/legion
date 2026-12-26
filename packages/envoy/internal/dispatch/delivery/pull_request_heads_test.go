@@ -1161,15 +1161,16 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 	fake.handle("GET /repos/acme/widgets/pulls/61", func(w http.ResponseWriter, _ *http.Request) {
 		pullReads.Add(1)
 		mustEncode(t, w, map[string]any{
-			"number": 61, "title": "HEAD-7 the work", "body": "",
+			"id": 6161, "number": 61, "title": "HEAD-7 the work", "body": "",
 			"html_url": "https://github.com/acme/widgets/pull/61",
 			"state":    "closed", "merged": true, "merged_at": "2026-02-06T00:00:00Z",
-			"updated_at": "2026-02-06T00:00:00Z",
+			"merge_commit_sha": "3333333333333333333333333333333333333333",
+			"updated_at":       "2026-02-06T00:00:00Z",
 			"head": map[string]any{
 				"ref": "legion/HEAD-7", "sha": mergedHead,
 				"repo": map[string]any{"full_name": "acme/widgets"},
 			},
-			"base": map[string]any{"ref": "main"},
+			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": 31, "full_name": "acme/widgets"}},
 		})
 	})
 	var forkReads atomic.Int32
@@ -1275,6 +1276,7 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 	if settled.CheckedAt == nil {
 		t.Fatalf("#61 after the pass = %+v, want it stamped read", settled)
 	}
+	requirePullProviderIDs(t, ctx, pool, "acme/widgets", 61, 31, 6161)
 	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, issue, mergedHead)
 	if err != nil || !attributed {
 		t.Fatalf("HeadAttributedTo(%s) after the pass = %v, %v; want true: a result stands at it",
@@ -1326,6 +1328,18 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 	}
 }
 
+func requirePullProviderIDs(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, wantRepositoryID, wantPullID int64) {
+	t.Helper()
+	var repositoryID, pullID int64
+	if err := pool.QueryRow(ctx, `select coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0)
+		from pull_request_heads where repo = $1 and number = $2`, repo, number).Scan(&repositoryID, &pullID); err != nil {
+		t.Fatal(err)
+	}
+	if repositoryID != wantRepositoryID || pullID != wantPullID {
+		t.Fatalf("%s#%d has provider identity (%d, %d), want (%d, %d)", repo, number, repositoryID, pullID, wantRepositoryID, wantPullID)
+	}
+}
+
 func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1352,7 +1366,7 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	}
 
 	if _, err := intake.recordPullRequestHead(ctx, envelope("opened", "false", openHead,
-		"2026-02-07T00:00:00Z", map[string]string{"head_repo": "acme/widgets"}), 71); err != nil {
+		"2026-02-07T00:00:00Z", map[string]string{"head_repo": "acme/widgets", "pull_repository_id": "31", "pull_request_id": "7171"}), 71); err != nil {
 		t.Fatalf("record the opened head: %v", err)
 	}
 	opened := readHead(t, ctx, pool, "acme/widgets", 71)
@@ -1362,6 +1376,7 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	if opened.CheckedAt == nil {
 		t.Fatalf("#71's checked_at = %v, want it stamped: the envelope was a complete read", opened.CheckedAt)
 	}
+	requirePullProviderIDs(t, ctx, pool, "acme/widgets", 71, 31, 7171)
 
 	if _, err := intake.recordPullRequestHead(ctx, envelope("closed", "true", mergedHead,
 		"2026-02-08T00:00:00Z", nil), 71); err != nil {

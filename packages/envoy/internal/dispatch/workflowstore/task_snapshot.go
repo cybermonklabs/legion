@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -52,29 +53,31 @@ type AttemptLaunch struct {
 }
 
 type TaskAttempt struct {
-	ID             string            `json:"id"`
-	Task           string            `json:"task"`
-	TaskKey        string            `json:"task_key"`
-	TeamRun        string            `json:"team_run,omitempty"`
-	TeamProject    string            `json:"team_project,omitempty"`
-	PlanID         string            `json:"plan_id,omitempty"`
-	PlanVersion    int               `json:"plan_version,omitempty"`
-	Definition     PlanTask          `json:"definition"`
-	Previous       string            `json:"previous_attempt,omitempty"`
-	StartedAt      *time.Time        `json:"started_at,omitempty"`
-	FixCheck       string            `json:"fix_check,omitempty"`
-	Inputs         []AttemptInput    `json:"inputs" nullable:"false"`
-	Launches       []AttemptLaunch   `json:"launches" nullable:"false"`
-	Report         *report.Receipt   `json:"report,omitempty"`
-	Decision       string            `json:"decision,omitempty"`
-	CheckSerial    int64             `json:"check_serial,omitempty"`
-	Current        bool              `json:"current"`
-	PassStands     bool              `json:"pass_stands"`
-	Delivered      bool              `json:"delivered"`
-	Independent    []string          `json:"independent_for" nullable:"false"`
-	Findings       []string          `json:"findings" nullable:"false"`
-	Step           *model.StepRecord `json:"step,omitempty"`
-	storedDecision string
+	ID               string            `json:"id"`
+	Task             string            `json:"task"`
+	TaskKey          string            `json:"task_key"`
+	TeamRun          string            `json:"team_run,omitempty"`
+	TeamProject      string            `json:"team_project,omitempty"`
+	PlanID           string            `json:"plan_id,omitempty"`
+	PlanVersion      int               `json:"plan_version,omitempty"`
+	Definition       PlanTask          `json:"definition"`
+	Previous         string            `json:"previous_attempt,omitempty"`
+	StartedAt        *time.Time        `json:"started_at,omitempty"`
+	FixCheck         string            `json:"fix_check,omitempty"`
+	Inputs           []AttemptInput    `json:"inputs" nullable:"false"`
+	Launches         []AttemptLaunch   `json:"launches" nullable:"false"`
+	Report           *report.Receipt   `json:"report,omitempty"`
+	Decision         string            `json:"decision,omitempty"`
+	CheckSerial      int64             `json:"check_serial,omitempty"`
+	Current          bool              `json:"current"`
+	PassStands       bool              `json:"pass_stands"`
+	Delivered        bool              `json:"delivered"`
+	Independent      []string          `json:"independent_for" nullable:"false"`
+	Findings         []string          `json:"findings" nullable:"false"`
+	Step             *model.StepRecord `json:"step,omitempty"`
+	storedDecision   string
+	pullRepositoryID int64
+	pullRequestID    int64
 }
 
 func (a *TaskAttempt) LatestLaunch() *AttemptLaunch {
@@ -121,6 +124,8 @@ type TaskPull struct {
 
 	joinedMerge   string
 	pendingJoiner string
+	repositoryID  int64
+	pullRequestID int64
 }
 
 func (p TaskPull) DeliveryMerge() string {
@@ -135,17 +140,28 @@ func (p TaskPull) PendingJoiner() string {
 }
 
 type MergeInclusion struct {
-	Repository string `json:"repo"`
-	Reported   string `json:"reported_sha"`
-	Head       string `json:"head_sha"`
-	Merge      string `json:"merge_sha"`
+	Repository      string `json:"repo"`
+	Reported        string `json:"reported_sha"`
+	Head            string `json:"head_sha"`
+	Merge           string `json:"merge_sha"`
+	AcceptedAttempt string `json:"accepted_attempt"`
+	AcceptedReport  string `json:"accepted_report"`
+	RepositoryID    int64  `json:"repository_id"`
+	PullNumber      int    `json:"pull_number"`
+	PullRequestID   int64  `json:"pull_request_id"`
 }
 
-func (inclusion MergeInclusion) Record(ctx context.Context, q refs.Execer, included bool) error {
+func (inclusion MergeInclusion) CanCompare() bool {
+	return inclusion.Merge != "" && inclusion.RepositoryID > 0 && inclusion.PullRequestID > 0
+}
+
+func (inclusion MergeInclusion) record(ctx context.Context, q refs.Execer, included bool) error {
 	_, err := q.Exec(ctx, `
-		insert into workflow_merge_inclusions (repo, reported_sha, head_sha, merge_sha, included)
-		values ($1, $2, $3, $4, $5) on conflict do nothing
-	`, inclusion.Repository, inclusion.Reported, inclusion.Head, inclusion.Merge, included)
+		insert into workflow_merge_inclusions
+			(repo, reported_sha, head_sha, merge_sha, accepted_attempt, repository_id, pull_number, accepted_report, pull_request_id, included)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict do nothing
+	`, inclusion.Repository, inclusion.Reported, inclusion.Head, inclusion.Merge, inclusion.AcceptedAttempt,
+		inclusion.RepositoryID, inclusion.PullNumber, inclusion.AcceptedReport, inclusion.PullRequestID, included)
 	return err
 }
 
@@ -199,6 +215,28 @@ func readTaskRows(ctx context.Context, q store.Queryer, issue, statement string,
 }
 
 func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (*TaskWorkflow, error) {
+	return readTaskWorkflow(ctx, q, issue, nil)
+}
+
+func ReadTaskWorkflowForClose(ctx context.Context, tx pgx.Tx, issue string, answers map[MergeInclusion]bool) (*TaskWorkflow, error) {
+	if len(answers) == 0 {
+		return ReadTaskWorkflow(ctx, tx, issue)
+	}
+	return readTaskWorkflow(ctx, tx, issue, func(w *TaskWorkflow) error {
+		for i := range w.Tasks {
+			slot := &w.Tasks[i]
+			inclusion, _, _ := w.ReportMergeInclusion(w.TaskResultAttempt(slot))
+			if included, ok := answers[inclusion]; ok && !slot.Cancelled && inclusion.CanCompare() {
+				if err := inclusion.record(ctx, tx, included); err != nil {
+					return fmt.Errorf("record whether %s was delivered by the protected merge %s: %w", inclusion.Reported, inclusion.Merge, err)
+				}
+			}
+		}
+		return nil
+	})
+}
+
+func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, recordInclusions func(*TaskWorkflow) error) (*TaskWorkflow, error) {
 	w := &TaskWorkflow{Issue: issue, Tasks: []TaskSlot{}, Attempts: []TaskAttempt{}, FailureRounds: []TaskFailureRound{},
 		Checks: []TaskCheckSet{}, PullRequests: []TaskPull{}, Defects: []TaskDefect{}, CIFailures: []TaskCIFailure{},
 		byAttempt: map[string]int{}, byTaskKey: map[string]int{}, bySlug: map[string]int{}}
@@ -233,6 +271,11 @@ func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (*Task
 		return nil, err
 	}
 	if w.Plan.TaskForm() {
+		if recordInclusions != nil {
+			if err := recordInclusions(w); err != nil {
+				return nil, err
+			}
+		}
 		if err := w.readMergeInclusions(ctx, q); err != nil {
 			return nil, err
 		}
@@ -396,21 +439,24 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 	if err := readTaskRows(ctx, q, issue, `
 		select r.id::text, r.run_id::text, r.launch, l.session, r.summary, r.verdict, r.commit_id,
 		       coalesce(h.body, ''), r.return_to, r.failed_tasks, r.result_pull_request, coalesce(h.id::text, ''),
-		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.check_serial, 0), coalesce(r.task_decision, '')
+		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
+		       coalesce(r.pull_repository_id, 0), coalesce(r.pull_request_id, 0)
 		from workflow_run_reports r join workflow_run_launches l using (issue_key, run_id, launch)
 		left join handoffs h on h.id = r.handoff_id
 		where r.issue_key = $1 and r.state in ('accepted', 'applied') order by r.seq`, func(row pgx.Rows) error {
 		r := report.Receipt{Issue: issue}
 		var launch, serial int64
 		var decision string
+		var repositoryID, pullID int64
 		if err := row.Scan(&r.ID, &r.Run, &launch, &r.Session, &r.Summary, &r.Verdict, &r.Commit, &r.Body, &r.ReturnTo,
-			&r.FailedTasks, &r.PullRequest, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason, &serial, &decision); err != nil {
+			&r.FailedTasks, &r.PullRequest, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason, &serial, &decision, &repositoryID, &pullID); err != nil {
 			return err
 		}
 		r.Launch = uint64(launch)
 		if a := w.Attempt(r.Run); a != nil {
 			a.Report, a.Decision, a.CheckSerial = &r, decision, serial
 			a.storedDecision = decision
+			a.pullRepositoryID, a.pullRequestID = repositoryID, pullID
 		}
 		return nil
 	}); err != nil {
@@ -425,13 +471,14 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		       coalesce(case when `+store.RepositoryDefaultBranch+` = h.base_ref and j.issue_key is distinct from h.issue_key
 		                     then j.delivered_merge end, ''),
 		       coalesce(case when `+store.RepositoryDefaultBranch+` = h.base_ref and j.state <> 'closed' and j.delivered_merge = ''
-		                          and j.issue_key is distinct from h.issue_key then j.repo || '#' || j.number end, '')
+		                          and j.issue_key is distinct from h.issue_key then j.repo || '#' || j.number end, ''),
+		       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0)
 		from pull_request_heads h `+store.PullRequestDefaultBranchJoins+`
 		`+store.PullRequestMergeTargetJoin+`
 		where h.issue_key = $1 and h.attribution_complete order by h.repo, h.number`, func(row pgx.Rows) error {
 		var p TaskPull
 		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
-			&p.joinedMerge, &p.pendingJoiner); err != nil {
+			&p.joinedMerge, &p.pendingJoiner, &p.repositoryID, &p.pullRequestID); err != nil {
 			return err
 		}
 		w.PullRequests = append(w.PullRequests, p)
@@ -444,8 +491,8 @@ func (w *TaskWorkflow) readMergeInclusions(ctx context.Context, q store.Queryer)
 	seen := make(map[MergeInclusion]bool)
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		key := mergeInclusionOf(a, w.ReportedPull(a))
-		if key.Merge != "" && !seen[key] {
+		key := mergeInclusionOf(a, w.DeliveryPull(a))
+		if key.CanCompare() && !seen[key] {
 			keys = append(keys, key)
 			seen[key] = true
 		}
@@ -454,9 +501,13 @@ func (w *TaskWorkflow) readMergeInclusions(ctx context.Context, q store.Queryer)
 		return nil
 	}
 	rows, err := q.Query(ctx, `
-		select evidence.repo, evidence.reported_sha, evidence.head_sha, evidence.merge_sha, evidence.included
-		from jsonb_to_recordset($1::jsonb) as wanted(repo text, reported_sha text, head_sha text, merge_sha text)
-		join workflow_merge_inclusions evidence using (repo, reported_sha, head_sha, merge_sha)
+		select evidence.repo, evidence.reported_sha, evidence.head_sha, evidence.merge_sha, evidence.accepted_attempt::text,
+		       evidence.repository_id, evidence.pull_number, evidence.accepted_report::text, evidence.pull_request_id, evidence.included
+		from jsonb_to_recordset($1::jsonb) as wanted(repo text, reported_sha text, head_sha text, merge_sha text,
+		                                           accepted_attempt uuid, repository_id bigint, pull_number bigint,
+		                                           accepted_report uuid, pull_request_id bigint)
+		join workflow_merge_inclusions evidence using (repo, reported_sha, head_sha, merge_sha, accepted_attempt,
+		                                              repository_id, pull_number, accepted_report, pull_request_id)
 	`, keys)
 	if err != nil {
 		return err
@@ -466,7 +517,8 @@ func (w *TaskWorkflow) readMergeInclusions(ctx context.Context, q store.Queryer)
 	for rows.Next() {
 		var key MergeInclusion
 		var included bool
-		if err := rows.Scan(&key.Repository, &key.Reported, &key.Head, &key.Merge, &included); err != nil {
+		if err := rows.Scan(&key.Repository, &key.Reported, &key.Head, &key.Merge, &key.AcceptedAttempt,
+			&key.RepositoryID, &key.PullNumber, &key.AcceptedReport, &key.PullRequestID, &included); err != nil {
 			return err
 		}
 		w.mergeInclusions[key] = included
@@ -478,15 +530,20 @@ func mergeInclusionOf(attempt *TaskAttempt, pull *TaskPull) MergeInclusion {
 	if pull == nil || attempt.Report.Commit == "" || pull.Head == "" || pull.Head == attempt.Report.Commit {
 		return MergeInclusion{}
 	}
-	return MergeInclusion{Repository: strings.ToLower(pull.Repository), Reported: attempt.Report.Commit,
-		Head: pull.Head, Merge: pull.DeliveryMerge()}
+	reported := attempt.ResultPullRequest()
+	if reported == nil {
+		return MergeInclusion{}
+	}
+	return MergeInclusion{Repository: strings.ToLower(reported.Repository), Reported: attempt.Report.Commit,
+		Head: pull.Head, Merge: pull.DeliveryMerge(), AcceptedAttempt: attempt.ID, AcceptedReport: attempt.Report.ID,
+		RepositoryID: pull.repositoryID, PullNumber: pull.Number, PullRequestID: pull.pullRequestID}
 }
 
 func (w *TaskWorkflow) ReportMergeInclusion(attempt *TaskAttempt) (key MergeInclusion, included, known bool) {
 	if attempt == nil {
 		return MergeInclusion{}, false, false
 	}
-	key = mergeInclusionOf(attempt, w.ReportedPull(attempt))
+	key = mergeInclusionOf(attempt, w.DeliveryPull(attempt))
 	included, known = w.mergeInclusions[key]
 	return key, included, known
 }
@@ -574,6 +631,23 @@ func (w *TaskWorkflow) ReportedPull(attempt *TaskAttempt) *TaskPull {
 	return w.Pull(pull.Repository, pull.Number)
 }
 
+func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
+	if attempt == nil || attempt.pullRepositoryID <= 0 || attempt.pullRequestID <= 0 {
+		return nil
+	}
+	var match *TaskPull
+	for i := range w.PullRequests {
+		pull := &w.PullRequests[i]
+		if pull.repositoryID == attempt.pullRepositoryID && pull.pullRequestID == attempt.pullRequestID {
+			if pull.DeliveryMerge() != "" {
+				return pull
+			}
+			match = pull
+		}
+	}
+	return match
+}
+
 func (attempt *TaskAttempt) ResultPullRequest() *report.ResultPullRequest {
 	if attempt.Report == nil {
 		return nil
@@ -615,7 +689,7 @@ func (w *TaskWorkflow) derive() {
 		a := &w.Attempts[i]
 		slot := w.Slot(a.TaskKey)
 		a.Current = slot != nil && slot.Attempt == a.ID && slot.ClosedAt == nil && !slot.Cancelled
-		pull := w.ReportedPull(a)
+		pull := w.DeliveryPull(a)
 		a.Delivered = pull != nil && pull.DeliveryMerge() != "" &&
 			(pull.Head == a.Report.Commit || w.mergeInclusions[mergeInclusionOf(a, pull)])
 		if latest := a.LatestLaunch(); latest != nil && latest.Placement != nil {

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"hash/crc32"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -182,6 +183,22 @@ func writeHead(t *testing.T, database *store.Store, repo string, number int, sha
 	writeHeadOnBase(t, database, repo, number, sha, state, issueKey, "main")
 }
 
+func testPullIDs(repo string, number int) (int64, int64) {
+	repo = strings.ToLower(repo)
+	repositoryID := int64(crc32.ChecksumIEEE([]byte(repo))) + 1
+	switch repo {
+	case closeRepo:
+		repositoryID = inclusionRepoID
+	case inclusionRepo:
+		repositoryID = inclusionRepoID + 1
+	}
+	return repositoryID, testPullID(repositoryID, number)
+}
+
+func testPullID(repositoryID int64, number int) int64 {
+	return repositoryID*1_000_000_000 + int64(number)
+}
+
 func writeHeadOnBase(t *testing.T, database *store.Store, repo string, number int, sha, state, issueKey, baseRef string) {
 	t.Helper()
 	var attributed *string
@@ -194,15 +211,17 @@ func writeHeadOnBase(t *testing.T, database *store.Store, repo string, number in
 		at := mergedHeadsAt.Add(time.Duration(number) * time.Second)
 		mergedAt, rule = &at, delivery.AttributionRuleVersion
 	}
+	repositoryID, pullID := testPullIDs(repo, number)
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
-			merged_at, attribution_rule)
-		values ($1, $2, $3, 'legion/work', $4, $5, $6, now(), now(), $7, $8)
+			merged_at, attribution_rule, pull_repository_id, pull_request_id)
+		values ($1, $2, $3, 'legion/work', $4, $5, $6, now(), now(), $7, $8, $9, $10)
 		on conflict (repo, number) do update set head_sha = excluded.head_sha, base_ref = excluded.base_ref,
 			state = excluded.state, issue_key = excluded.issue_key, merged_at = excluded.merged_at,
+			pull_repository_id = excluded.pull_repository_id, pull_request_id = excluded.pull_request_id,
 			attribution_rule = case when excluded.state = 'merged'
 				then excluded.attribution_rule else pull_request_heads.attribution_rule end
-	`, repo, number, sha, baseRef, state, attributed, mergedAt, rule); err != nil {
+	`, repo, number, sha, baseRef, state, attributed, mergedAt, rule, repositoryID, pullID); err != nil {
 		t.Fatalf("store the head of %s#%d on %s: %v", repo, number, baseRef, err)
 	}
 }
@@ -212,8 +231,10 @@ var mergedHeadsAt = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 func recordMerge(t *testing.T, database *store.Store, repo string, number int, issueKey, baseRef string) {
 	t.Helper()
 	attributed := issueKey
+	repositoryID, pullID := testPullIDs(repo, number)
 	if err := delivery.UpsertPullRequestHead(context.Background(), database.Pool, nil, delivery.PullRequestHead{
 		Repo: repo, Number: number, HeadSHA: headCommit, HeadRef: "legion/work",
+		PullRepositoryID: repositoryID, PullRequestID: pullID,
 		BaseRef: baseRef, State: "merged", IssueKey: &attributed, AttributionSource: "title",
 		AttributionComplete: true, Title: "A change",
 		URL:            fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),

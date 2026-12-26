@@ -154,8 +154,20 @@ func MatchingStandingRunReport(ctx context.Context, q store.Queryer, issue, run 
 func InsertRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt) (string, error) {
 	var id string
 	err := tx.QueryRow(ctx, `
-		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, return_to, failed_tasks, handoff_id, result_pull_request)
-		values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9::text, '')::uuid, $10)
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, return_to, failed_tasks, handoff_id,
+			result_pull_request, pull_repository_id, pull_request_id)
+		select $1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9::text, '')::uuid, $10,
+		       pull.repository_id, pull.request_id
+		from workflow_run_launches launch
+		left join lateral (
+			select min(p.pull_repository_id) as repository_id, min(p.pull_request_id) as request_id
+			from pull_request_heads p
+			where p.issue_key = launch.issue_key and p.attribution_complete
+			  and lower(p.repo) = lower(coalesce($10::jsonb->>'repository', launch.placement->>'repository'))
+			  and p.number = coalesce(($10::jsonb->>'number')::int, (launch.placement->>'pull_request')::int)
+			having count(*) = 1 and min(p.pull_repository_id) > 0 and min(p.pull_request_id) > 0
+		) pull on true
+		where launch.issue_key = $1 and launch.run_id = $2 and launch.launch = $3
 		returning id::text
 	`, receipt.Issue, receipt.Run, int64(receipt.Launch), receipt.Summary, receipt.Verdict, receipt.Commit,
 		receipt.ReturnTo, receipt.FailedTasks, receipt.HandoffID, receipt.PullRequest).Scan(&id)

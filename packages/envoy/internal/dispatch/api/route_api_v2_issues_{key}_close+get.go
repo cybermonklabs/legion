@@ -76,7 +76,7 @@ func (s *server) readIssueClose(w http.ResponseWriter, r *http.Request) {
 			answer.Disposition = &disposition
 		} else {
 			answer.State = "open"
-			blocks, err := closeBlockers(ctx, tx, issue, checks, sees)
+			blocks, err := closeBlockers(ctx, tx, issue, checks, sees, nil)
 			if err != nil {
 				return err
 			}

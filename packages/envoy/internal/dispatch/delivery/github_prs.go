@@ -48,6 +48,7 @@ type githubUser struct {
 }
 
 type pullRequestPayload struct {
+	ID             int64         `json:"id"`
 	Number         int           `json:"number"`
 	Title          string        `json:"title"`
 	HTMLURL        string        `json:"html_url"`
@@ -74,6 +75,7 @@ type pullRequestPayload struct {
 	Base struct {
 		Ref  string `json:"ref"`
 		Repo struct {
+			ID       int64  `json:"id"`
 			Archived bool   `json:"archived"`
 			FullName string `json:"full_name"`
 		} `json:"repo"`

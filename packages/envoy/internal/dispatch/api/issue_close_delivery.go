@@ -12,10 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func (s *server) refreshCloseDelivery(ctx context.Context, issue string, expected int64) error {
+func (s *server) readCloseMergeInclusions(ctx context.Context, issue string, expected int64) (map[workflowstore.MergeInclusion]bool, error) {
 	client := s.deps.resultsGitHub()
 	if client == nil {
-		return nil
+		return nil, nil
 	}
 	pool := s.deps.Store.Pool
 	var workflow *workflowstore.TaskWorkflow
@@ -24,34 +24,34 @@ func (s *server) refreshCloseDelivery(ctx context.Context, issue string, expecte
 		workflow, err = workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 		return err
 	}); err != nil {
-		return fmt.Errorf("read merge inclusion owed by %s: %w", issue, err)
+		return nil, fmt.Errorf("read merge inclusion owed by %s: %w", issue, err)
 	}
 	if !workflow.Open || workflow.Revision != expected {
-		return nil
+		return nil, nil
 	}
 	sought := make(map[workflowstore.MergeInclusion]bool)
+	answers := make(map[workflowstore.MergeInclusion]bool)
 	for i := range workflow.Tasks {
 		slot := &workflow.Tasks[i]
-		inclusion, _, known := workflow.ReportMergeInclusion(workflow.TaskResultAttempt(slot))
-		if slot.Cancelled || inclusion.Merge == "" || known || sought[inclusion] {
+		attempt := workflow.TaskResultAttempt(slot)
+		inclusion, _, known := workflow.ReportMergeInclusion(attempt)
+		if slot.Cancelled || !inclusion.CanCompare() || known || sought[inclusion] {
 			continue
 		}
 		sought[inclusion] = true
-		included, err := askMergeInclusion(ctx, client, inclusion)
+		included, err := askMergeInclusion(ctx, client, workflow.DeliveryPull(attempt).Repository, inclusion)
 		if err != nil {
 			slog.WarnContext(ctx, "dispatch: could not read a reported commit's inclusion in its merge",
 				"issue", issue, "repository", inclusion.Repository, "reported", inclusion.Reported, "merge", inclusion.Merge, "error", githubapp.ShownErr(err))
 			continue
 		}
-		if err := inclusion.Record(ctx, pool, included); err != nil {
-			return fmt.Errorf("record whether %s is in the protected merge %s: %w", inclusion.Reported, inclusion.Merge, err)
-		}
+		answers[inclusion] = included
 	}
-	return nil
+	return answers, nil
 }
 
-func askMergeInclusion(ctx context.Context, client *githubapp.Client, inclusion workflowstore.MergeInclusion) (bool, error) {
-	owner, repo, err := refs.SplitGitHubRepo(inclusion.Repository)
+func askMergeInclusion(ctx context.Context, client *githubapp.Client, repository string, inclusion workflowstore.MergeInclusion) (bool, error) {
+	owner, repo, err := refs.SplitGitHubRepo(repository)
 	if err != nil {
 		return false, err
 	}
@@ -59,5 +59,5 @@ func askMergeInclusion(ctx context.Context, client *githubapp.Client, inclusion 
 	if err != nil {
 		return false, err
 	}
-	return client.CommitOnBranch(ctx, token, owner, repo, inclusion.Merge, inclusion.Reported)
+	return client.CommitOnBranch(ctx, token, owner, repo, inclusion.Head, inclusion.Reported)
 }

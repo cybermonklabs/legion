@@ -958,6 +958,8 @@ func GithubPRNumber(value any) string {
 		return strconv.FormatInt(number, 10)
 	case uint64:
 		return strconv.FormatUint(number, 10)
+	case json.Number:
+		return GithubPRNumber(number.String())
 	case string:
 		if number == "" {
 			return ""
@@ -1336,6 +1338,9 @@ func githubPayload(event string, body map[string]any) string {
 			"merged_by":        nestedString(body, "pull_request", "merged_by", "login"),
 			"updated_at":       nestedString(body, "pull_request", "updated_at"),
 			"reason":           stringValue(body["reason"]),
+		}
+		if repositoryID, pullID := githubAuthorityID(nested(body, "pull_request", "base", "repo", "id")), githubAuthorityID(nested(body, "pull_request", "id")); repositoryID != "" && pullID != "" {
+			data["pull_repository_id"], data["pull_request_id"] = repositoryID, pullID
 		}
 		addCappedBody(data, nestedString(body, "pull_request", "body"), maxEnvelopeTextRunes)
 		if _, ok := nested(body, "pull_request", "stack").(map[string]any); ok {

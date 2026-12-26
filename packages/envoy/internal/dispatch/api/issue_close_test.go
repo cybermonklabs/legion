@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -954,6 +956,11 @@ func closeTask(id string, fields map[string]any) map[string]any {
 
 func (rig closeRig) seedAttempt(t *testing.T, task, attempt, receipt, pullRequest string) {
 	t.Helper()
+	var pull report.ResultPullRequest
+	if err := json.Unmarshal([]byte(pullRequest), &pull); err != nil {
+		t.Fatal(err)
+	}
+	repositoryID, pullID := testPullIDs(pull.Repository, pull.Number)
 	key := "default/" + task
 	for _, step := range []struct {
 		what, query string
@@ -965,9 +972,11 @@ func (rig closeRig) seedAttempt(t *testing.T, task, attempt, receipt, pullReques
 			values ($1, $2, $3, $4, gen_random_uuid(), $5, 'plan', 1, jsonb_build_object('id', $4::text, 'role', 'implementer'))`,
 			[]any{rig.issue, attempt, key, task, rig.project}},
 		{"its launch", `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
-			values ($1, $2, 1, $3, 'task', 0, 1, 'session-' || $3, gen_random_uuid())`, []any{rig.issue, attempt, task}},
-		{"its report", `insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request)
-			values ($3, $1, $2, 1, 'The work.', 'pass', $4, '{}', $5::jsonb)`, []any{rig.issue, attempt, receipt, headCommit, pullRequest}},
+			values ($1, $2, 1, $2::uuid::text, 'task', 0, 1, 'session-' || $2::uuid::text, gen_random_uuid())`, []any{rig.issue, attempt}},
+		{"its report", `insert into workflow_run_reports
+			(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request, pull_repository_id, pull_request_id)
+			values ($3, $1, $2, 1, 'The work.', 'pass', $4, '{}', $5::jsonb, $6, $7)`,
+			[]any{rig.issue, attempt, receipt, headCommit, pullRequest, repositoryID, pullID}},
 		{"the slot's attempt", `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, []any{rig.issue, key, attempt}},
 	} {
 		seedExec(t, rig.database, step.what, step.query, step.args...)

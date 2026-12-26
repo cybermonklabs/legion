@@ -158,12 +158,13 @@ func refuseChangedCloseRequest(held issueCloseRecord, expected int64, actor issu
 }
 
 type issueCloseRequest struct {
-	requestID string
-	expected  int64
-	actor     issueCloseActor
-	checks    []displaymodel.CheckBlock
-	sees      func(project string) bool
-	record    *issueCloseRecord
+	requestID  string
+	expected   int64
+	actor      issueCloseActor
+	checks     []displaymodel.CheckBlock
+	inclusions map[workflowstore.MergeInclusion]bool
+	sees       func(project string) bool
+	record     *issueCloseRecord
 }
 
 func (c *issueCloseRequest) mark(actor model.Actor) *model.IssueCloseMark {
@@ -195,7 +196,7 @@ func (c *issueCloseRequest) judge(ctx context.Context, tx pgx.Tx, before model.I
 		record.refuse(apicode.CloseRevisionStale, fmt.Sprintf("%s stays open: its revision is %d, not the %d this close expected. "+
 			"Read the issue again and close it at its current revision under a new request_id.", before.Key, record.Revision, c.expected))
 	default:
-		blockers, err := closeBlockers(ctx, tx, before, c.checks, c.sees)
+		blockers, err := closeBlockers(ctx, tx, before, c.checks, c.sees, c.inclusions)
 		if err != nil {
 			return false, err
 		}
@@ -271,7 +272,9 @@ func namedAndCounted(keys []string, hidden int) string {
 	return fmt.Sprintf("%s and %d more it cannot name", named, hidden)
 }
 
-func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []displaymodel.CheckBlock, sees func(string) bool) ([]closeBlock, error) {
+func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []displaymodel.CheckBlock, sees func(string) bool,
+	inclusions map[workflowstore.MergeInclusion]bool,
+) ([]closeBlock, error) {
 	var blocks []closeBlock
 	children, err := openChildren(ctx, q, before.Key)
 	if err != nil {
@@ -281,7 +284,7 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 		reason, named := closeChildReason(before.Key, children, sees)
 		blocks = append(blocks, closeBlock{code: apicode.CloseChildOpen, keys: named, count: len(children), reason: reason, reasonDetails: children})
 	}
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, q, before.Key)
+	workflow, err := workflowstore.ReadTaskWorkflowForClose(ctx, q, before.Key, inclusions)
 	if err != nil {
 		return nil, fmt.Errorf("read the delivery of %s: %w", before.Key, err)
 	}
@@ -390,13 +393,19 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 		inclusion, _, known := workflow.ReportMergeInclusion(attempt)
 		switch {
 		case inclusion.Merge == "":
+			if attempt != nil {
+				if pull := workflow.ReportedPull(attempt); pull != nil && pull.DeliveryMerge() != "" {
+					reasons = append(reasons, fmt.Sprintf("For task %s, the identity of the reported pull request is not yet known.", task.ID))
+					continue
+				}
+			}
 			absent = append(absent, task.ID)
 		case known:
-			reasons = append(reasons, fmt.Sprintf("Task %s reported commit %s, which is not part of the protected merge %s.",
-				task.ID, inclusion.Reported, inclusion.Merge))
+			reasons = append(reasons, fmt.Sprintf("Task %s reported commit %s, which is not part of the history of finalized pull request head %s. The protected merge is %s.",
+				task.ID, inclusion.Reported, inclusion.Head, inclusion.Merge))
 		default:
-			reasons = append(reasons, fmt.Sprintf("For task %s, inclusion of commit %s in the protected merge %s is not yet known.",
-				task.ID, inclusion.Reported, inclusion.Merge))
+			reasons = append(reasons, fmt.Sprintf("For task %s, inclusion of commit %s at finalized pull request head %s is not yet known. The protected merge is %s.",
+				task.ID, inclusion.Reported, inclusion.Head, inclusion.Merge))
 		}
 	}
 	if len(absent) > 0 {
@@ -424,7 +433,7 @@ func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending
 		if merge == nil || !merge.Delivered {
 			continue
 		}
-		pull, attempt := workflow.ReportedPull(merge), workflow.TaskResultAttempt(check)
+		pull, attempt := workflow.DeliveryPull(merge), workflow.TaskResultAttempt(check)
 		checksMerge := pull != nil && attempt != nil && attempt.Report != nil && attempt.Report.Commit == pull.DeliveryMerge() &&
 			slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == merge.ID })
 		switch {

@@ -1,0 +1,171 @@
+package api
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+func TestAVerifiedCloseKeepsTheRepositoryIdentityFromReportAcceptance(t *testing.T) {
+	t.Parallel()
+	const reusedID = inclusionRepoID + 10
+	for _, tc := range []struct {
+		name        string
+		change      string
+		cached      bool
+		knownAtTake bool
+	}{
+		{name: "reused name before the first comparison", change: "reuse", knownAtTake: true},
+		{name: "reused name after a comparison was cached", change: "reuse", cached: true, knownAtTake: true},
+		{name: "same repository renamed before the first comparison", change: "rename", knownAtTake: true},
+		{name: "same repository renamed after a comparison was cached", change: "rename", cached: true, knownAtTake: true},
+		{name: "current identity known but the original binding was unknown"},
+		{name: "a different pull shares the same Git objects", change: "other", knownAtTake: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newInclusionCloseRig(t)
+			attempt := rig.setup(t, closeRepo, nearHeadCommit, mergeCommit, inclusionPull)
+			if !tc.knownAtTake {
+				seedExec(t, rig.database, "no pull identity was available at acceptance",
+					`update pull_request_heads set pull_repository_id = null, pull_request_id = null where repo = $1`, closeRepo)
+			}
+			receipt := rig.acceptIdentityProbeReport(t, attempt)
+			if tc.knownAtTake {
+				rig.requireAcceptedPullIDs(t, receipt, inclusionRepoID, testPullID(inclusionRepoID, inclusionPull))
+			} else {
+				rig.requireAcceptedPullIDs(t, receipt, 0, 0)
+			}
+			if !tc.knownAtTake {
+				rig.setRepositoryID(t, closeRepo, inclusionRepoID)
+			}
+			if tc.cached {
+				child := createChildIssue(t, rig.handler, rig.project, rig.issue, "A child keeps the same accepted report open.\n")
+				wantCloseRefused(t, rig.requestClose(t), apicode.CloseChildOpen, child.Key)
+				rig.requireDelivered(t, attempt, true)
+				rig.requireCompares(t, 1)
+				closeIssue(t, rig.handler, child.Key)
+			} else {
+				rig.requireCompares(t, 0)
+			}
+			if tc.change == "other" {
+				seedExec(t, rig.database, "detach the original pull", `update pull_request_heads set issue_key = null where repo = $1 and number = $2`,
+					closeRepo, inclusionPull)
+				writeKnownMergeOnBase(t, rig.database, closeRepo, inclusionPull+1, nearHeadCommit, rig.issue, "main", mergeCommit)
+			} else if tc.change != "" {
+				seedExec(t, rig.database, "the renamed repository's default branch is still protected",
+					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+					values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, inclusionRepo)
+				rig.setRepositoryID(t, inclusionRepo, inclusionRepoID)
+				seedExec(t, rig.database, "the same GitHub pull moves to the repository's new name",
+					`update pull_request_heads set repo = $3 where repo = $1 and number = $2`, closeRepo, inclusionPull, inclusionRepo)
+				rig.setRepositoryID(t, closeRepo, reusedID)
+				if tc.change == "reuse" {
+					seedExec(t, rig.database, "the original pull is no longer attributed here",
+						`update pull_request_heads set issue_key = null where repo = $1 and number = $2`, inclusionRepo, inclusionPull)
+					writeKnownMergeOnBase(t, rig.database, closeRepo, inclusionPull, nearHeadCommit, rig.issue, "main", mergeCommit)
+					rig.setRepositoryID(t, closeRepo, reusedID)
+				}
+			}
+			response := rig.requestClose(t)
+			if tc.change == "rename" {
+				wantClosed(t, response, closeOutcomeClosed)
+				rig.requireDelivered(t, attempt, true)
+				rig.requireCompares(t, 1)
+				t.Logf("verified close returned HTTP %d with %d comparison", response.Code, rig.compares.Load())
+				return
+			}
+			compares := int32(0)
+			if tc.cached {
+				compares = 1
+			}
+			if got := rig.compares.Load(); got != compares {
+				t.Errorf("the request used the name's current GitHub identity for a new comparison of accepted report %s: comparisons=%d, want %d", receipt, got, compares)
+			}
+			var rebound bool
+			if err := rig.database.Pool.QueryRow(t.Context(), `select exists (select from workflow_merge_inclusions
+				where accepted_attempt = $1 and repository_id = $2 and included)`, attempt, reusedID).Scan(&rebound); err != nil {
+				t.Fatal(err)
+			}
+			if rebound {
+				t.Errorf("the replacement repository received affirmative evidence for the original accepted report %s", receipt)
+			}
+			wantCloseRefused(t, response, apicode.CloseDeliveryMissing, inclusionTask)
+			rig.requireDelivered(t, attempt, false)
+			t.Logf("verified close returned HTTP %d with %d comparisons", response.Code, rig.compares.Load())
+		})
+	}
+}
+
+func TestAVerifiedCloseWaitsForAnOldOrHalfBoundReportAtTheExactHead(t *testing.T) {
+	t.Parallel()
+	t.Run("old receipt", func(t *testing.T) {
+		t.Parallel()
+		rig := newInclusionCloseRig(t)
+		attempt := rig.setup(t, closeRepo, headCommit, mergeCommit, inclusionPull)
+		seedExec(t, rig.database, "simulate a report accepted before the identity columns existed",
+			`update workflow_run_reports set pull_repository_id = null, pull_request_id = null where run_id = $1`, attempt)
+		wantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing, inclusionTask, "not yet known")
+		rig.requireDelivered(t, attempt, false)
+		rig.requireCompares(t, 0)
+	})
+	t.Run("only the repository was observed", func(t *testing.T) {
+		t.Parallel()
+		rig := newInclusionCloseRig(t)
+		attempt := rig.setup(t, closeRepo, headCommit, mergeCommit, inclusionPull)
+		seedExec(t, rig.database, "only the repository ID was observed",
+			`update pull_request_heads set pull_request_id = null where repo = $1 and number = $2`, closeRepo, inclusionPull)
+		receipt := rig.acceptIdentityProbeReport(t, attempt)
+		rig.requireAcceptedPullIDs(t, receipt, 0, 0)
+		rig.setRepositoryID(t, closeRepo, inclusionRepoID)
+		wantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing, inclusionTask, "not yet known")
+		rig.requireDelivered(t, attempt, false)
+		rig.requireCompares(t, 0)
+	})
+}
+
+func (rig *inclusionCloseRig) requireAcceptedPullIDs(t *testing.T, receipt string, repositoryID, pullID int64) {
+	t.Helper()
+	var matches bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select
+		pull_repository_id is not distinct from nullif($2::bigint, 0)
+		and pull_request_id is not distinct from nullif($3::bigint, 0)
+		from workflow_run_reports where id = $1`, receipt, repositoryID, pullID).Scan(&matches); err != nil {
+		t.Fatal(err)
+	}
+	if !matches {
+		t.Fatalf("report %s did not record the expected pull identity (%d, %d)", receipt, repositoryID, pullID)
+	}
+}
+
+func (rig *inclusionCloseRig) acceptIdentityProbeReport(t *testing.T, attempt string) string {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(rig.issue)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `delete from workflow_run_reports where issue_key = $1 and run_id = $2`, rig.issue, attempt); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := workflowstore.InsertRunReport(ctx, tx, report.Receipt{
+		Issue: rig.issue, Run: attempt, Launch: 1, Status: report.Accepted,
+		Facts: report.Facts{Summary: fmt.Sprintf("Report the accepted head for pull request %d", inclusionPull), Verdict: "pass", Commit: headCommit,
+			PullRequest: &report.ResultPullRequest{Repository: closeRepo, Number: inclusionPull}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return receipt
+}

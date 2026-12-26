@@ -119,12 +119,13 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.refreshCloseDelivery(ctx, key, *input.ExpectedRevision); err != nil {
+	inclusions, err := s.readCloseMergeInclusions(ctx, key, *input.ExpectedRevision)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	request := &issueCloseRequest{requestID: input.RequestID, expected: *input.ExpectedRevision, actor: actor, checks: checks,
-		sees: closeSight(ctx)}
+		sees: closeSight(ctx), inclusions: inclusions}
 	done := "done"
 	if _, err := s.writeIssue(ctx, issueWriteCall{
 		writer: writer, key: key, fields: updateIssueInput{Status: &done},

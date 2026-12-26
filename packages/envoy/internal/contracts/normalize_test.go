@@ -3723,6 +3723,22 @@ func TestOneLineSummarySkipsLeadingBlankLinesAndCapsRunes(t *testing.T) {
 	}
 }
 
+func TestGitHubPullEnvelopeCarriesTheBaseRepositoryAndPullIDsTogether(t *testing.T) {
+	t.Parallel()
+	base := map[string]any{"id": json.Number("31"), "full_name": "acme/widgets"}
+	pull := map[string]any{"id": json.Number("618"), "number": 7, "base": map[string]any{"repo": base}}
+	body := map[string]any{"action": "closed", "repository": base, "pull_request": pull}
+	proof := decodePayload(t, githubPayload("pull_request", body))
+	if proof["pull_repository_id"] != "31" || proof["pull_request_id"] != "618" {
+		t.Fatalf("pull identity = (%q, %q), want (31, 618)", proof["pull_repository_id"], proof["pull_request_id"])
+	}
+	delete(pull, "id")
+	partial := decodePayload(t, githubPayload("pull_request", body))
+	if partial["pull_repository_id"] != "" || partial["pull_request_id"] != "" {
+		t.Fatalf("partial pull observation carried an identity: (%q, %q)", partial["pull_repository_id"], partial["pull_request_id"])
+	}
+}
+
 func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
 	t.Parallel()
 	repo := map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}
