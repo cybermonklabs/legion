@@ -190,27 +190,54 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 				t.Fatalf("set the waiter transaction's own bound: %v", err)
 			}
 			pid := waiter.Conn().PgConn().PID()
-			waited := make(chan error, 1)
+			type answer struct {
+				err       error
+				completed time.Time
+			}
+			waited := make(chan answer, 1)
 			began := time.Now()
-			go func() { waited <- wait.wait(ctx, waiter) }()
+			go func() {
+				err := wait.wait(ctx, waiter)
+				waited <- answer{err: err, completed: time.Now()}
+			}()
+			var result answer
 			var errWait error
 			var answered bool
+			var queueObserved, timerStarted, timerSelected, releaseStarted, releaseCompleted time.Time
+			var releaseError error
+			defer func() {
+				t.Logf("lock timing: call=%s queue=%s timer=%s selected=%s completed=%s release_start=%s release_end=%s release_error=%v",
+					began.Format(time.RFC3339Nano), queueObserved.Format(time.RFC3339Nano),
+					timerStarted.Format(time.RFC3339Nano), timerSelected.Format(time.RFC3339Nano),
+					result.completed.Format(time.RFC3339Nano), releaseStarted.Format(time.RFC3339Nano),
+					releaseCompleted.Format(time.RFC3339Nano), releaseError)
+			}()
 			testwait.Until(t, "the waiter to queue behind the held lock or answer", func() (bool, bool) {
 				select {
-				case errWait = <-waited:
+				case result = <-waited:
+					errWait = result.err
 					answered = true
 					return true, true
 				default:
 				}
 				queued := lockWaitQueued(t, holder, pid)
+				if queued {
+					queueObserved = time.Now()
+				}
 				return queued, queued
 			})
 			if !answered {
+				timerStarted = time.Now()
 				select {
-				case errWait = <-waited:
+				case result = <-waited:
+					errWait = result.err
 				case <-time.After(pastBound):
-					_ = holder.Commit(ctx)
-					errWait = testwait.Receive(t, "the wait to answer once the lock was let go", waited)
+					timerSelected = time.Now()
+					releaseStarted = time.Now()
+					releaseError = holder.Commit(ctx)
+					releaseCompleted = time.Now()
+					result = testwait.Receive(t, "the wait to answer once the lock was let go", waited)
+					errWait = result.err
 					t.Fatalf("the wait did not end within %s after queuing under the transaction's own %s bound (answered %v after the holder let go): %s lifted the transaction's bound",
 						pastBound, ownBound, errWait, wait.name)
 				}
