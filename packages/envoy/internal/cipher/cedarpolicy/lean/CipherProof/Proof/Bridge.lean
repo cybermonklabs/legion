@@ -7,8 +7,8 @@ github.com/cedar-policy/cedar-go v1.9.4 that package names.
 module
 
 public import CipherProof.Statements.Bridge
-public import Envoy.Code.github_com.sjawhar.envoy.internal.cipher.cedarpolicy
-public import Envoy.GeneratedProof.github_com.sjawhar.envoy.internal.cipher.cedarpolicy
+public import Perennial.Code.github_com.sjawhar.envoy.internal.cipher.cedarpolicy
+public import Perennial.GeneratedProof.github_com.sjawhar.envoy.internal.cipher.cedarpolicy
 public import Perennial.GeneratedProof.github_com.cedar_policy.cedar_go.x.exp.ast
 public import Perennial.GeneratedProof.github_com.cedar_policy.cedar_go.types
 public import Perennial.Golang.Theory

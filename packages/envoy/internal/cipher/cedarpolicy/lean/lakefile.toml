@@ -18,9 +18,8 @@ git = "https://github.com/cedar-policy/cedar-spec"
 rev = "031ba9512ee863f709a3497b19133da7186c64ab"
 subDir = "cedar-lean"
 
-[[lean_lib]]
-name = "Envoy"
-globs = ["Envoy.Code.+", "Envoy.GeneratedProof.+"]
+# The generated modules are Perennial's now, under its own root, so Perennial's own library builds
+# them. A library declared here named them under `Envoy.` and matched no file after that change.
 
 [[lean_lib]]
 name = "CipherProof"
