@@ -31,12 +31,12 @@ body: >-
   the pull request identity if the launch names a pull request. Dispatch can accept a task report
   before attribution if it can confirm both original IDs. A submission whose IDs Dispatch cannot
   confirm stays pending for retry with HTTP 503 `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`.
-  After a rename, observations with the same IDs count as one pull request. A closed observation
-  from before the merge is compatible with a pull that reopened and merged. Dispatch uses the
-  recorded merge time when available. A later closure, a closure that cannot be ordered against
-  the merge, or conflicting merged heads or merge commits leave delivery pending.
-  A report accepted by an earlier Dispatch build can use a refreshed pull request when exactly
-  one attributed row matches its repository and pull request number and holds both IDs.
+  Observations with the same IDs count as one pull request, whether the report was accepted
+  before or after attribution. A closed observation from before the merge is compatible with
+  reopening and merging. Dispatch uses the recorded merge time when available. A later closure,
+  an unknown ordering, or conflicting merged heads or merge commits leave delivery pending.
+  A legacy name-only receipt must match one attributed row at the reported repository and pull
+  number. If that row holds both IDs, Dispatch can follow the same pull after a rename.
   An incomplete GitHub observation preserves a stored pair when its pull ID identifies the same
   pull request and any repository ID it carries agrees.
 time: 2026-12-25T05:45:52Z

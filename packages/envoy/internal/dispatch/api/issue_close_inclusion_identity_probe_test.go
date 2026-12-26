@@ -115,6 +115,9 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 		{name: "earlier report", head: nearHeadCommit, compares: 1, identity: "known"},
 		{name: "missing identity", head: headCommit},
 		{name: "ambiguous identity", head: headCommit, identity: "ambiguous"},
+		{name: "ambiguous pull ID in the same repository", head: headCommit, identity: "ambiguous pull"},
+		{name: "duplicate name with the same pair is still ambiguous", head: headCommit, identity: "duplicate"},
+		{name: "genuine rename keeps an open observation at the reported name", head: headCommit, identity: "renamed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -133,11 +136,31 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 				rig.setRepositoryID(t, closeRepo, inclusionRepoID)
 				wantClosed(t, rig.requestClose(t), closeOutcomeClosed)
 				rig.requireDelivered(t, attempt, true)
-			case "ambiguous":
+			case "renamed":
+				rig.setRepositoryID(t, closeRepo, inclusionRepoID)
+				seedExec(t, rig.database, "retain the old name's open observation",
+					`update pull_request_heads set state = 'open', merge_commit_sha = '', merged_at = null,
+					 event_at = now() - interval '1 hour' where repo = $1 and number = $2`, closeRepo, inclusionPull)
+				seedExec(t, rig.database, "record the renamed repository's protected branch",
+					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+					 values ($1, 'main', 'base', '{}', now())`, inclusionRepo)
+				writeKnownMergeOnBase(t, rig.database, inclusionRepo, inclusionPull, tc.head, rig.issue, "main", mergeCommit)
+				rig.setRepositoryID(t, inclusionRepo, inclusionRepoID)
+				wantClosed(t, rig.requestClose(t), closeOutcomeClosed)
+				rig.requireDelivered(t, attempt, true)
+			case "ambiguous", "ambiguous pull", "duplicate":
 				rig.setRepositoryID(t, closeRepo, inclusionRepoID)
 				alternate := strings.ToUpper(closeRepo)
 				writeKnownMergeOnBase(t, rig.database, alternate, inclusionPull, tc.head, rig.issue, "main", mergeCommit)
-				rig.setRepositoryID(t, alternate, inclusionRepoID+10)
+				rig.setRepositoryID(t, alternate, inclusionRepoID)
+				switch tc.identity {
+				case "ambiguous":
+					rig.setRepositoryID(t, alternate, inclusionRepoID+10)
+				case "ambiguous pull":
+					seedExec(t, rig.database, "record a different pull ID for the same number",
+						`update pull_request_heads set pull_request_id = pull_request_id + 1
+						 where repo = $1 and number = $2`, alternate, inclusionPull)
+				}
 				ambiguous := wantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing)
 				want := fmt.Sprintf("%s stays open: For task %s, more than one attributed pull request matches %s#%d. Resolve the duplicate attribution before retrying.",
 					rig.issue, inclusionTask, closeRepo, inclusionPull)

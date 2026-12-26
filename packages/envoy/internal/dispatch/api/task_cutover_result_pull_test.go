@@ -344,10 +344,12 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 	replacementRepository, replacementPull := landed, landed
 	replacementRepository.repositoryID++
 	replacementPull.pullID++
+	// The head also identifies the replacement row in the API's observation order.
+	replacementRepository.head, replacementPull.head = otherHead, otherHead
 	for _, tc := range []struct {
 		name                      string
 		rows                      [2]observation
-		sameName, attributedFirst bool
+		sameName, checkedDelivers bool
 		delivered                 bool
 	}{
 		{name: "closed before merge", rows: [2]observation{closed(&before), landed}, delivered: true},
@@ -365,6 +367,8 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 		{name: "older closed pull reopens and merges", rows: [2]observation{closed(&before), merged(&edited, &middle, taskWorkflowHead, merge)}, delivered: true},
 		{name: "genuine rename", rows: [2]observation{
 			{state: "open", head: taskWorkflowHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID}, landed}, delivered: true},
+		{name: "rename with an older open head", rows: [2]observation{
+			{state: "open", head: otherHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID}, landed}, delivered: true},
 		{name: "matching merged observations", rows: [2]observation{landed, landed}, delivered: true},
 		{name: "merged observations need no ordering without a closure", rows: [2]observation{
 			merged(nil, nil, taskWorkflowHead, merge), merged(nil, nil, taskWorkflowHead, merge)}, delivered: true},
@@ -372,16 +376,21 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 		{name: "stale reported head beside different current head", rows: [2]observation{landed, merged(&after, &middle, otherHead, merge)}},
 		{name: "neither incompatible head is the reported commit", rows: [2]observation{
 			merged(&middle, &middle, otherHead, merge), merged(&after, &middle, strings.Repeat("e", 40), merge)}},
-		{name: "different repository ID at reported name", rows: [2]observation{landed, replacementRepository}, sameName: true},
-		{name: "different pull ID at reported name", rows: [2]observation{landed, replacementPull}, sameName: true},
-		{name: "identity checked at acceptance", rows: [2]observation{landed, landed}, attributedFirst: true, delivered: true},
+		{name: "different repository ID at reported name", rows: [2]observation{landed, replacementRepository}, sameName: true, checkedDelivers: true},
+		{name: "different pull ID at reported name", rows: [2]observation{landed, replacementPull}, sameName: true, checkedDelivers: true},
+		{name: "same pull under two spellings of the reported name", rows: [2]observation{landed, landed}, sameName: true, delivered: true},
 	} {
-		for _, reversed := range []bool{false, true} {
-			order := "original_order"
-			if reversed {
-				order = "reversed_order"
-			}
-			t.Run(tc.name+"/"+order, func(t *testing.T) {
+		for _, input := range []struct {
+			name                      string
+			attributedFirst, reversed bool
+		}{
+			{name: "before_attribution/original_order"},
+			{name: "before_attribution/reversed_order", reversed: true},
+			{name: "after_attribution/original_order", attributedFirst: true},
+			{name: "after_attribution/reversed_order", attributedFirst: true, reversed: true},
+		} {
+			t.Run(tc.name+"/"+input.name, func(t *testing.T) {
+				wantDelivered := tc.delivered || (input.attributedFirst && tc.checkedDelivers)
 				rig := newTaskWorkflowRig(t)
 				f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
 				f.serveTaskPullIdentity(repo, number)
@@ -404,7 +413,7 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 						name, number, row.head, row.state, f.issue.Key, delivery.AttributionRuleVersion,
 						row.eventAt, row.merge, row.mergedAt, row.repositoryID, row.pullID)
 				}
-				if tc.attributedFirst {
+				if input.attributedFirst {
 					record(repo, observation{state: "open", head: taskWorkflowHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID})
 				}
 				receipt := f.reportFor(t, attempt, binding, worker, report.Facts{
@@ -412,20 +421,24 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 					PullRequest: &report.ResultPullRequest{Repository: repo, Number: number, RepositoryID: repositoryID, PullID: pullID},
 				})
 				var checked bool
-				if err := f.database.Pool.QueryRow(t.Context(), `select pull_identity_checked from workflow_run_reports where id = $1`, receipt.ID).Scan(&checked); err != nil {
+				var savedRepositoryID, savedPullID int64
+				if err := f.database.Pool.QueryRow(t.Context(), `select pull_identity_checked,
+					coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0)
+					from workflow_run_reports where id = $1`, receipt.ID).Scan(&checked, &savedRepositoryID, &savedPullID); err != nil {
 					t.Fatal(err)
 				}
-				if checked != tc.attributedFirst {
-					t.Fatalf("receipt identity checked=%t, want %t", checked, tc.attributedFirst)
+				if checked != input.attributedFirst || savedRepositoryID != repositoryID || savedPullID != pullID {
+					t.Fatalf("receipt identity checked=%t, IDs=(%d,%d); want checked=%t, IDs=(%d,%d)",
+						checked, savedRepositoryID, savedPullID, input.attributedFirst, repositoryID, pullID)
 				}
-				if tc.attributedFirst {
+				if input.attributedFirst {
 					seedExec(t, f.database, "replace the acceptance observation with the final evidence", `delete from pull_request_heads where repo = $1 and number = $2`, repo, number)
 				}
 				names := [2]string{repo, renamed}
 				if tc.sameName {
 					names[1] = strings.ToUpper(repo)
 				}
-				if reversed {
+				if input.reversed {
 					// The reader sorts by repository, so exchange the names to reverse its row order.
 					names[0], names[1] = names[1], names[0]
 				}
@@ -436,15 +449,18 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 				if len(workflow.PullRequests) != 2 {
 					t.Fatalf("workflow sees %d attributed observations, want 2", len(workflow.PullRequests))
 				}
-				if !tc.sameName {
-					firstRow := tc.rows[0]
-					if reversed {
-						firstRow = tc.rows[1]
-					}
-					if got := workflow.PullRequests[0]; got.Repository != repo || got.State != firstRow.state || got.Head != firstRow.head {
-						t.Fatalf("reader did not see the expected first observation: %+v, want %s %s %s",
-							got, repo, firstRow.state, firstRow.head)
-					}
+				// Case spellings can sort differently under different database collations.
+				var firstName string
+				if err := f.database.Pool.QueryRow(t.Context(), `select least($1::text, $2::text)`, names[0], names[1]).Scan(&firstName); err != nil {
+					t.Fatal(err)
+				}
+				firstRow := tc.rows[0]
+				if firstName == names[1] {
+					firstRow = tc.rows[1]
+				}
+				if got := workflow.PullRequests[0]; got.Repository != firstName || got.State != firstRow.state || got.Head != firstRow.head {
+					t.Fatalf("reader did not see the expected first observation: %+v, want %s %s %s",
+						got, firstName, firstRow.state, firstRow.head)
 				}
 				t.Logf("reader order: %s %s %s; %s %s %s", workflow.PullRequests[0].Repository,
 					workflow.PullRequests[0].State, workflow.PullRequests[0].Head, workflow.PullRequests[1].Repository,
@@ -474,10 +490,10 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 				response := close.close(t, f.daemon, uuid.NewString(), close.revision(t))
 				t.Logf("identity checked=%t, delivered=%t, dependent ready=%t, take=%d, verified close=%d",
 					checked, source.Delivered, ready, take.Code, response.Code)
-				if source.Report == nil || source.Report.ID != receipt.ID || source.Delivered != tc.delivered || ready != tc.delivered {
-					t.Errorf("receipt %s: delivered=%t dependent ready=%t, want both %t", receipt.ID, source.Delivered, ready, tc.delivered)
+				if source.Report == nil || source.Report.ID != receipt.ID || source.Delivered != wantDelivered || ready != wantDelivered {
+					t.Errorf("receipt %s: delivered=%t dependent ready=%t, want both %t", receipt.ID, source.Delivered, ready, wantDelivered)
 				}
-				if tc.delivered {
+				if wantDelivered {
 					wantClosed(t, response, closeOutcomeClosed)
 					wantStatus(t, "take the released dependent", take, http.StatusOK)
 					if close.status(t) != "done" || close.events(t, "issue.closed") != 1 {

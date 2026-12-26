@@ -692,12 +692,14 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 	if attempt == nil || attempt.Report == nil {
 		return nil
 	}
-	if attempt.pullRepositoryID <= 0 || attempt.pullRequestID <= 0 {
-		pull, _ := w.legacyDeliveryPull(attempt)
-		return pull
-	}
-	pending := !attempt.identityChecked
-	if pending {
+	repositoryID, pullID := attempt.pullRepositoryID, attempt.pullRequestID
+	if repositoryID <= 0 || pullID <= 0 {
+		pull, _ := w.legacyNamedPull(attempt)
+		if pull == nil {
+			return nil
+		}
+		repositoryID, pullID = pull.repositoryID, pull.pullRequestID
+	} else if !attempt.identityChecked {
 		if _, ambiguous := w.namedDeliveryPull(attempt.ResultPullRequest(), true); ambiguous {
 			return nil
 		}
@@ -708,39 +710,34 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 	var mergedHead, mergeCommit string
 	for i := range w.PullRequests {
 		pull := &w.PullRequests[i]
-		if pull.repositoryID != attempt.pullRepositoryID || pull.pullRequestID != attempt.pullRequestID {
+		if pull.repositoryID != repositoryID || pull.pullRequestID != pullID {
 			continue
 		}
-		merge := pull.DeliveryMerge()
-		if !pending && merge != "" {
-			return pull
-		}
-		if pending {
-			switch pull.State {
-			case "closed":
-				if pull.stateAt == nil {
-					undatedClosure = true
-				} else if lastClosedAt == nil || pull.stateAt.After(*lastClosedAt) {
-					lastClosedAt = pull.stateAt
+		switch pull.State {
+		case "closed":
+			if pull.stateAt == nil {
+				undatedClosure = true
+			} else if lastClosedAt == nil || pull.stateAt.After(*lastClosedAt) {
+				lastClosedAt = pull.stateAt
+			}
+		case "merged":
+			if pull.stateAt != nil && (firstMergedAt == nil || pull.stateAt.Before(*firstMergedAt)) {
+				firstMergedAt = pull.stateAt
+			}
+			if pull.Head != "" {
+				if mergedHead != "" && mergedHead != pull.Head {
+					return nil
 				}
-			case "merged":
-				if pull.stateAt != nil && (firstMergedAt == nil || pull.stateAt.Before(*firstMergedAt)) {
-					firstMergedAt = pull.stateAt
+				mergedHead = pull.Head
+			}
+			if pull.Merge != "" {
+				if mergeCommit != "" && mergeCommit != pull.Merge {
+					return nil
 				}
-				if pull.Head != "" {
-					if mergedHead != "" && mergedHead != pull.Head {
-						return nil
-					}
-					mergedHead = pull.Head
-				}
-				if pull.Merge != "" {
-					if mergeCommit != "" && mergeCommit != pull.Merge {
-						return nil
-					}
-					mergeCommit = pull.Merge
-				}
+				mergeCommit = pull.Merge
 			}
 		}
+		merge := pull.DeliveryMerge()
 		if merge != "" {
 			if delivered != nil && delivered.DeliveryMerge() != merge {
 				return nil
@@ -767,11 +764,11 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 
 // AmbiguousLegacyPull returns the reported repository and number when multiple attributed pulls match a legacy receipt.
 func (w *TaskWorkflow) AmbiguousLegacyPull(attempt *TaskAttempt) *report.ResultPullRequest {
-	_, ambiguous := w.legacyDeliveryPull(attempt)
+	_, ambiguous := w.legacyNamedPull(attempt)
 	return ambiguous
 }
 
-func (w *TaskWorkflow) legacyDeliveryPull(attempt *TaskAttempt) (*TaskPull, *report.ResultPullRequest) {
+func (w *TaskWorkflow) legacyNamedPull(attempt *TaskAttempt) (*TaskPull, *report.ResultPullRequest) {
 	if attempt == nil || attempt.Report == nil || attempt.Report.Commit == "" ||
 		attempt.identityChecked || attempt.pullRepositoryID != 0 || attempt.pullRequestID != 0 {
 		return nil, nil
