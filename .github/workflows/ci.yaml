@@ -427,12 +427,16 @@ jobs:
             printf '//...\n' > "$selected"
           fi
           patterns="--target_pattern_file=$selected"
+          build_failure_flags=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            build_failure_flags+=(--nokeep_going)
+          fi
           # Affected labels can include native Arm tests not runnable on this x86 runner.
           # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
           # Preserve the invocation syntax read by the deadline inventory.
           bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
             --build_event_json_file="$BEP_DIR/build.json" \
-            --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
+            --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" "${build_failure_flags[@]}"
           status=0
           bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
             --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
