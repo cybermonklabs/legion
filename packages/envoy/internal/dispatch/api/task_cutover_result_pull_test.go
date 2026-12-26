@@ -332,12 +332,15 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 		name, oldState, otherRepo, otherState, otherMerge string
 		otherRepository                                   int64
 		attributedFirst, delivered                        bool
+		oldEditedAfterMerge, otherEventMissing            bool
 	}{
 		{name: "rename with an older open observation", oldState: "open", otherRepo: renamed, otherState: "merged", otherMerge: merge, delivered: true},
 		{name: "rename after a closed pull reopens and merges", oldState: "closed", otherRepo: renamed, otherState: "merged", otherMerge: merge, delivered: true},
 		{name: "different IDs at the reported name", oldState: "merged", otherRepo: "ACME/WIDGETS", otherState: "merged", otherMerge: merge, otherRepository: 32},
 		{name: "different merge commits for the same IDs", oldState: "merged", otherRepo: renamed, otherState: "merged", otherMerge: strings.Repeat("d", 40)},
 		{name: "merged then closed unmerged for the same IDs", oldState: "merged", otherRepo: renamed, otherState: "closed"},
+		{name: "a later edit of the merged pull does not hide a closure", oldState: "merged", otherRepo: renamed, otherState: "closed", oldEditedAfterMerge: true},
+		{name: "an undated closure leaves delivery pending", oldState: "merged", otherRepo: renamed, otherState: "closed", otherEventMissing: true},
 		{name: "consistent merges for the same IDs", oldState: "merged", otherRepo: renamed, otherState: "merged", otherMerge: merge, delivered: true},
 		{name: "identity checked at acceptance", oldState: "merged", otherRepo: renamed, otherState: "merged", otherMerge: merge, attributedFirst: true, delivered: true},
 	} {
@@ -356,24 +359,25 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 			worker := f.worker(t, "session-0123456789abcdef")
 			binding := f.confirm(t, attempt, f.team, worker)
 			now := time.Now().UTC().Truncate(time.Second)
-			older := now.Add(-time.Hour)
-			record := func(name string, repoID, prID int64, state, mergeSHA string, eventAt time.Time) {
+			older, newer := now.Add(-2*time.Hour), now.Add(-time.Hour)
+			record := func(name string, repoID, prID int64, state, mergeSHA string, eventAt, mergedAt *time.Time) {
 				t.Helper()
 				observation := delivery.PullRequestHead{
 					Repo: name, Number: number, PullRepositoryID: repoID, PullRequestID: prID,
 					HeadSHA: taskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: state,
 					IssueKey: &f.issue.Key, AttributionSource: "title", AttributionComplete: true,
-					URL: fmt.Sprintf("https://github.com/%s/pull/%d", name, number), EventAt: &eventAt, CheckedAt: &now,
+					URL: fmt.Sprintf("https://github.com/%s/pull/%d", name, number), EventAt: eventAt, CheckedAt: &now,
 				}
 				if state == "merged" {
-					observation.MergedAt, observation.MergeCommitSHA = &eventAt, mergeSHA
+					observation.MergedAt, observation.MergeCommitSHA = mergedAt, mergeSHA
 				}
 				if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, observation); err != nil {
 					t.Fatalf("record %s observation of %s#%d: %v", state, name, number, err)
 				}
 			}
 			if tc.attributedFirst {
-				record(repo, repositoryID, pullID, "open", "", older.Add(-time.Minute))
+				before := older.Add(-time.Minute)
+				record(repo, repositoryID, pullID, "open", "", &before, nil)
 			}
 			receipt := f.reportFor(t, attempt, binding, worker, report.Facts{
 				Summary: "Finished the source task", Commit: taskWorkflowHead, Body: "{}",
@@ -386,7 +390,11 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 			if checked != tc.attributedFirst {
 				t.Fatalf("receipt identity checked=%t, want %t", checked, tc.attributedFirst)
 			}
-			record(repo, repositoryID, pullID, tc.oldState, merge, older)
+			oldEvent := &older
+			if tc.oldEditedAfterMerge {
+				oldEvent = &now
+			}
+			record(repo, repositoryID, pullID, tc.oldState, merge, oldEvent, &older)
 			if tc.otherRepository != 0 {
 				// The writer normalizes repository names; keep both legacy spellings in storage.
 				writeKnownMergeOnBase(t, f.database, tc.otherRepo, number, taskWorkflowHead, f.issue.Key, "main", tc.otherMerge)
@@ -394,7 +402,11 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 					set pull_repository_id = $3, pull_request_id = $4 where repo = $1 and number = $2`,
 					tc.otherRepo, number, tc.otherRepository, testPullID(tc.otherRepository, number))
 			} else {
-				record(tc.otherRepo, repositoryID, pullID, tc.otherState, tc.otherMerge, now)
+				otherEvent := &newer
+				if tc.otherEventMissing {
+					otherEvent = nil
+				}
+				record(tc.otherRepo, repositoryID, pullID, tc.otherState, tc.otherMerge, otherEvent, &newer)
 			}
 			workflow := f.workflow(t)
 			if len(workflow.PullRequests) != 2 {
