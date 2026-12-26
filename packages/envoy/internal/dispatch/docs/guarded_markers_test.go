@@ -414,11 +414,11 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	guardedRead := func(t *testing.T, p *PgVersioned, room string, through int64) (int64, int64, []storedRow, bool) {
 		t.Helper()
 		var holds bool
-		low, high, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
+		bounds, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return low, high, rows, holds
+		return bounds.low, bounds.high, rows, holds
 	}
 	same := func(low, high int64, rows []storedRow, wantLow, wantHigh int64, want []storedRow, markers bool) bool {
 		equal := low == wantLow && high == wantHigh && len(rows) == len(want)
@@ -572,7 +572,8 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 			throughs = slices.Compact(throughs)
 			for _, through := range throughs {
 				wantLow, wantHigh, want, guardedHolds := guardedRead(t, p, room, through)
-				low, high, rows, err := readCatchUp(ctx, p.pool(), room, through)
+				bounds, rows, err := readCatchUp(ctx, p.pool(), room, through)
+				low, high := bounds.low, bounds.high
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -581,7 +582,8 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 						through, low, high, describe(rows), wantLow, wantHigh, describe(want))
 				}
 				var guarded bool
-				low, high, rows, err = queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &guarded })
+				bounds, rows, err = queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &guarded })
+				low, high = bounds.low, bounds.high
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -887,7 +889,7 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 			return v
 		}},
 		{"catch-up", func(t *testing.T, p *PgVersioned, r string) []byte {
-			_, _, rows, err := readCatchUp(context.Background(), p.pool(), r, 0)
+			_, rows, err := readCatchUp(context.Background(), p.pool(), r, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1013,7 +1015,7 @@ func TestARebuildADeletionAndARemovalClearTheMarkers(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer tx.Rollback(context.Background())
-				if _, err := p.RebuildTx(context.Background(), tx, room, 2, f.base); err != nil {
+				if _, err := p.RebuildTx(context.Background(), tx, room, 2, 0, f.base); err != nil {
 					t.Fatal(err)
 				}
 				if err := tx.Commit(context.Background()); err != nil {

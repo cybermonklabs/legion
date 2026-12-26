@@ -3037,8 +3037,9 @@ export const dispatchToolSpecs = byOrderThenName([
     description:
       "Remove a document of an open issue that is still untouched: made by typing a title and never written in. " +
       "Only a person's credential removes one; a session's credential is refused 403 OAUTH_SCOPE_REQUIRED. " +
-      "The removal is permanent: Dispatch keeps no row of the document and marks nothing deleted, appends artifact.removed to the issue's history, " +
-      "and the document's name takes a new upload. No restore brings it back. " +
+      "The removal is permanent. Dispatch deletes the artifact row and appends artifact.removed to the issue's history. " +
+      "Dispatch keeps the room state row marked removed so a process that missed the removal can read it. " +
+      "It creates no restorable delete mark. The document's name takes a new upload. No restore brings it back. " +
       "A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, approval request, check result, read mark or link is refused 409 ARTIFACT_NOT_UNTOUCHED, saying which; " +
       "so are the issue's spec, a document that plays a role, such as the issue's plan.md, and a file or an image. " +
       "A project's document is refused 400 ARTIFACT_PROJECT_DOCUMENT, and a closed issue's document 409 ISSUE_CLOSED. " +

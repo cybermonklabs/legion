@@ -95,6 +95,7 @@ go_library(
         "room_appends.go",
         "room_catch_up.go",
         "room_door.go",
+        "room_head.go",
         "room_query.go",
         "room_server.go",
         "room_socket_close.go",
@@ -462,8 +463,19 @@ go_test(
         "room_behind_head_test.go",
         "room_catch_up_test.go",
         "room_change_test.go",
+        "room_commit_failure_test.go",
+        "room_commit_window_test.go",
         "room_door_test.go",
+        "room_generation_decisions_test.go",
+        "room_generation_events_test.go",
+        "room_generation_prune_kill_test.go",
+        "room_generation_publication_test.go",
+        "room_generation_reload_test.go",
+        "room_generation_retirement_test.go",
+        "room_generation_rows_test.go",
         "room_handover_test.go",
+        "room_head_notification_test.go",
+        "room_head_test.go",
         "room_load_bench_test.go",
         "room_load_diagnostic_test.go",
         "room_memory_test.go",
@@ -471,11 +483,15 @@ go_test(
         "room_query_test.go",
         "room_recovery_test.go",
         "room_release_test.go",
+        "room_reservation_attempt_test.go",
         "room_residency_test.go",
         "room_server_test.go",
         "room_settle_and_store_order_test.go",
+        "room_state_joined_test.go",
+        "room_state_locks_test.go",
         "room_sync_lanes_test.go",
         "room_sync_test.go",
+        "room_tx_end_test.go",
         "roomstate_lifecycle_test.go",
         "schema_admission_test.go",
         "schema_repair_test.go",
@@ -559,13 +575,12 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = [
+        "testdata/trailing-space/alternating-lists.md",  # keep
+        "testdata/trailing-space/one-list.md",  # keep
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        # edits_test.go's R19 rows read these two made-up documents.
-        "testdata/trailing-space/alternating-lists.md",  # keep
-        "testdata/trailing-space/one-list.md",  # keep
     ],
     deadline = 300,  # keep
     embed = [":docs"],

@@ -117,7 +117,7 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 	var runs [][]roundTrip
 	trips := r.recorded()
 	for index, trip := range trips {
-		if trip.prepare || !trip.names(room) || !takesRoomLock(trip) {
+		if trip.prepare || !trip.batch || !trip.names(room) || oneLineSQL(trip.sql[0]) != "begin" {
 			continue
 		}
 		run := []roundTrip{trip}
@@ -132,7 +132,7 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 			}
 			run = append(run, later)
 			if slices.ContainsFunc(later.sql, func(sql string) bool {
-				return strings.Contains(sql, "pg_advisory_unlock(hashtext")
+				return oneLineSQL(sql) == "commit" || oneLineSQL(sql) == "rollback"
 			}) {
 				break
 			}
@@ -140,12 +140,6 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 		runs = append(runs, run)
 	}
 	return runs
-}
-
-func takesRoomLock(trip roundTrip) bool {
-	return slices.ContainsFunc(trip.sql, func(sql string) bool {
-		return strings.Contains(sql, "pg_advisory_lock(hashtext")
-	})
 }
 
 func (r *roundTripRecorder) connOf(t *testing.T, room, statement string, answered <-chan error) *pgx.Conn {
@@ -223,10 +217,9 @@ func pipelineLabel(trip roundTrip, first string) string {
 	if slices.ContainsFunc(trip.sql, isAppendInsert) {
 		return "the append's writes (one batch)"
 	}
-	if takesRoomLock(trip) {
-		return "the append's opening (one batch)"
-	}
 	switch first {
+	case "begin":
+		return "the append's opening (one batch)"
 	case "rollback":
 		return "the append's rollback (one batch)"
 	case "the prune checkpoint read":
@@ -254,7 +247,7 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
+func TestAWarmBrowserKeystrokeFlushesInTwoRoundTrips(t *testing.T) {
 	t.Parallel()
 	service, artifactID, recorder := tracedRoomService(t)
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
@@ -271,7 +264,6 @@ func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 	want := []string{
 		"the append's opening (one batch)",
 		"the append's writes (one batch)",
-		"pg_advisory_unlock",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("a warm keystroke's store made %d round trips:\n\t%s\nwant %d:\n\t%s",
@@ -310,7 +302,7 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 	}
 	for _, appended := range []string{"the append gate read", "the append's insert"} {
 		if labels := recorder.labelsOn(writeConn); slices.Contains(labels, appended) {
-			t.Fatalf("the live write queued behind the room's lock only after %q, so it did not wait at its one read of the document (readFork, headUnderDocumentLock); it ran:\n\t%s",
+			t.Fatalf("the live write queued behind the room's lock only after %q, so it did not wait at its one read of the document (readFork, historyHeadUnderDocumentLock); it ran:\n\t%s",
 				appended, strings.Join(labels, "\n\t"))
 		}
 	}

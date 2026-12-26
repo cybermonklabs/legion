@@ -22,6 +22,7 @@ type documentHead struct {
 	R string `json:"r"`
 	V int64  `json:"v"`
 	P string `json:"p"`
+	G *int64 `json:"g,omitempty"`
 }
 
 type remoteUpdateOrigin struct{ slot *suppressSlot }
@@ -38,7 +39,8 @@ const (
 const catchUpBounds = `
 	with bounds as (
 		select coalesce(min(version), 0) as low,
-		       coalesce((select ceiling from doc_checkpoints where artifact_id = (select $1::uuid)), max(version), 0) as high
+		       coalesce((select ceiling from doc_checkpoints where artifact_id = (select $1::uuid)), max(version), 0) as high,
+		       ` + historyGenerationSQL + ` as generation
 		from doc_updates where artifact_id = (select $1::uuid)
 	)`
 
@@ -49,7 +51,8 @@ const catchUpRows = `
 
 const catchUpStatement = catchUpBounds + `
 	select bounds.low, bounds.high, stored.version, stored.update,
-	       exists (select 1 from doc_guarded_ranges g where g.artifact_id = (select $1::uuid))` + catchUpRows + `
+	       exists (select 1 from doc_guarded_ranges g where g.artifact_id = (select $1::uuid)),
+	       bounds.generation` + catchUpRows + `
 	order by stored.version`
 
 const guardedCatchUpStatement = catchUpBounds + `
@@ -57,6 +60,7 @@ const guardedCatchUpStatement = catchUpBounds + `
 	       (select jsonb_agg(array[g.client, g.clock, g.length]) from doc_guarded_ranges g
 	        where g.artifact_id = (select $1::uuid) and g.version <= stored.version
 	          and g.version > coalesce((select max(p.version) from doc_updates p where p.artifact_id = (select $1::uuid) and p.version < stored.version), 0)),
+	       bounds.generation,
 	       exists (select 1 from doc_guarded_ranges h where h.artifact_id = (select $1::uuid))` + catchUpRows + `
 	order by stored.version`
 
@@ -66,40 +70,46 @@ type storedRow struct {
 	markers []byte
 }
 
+type storedBounds struct {
+	low        int64
+	high       int64
+	generation int64
+}
+
 var guardedRooms sync.Map
 
-func readCatchUp(ctx context.Context, q store.Queryer, room string, through int64) (low, high int64, rows []storedRow, err error) {
+func readCatchUp(ctx context.Context, q store.Queryer, room string, through int64) (bounds storedBounds, rows []storedRow, err error) {
 	if _, known := guardedRooms.Load(room); !known {
 		var guarded bool
-		low, high, rows, err = queryCatchUp(ctx, q, catchUpStatement, room, through, func(*storedRow) any { return &guarded })
+		bounds, rows, err = queryCatchUp(ctx, q, catchUpStatement, room, through, func(*storedRow) any { return &guarded })
 		if err != nil || !guarded {
-			return low, high, rows, err
+			return bounds, rows, err
 		}
 	}
 	var holds bool
-	low, high, rows, err = queryCatchUp(ctx, q, guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
+	bounds, rows, err = queryCatchUp(ctx, q, guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
 	if err != nil {
-		return 0, 0, nil, err
+		return storedBounds{}, nil, err
 	}
 	if holds {
 		guardedRooms.Store(room, struct{}{})
 	} else {
 		guardedRooms.Delete(room)
 	}
-	return low, high, rows, nil
+	return bounds, rows, nil
 }
 
-func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, through int64, fifth func(*storedRow) any, more ...any) (low, high int64, rows []storedRow, err error) {
+func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, through int64, fifth func(*storedRow) any, more ...any) (bounds storedBounds, rows []storedRow, err error) {
 	result, err := q.Query(ctx, statement, room, through)
 	if err != nil {
-		return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		return storedBounds{}, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
 	}
 	defer result.Close()
 	for result.Next() {
 		var version *int64
 		var row storedRow
-		if err := result.Scan(append([]any{&low, &high, &version, &row.update, fifth(&row)}, more...)...); err != nil {
-			return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		if err := result.Scan(append([]any{&bounds.low, &bounds.high, &version, &row.update, fifth(&row), &bounds.generation}, more...)...); err != nil {
+			return storedBounds{}, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
 		}
 		if version != nil {
 			row.version = *version
@@ -107,9 +117,9 @@ func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, 
 		}
 	}
 	if err := result.Err(); err != nil {
-		return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		return storedBounds{}, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
 	}
-	return low, high, rows, nil
+	return bounds, rows, nil
 }
 
 func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
@@ -123,14 +133,15 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 		return catchUpGone, nil
 	}
 	through, above := instance.cursor.held()
-	low, high, rows, err := readCatchUp(ctx, q, room, through)
+	bounds, rows, err := readCatchUp(ctx, q, room, through)
 	if s.catchUps.afterRead != nil {
 		s.catchUps.afterRead(room)
 	}
 	if err != nil {
 		return 0, err
 	}
-	if storedHistoryReplaced(through, low, high) {
+	instance.committed.raise(bounds.generation, bounds.high)
+	if storedHistoryReplaced(roomStand{through: through, generation: instance.cursor.historyGeneration()}, bounds) {
 		return catchUpReplaced, nil
 	}
 	versions := make([]int64, 0, len(rows))
@@ -232,18 +243,21 @@ func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, liv
 	if err := lockDocumentRoom(ctx, tx, room); err != nil {
 		return false, err
 	}
-	through := cursor.heldThrough()
-	var low, high int64
+	if err := cursor.resolved(ctx); err != nil {
+		return false, err
+	}
+	var bounds storedBounds
 	if err := tx.QueryRow(ctx, `
-		select coalesce(min(version), 0), coalesce(max(version), 0) from doc_updates where artifact_id = $1
-	`, room).Scan(&low, &high); err != nil {
+		select coalesce(min(version), 0), coalesce(max(version), 0), `+historyGenerationSQL+`
+		from doc_updates where artifact_id = $1
+	`, room).Scan(&bounds.low, &bounds.high, &bounds.generation); err != nil {
 		return false, fmt.Errorf("read the document's stored bounds: %w", err)
 	}
-	return storedHistoryReplaced(through, low, high), nil
+	return storedHistoryReplaced(cursor.stand(), bounds), nil
 }
 
-func storedHistoryReplaced(through, low, high int64) bool {
-	return historyReplaced(through, high, low != 0 && low <= through)
+func storedHistoryReplaced(stand roomStand, bounds storedBounds) bool {
+	return historyReplaced(stand, bounds.high, bounds.generation, bounds.low != 0 && bounds.low <= stand.through)
 }
 
 const (
@@ -336,15 +350,34 @@ func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
 		return
 	}
 	defer c.noteDecided(head.R)
-	if head.P == c.service.processID {
-		c.ownHead = head.R
-		return
+	if head.G != nil {
+		c.service.raiseResidentRoomHead(head.R, *head.G, head.V)
 	}
-	c.ownHead = ""
+	own := head.P == c.service.processID
+	if own {
+		c.ownHead = head.R
+	} else {
+		c.ownHead = ""
+	}
 	if live := c.service.srv.GetDoc(head.R); live != nil {
-		if cursor := c.service.cursorOf(live); cursor != nil && head.V <= cursor.heldThrough() {
+		if cursor := c.service.cursorOf(live); cursor != nil {
+			generation := cursor.historyGeneration()
+			switch {
+			case head.G != nil && *head.G > generation:
+				c.request(head.R, catchUpNotified)
+				return
+			case own:
+				return
+			case head.G != nil && *head.G < generation:
+				return
+			case head.V <= cursor.heldThrough():
+				return
+			}
+		} else if own {
 			return
 		}
+	} else if own {
+		return
 	}
 	c.request(head.R, catchUpNotified)
 }

@@ -298,27 +298,59 @@ func (s *roomSyncSender) close() {
 	s.drop()
 }
 
-func announceDocumentHead(room, head, process string) string {
-	return `pg_notify('` + documentHeadChannel + `', json_build_object('r', ` + room + `, 'v', ` + head + `, 'p', ` + process + `)::text), ` +
+func announceDocumentHead(room, head, process, generation string) string {
+	return `pg_notify('` + documentHeadChannel + `', json_build_object(` +
+		`'r', ` + room + `, 'v', ` + head + `, 'p', ` + process + `, 'g', ` + generation + `)::text), ` +
 		`pg_notify('` + documentChangedChannel + `', ` + room + `)`
 }
 
-var announceDocumentChangeStatement = `select ` + announceDocumentHead(
-	"$2::text", "(select coalesce(max(version), 0) from doc_updates where artifact_id = $1)", "$3::text")
+const writeRoomStateWhat = "write the document's room state"
 
-func announceDocumentChange(ctx context.Context, tx pgx.Tx, room, processID string) error {
+var announceDocumentReplacementStatement = `
+	with state as (
+		insert into doc_room_state (artifact_id, generation, head) values ($1, 1, $4::bigint)
+		on conflict (artifact_id) do update set generation = doc_room_state.generation + 1, head = excluded.head
+		returning generation, head
+	)
+	select ` + announceDocumentHead("$2::text", "state.head", "$3::text", "state.generation") + `
+	from state`
+
+func announceDocumentReplacement(ctx context.Context, tx pgx.Tx, room string, head int64, processID string) error {
 	return write(ctx, tx, func(b *store.WriteBatch) error {
-		queueAnnounceDocumentChange(b, room, processID)
+		queueAnnounceDocumentReplacement(b, room, head, processID)
 		return nil
 	})
 }
 
-func queueAnnounceDocumentChange(b *store.WriteBatch, room, processID string) {
-	b.Queue("announce the document's change", announceDocumentChangeStatement, room, room, processID)
+func queueAnnounceDocumentReplacement(b *store.WriteBatch, room string, head int64, processID string) {
+	b.Queue(writeRoomStateWhat+" and announce the replaced history",
+		announceDocumentReplacementStatement, room, room, processID, head)
 }
 
-const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
+var announceRoomStateStatement = `
+	select ` + announceDocumentHead("$2::text", "state.head", "$3::text", "state.generation") + `
+	from doc_room_state as state where state.artifact_id = $1`
+
+func announceRoomState(ctx context.Context, tx pgx.Tx, room, processID string) error {
+	return writeExec(ctx, tx, "announce the document's room state", announceRoomStateStatement, room, room, processID)
+}
+
+const announceDocumentRemovedStatement = `
+	with state as (
+		insert into doc_room_state (artifact_id, removed, removed_at) values ($2::uuid, true, now())
+		on conflict (artifact_id) do update set removed = true, removed_at = now()
+	), stale as (
+		delete from doc_room_state
+		where removed and removed_at < now() - interval '1 day' and artifact_id <> $2::uuid
+	)
+	select pg_notify('` + documentRemovedChannel + `', $1::text)`
+
+const announceDocumentRetiredStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
 
 func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	return writeExec(ctx, tx, "announce the document's removal", announceDocumentRemovedStatement, artifactID)
+	return writeExec(ctx, tx, writeRoomStateWhat+" and announce the document's removal", announceDocumentRemovedStatement, artifactID, artifactID)
+}
+
+func announceDocumentRetired(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	return writeExec(ctx, tx, "announce the document's retirement", announceDocumentRetiredStatement, artifactID)
 }

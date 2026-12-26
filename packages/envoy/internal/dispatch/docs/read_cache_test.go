@@ -774,9 +774,17 @@ func (s *historyDecodeCountingStore) LoadDocument(ctx context.Context, room stri
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-func (s *historyDecodeCountingStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+func (s *historyDecodeCountingStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	s.loads.Add(1)
-	return s.VersionedStore.Load(ctx, room)
+	return s.VersionedStore.LoadRoom(ctx, room)
+}
+
+func (s *historyDecodeCountingStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 // If this test fails because it is brittle, delete it.

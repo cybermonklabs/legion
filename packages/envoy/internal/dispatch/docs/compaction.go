@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 const compactTail = 2 * time.Minute
@@ -104,7 +106,14 @@ func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room
 	if !wait {
 		return nil
 	}
-	return p.lockRoom(ctx, room, true, pool, func(*pgxpool.Conn) error { return nil })
+	return p.withRoomTx(ctx, room, true, pool, func(_ context.Context, tx pgx.Tx) error {
+		commitCtx, cancel := duty.LeaseCall()
+		defer cancel()
+		if err := tx.Commit(commitCtx); err != nil {
+			return fmt.Errorf("pass the document room lock: %w", err)
+		}
+		return nil
+	})
 }
 
 func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
@@ -167,15 +176,7 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, room string, wait bool, folded compactFold) (compactResult, error) {
 	result := compactResult{outcome: compactDropped}
 	point := folded.point()
-	err := p.lockRoom(ctx, room, wait, pool, func(conn *pgxpool.Conn) error {
-		tx, err := conn.Begin(ctx)
-		if err != nil {
-			return fmt.Errorf("begin compact document: %w", err)
-		}
-		defer tx.Rollback(ctx)
-		if err := lockDocumentRoom(ctx, tx, room); err != nil {
-			return err
-		}
+	err := p.withRoomTx(ctx, room, wait, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, recovered, err := p.recoverPruneTx(ctx, tx, room)
 		if err != nil {
 			return err

@@ -296,6 +296,9 @@ type documentSocket struct {
 	answered   chan bool
 	ended      chan struct{}
 	endErr     error
+	doc        *crdt.Doc
+	mu         sync.Mutex
+	applyErr   error
 }
 
 func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string, page pageParameters) *documentSocket {
@@ -316,7 +319,7 @@ func openDocumentSocketUntil(t, owner *testing.T, server *dispatchProcess, artif
 		}
 		t.Fatalf("open the document socket %s: status %d %s: %v", address, status, body, err)
 	}
-	socket := &documentSocket{artifactID: artifactID, connection: connection, answered: make(chan bool, 1), ended: make(chan struct{})}
+	socket := &documentSocket{artifactID: artifactID, connection: connection, answered: make(chan bool, 1), ended: make(chan struct{}), doc: crdt.New()}
 	owner.Cleanup(func() {
 		_ = connection.Close()
 		<-socket.ended
@@ -348,7 +351,7 @@ func openDocumentSocketUntil(t, owner *testing.T, server *dispatchProcess, artif
 				continue
 			}
 			if kind == hocuspocusSync {
-				if step, _, err := ygsync.ReadSyncMessage(decoder.RemainingBytes()); err == nil && step == ygsync.MsgSyncStep2 && !roomAnswered {
+				if step := socket.applySync(decoder.RemainingBytes()); step == ygsync.MsgSyncStep2 && !roomAnswered {
 					roomAnswered = true
 					socket.answered <- true
 				}
@@ -415,6 +418,51 @@ func (s *documentSocket) closed() bool {
 	}
 }
 
+func (s *documentSocket) applySync(payload []byte) int {
+	kind, _, err := ygsync.ReadSyncMessage(payload)
+	if err != nil {
+		s.noteApplyFailure(fmt.Errorf("read a sync message of document %s: %w", s.artifactID, err))
+		return -1
+	}
+	if _, err := ygsync.ApplySyncMessage(s.doc, payload, nil); err != nil {
+		s.noteApplyFailure(fmt.Errorf("apply a sync message of document %s: %w", s.artifactID, err))
+	}
+	return kind
+}
+
+func (s *documentSocket) noteApplyFailure(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.applyErr == nil {
+		s.applyErr = err
+	}
+}
+
+func (s *documentSocket) text(t *testing.T) string {
+	t.Helper()
+	s.mu.Lock()
+	failed := s.applyErr
+	s.mu.Unlock()
+	if failed != nil {
+		t.Fatalf("the socket for document %s holds no copy of it: %v", s.artifactID, failed)
+	}
+	return renderDocument(s.doc)
+}
+
+func (s *documentSocket) awaitText(t *testing.T, want string) {
+	t.Helper()
+	testwait.Until(t, "the room of document "+s.artifactID+" to send the socket the document it renders as "+strconv.Quote(want)+" (what the socket's copy renders, last read)", func() (string, bool) {
+		got := s.text(t)
+		if got == want {
+			return got, true
+		}
+		if s.closed() {
+			t.Fatalf("the socket for document %s closed before its copy rendered\n%q\nit renders\n%q: %v", s.artifactID, want, got, s.endErr)
+		}
+		return got, false
+	})
+}
+
 func corpusFiles(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -435,7 +483,10 @@ func corpusFiles(t *testing.T, dir string) []string {
 
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
+	build := openPreviousBuild(t)
+	previousRecordsRoomState := hasTable(t, soloDatabase(t, build.executable()), "doc_room_state")
+	t.Logf("previous build %s records document room state: %t", build.commit, previousRecordsRoomState)
+	builds := newTwoBuildsOf(t, build)
 	dispatchSlots.reserve(t, 2)
 	env := referenceIndexWakeEnv()
 	builds.startPrevious(t, env)
@@ -460,6 +511,9 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 		running.Go(func() {
 			t.Run(directions[index], func(t *testing.T) {
 				project := projects[index]
+				t.Run("a room resident on the reader takes the writer's edit", func(t *testing.T) {
+					requireResidentRoomTakesTheWritersEdit(t, builds, writer, reader, project, previousRecordsRoomState)
+				})
 				t.Run("approval carry", func(t *testing.T) {
 					requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
 				})
@@ -670,6 +724,64 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	}
 	t.Logf("%d corpus documents of the %s read, took an edit and kept a socket open on the %s, admitted %s by a fleet reading version %d and creating up to %d",
 		len(created), writer.name, reader.name, admittedScope(writer, reader, fleet), fleet.minVersion, fleet.maxCreatable)
+}
+
+func requireResidentRoomTakesTheWritersEdit(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string, previousRecordsRoomState bool) {
+	t.Helper()
+	const seed = "The reader's room is open across the writer's edit.\n"
+	_, artifactID := createDocument(t, builds.current(), project, "A room resident on the "+reader.name, seed)
+	type storedRoomState struct {
+		generation int64
+		head       int64
+		removed    bool
+		storedHead int64
+	}
+	readState := func() storedRoomState {
+		t.Helper()
+		var state storedRoomState
+		if err := builds.database.Pool.QueryRow(testwait.Context(t), `
+			select generation, head, removed,
+			       coalesce((select ceiling from doc_checkpoints where artifact_id = $1),
+			                (select max(version) from doc_updates where artifact_id = $1), 0)
+			from doc_room_state where artifact_id = $1
+		`, artifactID).Scan(&state.generation, &state.head, &state.removed, &state.storedHead); err != nil {
+			t.Fatalf("read the raw room state row for document %s: %v", artifactID, err)
+		}
+		return state
+	}
+	seeded := readState()
+	if seeded.removed || seeded.head == 0 || seeded.head != seeded.storedHead {
+		t.Fatalf("candidate-created document %s has raw room state %+v, want a present row recording its stored history", artifactID, seeded)
+	}
+	socket := openDocumentSocket(t, reader.process, artifactID, reader.page)
+	socket.askRoomForState(t)
+	socket.awaitRoomAnswer(t)
+	before := socket.text(t)
+	if before != seed {
+		t.Fatalf("the room of document %s on the %s answered the socket's sync step 1 with\n%q\nwant the document as the current build created it\n%q",
+			artifactID, reader.name, before, seed)
+	}
+	paragraph := "Appended on the " + writer.name + " while the " + reader.name + " held its room open."
+	appendParagraph(t, writer.process, artifactID, paragraph)
+	written := readState()
+	if written.removed || written.generation != seeded.generation || written.storedHead <= seeded.storedHead {
+		t.Fatalf("the %s's append changed raw room state from %+v to %+v, want the same present generation and a higher stored head", writer.name, seeded, written)
+	}
+	if writer.process == builds.previous() && !previousRecordsRoomState {
+		if written.head != seeded.head || written.head >= written.storedHead {
+			t.Fatalf("the previous build's append left raw room state %+v after seed %+v, want the existing row unchanged and behind the stored history", written, seeded)
+		}
+	} else if written.head != written.storedHead {
+		t.Fatalf("the %s's append left raw room state %+v, want its row to record the stored head", writer.name, written)
+	}
+	socket.awaitText(t, withParagraph(before, paragraph))
+	if socket.closed() {
+		t.Errorf("the %s closed the socket its room sent the %s's edit to: %v", reader.name, writer.name, socket.endErr)
+	}
+	afterRead := readState()
+	if afterRead != written {
+		t.Errorf("the %s's resident read changed raw room state from %+v to %+v, want the writer's row and history unchanged", reader.name, written, afterRead)
+	}
 }
 
 func typedBlockID(name string) string { return "tb-" + name }

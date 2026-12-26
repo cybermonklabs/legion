@@ -102,16 +102,13 @@ def _dispatch_release_source_impl(rctx):
         finalizer,
         str(rctx.attr.include_pi_shared),
         rctx.path("_fetch"),
-    ])
+    ], timeout = 1800)
     if result.return_code != 0:
         fail("%s: fetching Dispatch at %s failed:\n%s%s" % (rctx.name, rctx.attr.commit, result.stdout, result.stderr))
 
     rctx.delete("_fetch")
     rctx.file("BUILD.bazel", _BUILD.format(commit = repr(rctx.attr.commit)), executable = False)
 
-    # The archive is by commit, the frozen install tar normalizes order, ownership and times,
-    # and module-proxy.sh verifies the pinned zips and normalizes proxy metadata. No output links
-    # to the checkout, the SDK, or the temporary directory.
     return rctx.repo_metadata(reproducible = True)
 
 _dispatch_release_source = repository_rule(

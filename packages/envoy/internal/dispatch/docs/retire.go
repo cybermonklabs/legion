@@ -125,7 +125,7 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err := graphstore.Caused(ctx, tx, node, event.ID); err != nil {
 		return Retirement{}, fmt.Errorf("state the retired document's node gone: %w", err)
 	}
-	if err := AnnounceDocumentRemoved(ctx, tx, artifactID); err != nil {
+	if err := announceDocumentRetired(ctx, tx, artifactID); err != nil {
 		return Retirement{}, err
 	}
 	return Retirement{Event: event, SupersededApproval: superseded}, nil

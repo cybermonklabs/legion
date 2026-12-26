@@ -406,7 +406,6 @@
 ["TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp"]	300
 ["TestARoomALateSettlementLoadedStaysForAWriterThatTookItUpWhileItLoaded"]	300
 ["TestARoomAnswerTooLargeForOneNotificationIsSplitIntoParts"]	300
-["TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection"]	300
 ["TestARoomBehindTheHeadKeepsWritingAndCatchesUp"]	300
 ["TestARoomChangeAfterAWritesReadCostsItsVersionNoRender"]	300
 ["TestARoomCloseCompactionFoldsOnlyTheRowsOlderThanTheTail"]	300
@@ -564,7 +563,7 @@
 ["TestAVersionedAuthorIsNotCreditedAgainAfterAReopen"]	300
 ["TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands"]	300
 ["TestAWaitingCompactionWhoseReadFailedStillWaitsForTheRoomsLock"]	300
-["TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips"]	300
+["TestAWarmBrowserKeystrokeFlushesInTwoRoundTrips"]	300
 ["TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce"]	300
 ["TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState"]	300
 ["TestAWarmedReadSurvivesItsRoomsEviction"]	300

@@ -120,6 +120,8 @@ var censusExempt = []artifactColumn{
 	{table: "question_version_revisions", column: "artifact_id"},
 }
 
+var roomStateColumn = artifactColumn{table: "doc_room_state", column: "artifact_id"}
+
 func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -134,8 +136,16 @@ func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID
 			t.Fatalf("the census exempts %s, which is not one of the uuid artifact_id columns it read: %v", exempt, columns)
 		}
 	}
+	if !slices.Contains(columns, roomStateColumn) {
+		t.Fatalf("the census reads %s as the removal's one kept row, which is not one of the uuid artifact_id columns it read: %v",
+			roomStateColumn, columns)
+	}
 	for _, column := range slices.Concat(keys, columns) {
 		if slices.Contains(censusExempt, column) {
+			continue
+		}
+		if column == roomStateColumn {
+			assertOneRemovedRoomStateRow(t, database, artifactID)
 			continue
 		}
 		var held bool
@@ -181,6 +191,21 @@ func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID
 	}
 	if embedded != "0,0,0,0" {
 		t.Fatalf("the removed document %s still holds windows, a whole-text embedding, a window state and meaning copies %s, want none", artifactID, embedded)
+	}
+}
+
+func assertOneRemovedRoomStateRow(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	var rows, removed int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*)::int, count(*) filter (where removed and removed_at is not null)::int
+		from doc_room_state where artifact_id = $1
+	`, artifactID).Scan(&rows, &removed); err != nil {
+		t.Fatalf("read doc_room_state for the removed document: %v", err)
+	}
+	if rows != 1 || removed != 1 {
+		t.Fatalf("doc_room_state holds %d rows naming the removed document %s, %d of them removed with a removal time; want exactly one removed row",
+			rows, artifactID, removed)
 	}
 }
 
