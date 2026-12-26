@@ -77,11 +77,20 @@ export interface BlockQuoteRange {
 export function blockQuoteRange(
   doc: ProseMirrorNode,
   from: number,
-  to: number
+  to: number,
+  selectedContent?: { from: number; to: number }
 ): BlockQuoteRange | undefined {
-  const start = doc.resolve(from);
-  const end = doc.resolve(to);
-  if (start.parent !== end.parent || !start.parent.isTextblock) return undefined;
+  let start = doc.resolve(from);
+  let end = doc.resolve(to);
+  if ((!start.sameParent(end) || !start.parent.isTextblock) && selectedContent !== undefined) {
+    const first = doc.resolve(selectedContent.from);
+    const last = doc.resolve(selectedContent.to);
+    if (!first.sameParent(last) || !first.parent.isTextblock) return undefined;
+    // A DOM selection can start or end between blocks even when its quoted content is in one.
+    start = doc.resolve(Math.max(from, first.start()));
+    end = doc.resolve(Math.min(to, last.end()));
+  }
+  if (!start.sameParent(end) || !start.parent.isTextblock || start.pos >= end.pos) return undefined;
   const id = blockIdOf(start.parent);
   if (id === null) return undefined;
   const quote = start.parent

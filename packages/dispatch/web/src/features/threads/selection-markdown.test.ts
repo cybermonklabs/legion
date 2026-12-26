@@ -47,7 +47,8 @@ test("the first source belongs to the first block that contributes quoted Markdo
   root.className = "dispatch-markdown";
   root.innerHTML =
     '<p data-block-id="before">Unselected.</p><p data-block-id="empty"> </p>' +
-    '<p data-block-id="first"><strong>Ledger</strong> moves.</p><p>Mirror follows.</p>';
+    '<p data-block-id="first"><strong>Ledger</strong> moves.</p><p> </p>' +
+    '<p data-block-id="last">Mirror follows.</p><p> </p>';
   document.body.append(root);
   const selection = document.createRange();
   selection.setStart(root, 1);
@@ -58,6 +59,7 @@ test("the first source belongs to the first block that contributes quoted Markdo
   expect(read.firstContentNode?.parentElement?.closest("[data-block-id]")).toBe(
     root.querySelector('[data-block-id="first"]')
   );
+  expect(read.lastContentNode?.parentElement).toBe(root.querySelector('[data-block-id="last"]'));
 });
 
 test("each paragraph is a block of its own, its line breaks and runs of space one space", () => {

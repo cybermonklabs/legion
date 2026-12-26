@@ -1572,10 +1572,12 @@ test("a saved project quote links to the saved block without anchoring to its li
   await expect(paragraph).toHaveClass(/dispatch-mark-pulse/);
 });
 
-for (const mode of ["live", "saved"] as const) {
-  test(`a ${mode} project quote from an editor child boundary links to its first selected block @phone`, async ({
-    page,
-  }) => {
+for (const mode of ["live", "saved", "live across an empty paragraph"] as const) {
+  const emptyBetween = mode === "live across an empty paragraph";
+  const title = emptyBetween
+    ? "a live project quote from an editor child boundary spans an empty paragraph"
+    : `a ${mode} project quote from an editor child boundary links to its first selected block`;
+  test(`${title} @phone`, async ({ page }) => {
     await seedProject();
     const preceding = "This preceding paragraph is outside the quote.";
     const { artifact } = await createProjectDocument(PROJECT, {
@@ -1587,12 +1589,22 @@ for (const mode of ["live", "saved"] as const) {
     const editor = page.locator(".ProseMirror:visible", { hasText: preceding });
     const first = editor.getByText("The ledger moves first.", { exact: true });
     await expect(first).toBeVisible();
+    if (emptyBetween) {
+      await editor.getByText("The mirror follows tomorrow.", { exact: true }).click();
+      await page.keyboard.press("Home");
+      await page.keyboard.press("Enter");
+      await expect(editor.locator("p").nth(2)).toHaveText("");
+    }
     const block = await first.getAttribute("data-block-id");
     if (block === null) throw new Error("Expected the first selected block ID");
     const selected = await editor.evaluate(
-      (root, block) => {
+      (root, { block, emptyBetween }) => {
         const start = root.querySelector(`[data-block-id="${block}"]`);
-        const end = start?.nextElementSibling?.lastChild;
+        const next = start?.nextElementSibling;
+        if (emptyBetween && (next?.tagName !== "P" || next.textContent !== "")) {
+          throw new Error("Expected an empty paragraph between the selected blocks");
+        }
+        const end = (emptyBetween ? next?.nextElementSibling : next)?.lastChild;
         if (start === null || end == null || end.nodeType !== Node.TEXT_NODE) {
           throw new Error("Expected adjacent source paragraphs with selectable text");
         }
@@ -1630,7 +1642,7 @@ for (const mode of ["live", "saved"] as const) {
         document.addEventListener("click", beforeQuote, true);
         return initial;
       },
-      block
+      { block, emptyBetween }
     );
     expect(selected.atChildBoundary).toBe(true);
     expect(selected.text).toMatch(/^The ledger moves first\.\s*The mirror follows$/);
@@ -1666,7 +1678,13 @@ for (const mode of ["live", "saved"] as const) {
     const href = await link.getAttribute("href");
     if (href === null) throw new Error("Expected the returned source link");
     console.log(
-      JSON.stringify({ boundaryQuote: mode, block, href, status: response.status(), actionSelection })
+      JSON.stringify({
+        boundaryQuote: mode,
+        block,
+        href,
+        status: response.status(),
+        actionSelection,
+      })
     );
     await link.click();
     await editArtifact(artifact.id, {
@@ -1677,9 +1695,146 @@ for (const mode of ["live", "saved"] as const) {
     const landed = editor.locator(`[data-block-id="${block}"]`);
     await expect(landed).toHaveClass(/dispatch-mark-pulse/);
     await expect(landed).toHaveText(
-      mode === "live" ? "The ledger waits for the mirror." : "The ledger moves first."
+      mode === "saved" ? "The ledger moves first." : "The ledger waits for the mirror."
     );
     await expect(editor.getByText(preceding)).toBeVisible();
+  });
+}
+
+for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as const) {
+  test(`a live project quote from a single block anchors at the editor boundary (${boundary}) @phone`, async ({
+    page,
+  }) => {
+    await seedProject();
+    const { artifact } = await createProjectDocument(PROJECT, {
+      content: "Unselected before.\n\nThe **ledger** moves first.\n\nUnselected after.",
+      name: "Single quote boundary.md",
+    });
+    const path = `/projects/${PROJECT}/documents/${artifact.slug}`;
+    await page.goto(path);
+    const editor = page.locator(".ProseMirror:visible", { hasText: "Unselected before." });
+    const paragraph = editor.getByText("The ledger moves first.", { exact: true });
+    await expect(paragraph).toBeVisible();
+    if (boundary === "both with empty paragraphs") {
+      await paragraph.click();
+      await page.keyboard.press("Home");
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("End");
+      await page.keyboard.press("Enter");
+      await expect(editor.locator("p").nth(1)).toHaveText("");
+      await expect(editor.locator("p").nth(3)).toHaveText("");
+    }
+    const block = await paragraph.getAttribute("data-block-id");
+    if (block === null) throw new Error("Expected the selected block ID");
+    const selection = await editor.evaluate(
+      (root, { block, boundary }) => {
+        const paragraph = root.querySelector(`[data-block-id="${block}"]`);
+        const word = paragraph?.querySelector("strong")?.firstChild;
+        if (paragraph === null || word == null) throw new Error("Expected the selected text");
+        const index = Array.from(root.childNodes).indexOf(paragraph);
+        if (index <= 0 || index >= root.childNodes.length - 1) {
+          throw new Error("Expected unselected paragraphs on both sides");
+        }
+        const includesEmpty = boundary === "both with empty paragraphs";
+        const startIndex = index - (includesEmpty ? 1 : 0);
+        const endIndex = index + (includesEmpty ? 2 : 1);
+        const document = root.ownerDocument;
+        const selection = document.getSelection();
+        if (selection === null) throw new Error("Expected a browser selection");
+        const select = () => {
+          const range = document.createRange();
+          range.setStart(boundary === "end" ? word : root, boundary === "end" ? 0 : startIndex);
+          range.setEnd(
+            boundary === "start" ? word : root,
+            boundary === "start" ? "ledger".length : endIndex
+          );
+          selection.removeAllRanges();
+          selection.addRange(range);
+          const actual = selection.getRangeAt(0);
+          return {
+            startsAtRoot: actual.startContainer === root && actual.startOffset === startIndex,
+            endsAtRoot: actual.endContainer === root && actual.endOffset === endIndex,
+            text: actual.toString(),
+          };
+        };
+        const initial = select();
+        const beforeQuote = (event: MouseEvent) => {
+          if (
+            !(event.target instanceof Element) ||
+            event.target.closest('.dispatch-action-bar button[aria-keyshortcuts="q"]') === null
+          ) {
+            return;
+          }
+          document.removeEventListener("click", beforeQuote, true);
+          console.log(`single-block-quote:${JSON.stringify(select())}`);
+        };
+        document.addEventListener("click", beforeQuote, true);
+        return initial;
+      },
+      { block, boundary }
+    );
+    expect(selection).toEqual({
+      startsAtRoot: boundary !== "end",
+      endsAtRoot: boundary !== "start",
+      text:
+        boundary === "start"
+          ? "The ledger"
+          : boundary === "end"
+            ? "ledger moves first."
+            : "The ledger moves first.",
+    });
+    const atClick = page.waitForEvent("console", {
+      predicate: (message) => message.text().startsWith("single-block-quote:"),
+    });
+    await page
+      .locator(".dispatch-action-bar:visible")
+      .getByRole("button", { name: "Quote reply" })
+      .click();
+    expect(JSON.parse((await atClick).text().slice("single-block-quote:".length))).toEqual(
+      selection
+    );
+    const form = page.locator("[data-margin-composer]");
+    const field = form.getByRole("textbox", { name: "Comment", exact: true });
+    const markdown = selection.text.replace("ledger", "**ledger**");
+    const reference = `dispatch://${PROJECT}/artifact/${artifact.slug}#b-${block}`;
+    const quote = `> ${markdown}\n>\n> [Source document](${reference})\n\n`;
+    const reply = "What moves next?";
+    await expectQuoted(field, quote);
+    await page.keyboard.insertText(reply);
+    const sent = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname.endsWith(`/artifacts/${artifact.id}/comments`)
+    );
+    await form.getByRole("button", { name: "Send", exact: true }).click();
+    const response = await sent;
+    expect(response.status()).toBe(201);
+    const stored = await response.json();
+    expect(stored.body).toBe(quote + reply);
+    const from = boundary === "end" ? 4 : 0;
+    const expected = {
+      block_id: block,
+      from,
+      to: from + selection.text.length,
+      quote: selection.text,
+    };
+    const submitted = response.request().postDataJSON();
+    console.log(
+      JSON.stringify({
+        singleBoundary: boundary,
+        submitted: submitted.anchor,
+        stored: stored.anchor,
+      })
+    );
+    expect(submitted.anchor).toMatchObject({ artifact: artifact.id, block_range: expected });
+    expect(stored.anchor).toMatchObject({ block_id: block, quote: selection.text });
+    expect(stored.anchor.mark_id).toEqual(expect.any(String));
+    const mark = paragraph.locator(`[data-id="${stored.anchor.mark_id}"]`);
+    await expect.poll(async () => (await mark.allTextContents()).join("")).toBe(selection.text);
+    const link = page.getByRole("link", { name: "Source document", exact: true });
+    await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
+    await link.click();
+    await expect(paragraph).toHaveClass(/dispatch-mark-pulse/);
   });
 }
 

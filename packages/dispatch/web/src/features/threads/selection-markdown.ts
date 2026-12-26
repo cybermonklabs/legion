@@ -115,7 +115,8 @@ interface Context {
 class Writer {
   readonly blocks: string[] = [];
   firstContentNode: Node | undefined;
-  private source: Node | undefined;
+  lastContentNode: Node | undefined;
+  private source: { first: Node; last: Node } | undefined;
   private text = "";
   private prefix = "";
   private first = "";
@@ -145,7 +146,10 @@ class Writer {
       this.pending = undefined;
     }
     if (this.text.endsWith(" ") && next.startsWith(" ")) next = next.slice(1);
-    if (source !== undefined && next.trim() !== "") this.source ??= source;
+    if (source !== undefined && next.trim() !== "") {
+      if (this.source === undefined) this.source = { first: source, last: source };
+      else this.source.last = source;
+    }
     this.text += next;
   }
 
@@ -161,7 +165,7 @@ class Writer {
 
   replaceSince(start: { length: number; blocks: number }, markdown: string, source: Node): void {
     if (this.blocks.length !== start.blocks) return;
-    this.source ??= source;
+    this.source ??= { first: source, last: source };
     this.text = this.text.slice(0, start.length) + markdown;
   }
 
@@ -172,6 +176,7 @@ class Writer {
   block(lines: string, ctx: Context, source: Node): void {
     this.flush();
     this.firstContentNode ??= source;
+    this.lastContentNode = source;
     const prefix = this.pending?.prefix ?? ctx.prefix;
     const first = this.pending?.first ?? "";
     this.pending = undefined;
@@ -189,7 +194,10 @@ class Writer {
     const source = this.source;
     this.source = undefined;
     if (body === "") return;
-    this.firstContentNode ??= source;
+    if (source !== undefined) {
+      this.firstContentNode ??= source.first;
+      this.lastContentNode = source.last;
+    }
     const indent = " ".repeat(this.first.length);
     this.blocks.push(
       body
@@ -424,5 +432,9 @@ export function readSelectionMarkdown(range: Range, root: Node) {
     prefix: "",
   });
   writer.flush();
-  return { blocks: writer.blocks, firstContentNode: writer.firstContentNode };
+  return {
+    blocks: writer.blocks,
+    firstContentNode: writer.firstContentNode,
+    lastContentNode: writer.lastContentNode,
+  };
 }

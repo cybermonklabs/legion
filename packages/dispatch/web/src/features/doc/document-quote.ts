@@ -35,7 +35,10 @@ export function useDocumentQuoteReply(
   return useCallback((view, selection) => {
     const { artifact, choice, margin, navigate, page, refuse, version } = current.current;
     if (artifact === undefined) return;
-    const { blocks, firstContentNode } = readSelectionMarkdown(selection, view.dom);
+    const { blocks, firstContentNode, lastContentNode } = readSelectionMarkdown(
+      selection,
+      view.dom
+    );
     if (blocks.length === 0) return;
     const route = documentRoute(artifact, version);
     refuse(undefined);
@@ -45,7 +48,10 @@ export function useDocumentQuoteReply(
         ? blockQuoteRange(
             view.state.doc,
             view.posAtDOM(selection.startContainer, selection.startOffset),
-            view.posAtDOM(selection.endContainer, selection.endOffset)
+            view.posAtDOM(selection.endContainer, selection.endOffset),
+            firstContentNode === undefined || lastContentNode === undefined
+              ? undefined
+              : { from: view.posAtDOM(firstContentNode, 0), to: view.posAtDOM(lastContentNode, 0) }
           )
         : undefined;
     const start = firstContentNode ?? selection.startContainer;
