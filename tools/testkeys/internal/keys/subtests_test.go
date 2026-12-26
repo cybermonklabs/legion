@@ -738,3 +738,62 @@ func TestHidden(t *testing.T) {
 			[]string{"TestHidden", "TestHidden/own"}},
 	})
 }
+
+func TestAHelperRegistrationIsSeenBySiblingsAndByAMethod(t *testing.T) {
+	c := newCheckout(t, map[string]string{
+		"subs/subs.go": `package subs
+
+import "testing"
+
+func inner() int { return 1 }
+
+func Helper(t *testing.T) {
+	t.Run("x", func(t *testing.T) {
+		if inner() != 1 {
+			t.Fatal("inner")
+		}
+	})
+}
+
+type fixture struct{}
+
+func New() fixture { return fixture{} }
+
+func (fixture) Query(t *testing.T, name string) {
+	t.Run(name, func(t *testing.T) {
+		if inner() != 1 {
+			t.Fatal("query")
+		}
+	})
+}
+`,
+		"subs/subs_test.go": `package subs
+
+import "testing"
+
+func TestGate(t *testing.T) {
+	Helper(t)
+	if t.Failed() {
+		t.Skip("gate")
+	}
+	t.Run("second", func(t *testing.T) {})
+}
+
+func TestMethod(t *testing.T) {
+	New().Query(t, "one")
+	t.Run("sub", func(t *testing.T) {})
+}
+`,
+	})
+	c.pkg = "./subs"
+	// The method registers "one" and the walk does not read that name, so the key of each name
+	// the test writes itself holds the method's code.
+	c.steps([]string{"TestGate", "TestGate/second", "TestGate/x", "TestMethod", "TestMethod/sub"}, []step{
+		{"the closure a helper registers before the code reads the test",
+			func() { c.edit("subs/subs.go", `t.Fatal("inner")`, `t.Fatal("deep")`) },
+			[]string{"TestGate", "TestGate/second", "TestGate/x"}},
+		{"the closure a method of a fixture registers",
+			func() { c.edit("subs/subs.go", `t.Fatal("query")`, `t.Fatal("asked")`) },
+			[]string{"TestMethod", "TestMethod/sub"}},
+	})
+}

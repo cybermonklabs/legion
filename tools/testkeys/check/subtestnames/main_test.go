@@ -78,6 +78,15 @@ func TestSlashReversed(t *testing.T) {
 	t.Run("a/b", func(t *testing.T) {})
 }
 
+func TestCrossPoison(t *testing.T) {
+	t.Run("a", func(t *testing.T) {
+		for _, n := range []string{"b"} {
+			t.Run(n, func(t *testing.T) {}) // cross
+		}
+	})
+	t.Run("a/b", func(t *testing.T) {}) // crossed
+}
+
 func TestEmptyElement(t *testing.T) {
 	t.Run("/b", func(t *testing.T) {
 		t.Run("c", func(t *testing.T) {})
@@ -276,6 +285,10 @@ var cases = map[string][]string{
 	"TestSlash": {"TestSlash", "TestSlash/a/b", "TestSlash/a", "TestSlash/a/b#01"},
 	// TestSlashReversed/a, TestSlashReversed/a/b, TestSlashReversed/a/b#01
 	"TestSlashReversed": {"TestSlashReversed", "TestSlashReversed/a", "TestSlashReversed/a/b", "TestSlashReversed/a/b#01"},
+	// TestCrossPoison/a, TestCrossPoison/a/b from the loop, TestCrossPoison/a/b#01 from the literal
+	"TestCrossPoison": {"TestCrossPoison", "TestCrossPoison/a",
+		"?TestCrossPoison/a\t{cross}\ta loop decides how often it runs: n",
+		"?TestCrossPoison\t{crossed}\ta refused subtest may have taken its name: \"a/b\""},
 	// TestEmptyElement//b, TestEmptyElement//b/c, TestEmptyElement/a/, TestEmptyElement/a/#01
 	"TestEmptyElement": {"TestEmptyElement", "TestEmptyElement//b", "TestEmptyElement//b/c",
 		"TestEmptyElement/a/", "TestEmptyElement/a/#01"},

@@ -763,19 +763,22 @@ func (w *walker) poison(test, base string, named bool) {
 	w.taken[test+"/"] = true
 }
 
+// poisoned reports whether a refused call may have taken this name. A name that holds a slash
+// lies under paths that the test's own name does not spell, so the walk goes up from the name
+// itself, not from the test: a refusal under TestX/a can take the name TestX/a/b that a sibling
+// of TestX registers as "a/b".
 func (w *walker) poisoned(test, base string) bool {
 	if w.taken[base] {
 		return true
 	}
-	for at := test; at != ""; {
-		if w.taken[at+"/"] {
-			return true
-		}
+	for at := base; at != ""; {
 		cut := strings.LastIndex(at, "/")
 		if cut < 0 {
 			return false
 		}
-		at = at[:cut]
+		if at = at[:cut]; w.taken[at+"/"] {
+			return true
+		}
 	}
 	return false
 }

@@ -1,6 +1,7 @@
 package summary
 
 import (
+	"cmp"
 	"go/ast"
 	"go/constant"
 	"go/token"
@@ -62,9 +63,10 @@ func (a *analysis) scope(sc scope) ([]Item, bool) {
 		parent := stack[len(stack)-1]
 		sel, _ := parent.(*ast.SelectorExpr)
 		if sel != nil && sel.Sel.Name != "Run" {
-			// The scope reads its own test after a subtest of it ran, as t.Failed does, so what
-			// the code of the scope does next turns on how that subtest went.
-			observed = observed || len(cut) > 0
+			// The scope reads its own test after it registered, as t.Failed does, so what the
+			// code of the scope does next turns on how that subtest went. A helper it handed the
+			// test to registers as well, so an item of any kind counts.
+			observed = observed || len(items) > 0
 			return true
 		}
 		if insideFuncLit(stack) {
@@ -101,9 +103,7 @@ func (a *analysis) scope(sc scope) ([]Item, bool) {
 	if observed {
 		writers = writers[:0]
 		for _, item := range items {
-			if item.Sub != "" {
-				writers = append(writers, item.Sub)
-			}
+			writers = append(writers, cmp.Or(item.Sub, item.Call))
 		}
 	}
 	if len(items) > 0 {
@@ -193,7 +193,7 @@ func (a *analysis) scopeCallee(call *ast.CallExpr, t *ast.Ident) *ast.Ident {
 		return nil
 	}
 	fn, ok := a.p.Info.Uses[callee].(*types.Func)
-	if !ok || fn.Signature().Recv() != nil || declID(fn) == "" || !a.p.Own(fn.Pkg().Path()) {
+	if !ok || declID(fn) == "" || !a.p.Own(fn.Pkg().Path()) {
 		return nil
 	}
 	params, at := fn.Signature().Params(), -1
