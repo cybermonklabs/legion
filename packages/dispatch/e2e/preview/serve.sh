@@ -152,6 +152,9 @@ delete_preview_job() {
   IFS=$'\t' read -r name uid _ <<< "$identity"
   [[ $name == "$job" ]] || die "the ownership lookup did not return Job $job"
   [[ -z $created_uid || $uid == "$created_uid" ]] || die "$job no longer has the Job UID returned by create"
+  # This account-scoped check prevents selection of a Job the account did not record as a preview.
+  # Another run's ID can finish its preview. Kubernetes delete permission allows direct deletion.
+  # Caller isolation requires authenticated identities at the manager or a service that holds the delete credential.
   ownership=$preview_state/$run_id.json
   [[ -f $ownership && ! -L $ownership && -O $ownership && $(stat -c '%a' -- "$ownership") == 600 ]] ||
     die "no private preview ownership record for $job"
