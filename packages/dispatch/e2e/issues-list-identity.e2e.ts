@@ -55,6 +55,65 @@ test("a sign-in by another account in the same browser drops the first reader's 
   await second.close();
 });
 
+// SLOW(>=2s): it seeds a project and signs out through the real app in a second tab.
+test("a sign-out in another tab drops the Issues rows of the reader who left", async ({
+  page,
+  context,
+}) => {
+  await createProject({ key: "AA", name: "Alpha" });
+  const mine = await createIssue({ project: "AA", title: "Signed-in reader's issue" });
+  await turnOnIssuesAcross(page);
+  await page.goto("/issues");
+  await expect(
+    page.getByRole("row", { name: `${mine.key} Signed-in reader's issue` })
+  ).toBeVisible();
+
+  const second = await context.newPage();
+  await second.goto("/");
+  await second.getByRole("button", { name: "Sign out" }).click();
+
+  await expect(page.getByRole("row", { name: `${mine.key} Signed-in reader's issue` })).toHaveCount(
+    0
+  );
+  await expect(page.getByRole("table", { name: "Issues across projects" })).toHaveCount(0);
+  await second.close();
+});
+
+// SLOW(>=2s): it seeds a project and signs a second account in through the real app.
+test("a refused list read after an account change leaves no row of the reader who left", async ({
+  page,
+  context,
+}) => {
+  await createProject({ key: "AA", name: "Alpha" });
+  const mine = await createIssue({ project: "AA", title: "Signed-in reader's issue" });
+  await turnOnIssuesAcross(page);
+  await page.goto("/issues");
+  await expect(
+    page.getByRole("row", { name: `${mine.key} Signed-in reader's issue` })
+  ).toBeVisible();
+
+  // The read that follows the account change is late and then refused.
+  await page.route("**/api/v2/issues?*", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await route.fulfill({
+      body: JSON.stringify({ code: "INTERNAL", error: "Read failed" }),
+      contentType: "application/json",
+      status: 500,
+    });
+  });
+
+  const other = await sessionCookie("bob");
+  await context.addCookies([other]);
+  const second = await context.newPage();
+  await turnOnIssuesAcross(second);
+
+  await expect(page.getByText("Could not load open issues.")).toBeVisible();
+  await expect(page.getByRole("row", { name: `${mine.key} Signed-in reader's issue` })).toHaveCount(
+    0
+  );
+  await second.close();
+});
+
 // SLOW(>=2s): it seeds 101 issues so that the list holds more than one page.
 test("returning to the Issues page reads one page, however deep the reader scrolled", async ({
   page,
@@ -89,4 +148,18 @@ test("returning to the Issues page reads one page, however deep the reader scrol
   await expect(page).toHaveURL(/\/issues$/);
   await expect(page.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
   expect(reads).toEqual(["0"]);
+
+  // The same holds for the reader who walks back in through the rail.
+  await page.getByRole("button", { name: "Show more" }).click();
+  await expect(page.getByText("101 open issues in board order.", { exact: true })).toBeVisible();
+  reads.length = 0;
+  await page.getByRole("link", { name: /^Priorities/ }).click();
+  await expect(page).toHaveURL(/\/priorities$/);
+  await page
+    .getByRole("navigation", { name: "Navigation" })
+    .getByRole("link", { name: /^Issues\b/ })
+    .click();
+  await expect(page).toHaveURL(/\/issues$/);
+  await expect(page.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+  expect(reads).toEqual(["0", "100", "0"]);
 });
