@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"testing"
+	"time"
 )
 
 func TestGoCommentRemoval(t *testing.T) {
@@ -295,4 +296,14 @@ func checkRewrite(t *testing.T, path, src, want string) {
 	if err != nil || !bytes.Equal(again, got) {
 		t.Fatalf("%s: second pass changed the result: %v\n%s", path, err, again)
 	}
+}
+
+// TestAPlantedGeneratedName is the negative control of INFRA-9656's stable-names comparison: its
+// subtest's name comes from the clock, so two runs of this target report different names. It
+// belongs to no branch that merges.
+func TestAPlantedGeneratedName(t *testing.T) {
+	t.Parallel()
+	t.Run(time.Now().UTC().Format(time.RFC3339Nano), func(t *testing.T) {
+		checkRewrite(t, "example.go", "package example\n\n// Delete.\nvar x int\n", "package example\n\nvar x int\n")
+	})
 }
