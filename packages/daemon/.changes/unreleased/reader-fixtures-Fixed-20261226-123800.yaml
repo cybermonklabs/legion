@@ -7,6 +7,7 @@ body: |-
   Live model stand-ins distinguish composed role prompts from deep-worker prompts, and controller
   sandbox fixtures use the existing short keeper cadence.
   Database fixtures start spare makers only when a matching-prefix clone requests a spare.
+  Workspace-init template failures retain the cancellation cause beside the command error and output.
 time: 2026-12-26T12:38:00Z
 custom:
     Issue: pr9239

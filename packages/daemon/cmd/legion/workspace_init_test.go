@@ -421,6 +421,9 @@ func makeIssueRemoteTemplate(defaultBranch, realJJ string) (string, error) {
 		command.WaitDelay = time.Second
 		output, err := command.CombinedOutput()
 		if err != nil {
+			if cause := context.Cause(ctx); cause != nil {
+				err = fmt.Errorf("%w: %w", cause, err)
+			}
 			return fmt.Errorf("workspace-init remote template: %s in %s: %w\n%s", strings.Join(argv, " "), root, err, output)
 		}
 		return nil
