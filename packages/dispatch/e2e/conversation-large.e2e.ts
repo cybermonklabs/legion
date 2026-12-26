@@ -412,18 +412,22 @@ async function drawsEveryThreadInBounds(
     const handoff = handoffs.at(-1);
     if (handoff === undefined) throw new Error("the history did not draw its last handoff");
     const link = threadsView(page).locator(`a[href$="?handoff=${handoff}"]`);
+    await expect(link).toBeVisible();
+    const originalLink = await link.elementHandle();
+    if (originalLink === null) throw new Error("the last handoff link was absent");
     await link.click();
     await expect(page).toHaveURL(`${threadsPath(seed.key)}?handoff=${handoff}`);
     const record = threadsView(page).locator(`[data-thread-handoff="${handoff}"]`);
     await expect(record.getByRole("heading")).toBeFocused();
     if (options?.viewport?.width === PHONE.viewport.width) {
-      await expect(link).toHaveCount(0);
+      await expect(link).toBeHidden();
       await threadsView(page).getByRole("button", { name: "Back to the list" }).click();
     } else {
       await page.keyboard.press("Escape");
     }
     await expect(page).toHaveURL(threadsPath(seed.key));
     await expect(link).toBeVisible();
+    expect(await originalLink.evaluate((node) => node.isConnected)).toBe(true);
     const openedAt = await pressAndWatch(
       threadRow(page, seed.largest.id).getByRole("link"),
       {

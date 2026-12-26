@@ -100,6 +100,7 @@ export function ThreadsView({
   }
   const hasAddress = record !== undefined || handoffId !== undefined;
   const open = hasAddress || newThread;
+  const keepHandoffList = handoffId !== undefined && handoffsOpen;
   const human = useIsHuman({ freshness: EVENT_FRESH });
   const [marking, setMarking] = useState(false);
   if (opened !== undefined && !marking) setMarking(true);
@@ -178,8 +179,11 @@ export function ThreadsView({
       aria-label={PRESET_NAMES.threads}
       className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6"
     >
-      {wide || !open ? (
-        <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}>
+      {wide || !open || keepHandoffList ? (
+        <div
+          className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}
+          hidden={!wide && open}
+        >
           <ThreadList
             issue={issue}
             lists={lists}
