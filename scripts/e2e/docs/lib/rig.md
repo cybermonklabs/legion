@@ -24,8 +24,10 @@ Each item below names a function, then what it does.
   A poll that never returns would hold the wait, so callers bound their remote calls.
   A poll that knows waiting cannot help can set `until_true_stop` to the reason in the wait's shell.
   Each Docker wait makes a private `rig_docker_reason_file` and clears it before each poll.
-  Every bounded Docker call in that poll records one result, including a successful call or an ordinary nonzero exit.
-  An incomplete or invalid record stops the wait, even if a later call in that poll succeeds.
+  The wait expects one result from every bounded Docker call, including a successful call or an ordinary nonzero exit.
+  An incomplete result, an invalid result, or a read or write failure stops the wait, even if a later call succeeds.
+  The wait uses a separate pipe to receive write failures.
+  A successfully read empty file with no write failure still permits a retry.
   The wait removes its file before it returns or reports failure.
   A guard that writes `$evidence/pane-endpoint-violation.txt` makes the next wait abort, naming the violation
 

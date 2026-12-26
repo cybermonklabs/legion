@@ -50,14 +50,21 @@ pinned_bun() {
 # A Docker failure inside a command substitution cannot set until_true_stop in this shell.
 until_true() {
   local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS last=0 succeeded=0
-  local reason_dir=${rig_docker_reason_dir:-} rig_docker_reason_file=
+  local reason_dir=${rig_docker_reason_dir:-} rig_docker_reason_file= rig_docker_reason_error_fd=
   if [ -z "$reason_dir" ] && [ "${rig_backend:-}" = docker ]; then
     reason_dir=${work:-${TMPDIR:-/tmp}}
   fi
   shift 2
   until_true_stop=
   if [ -n "$reason_dir" ]; then
+    # A failed write must reach this shell without the journal's filesystem.
+    # Hold both pipe ends so an empty pipe does not report readiness through EOF.
+    if ! exec {rig_docker_reason_error_fd}<> <(:); then
+      fail "could not open a Docker write failure channel before waiting for $what"
+      return 1
+    fi
     rig_docker_reason_file=$(mktemp "$reason_dir/rig-docker-wait.XXXXXXXX") || {
+      exec {rig_docker_reason_error_fd}>&-
       fail "could not create a Docker reason file before waiting for $what"
       return 1
     }
@@ -68,7 +75,10 @@ until_true() {
     if ((SECONDS - began >= limit)); then
       last=1
     elif [ -s "$evidence/pane-endpoint-violation.txt" ]; then
-      [ -z "$rig_docker_reason_file" ] || rm -f -- "$rig_docker_reason_file" "$rig_docker_reason_file.failed"
+      if [ -n "$rig_docker_reason_file" ]; then
+        exec {rig_docker_reason_error_fd}>&-
+        rm -f -- "$rig_docker_reason_file"
+      fi
       fail "ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
       return 1
     fi
@@ -78,7 +88,8 @@ until_true() {
       break
     fi
     if "$@" >/dev/null 2>&1; then succeeded=1; fi
-    if [ -n "$rig_docker_reason_file" ] && docker_call_poll_failure "$rig_docker_reason_file"; then
+    if [ -n "$rig_docker_reason_file" ] &&
+      docker_call_poll_failure "$rig_docker_reason_file" "$rig_docker_reason_error_fd"; then
       succeeded=0
       break
     fi
@@ -90,7 +101,10 @@ until_true() {
     fi
     sleep 0.5
   done
-  [ -z "$rig_docker_reason_file" ] || rm -f -- "$rig_docker_reason_file" "$rig_docker_reason_file.failed"
+  if [ -n "$rig_docker_reason_file" ]; then
+    exec {rig_docker_reason_error_fd}>&-
+    rm -f -- "$rig_docker_reason_file"
+  fi
   if ((succeeded)); then return 0; fi
   if [ -n "$until_true_stop" ]; then
     fail "stopped waiting for $what after $polls polls: $until_true_stop"

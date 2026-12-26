@@ -241,6 +241,53 @@ test("counter_db ends at its bound when the daemon stops answering", () => {
   });
 });
 
+test("the park wait stops when its journal cannot be written", () => {
+  const dir = scene(`if [ "$1" != exec ]; then exit 2; fi
+printf 'park query %s\\n' "$(printf '%s' "$*" | tr '\\n' ' ')" >>"$LOG"
+if [ ! -e "$STATE/park-queried" ]; then
+  touch "$STATE/park-queried"
+  chmod a-w "$PARK_JOURNAL" "\${PARK_JOURNAL%/*}" || exit 2
+  if [ -w "$PARK_JOURNAL" ] || [ -w "\${PARK_JOURNAL%/*}" ]; then exit 2; fi
+  printf 'park client printed 1 before TERM\\n' >>"$LOG"
+  echo 1
+  kill -TERM "$$"
+fi
+echo 1`);
+  const ran = run(
+    dir,
+    singleNodeScript(
+      dir,
+      `${untilTrue}
+${["counter_db", "counter_park_queued"].map(singleNodeFunctions).join("\n")}
+unset -f sleep
+issue=TEST-1 timeout_hook= rig_docker_reason_dir=$STATE/journal
+mkdir "$rig_docker_reason_dir" || exit 2
+poll_park() {
+  local status=0 journal
+  PARK_JOURNAL=$rig_docker_reason_file counter_park_queued "$@" || status=$?
+  if [ ! -e "$STATE/journal-restored" ]; then
+    chmod u+w "$rig_docker_reason_file" "$rig_docker_reason_dir" || exit 2
+    journal=$(command cat -- "$rig_docker_reason_file") || exit 2
+    [ -z "$journal" ] && [ ! -s "$rig_docker_reason_file" ] || exit 2
+    touch "$STATE/journal-restored"
+    printf 'park poll %s, journal readable and empty\\n' "$status" >>"$LOG"
+  fi
+  return "$status"
+}
+until_true 300 "park" poll_park 2000-01-01`,
+      "8"
+    )
+  );
+  const queries = ran.lines.filter((line) => line.startsWith("park query "));
+  expect(queries[0]).toContain("single_node_outbox_audit");
+  expect(queries[0]).toContain("row->>'issue' = 'TEST-1'");
+  expect(queries[0]).toContain("'end_session', 'suspend'");
+  expect(queries[0]).toContain("at >= '2000-01-01'");
+  expect(ran.lines).toContain("park client printed 1 before TERM");
+  expect(ran.lines).toContain("park poll 1, journal readable and empty");
+  expect({ code: ran.code, queries: queries.length }).toEqual({ code: 1, queries: 1 });
+});
+
 for (const mode of ["terminal", "signalled", "ready after retry", "later wait"] as const) {
   test(`the park query's outer wait handles ${mode}`, () => {
     const dir = scene(`if [ "$1" = exec ]; then

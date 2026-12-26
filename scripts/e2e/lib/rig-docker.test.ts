@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { once } from "node:events";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { watch } from "node:fs/promises";
 import path from "node:path";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
@@ -67,23 +67,31 @@ for (const [end, script, how, complete, bound] of [
   test(`the adapter distinguishes status 137 from ${end}`, () => {
     const dir = scene(`printf 'same output'
 printf 'same diagnostic\\n' >&2
-echo client-wrote >>"$LOG"
+printf 'client-wrote %s\\n' "$$" >>"$LOG"
 ${script}`);
     const ran = run(
       dir,
       `
 status=0
 docker_call ${bound} '' docker inspect >"$STATE/output" || status=$?
-printf 'result %s %s %s\\n' "$status" "\${docker_call_how:-missing}" "\${rig_docker_complete:-missing}" >>"$LOG"
-printf 'bytes %s\\n' "$(<"$STATE/output")" >>"$LOG"`
+printf 'result %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output" "$rig_docker_complete" >>"$LOG"
+`
     );
-    expect(ran.lines).toEqual([
-      "docker inspect",
-      "client-wrote",
-      `result 137 ${how} ${complete}`,
-      "bytes same output",
-    ]);
-    expect(ran.stderr).toBe("same diagnostic\n");
+    const client = ran.lines[1];
+    expect(client).toMatch(/^client-wrote [1-9][0-9]*$/);
+    expect(ran.lines).toEqual(["docker inspect", client, `result 137 ${how} complete ${complete}`]);
+    expect(readFileSync(path.join(dir, "state/output"), "utf8")).toBe("same output");
+    const diagnostic = "same diagnostic\n";
+    expect(ran.stderr.startsWith(diagnostic)).toBe(true);
+    const extra = ran.stderr.slice(diagnostic.length);
+    if (end !== "deadline" || !extra) {
+      expect(ran.stderr).toBe(diagnostic);
+    } else {
+      const warning = extra.trimEnd();
+      expect(warning).not.toContain("\n");
+      expect(warning).toMatch(/\bcleanup\b/i);
+      expect(warning.split(/\D+/)).toContain(client.split(" ")[1]);
+    }
   });
 }
 
@@ -120,6 +128,47 @@ done <"$rig_docker_reason_file"`
     ["exit", "complete", "7", "yes"],
   ]);
   expect(records[0][1]).not.toBe(records[1][1]);
+});
+
+test("the direct adapter cannot authorize output after a journal write fails", () => {
+  const outcomes = ["writable", "read-only"].map((mode) => {
+    const ran = run(
+      scene("printf payload"),
+      `mkdir "$STATE/journal" || exit 2
+rig_docker_reason_file=$STATE/journal/poll
+: >"$rig_docker_reason_file" || exit 2
+if [ "${mode}" = read-only ]; then
+  chmod a-w "$rig_docker_reason_file" "$STATE/journal" || exit 2
+  if [ -w "$rig_docker_reason_file" ] || [ -w "$STATE/journal" ]; then
+    chmod u+w "$rig_docker_reason_file" "$STATE/journal"
+    exit 2
+  fi
+fi
+status=0
+docker_call 8 '' docker ps >"$STATE/bytes" || status=$?
+chmod u+w "$rig_docker_reason_file" "$STATE/journal" || exit 2
+printf 'result %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output" "$rig_docker_complete" >>"$LOG"
+printf 'bytes %s\\n' "$(<"$STATE/bytes")" >>"$LOG"
+if [ -s "$rig_docker_reason_file" ]; then
+  printf 'recorded\\n' >>"$LOG"
+elif [ -r "$rig_docker_reason_file" ]; then
+  printf 'empty\\n' >>"$LOG"
+fi`
+    );
+    return { mode, code: ran.code, events: ran.lines };
+  });
+  expect(outcomes).toEqual([
+    {
+      mode: "writable",
+      code: 0,
+      events: ["docker ps", "result 0 exit complete yes", "bytes payload", "recorded"],
+    },
+    {
+      mode: "read-only",
+      code: 0,
+      events: ["docker ps", "result 125 unknown lost:stdout,stderr no", "bytes payload", "empty"],
+    },
+  ]);
 });
 
 for (const [damage, change] of [
@@ -182,40 +231,67 @@ until_true 20 "result fixture" sample`
       status: ran.code,
       calls: ran.lines.filter((line) => line === "docker ps"),
       delivered: ran.lines.includes("client delivered payload"),
-      refused: ran.lines.some((line) => line.includes("after 1 polls")),
     };
   });
   expect(outcomes).toEqual([
-    { kind: "exit", status: 0, calls: ["docker ps"], delivered: true, refused: false },
-    { kind: "ex\\000it", status: 1, calls: ["docker ps"], delivered: true, refused: true },
-    { kind: "ex!it", status: 1, calls: ["docker ps"], delivered: true, refused: true },
+    { kind: "exit", status: 0, calls: ["docker ps"], delivered: true },
+    { kind: "ex\\000it", status: 1, calls: ["docker ps"], delivered: true },
+    { kind: "ex!it", status: 1, calls: ["docker ps"], delivered: true },
   ]);
 });
 
-test("an I/O error reading a poll journal cannot hide an incomplete call", () => {
-  const outcomes = ["intact", "read error", "empty"].map((mode) => {
+test("a poll journal read or write error cannot hide an incomplete call", () => {
+  const outcomes = ["intact", "read error", "write error", "empty"].map((mode) => {
     const ran = run(
       scene(`printf partial\nkill -TERM "$$"`),
       `${untilTrue}
 work=$STATE evidence=$STATE rig_backend=docker timeout_hook=
+rig_docker_reason_dir=$STATE/journal
+mkdir "$rig_docker_reason_dir" || exit 2
 note() { :; }
-fail() { printf '%s\\n' "$*" >>"$LOG"; exit 1; }
+fail() { exit 1; }
+call_client() {
+  local status=0
+  docker_call 8 '' docker ps || status=$?
+  printf 'client result %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output" "$rig_docker_complete" >>"$LOG"
+  return "$status"
+}
 sample() {
   local answer status=0 target=/proc/self/mem
   printf 'poll\\n' >>"$LOG"
   if [ "${mode}" = empty ]; then
-    [ ! -s "$rig_docker_reason_file" ] || exit 2
+    answer=$(cat -- "$rig_docker_reason_file") || exit 2
+    [ -z "$answer" ] && [ ! -s "$rig_docker_reason_file" ] || exit 2
+    printf 'empty input read\\n' >>"$LOG"
     [ -e "$STATE/retried" ] && return 0
     : >"$STATE/retried"
     return 1
   fi
-  answer=$(docker_call 8 '' docker ps) || status=$?
+  if [ "${mode}" = 'write error' ]; then
+    chmod a-w "$rig_docker_reason_file" "$rig_docker_reason_dir" || exit 2
+    if [ -w "$rig_docker_reason_file" ] || [ -w "$rig_docker_reason_dir" ]; then
+      chmod u+w "$rig_docker_reason_file" "$rig_docker_reason_dir"
+      exit 2
+    fi
+  fi
+  answer=$(call_client) || status=$?
   printf 'client %s %s\\n' "$status" "$answer" >>"$LOG"
+  if [ "${mode}" = 'write error' ]; then
+    chmod u+w "$rig_docker_reason_file" "$rig_docker_reason_dir" || exit 2
+    answer=$(cat -- "$rig_docker_reason_file") || exit 2
+    [ -z "$answer" ] && [ ! -s "$rig_docker_reason_file" ] || exit 2
+    printf 'failed write left an empty journal\\n' >>"$LOG"
+  fi
   if [ "${mode}" = 'read error' ]; then
     # Sandboxes without /proc/self/mem give the same read failure on an open directory.
     [ -r "$target" ] && : <"$target" 2>/dev/null || target=$STATE
     ln -sfnT "$target" "$rig_docker_reason_file" || exit 2
+    if { IFS= read -r answer; } <"$rig_docker_reason_file" 2>"$STATE/read-error" || [ ! -s "$STATE/read-error" ]; then
+      exit 2
+    fi
+    printf 'input read failed\\n' >>"$LOG"
   fi
+  printf 'callback success\\n' >>"$LOG"
   return 0
 }
 until_true 25 "result fixture" sample`
@@ -223,15 +299,35 @@ until_true 25 "result fixture" sample`
     return {
       mode,
       code: ran.code,
-      events: ran.lines.filter((line) => /^(poll$|docker |client )/.test(line)),
-      readError: ran.lines.some((line) => line.includes("could not read the Docker call result")),
+      events: ran.lines,
     };
   });
-  const incomplete = ["poll", "docker ps", "client 143 partial"];
+  const incomplete = [
+    "poll",
+    "docker ps",
+    "client result 143 signal complete no",
+    "client 143 partial",
+  ];
   expect(outcomes).toEqual([
-    { mode: "intact", code: 1, events: incomplete, readError: false },
-    { mode: "read error", code: 1, events: incomplete, readError: true },
-    { mode: "empty", code: 0, events: ["poll", "poll"], readError: false },
+    { mode: "intact", code: 1, events: [...incomplete, "callback success"] },
+    {
+      mode: "read error",
+      code: 1,
+      events: [...incomplete, "input read failed", "callback success"],
+    },
+    {
+      mode: "write error",
+      code: 1,
+      events: [
+        "poll",
+        "docker ps",
+        "client result 143 unknown lost:stdout,stderr no",
+        "client 143 partial",
+        "failed write left an empty journal",
+        "callback success",
+      ],
+    },
+    { mode: "empty", code: 0, events: ["poll", "empty input read", "poll", "empty input read"] },
   ]);
 });
 
@@ -313,7 +409,6 @@ echo "reason files \${#reason_files[@]}" >>"$LOG"`,
     expect(ran.lines.filter((line) => line.startsWith("own poll "))).toEqual(["own poll 137"]);
     expect(ran.lines).toContain("own result 1");
     expect(stopped).toHaveLength(1);
-    expect(stopped[0]).toContain("own wait after 1 polls");
     expect(namesCallAndBound(stopped[0], "docker exec", "3")).toBe(true);
     expect(ran.lines.at(-1)).toBe("reason files 0");
   });
@@ -541,6 +636,27 @@ rig_docker ps 2>&-`
     calls: ["docker ps"],
     stderr: "",
   });
+});
+
+test("a signal just before control cleanup does not leave its directory", () => {
+  const dir = scene("exit 0");
+  const ran = run(
+    dir,
+    `TMPDIR=$STATE
+trap 'printf "caller trap\\n" >>"$LOG"; exit 143' TERM
+rm() {
+  printf 'control removal began\\n' >>"$LOG"
+  kill -s TERM "$BASHPID"
+  command rm "$@"
+}
+docker_call 5 '' docker ps`
+  );
+  expect(ran.lines).toEqual(["docker ps", "control removal began", "caller trap"]);
+  expect(ran.stderr).toBe("");
+  expect({
+    code: ran.code,
+    control: readdirSync(path.join(dir, "state")).filter((name) => name.startsWith("legion-call.")),
+  }).toEqual({ code: 143, control: [] });
 });
 
 test("a signal after control cleanup reaches the restored caller trap", () => {

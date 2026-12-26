@@ -13,7 +13,7 @@ docker_call_signal() {
   signals=$((signals + 1))
   if [ -z "$received" ]; then
     received=$1
-    printf '%s\n' "$received" >"$control/signal"
+    if [ -n "$control" ]; then printf '%s\n' "$received" >"$control/signal"; fi
   fi
 }
 
@@ -78,12 +78,15 @@ docker_call() {
     case $received in HUP) docker_call_status=129 ;; INT) docker_call_status=130 ;; TERM) docker_call_status=143 ;; esac
   fi
   docker_call_publish "$identity" "$seconds" "$call"
+  # The restored handler may exit the caller. Defer it until the control files are gone.
+  local cleanup=$control
+  control=
+  rm -f -- "$cleanup/result" "$cleanup/result.tmp" "$cleanup/signal" "$cleanup/ignored"
+  rmdir -- "$cleanup"
   for sig in HUP INT TERM; do
     saved=${dispositions[$sig]}
     if [ -n "$saved" ]; then eval "$saved"; else trap -- - "$sig"; fi
   done
-  rm -f -- "$control/result" "$control/result.tmp" "$control/signal" "$control/ignored"
-  rmdir -- "$control"
   if [ -n "$received" ]; then
     kill -s "$received" "$BASHPID"
   fi
@@ -144,7 +147,9 @@ docker_call_publish() {
   [[ $bound_name =~ $token ]] || bound_name=-
   if ! printf 'v1 %s %s %s %s %s %s %s %s\n' "$identity" "$docker_call_how" "$docker_call_output" \
     "$docker_call_status" "$rig_docker_complete" "$seconds" "$call" "$bound_name" >>"$rig_docker_reason_file"; then
-    : >"$rig_docker_reason_file.failed" || true
+    if [ -n "${rig_docker_reason_error_fd:-}" ] && ! read -t 0 -u "$rig_docker_reason_error_fd"; then
+      printf '\n' >&"$rig_docker_reason_error_fd"
+    fi
     docker_call_unreported
     if ((status != 0)); then docker_call_status=$status; fi
   fi
@@ -154,7 +159,7 @@ docker_call_poll_failure() {
   local file=$1 journal line record bound call bound_name docker_call_id docker_call_how docker_call_output docker_call_status rig_docker_complete
   local grammar='^(v1 [a-zA-Z0-9.-]{1,64} [a-z]+ [a-z:,]+ [0-9]{1,3} (yes|no)) ([0-9.eE+-]{1,24}) ([a-zA-Z0-9_/.-]{1,64}) ([a-zA-Z0-9_/.-]{1,64})$'
   local -A seen=()
-  if [ ! -r "$file" ] || [ -e "$file.failed" ]; then
+  if read -t 0 -u "$2" || [ ! -r "$file" ]; then
     until_true_stop="could not record the Docker call result"
     return 0
   fi
