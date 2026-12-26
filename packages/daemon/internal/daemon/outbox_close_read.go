@@ -507,9 +507,7 @@ func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, chec
 		return check.When == dispatch.CheckAfterMerge && strings.TrimSpace(check.CIRepo) != ""
 	}) {
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			facts, err = record.CloseCheckFacts(ctx, r.records, tx, issue, checks)
-			return err
+			return facts.ReadCheckRepositories(ctx, r.records, tx, issue.Key, checks)
 		}); err != nil {
 			return nil, err
 		}

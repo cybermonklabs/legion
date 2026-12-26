@@ -76,6 +76,10 @@ func (s *overdueScopeStore) PullRequestSetsOf(_ context.Context, _ pgx.Tx, issue
 	return sets, nil
 }
 
+func (*overdueScopeStore) CloseCheckMergeRenames(context.Context, pgx.Tx, string) ([]record.CloseCheckMergeRename, error) {
+	return nil, nil
+}
+
 func (s *overdueScopeStore) MarkProcessed(_ context.Context, _ pgx.Tx, source, id string) (bool, error) {
 	key := [2]string{source, id}
 	fresh := !s.receipts[key]

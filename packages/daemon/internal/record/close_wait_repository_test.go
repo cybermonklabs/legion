@@ -53,3 +53,144 @@ func TestRepositoryScopedBranchChecksKeepTheirOwnSubjects(t *testing.T) {
 		})
 	}
 }
+
+func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
+	t.Parallel()
+	source := PullRequest{Number: 9, Repo: cwLinkedRepo, HeadSHA: cwOtherHead, MergeSHA: cwEarlierSHA, Base: "source-release",
+		MergedAt: cwEntered.Add(-time.Hour), State: PullRequestMerged, Linked: true}
+	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge(), PullRequestSet: []PullRequest{source}}
+	check := cwCheck("source", dispatch.CheckAfterMerge, cwPass,
+		cwBranch("main", cwMergeSHA), cwLinkedBranch(cwLinkedRepo, "source-release", cwEarlierSHA))
+	check.CIRepo = " Acme/Old-Infra.git "
+	if basis, counts := facts.AfterMergeBasis(check, nil); counts {
+		t.Errorf("an unproven repository spelling selected a different repository's merge: %+v", basis)
+	}
+	check.CIRepo = " Acme/Infra.git "
+	if basis, counts := facts.AfterMergeBasis(check, nil); !counts || basis.Repo != cwLinkedRepo || basis.MergeCommit != cwEarlierSHA {
+		t.Fatalf("the earlier source merge did not select its own branch under its canonical name: %+v, %t", basis, counts)
+	}
+	check.ComparedWith[1].Repo = "acme/old-infra"
+	if basis, counts := facts.AfterMergeBasis(check, nil); counts {
+		t.Errorf("an unproven repository spelling supplied a different repository's branch: %+v", basis)
+	}
+	check.ComparedWith[1].Repo = cwLinkedRepo
+	check.ComparedWith[1].MergeCommit = cwLaterSHA
+	wrong := []MergeAncestry{{Repo: cwRepo, Base: "main", RecordedMerge: cwMergeSHA, BasisMerge: cwLaterSHA}}
+	if _, counts := facts.AfterMergeBasis(check, wrong); counts {
+		t.Fatal("primary ancestry authorized a different repository's merge")
+	}
+	right := []MergeAncestry{{Repo: cwLinkedRepo, Base: source.Base, RecordedMerge: source.MergeSHA, BasisMerge: cwLaterSHA}}
+	if _, counts := facts.AfterMergeBasis(check, right); !counts {
+		t.Fatal("the source's own bound ancestry did not count")
+	}
+	wrong[0] = right[0]
+	wrong[0].Repo = "acme/old-infra"
+	if _, counts := facts.AfterMergeBasis(check, wrong); counts {
+		t.Error("an unproven repository spelling authorized a different repository's ancestry")
+	}
+	check.When = dispatch.CheckDefaultBranch
+	if _, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh {
+		t.Fatal("a source base with a different merge counted as the recorded merge")
+	}
+	check.ComparedWith[1].Branch = "main"
+	if _, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); !fresh {
+		t.Fatal("a source default-branch landing was not counted")
+	}
+	before := cwBeforeMerge("source", cwSubject(cwOtherHead, 9, true, dispatch.PassStandsYes, "", "source-pass"))
+	before.CIRepo = check.CIRepo
+	before.PassStands.Subjects[0].Basis.Repo = cwLinkedRepo
+	if got, fresh := facts.checkAtMergeHead(before, nil); !fresh || got.State != CheckStatePass {
+		t.Fatalf("source head proof = %+v, %t", got, fresh)
+	}
+	before.PassStands.Subjects[0].Basis.Repo = cwRepo
+	if _, fresh := facts.checkAtMergeHead(before, nil); fresh {
+		t.Fatal("a wrong-repository same-SHA subject counted at close")
+	}
+	for _, scope := range []string{"acme", "acme/..", "acme/missing"} {
+		before.CIRepo, check.CIRepo = scope, scope
+		if _, fresh := facts.checkAtMergeHead(before, nil); fresh {
+			t.Errorf("scope %q borrowed a primary head", scope)
+		}
+		if _, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh {
+			t.Errorf("scope %q borrowed a primary branch", scope)
+		}
+	}
+	check.CIRepo = cwLinkedRepo
+	facts.PullRequestSet = nil
+	if _, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh {
+		t.Fatal("a missing recorded source merge counted")
+	}
+}
+
+func TestTheMergeOfEachPairedRepositoryUsesItsOwnEvidence(t *testing.T) {
+	t.Parallel()
+	const from, to = "acme/widgets", "acme/gizmos"
+	old := PullRequest{Repo: from, Number: 43, Base: "main", MergeSHA: cwMergeSHA, MergedAt: cwEntered.Add(-time.Hour),
+		State: PullRequestMerged, Linked: true}
+	moved := old.MergeSnapshot()
+	moved.Repo, moved.MergedAt = to, cwEntered
+	facts := CloseFacts{Repo: to, Merge: moved, PullRequestSet: []PullRequest{old}}
+	for _, pair := range [][2]string{{from, to}, {to, from}} {
+		t.Run(pair[0], func(t *testing.T) {
+			check := cwCheck("paired", dispatch.CheckAfterMerge, cwPass,
+				cwLinkedBranch(pair[1], "main", cwMergeSHA), cwLinkedBranch(pair[0], "main", cwMergeSHA))
+			check.CIRepo = pair[0]
+			if basis, counted := facts.AfterMergeBasis(check, nil); !counted || basis.Repo != pair[0] {
+				t.Errorf("branch evidence = %s, counted=%t; want only %s", basis.Repo, counted, pair[0])
+			}
+			check.ComparedWith = []dispatch.CheckBasis{cwLinkedBranch(pair[0], "main", cwLaterSHA)}
+			proof := []MergeAncestry{{Repo: pair[1], Base: "main", RecordedMerge: cwMergeSHA, BasisMerge: cwLaterSHA}}
+			if _, counted := facts.AfterMergeBasis(check, proof); counted {
+				t.Errorf("ancestry from %s counted for the distinct %s merge", pair[1], pair[0])
+			}
+			proof[0].Repo = pair[0]
+			if _, counted := facts.AfterMergeBasis(check, proof); !counted {
+				t.Errorf("ancestry from %s did not count for its own merge", pair[0])
+			}
+		})
+	}
+}
+
+func TestPostMergeRepositoryEvidenceBelongsToOneMerge(t *testing.T) {
+	t.Parallel()
+	const oldRepo, newRepo = "acme/widgets", "acme/gizmos"
+	merged := Merge{Repo: newRepo, Number: 43, Base: "main", SHA: cwMergeSHA, MergedAt: cwEntered}
+	transfer := CloseCheckMergeRename{OldRepo: oldRepo, NewRepo: newRepo, Number: 43, SHA: cwMergeSHA}
+	for _, tc := range []struct {
+		name     string
+		number   int
+		sha      string
+		oldPull  []PullRequest
+		verified bool
+		want     bool
+	}{
+		{name: "the witnessed merge", number: 43, sha: cwMergeSHA, verified: true, want: true},
+		{name: "no evidence", number: 43, sha: cwMergeSHA},
+		{name: "a newer pull with the same SHA", number: 44, sha: cwMergeSHA, verified: true,
+			oldPull: []PullRequest{{Repo: newRepo, Number: 43, Base: "main", MergeSHA: cwMergeSHA,
+				MergedAt: cwEntered.Add(-time.Minute), State: PullRequestMerged}}},
+		{name: "the same pull with another SHA", number: 43, sha: cwLaterSHA, verified: true},
+		{name: "a distinct exact open pull", number: 43, sha: cwMergeSHA, verified: true,
+			oldPull: []PullRequest{{Repo: oldRepo, Number: 46, State: PullRequestOpen}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := merged
+			current.Number, current.SHA = tc.number, tc.sha
+			facts := CloseFacts{Repo: newRepo, Merge: current, PullRequestSet: tc.oldPull}
+			if tc.verified {
+				facts.mergeRenames = []CloseCheckMergeRename{transfer}
+			}
+			for _, when := range []string{dispatch.CheckAfterMerge, dispatch.CheckDefaultBranch} {
+				check := cwCheck("transfer", when, cwPass, cwLinkedBranch(oldRepo, "main", tc.sha))
+				check.CIRepo = oldRepo
+				if got, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh != tc.want {
+					t.Errorf("%s with alternate scope and basis = %+v, fresh=%t; want fresh=%t", when, got, fresh, tc.want)
+				}
+				check.CIRepo = newRepo
+				if got, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh != tc.want {
+					t.Errorf("%s with exact scope and alternate basis = %+v, fresh=%t; want fresh=%t", when, got, fresh, tc.want)
+				}
+			}
+		})
+	}
+}

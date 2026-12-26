@@ -72,11 +72,10 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if read != nil && read.Failure == "" {
 		if answer, ok := record.DecodeCheckAnswer(read.Answer); ok {
 			view.answer = &answer
-			scoped, err := record.CloseCheckFacts(ctx, e.store, tx, issue, answer.Results.Checks, answer.ApprovedCheckBlocks())
+			err := view.facts.ReadCheckRepositories(ctx, e.store, tx, issue.Key, answer.Results.Checks, answer.ApprovedCheckBlocks())
 			if err != nil {
 				return closeView{}, err
 			}
-			view.facts.PullRequestSet = scoped.PullRequestSet
 			if view.facts.OpenChildren, err = e.openChildren(ctx, tx, answer.Children, members); err != nil {
 				return closeView{}, err
 			}

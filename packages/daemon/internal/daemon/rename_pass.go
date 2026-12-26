@@ -181,19 +181,20 @@ func (p renamePass) rename(ctx context.Context, candidate record.RenameCandidate
 	if !slices.Contains(names, from) {
 		names = append(slices.Clone(names), from)
 	}
+	var keep string
 	if candidate.Issue != "" {
-		if why := p.keep(candidate.Issue, names); why != "" {
-			p.log.Info(renameKeptLine, "issue", candidate.Issue, "from", from, "to", to, "reason", why)
-			return
-		}
+		keep = p.keep(candidate.Issue, names)
 	}
-	written, err := p.write(ctx, candidate.Issue, from, to)
+	written, err := p.write(ctx, candidate.Issue, from, to, keep != "")
 	if err != nil {
 		p.log.Warn(renameFailedLine, "issue", candidate.Issue, "from", from, "to", to, "error", err)
 		for table, rows := range candidate.Rows {
 			tallies[table].failed += rows
 		}
 		return
+	}
+	if keep != "" {
+		p.log.Info(renameKeptLine, "issue", candidate.Issue, "from", from, "to", to, "reason", keep)
 	}
 	for table, rows := range written.Rows {
 		tallies[table].written += rows
@@ -212,21 +213,25 @@ func (p renamePass) candidates(ctx context.Context, from string, keys []string) 
 	return candidates, err
 }
 
-func (p renamePass) write(ctx context.Context, issue, from, to string) (record.RenameWrite, error) {
+func (p renamePass) write(ctx context.Context, issue, from, to string, keep bool) (record.RenameWrite, error) {
 	attempt, cancel := context.WithTimeout(ctx, bootTimeoutOf(ctx))
 	defer cancel()
 	var written record.RenameWrite
 	err := store.TransactScoped(attempt, p.pool, "rename "+issue+"'s repository", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
+		var witnessed bool
 		if issue == "" {
 			written, err = record.RenameFlowRepository(ctx, tx, p.project, from, to)
 		} else {
-			written, err = record.RenameIssueRepository(ctx, tx, issue, from, to)
+			witnessed, err = record.RememberCloseCheckMergeRenames(ctx, tx, issue, from, to)
+			if err == nil && !keep {
+				written, err = record.RenameIssueRepository(ctx, tx, issue, from, to)
+			}
 		}
 		if err != nil {
 			return err
 		}
-		wrote := len(written.Deleted) > 0
+		wrote := witnessed || len(written.Deleted) > 0
 		for _, rows := range written.Rows {
 			wrote = wrote || rows > 0
 		}

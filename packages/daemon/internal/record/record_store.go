@@ -167,6 +167,7 @@ type Store interface {
 	PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PullRequest, error)
 
 	PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
+	CloseCheckMergeRenames(ctx context.Context, tx pgx.Tx, issue string) ([]CloseCheckMergeRename, error)
 
 	ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues []string) (map[string]ProjectedPullRequests, error)
 

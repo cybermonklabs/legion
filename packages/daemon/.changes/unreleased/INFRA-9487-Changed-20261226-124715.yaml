@@ -3,7 +3,8 @@ body: >-
   For each merge, the issue's architect gets one notice listing the agreed checks
   that still have no pass when the daemon reads them at least 24 hours later. The controller gets no copy.
   Merges in separate repositories get separate notices even when they have the same pull request number and commit.
-  A check scoped to a repository counts only against a merge recorded in that repository, even when a configured rename pair remains.
+  A scoped check can follow a merge across a repository transfer once the daemon records evidence for that merge.
+  A configured rename pair alone does not count.
 time: 2026-12-26T12:47:15Z
 custom:
   Issue: INFRA-9487
