@@ -567,18 +567,35 @@ func (b *bridge) recordRelayConsumption(clientID string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	updateMark, err := readUpdateMark(root, b.updateMarkPath)
+	updateMark, err := readPrivatePhaseText(root, b.updateMarkPath)
 	if err != nil {
 		return err
 	}
-	return writeNativeState(root, consumed, struct {
-		ThreadID   string `json:"threadId"`
-		ClientID   string `json:"clientId"`
-		UpdateMark string `json:"updateMark,omitempty"`
-	}{b.threadID, clientID, updateMark})
+	fence, err := readPrivatePhaseText(root, filepath.Join(dir, "wait-declaration-sequence"))
+	if err != nil {
+		return err
+	}
+	var declarationSequence uint64
+	if fence != "" {
+		declarationSequence, err = strconv.ParseUint(fence, 10, 53)
+		if err != nil || declarationSequence == 0 {
+			return errors.New("the Codex wait declaration fence is not a positive sequence")
+		}
+	}
+	return writeNativeState(root, consumed, relayConsumption{
+		ThreadID: b.threadID, ClientID: clientID, UpdateMark: updateMark,
+		DeclarationSequence: declarationSequence,
+	})
 }
 
-func readUpdateMark(root *os.Root, path string) (string, error) {
+type relayConsumption struct {
+	ThreadID            string `json:"threadId"`
+	ClientID            string `json:"clientId"`
+	UpdateMark          string `json:"updateMark,omitempty"`
+	DeclarationSequence uint64 `json:"declarationSequence"`
+}
+
+func readPrivatePhaseText(root *os.Root, path string) (string, error) {
 	file, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
@@ -593,11 +610,11 @@ func readUpdateMark(root *os.Root, path string) (string, error) {
 		return "", err
 	}
 	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Size() > maxMarkSize {
-		return "", errors.New("the Codex update acknowledgment must be a small private file")
+		return "", errors.New("the Codex phase mark must be a small private file")
 	}
 	mark, err := io.ReadAll(io.LimitReader(file, maxMarkSize+1))
 	if len(mark) > maxMarkSize {
-		return "", errors.New("the Codex update acknowledgment is too large")
+		return "", errors.New("the Codex phase mark is too large")
 	}
 	return string(mark), err
 }

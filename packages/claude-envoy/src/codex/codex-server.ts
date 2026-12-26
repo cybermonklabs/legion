@@ -63,16 +63,46 @@ import {
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
 import { channelConnectionName, installedPluginVersion } from "../installed-build"
-import { hasConfirmedCodexHookTake } from "../legion/codex-phase-news"
+import {
+  acceptManagedCodexAdmission,
+  attemptManagedCodexAdmission,
+  completeCodexHookNews,
+  forgetManagedCodexAcceptance,
+  hasConfirmedCodexHookTake,
+  hasPendingCodexHookTake,
+  type ManagedCodexHandoff,
+  prepareManagedCodexHandoff,
+  readManagedCodexHandoff,
+  readManagedCodexHandoffByMessage,
+  readCodexPhaseNews,
+  readPreparedCodexHandoffs,
+  recordManagedCodexNativeTake,
+  retainManagedCodexAcceptance,
+  retryManagedCodexAdmission,
+} from "../legion/codex-phase-news"
 import { attachCodexEnvoyRole, readCodexThreadMarker } from "../legion/codex-role-binding"
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
-import { askSideQuestion, type CodexCommand, type CodexRelayBinding, codexProcessEnv, prepareCodexRelayDelivery } from "./codex-cli"
-import { createCodexDelivery } from "./codex-delivery"
+import {
+  askSideQuestion,
+  type CodexCommand,
+  codexProcessEnv,
+  codexRelayDeliveryWasHandled,
+  codexRelayPhaseSource,
+  readCodexRelayDelivery,
+} from "./codex-cli"
+import { type CodexInboxHandoff, createCodexDelivery } from "./codex-delivery"
 import { followRollout } from "./codex-history"
-import { type CodexInboxItem, codexInboxDirectory, discardWaiting } from "./codex-inbox"
+import {
+  type CodexInboxItem,
+  codexInboxDirectory,
+  discardWaiting,
+  hookTakeState,
+  inboxItemName,
+  putInbox,
+} from "./codex-inbox"
 import {
   acceptingCodexOwner,
   type CodexServerEntry,
@@ -1331,8 +1361,10 @@ function startCodexThreadRuntime(
   }
 
   const run = async (): Promise<void> => {
+    const marker = process.env["LEGION_CODEX_THREAD_FILE"]
+    const inbox = codexInboxDirectory(stateDirectory, bound.session_id)
+    if (marker === undefined) await discardWaiting(inbox)
     let recordEnded = false
-    await discardWaiting(codexInboxDirectory(stateDirectory, bound.session_id))
     let ready = false
     let moveTo: (next: CodexSessionRecord) => void = () => undefined
     if (legacy !== undefined)
@@ -1410,26 +1442,72 @@ function startCodexThreadRuntime(
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
     let following: string | undefined
-    const marker = process.env["LEGION_CODEX_THREAD_FILE"]
     const managedSession =
       marker === undefined ? undefined : (await readCodexThreadMarker(marker)).threadId
-    const queue = async (item: CodexInboxItem, deliveryKey?: string): Promise<void> => {
+    const phaseRole =
+      marker !== undefined && managedSession === bound.session_id &&
+      bound.codex_home === process.env["CODEX_HOME"]
+        ? () => codexRelayPhaseSource(
+            bound.codex_home, bound.session_id, marker, Number(process.env["LEGION_GENERATION"]),
+          )
+        : undefined
+    const keepManagedHandoff = async ({ inbox, entry }: CodexInboxHandoff): Promise<boolean> => {
+      if (phaseRole === undefined) return false
+      return await hasPendingCodexHookTake(await phaseRole(), inbox, entry)
+    }
+    const managedItem = (handoff: ManagedCodexHandoff): CodexInboxItem => ({
+      content: handoff.content,
+      dispatchMessageId: handoff.messageId,
+      take: { sessionId: bound.session_id, messageId: handoff.messageId },
+      ...(handoff.eventId === null ? {} : { eventId: handoff.eventId }),
+    })
+    const planHandoff = (handoff: ManagedCodexHandoff, inbox: string) => {
+      if (handoff.inbox !== inbox) throw new Error("The accepted Codex handoff belongs to another inbox")
+      return {
+        inbox,
+        entry: handoff.entry,
+        item: managedItem(handoff),
+        stage: handoff.admission === "prepared" && handoff.hostConfirmed === 0,
+      }
+    }
+    if (phaseRole !== undefined) {
+      await discardWaiting(inbox, (entry) =>
+        keepManagedHandoff({ inbox, entry }).catch((error: unknown) => {
+          warn(`could not read the managed Codex inbox while starting: ${messageFor(error)}`)
+          return true
+        }),
+      )
+    }
+    const queue = async (
+      item: CodexInboxItem, deliveryKey?: string, handoff?: CodexInboxHandoff,
+    ): Promise<void> => {
       const target = record
       if (legacy === undefined) await requireActive()
       const transcript =
         target.transcript_path ?? (await findTranscript(target.codex_home, target.session_id))
-      let prepared: CodexRelayBinding | undefined
-      if (deliveryKey !== undefined && marker !== undefined) {
-        const parent = await readCodexThreadMarker(marker)
-        if (
-          parent.threadId !== target.session_id ||
-          target.codex_home !== process.env["CODEX_HOME"]
-        ) {
-          throw new Error("The Codex relay delivery does not belong to the native parent thread and home")
-        }
-        prepared = await prepareCodexRelayDelivery(
-          target.codex_home, target.session_id, marker, Number(process.env["LEGION_GENERATION"]),
-        )
+      const managed = phaseRole !== undefined && target.session_id === managedSession &&
+        target.codex_home === bound.codex_home ? await phaseRole() : undefined
+      if (deliveryKey !== undefined && managed === undefined) {
+        throw new Error("The Codex relay delivery does not belong to the native parent thread and home")
+      }
+      const registered = managed === undefined || handoff === undefined
+        ? null
+        : await readManagedCodexHandoff(managed, handoff.inbox, handoff.entry)
+      if (registered !== null && (registered.admission !== "prepared" || registered.hostConfirmed !== 0)) return
+      const phase = managed === undefined ? undefined : await readCodexPhaseNews(managed, handoff !== undefined)
+      const pending = handoff === undefined ? undefined : phase?.hooks.find(
+        (row) => row.inbox === handoff.inbox && row.entry === handoff.entry,
+      )
+      const declaration = registered !== null ? registered.declaration ?? undefined
+        : pending === undefined ? phase?.wait?.sequence : pending.declaration ?? undefined
+      const waitId = registered !== null ? registered.waitId
+        : pending === undefined ? phase?.wait?.id : pending.waitId
+      const prepared = managed === undefined || declaration === undefined ? undefined : {
+        claimToken: managed.claimToken,
+        generation: managed.generation,
+        target: waitId == null
+          ? { kind: "declaration" as const, sequence: declaration }
+          : { kind: "wait" as const, id: waitId },
       }
       if (target !== record) {
         throw new Error(
@@ -1442,10 +1520,25 @@ function startCodexThreadRuntime(
       await takes.queue(
         command(),
         target.session_id,
-        item,
+        registered === null ? item : managedItem(registered),
         transcript,
-        deliveryKey === undefined ? undefined : { deliveryKey, signal: stopping.signal, prepared },
+        managed === undefined ? undefined : {
+          deliveryKey,
+          signal: stopping.signal,
+          prepared,
+          ...(registered === null ? {} : { admission: {
+            clientId: registered.clientId,
+            attempt: (prepare) => attemptManagedCodexAdmission(managed, registered.clientId, prepare),
+            accept: () => acceptManagedCodexAdmission(managed, registered.clientId),
+            retry: () => retryManagedCodexAdmission(managed, registered.clientId),
+          } }),
+        },
       )
+      if (managed !== undefined && pending !== undefined && registered === null) {
+        await completeCodexHookNews(managed, pending).catch((error: unknown) => {
+          warn(`could not settle the Codex hook handoff after native queue acceptance: ${messageFor(error)}`)
+        })
+      }
     }
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
@@ -1456,6 +1549,39 @@ function startCodexThreadRuntime(
               bound.codex_home === process.env["CODEX_HOME"] &&
               await hasConfirmedCodexHookTake(bound.codex_home, sessionId, inbox, entry)
           : undefined,
+      prepareManagedHandoff: phaseRole === undefined ? undefined : async ({ inbox, entry }, item) => {
+        if (record.session_id !== managedSession || record.codex_home !== bound.codex_home) return
+        return planHandoff(await prepareManagedCodexHandoff(await phaseRole(), inbox, entry, item), inbox)
+      },
+      resumeManagedHandoff: phaseRole === undefined ? undefined : async (inbox, messageId) => {
+        if (record.session_id !== managedSession || record.codex_home !== bound.codex_home) return
+        const handoff = await readManagedCodexHandoffByMessage(await phaseRole(), messageId)
+        return handoff === null ? undefined : planHandoff(handoff, inbox)
+      },
+      managedHandoffTaken: phaseRole === undefined ? undefined : async ({ inbox, entry }) => {
+        const source = await phaseRole()
+        const handoff = await readManagedCodexHandoff(source, inbox, entry)
+        if (handoff === null) return false
+        if (handoff.hostConfirmed !== 0 ||
+          await codexRelayDeliveryWasHandled(source.home, source.sessionID, handoff.clientId)) return true
+        const receipt = await readCodexRelayDelivery(source.home, source.sessionID, handoff.clientId)
+        if (receipt?.consumed !== true) return false
+        await recordManagedCodexNativeTake(source, handoff.clientId)
+        return true
+      },
+      recoverManagedHandoffs: phaseRole === undefined ? undefined : async (directory) => {
+        const recovered: { name: string; item: CodexInboxItem }[] = []
+        for (const handoff of await readPreparedCodexHandoffs(await phaseRole(), directory)) {
+          const lane = await hookTakeState(directory, handoff.entry)
+          if (lane === "server") {
+            recovered.push({ name: handoff.entry, item: managedItem(handoff) })
+          } else if (lane === undefined) {
+            await putInbox(directory, managedItem(handoff), handoff.entry)
+          }
+        }
+        return recovered
+      },
+      keepManagedHandoff: phaseRole === undefined ? undefined : keepManagedHandoff,
       synchronize: async () => {
         const timer = new AbortController()
         const signal = AbortSignal.any([stopping.signal, timer.signal])
@@ -1626,6 +1752,24 @@ function startCodexThreadRuntime(
             },
             deliver,
             dispatch: sessionDispatch,
+            managedAcceptance: phaseRole === undefined ? undefined : (sessionId) => {
+              if (
+                sessionId !== managedSession ||
+                record.session_id !== sessionId ||
+                record.codex_home !== bound.codex_home
+              ) return undefined
+              return {
+                request: async (delivery, create) =>
+                  retainManagedCodexAcceptance(await phaseRole(), delivery.id, delivery.attempt, create),
+                forget: async (delivery) =>
+                  forgetManagedCodexAcceptance(await phaseRole(), delivery.id, delivery.attempt),
+                handoff: async (delivery, item) => {
+                  await prepareManagedCodexHandoff(
+                    await phaseRole(), inbox, inboxItemName(), item, delivery.attempt,
+                  )
+                },
+              }
+            },
             taken,
             reply,
             sessionId: () => id.id,
@@ -1659,6 +1803,11 @@ function startCodexThreadRuntime(
 
     ready = true
     if (record.session_id !== following) moveTo(record)
+    if (phaseRole !== undefined && !recordEnded) {
+      void follower?.read(AbortSignal.any([stopping.signal, AbortSignal.timeout(TRANSCRIPT_CATCH_UP_MS)]))
+        .then(() => codexDelivery.sessionResumed())
+        .catch((error: unknown) => warn(messageFor(error)))
+    }
     await stopped.promise
   }
   const done = run()

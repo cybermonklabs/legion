@@ -21,15 +21,24 @@ import { settled, until } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { z } from "zod"
+import hookContextWire from "../../contracts/fixtures/codex-phase/hook-context.json"
+import relayConsumptionWire from "../../contracts/fixtures/codex-phase/relay-consumption.json"
 import pkg from "../package.json" with { type: "json" }
 import {
   codexRelayDeliveryWasHandled,
   prepareCodexRelayDelivery,
   queueCodexRelayDelivery,
   readCodexRelayDelivery,
+  readRecoverableCodexRelayDeliveries,
 } from "../src/codex/codex-cli"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
-import { codexInboxDirectory, putInbox, takenBy, withdrawWaiting } from "../src/codex/codex-inbox"
+import {
+  codexInboxDirectory,
+  putInbox,
+  takeInbox,
+  takenBy,
+  withdrawWaiting,
+} from "../src/codex/codex-inbox"
 import { codexCardNotifier } from "../src/codex/codex-server"
 import { codexTakes } from "../src/codex/codex-takes"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
@@ -37,6 +46,7 @@ import { startChannelSession } from "../src/envoy-channel-server"
 import {
   codexHookContextDigest,
   codexPhaseNewsDirectory,
+  completeCodexHookOutput,
   hasConfirmedCodexHookTake,
   prepareCodexHookNews,
   readCodexPhaseNews,
@@ -1228,6 +1238,145 @@ function hookContextEvent(text: string, turnId = hookTurnId) {
   return { event: "hook-context", turnId, digest: codexHookContextDigest(text) }
 }
 
+test("the shared native consumption receipt recovers an unbound ordinary input", async () => {
+  const home = scratch()
+  const { threadId, clientId, updateMark, declarationSequence } = relayConsumptionWire
+  const directory = codexPhaseNewsDirectory(home, threadId)
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  await writeFile(join(directory, `${clientId}.json`), JSON.stringify({ threadId }), { mode: 0o600 })
+  expect(await readRecoverableCodexRelayDeliveries(home, threadId)).toEqual([])
+  await writeFile(
+    join(directory, `${clientId}.consumed.json`),
+    JSON.stringify(relayConsumptionWire),
+    { mode: 0o600 },
+  )
+  expect(await readRecoverableCodexRelayDeliveries(home, threadId)).toEqual([
+    expect.objectContaining({
+      consumed: true,
+      declarationSequence,
+      updateMark,
+      deliveryKey: undefined,
+      prepared: undefined,
+      binding: undefined,
+    }),
+  ])
+})
+
+test("Codex lifecycle confirms only the matching shared host-hook event", async () => {
+  useRowGuard(7_000)
+  const home = socketScratch()
+  const waitId = "wait-before-hook"
+  const state: {
+    wait: { id: string; waitingOn: string; wakeAt: string } | undefined
+    owedObservedWait: boolean
+  } = { wait: undefined, owedObservedWait: false }
+  const reports: z.output<typeof LegionWaitNewsRequest>[] = []
+  const daemon = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    async fetch(request) {
+      switch (new URL(request.url).pathname) {
+        case "/legion/v1/claims/register":
+          return Response.json(registration)
+        case "/legion/v1/claims/ready":
+          return new Response(null, { status: 204 })
+        case "/legion/v1/claims/wait": {
+          const { waitingOn, wakeAt } = LegionWaitRequest.parse(await request.json())
+          state.wait = { id: waitId, waitingOn, wakeAt }
+          return Response.json({ wait: state.wait })
+        }
+        case "/legion/v1/claims/owed":
+          state.owedObservedWait ||= state.wait !== undefined
+          return Response.json({ owes: true, work: "the implementation", wait: state.wait })
+        case "/legion/v1/claims/wait-news": {
+          const report = LegionWaitNewsRequest.parse(await request.json())
+          reports.push(report)
+          const ended = report.waitId === state.wait?.id
+          if (ended) state.wait = undefined
+          return Response.json({ ended })
+        }
+        default:
+          return new Response(null, { status: 404 })
+      }
+    },
+  })
+  try {
+    const role = await startPhaseFixture({
+      home,
+      daemon: daemon.url.origin,
+      generation: registration.generation,
+    })
+    try {
+      await role.send({ event: "turn-started" })
+      await role.handled()
+      const declared = await role.declareWait("the build")
+      expect(declared.content).toEqual([
+        { type: "text", text: expect.stringContaining(`"id":"${waitId}"`) },
+      ])
+
+      const { matching, conflicting } = hookContextWire
+      const inbox = codexInboxDirectory(home, threadId)
+      const source = {
+        home,
+        sessionID: threadId,
+        claimToken: registration.claimToken,
+        generation: registration.generation,
+      }
+      const item = {
+        content: "Example delivery",
+        dispatchMessageId,
+        take: { sessionId: threadId, messageId: dispatchMessageId },
+      }
+      const inboxEntry = await putInbox(inbox, item)
+      const reservation = Bun.randomUUIDv7()
+      expect(
+        await prepareCodexHookNews(source, inbox, inboxEntry, {
+          messageId: dispatchMessageId,
+          turnId: matching.event.turnId,
+          reservation,
+        }),
+      ).toBe(true)
+      expect(await takeInbox(inbox, "hook")).toEqual([{ name: inboxEntry, item }])
+      await completeCodexHookOutput(
+        source,
+        inbox,
+        [inboxEntry],
+        codexHookContextDigest(matching.context),
+        reservation,
+      )
+
+      for (const excluded of [{ ...matching.event, turnId: childId }, conflicting.event]) {
+        await role.send(excluded)
+        await role.handled()
+        expect(await hasConfirmedCodexHookTake(home, threadId, inbox, inboxEntry)).toBe(false)
+        expect(await recordedTakes(home, threadId)).toEqual(new Set())
+        expect(reports).toEqual([])
+        expect(state.wait?.id).toBe(waitId)
+      }
+
+      await role.send(matching.event)
+      await role.handled()
+      expect(await hasConfirmedCodexHookTake(home, threadId, inbox, inboxEntry)).toBe(true)
+      expect(await recordedTakes(home, threadId)).toEqual(new Set([dispatchMessageId]))
+      expect(reports).toEqual([
+        {
+          claimToken: registration.claimToken,
+          secret: registration.secret,
+          sessionId: threadId,
+          waitId,
+        },
+      ])
+      expect(state.owedObservedWait).toBe(false)
+      expect(state.wait).toBeUndefined()
+      await role.close()
+    } finally {
+      await role.kill()
+    }
+  } finally {
+    await daemon.stop(true)
+  }
+})
+
 async function checkNativePhaseWait(
   control:
     | (typeof waitNewsControls)[number]
@@ -1241,6 +1390,7 @@ async function checkNativePhaseWait(
     | "interrupted relay"
     | "consumed relay"
     | "legacy relay"
+    | "relay with zero declaration sequence"
     | "relay update mark"
     | "newer relay update mark"
     | "uncommitted replacement"
@@ -1257,7 +1407,8 @@ async function checkNativePhaseWait(
   const interruptedDeclaration = control === "interrupted declaration" || competingReplacement
   const interruptedRelay = control === "interrupted relay"
   const consumedRelay = control === "consumed relay"
-  const legacyRelay = control === "legacy relay"
+  const zeroFence = control === "relay with zero declaration sequence"
+  const legacyRelay = control === "legacy relay" || zeroFence
   const newerRelayUpdateMark = control === "newer relay update mark"
   const relayUpdateMark = control === "relay update mark" || newerRelayUpdateMark
   const refusedReplacement = control === "refused replacement"
@@ -1281,7 +1432,7 @@ async function checkNativePhaseWait(
   const owedWaitIds = new Set<string>()
   let owedBeforeFirstParentReport: boolean | undefined
   const waiting = new Map<string, string>([[childId, waitId]])
-  if (!declare) waiting.set(threadId, waitId)
+  if (!declare && !zeroFence) waiting.set(threadId, waitId)
   let refuseNews = control === "ordinary"
   const rejectFirstHookReport = Promise.withResolvers<void>()
   const hookAtStdout = Promise.withResolvers<void>()
@@ -1297,7 +1448,7 @@ async function checkNativePhaseWait(
   const releaseFirstRelayReport = Promise.withResolvers<void>()
   const waitRefusal = { code: "WAIT_NOT_OPEN_PHASE", error: "The fixture refused the replacement wait" }
   const refusedWaits: z.output<typeof LegionWaitRequest>[] = []
-  let declaredParentWait: { id: string; waitingOn: string; wakeAt: string } | undefined = legacyRelay
+  let declaredParentWait: { id: string; waitingOn: string; wakeAt: string } | undefined = legacyRelay && !zeroFence
     ? { id: waitId, waitingOn: "pre-existing CI", wakeAt: new Date(issuedAt + 60_000).toISOString() }
     : undefined
   const accepts: unknown[] = []
@@ -1446,6 +1597,18 @@ Database.prototype.run = function (query, ...args) {
     }
     let role = await launch(threadId, undefined, confirmationPreload)
     try {
+      if (zeroFence) {
+        const response = await fetch(new URL("/legion/v1/claims/wait", daemon.url), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            claimToken: active.claimToken, sessionId: threadId, secret: active.secret,
+            waitingOn: "CI", wakeAt: new Date(issuedAt + 60_000).toISOString(),
+          }),
+        })
+        expect(response.status).toBe(200)
+        expect(await response.json()).toMatchObject({ wait: { id: waitId } })
+      }
       const methods: string[] = []
       const queued: { readonly text: string; readonly clientId: string }[] = []
       const nativeQueue = new Set<string>()
@@ -1731,7 +1894,10 @@ Database.prototype.run = function (query, ...args) {
           const markRelayConsumed = async (clientId: string, updateMark?: string) => {
             expect(nativeQueue.delete(clientId)).toBe(true)
             const path = join(codexPhaseNewsDirectory(home, threadId), `${clientId}.consumed.json`)
-            const marker = { threadId, clientId, ...(updateMark === undefined ? {} : { updateMark }) }
+            const marker = {
+              threadId, clientId, ...(updateMark === undefined ? {} : { updateMark }),
+              ...(zeroFence ? { declarationSequence: 0 } : {}),
+            }
             await writeFile(path, `${JSON.stringify(marker)}\n`, { mode: 0o600, flag: "wx" })
           }
           const acceptHookMessage = async (seq: number) => {
@@ -1949,6 +2115,9 @@ Bun.write = async (destination, value, ...options) => {
                 false,
               )
               expect(journal.wait).toBeNull()
+              if (zeroFence) {
+                expect(await Bun.file(join(codexPhaseNewsDirectory(home, threadId), "wait-declaration-sequence")).exists()).toBe(false)
+              }
             }
             const deliveryKey = control === "update" ? key : ordinaryKey
             const words = control === "update" ? text : `${text}\nA copied delivery key: ${key}`
@@ -2089,12 +2258,27 @@ Bun.write = async (destination, value, ...options) => {
             if (interruptedRelay || legacyRelay) {
               await role.send(...nextTurn)
               await role.handled()
+              const unbound = zeroFence
+                ? await deliver(2, `${ordinaryKey}-unbound`, "A result the sidecar never saw.")
+                : undefined
+              if (unbound !== undefined) {
+                await markRelayConsumed(unbound.clientId)
+                const receipt = await readCodexRelayDelivery(home, threadId, unbound.clientId)
+                expect(receipt).toMatchObject({ consumed: true, declarationSequence: 0 })
+                expect(receipt?.prepared).toBeUndefined()
+                expect(receipt?.binding).toBeUndefined()
+              }
               const phaseFile = join(home, `phase-${threadId}.json`)
               const savedPhase = join(home, "phase-before-interrupted-relay.json")
               await rename(phaseFile, savedPhase)
               await mkdir(phaseFile, { mode: 0o700 })
               try {
                 if (legacyRelay) await markRelayConsumed(input.clientId)
+                if (zeroFence) {
+                  expect(await readCodexRelayDelivery(home, threadId, input.clientId)).toMatchObject({
+                    consumed: true, declarationSequence: 0,
+                  })
+                }
                 await role.send({ event: "turn-input", ...input })
                 await until("the daemon to receive the original relay report", () =>
                   reports.length > 0,
@@ -2131,8 +2315,15 @@ Bun.write = async (destination, value, ...options) => {
               expect(reports).toEqual([report, { ...report, secret: active.secret }])
               expect(waiting.get(threadId)).toBe(replacementWaitId)
               expect(await readCodexRelayDelivery(home, threadId, input.clientId)).toBeUndefined()
-              expect(queued).toEqual([input])
+              expect(queued).toEqual(unbound === undefined ? [input] : [input, unbound])
               expect(nativeWithoutKey).toEqual([])
+              if (unbound !== undefined) {
+                await role.send({ event: "turn-started" }, { event: "turn-input", ...unbound })
+                await role.handled()
+                expect(reports).toEqual([report, { ...report, secret: active.secret }])
+                expect(waiting.get(threadId)).toBe(replacementWaitId)
+                expect(await codexRelayDeliveryWasHandled(home, threadId, unbound.clientId)).toBe(true)
+              }
               await role.close()
               return
             }
@@ -2618,6 +2809,10 @@ test("Codex recovers consumed native relay news across restart without reporting
 
 test("Codex retains the live relay target of a legacy wait learned through owed across restart", () =>
   checkNativePhaseWait("legacy relay"),
+)
+
+test("Codex keeps the live wait when Go sends a zero declaration sequence", () =>
+  checkNativePhaseWait("relay with zero declaration sequence"),
 )
 
 test("Codex ignores the consumed relay update marker even when a probe handles it before duplicate ingress", () =>

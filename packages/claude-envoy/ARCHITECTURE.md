@@ -29,16 +29,26 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The worker's Unix account defines the file access boundary.
   The role process publishes its receipt after the daemon accepts readiness, and Codex Envoy waits for the receipt and claims its role under one deadline while its ordinary tools remain available.
   The role server prepares a working copy through the runtime's Legion executable using the branch of the authenticated claim's active task and the runtime's issue workspace.
+  The fixed command and its subprocesses run under the native filesystem restrictions that protect the worker's claim and model credentials.
+  Remote Git operations use the authorized repository from the launch and a private, read-only configuration. Local working copies use the retained checkout.
   The role records a wait declaration in the private native thread journal before calling the daemon.
   If the reply is lost, the lifecycle can reconcile an exact standing wait from the daemon.
   Receipts remain pending when the standing wait cannot identify their declaration.
   A PostToolUse take reserves its inbox receipt before moving the item.
   The relay acknowledges the take after the native app server reports successful hook context for the parent turn and the lifecycle matches its digest with the protected receipt.
-  Failed writes return the items to the inbox, and recovery returns unconfirmed takes from ended turns or earlier launches.
-  Before queueing a native relay, Envoy records the client message ID, delivery key, claim generation, and original wait if its declaration is known.
-  The bridge writes a separate private receipt after the native app server reports that the parent turn consumed the exact message ID.
-  The receipt records which version of the update acknowledgment the input supersedes.
-  On restart, the lifecycle can recover confirmed receipts with a known original wait even if it never saved the wait report.
+  Failed writes return items to the inbox, and startup preserves unresolved handoffs owned by the same parent across Envoy and lifecycle restarts.
+  Before accepting a person's managed message, Envoy retains the exact keyed Dispatch request and any known wait target in the private parent-thread journal.
+  After restart, the same authenticated session can use Dispatch's retained response, after checking the accepted message, attempt, and session.
+  An acceptance without its original response remains pending because the card and the current Dispatch record can show different words.
+  Before inbox staging, Envoy transfers the accepted body and its wait target to one native client ID, which a server take keeps across fallback and restart.
+  Receipt setup finishes before the queue attempt becomes durable.
+  The inbox sweep can retry the same ID after Codex refuses the input before insertion or reports that its 100-slot queue is full.
+  If the worker dies between recording the attempt and recording its reply, submission stays uncertain until Codex supplies evidence.
+  The queue reply settles admission, and only exact parent consumption or confirmed hook completion settles a managed take.
+  A delivery key exists only for an authenticated Envoy envelope and is independent of the native message ID.
+  The bridge writes a separate private receipt after the native app server reports that the parent turn consumed the exact message ID, preserving the wait declaration sequence and the version of the update acknowledgment it observed.
+  The lifecycle uses the sealed target or the declaration sequence recorded at consumption.
+  Without a local declaration, it can bind the wait it already knew when the live parent turn began. Startup uses only durable targets for recovered receipts, so it cannot bind an input to a later wait.
   Queue acceptance or removal does not confirm consumption.
 
 - The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
