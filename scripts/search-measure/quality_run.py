@@ -17,7 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dispatch_read import NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
-from quality_set import HALF_CHOICES, REFERENCE_SET_ISSUE, diagnostic_id, jsonl_object_lines, read_set, select_half
+from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, jsonl_object_lines, read_set,
+                         select_half, with_diagnostics)
 
 MODES = ("full", "keywords_only")
 
@@ -45,12 +46,13 @@ def _valid_last_status(status):
     return type(status) is int and (status == 200 or 500 <= status < 600)
 
 
-def _gzip_rows(path, label):
+def _gzip_rows(path, label, *, source=None):
     try:
         with gzip.open(path, "rt", encoding="utf-8") as stream:
-            yield from jsonl_object_lines(stream, label, RunRefused)
+            yield from jsonl_object_lines(stream, label, RunRefused, source=source)
     except (EOFError, zlib.error, gzip.BadGzipFile, UnicodeError):
-        raise RunRefused(f"{label}: invalid gzipped JSON Lines") from None
+        raise with_diagnostics(RunRefused(f"{label}: invalid gzipped JSON Lines"),
+                               Diagnostic(source or "saved run", "invalid gzipped JSON Lines")) from None
 
 
 def write_saved_run(path, header, lines):
@@ -60,18 +62,21 @@ def write_saved_run(path, header, lines):
             stream.write(json.dumps(line) + "\n")
 
 
-def read_saved_run(path, *, query_set=None, blind_gate=False) -> SavedRun:
-    rows = _gzip_rows(path, "saved run")
+def read_saved_run(path, *, query_set=None, blind_gate=False, source="saved run") -> SavedRun:
+    rows = _gzip_rows(path, "saved run", source=source)
     header = next(rows, (0, {}))[1].get("saved_run")
     if not isinstance(header, dict) or header.get("mode") not in MODES or type(header.get("set_version")) is not int:
-        raise RunRefused("saved run header: expected a saved_run object with a mode and set_version")
+        raise with_diagnostics(RunRefused("saved run header: expected a saved_run object with a mode and set_version"),
+                               Diagnostic(source, "expected a saved run header with mode and set_version", row=1))
     lines = []
     seen = set()
     invalid_statuses = []
+    diagnostics = []
     for number, line in rows:
         qid = line.get("id")
         if not isinstance(qid, str) or not qid or qid in seen:
-            raise RunRefused(f"saved run line {number}: expected a unique query id")
+            raise with_diagnostics(RunRefused(f"saved run line {number}: expected a unique query id"),
+                                   Diagnostic(source, "expected a unique query id", row=number))
         seen.add(qid)
         if query_set is not None and not query_set.keeps_query(qid):
             continue
@@ -79,7 +84,9 @@ def read_saved_run(path, *, query_set=None, blind_gate=False) -> SavedRun:
         requests, results = line.get("requests"), line.get("results")
         if (not isinstance(requests, list) or not 1 <= len(requests) <= 2
                 or any(not isinstance(row, dict) or 'status' not in row for row in requests)):
-            raise RunRefused(f"saved run query {display_id}: expected one or two requests with statuses")
+            raise with_diagnostics(
+                RunRefused(f"saved run query {display_id}: expected one or two requests with statuses"),
+                Diagnostic(source, "expected one or two requests with statuses", row=number, query_id=qid))
         last = requests[-1]
         status = last["status"]
         if not _valid_last_status(status):
@@ -87,20 +94,26 @@ def read_saved_run(path, *, query_set=None, blind_gate=False) -> SavedRun:
                 failure = "transport error (null status)"
                 if not blind_gate:
                     failure = last.get("error") or failure
+                problem, http_status = "transport error", None
             else:
                 failure = f"HTTP status {status}"
+                http_status = status if type(status) is int and 100 <= status <= 599 else None
+                problem = f"HTTP status {http_status}" if http_status is not None else "invalid HTTP status"
             invalid_statuses.append(f"saved run query {display_id}: last try {failure}")
+            diagnostics.append(Diagnostic(source, problem, row=number, query_id=qid))
             continue
         if (not isinstance(results, list) or any(
                 not isinstance(row, dict) or not isinstance(row.get("id"), str)
                 or not isinstance(row.get("kind"), str) or row.get("rank") != rank
                 for rank, row in enumerate(results, 1))):
-            raise RunRefused(f"saved run query {display_id}: expected results in rank order")
+            raise with_diagnostics(RunRefused(f"saved run query {display_id}: expected results in rank order"),
+                                   Diagnostic(source, "expected results in rank order", row=number, query_id=qid))
         if results and standing_request(line) is None:
-            raise RunRefused(f"saved run query {display_id}: results without a 200 answer")
+            raise with_diagnostics(RunRefused(f"saved run query {display_id}: results without a 200 answer"),
+                                   Diagnostic(source, "results without a 200 answer", row=number, query_id=qid))
         lines.append(line)
     if invalid_statuses:
-        raise RunRefused("\n".join(invalid_statuses))
+        raise with_diagnostics(RunRefused("\n".join(invalid_statuses)), *diagnostics)
     return SavedRun(header, lines)
 
 
@@ -338,7 +351,7 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
         header["settings"] = settings
     lines = []
     last_start = None
-    for qid, text, filters in queries:
+    for row, (qid, text, filters) in enumerate(queries, 1):
         parameters = {"q": text, "limit": limit}
         if filters.get("project") is not None:
             parameters["project"] = filters["project"]
@@ -358,7 +371,8 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
             try:
                 last_start, request, results = dispatch.search(parameters, result_hook=result_hook)
             except RunRefused as error:
-                raise RunRefused(f"query {qid}: {error}") from None
+                raise with_diagnostics(RunRefused(f"query {qid}: {error}"),
+                                       Diagnostic("search", "invalid response", row=row, query_id=qid)) from None
             last_end = last_start + request["wall_ms"] / 1000
             requests.append(request)
             if request["status"] == 200:
@@ -366,7 +380,8 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
         status = request["status"]
         if not _valid_last_status(status):
             failure = request["error"] or f"HTTP status {status}"
-            raise RunRefused(f"query {qid}: last try {failure}")
+            raise with_diagnostics(RunRefused(f"query {qid}: last try {failure}"),
+                                   Diagnostic("search", "request failed", row=row, query_id=qid, http_status=status))
         lines.append({"id": qid, "requests": requests, "results": results})
         if len(lines) % 25 == 0 or len(lines) == len(queries):
 

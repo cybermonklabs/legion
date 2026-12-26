@@ -35,9 +35,9 @@ from copy_run_job import (FILE_PART, SCRIPT_ENV_ROWS, SCRIPT_FILE_LIMIT, SCRIPT_
 from copy_token import DEFAULT_PERIOD
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, require_issue, write_artifact
-from quality_gate import aimed_classes, check_step_name, redact_held_out_ids, start_check
+from quality_gate import aimed_classes, check_step_name, start_check
 from quality_score import TOP, ScoreRefused
-from quality_set import REFERENCE_SET_ISSUE, SetRefused, item_key
+from quality_set import REFERENCE_SET_ISSUE, Diagnostic, SetRefused, format_diagnostic, item_key, with_diagnostics
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
@@ -557,10 +557,13 @@ def decode_run_plan(argument):
 def strip_set(query_set, *, seeded, blind_gate=False):
     """Keep only the runner's inputs and, on seeded runs, the pooled item keys."""
     lines = [json.dumps({"meta": {"version": query_set.version}})]
-    for query in query_set.queries:
+    for number, query in enumerate(query_set.queries, 2):
         if query.filters.keys() - {"project"}:
             identifier = "<held-out>" if blind_gate and query.held_out else query.id
-            raise Refused(f"query {identifier}: the runner only accepts a project filter")
+            problem = "the runner only accepts a project filter"
+            raise with_diagnostics(Refused(f"query {identifier}: {problem}"),
+                                   Diagnostic("frozen set", problem, row=number, query_id=query.id),
+                                   blind=blind_gate)
         row = {"id": query.id, "text": query.text, "filters": query.filters}
         if seeded:
             row["pool"] = list(query.pool)
@@ -831,9 +834,11 @@ def select_set(spec, builds, main_commit, read_dispatch):
         quality_judge.check_judging(
             query_set, artifacts, models_under_test=quality_judge.parse_models_under_test(spec["models_under_test"]),
             blind_gate=blind_gate)
-    except (ScoreRefused, SetRefused, quality_run.RunRefused, DispatchRefused) as exc:
-        held_ids = (query.id for query in query_set.queries if query.held_out) if blind_gate else ()
-        raise Refused(redact_held_out_ids(str(exc), held_ids)) from None
+    except Exception as exc:
+        if not blind_gate and not isinstance(exc, (ScoreRefused, SetRefused, quality_run.RunRefused, DispatchRefused)):
+            raise
+        details = getattr(exc, "safe_diagnostics", (Diagnostic("judge preflight", "cannot validate judge settings"),))
+        raise with_diagnostics(Refused(str(exc)), *details, blind=blind_gate) from None
     return query_set
 
 
@@ -1215,6 +1220,7 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     environment = []
     blind_gate = (query_set is not None and query_set.version >= 3
                   and (spec["gate"] is not None or spec["dry_run"] is not None))
+    args.blind_gate = blind_gate
     if query_set is not None:
         spec["set"]["version"] = query_set.version
         environment = environment_parts(strip_set(
@@ -1287,18 +1293,23 @@ def main(argv=None, **options):
     except KeyboardInterrupt:
         print("copy_run: interrupted", file=sys.stderr)
         return 130
-    except subprocess.CalledProcessError as exc:
-
-        tool = " ".join(exc.cmd[:2]) if exc.cmd[0] != "kubectl" else "kubectl"
-        message = f"copy_run: {tool} failed (exit {exc.returncode})"
-        if tool == "kubectl" and (line := _last_stderr_line(exc.stderr)):
-            message += f": {line}"
-        print(message, file=sys.stderr)
-        return 1
-    except (ValueError, OSError, KeyError, RuntimeError, URLError, DispatchRefused, copy_frames.FollowError,
-            subprocess.TimeoutExpired) as exc:
-        print(f"copy_run: {exc}", file=sys.stderr)
-        return 1
+    except Exception as exc:
+        blind_gate = getattr(args, "blind_gate", False)
+        if blind_gate or getattr(exc, "blind_diagnostic", False):
+            print(f"copy_run: {format_diagnostic(exc, blind=blind_gate, source='copy comparison')}", file=sys.stderr)
+            return 1
+        if isinstance(exc, subprocess.CalledProcessError):
+            tool = " ".join(exc.cmd[:2]) if exc.cmd[0] != "kubectl" else "kubectl"
+            message = f"copy_run: {tool} failed (exit {exc.returncode})"
+            if tool == "kubectl" and (line := _last_stderr_line(exc.stderr)):
+                message += f": {line}"
+            print(message, file=sys.stderr)
+            return 1
+        if isinstance(exc, (ValueError, OSError, KeyError, RuntimeError, URLError, DispatchRefused,
+                            copy_frames.FollowError, subprocess.TimeoutExpired)):
+            print(f"copy_run: {format_diagnostic(exc)}", file=sys.stderr)
+            return 1
+        raise
 
 
 def _interrupt(_signal, _frame):

@@ -260,7 +260,9 @@ Tuning scoring requires exact coverage after known held-out lines are removed; i
 They print the offending query IDs to stderr, exit non-zero, and report no scores or verdict.
 A saved run's last request for each query must be HTTP 200 or 5xx.
 Otherwise, the reader refuses the run and reports each affected query ID with its last status or transport error class.
-From set version 3, gate validation replaces held-out IDs with `<held-out>`.
+From set version 3, gate and copy-run comparison refusals report only program-supplied descriptions and structured fields such as a source, row, count, or HTTP status.
+When a diagnostic identifies a query, it shows the tuning ID or `<held-out>` as the fixed split rule determines.
+The copy worker formats structured search failures before writing its stderr log and discards other stderr lines for these comparisons.
 A final HTTP 5xx with no successful request scores as an empty answer.
 Each measure line gives the failed-query count for its group.
 `score` and `gate` list failed tuning query IDs and give only the count for held-out queries.

@@ -129,6 +129,82 @@ def diagnostic_id(query_id, *, blind_gate):
     return query_id
 
 
+@dataclass(frozen=True)
+class Diagnostic:
+    """Render program-supplied source names and descriptions, with typed locations.
+
+    Parsed wording and free-form values belong in the legacy exception only.
+    Query IDs are a distinct field and the formatter applies the held-out rule.
+    """
+
+    source: str
+    problem: str
+    row: int | None = None
+    query_id: str | None = None
+    http_status: int | None = None
+
+    def render(self):
+        location = self.source
+        if self.row is not None:
+            location += f" row {self.row}"
+        if self.query_id is not None:
+            location += f" query {_visible_query_id(self.query_id)}"
+        status = f" (HTTP {self.http_status})" if type(self.http_status) is int else ""
+        return f"{location}: {self.problem}{status}"
+
+
+def _visible_query_id(query_id):
+    if query_id == "<held-out>":
+        return query_id
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", query_id):
+        return "<invalid query ID>"
+    return diagnostic_id(query_id, blind_gate=True)
+
+
+def with_diagnostics(error, *details, blind=False):
+    """Attach trusted fields without changing the exception seen by older callers."""
+    error.safe_diagnostics = details
+    error.blind_diagnostic = blind
+    return error
+
+
+def format_diagnostic(error, *, blind=False, source="search quality"):
+    """At a blind sink, render only diagnostic fields supplied by the producing code."""
+    if not blind and not getattr(error, "blind_diagnostic", False):
+        return str(error)
+    details = getattr(error, "safe_diagnostics", ())
+    return "\n".join(detail.render() for detail in details) if details else f"{source}: operation failed"
+
+
+def worker_error_record(error):
+    """Send only the typed search refusal across the worker's stderr pipe."""
+    details = getattr(error, "safe_diagnostics", ())
+    if len(details) == 1 and details[0].source == "search" and details[0].query_id is not None:
+        detail = details[0]
+        return json.dumps({"search_failure": [detail.row, _visible_query_id(detail.query_id), detail.http_status]})
+    return '{"search_failure": null}'
+
+
+def format_worker_diagnostic(line):
+    """Decode the private worker record without retaining any other stderr text."""
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(record, dict) or record.keys() != {"search_failure"}:
+        return None
+    detail = record["search_failure"]
+    if detail is None:
+        return Diagnostic("search", "operation failed").render()
+    if not isinstance(detail, list) or len(detail) != 3:
+        return None
+    row, query_id, status = detail
+    if (type(row) is not int or row < 1 or not isinstance(query_id, str)
+            or (status is not None and (type(status) is not int or not 100 <= status <= 599))):
+        return None
+    return Diagnostic("search", "request failed", row=row, query_id=query_id, http_status=status).render()
+
+
 def item_key(kind, item_id):
     """Return the pool key for a search result's kind and id."""
     prefix = "doc" if kind == "document" else kind
@@ -223,9 +299,15 @@ def _json_object(line, label, refused):
     return row
 
 
-def jsonl_object_lines(lines, label, refused):
+def jsonl_object_lines(lines, label, refused, *, source=None):
     for number, line in enumerate(lines, 1):
-        yield number, _json_object(line, f"{label} line {number}", refused)
+        try:
+            row = _json_object(line, f"{label} line {number}", refused)
+        except refused as error:
+            if source is None:
+                raise
+            raise with_diagnostics(error, Diagnostic(source, "expected a JSON object", row=number)) from None
+        yield number, row
 
 
 def _object(line, label, faults):
@@ -298,12 +380,15 @@ def read_set(data: bytes, issue: str) -> QuerySet:
     if "held_out_rule" in meta and meta["held_out_rule"] != _HELD_OUT_RULE:
         faults.append(f"header held_out_rule: expected {_HELD_OUT_RULE}")
 
+    diagnostics = [Diagnostic("set", "invalid header", row=1)] if faults else []
     rows = []
     seen = set()
     part_a = 0
     for line_number, line in enumerate(lines, 2):
+        before = len(faults)
         row = _object(line, f"line {line_number}", faults)
         if row is None:
+            diagnostics.append(Diagnostic("set", "expected a JSON object", row=line_number))
             continue
         qid = row.get("id")
         label = repr(qid) if isinstance(qid, str) else f"line {line_number}"
@@ -315,11 +400,14 @@ def read_set(data: bytes, issue: str) -> QuerySet:
         if part == "a":
             part_a += 1
         _check_row(row, label, rule, has_context, sourced, faults)
+        if len(faults) != before:
+            diagnostics.append(Diagnostic("set", "invalid query row", row=line_number))
         rows.append(row)
     if issue == REFERENCE_SET_ISSUE and "frozen_at" in meta and part_a < 300:
         faults.append(f"part (a): {part_a} queries, fewer than the required 300 for a frozen reference set")
+        diagnostics.append(Diagnostic("set", f"part (a) requires 300 queries, found {part_a}"))
     if faults:
-        raise SetRefused("\n".join(faults))
+        raise with_diagnostics(SetRefused("\n".join(faults)), *diagnostics)
     queries = [Query(
         id=row["id"], part=row["part"], text=row["text"], cut=row["cut"], query_class=row["class"],
         filters=row["filters"], caller=row["caller"], held_out=row["held_out"], unreadable=row["unreadable"],

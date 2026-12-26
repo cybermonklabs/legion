@@ -308,6 +308,27 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertNotIn(qid, err)
         self.assertEqual(self.records, {})
 
+    def test_v3_gate_refuses_a_malformed_cases_file_without_echoing_case_ids(self):
+        self.version_three()
+        self.client.routes[RULING_FILE] = json.dumps(
+            {"cases": [{"id": "blue parcel", "queries": [{"q": 123}]}]}).encode()
+        _, err = self.gate(status=1)
+        self.assertIn(RULING_CASES, err)
+        self.assertNotIn("blue parcel", err)
+        self.assertIn("row 1", err)
+        self.assertIn("q must be text", err)
+        self.assertEqual(self.records, {})
+
+    def test_v3_gate_names_the_logical_source_when_a_saved_run_is_missing(self):
+        self.version_three()
+        path = str(self.root / "blue parcel")
+        out, err = self.gate("--main-full", path, status=1)
+        self.assertEqual(out, "")
+        self.assertIn("whole change main", err)
+        self.assertIn("missing saved run", err)
+        self.assertNotIn(path, err)
+        self.assertEqual(self.records, {})
+
     def test_v3_gate_refuses_an_invalid_saved_run_without_a_held_out_id(self):
         self.version_three()
         qid = self.held[-1]
@@ -317,6 +338,20 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("HTTP status 403", err)
         self.assertNotIn(qid, err)
+        self.assertEqual(self.records, {})
+
+    def test_v3_gate_reports_status_and_transport_faults_without_raw_values(self):
+        self.version_three()
+        path = self.paths["main", "full"]
+        tuning = self.tuning[0]
+        write_saved_run(path, {"mode": "full", "set_version": 3}, [
+            answer("older", requests=[request(status="older")]),
+            answer(tuning, requests=[request(status=None) | {"error": "TimeoutError"}]),
+        ])
+        _, err = self.gate(status=1)
+        self.assertIn("whole change main row 2 query <held-out>: invalid HTTP status", err)
+        self.assertIn(f"whole change main row 3 query {tuning}: transport error", err)
+        self.assertNotIn("older", err)
         self.assertEqual(self.records, {})
 
     def test_v3_gate_hides_an_earlier_held_out_id_from_a_stray_answer(self):
@@ -330,7 +365,7 @@ class LeaveOutGateTest(unittest.TestCase):
             with self.subTest(flags=flags):
                 out, err = self.gate(*flags, status=1)
                 self.assertEqual(out, "")
-                self.assertIn("answer for query <held-out> not in the set", err)
+                self.assertIn("query <held-out>: answer not in the set", err)
                 self.assertNotIn(older, err)
 
     def test_v3_gate_hides_an_earlier_held_out_id_from_duplicate_judgments(self):
@@ -339,12 +374,12 @@ class LeaveOutGateTest(unittest.TestCase):
             {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
         self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
         judgments = self.root / "judgments.jsonl"
-        row = {"query": "older", "item": ITEM, "grade": 2, "at": header(3)["frozen_at"],
+        row = {"query": "older", "item": "older", "grade": 2, "at": header(3)["frozen_at"],
                "model": header(3)["judge_model"], "prompt": JudgePrompt.parse(PROMPT).hash}
         judgments.write_text((json.dumps(row) + "\n") * 2, encoding="utf-8")
         out, err = self.gate("--judgments", str(judgments), status=1)
         self.assertEqual(out, "")
-        self.assertIn("judgments line 2: duplicate <held-out>", err)
+        self.assertIn("judgments row 2 query <held-out>: duplicate judgment", err)
         self.assertNotIn("older", err)
         self.assertEqual(self.records, {})
 

@@ -23,7 +23,7 @@ from quality_gate import RUN_LABEL as _RUN_LABEL
 from quality_gate import compare as compare_gate
 from quality_gate import (
     aimed_classes, build_record, case_wordings, check_step_name, gate_history, leave_out_queries, print_aims,
-    print_comparison, print_leave_out, redact_held_out_ids, save_record, start_check,
+    print_comparison, print_leave_out, save_record, start_check,
 )
 from quality_judge import (
     JudgingResult, JudgingSetup, KeptJudgments, add_judge_arguments, check_judging, grade_runs, is_set_judge,
@@ -37,7 +37,8 @@ from quality_run import (
 from quality_score import (ScoreRefused, UngradedItems, bootstrap_summary, format_failed_counts, group_failure_counts,
                            keep_items, merge_candidate, paired_differences, prepare_rankings, query_half_summary,
                            score_runs, validate_run_queries)
-from quality_set import CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, SetRefused, read_set, select_half
+from quality_set import (CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, SetRefused, format_diagnostic,
+                         read_set, select_half, with_diagnostics, worker_error_record)
 
 
 def _answers_name(label):
@@ -142,11 +143,16 @@ def _scoring_set(args, client, *, blind_gate=False):
 
 def _read_run(path, label, *, mode=None, query_set=None, blind_gate=False):
     try:
-        run = read_saved_run(path, query_set=query_set, blind_gate=blind_gate)
-    except (OSError, RunRefused) as error:
-        raise RunRefused(f"{label}: {error}") from error
+        run = read_saved_run(path, query_set=query_set, blind_gate=blind_gate, source=label)
+    except OSError as error:
+        reason = "missing saved run" if isinstance(error, FileNotFoundError) else "cannot read saved run"
+        raise with_diagnostics(RunRefused(f"{label}: {error}"), Diagnostic(label, reason)) from error
+    except RunRefused as error:
+        details = getattr(error, "safe_diagnostics", (Diagnostic(label, "invalid saved run"),))
+        raise with_diagnostics(RunRefused(f"{label}: {error}"), *details) from error
     if mode is not None and run.mode != mode:
-        raise RunRefused(f"{label}: expected mode {mode}, got {run.mode}")
+        reason = f"expected mode {mode}"
+        raise with_diagnostics(RunRefused(f"{label}: {reason}, got {run.mode}"), Diagnostic(label, reason))
     return run
 
 
@@ -521,18 +527,20 @@ def _cases_references(values):
 
 
 @contextmanager
-def _source_read(label, *, blind_gate):
+def _source_read(source, problem, *, blind_gate):
     """Name a broken source without repeating its rows in blind gate diagnostics."""
     try:
         yield
     except (SetRefused, DispatchRefused, DispatchUnanswered) as error:
         if not blind_gate:
             raise
-        if isinstance(error, SetRefused):
-            problem = "missing or invalid"
-        else:
-            problem = f"HTTP {error.status}" if error.status is not None else "no response"
-        raise SetRefused(f"{label} ({problem})") from None
+        status = getattr(error, "status", None)
+        if type(status) is int and 100 <= status <= 599:
+            raise with_diagnostics(SetRefused(f"{source}: {problem} (HTTP {status})"),
+                                   Diagnostic(source, problem, http_status=status)) from None
+        reason = "missing or invalid" if isinstance(error, SetRefused) else "no response"
+        raise with_diagnostics(SetRefused(f"{source}: {problem} ({reason})"),
+                               Diagnostic(source, f"{problem} ({reason})")) from None
 
 
 def _leave_out(versions, artifacts, client, references, *, defaults, blind_gate):
@@ -540,13 +548,14 @@ def _leave_out(versions, artifacts, client, references, *, defaults, blind_gate)
     sources = []
     for version in versions:
         label = f"{artifacts.issue}/set-v{version}.jsonl.gz"
-        with _source_read(f"{label}: required frozen set", blind_gate=blind_gate):
+        with _source_read(label, "required frozen set", blind_gate=blind_gate):
             prior = artifacts.read(version)
         if defaults and not prior.meta.get("frozen_at"):
-            raise SetRefused(f"{label}: expected a frozen set")
+            raise with_diagnostics(SetRefused(f"{label}: expected a frozen set"),
+                                   Diagnostic(label, "expected a frozen set"))
         sources.append((f"set version {version}", [(query.id, query.text) for query in prior.queries]))
     for label, issue, name, version in references:
-        with _source_read(f"{label}: required cases file", blind_gate=blind_gate):
+        with _source_read(label, "required cases file", blind_gate=blind_gate):
             cases = SetArtifacts(issue, client=client)
             if name not in cases.files:
                 raise SetRefused(f"{issue}: no {name} file")
@@ -566,8 +575,7 @@ def _gate(args):
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     query_set, artifacts = _scoring_set(args, client, blind_gate=True)
     blind_gate = query_set.version >= 3
-    if blind_gate:
-        args.blind_ids = [query.id for query in query_set.queries if query.held_out]
+    args.blind_gate = blind_gate
     versions = args.leave_out_set_version
     if query_set.version in versions:
         raise ScoreRefused(f"--leave-out-set-version {query_set.version}: that is the set version the gate scores, "
@@ -699,6 +707,7 @@ def main(argv=None):
     run.add_argument("--out", required=True, type=Path)
     run.add_argument("--commit")
     run.add_argument("--settings")
+    run.add_argument("--worker-diagnostics", action="store_true", help=argparse.SUPPRESS)
 
     score = commands.add_parser("score", help="score saved answers and compare two runs")
     score.add_argument("--set-issue", default=REFERENCE_SET_ISSUE)
@@ -777,9 +786,16 @@ def main(argv=None):
         else:
             {"read-set": _read_set, "run": _run, "score": _score, "outcome": _outcome,
              "production": _production}[args.command](args)
-    except (SetRefused, ScoreRefused, RunRefused, DispatchRefused, OSError, RuntimeError,
-            json.JSONDecodeError) as error:
-        print(redact_held_out_ids(str(error), getattr(args, "blind_ids", ())), file=sys.stderr)
+    except Exception as error:
+        if getattr(args, "worker_diagnostics", False):
+            print(worker_error_record(error), file=sys.stderr)
+        elif (getattr(args, "blind_gate", False) or getattr(error, "blind_diagnostic", False)
+              or isinstance(error, (SetRefused, ScoreRefused, RunRefused, DispatchRefused, OSError, RuntimeError,
+                                    json.JSONDecodeError))):
+            print(format_diagnostic(error, blind=getattr(args, "blind_gate", False), source="gate"),
+                  file=sys.stderr)
+        else:
+            raise
         return 1
     return 0
 

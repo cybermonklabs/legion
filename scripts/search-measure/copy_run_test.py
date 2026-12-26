@@ -1154,13 +1154,13 @@ class RefusalTest(CommandTest):
             meta=quality_set_test.header(3)))
         qid = "older"
         self.assertTrue(quality_set_test.held_out(qid))
-        row = {"pair": f"{qid}|{quality_set_test.ITEM}", "score": 2, "model": "openai/gpt-6.2-sol"}
+        row = {"pair": f"{qid}|{qid}", "score": 2, "model": "openai/gpt-6.2-sol"}
         client.files["judge2-sample-v1.jsonl"] = ("judge2-sample-v1-jsonl", quality_set_test.json_lines(row, row))
         request = spec(builds=[build("main", "main"), build("change")],
                        gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE})
         with patch("copy_run.start_check"):
             self.assertEqual(self.invoke(request, client=client), 1)
-        self.assertIn("sample line 2: duplicate <held-out>|", self.error)
+        self.assertIn("sample row 2 query <held-out>: duplicate sample pair", self.error)
         self.assertNotIn(qid, self.error)
         self.assertFalse(self.runner.kube)
         self.assertFalse(self.uploads)

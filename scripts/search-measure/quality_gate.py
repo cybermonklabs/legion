@@ -14,7 +14,7 @@ from quality_dispatch import SetArtifacts, write_artifact
 from quality_run import RunRefused
 from quality_score import (Estimate, ScoreRefused, format_failed_counts, group_failure_counts,
                            paired_differences, print_run_details, query_half_summary, score_runs)
-from quality_set import CLASSES, select_half
+from quality_set import CLASSES, Diagnostic, select_half, with_diagnostics
 
 GATE_RECORD = "search-gate-record.json"
 DRY_RECORD = "search-gate-dry-run.json"
@@ -64,21 +64,24 @@ def case_wordings(data, label):
     try:
         document = json.loads(data)
     except (ValueError, RecursionError):
-        raise ScoreRefused(f"{label}: invalid JSON") from None
+        raise with_diagnostics(ScoreRefused(f"{label}: invalid JSON"), Diagnostic(label, "invalid JSON")) from None
     cases = document.get("cases") if isinstance(document, dict) else None
     if not isinstance(cases, list):
-        raise ScoreRefused(f"{label}: expected an object with a cases list")
+        raise with_diagnostics(ScoreRefused(f"{label}: expected an object with a cases list"),
+                               Diagnostic(label, "expected an object with a cases list"))
     wordings = []
     for index, case in enumerate(cases):
         queries = case.get("queries") if isinstance(case, dict) else None
         if not isinstance(case, dict) or not isinstance(case.get("id"), str) or not isinstance(queries, list):
-            raise ScoreRefused(f"{label}: case {index} needs an id and a queries list")
+            raise with_diagnostics(ScoreRefused(f"{label}: case {index} needs an id and a queries list"),
+                                   Diagnostic(label, "id and a queries list required", row=index + 1))
         if case.get("control"):
             continue
         for number, query in enumerate(queries, 1):
             text = query.get("q") if isinstance(query, dict) else None
             if not isinstance(text, str):
-                raise ScoreRefused(f"{label}: case {case['id']} query {number} needs a text q")
+                raise with_diagnostics(ScoreRefused(f"{label}: case {case['id']} query {number} needs a text q"),
+                                       Diagnostic(label, f"wording {number} field q must be text", row=index + 1))
             wordings.append((f"{case['id']}.{number}", text))
     return wordings
 
@@ -104,8 +107,8 @@ def leave_out_queries(query_set, sources):
                          if query.id in ids or fold_query(query.text) in texts)
     scored = [query for query in query_set.queries if query.held_out and query.id not in left_out]
     if sources and not scored:
-        raise ScoreRefused(f"the leave-out list leaves no held-out query of set version {query_set.version} "
-                           "to score; nothing was written")
+        reason = f"the leave-out list leaves no held-out query of set version {query_set.version} to score"
+        raise with_diagnostics(ScoreRefused(f"{reason}; nothing was written"), Diagnostic("gate", reason))
     scored_ids = sorted(query.id for query in scored)
     return left_out, {
         "sources": labels, "left_out": len(left_out),
@@ -154,15 +157,6 @@ def print_leave_out(numbers, query_set, left_out):
         kept = ", ".join(qid for qid in tuning if qid not in left_out)
         print(f"Left-out tuning query IDs: {left or 'none'}")
         print(f"Scored tuning query IDs: {kept or 'none'}")
-
-
-def redact_held_out_ids(message, held_ids):
-    """Keep held-out IDs out of gate errors that describe individual input rows."""
-    tokens = {token for qid in held_ids for token in (qid, repr(qid)[1:-1]) if token}
-    if not tokens:
-        return message
-    alternatives = "|".join(re.escape(token) for token in sorted(tokens, key=len, reverse=True))
-    return re.sub(rf"(?<![\w-])(?:{alternatives})(?![\w-])", "<held-out>", message)
 
 
 def start_check(issue, classes):

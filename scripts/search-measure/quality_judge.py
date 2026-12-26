@@ -20,7 +20,7 @@ from dispatch_read import NoRedirect, SEARCH_USER_AGENT
 from quality_dispatch import write_artifact
 from quality_run import read_search_token, standing_request, valid_server_url
 from quality_score import TOP, ScoreRefused, merge_candidate, weighted_kappa
-from quality_set import REFERENCE_SET_ISSUE, diagnostic_id, item_key, jsonl_object_lines
+from quality_set import REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, item_key, jsonl_object_lines, with_diagnostics
 
 DEFAULT_TOKEN_FILE = "/var/run/operator/token"
 DEFAULT_WORKERS = 4
@@ -198,35 +198,42 @@ def pool_grades(query_set):
     return {(query.id, key): grade for query in query_set.queries for key, grade in query.pool.items()}
 
 
-def _jsonl(data, label):
-    return jsonl_object_lines(data.splitlines(), label, ScoreRefused)
+def _jsonl(data, label, *, source):
+    return jsonl_object_lines(data.splitlines(), label, ScoreRefused, source=source)
+
+
+def _row_error(source, row, problem, *, legacy=None, query_id=None):
+    return with_diagnostics(ScoreRefused(legacy or f"{source} line {row}: {problem}"),
+                            Diagnostic(source, problem, row=row, query_id=query_id))
 
 
 def sample_grades(data, *, query_set=None, blind_gate=False):
     model, grades = None, {}
     known_queries = ({query.id for query in query_set.queries} | query_set.excluded_query_ids
                      if query_set is not None and query_set.half == "tuning" else None)
-    for number, row in _jsonl(data or b"", "sample"):
+    for number, row in _jsonl(data or b"", "sample", source="sample"):
         pair, score, current_model = row.get("pair"), row.get("score"), row.get("model")
         qid, sep, key = pair.partition("|") if isinstance(pair, str) else ("", "", "")
         if not (qid and sep and key):
-            raise ScoreRefused(f"sample line {number}: expected a query id and item key in pair")
+            raise _row_error("sample", number, "expected a query id and item key in pair")
         if known_queries is not None and qid not in known_queries:
             display_id = diagnostic_id(qid, blind_gate=blind_gate)
-            raise ScoreRefused(f"sample line {number}: query {display_id} not in the set")
+            raise _row_error("sample", number, "query not in the set", query_id=qid,
+                             legacy=f"sample line {number}: query {display_id} not in the set")
         if query_set is not None and not query_set.keeps_query(qid):
 
             if not isinstance(current_model, str) or not current_model or model not in (None, current_model):
-                raise ScoreRefused(f"sample line {number}: expected the same second judge model for every pair")
+                raise _row_error("sample", number, "expected the same second judge model for every pair")
             model = current_model
             continue
         if type(score) is not int or not 0 <= score <= 3:
-            raise ScoreRefused(f"sample line {number}: expected an integer score from 0 to 3")
+            raise _row_error("sample", number, "expected an integer score from 0 to 3")
         if not isinstance(current_model, str) or not current_model or model not in (None, current_model):
-            raise ScoreRefused(f"sample line {number}: expected the same second judge model for every pair")
+            raise _row_error("sample", number, "expected the same second judge model for every pair")
         if (qid, key) in grades:
             display_id = diagnostic_id(qid, blind_gate=blind_gate)
-            raise ScoreRefused(f"sample line {number}: duplicate {display_id}|{key}")
+            raise _row_error("sample", number, "duplicate sample pair", query_id=qid,
+                             legacy=f"sample line {number}: duplicate {display_id}|{key}")
         model = current_model
         grades[qid, key] = score
     return model, grades
@@ -242,19 +249,22 @@ def kappa_text(first, second):
 
 def _read_judgments(data, model, prompt_hash, *, label="judgments", blind_gate=False):
     judgments = {}
-    for number, row in _jsonl(data, label):
+    for number, row in _jsonl(data, label, source="judgments"):
         qid, key, grade = row.get("query"), row.get("item"), row.get("grade")
         reasons = [row[name] for name in ("unjudged", "refused") if name in row]
         if (not isinstance(qid, str) or not qid or not isinstance(key, str) or not key
                 or not isinstance(row.get("at"), str) or "grade" not in row
                 or (grade is None and (len(reasons) != 1 or not isinstance(reasons[0], str)))
                 or (grade is not None and (reasons or type(grade) is not int or not 0 <= grade <= 3))):
-            raise ScoreRefused(f"{label} line {number}: invalid judgment")
+            raise _row_error("judgments", number, "invalid judgment",
+                             legacy=f"{label} line {number}: invalid judgment")
         if row.get("model") != model or row.get("prompt") != prompt_hash:
-            raise ScoreRefused(f"{label} line {number}: expected judge {model}@{prompt_hash}")
+            raise _row_error("judgments", number, "judge model or prompt hash does not match",
+                             legacy=f"{label} line {number}: expected judge {model}@{prompt_hash}")
         if (qid, key) in judgments:
             display_id = diagnostic_id(qid, blind_gate=blind_gate)
-            raise ScoreRefused(f"{label} line {number}: duplicate {display_id} {key}")
+            raise _row_error("judgments", number, "duplicate judgment", query_id=qid,
+                             legacy=f"{label} line {number}: duplicate {display_id} {key}")
         judgments[qid, key] = row
     return judgments
 

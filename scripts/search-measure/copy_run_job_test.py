@@ -595,12 +595,16 @@ class RunRefusalTest(JobFixture):
         set_path = self.scratch / "set.jsonl.gz"
         write_rows(set_path, {"meta": {"version": 3}}, {"id": "q1", "text": "blue parcel", "filters": {}})
         output = io.StringIO()
+        search_errors = []
 
         def run_set(run):
             directory = run.work / "build-1"
             directory.mkdir()
-            with run.stage("search"):
-                run.run_mode(build, f"http://127.0.0.1:{server.server_port}", directory, set_path, "full")
+            try:
+                with run.stage("search"):
+                    run.run_mode(build, f"http://127.0.0.1:{server.server_port}", directory, set_path, "full")
+            finally:
+                search_errors.append((directory / "full.stderr.log").read_bytes())
 
         with (patch.object(job.CopyJob, "run", run_set),
               patch("copy_run.decode_run_plan", return_value=self.plan),
@@ -610,8 +614,9 @@ class RunRefusalTest(JobFixture):
         self.assertEqual([request[1] for request in server.requests], ["/api/v1/search/results"] * 2)
         records = read_frames(output.getvalue().splitlines())
         self.assertNotIn("q1", json.dumps(records))
-        self.assertEqual(records[-1], {"kind": "error", "step": "search",
-                                       "message": "main full: query <held-out>: last try HTTPError 403"})
+        expected = "search row 1 query <held-out>: request failed (HTTP 403)"
+        self.assertEqual(search_errors, [(expected + "\n").encode("ascii")])
+        self.assertEqual(records[-1], {"kind": "error", "step": "search", "message": f"main full: {expected}"})
 
     def test_frames_generic_failure_without_unrecognized_stderr(self):
         refusal = b"query q1: last try HTTPError 401"

@@ -24,7 +24,8 @@ import threading
 import time
 import zlib
 from collections import deque
-from contextlib import closing, contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing, contextmanager
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
@@ -38,7 +39,7 @@ from copy_frames import FrameWriter, start_heartbeat
 from copy_rates import CACHE_PORT, DEADLINE_SECONDS, DEFAULT_AZURE_DEPLOYMENT
 from dispatch_read import ReadOnlyDispatch
 from quality_dispatch import ItemReads, jsonl_object_lines
-from quality_set import held_out, item_key
+from quality_set import format_worker_diagnostic, item_key
 
 SCRATCH = Path("/scratch")
 PG_BIN = Path("/usr/lib/postgresql/18/bin")
@@ -64,7 +65,7 @@ PLACEHOLDER = re.compile(
     r"\{(url|database_url|token_file|binary|tree|main_tree|out|gateway_token_file|cache_endpoint|azure_token_file)\}")
 
 RUN_REFUSAL = re.compile(
-    rb"query (?P<id>[A-Za-z0-9._-]{1,64}): last try "
+    rb"query [A-Za-z0-9._-]{1,64}: last try "
     rb"(?:[A-Za-z_][A-Za-z0-9_]*(?: [0-9]{3})?|HTTP status [0-9]{3})")
 TABLE_LINES = tuple(line.split() for line in (TOOL_TREE / "packages/envoy/scripts/corpus-copy-tables.txt")
                     .read_text(encoding="ascii").splitlines())
@@ -606,16 +607,33 @@ class CopyJob:
         if self.server is not None and self.server.poll() is not None:
             raise JobError(f"Build exited during {self.step} (status {self.server.returncode})")
 
-    def command(self, args, *, cwd=None, env=None, sql=None, capture=False, output=None, check=True, error_log=None):
-        with ((error_log or self.log).open("ab") as log, tempfile.TemporaryFile(dir=self.work) as out,
-              tempfile.TemporaryFile(dir=self.work) as stdin):
+    @staticmethod
+    def _write_diagnostics(stream, log):
+        with stream:
+            for line in stream:
+                message = format_worker_diagnostic(line)
+                if message is not None:
+                    log.write((message + "\n").encode("ascii"))
+                    log.flush()
+
+    def command(self, args, *, cwd=None, env=None, sql=None, capture=False, output=None, check=True,
+                error_log=None, blind_stderr=False):
+        with ((error_log or self.log).open("wb" if blind_stderr else "ab") as log,
+              tempfile.TemporaryFile(dir=self.work) as out, tempfile.TemporaryFile(dir=self.work) as stdin,
+              ExitStack() as resources):
             if sql is not None:
                 stdin.write(sql.encode())
                 stdin.seek(0)
             self.check()
+            stderr = subprocess.STDOUT if output is not None else log
+            if blind_stderr:
+                stderr = subprocess.PIPE
+                pool = resources.enter_context(ThreadPoolExecutor(max_workers=1))
             process = subprocess.Popen(args, cwd=cwd, env=self.env if env is None else env,
                                        stdin=stdin, stdout=out if capture else output or log,
-                                       stderr=log if output is None else subprocess.STDOUT, start_new_session=True)
+                                       stderr=stderr, start_new_session=True)
+            if blind_stderr:
+                diagnostics = pool.submit(self._write_diagnostics, process.stderr, log)
             try:
                 while True:
                     self.check()
@@ -627,6 +645,8 @@ class CopyJob:
                 self.check()
             finally:
                 stop_child(process)
+                if blind_stderr:
+                    diagnostics.result()
             if status and check:
                 raise JobError(f"{Path(args[0]).name} failed (status {status})")
             out.seek(0)
@@ -915,22 +935,21 @@ class CopyJob:
         path = directory / f"{mode}.jsonl.gz"
         error_log = directory / f"{mode}.stderr.log"
         label = f"{self.plan['run_id']}-{directory.name}-{mode}"
-        status, _ = self.command([sys.executable, self.tool_tree / "scripts/search-measure/score_set.py", "run",
-                                  "--set", set_path, "--url", url, "--bearer-file", self.token_file,
-                                  "--mode", mode, "--pace", "1", "--label", label, "--out", path,
-                                  "--commit", build["commit"], "--settings", json.dumps(build["rows"])],
-                                 capture=True, check=False, error_log=error_log)
+        args = [sys.executable, self.tool_tree / "scripts/search-measure/score_set.py", "run",
+                "--set", set_path, "--url", url, "--bearer-file", self.token_file,
+                "--mode", mode, "--pace", "1", "--label", label, "--out", path,
+                "--commit", build["commit"], "--settings", json.dumps(build["rows"])]
+        blind_gate = bool(self.plan.get("blind_gate"))
+        if blind_gate:
+            args.append("--worker-diagnostics")
+        status, _ = self.command(args, capture=True, check=False, error_log=error_log, blind_stderr=blind_gate)
         if status:
             with error_log.open("rb") as stream:
                 tail = deque(stream, maxlen=1)
             last_line = tail[0].removesuffix(b"\r\n").removesuffix(b"\n") if tail else b""
             name = build["name"]
-            if match := RUN_REFUSAL.fullmatch(last_line):
-                message = last_line.decode("ascii")
-                if self.plan.get("blind_gate") and held_out(match["id"].decode("ascii")):
-                    start, end = match.span("id")
-                    message = f"{message[:start]}<held-out>{message[end:]}"
-                raise JobError(f"{name} {mode}: {message}")
+            if last_line and (blind_gate or RUN_REFUSAL.fullmatch(last_line)):
+                raise JobError(f"{name} {mode}: {last_line.decode('ascii')}")
             raise JobError(f"score_set.py run failed for {name} {mode} (status {status})")
         saved = quality_run.read_saved_run(path)
         self.emit("saved_run", build=build["name"], mode=mode, lines=[{"saved_run": saved.header}, *saved.lines])

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from itertools import islice
 
 from quality_run import standing_request
-from quality_set import CLASSES, diagnostic_id, item_key, item_owner
+from quality_set import CLASSES, Diagnostic, diagnostic_id, item_key, item_owner, with_diagnostics
 
 TOP = 10
 GAINS = (0, 1, 3, 7)
@@ -31,6 +31,7 @@ class UngradedItems(ScoreRefused):
         if held_out:
             lines.append(f"Ungraded items, held-out: {held_out}")
         super().__init__("\n".join(lines))
+        with_diagnostics(self, Diagnostic("judgments", f"Ungraded items ({len(self.pairs)})"))
 
 
 @dataclass(frozen=True)
@@ -158,17 +159,20 @@ def validate_run_queries(query_set, runs, *, blind_gate=False):
     """Require every run, including each baseline mode, to cover the scored set."""
     query_ids = {query.id for query in query_set.queries}
     errors = []
+    diagnostics = []
     for label, run in runs.items():
         answer_ids = {line["id"] for line in run.lines}
         for qid in sorted(answer_ids - query_ids):
             display_id = diagnostic_id(qid, blind_gate=blind_gate)
             errors.append(f"{label}: answer for query {display_id} not in the set")
+            diagnostics.append(Diagnostic("saved run", "answer not in the set", query_id=qid))
         missing = sorted(query_ids - answer_ids)
         if missing:
             missing_ids = ", ".join(diagnostic_id(qid, blind_gate=blind_gate) for qid in missing)
             errors.append(f"{label}: missing queries: {missing_ids}")
+            diagnostics.extend(Diagnostic("saved run", "missing answer", query_id=qid) for qid in missing)
     if errors:
-        raise ScoreRefused("\n".join(errors))
+        raise with_diagnostics(ScoreRefused("\n".join(errors)), *diagnostics)
 
 
 def keep_items(runs, removed_owners, owner_of=None):

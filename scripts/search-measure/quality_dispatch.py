@@ -6,13 +6,14 @@ import os
 import re
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
-from quality_set import REFERENCE_SET_ISSUE, SetRefused, item_key, item_owner, jsonl_object_lines, read_set, read_set_header
+from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT
+from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, item_key, item_owner, jsonl_object_lines,
+                         read_set, read_set_header, with_diagnostics)
 
 
 class SetArtifacts:
@@ -79,8 +80,16 @@ class SetArtifacts:
             if match and int(match[1]) >= min_version:
                 candidates.append((int(match[1]), slug))
         for version, slug in sorted(candidates, reverse=True):
-            data = self._download(slug)
-            if "frozen_at" in read_set_header(data):
+            try:
+                data = self._download(slug)
+                frozen = "frozen_at" in read_set_header(data)
+            except (SetRefused, DispatchRefused, DispatchUnanswered, OSError) as error:
+                if not blind_gate or version < 3:
+                    raise
+                source = f"{self.issue}/set-v{version}.jsonl.gz"
+                detail = Diagnostic(source, "could not read frozen set", http_status=getattr(error, "status", None))
+                raise with_diagnostics(SetRefused(detail.render()), detail, blind=True) from None
+            if frozen:
                 return data, self._read(data, version, blind_gate=blind_gate)
         return None
 
@@ -88,13 +97,18 @@ class SetArtifacts:
         if blind_gate and version < 3:
             declared = read_set_header(data).get("version")
             if type(declared) is int and declared >= 3:
-                raise SetRefused(f"{self.issue}/set-v{version}.jsonl.gz: header declares set version {declared}")
+                source = f"{self.issue}/set-v{version}.jsonl.gz"
+                reason = f"header declares set version {declared}"
+                raise with_diagnostics(SetRefused(f"{source}: {reason}"), Diagnostic(source, reason), blind=True)
         try:
             query_set = read_set(data, self.issue)
-        except SetRefused:
+        except SetRefused as error:
             if not blind_gate or version < 3:
                 raise
-            raise SetRefused(f"{self.issue}/set-v{version}.jsonl.gz: invalid frozen set") from None
+            source = f"{self.issue}/set-v{version}.jsonl.gz"
+            rows = [replace(detail, source=source) for detail in getattr(error, "safe_diagnostics", ())]
+            raise with_diagnostics(SetRefused(f"{source}: invalid frozen set"),
+                                   Diagnostic(source, "invalid frozen set"), *rows, blind=True) from None
         if query_set.version != version:
             raise SetRefused(f"header version: expected {version} from the artifact slug, got {query_set.version}")
         return query_set
