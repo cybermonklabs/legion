@@ -1,11 +1,12 @@
 import {
   forwardedHeaders,
-  isSocketUpgrade,
+  isWebSocketUpgrade,
   openUpstream,
   type RelaySocket,
   refusalOf,
   relayHttp,
   relaySocketHandler,
+  requestBody,
   upstreamUrl,
 } from "./http-relay";
 
@@ -31,25 +32,31 @@ export async function startProbeProxy(origin: string): Promise<{
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request, local) {
-      const url = upstreamUrl(request, upstream.origin);
-      const headers = forwardedHeaders(request.headers, upstream.origin);
+      const socketRequest = isWebSocketUpgrade(request);
+      const url = upstreamUrl(request, upstream.origin, socketRequest);
+      const headers = forwardedHeaders(request.headers, socketRequest);
       if (headers.get("origin") === local.url.origin) headers.set("origin", upstream.origin);
-      if (isSocketUpgrade(request)) {
-        const attempt = openUpstream(url, headers);
+      if (socketRequest) {
+        const socketHeaders = Object.fromEntries(headers);
+        const attempt = openUpstream(url.href, socketHeaders);
         let socket: Awaited<typeof attempt.opened>;
         try {
           socket = await attempt.opened;
         } catch (error) {
-          const refusal = await refusalOf(url, headers);
+          const refusal = await refusalOf(url.href, socketHeaders);
           return refusal ?? new Response(String(error), { status: 502 });
         }
-        if (local.upgrade(request, { data: { url, headers, pending: [], opened: attempt } })) {
+        if (
+          local.upgrade(request, {
+            data: { url: url.href, headers: socketHeaders, pending: [], opened: attempt },
+          })
+        ) {
           return;
         }
         socket.close();
         return new Response("socket upgrade failed", { status: 500 });
       }
-      const response = await relayHttp(request, url, headers);
+      const response = await relayHttp(request, url, headers, await requestBody(request));
       if (
         new URL(request.url).pathname !== permitted ||
         request.headers.get("sec-fetch-dest") !== "iframe"
