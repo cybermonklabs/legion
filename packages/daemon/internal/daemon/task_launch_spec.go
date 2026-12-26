@@ -180,13 +180,20 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 		return claimRole{}, err
 	}
 	if resolved.source == stepplan.SourceNone {
-		return claimRole{}, fmt.Errorf("task role %q is undefined for %s", c.Role, c.Issue)
+		return claimRole{}, taskRoleLaunchError(task, c.Role, fmt.Errorf("task role %q is undefined for %s", c.Role, c.Issue))
 	}
 	if task.Definition.Model != "" {
 		resolved.def.Model = task.Definition.Model
 	}
 	if model := resolved.def.Model; model != "" && !slices.Contains(s.models, model) {
-		return claimRole{}, fmt.Errorf("task role %q uses unavailable model %q", c.Role, model)
+		return claimRole{}, taskRoleLaunchError(task, c.Role, fmt.Errorf("task role %q uses unavailable model %q", c.Role, model))
 	}
 	return resolved, nil
+}
+
+func taskRoleLaunchError(task taskLaunchSpec, role claim.Role, err error) error {
+	if task.Placement.Workspace == string(runtime.PlacePod) && task.Definition.RolePrompt == nil && !claim.IsBuiltin(role) {
+		return fmt.Errorf("%w: %w", supervise.ErrTaskRoleUnavailable, err)
+	}
+	return err
 }

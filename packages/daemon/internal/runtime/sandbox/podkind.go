@@ -12,10 +12,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -137,10 +139,24 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 		l.roles = append(l.roles, launcherOf(agent))
 	}
 	if own := l.slot(); !slices.Contains(l.roles, launcherOf(own)) {
-		if names, err := r.namesApp(reading, l.spec.Issue, l.spec.Role); err != nil || names {
+		if names, err := r.namesApp(l.slotRoleContext(reading), l.spec.Issue, l.spec.Role); err != nil || names {
 			l.roles = append(l.roles, launcherOf(own))
 		}
 	}
+}
+
+func (l *launch) slotRoleType() plan.Type {
+	if l.spec.PlanRole && l.spec.Place.Kind == runtime.PlacePod {
+		return plan.Type(l.spec.RoleType)
+	}
+	return ""
+}
+
+func (l *launch) slotRoleContext(ctx context.Context) context.Context {
+	if kind := l.slotRoleType(); kind != "" {
+		return appauth.WithResolvedRole(ctx, l.spec.Issue, l.spec.Role, kind)
+	}
+	return ctx
 }
 
 func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {

@@ -305,7 +305,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			if taskPod {
 				return fail("keep the selected role slot", runtime.ErrTaskPodHeld)
 			}
-			namesApp, err := r.namesApp(bounded, spec.Issue, spec.Role)
+			namesApp, err := r.namesApp(l.slotRoleContext(bounded), spec.Issue, spec.Role)
 			if err != nil {
 				return runtime.Locator{}, fmt.Errorf("launch %s: read the App of its role: %w", spec.Claim, err)
 			}
@@ -1713,6 +1713,16 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		launched := ""
 		if claim.Agent(role) == launching {
 			launched = launchedRecord(l.spec.Generation, l.spec.Role)
+			if kind := l.slotRoleType(); kind != "" {
+				meta.Annotations[launchedRoleTypeAnnotation] = string(kind)
+				if scope := taskCredentialScope(l.spec); scope != nil {
+					encoded, err := json.Marshal(scope)
+					if err != nil {
+						return err
+					}
+					launched += "\n" + string(encoded)
+				}
+			}
 			l.gitHubOwners = bundle.InstallationOwners
 		}
 		meta.Annotations[launchedRoleAnnotation] = launched
@@ -1791,6 +1801,13 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 
 func (r *Runtime) builtSlotBundle(ctx context.Context, memo *appauth.Bundles, l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) (ghconfig.Bundle, error) {
 	slot := slotOf(role)
+	if slot == launching && l.slotRoleType() != "" {
+		if scope := taskCredentialScope(l.spec); scope != nil {
+			bundle, _, err := r.taskSlotBundle(ctx, scope)
+			return bundle, err
+		}
+		return memo.Bundle(l.slotRoleContext(ctx), l.spec.Issue, l.spec.Role, l.spec.Repository)
+	}
 	first, planned := l.agentRoles[slot]
 	if _, runs := holders[slotKey{sandbox: l.name, slot: slot}]; !runs && planned {
 		return memo.Bundle(ctx, l.spec.Issue, first, l.spec.Repository)
@@ -1840,6 +1857,7 @@ func (r *Runtime) writeSecret(ctx context.Context, want corev1.Secret) error {
 		if existing.Annotations == nil {
 			existing.Annotations = map[string]string{}
 		}
+		delete(existing.Annotations, launchedRoleTypeAnnotation)
 		for key, value := range want.Annotations {
 			existing.Annotations[key] = value
 		}

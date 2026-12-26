@@ -1789,7 +1789,6 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 }
 
 func (g *rig) connectIn(name string, token claim.Token, running uint64) {
-	server, client := net.Pipe()
 	pod := g.pod(name)
 	session := g.r.launchers.accept(token, launcherIssue(token), keptVolumeSince(g.sandbox(name)), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
@@ -1797,6 +1796,11 @@ func (g *rig) connectIn(name string, token claim.Token, running uint64) {
 		ReadsWorkspace: g.readsWorkspace,
 		CredentialWait: !g.legacyCredentialHello,
 	})
+	g.serveRigLauncher(session, token, running)
+}
+
+func (g *rig) serveRigLauncher(session *launcherSession, token claim.Token, running uint64) {
+	server, client := net.Pipe()
 	g.t.Cleanup(func() { _ = client.Close() })
 	served := make(chan struct{})
 	go func() {

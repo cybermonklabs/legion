@@ -192,8 +192,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	var podPlacement runtime.TaskPodPlacement
 	var podSlot claim.Agent
+	var workspace *string
 	if outsideTask {
-		workspace := attempt.Definition.Workspace
+		workspace = attempt.Definition.Workspace
 		if found {
 			if placed := taskBindingPlace(snapshot, launch.TaskLaunch); placed != nil {
 				workspace = &placed.Workspace
@@ -308,7 +309,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 			}
 		}
-		if c.State == supervise.StateFailed && found && (!outsideTask || launch.ProcessGeneration == c.Generation) {
+		failedBeforeBinding := launch.ProcessGeneration == 0 && workspace != nil && *workspace == string(runtime.PlacePod) &&
+			!claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil
+		if c.State == supervise.StateFailed && found && (!outsideTask || launch.ProcessGeneration == c.Generation || failedBeforeBinding) {
 			return w.noticeTaskLaunchFailure(ctx, c, launch)
 		}
 		if supervise.ClaimOver(&c) || outsideTask && c.State == supervise.StateFailed {
@@ -601,6 +604,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		prepare = nil
 	}
 	err = m.StartTaskProcess(withTaskLaunch(ctx, launchSpec), prepare)
+	if errors.Is(err, supervise.ErrTaskRoleUnavailable) {
+		if failed := m.View().Claim; failed.State == supervise.StateFailed {
+			return errors.Join(err, w.noticeTaskLaunchFailure(ctx, failed, launch))
+		}
+	}
 	var mismatch runtime.MissingCheckout
 	if !errors.As(err, &mismatch) || confirmed.Placement.Revision == "" || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision {
 		return err

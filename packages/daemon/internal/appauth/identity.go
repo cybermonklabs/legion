@@ -63,6 +63,20 @@ type RoleApps struct {
 	Plan func(ctx context.Context, issue string, role claim.Role) (Planned, error)
 }
 
+type resolvedRole struct {
+	issue string
+	role  claim.Role
+	kind  plan.Type
+}
+
+type resolvedRoleKey struct{}
+
+// WithResolvedRole supplies the definition already read for this launch, not a
+// definition for other roles in the same pod.
+func WithResolvedRole(ctx context.Context, issue string, role claim.Role, kind plan.Type) context.Context {
+	return context.WithValue(ctx, resolvedRoleKey{}, resolvedRole{issue, role, kind})
+}
+
 func (a RoleApps) Of(ctx context.Context, issue string, role claim.Role) (AppRole, error) {
 	planned, err := a.planned(ctx, issue, role)
 	if err != nil {
@@ -88,7 +102,13 @@ func (a RoleApps) lease(ctx context.Context, issue string, role claim.Role, name
 }
 
 func (a RoleApps) planned(ctx context.Context, issue string, role claim.Role) (Planned, error) {
-	if a.Plan == nil || issue == "" || plan.IsLegionName(string(role)) {
+	if issue == "" || plan.IsLegionName(string(role)) {
+		return Planned{}, nil
+	}
+	if resolved, ok := ctx.Value(resolvedRoleKey{}).(resolvedRole); ok && resolved.issue == issue && resolved.role == role {
+		return Planned{Defines: true, Type: resolved.kind}, nil
+	}
+	if a.Plan == nil {
 		return Planned{}, nil
 	}
 	return a.Plan(ctx, issue, role)

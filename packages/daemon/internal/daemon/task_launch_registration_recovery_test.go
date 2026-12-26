@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -289,6 +291,139 @@ func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
 		t.Fatalf("the settled notice did not stay delivered once: %v", err)
 	}
 	t.Logf("the architect %s received and settled the original notice row %d exactly once", architect, id)
+}
+
+func TestUnavailableRepositoryRoleReportsToTheTakingTeamAndKeepsOtherWorkRunning(t *testing.T) {
+	t.Parallel()
+	const (
+		project = "LEGION"
+		team    = custodyTestIssue
+		source  = "LEGION-210"
+		repo    = "acme/widgets"
+		dir     = "/repos/acme/widgets/contents/.legion/roles"
+	)
+	for _, tc := range []struct {
+		name, reason string
+		files        map[string]string
+	}{
+		{"missing role", `"checker" is undefined`, nil},
+		{"unavailable model", `"unavailable/model"`, map[string]string{
+			dir + "@" + trunkHead:            `[{"name":"checker.md","type":"file"}]`,
+			dir + "/checker.md@" + trunkHead: "---\ntype: testing\nmodel: unavailable/model\n---\n# Checker\nCheck the work.\n",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+				values ($1, 'LEGION', $1, 'Original work', 'implementing', 1, 'in_progress', 'B', 1)`, source); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, team); err != nil {
+				t.Fatal(err)
+			}
+			take, err := st.ReserveTaskTake(ctx, team, "@plan", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			planTask := dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Attempt: "own-plan", TeamRun: take.TeamRun}
+			client := &editedOutsidePlacementClient{
+				placedAttemptsClient: placedAttemptsClient{
+					taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun},
+					issue:                      source,
+					sessions:                   map[string]string{},
+					first:                      report.Placement{Workspace: "pod", PlaceKey: source + "/check", Repository: repo, Revision: placedRevision},
+					next:                       report.Placement{Workspace: "worktree", PlaceKey: source + "/build", Repository: repo, Revision: placedRevision},
+				},
+				teamSnapshot: dispatch.WorkflowSnapshot{Issue: team, Project: project, Open: true, Labeled: true, PlanTask: &planTask,
+					Attempts: []dispatch.WorkflowAttempt{{ID: planTask.Attempt, TaskKey: planTask.Key, TeamIssue: team, TeamProject: project, TeamRun: take.TeamRun, Current: true}}},
+			}
+			bound := func(key, attempt, role, place string) (dispatch.WorkflowTaskSlot, dispatch.WorkflowAttempt) {
+				return dispatch.WorkflowTaskSlot{ID: key, Key: key, Attempt: attempt, TeamRun: take.TeamRun, LaunchReady: true, ReadinessRevision: 6},
+					dispatch.WorkflowAttempt{ID: attempt, Task: key, TaskKey: key, TeamIssue: team, TeamProject: project, TeamRun: take.TeamRun,
+						Current: true, Definition: dispatch.WorkflowTask{ID: key, Role: role, Repository: repo, Workspace: &place}}
+			}
+			checkSlot, checker := bound("check", custodyTestAttempt, "checker", "pod")
+			buildSlot, builder := bound("build", nextPlacedAttempt, "implementer", "worktree")
+			snapshot := dispatch.WorkflowSnapshot{Issue: source, Project: project, Open: true,
+				Tasks: []dispatch.WorkflowTaskSlot{checkSlot, buildSlot}, Attempts: []dispatch.WorkflowAttempt{checker, builder}}
+
+			github := newRoleFileGitHub(t, tc.files)
+			files := newTestRoleFiles(github, nil, &bytes.Buffer{})
+			composer, err := prompts.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", runtimeName: "kubernetes", prompts: composer,
+				models: []string{"available/model"}, repositoryRoles: files.definedRoles}
+			records := record.NewStore()
+			gated := taskImportGatedOutboxPool(t, st.Pool())
+			w := &workflowRuntime{bootStore: st, pool: gated, records: records, dispatch: client, dispatchProject: project, projectID: "legion",
+				defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, time.Minute, time.Now),
+				outbox:          &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits}
+			if err := w.applyOutsideTasks(ctx, snapshot, client); err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("selected checker launch error = %v, want %s", err, tc.reason)
+			}
+			check, found, err := st.LatestTaskLaunch(ctx, source, "check", checker.ID)
+			if err != nil || !found || check.ProcessGeneration != 0 {
+				t.Fatalf("checker launch = %+v, found %t, %v; want a selected launch without a process", check, found, err)
+			}
+			failed, found, err := st.ReadClaim(ctx, check.Claim)
+			if err != nil || !found || failed.State != supervise.StateFailed || failed.Locator != nil {
+				t.Fatalf("the missing role did not fail its own claim: %+v, found %t, %v", failed, found, err)
+			}
+			build, found, err := st.LatestTaskLaunch(ctx, source, "build", builder.ID)
+			if err != nil || !found || build.ProcessGeneration == 0 {
+				t.Fatalf("eligible build launch = %+v, found %t, %v; want a started process", build, found, err)
+			}
+			if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.Claim != build.Claim {
+				t.Fatalf("only the eligible build should have started; got %d runtime starts", len(calls))
+			}
+			architects, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			listener := newNoticeListener()
+			listener.refuseUnheldRoles()
+			for _, issue := range []string{team, source} {
+				architect := mustClaimToken(t, issue, claim.RoleArchitect)
+				session := "ses-architect-" + issue
+				if _, _, err := createPinnedForTest(t, architects, ctx, supervise.Claim{
+					Token: architect, Project: "legion", Issue: issue, Tree: issue, Role: claim.RoleArchitect, State: supervise.StateWorking, Session: session,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				listener.holds(string(architect), session)
+			}
+			server := httptest.NewServer(listener)
+			defer server.Close()
+			runner := &outbox{pool: gated, records: records, now: time.Now, dispatchProject: project, project: "legion", log: quietLogger(),
+				notices: notify.New(server.URL, "test-token"), supervisor: architects, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			buildClaim, found, err := st.ReadClaim(ctx, build.Claim)
+			if err != nil || !found || buildClaim.Locator == nil || !buildClaim.ProcessEndedAt().IsZero() {
+				t.Fatalf("eligible build lost its process: %+v, found %t, %v", buildClaim, found, err)
+			}
+			process, live, err := r.rt.FindTaskProcess(ctx, build.Claim, build.ProcessGeneration)
+			if err != nil || !live || process.Incarnation != buildClaim.Locator.Incarnation {
+				t.Fatalf("the eligible build process is no longer running: %t, %v", live, err)
+			}
+			sent := listener.acceptedOn(architectTopic(t, team))
+			if len(sent) != 1 || len(listener.acceptedOn(architectTopic(t, source))) != 0 {
+				t.Fatalf("taking team architect received %d notices, source architect received %d; want one to the taking team only",
+					len(sent), len(listener.acceptedOn(architectTopic(t, source))))
+			}
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(sent[0].Payload), &notice); err != nil {
+				t.Fatal(err)
+			}
+			if notice.Role != "checker" || notice.Failure == nil || !strings.Contains(notice.Failure.Detail, tc.reason) {
+				t.Fatalf("taking team architect got %+v, want the reason %s for the checker launch", notice, tc.reason)
+			}
+			t.Logf("%s received %q; %s still runs as %s", sent[0].Topic, notice.Failure.Detail, build.Claim, process.Incarnation)
+		})
+	}
 }
 
 type registrationRecoveryDispatch struct {

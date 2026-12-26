@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -359,6 +360,7 @@ type slotCredential struct {
 type slotWrite struct {
 	role       func(*corev1.Secret) claim.Role
 	launched   *slotHolder
+	roleType   plan.Type
 	repository *taskSlotRepository
 	commit     func(update func() error) error
 }
@@ -366,6 +368,16 @@ type slotWrite struct {
 type taskSlotRepository struct {
 	Repository string                      `json:"repository"`
 	Role       appauth.RepositoryLeaseRole `json:"role"`
+}
+
+func taskCredentialScope(spec runtime.SpawnSpec) *taskSlotRepository {
+	if role := spec.TaskRepositoryCredential; role != nil {
+		return &taskSlotRepository{
+			Repository: spec.Repository.String(),
+			Role:       appauth.RepositoryLeaseRole{App: appauth.AppRole(role.App), Profile: role.Profile},
+		}
+	}
+	return nil
 }
 
 func (write slotWrite) repositoryCredential(secret *corev1.Secret) (*taskSlotRepository, error) {
@@ -419,6 +431,7 @@ func taskSlotLayout(projected ghProjection, secret *corev1.Secret, bundle ghconf
 }
 
 const launchedRoleAnnotation = "legion.dev/launched-role"
+const launchedRoleTypeAnnotation = "legion.dev/launched-role-type"
 
 func launchedRecord(generation uint64, role claim.Role) string {
 	return strconv.FormatUint(generation, 10) + "/" + string(role)
@@ -484,7 +497,11 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		} else if launcher == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, owner)
 		} else {
-			bundle, err = bundles.Bundle(minting, secret.Annotations[annotationIssue], role, repo)
+			issue := secret.Annotations[annotationIssue]
+			if kind := write.resolvedRoleType(secret, role); kind != "" {
+				minting = appauth.WithResolvedRole(minting, issue, role, kind)
+			}
+			bundle, err = bundles.Bundle(minting, issue, role, repo)
 		}
 		cancel()
 		if err != nil {
@@ -546,7 +563,8 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 				}
 				scopeRecord = string(encoded)
 			}
-			if !named || was != write.launched.role || scopeRecord != heldScope || scope != nil && at != write.launched.generation {
+			if !named || was != write.launched.role || scopeRecord != heldScope || scope != nil && at != write.launched.generation ||
+				string(write.roleType) != secret.Annotations[launchedRoleTypeAnnotation] {
 				launchRecord = launchedRecord(write.launched.generation, write.launched.role)
 				if scopeRecord != "" {
 					// A reader that knows only generation/role sees an undefined role and
@@ -569,6 +587,11 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 				secret.Annotations = map[string]string{}
 			}
 			secret.Annotations[launchedRoleAnnotation] = launchRecord
+			if write.roleType == "" {
+				delete(secret.Annotations, launchedRoleTypeAnnotation)
+			} else {
+				secret.Annotations[launchedRoleTypeAnnotation] = string(write.roleType)
+			}
 		}
 		err = write.commit(func() error {
 			_, err := secrets.Update(ctx, secret, metav1.UpdateOptions{})
@@ -591,6 +614,16 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 	}
 }
 
+func (write slotWrite) resolvedRoleType(secret *corev1.Secret, role claim.Role) plan.Type {
+	if write.launched != nil {
+		return write.roleType
+	}
+	if _, launched, ok := readLaunched(secret.Annotations[launchedRoleAnnotation]); ok && launched == role {
+		return plan.Type(secret.Annotations[launchedRoleTypeAnnotation])
+	}
+	return ""
+}
+
 func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l *launch, credentialWait bool, deadline time.Time) (*shimwire.LauncherGitHubCredential, []string, func(), error) {
 	spec, slot := l.spec, l.slot()
 	release, err := r.markSlotLaunch(ctx, slotKey{sandbox: pod.Name, slot: slot})
@@ -602,18 +635,13 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 		return nil, nil, release, fmt.Errorf("write its slot's github credential: pod %s names no Sandbox that owns it", pod.Name)
 	}
 	repo, _ := fetchRepository(pod)
-	var scope *taskSlotRepository
-	if role := spec.TaskRepositoryCredential; role != nil {
-		if !credentialWait {
-			return nil, nil, release, errors.New("the launcher cannot wait for the task's repository credential")
-		}
-		scope = &taskSlotRepository{
-			Repository: spec.Repository.String(),
-			Role:       appauth.RepositoryLeaseRole{App: appauth.AppRole(role.App), Profile: role.Profile},
-		}
+	scope := taskCredentialScope(spec)
+	if scope != nil && !credentialWait {
+		return nil, nil, release, errors.New("the launcher cannot wait for the task's repository credential")
 	}
 	wrote, _, err := r.writeSlotCredential(ctx, pod, owner.UID, slot, repo, r.newGitHubBundles(), slotWrite{
 		launched:   &slotHolder{role: spec.Role, generation: spec.Generation},
+		roleType:   l.slotRoleType(),
 		repository: scope,
 		commit:     func(update func() error) error { return update() },
 	})

@@ -14,10 +14,14 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const taskRevision = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
@@ -100,6 +104,110 @@ func TestPlacedPodUsesOneSandboxPerTask(t *testing.T) {
 	if env[taskCopyBranchEnv] != review.Place.Branch || env[taskCopyRevisionEnv] != review.Place.At {
 		t.Errorf("the task pod's start frame did not name the task copy: branch %q, revision %q", env[taskCopyBranchEnv], env[taskCopyRevisionEnv])
 	}
+}
+
+func TestPlacedPodStartsASourceOnlyRepositoryChecker(t *testing.T) {
+	t.Parallel()
+	spec := sourceCheckerSpec(t)
+	g := newRig(t, nil, withProjectTokens(&namedLeases{}), withTestBootTimeout())
+	pod := startPlacedChecker(t, g, spec)
+	slot, _ := spec.Claim.Slot()
+	if got := slotHostsToken(t, g, pod.Name, claim.Role(slot)); got != "ghs_review_write_sjawhar" {
+		t.Fatal("the checker's slot did not receive the review App's credential")
+	}
+}
+
+func TestPlacedPodUsesTheSourceCheckersExistingRepositoryScope(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const sourceToken = "ghs_source_checker"
+	spec := sourceCheckerSpec(t)
+	spec.Repository = ghrepo.MustParse(repo)
+	spec.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: "review", Profile: "architect"}
+	minted := 0
+	g := newRig(t, nil, withProjectTokens(&namedLeases{}), withTestBootTimeout(), withOptions(func(o *Options) {
+		o.GitHubRepositoryCredential = func(_ context.Context, role appauth.RepositoryLeaseRole, repository ghrepo.Repository) (ghconfig.Bundle, error) {
+			if role.App != appauth.Review || role.Profile != "architect" || repository.String() != repo {
+				t.Errorf("credential request = %s/%s on %s, want review/architect on %s", role.App, role.Profile, repository, repo)
+			}
+			minted++
+			return ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
+				"acme": ghconfig.Render(sourceToken, string(role.App), staticCredentialExpiry),
+			}}, nil
+		}
+	}))
+	pod := startPlacedChecker(t, g, spec)
+	slot, _ := spec.Claim.Slot()
+	if got := slotHostsToken(t, g, pod.Name, claim.Role(slot)); got != sourceToken || minted == 0 {
+		t.Fatal("the keyed checker did not receive its repository-only credential")
+	}
+	start := lastStart(t, g, spec.Claim)
+	if start.GitHubCredential == nil || start.GitHubCredential.TokenDigest != shimwire.GitHubTokenDigest(sourceToken) {
+		t.Fatal("the checker's start did not require the repository-only credential")
+	}
+	secret := g.secret(roleSecretName(pod.Name, claim.Role(slot)))
+	if _, exposesOtherOwner := secret.Data[GitHubHostsKey("sjawhar")]; exposesOtherOwner {
+		t.Fatal("the checker's slot also exposes a credential for another owner")
+	}
+}
+
+func sourceCheckerSpec(t *testing.T) runtime.SpawnSpec {
+	t.Helper()
+	// The worker spec has resolved the source repository's checker, but the
+	// executing team's plan has no definition for it.
+	token, err := claim.AgentToken(testProject, testTree, "task-source-checker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := withTaskPlace(testSpec(t, token, "checker", testTree), runtime.PlacePod, "source-check")
+	spec.PlanRole, spec.RoleType, spec.TaskScope = true, "testing", true
+	return spec
+}
+
+func startPlacedChecker(t *testing.T, g *rig, spec runtime.SpawnSpec) *corev1.Pod {
+	t.Helper()
+	token := spec.Claim
+	slot, _ := token.Slot()
+	name := keyedPodName(token, spec.Issue, spec.Place.Branch)
+	type result struct {
+		loc runtime.Locator
+		err error
+	}
+	started := make(chan result, 1)
+	go func() {
+		loc, err := g.r.Spawn(g.ctx, spec)
+		started <- result{loc, err}
+	}()
+	g.eventually("the checker's keyed pod to be observed", func() bool {
+		view, err := g.r.view(name)
+		return err == nil && view.pod != nil
+	})
+	pod := g.r.storedPod(name)
+	secretName := roleSecretName(name, claim.Role(slot))
+	hello := shimwire.LauncherHello{Sandbox: name, PodUID: string(pod.UID), Role: string(slot), LauncherID: "source-checker", CredentialWait: true}
+	secret := g.secret(secretName)
+	if secret != nil {
+		g.eventually("the checker's launcher Secret to be bound to its pod", func() bool {
+			secret = g.secret(secretName)
+			return secret != nil && secret.Annotations[launcherPodUIDAnnotation] == string(pod.UID)
+		})
+		hello.Token = string(secret.Data[LauncherTokenFile])
+	}
+	if handler, _, reason := g.r.LauncherResolver()(hello); handler == nil {
+		t.Errorf("the checker's launcher was refused: %s", reason)
+	} else {
+		g.serveRigLauncher(handler.(*launcherSession), token, 0)
+	}
+	launch := testwait.Receive(t, "the checker's launch result", started)
+	if launch.err != nil {
+		t.Fatalf("spawn the source-only checker: %v", launch.err)
+	}
+	_, pod = locatedPod(t, g, launch.loc)
+	if !KeyedSandbox(token, pod.Name) {
+		t.Fatalf("checker started in %s, want its keyed Sandbox", pod.Name)
+	}
+	lastStart(t, g, token)
+	return pod
 }
 
 func TestPlacedPodsKeepDistinctSourceCopies(t *testing.T) {

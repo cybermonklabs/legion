@@ -1051,6 +1051,9 @@ type taskProcessPreparation struct{}
 
 var errTaskPreparation = runtime.ErrTaskPreparation
 
+// ErrTaskRoleUnavailable means launch preparation found no role or model for the task.
+var ErrTaskRoleUnavailable = errors.New("task role or model unavailable")
+
 func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	prepare, _ := ctx.Value(taskProcessPreparation{}).(func(context.Context, uint64, string) error)
 	if prepare == nil {
@@ -1122,6 +1125,9 @@ func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Con
 		return errors.Join(err, writeErr)
 	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+	if errors.Is(err, ErrTaskRoleUnavailable) {
+		return errors.Join(err, m.fail(ctx, CauseLaunchRefused, m.claim.LastStartFailure))
+	}
 	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
 		return m.failLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
 	}

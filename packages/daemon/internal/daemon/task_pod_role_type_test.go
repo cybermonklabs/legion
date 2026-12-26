@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -9,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -20,7 +21,14 @@ func TestTaskPodPreparationReceivesTheResolvedRepositoryRoleType(t *testing.T) {
 	const project, issue, source = "s1", "WORK-1", "SOURCE-17"
 	const role claim.Role = "checker"
 	const model = "test-provider/model"
-	repository := ghrepo.MustParse("acme/source")
+	const instructions = "Check the original work for a regression."
+	const directory = "/repos/acme/widgets/contents/.legion/roles"
+	repository := ghrepo.MustParse("acme/widgets")
+	github := newRoleFileGitHub(t, map[string]string{
+		directory + "@" + mainHead:            `[{"name":"checker.md","type":"file"}]`,
+		directory + "/checker.md@" + mainHead: "---\ntype: testing\nmodel: " + model + "\n---\n" + instructions,
+	})
+	files := newTestRoleFiles(github, nil, &bytes.Buffer{})
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -31,18 +39,20 @@ func TestTaskPodPreparationReceivesTheResolvedRepositoryRoleType(t *testing.T) {
 	}
 	builder := specs{
 		stateDir: t.TempDir(), project: project, runtimeName: "kubernetes", prompts: composer, models: []string{model},
-		repositoryRoles: func(_ context.Context, repo ghrepo.Repository, ref string) ([]stepplan.PlanRole, error) {
-			if repo != repository || ref != "main" {
-				t.Fatalf("the task's role came from %s at %s", repo, ref)
+		repository: func(_ context.Context, key string) (launchRepository, error) {
+			if key != issue {
+				t.Fatalf("checked the repository of %s, want the taking team %s", key, issue)
 			}
-			return []stepplan.PlanRole{{Name: string(role), Type: stepplan.TypeTesting, Model: model, Prompt: "Check the original work."}}, nil
+			return launchRepository{Repo: ghrepo.MustParse("acme/team"), DefaultBranch: "main"}, nil
 		},
+		repositoryRoles: files.definedRoles,
 	}
 	prepared := 0
 	location := runtime.Locator{Claim: worker, Sandbox: &runtime.SandboxLocator{PodUID: "task-pod", Generation: 3}}
 	ctx := withTaskLaunch(t.Context(), taskLaunchSpec{
-		Definition: dispatch.WorkflowTask{Role: string(role)}, Placement: report.Placement{Repository: repository.String()},
-		Snapshot: dispatch.WorkflowSnapshot{Issue: source}, Outside: true, WorkerIssue: issue, DefaultBranch: "main", PodUID: "task-pod",
+		Task: "check", Definition: dispatch.WorkflowTask{Role: string(role)},
+		Placement: report.Placement{Workspace: "pod", PlaceKey: source + "/check", Repository: repository.String(), Revision: placedRevision},
+		Snapshot:  dispatch.WorkflowSnapshot{Issue: source}, Outside: true, WorkerIssue: issue, DefaultBranch: "main",
 		PreparePod: func(_ context.Context, loc runtime.Locator, roleType string) error {
 			prepared++
 			if roleType != "testing" || loc.Claim != worker || loc.Sandbox.PodUID != "task-pod" || loc.Sandbox.Generation != 3 {
@@ -54,6 +64,16 @@ func TestTaskPodPreparationReceivesTheResolvedRepositoryRoleType(t *testing.T) {
 	spec, err := builder.SpawnSpec(ctx, supervise.Claim{Token: worker, Issue: issue, Tree: issue, Role: role})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !spec.PlanRole || spec.RoleType != "testing" || spec.Place.Kind != runtime.PlacePod || spec.TaskPodUID != "" {
+		t.Fatalf("source-only checker spec = role type %q, place %+v, pod UID %q; want testing in its own keyed pod", spec.RoleType, spec.Place, spec.TaskPodUID)
+	}
+	prompt, err := runtime.ComposePrompt(spec.Prompt)
+	if err != nil || !strings.Contains(prompt, instructions) || spec.Model != model {
+		t.Fatalf("the checker did not get its repository prompt and %q model: %v", model, err)
+	}
+	if want := (runtime.TaskGitHubRole{App: "review", Profile: "architect"}); spec.TaskRepositoryCredential == nil || *spec.TaskRepositoryCredential != want {
+		t.Fatalf("checker credential = %+v, want its existing %s App/%s profile", spec.TaskRepositoryCredential, want.App, want.Profile)
 	}
 	if prepared != 0 || spec.PrepareTaskPodStart == nil {
 		t.Fatal("building the spawn spec must retain the selected pod's deferred preflight")
