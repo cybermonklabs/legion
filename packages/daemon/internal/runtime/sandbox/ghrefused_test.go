@@ -80,10 +80,9 @@ func withProjectTokensOf(tokens appauth.Tokens, planned func(context.Context, st
 
 func ghDriftReasons(t *testing.T, g *rig, loc runtime.Locator, role claim.Role) []string {
 	t.Helper()
-	name := roleVolume(claim.SlotVolumeGH, role)
 	var named []string
 	for _, reason := range driftOf(t, g, g.r, loc) {
-		if strings.Contains(reason, name) {
+		if isSlotGitHubDrift(reason, role) {
 			named = append(named, reason)
 		}
 	}
@@ -91,11 +90,10 @@ func ghDriftReasons(t *testing.T, g *rig, loc runtime.Locator, role claim.Role) 
 }
 
 func ghVolumeDrift(g *rig, loc runtime.Locator, role claim.Role) []string {
-	name := roleVolume(claim.SlotVolumeGH, role)
 	var named []string
 	for _, moved := range g.r.driftedInPod(g.pod(loc.Sandbox.Name), role) {
-		if strings.Contains(moved.String(), name) {
-			named = append(named, moved.String())
+		if text := moved.String(); isSlotGitHubDrift(text, role) {
+			named = append(named, text)
 		}
 	}
 	return named
@@ -324,10 +322,7 @@ func narrowedGitHubContract(t *testing.T) int {
 
 func slotGhReasons(t *testing.T, g *rig, loc runtime.Locator, slot claim.Role) runtime.DriftReasons {
 	t.Helper()
-	name := roleVolume(claim.SlotVolumeGH, slot)
-	return slices.DeleteFunc(driftReasonsOf(t, g, g.r, loc), func(reason runtime.DriftReason) bool {
-		return !strings.Contains(reason.Text, name)
-	})
+	return ghVolumeReasons(driftReasonsOf(t, g, g.r, loc), slot)
 }
 
 func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
@@ -380,9 +375,7 @@ func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 			if err != nil {
 				t.Fatalf("IssuePodDrift of the implementer: %v", err)
 			}
-			if named := slices.DeleteFunc(implementer, func(reason runtime.DriftReason) bool {
-				return !strings.Contains(reason.Text, roleVolume(claim.SlotVolumeGH, claim.RoleImplementer))
-			}); len(named) != 0 {
+			if named := ghVolumeReasons(implementer, claim.RoleImplementer); len(named) != 0 {
 				t.Errorf("the implementer's gh drift = %+v, want none for an owner its App cannot mint", named)
 			}
 

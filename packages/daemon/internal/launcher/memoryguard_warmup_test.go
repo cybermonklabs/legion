@@ -50,7 +50,7 @@ func serveIssuePodGuard(t *testing.T, pod *guardPod, roles ...warmUpRole) (*guar
 		managers[i] = &manager{role: r.role, log: log, stderr: own, child: &child{pid: r.init, agent: warmUpAgentExe}}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := serveMemoryGuard(ctx, Config{RolesDir: t.TempDir()}, managers, &pidGuard{})
+	done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir()}), managers, &pidGuard{})
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -99,8 +99,8 @@ func requireKills(t *testing.T, rig *guardRig, what string, want ...int) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestIssuePodMemoryGuardEndsTheCodeGraphWarmUpBeforeNewCommands(t *testing.T) {
+	t.Parallel()
 	exe := launcherExe(t)
 	architect := warmUpRole{role: "architect", ns: testerNamespace, init: 1000, shim: 1001, agent: 1002}
 	const warmUp, warmUpGit = 1003, 1004
@@ -134,8 +134,8 @@ func TestIssuePodMemoryGuardEndsTheCodeGraphWarmUpBeforeNewCommands(t *testing.T
 	requireKills(t, rig, "once the warm-up's end has taken the pod below the band,", warmUp, warmUpGit)
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
+	t.Parallel()
 	exe := launcherExe(t)
 
 	t.Run("warm-up", func(t *testing.T) {

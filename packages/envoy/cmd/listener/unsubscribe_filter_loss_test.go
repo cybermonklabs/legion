@@ -102,7 +102,6 @@ func unsubscribeFilterLossRig(t *testing.T, sessionID string, topics ...string) 
 	}
 	relay := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+name)
 	rig := newPromptSessionConsumerRig(t, uri, relay.URL())
-	freezeRegistrationBudgets(rig.deps)
 	registerReconnectSession(t, rig, consumerRegistration(sessionID, "epoch-1", topics...))
 	return rig, relay
 }

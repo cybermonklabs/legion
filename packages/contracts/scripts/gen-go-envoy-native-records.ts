@@ -25,7 +25,7 @@ import {
   ENVOY_TRANSFER_VERSION,
   ENVOY_VISIBLE_ASCII_PATTERN,
 } from "../src/envoy-native-records";
-import { goRegexp, goWord } from "./gen-go-words";
+import { goRegexp, goWordList } from "./gen-go-words";
 
 const PRESENCE_LIMIT_NAMES = {
   client_instance_id: "PresenceClientInstanceIDMaxBytes",
@@ -62,12 +62,7 @@ package native
 
 import "regexp"
 
-const (
-${DEAD_LETTER_FORMS.map((form) => `\tDeadLetterForm${goWord(form)} = ${JSON.stringify(form)}`).join("\n")}
-)
-
-// deadLetterForms is every form, in DEAD_LETTER_FORMS's order.
-var deadLetterForms = []string{${DEAD_LETTER_FORMS.map((form) => `DeadLetterForm${goWord(form)}`).join(", ")}}
+${goWordList("DeadLetterForm", "deadLetterForms", "form", "DEAD_LETTER_FORMS", DEAD_LETTER_FORMS)}
 
 type DeadLetter struct {
 	Form string \`json:"form"\`
@@ -144,46 +139,26 @@ const (
 // ENVOY_POSITION_OUTCOMES.
 type PositionOutcome string
 
-const (
-${ENVOY_POSITION_OUTCOMES.map((outcome) => `\tOutcome${goWord(outcome)} PositionOutcome = ${JSON.stringify(outcome)}`).join("\n")}
-)
-
-// positionOutcomes is every outcome, in ENVOY_POSITION_OUTCOMES's order.
-var positionOutcomes = []PositionOutcome{${ENVOY_POSITION_OUTCOMES.map((outcome) => `Outcome${goWord(outcome)}`).join(", ")}}
+${goWordList("Outcome", "positionOutcomes", "outcome", "ENVOY_POSITION_OUTCOMES", ENVOY_POSITION_OUTCOMES, "PositionOutcome")}
 
 // TransferState is the state of a session's transfer key. Generated from ENVOY_TRANSFER_STATES.
 type TransferState string
 
-const (
-${ENVOY_TRANSFER_STATES.map((state) => `\tTransfer${goWord(state)} TransferState = ${JSON.stringify(state)}`).join("\n")}
-)
-
-// transferStates is every state, in ENVOY_TRANSFER_STATES's order.
-var transferStates = []TransferState{${ENVOY_TRANSFER_STATES.map((state) => `Transfer${goWord(state)}`).join(", ")}}
+${goWordList("Transfer", "transferStates", "state", "ENVOY_TRANSFER_STATES", ENVOY_TRANSFER_STATES, "TransferState")}
 
 // TransferReasonPrefix opens the reason of the Cipher transition a move appends, before the
 // transfer id. Generated from ENVOY_TRANSFER_REASON_PREFIX.
 const TransferReasonPrefix = ${JSON.stringify(ENVOY_TRANSFER_REASON_PREFIX)}
 
 // The name of a transfer's target profile. Generated from ENVOY_TRANSFER_PROFILES.
-const (
-${ENVOY_TRANSFER_PROFILES.map((profile) => `\tTransferProfile${goWord(profile)} = ${JSON.stringify(profile)}`).join("\n")}
-)
-
-// transferProfiles is every profile name, in ENVOY_TRANSFER_PROFILES's order.
-var transferProfiles = []string{${ENVOY_TRANSFER_PROFILES.map((profile) => `TransferProfile${goWord(profile)}`).join(", ")}}
+${goWordList("TransferProfile", "transferProfiles", "profile name", "ENVOY_TRANSFER_PROFILES", ENVOY_TRANSFER_PROFILES)}
 
 // FloorUnknownReason is why a committed transfer's start is the source stream's retained start
 // rather than the legacy consumer's acknowledgement floor. Generated from
 // ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS, whose comment says what each word names.
 type FloorUnknownReason string
 
-const (
-${ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS.map((reason) => `\tFloorUnknown${goWord(reason)} FloorUnknownReason = ${JSON.stringify(reason)}`).join("\n")}
-)
-
-// floorUnknownReasons is every reason, in ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS's order.
-var floorUnknownReasons = []FloorUnknownReason{${ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS.map((reason) => `FloorUnknown${goWord(reason)}`).join(", ")}}
+${goWordList("FloorUnknown", "floorUnknownReasons", "reason", "ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS", ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS, "FloorUnknownReason")}
 
 // TransferTopicKeyToken opens a transfer's topic key, t.<tkey>.<topic>, whose tkey is a digest of
 // domain tag TransferKeyTag. Generated from ENVOY_TRANSFER_TOPIC_KEY_TOKEN and

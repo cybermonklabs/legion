@@ -152,7 +152,7 @@ func TestATasksTurnRetiresItOnceWhicheverOfItsEndAndItsResultComesFirst(t *testi
 	}
 }
 
-func TestAPromptThatRanNoTurnIsChargedWhenItsResultSaysSo(t *testing.T) {
+func TestAPromptThatRanNoTurnIsChargedNothingWhenItsResultSaysSo(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -162,7 +162,7 @@ func TestAPromptThatRanNoTurnIsChargedWhenItsResultSaysSo(t *testing.T) {
 	h.must(StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: false, Error: "the command ran locally",
 		Outcome: runtime.OutcomeNoTurnRun})
 
-	h.wantBudgets(Budgets{PromptFailures: 1})
+	h.wantBudgets(Budgets{})
 	p := h.pending()
 	if p.ID != first {
 		t.Fatalf("the task went back as %s, want its own id %s: one task keeps one delivery id", p.ID, first)
@@ -217,31 +217,27 @@ func TestABusyResultOfAnAcknowledgedPromptIsChargedNothingAndItsTurnsEndSendsThe
 	h.wantCalls("Suspend", 0)
 }
 
-func TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsStillRetired(t *testing.T) {
+func TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsNotStopped(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	unresponsive := h.locator()
 	h.must(RequestDeliver{Claim: testToken, Task: "the catch-up", Generation: 7})
 	base := len(h.prompts()) - 1
 
-	for sent := 1; sent <= 3; sent++ {
+	for sent := 1; sent <= 7; sent++ {
 		prompt := h.wantPrompts(base + sent)[base+sent-1]
 		h.must(StreamPromptResult{Claim: testToken, DeliveryID: prompt.DeliveryID, AgentInvoked: false,
 			Error: "No API key found for provider anthropic", Outcome: runtime.OutcomeNoTurnRun})
-		if sent < 3 {
-			h.wantBudgets(Budgets{PromptFailures: sent})
-			h.wantCalls("Suspend", 0)
-			h.observe(runtime.Alive)
-		}
+		h.wantBudgets(Budgets{})
+		h.wantCalls("Suspend", 0)
+		h.observe(runtime.Alive)
 	}
 
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != unresponsive {
-		t.Errorf("suspended %+v, want the unresponsive process", suspend.Locator)
+	h.wantCalls("Resume", 0)
+	h.wantState(StateReady)
+	if p := h.pending(); p.SendFailures != 7 {
+		t.Fatalf("pending %+v, want the seven answered failures counted on the task", p)
 	}
-	h.wantCalls("Resume", 1)
-	h.wantBudgets(Budgets{PromptRetires: 1})
-	h.wantState(StateLaunching)
 }
 
 func TestATurnWhoseWorkEndedInAProviderErrorDoesNotRetireItsTask(t *testing.T) {

@@ -93,8 +93,11 @@ type deliveryWindowQuery struct {
 }
 
 type issueResultsQuery struct {
-	At   string `query:"at"`
-	AsOf string `query:"as_of"`
+	At          string `query:"at"`
+	AsOf        string `query:"as_of"`
+	Results     string `query:"results" enum:"standing"`
+	Check       string `query:"check"`
+	Comparisons string `query:"comparisons" enum:"none"`
 }
 
 type deliveryPipelineQuery struct {
@@ -150,7 +153,11 @@ type eventLogQuery struct {
 }
 
 type issueReferencesQuery struct {
-	Versions string `query:"versions"`
+	Versions  string `query:"versions"`
+	Counts    string `query:"counts" enum:"only"`
+	Direction string `query:"direction" enum:"out,in"`
+	Limit     int    `query:"limit"`
+	Offset    int    `query:"offset"`
 }
 
 type referenceTargetsQuery struct {

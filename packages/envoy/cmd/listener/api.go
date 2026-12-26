@@ -533,6 +533,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
+		if strings.HasPrefix(contracts.AgentSendDedupeKey(targetSession, ""), takenFrameKeyPrefix) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "target_session is reserved for the listener's takeover copies", "target_session")
+			return
+		}
 		sourceSession := strings.TrimSpace(body.SourceSession)
 		aliasSource := isTaskSubagentAddress(sourceSession)
 		aliasTarget := isTaskSubagentAddress(targetSession)
@@ -630,7 +634,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if request.ConnectedOnly {
 				msgID = bus.StoredMsgID(item)
 				if body.IdempotencyKey != "" {
-					msgID = bus.ForwardMsgID(item.DedupeKey, item.Topic)
+					msgID = bus.KeyedMsgID(item, item.Topic)
 				}
 			}
 			if err := d.client.TooLargeToStore(item, msgID); err != nil {
@@ -714,6 +718,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			refuseHiddenSend(w, record, targetSession, hideErr)
 			return
 		}
+		wakeKey := bus.MsgIDKey(item)
 		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
 			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep)
 			if !live {
@@ -726,7 +731,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var entryRead legionEntryRead
 		wake := func() {
 			if wakeOwed {
-				reportAgentWake(d, logger, targetSession, item.DedupeKey, entryRead)
+				reportAgentWake(d, logger, targetSession, wakeKey, entryRead)
 				charge.woke()
 			}
 		}
@@ -1008,15 +1013,9 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 
 var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix}
 
-var publisherSources = map[string]string{
-	"dispatch":      "Dispatch",
-	"github":        "the listener that receives GitHub's webhook",
-	"legion-daemon": "a Legion daemon, on its own NATS connection,",
-}
-
 func publisherSourceRefusal(source string) string {
 	source = strings.TrimSpace(source)
-	if publisher, ok := publisherSources[source]; ok {
+	if publisher, ok := contracts.PublisherOf(source); ok {
 		return "source " + source + " is refused: only " + publisher + " writes it, and a session reads a message under it as that publisher's own; name source agent, or none"
 	}
 	return ""
@@ -1136,6 +1135,17 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if strings.HasPrefix(request.DedupeKey, roleForwardDedupePrefix) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix, "dedupe_key")
 			return
+		}
+		if strings.HasPrefix(request.DedupeKey, takenFrameKeyPrefix) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+takenFrameKeyPrefix, "dedupe_key")
+			return
+		}
+		if contracts.IsLegionDaemonKey(request.DedupeKey) {
+			record.legionKey = decideLegionKey(d.legionKeyPolicy, daemonCaller(r))
+			if record.legionKey.refuses() {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, legionKeyRefusal, "dedupe_key")
+				return
+			}
 		}
 		if request.DedupeKey != "" && request.Source == "dispatch" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key cannot be chosen for a dispatch envelope", "dedupe_key")

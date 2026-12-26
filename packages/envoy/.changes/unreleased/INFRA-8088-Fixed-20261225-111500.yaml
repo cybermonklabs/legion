@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The route-check tests of `packages/envoy/infra/gcp` no longer fail on a machine with fewer CPUs
+  than a group has cases. Each case waits about 11 s for its servers' authorization stage, and the
+  cases took their slots from Go's default `-test.parallel`, the CPU count, so on four CPUs the
+  fifth case started about 11 s late and its wait for nats-server's 2 s authentication timeout
+  ran into the binary's give-up. `gcp_natslive_routecheck_test` and its two parts now run with
+  `-test.parallel` 8, above the most cases a group has (7), so every case starts at once.
+time: 2026-12-25T11:15:00Z
+custom:
+  Issue: INFRA-8088

@@ -165,6 +165,10 @@ func TestLegionGhChecksAReadAndReadsNoVisibility(t *testing.T) {
 	const stdin = "a line on standard input\n"
 	for _, args := range ghroutetest.ReadCalls() {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			target, err := ghTargetOfKept(t, args, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories)
+			if err != nil {
+				t.Fatalf("ghroute.TargetOf(%q) = %v", args, err)
+			}
 			got := run(t, ghCheckAt(t, ghCheckRefusesACredential), stdin, args...)
 			if got.code != 7 {
 				t.Errorf("legion gh %q = exit %d, stderr %q; want gh's own 7", args, got.code, got.stderr)
@@ -175,16 +179,8 @@ func TestLegionGhChecksAReadAndReadsNoVisibility(t *testing.T) {
 			if strings.Contains(got.gh, "visibility ") {
 				t.Errorf("gh was asked the repository's visibility for a call that writes nothing: %q", got.gh)
 			}
-			wantCall := "gh " + strings.Join(args, " ")
-			if slices.Equal(args, ghroutetest.ReadLeafCalls["run watch"]) {
-				wantCall += " --interval 60"
-			}
-			if want := wantCall + "\n" + ghRigReadEnv + "stdin " + strings.TrimSuffix(stdin, "\n") + "\n"; got.gh != want {
+			if want := "gh " + strings.Join(args, " ") + "\n" + ghRigReadEnv + "stdin " + strings.TrimSuffix(stdin, "\n") + "\n"; got.gh != want {
 				t.Errorf("gh recorded %q, want %q", got.gh, want)
-			}
-			target, err := ghTargetOfKept(t, args, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories)
-			if err != nil {
-				t.Fatalf("ghroute.TargetOf(%q) = %v", args, err)
 			}
 			repository := ""
 			if target.Repo != "" {

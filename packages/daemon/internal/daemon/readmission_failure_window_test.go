@@ -72,7 +72,7 @@ func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, role)
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: r.root.Key, Issue: issue, Role: role,
-		State: supervise.StateQueued}, "")
+		State: supervise.StateQueued})
 	if err != nil {
 		r.t.Fatal(err)
 	}

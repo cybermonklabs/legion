@@ -46,10 +46,18 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 	admin := store.Client(telemetrytest.Admin)
 	stored := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_timeline", 1)
 	live := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_intervals", 1)
-	// Every fixture change past the refresh's margin and stored, so a later refresh computes only
-	// what a later change marks.
-	settleTimeline(t, store)
+	// The fixture's rows are stored. Its old marks must not hide a broken feed.
+	if err := admin.Exec(t.Context(), "TRUNCATE TABLE events.timeline_changes SYNC"); err != nil {
+		t.Fatalf("clear old timeline changes: %v", err)
+	}
+	if old := count(t, store, "SELECT count() FROM events.timeline_changes"); old != 0 {
+		t.Fatalf("timeline change feed still has %d old marks before the unknown interval", old)
+	}
 	before := timelineRows(t, store, stored)
+	const beforeHole = "10:32\t11:20\tstage\timplementer\tworking\t1"
+	if !strings.Contains(before, beforeHole) {
+		t.Fatalf("stored seed lacks TL-2's pre-hole working segment: %q", before)
+	}
 	spansBefore, visitsBefore, _ := issueReads(t, store, "TL-2")
 
 	// Control: with no feed of the row's issues, the insert leaves the stored timeline as it was.
@@ -57,7 +65,7 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 	if err := admin.Exec(t.Context(), unknownHole); err != nil {
 		t.Fatal(err)
 	}
-	settleTimeline(t, store)
+	refreshTimeline(t, store)
 	if got := timelineRows(t, store, stored); got != before {
 		t.Fatalf("control: with no events.timeline_changes_unknown_mv the stored timeline of TL-2 changed:\n got %s\nwant %s", got, before)
 	}
@@ -81,7 +89,7 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 	if err := admin.Exec(t.Context(), unknownHole); err != nil {
 		t.Fatal(err)
 	}
-	settleTimeline(t, store)
+	refreshTimeline(t, store)
 	if got := timelineRows(t, store, stored); got != wantSegments {
 		t.Errorf("events.issue_timeline of TL-2 after the refresh:\n got %s\nwant %s", got, wantSegments)
 	}
@@ -91,7 +99,7 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 	if err := schema.Exec(t.Context(), statementIn(t, "20261222150106_design_gate_stepless.up.sql", "CREATE OR REPLACE VIEW events.issue_intervals\n")); err != nil {
 		t.Fatal(err)
 	}
-	if got := timelineRows(t, store, live); strings.Contains(got, "unknown") || !strings.Contains(got, "10:32\t11:20\tstage\timplementer\tworking\t1") {
+	if got := timelineRows(t, store, live); strings.Contains(got, "unknown") || !strings.Contains(got, beforeHole) {
 		t.Errorf("control: events.issue_intervals as 20261222150106 makes it does not read the hole as the implementer's work:\n%s", got)
 	}
 	if err := schema.Exec(t.Context(), timelineStatement(t, "CREATE OR REPLACE VIEW events.issue_intervals\n")); err != nil {

@@ -37,6 +37,8 @@ Each caller hands `require_test_pg_dsn` its own list of the tools that must be o
 It sets the caller's `nats_bin` to `LEGION_E2E_NATS_BIN`, or, when that names none, to the nats-server `packages/envoy` of the checkout the file was sourced from links, even where a caller later sets `root` to a base tree, built into the run's own `$work/bin` in that module from its go.mod and go.sum (`lib/nats-server.sh`'s `build_nats_server`).
 That module must require `nats_version`, v2.15.4 unless the caller sets another.
 It fails, through `fail` (exit 1), when it can put none in place or `nats_bin` names no executable, and notes the server's `--version`.
+`clear_driver_env` unsets `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS`, since `testnats` takes that pool before the one server a script started for its driver, and the host's Oh My Pi session and settings variables (`OMP_SESSION_*`, `OMP_CONFIG_ROOT`, `OMP_PROFILE`, `PI_*`), as `lib/live-rig.sh` does before its driver.
+[`silent-worker-stopped.sh`](../silent-worker-stopped.md#silent-worker-stoppedsh) and [`relaunch-plugin-contract.sh`](../relaunch-plugin-contract.md#relaunch-plugin-contractsh) call it once their driver's nats-server is up.
 
 A Bazel target ([`lib/proofs.bzl`](./proofs.md#libproofsbzl)) hands the run what it would otherwise build: `LEGION_E2E_DRIVER` names the driver and stands for `DRIVER` where the caller gives none, `LEGION_E2E_NATS_BIN` the `nats-server`, and `LEGION_E2E_LOOPBACKHOST` the loopbackhost that `claim_nats_host` runs.
 Each may be a runfiles path, which `runfile` reads under `TEST_SRCDIR`.

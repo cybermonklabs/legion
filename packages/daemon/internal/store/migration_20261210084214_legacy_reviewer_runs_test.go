@@ -255,6 +255,9 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	store.ApplyVersion(t, st, store.AttestationBlockIdentityVersion)
 	store.ApplyVersion(t, st, store.StartFreshVersion)
 	store.ApplyVersion(t, st, store.DismissedReviewsVersion)
+	store.ApplyVersion(t, st, store.EndedUnmergedVersion)
+	store.ApplyVersion(t, st, store.VerifyingOverVersion)
+	store.ApplyVersion(t, st, store.CarriedTaskAttestationsVersion)
 	store.ApplyVersion(t, st, pullRequestMergeReadFenceVersion)
 
 	keys := []string{"LEGION-301", "LEGION-303", "LEGION-305", "LEGION-307"}

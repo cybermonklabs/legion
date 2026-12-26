@@ -325,22 +325,23 @@ type rankCheckRun struct {
 }
 
 type rankWindowGitHub struct {
-	t        *testing.T
-	url      string
-	mu       sync.Mutex
-	repo     string
-	repoID   int
-	others   []*rankWindowGitHub
-	base     string
-	pulls    map[int]rankWindowPull
-	runs     []rankCheckRun
-	nextRun  int64
-	unserved []string
+	t             *testing.T
+	url           string
+	mu            sync.Mutex
+	repo          string
+	repoID        int
+	others        []*rankWindowGitHub
+	base          string
+	requiredCheck string
+	pulls         map[int]rankWindowPull
+	runs          []rankCheckRun
+	nextRun       int64
+	unserved      []string
 }
 
 func newRankWindowGitHub(t *testing.T, repo, base string) *rankWindowGitHub {
 	t.Helper()
-	g := &rankWindowGitHub{t: t, repo: repo, repoID: 1, base: base, pulls: map[int]rankWindowPull{}, nextRun: 1000}
+	g := &rankWindowGitHub{t: t, repo: repo, repoID: 1, base: base, requiredCheck: rankWindowRequired, pulls: map[int]rankWindowPull{}, nextRun: 1000}
 	t.Cleanup(func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -449,7 +450,7 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == repo+"/rules/branches/main":
 		g.encode(w, http.StatusOK, []any{map[string]any{"type": "required_status_checks",
 			"parameters": map[string]any{"required_status_checks": []any{
-				map[string]any{"context": rankWindowRequired}, map[string]any{"context": rankWindowCheck},
+				map[string]any{"context": g.requiredCheck}, map[string]any{"context": rankWindowCheck},
 			}}}})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, repo+"/commits/") && strings.HasSuffix(path, "/check-runs"):
 		head := strings.TrimSuffix(strings.TrimPrefix(path, repo+"/commits/"), "/check-runs")

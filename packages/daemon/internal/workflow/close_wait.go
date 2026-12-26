@@ -1115,7 +1115,7 @@ func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) 
 		take(stored.Unread.Since)
 	}
 	for _, check := range stored.Checks {
-		if check.Answer == dispatch.PassStandsUnknown && (check.Reason == dispatch.PassStandsReasonNotPlaced || check.Reason == dispatch.PassStandsReasonReadFailed) {
+		if check.Answer == dispatch.PassStandsUnknown && (check.Reason == dispatch.PassStandsReasonNotPlaced || dispatch.ReadsAsReadFailed(check.Reason)) {
 			take(check.Since)
 		}
 	}

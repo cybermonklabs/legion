@@ -58,6 +58,7 @@ go_test(
         "guard_test.go",
         "keys_test.go",
         "lock_options_test.go",
+        "migrate_test.go",
         "opening_test.go",
         "query_refusal_test.go",
         "readonly_test.go",

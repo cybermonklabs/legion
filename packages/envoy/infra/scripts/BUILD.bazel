@@ -21,11 +21,6 @@ harness_test(
     tags = ["x86_64"],
 )
 
-test_suite(
-    name = "gofmt",
-    tests = ["//packages/envoy/infra:envoy_gofmt_subtree"],
-)
-
 required_cases_check(
     name = "component_inputs_check",
     cases = "component-inputs.json",

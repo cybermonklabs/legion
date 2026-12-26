@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -39,6 +41,20 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 		return 0, fmt.Errorf("begin a search items worker batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	taken, err := DrainSearchItemsQueueIn(ctx, tx, form)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit a search items worker batch: %w", err)
+	}
+	return taken, nil
+}
+
+// DrainSearchItemsQueueIn runs one batch of the search items worker in tx, a transaction of the
+// caller's that the caller commits: the batch holds the search items lock until tx ends, and the
+// queue rows it takes go only with tx's commit. It answers how many queue rows it took.
+func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form) (int, error) {
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return 0, err
 	}
@@ -96,9 +112,6 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 		if _, err := tx.Exec(ctx, deleteSearchItemsQuery, goneKinds, goneIDs); err != nil {
 			return 0, fmt.Errorf("delete %d search items that are gone: %w", len(goneIDs), err)
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit a search items worker batch: %w", err)
 	}
 	return taken, nil
 }

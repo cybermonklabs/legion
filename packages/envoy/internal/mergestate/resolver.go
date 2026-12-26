@@ -2,12 +2,18 @@ package mergestate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+// ErrNoInstalledRepository is a topic's resolution that no installation of the App names: only an
+// installation of the App on the repository changes it, so the reader waits UnresolvedWait before
+// it resolves the topic again.
+var ErrNoInstalledRepository = errors.New("no installed repository")
 
 type Installation struct {
 	ID           int64
@@ -86,7 +92,7 @@ func resolveRepository(ctx context.Context, catalog RepositoryCatalog, p PullReq
 		}
 	}
 	if len(matches) == 0 {
-		return nil, fmt.Errorf("merge-state topic %s/%s resolves to no installed repository", p.Owner, p.Repo)
+		return nil, fmt.Errorf("%w: merge-state topic %s/%s resolves to no installed repository", ErrNoInstalledRepository, p.Owner, p.Repo)
 	}
 	return matches, nil
 }

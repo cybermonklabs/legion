@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Each member of `EVENT_TYPE_MEMBERS` declares its type's text effect, `"changes_text"` or
+  `"no_text"`: whether an event of the type can change the text Dispatch's keyword search keeps
+  versions of. `scripts/gen-go.ts` writes the types that can into envoy's `internal/contracts` as
+  `DispatchTextEventTypes`, which the keyword fill's rules are held to, so a new event type that
+  changes no text edits no file of the keyword fill.
+time: 2026-12-25T06:01:23.601375779Z
+custom:
+    Issue: INFRA-9221

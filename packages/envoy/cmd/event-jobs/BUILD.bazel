@@ -80,7 +80,7 @@ go_test(
         ] else None,
         deadline = 120,
         services = [
-            "clickhouse",
+            "clickhouse_migrated",
             "nats_event_store",
         ],
         tags = [

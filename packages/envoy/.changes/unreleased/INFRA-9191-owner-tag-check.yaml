@@ -1,0 +1,5 @@
+kind: Fixed
+body: '`envoy-broker profiles check --secrets-json` reads the owner tag through the policy load''s own reader, so it refuses a secret with no owner tag (owner-tag-missing) and each profile of it (profile-source-missing), as the load does. It no longer passes an alias of a login that carries no owner tag.'
+time: 2026-12-25T05:13:49Z
+custom:
+  Issue: INFRA-9191

@@ -223,24 +223,34 @@ function IssueScope(): null {
   return null;
 }
 
-function headerTree(path: string, queryClient: QueryClient): ReactNode {
+function headerTree(path: string, queryClient: QueryClient, inMain?: ReactNode): ReactNode {
+  const routes = (
+    <Routes>
+      <Route path="/issues/:key/*" element={<HeaderAlone />} />
+    </Routes>
+  );
   return (
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
           <IssueScope />
-          <Routes>
-            <Route path="/issues/:key/*" element={<HeaderAlone />} />
-          </Routes>
+          {inMain === undefined ? (
+            routes
+          ) : (
+            <main>
+              {routes}
+              {inMain}
+            </main>
+          )}
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
 }
 
-function renderHeader(path = "/issues/CORE-1", queryClient = headerClient()) {
+function renderHeader(path = "/issues/CORE-1", queryClient = headerClient(), inMain?: ReactNode) {
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  return render(headerTree(path, queryClient));
+  return render(headerTree(path, queryClient, inMain));
 }
 
 function renderHeaderAtBrowserEntry(path: string, queryClient: QueryClient) {
@@ -812,22 +822,7 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
 });
 
 function renderHeaderInMain(path: string, queryClient: QueryClient) {
-  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  return render(
-    <MemoryRouter initialEntries={[path]}>
-      <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
-          <IssueScope />
-          <main>
-            <Routes>
-              <Route path="/issues/:key/*" element={<HeaderAlone />} />
-            </Routes>
-            <button type="button">Conversation</button>
-          </main>
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  return renderHeader(path, queryClient, <button type="button">Conversation</button>);
 }
 
 function whereFocusIs(): string {

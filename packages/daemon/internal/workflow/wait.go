@@ -188,19 +188,12 @@ func (r WaitReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
+	causes, err := r.Engine.store.WaitEndCauses(ctx, tx, r.Engine.cfg.Project, runs)
+	if err != nil {
+		return err
+	}
 	for _, run := range runs {
-		issue, err := r.Engine.store.Issue(ctx, tx, run.Ref.Issue())
-		if err != nil {
-			return err
-		}
-		cause := "issue no longer recorded"
-		if issue != nil {
-			cause, err = record.WaitEndCause(ctx, r.Engine.store, tx, *issue, run)
-			if err != nil {
-				return err
-			}
-		}
-		if cause != "" {
+		if cause := causes[run.Ref]; cause != "" {
 			if _, err := endRunWait(ctx, tx, r.Engine.store, run, cause, "fact settlement", r.Engine.now()); err != nil {
 				return err
 			}

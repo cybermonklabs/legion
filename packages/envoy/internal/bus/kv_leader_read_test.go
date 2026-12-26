@@ -83,7 +83,7 @@ func awaitRequestMarker(t *testing.T, sender, observer *nats.Conn) {
 	}
 	defer func() { _ = barrier.Unsubscribe() }()
 	ctx := testwait.Context(t)
-	if err := observer.FlushWithContext(ctx); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wire marker subscription: %v", err)
 	}
 	if err := sender.Publish(marker, nil); err != nil {

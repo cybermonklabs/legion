@@ -28,7 +28,7 @@ Your own shell expands `"$NAME"` inside double quotes before `agent-secrets` run
 Put the command in single quotes inside `sh -c`, and give `curl` the header on standard input (`-H @-`), so the value is in no command's arguments:
 
 ```sh
-sh -c 'printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN" | curl -sS -H @- https://slack.com/api/auth.test'
+sh -c 'printf "Authorization: Bearer %s" "$NAME" | curl -sS -H @- https://api.example.com/'
 ```
 
 In a pod, `gh` refuses `GH_TOKEN`, so call GitHub with `curl` that way, under a GitHub profile such as `GITHUB_READ`.
@@ -36,9 +36,7 @@ Your deployment's instructions can name stores that hold GitHub Actions runs and
 
 Read the body, not the exit status alone: Slack and many HTTP APIs answer `200` with `"ok": false`.
 Send the body to `jq` straight from `curl` or through `printf '%s'`, never through `echo`, which can turn a `\n` inside a JSON string into a control character.
-Slack's read methods go through `curl` under this client.
-Every post to Slack is a `slack_post` call, limited to one channel or one thread of it.
-Each call permits at most 4,000 characters and one send.
+Read and post Slack with the secret and the tool your deployment's instructions name.
 
 ## The value never reaches your transcript
 

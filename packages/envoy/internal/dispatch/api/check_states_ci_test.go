@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,10 +19,13 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -69,7 +73,7 @@ func stateOfCheck(check displaymodel.CheckBlock, head checkStateHead, answer che
 	}
 	number := head.pullRequests[0].number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: head.repo, Commit: head.sha, PullRequest: &number}
-	subject := subjectState(placed, basis, passAndFailCommits(placed), ci)
+	subject := subjectState(placed, basis, head.repo, answer.fallback, passAndFailCommits(placed), ci)
 	want := ciStateWant{state: subject.Answer, reason: subject.Reason, roles: subject.Roles, proved: proved}
 	if ci != nil {
 		want.ciCase = ci.Case
@@ -721,6 +725,146 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a failed rollup while its suite is still running", func(t *testing.T) {
+		t.Parallel()
+		const rollup = "ci"
+		rig := newCheckStatesRig(t, checkStatesBlock("k3", ciCheckOrdinary+` ci_check="ci"`, "Run the individual check.")+
+			"\n"+checkStatesBlock("k4", ciCheckOrdinary+` ci_check="`+checkStatesJobB+`"`, "Run integration.")+
+			"\n"+checkStatesBlock("k5", ciCheckOrdinary+` ci_check="unit"`, "Run the mapped individual check."))
+		writeHead(t, rig.database, ciLaneFedRepo, ciLaneFedNumber, ciLaneFedHead, "open", rig.issue)
+		storeCIChecksMap(t, rig.database, ciLaneFedRepo, ciMapCommit, nil, nil, map[string][]string{"unit": {rollup}})
+		lane := newCILaneFedRig(t, rig.database.Pool)
+		workflow := ciLaneFedWorkflowRun()
+		workflow["action"] = "in_progress"
+		run := workflow["workflow_run"].(map[string]any)
+		run["status"], run["conclusion"] = "in_progress", nil
+		suite := ciLaneFedSuite()
+		suite["action"] = "requested"
+		fields := suite["check_suite"].(map[string]any)
+		fields["status"], fields["conclusion"], fields["latest_check_runs_count"] = "in_progress", nil, 2
+		lane.deliver("check_suite", suite)
+		lane.deliver("workflow_run", workflow)
+		job := func(id int64, name, status string) {
+			t.Helper()
+			data := ciLaneFedFailedRun()
+			fields := data["check_run"].(map[string]any)
+			fields["id"], fields["name"], fields["status"] = id, name, status
+			if status == "in_progress" {
+				data["action"] = "created"
+				fields["conclusion"], fields["completed_at"] = nil, nil
+			}
+			lane.deliver("check_run", data)
+		}
+		job(ciLaneFedRunID+1, checkStatesJobB, "in_progress")
+		job(ciLaneFedRunID, rollup, "in_progress")
+		lane.settle("the two running jobs")
+		for _, event := range settleOwed(t, rig) {
+			if event.Payload.CICase == ciCaseFailure {
+				t.Fatalf("the running jobs published a failure: %+v", event.Payload)
+			}
+		}
+		checks := []string{"k3", "k5"}
+		before := make(map[string]publishedState, len(checks))
+		for _, check := range checks {
+			state, held := publishedRow(t, rig.database, rig.issue, ciLaneFedRepo, ciLaneFedHead, check)
+			if !held {
+				t.Fatalf("no individual standing was published for %s while the jobs were running", check)
+			}
+			before[check] = state
+		}
+		job(ciLaneFedRunID, rollup, "completed")
+		lane.settle("the rollup job failure")
+		recorded := lane.read()
+		var siblingRunning, rollupFailed bool
+		for _, run := range recorded.Runs {
+			siblingRunning = siblingRunning || run.Name == checkStatesJobB && string(run.Status) == "in_progress"
+			rollupFailed = rollupFailed || run.ID == ciLaneFedRunID && string(run.Conclusion) == "failure"
+		}
+		if recorded.Whole() || !siblingRunning || !rollupFailed {
+			t.Fatalf("CI intake did not record one failure and one running job in an unsettled suite: %+v", recorded)
+		}
+		events := settleOwed(t, rig)
+		for _, check := range checks {
+			failed := eventsOfCheck(events, check, ciLaneFedHead)
+			if len(failed) != 1 || failed[0].Payload.CICase != ciCaseFailure ||
+				!slices.Equal(failed[0].Payload.FailedCIRunIDs, []int64{ciLaneFedRunID}) ||
+				failed[0].Payload.Reason == model.PassSubjectReasonFail {
+				t.Errorf("the failed rollup published %v for %s; want one failure with its run ID, without deciding the individual check", eventLines(failed), check)
+			}
+			prior := before[check]
+			if state, held := publishedRow(t, rig.database, rig.issue, ciLaneFedRepo, ciLaneFedHead, check); !held ||
+				state.state != prior.state || state.reason != prior.reason || !slices.Equal(state.roles, prior.roles) {
+				t.Errorf("the rollup failure changed standing for %s: before=%+v after=%+v (held=%t)", check, prior, state, held)
+			}
+		}
+		job(ciLaneFedRunID, rollup, "completed")
+		lane.settle("a repeat of the same rollup failure")
+		events = settleOwed(t, rig)
+		for _, check := range checks {
+			if repeated := eventsOfCheck(events, check, ciLaneFedHead); len(repeated) != 0 {
+				t.Errorf("the repeated rollup failure published %v for %s, want no new event", eventLines(repeated), check)
+			}
+		}
+	})
+	t.Run("a distinct failed run publishes even when standing is unchanged", func(t *testing.T) {
+		t.Parallel()
+		rig := newCheckStatesRig(t, checkStatesWithTwoJobs)
+		pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+		for _, id := range []int64{901, 903} {
+			rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, id, "completed", "failure", ciRunCompletedAt)
+			events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
+			if len(events) != 1 || events[0].state() != model.PassStandsNo ||
+				!slices.Equal(events[0].Payload.FailedCIRunIDs, []int64{id}) {
+				t.Errorf("failure of run %d at the same head published %v", id, eventLines(events))
+			}
+		}
+	})
+	t.Run("a passing mapped job is not evidence for the failure notice", func(t *testing.T) {
+		t.Parallel()
+		const passingName = "go / unit"
+		rig := newCheckStatesRig(t, checkStatesBlock("k3", ciCheckOrdinary+` ci_check="ci"`, "Run the suite.")+
+			"\n"+checkStatesBlock("k4", ciCheckOrdinary+` ci_check="unit"`, "Run the individual check."))
+		writeHead(t, rig.database, ciLaneFedRepo, ciLaneFedNumber, ciLaneFedHead, "open", rig.issue)
+		storeCIChecksMap(t, rig.database, ciLaneFedRepo, ciMapCommit, nil, nil, map[string][]string{"unit": {"ci", passingName}})
+		lane := newCILaneFedRig(t, rig.database.Pool)
+		rollup := ciLaneFedFailedRun()
+		rollup["check_run"].(map[string]any)["name"] = "ci"
+		passed := ciLaneFedFailedRun()
+		passedRun := passed["check_run"].(map[string]any)
+		passedRun["id"], passedRun["name"], passedRun["conclusion"] = ciLaneFedRunID+1, passingName, "success"
+		suite := ciLaneFedSuite()
+		suite["check_suite"].(map[string]any)["latest_check_runs_count"] = 2
+		lane.deliver("check_run", rollup)
+		lane.deliver("check_run", passed)
+		lane.deliver("check_suite", suite)
+		lane.deliver("workflow_run", ciLaneFedWorkflowRun())
+		lane.settle("the failed rollup and passing individual job")
+		events := settleOwed(t, rig)
+		for _, check := range []string{"k3", "k4"} {
+			got := eventsOfCheck(events, check, ciLaneFedHead)
+			if len(got) != 1 || got[0].Payload.CICase != ciCaseFailure {
+				t.Fatalf("check %s: want one failure event, got %v", check, eventLines(got))
+			}
+			payload := got[0].Payload
+			encoded, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var notice struct {
+				RunIDs []int64 `json:"failed_ci_run_ids"`
+			}
+			if err := json.Unmarshal(encoded, &notice); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(notice.RunIDs, []int64{ciLaneFedRunID}) {
+				t.Errorf("check %s: notice named run IDs %v, want only %d; results=%v", check, notice.RunIDs, ciLaneFedRunID, payload.Results)
+			}
+			if check == "k4" && (*payload.State != model.PassStandsYes ||
+				!slices.Equal(payload.Results, []string{fmt.Sprintf("ci-run:%d", ciLaneFedRunID+1)})) {
+				t.Errorf("the mapped check must count only the individual pass; got state=%s results=%v", *payload.State, payload.Results)
+			}
+		}
+	})
 }
 
 // TestTheSettlerTakesCIResultsFromDispatchsRecordAlone: the settler reads each CI job's result
@@ -903,6 +1047,120 @@ func TestALaneBatchThatChangesAHeadMarksTheIssuesThere(t *testing.T) {
 	}
 }
 
+func TestListenerSettlementSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesIntakeRig(t, checkStatesWithTwoJobs)
+	records := &listenerBridgeFixture{repository: ciJobRepository, commit: eachHeadH1}
+	handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{
+		store: rig.database, stagedCI: true, ciRecords: records,
+	})
+	rig.settler = rig.settlerOf(t, deps, "legacy listener supersession", checkStatesHooks{})
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	owner, repo, _ := strings.Cut(ciJobRepository, "/")
+	jobA := cistore.Check{Name: checkStatesJob, CheckRunID: 901, AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: ciRunCompletedAt}
+	state := cistore.State{Owner: owner, Repo: repo, Number: "70", SHA: eachHeadH1, Generation: 1,
+		Checks: map[string]cistore.Check{contracts.CheckNameKey(checkStatesJob): jobA}}
+	state.SettledHash = state.Hash()
+	records.set(state, true, nil)
+	rig.startIntake(t, rig.issue)
+	id := recordCheckStatesFallback(t, handler, rig.checkStatesRig)
+
+	stale := state
+	stale.SettledHash = strings.Repeat("0", len(state.SettledHash))
+	folded := state
+	folded.HeadRecords = []cistore.State{state, stale}
+	records.set(folded, true, nil)
+	rig.owe(t, rig.issue)
+	settleOwed(t, rig.checkStatesRig)
+	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k4"); !held || row.state != "unknown" || row.ciCase != ciCaseReadFailed {
+		t.Fatalf("published state with a stale listener hash: %+v (held=%t), want unread", row, held)
+	}
+	wantCheckStatesSupersession(t, rig.checkStatesRig, id, ciNeverSuperseded)
+
+	state.Generation++
+	jobB := cistore.Check{Name: checkStatesJobB, CheckRunID: 902, AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "failure", ObservedAt: ciRunCompletedAt}
+	state.Checks = map[string]cistore.Check{contracts.CheckNameKey(checkStatesJob): jobA, contracts.CheckNameKey(checkStatesJobB): jobB}
+	state.SettledHash = state.Hash()
+	records.set(state, true, nil)
+	payload, err := json.Marshal(cistore.SummaryOf(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := rig.publisher.PublishAckWithin(testwait.Context(t), contracts.Envelope{
+		EventID: t.Name(), Source: "github", SourceEventID: t.Name(), TraceID: t.Name(),
+		Topic: contracts.GithubSubject(owner, repo, "pr.70.checks"), Payload: string(payload), IssuedAt: time.Now().Unix(),
+	})
+	if err != nil {
+		t.Fatalf("publish the listener settlement: %v", err)
+	}
+	rig.awaitAcked(t, stored.Sequence, "intake of the listener settlement")
+	requireCheckStatesCIFailure(t, rig.checkStatesRig, id)
+}
+
+func TestEventFedCIQueuesAndSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesWithTwoJobs)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+	id := recordCheckStatesFallback(t, rig.handler, rig)
+
+	rig.ci.actionsRun(ciJobRepository, eachHeadH1, checkStatesJobB, 902, 902, "queued", "", ciRunStartedAt, "")
+	rig.ci.workflowRun(ciJobRepository, eachHeadH1, 902, ciWorkflowPath, "schedule", 902, 1, ciAttemptStartedAt)
+	recorded, err := rig.settler.evidence.Read(t.Context(), ciJobRepository, eachHeadH1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := delivery.NewestHead{Repo: ciJobRepository, HeadSHA: eachHeadH1, Number: 70}
+	selected, _ := ciSelect(recorded, rig.settler.dispatch, cichecks.Map{}, []string{checkStatesJobB}, true, at)
+	if !eventAbsenceVerified(recorded) || selected[checkStatesJobB].Case != cichecks.CaseAbsent {
+		t.Fatalf("ordinary selection with the filtered queued run: %+v, want absent from a complete record", selected[checkStatesJobB])
+	}
+	settleOwed(t, rig)
+	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k4"); !held || row.state == "yes" || row.ciCase == ciCaseAbsent {
+		t.Fatalf("published state while job B is queued: %+v (held=%t), want the fallback not to count", row, held)
+	}
+	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJobB, 903, "completed", "failure", ciRunCompletedAt)
+	requireCheckStatesCIFailure(t, rig, id)
+}
+
+func recordCheckStatesFallback(t *testing.T, handler http.Handler, rig *checkStatesRig) string {
+	t.Helper()
+	response := recordResult(t, handler, rig.issue, resultBody("k4", "pass", eachHeadH1, map[string]any{"role": "tester"}))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("record the result while job B is absent: %d %s", response.Code, response.Body.String())
+	}
+	id := decodeBody[recordedResult](t, response).Result.ID
+	settleOwed(t, rig)
+	wantCheckStatesSupersession(t, rig, id, ciNeverSuperseded)
+	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k4"); !held || row.state != "yes" || row.ciCase != "" {
+		t.Fatalf("published state before job B appears: %+v (held=%t), want a pass from the verified absence", row, held)
+	}
+	return id
+}
+
+func wantCheckStatesSupersession(t *testing.T, rig *checkStatesRig, id string, want ciSupersession) {
+	t.Helper()
+	var value int16
+	if err := rig.database.Pool.QueryRow(t.Context(), `select ci_superseded from check_results where id=$1::uuid`, id).Scan(&value); err != nil {
+		t.Fatal(err)
+	}
+	if got := ciSupersession(value); got != want {
+		t.Fatalf("stored supersession=%d, want %d", got, want)
+	}
+}
+
+func requireCheckStatesCIFailure(t *testing.T, rig *checkStatesRig, id string) {
+	t.Helper()
+	if marks := dueMarksHeld(t, rig.database, rig.issue); marks == 0 {
+		t.Fatal("the CI delivery left no mark for the open head")
+	}
+	settleOwed(t, rig)
+	wantCheckStatesSupersession(t, rig, id, ciSupersededFailure)
+	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k4"); !held || row.state != "no" || row.ciCase != ciCaseFailure {
+		t.Errorf("published state after job B: %+v (held=%t), want the CI failure", row, held)
+	}
+}
+
 // TestTheSettlerReadsUnreadOnlyTheNamesAGapTouches: k3 names job A and k4 job B, and #70 is open
 // at H1. Dispatch's CI record holds job A's success in a whole suite of its own, and job B's
 // success in suite 9002, which it holds no completion of: a gap of that suite, which touches the
@@ -1028,7 +1286,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 		const formerH5 = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
 		rig.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
 
-		subjects, err := rig.settler.subjectsOf(t.Context(), []delivery.AttributedHead{{
+		subjects, err := checkStateSubjects(t.Context(), rig.settler.pool, []delivery.AttributedHead{{
 			Repo: ciJobRepository, PullRepo: parent, Number: 70, HeadSHA: eachHeadH3, Open: true,
 		}})
 		if err != nil {
@@ -1084,6 +1342,42 @@ func TestTheSettlerReadsSharedCIOnce(t *testing.T) {
 	}
 }
 
+func TestTheSettlerReadsSharedCIOnceAndStoresExpiryOnBothPullRequestRows(t *testing.T) {
+	t.Parallel()
+	const parent = "acme-upstream/widgets"
+	rig := newLegacyCheckStatesRig(t, checkStatesWithCI, false)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	writeHead(t, rig.database, parent, 70, eachHeadH1, "open", rig.issue)
+	rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, ciJobRepository, parent)
+	_, want := rig.legacySuccess(t, ciJobRepository, eachHeadH1, checkStatesJob, 901)
+	counting := &countingLegacyCIReader{CIRecords: rig.settler.legacyCI}
+	rig.settler.legacyCI = counting
+	settleOwed(t, rig.checkStatesRig)
+	if counting.reads != 1 {
+		t.Errorf("settling the shared head read %d legacy CI records, want 1", counting.reads)
+	}
+	for _, repo := range []string{parent, ciJobRepository} {
+		var stored *time.Time
+		if err := rig.database.Pool.QueryRow(t.Context(), `select ci_record_expires_at from pull_request_heads
+			where repo = $1 and number = 70 and head_sha = $2`, repo, eachHeadH1).Scan(&stored); err != nil {
+			t.Fatalf("read the deadline of %s#70: %v", repo, err)
+		}
+		if stored == nil || stored.Sub(want).Abs() > time.Microsecond {
+			t.Errorf("%s#70's ci_record_expires_at = %v, want the shared record's expiry %s", repo, stored, want)
+		}
+	}
+}
+
+type countingLegacyCIReader struct {
+	delivery.CIRecords
+	reads int
+}
+
+func (r *countingLegacyCIReader) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	r.reads++
+	return r.CIRecords.Head(ctx, owner, repo, number, sha)
+}
+
 type legacyCheckStatesRig struct {
 	*checkStatesRig
 	listener *cistore.Store
@@ -1098,7 +1392,7 @@ func newLegacyCheckStatesRig(t *testing.T, verification string, currentHeadExpir
 	conn := bustest.Fixture(testnats.Connect(t, uri))
 	testcleanup.Add(t, conn.Close)
 	ctx := testnats.Context(t)
-	listener, err := cistore.Open(ctx, conn, logging.New("listener"), cistore.WithReplicas(1))
+	listener, err := cistore.Open(ctx, conn, logging.New("listener"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -1110,7 +1404,7 @@ func newLegacyCheckStatesRig(t *testing.T, verification string, currentHeadExpir
 	if err != nil {
 		t.Fatalf("bind the legacy reader's JetStream: %v", err)
 	}
-	reader, err := cistore.OpenReader(conn, js, cistore.WithSettlerLookup())
+	reader, err := cistore.OpenReader(conn, js, cistore.WithSettlerLookup(), cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the settler's legacy CI reader: %v", err)
 	}

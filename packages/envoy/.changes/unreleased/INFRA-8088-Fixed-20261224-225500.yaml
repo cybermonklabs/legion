@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The tailnet advertiser's certificate tests in `infra/gcp` run their fake clocks only as far as
+  their checks read: `TestTailnetServiceWithACertificateBoundsItsOrders` stops where a seventh
+  order would fall with the most jitter, which it reads from the script, and the two other
+  certificate tests stop once each fact they check is settled, so `gcp_test` no longer reaches
+  its scripts' shared deadline on a loaded runner.
+time: 2026-12-24T22:55:00Z
+custom:
+  Issue: INFRA-8088

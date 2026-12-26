@@ -443,6 +443,7 @@
       "500 INTERNAL",
       "503 CLUSTER_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE",
+      "503 REQUEST_ENDED",
       "503 ROSTER_UNAVAILABLE"
     ],
     "POST /v1/launcher-credentials/{id}/revoke-by-approver": [
@@ -496,6 +497,41 @@
       "503 issuer_unavailable"
     ],
     "POST /v1/oauth/device_authorization": [],
+    "POST /v1/oauth/exchange/actor-bindings": [
+      "400 ACTOR_BINDING_INVALID",
+      "400 INVALID_REQUEST",
+      "401 ACCOUNT_TOKENS_OFF",
+      "401 ACCOUNT_TOKEN_EXPIRED",
+      "401 ACCOUNT_TOKEN_INVALID",
+      "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
+      "403 ACCOUNT_NOT_LISTED",
+      "403 ACTOR_GRANT_BEYOND_AUTHORITY",
+      "403 ACTOR_REGISTRAR_NOT_ALLOWED",
+      "403 PERSON_ACCOUNT",
+      "409 ACTOR_BINDING_UNAVAILABLE",
+      "413 REQUEST_TOO_LARGE",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 ISSUER_UNAVAILABLE"
+    ],
+    "POST /v1/oauth/exchange/actor-bindings/end": [
+      "400 ACTOR_BINDING_INVALID",
+      "400 INVALID_REQUEST",
+      "401 ACCOUNT_TOKENS_OFF",
+      "401 ACCOUNT_TOKEN_EXPIRED",
+      "401 ACCOUNT_TOKEN_INVALID",
+      "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
+      "403 ACCOUNT_NOT_LISTED",
+      "403 ACTOR_GRANT_BEYOND_AUTHORITY",
+      "403 ACTOR_REGISTRAR_NOT_ALLOWED",
+      "403 PERSON_ACCOUNT",
+      "409 ACTOR_BINDING_UNAVAILABLE",
+      "413 REQUEST_TOO_LARGE",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 ISSUER_UNAVAILABLE"
+    ],
+    "POST /v1/oauth/exchange/actor-bindings/{id}/renew": [],
     "POST /v1/oauth/exchange/pane-sessions": [
       "400 INVALID_REQUEST",
       "400 SESSION_INVALID",
@@ -535,6 +571,7 @@
       "403 PERSON_ACCOUNT",
       "403 POD_ACCOUNT_NOT_LISTED",
       "403 POD_CALLER_IS_THE_POD",
+      "403 POD_ISSUER_NOT_LISTED",
       "403 POD_REGISTRAR_NOT_LISTED",
       "409 SESSION_FIXED",
       "409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",

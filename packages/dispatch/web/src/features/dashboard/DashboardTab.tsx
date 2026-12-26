@@ -7,7 +7,7 @@ import {
   issueCoverageQuery,
   issueOpenAsksQuery,
   issueQuery,
-  issueResultsQuery,
+  standingResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
@@ -50,8 +50,8 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH });
-  const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
+  const results = useQuery({ ...standingResultsQuery(issueKey, false), ...EVENT_FRESH });
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey, false), ...EVENT_FRESH });
   const { items, loaded } = useWaitingItems(issueKey);
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
@@ -122,6 +122,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
       <NoTooltips>
         <PublishedReferenceNames published={names.published}>
           <div
+            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's standing results do not change
             className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
             ref={walkRoot}
           >

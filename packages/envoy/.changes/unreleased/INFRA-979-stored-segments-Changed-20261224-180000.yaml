@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The event store's `events.stage_visit_segments` and `events.stage_visit_segments_public` read each
+  issue's stored cut by key rather than cutting its visits at each read. A segment refresh of its own
+  (`events.visit_segment_rows_refresh`, every 10 seconds, at most 1,000 issues a refresh) cuts again
+  each issue whose timeline row or CI row changed and stores the cut in `events.visit_segment_rows`,
+  so a visit's segments follow those rows by up to 10 seconds and a refresh. Their columns, types and
+  privacy rules do not change; an open visit still runs to the read.
+time: 2026-12-24T18:00:00Z
+custom:
+    Issue: INFRA-979

@@ -1,0 +1,654 @@
+load("//bazel:controls.bzl", "data_control_test", "go_control_run_test", "go_control_test")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
+
+# gazelle:build_tags harnesslive
+
+# keep
+E2E_PARTS = {
+    "e2e_recovery_test": [
+        "TestAnExecutorThatIsGoneEndsItsCalls",
+        "TestChildResumesOnAnotherDriver",
+        "TestColdRestartRebuildsCheckpointAndTail",
+        "TestHeldChildWaitsForStartCommit",
+        "TestSecondDriverTakesOver",
+    ],
+    "e2e_recovery_continue_test": ["TestRecoveryFollowsTheModelsNextDecision"],
+    "e2e_reconcile_test": ["TestExecutorReconcile"],
+    "e2e_reconcile_stopped_test": ["TestExecutorReconcileStoppedCalls"],
+    "e2e_smoke_test": [
+        "TestASignalDuringListenerStartupExitsCleanly",
+        "TestASmokeTurnAgainstTheModelGateway",
+        "TestOneBinaryDefaultAndSplit",
+    ],
+    "e2e_turns_test": [
+        "TestADuplicateDeliveryCommitsOnce",
+        "TestATurnWithBashReadEditAndASubagent",
+        "TestCancelStopsEveryRunningGroup",
+        "TestEveryTurnEndCode",
+        "TestNotesBelongToTheirSession",
+        "TestUnsupportedPromptContentLeavesSessionUsable",
+    ],
+    "e2e_sendable_inputs_test": ["TestAcceptedInputsStaySendable"],
+    "e2e_steps_test": [
+        "TestStepClocksChargeTheRightIntervals",
+        "TestStepReportComparesHarnessTime",
+    ],
+    "e2e_steps_long_run_test": ["TestStepOverheadLongRun"],
+    "e2e_steps_long_split_test": ["TestStepOverheadLongSplit"],
+    "e2e_steps_long_400_run_test": ["TestStepOverheadLong400Run"],
+    "e2e_steps_long_400_split_test": ["TestStepOverheadLong400Split"],
+    "e2e_steps_long_600_run_test": ["TestStepOverheadLong600Run"],
+    "e2e_steps_long_600_split_test": ["TestStepOverheadLong600Split"],
+    "e2e_steps_long_800_run_test": ["TestStepOverheadLong800Run"],
+    "e2e_steps_long_800_split_test": ["TestStepOverheadLong800Split"],
+    "e2e_steps_long_999_run_test": ["TestStepOverheadLong999Run"],
+    "e2e_steps_long_999_split_test": ["TestStepOverheadLong999Split"],
+    "e2e_steps_reads_run_test": ["TestStepOverheadReadsRun"],
+    "e2e_steps_reads_split_test": ["TestStepOverheadReadsSplit"],
+    "e2e_steps_deep_run_test": ["TestStepOverheadDeepRun"],
+    "e2e_steps_deep_split_test": ["TestStepOverheadDeepSplit"],
+}
+
+# keep
+PART_TESTS = [test for tests in E2E_PARTS.values() for test in tests]
+
+# keep
+MEMORY_PARTS = [
+    ("turns_run", "TestDriverMemoryTurnsRun"),
+    ("turns_split", "TestDriverMemoryTurnsSplit"),
+    ("idle_release_run", "TestDriverMemoryIdleReleaseRun"),
+    ("idle_release_split", "TestDriverMemoryIdleReleaseSplit"),
+    ("checkpoint_history_run", "TestDriverMemoryCheckpointHistoryRun"),
+    ("checkpoint_history_split", "TestDriverMemoryCheckpointHistorySplit"),
+    ("a10", "TestDriverMemoryA10"),
+]
+
+# keep
+MEMORY_TESTS = [test for _, test in MEMORY_PARTS]
+
+# keep
+TOOLUSER_TESTS = [
+    "TestCredentialFilesUnreadableOnOneHost",
+    "TestToolUserCannotReadRunCredentials",
+]
+
+# keep
+E2E_SIZE = "small"
+
+# keep
+E2E_DEADLINE = 60
+
+# keep
+E2E_ENV = {
+    "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath //packages/daemon/cmd/legion-harness)",
+    "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
+    "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
+    "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+}
+
+# keep
+E2E_DATA = glob(["testdata/**"]) + [
+    "//packages/daemon/cmd/legion-harness",
+    "//packages/daemon/cmd/legion-toolwrap",
+    "//packages/daemon/internal/agentsession/e2e/historyfixture",
+    "//packages/daemon/internal/agentsession/e2e/mockmodel",
+]
+
+# keep
+TOOLUSER_ENV = E2E_ENV | CREDENTIAL_ENV | {
+    "LEGION_HARNESS_E2E_DEFAULT_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)",
+    "LEGION_HARNESS_E2E_SCENARIO": "$(rlocationpath :testdata/scenario.yaml)",
+    "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :e2e_credential_guest)",
+}
+
+# keep
+exports_files(
+    ["testdata/credential-fixtures.json"],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
+go_test(
+    name = "e2e_test",
+    size = E2E_SIZE,  # keep
+    srcs = [
+        "acp_test.go",
+        "actors_test.go",
+        "footprint_test.go",
+        "model_test.go",
+        "recovery_test.go",
+        "rig_test.go",
+        "smoke_live_test.go",
+        "smoke_test.go",
+        "steps_long_test.go",
+        "tooluser_test.go",
+        "turn_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(PART_TESTS + MEMORY_TESTS + TOOLUSER_TESTS),
+    ],  # keep
+    control_sources = True,  # keep
+    data = E2E_DATA,  # keep
+    deadline = E2E_DEADLINE,  # keep
+    env = E2E_ENV,  # keep
+    services = ["postgres"],
+    shared_inner = True,  # keep
+    tags = ["x86_64"],  # keep
+    visibility = [
+        "//bazel/controltest:__pkg__",
+        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/agentsession/e2e/credfixture",
+        "//packages/daemon/internal/agentsession/e2e/internal/stepreport",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+filegroup(
+    name = "e2e_credential_guest",
+    testonly = True,
+    srcs = [":e2e_test_inner"],
+)
+
+# keep
+go_test(
+    name = "e2e_tooluser_test",
+    size = "small",
+    srcs = ["//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go"],
+    args = [
+        "-test.run",
+        anchored(["TestToolUserCannotReadRunCredentials"]),
+    ],
+    data = E2E_DATA + [":e2e_credential_guest"],
+    deadline = 60,
+    embed = ["//packages/daemon/internal/agentsession/credentialtest"],
+    env = TOOLUSER_ENV,
+    images = CREDENTIAL_IMAGES,
+    services = ["postgres"],
+    shared_inner = True,
+    tags = [
+        "requires-docker",
+        "x86_64",
+    ],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
+# keep
+go_test_part(
+    name = "e2e_tooluser_files_test",
+    size = "small",
+    of = "e2e_tooluser_test",
+    args = [
+        "-test.run",
+        anchored(["TestCredentialFilesUnreadableOnOneHost"]),
+    ],
+    deadline = 60,
+    shared = True,
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = E2E_SIZE,
+        of = "e2e_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = E2E_DEADLINE,
+        shared = True,
+        visibility = [
+            "//bazel/controltest:__pkg__",
+            "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+        ],
+    )
+    for name, tests in E2E_PARTS.items()
+]
+
+# keep
+MEMORY_TAGS = [
+    "cpu:16",
+    "exclusive-if-local",
+    "x86_64",
+]
+
+# keep
+[
+    go_test_part(
+        name = "e2e_memory_" + part + "_test",
+        size = E2E_SIZE,
+        of = "e2e_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = E2E_DEADLINE,
+        tags = MEMORY_TAGS,
+        visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+    )
+    for part, test in MEMORY_PARTS
+]
+
+# keep
+data_control_test(
+    name = "control_e2e_shallow_step_prefix",
+    size = "small",
+    patch = "controls/shallow-step-prefix.patch",
+    source = "steps_long_test.go",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_ignores_gone_executors",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-ignores-gone-executors.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_ignores_record",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-ignores-record.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_keeps_history",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-keeps-history.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_loads_whole_history",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/sessionlog",
+    patch = "controls/driver-loads-whole-history.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_loader_reads_and_discards_older",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/sessionlog",
+    patch = "controls/loader-reads-and-discards-older.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_reads_whole_log",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-reads-whole-log.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_executor_ignores_lost_records",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/executor",
+    patch = "controls/executor-ignores-lost-records.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_log_permits_every_actor",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/access",
+    patch = "controls/log-permits-every-actor.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_authenticate_first_caller",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/gateway",
+    patch = "controls/authenticate-first-caller.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_accept_oversized_prompt",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/gateway",
+    patch = "controls/accept-oversized-prompt.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_route_image_limits",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-route-image-limits.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_anthropic_many_image_limit",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-anthropic-many-image-limit.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_accept_ineffective_shake",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/accept-ineffective-shake.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_summary_size",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/ignore-summary-size.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_unbound_summary_transcript",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/reqctx",
+    patch = "controls/unbound-summary-transcript.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_provider_image_budgets",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-provider-image-budgets.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_tool_tokens",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-tool-tokens.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_fail_when_no_compaction_fits",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/fail-when-no-compaction-fits.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_treat_all_images_as_wide",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/treat-all-images-as-wide.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_summary_output_tokens",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/ignore-summary-output-tokens.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_fallback_image_tokens",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-fallback-image-tokens.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_measure_tail_by_index",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/measure-tail-by-index.patch",
+)
+
+# keep
+go_control_run_test(
+    name = "control_e2e_authenticate_first_caller_run",
+    size = "small",
+    deadline = 60,
+    env = E2E_ENV,
+    filter = "TestActorsAcceptance",
+    library = "//packages/daemon/internal/agentsession/gateway",
+    message = "the peer must not read the owner's session",
+    patch = "controls/authenticate-first-caller.patch",
+    services = ["postgres"],
+    tags = [
+        "nightly-harness-control",
+        "x86_64",
+    ],
+    test = ":e2e_test",
+)
+
+# keep
+DRIVER_LOADS_WHOLE_HISTORY = [
+    "a held turn's memory must not grow with the history behind its checkpoint",
+    "200MiB: resume must read only from the newest checkpoint",
+    "resume read an event from before the newest checkpoint",
+]
+
+# keep
+_RUN_CONTROLS = [
+    (
+        "driver_ignores_gone_executors",
+        "driver-ignores-gone-executors",
+        "driver",
+        "e2e_recovery_test",
+        "TestAnExecutorThatIsGoneEndsItsCalls/restarted_without_records",
+        "^TestAnExecutorThatIsGoneEndsItsCalls$/^(restarted_without_records|replaced_by_a_new_id)$",
+        ["the call never ended"],
+    ),
+    (
+        "driver_keeps_history",
+        "driver-keeps-history",
+        "driver",
+        "e2e_memory_turns_run_test",
+        "TestDriverMemoryTurnsRun",
+        "^TestDriverMemoryTurnsRun$",
+        ["an idle session must cost it nothing"],
+    ),
+    ("driver_loads_whole_history", "driver-loads-whole-history", "sessionlog", "e2e_memory_checkpoint_history_run_test", "TestDriverMemoryCheckpointHistoryRun", "^TestDriverMemoryCheckpointHistoryRun$", DRIVER_LOADS_WHOLE_HISTORY),
+    ("driver_loads_whole_history_split", "driver-loads-whole-history", "sessionlog", "e2e_memory_checkpoint_history_split_test", "TestDriverMemoryCheckpointHistorySplit", "^TestDriverMemoryCheckpointHistorySplit$", DRIVER_LOADS_WHOLE_HISTORY),
+    (
+        "driver_reads_whole_log_memory",
+        "driver-reads-whole-log",
+        "driver",
+        "e2e_memory_a10_test",
+        "TestDriverMemoryA10",
+        "^TestDriverMemoryA10$",
+        ["must not grow with the history"],
+    ),
+    # One message: the deep steps end the test once the turn has read a tenth of the history,
+    # before the cost check, which the clean test still runs, can print its line.
+    (
+        "driver_reads_whole_log_steps",
+        "driver-reads-whole-log",
+        "driver",
+        "e2e_steps_deep_run_test",
+        "TestStepOverheadDeepRun",
+        "^TestStepOverheadDeepRun$",
+        ["a step must read no more as the history grows"],
+    ),
+    (
+        "executor_ignores_lost_records",
+        "executor-ignores-lost-records",
+        "executor",
+        "e2e_recovery_test",
+        "TestAnExecutorThatIsGoneEndsItsCalls/records_removed_while_running",
+        "^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$",
+        ["the executor kept running without its records"],
+    ),
+    (
+        "loader_reads_and_discards_older",
+        "loader-reads-and-discards-older",
+        "sessionlog",
+        "e2e_memory_checkpoint_history_run_test",
+        "TestDriverMemoryCheckpointHistoryRun",
+        "^TestDriverMemoryCheckpointHistoryRun$",
+        ["resume read an event from before the newest checkpoint"],
+    ),
+    (
+        "log_permits_every_actor",
+        "log-permits-every-actor",
+        "access",
+        "e2e_test",
+        "TestActorsAcceptance",
+        "^TestActorsAcceptance$",
+        ["the peer must not read the owner's session"],
+    ),
+    (
+        "shallow_step_prefix",
+        "shallow-step-prefix",
+        ":e2e_test",
+        "e2e_steps_long_999_run_test",
+        "TestStepOverheadLong999Run",
+        "^TestStepOverheadLong999Run$",
+        ["step window resumed at the wrong depth"],
+    ),
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_e2e_" + name + "_run",
+        size = E2E_SIZE,
+        deadline = E2E_DEADLINE,
+        env = E2E_ENV,
+        filter = witness,
+        library = library if library.startswith(":") else "//packages/daemon/internal/agentsession/" + library,
+        message = message,
+        patch = "controls/" + patch + ".patch",
+        services = ["postgres"],
+        tags = (MEMORY_TAGS if test.startswith("e2e_memory_") else ["x86_64"]) + ["nightly-harness-control"],
+        test = ":" + test,
+        test_args = [
+            "-test.run=" + cases,
+            "-test.v",
+            "-test.count=1",
+        ],
+    )
+    for name, patch, library, test, witness, cases, message in _RUN_CONTROLS
+]
+
+# keep
+exports_files(
+    ["controls/driver-ignores-record.patch"],
+    visibility = ["//bazel/controltest:__pkg__"],
+)
+
+# keep
+_A18_CONTROLS = [
+    ("accept-oversized-prompt", "gateway", "unshrinkable_text", "^unshrinkable_text$", "refused prompt committed"),
+    ("ignore-route-image-limits", "modelcall", "plain", "^(plain|limited)$", "model received 2 images, want 0"),
+    ("ignore-anthropic-many-image-limit", "modelcall", "Anthropic_many-image_history", "^Anthropic_many-image_history$", "image 21 ended"),
+    ("accept-ineffective-shake", "driver", "shake_leaves_the_request_too_large", "^shake_leaves_the_request_too_large$", "prompt 2 ended context_overflow"),
+    ("ignore-summary-size", "driver", "summary_fits_the_larger_fallback", "^summary_fits_the_larger_fallback$", "prompt 2 ended context_overflow"),
+    ("unbound-summary-transcript", "reqctx", "summary_bounds_the_covered_transcript", "^summary_bounds_the_covered_transcript$", "prompt 2 ended context_overflow"),
+    ("ignore-provider-image-budgets", "modelcall", "provider_image_count_across_turns", "^provider_(image_count|request_bytes)_across_turns$", "third request had 101 images"),
+    ("ignore-tool-tokens", "modelcall", "tools_count_toward_the_model_window", "^tools_count_toward_(the_model_window|compaction)$", "request with image=false ended context_overflow"),
+    ("fail-when-no-compaction-fits", "driver", "no_compaction_fits_the_first_route", "^no_compaction_fits_the_first_route$", "prompt 2 ended context_overflow"),
+    ("treat-all-images-as-wide", "modelcall", "Anthropic_small_images_past_twenty", "^Anthropic_small_images_past_twenty$", "the 21st small-image request carried 20 images"),
+    ("ignore-summary-output-tokens", "driver", "summary_leaves_room_for_output", "^summary_leaves_room_for_output$", "prompt 2 ended context_overflow"),
+    ("ignore-fallback-image-tokens", "modelcall", "fallback_uses_its_own_image_token_cost", "^fallback_uses_its_own_image_token_cost$", "image fallback ended context_overflow on \"image-window\""),
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_e2e_" + patch.replace("-", "_") + "_run",
+        size = "small",
+        deadline = 60,
+        env = E2E_ENV,
+        filter = "TestAcceptedInputsStaySendable/run/" + witness,
+        library = "//packages/daemon/internal/agentsession/" + library,
+        message = message,
+        patch = "controls/" + patch + ".patch",
+        services = ["postgres"],
+        tags = [
+            "nightly-harness-control",
+            "x86_64",
+        ],
+        test = ":e2e_sendable_inputs_test",
+        test_args = [
+            "-test.run=^TestAcceptedInputsStaySendable$/^(run|split)$/" + cases,
+            "-test.v",
+            "-test.count=1",
+        ],
+    )
+    for patch, library, witness, cases, message in _A18_CONTROLS
+]
+
+# keep
+go_control_run_test(
+    name = "control_e2e_measure_tail_by_index_run",
+    size = "small",
+    deadline = 60,
+    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},
+    filter = "TestMeteredSizeCountsInputCommittedDuringTheCall",
+    library = "//packages/daemon/internal/agentsession/driver",
+    message = "the metering-gap request went to \"small\", want big",
+    patch = "controls/measure-tail-by-index.patch",
+    services = ["postgres"],
+    test = "//packages/daemon/internal/agentsession/driver:driver_test",
+)
+
+# keep
+filegroup(
+    name = "a18_control_patches",
+    srcs = ["controls/" + item[0] + ".patch" for item in _A18_CONTROLS] + ["controls/measure-tail-by-index.patch"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "control_patches",
+    srcs = glob(["controls/*.patch"]),
+    visibility = ["//scripts:__pkg__"],
+)

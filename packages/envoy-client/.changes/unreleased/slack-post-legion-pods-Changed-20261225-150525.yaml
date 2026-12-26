@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The `slack_post` tool's description says that the tool and the Legion Slack app's token serve
+  Legion's own pods, the daemon's controllers and workers, and that another session posts with the
+  Slack secret and the tool its deployment's instructions name. It says the tool asks the secrets
+  broker for the token, where it said the broker grants the token to the session.
+time: 2026-12-25T15:05:25Z
+custom:
+    Issue: slack-post-legion-pods
