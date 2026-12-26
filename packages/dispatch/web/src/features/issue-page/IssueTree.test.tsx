@@ -21,7 +21,13 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
+import {
+  type Location,
+  MemoryRouter,
+  type NavigateFunction,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 
 import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { correction } from "../../__tests__/correction-feed";
@@ -69,6 +75,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
+import { focusPageMain } from "../shell/roving";
 import { writesOf } from "../writes/write-store";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
 import { DocumentAdmissionProvider } from "./document-admission";
@@ -117,6 +124,7 @@ import { FollowingReaderActsProvider } from "./reader-acts";
 import { EditorBox, ROW_EDITOR_UNDO } from "./StagedDocument";
 import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
+import { useFollowing } from "./slots/following";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
@@ -395,13 +403,20 @@ function renderTree(
 }
 
 interface PageHold {
+  addressed?: boolean;
   ask?: (id: string | undefined, focusBranch: boolean) => void;
   focusBranch?: (next: boolean) => void;
+  following?: string;
+  location?: Location;
+  navigate?: NavigateFunction;
   show?: (shown: boolean) => void;
   writer?: OutlineWriter;
 }
 
 function PageBody({ drawn, held }: { drawn: TreeNode; held: PageHold }): ReactNode {
+  held.location = useLocation();
+  held.navigate = useNavigate();
+  held.following = useFollowing();
   held.ask = useAskOutline();
   held.focusBranch = useFocusBranch()[1];
   held.writer = useOutlineWriter();
@@ -412,6 +427,7 @@ function PageBody({ drawn, held }: { drawn: TreeNode; held: PageHold }): ReactNo
   usePublishReferenceNames(published);
   return shown ? (
     <IssueTree
+      addressKey={held.addressed ? held.following : undefined}
       artifacts={new Map()}
       context={new Set()}
       emptyLine="Nothing here."
@@ -433,9 +449,14 @@ function renderPageTree(
   root: TreeNode,
   reader = "alice",
   {
+    address,
     comments = [],
     messages = [],
-  }: { readonly comments?: readonly Comment[]; readonly messages?: readonly MessageRead[] } = {}
+  }: {
+    readonly address?: string;
+    readonly comments?: readonly Comment[];
+    readonly messages?: readonly MessageRead[];
+  } = {}
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -444,9 +465,9 @@ function renderPageTree(
   client.setQueryData(["asks", KEY], []);
   client.setQueryData(["comments", KEY], [...comments]);
   client.setQueryData(["issue-messages", KEY], [...messages]);
-  const held: PageHold = {};
+  const held: PageHold = { addressed: address !== undefined };
   const draw = (drawn: TreeNode) => (
-    <MemoryRouter>
+    <MemoryRouter initialEntries={address === undefined ? undefined : [address]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
@@ -465,9 +486,22 @@ function renderPageTree(
   return {
     ask: (id: string | undefined, focusBranch: boolean) =>
       act(async () => held.ask?.(id, focusBranch)),
+    arrival: () => {
+      if (held.location === undefined) throw new Error("the page has no router location");
+      return held.location;
+    },
     focusBranch: (next: boolean) => act(async () => held.focusBranch?.(next)),
+    following: () => {
+      if (held.following === undefined) throw new Error("the page has no following");
+      return held.following;
+    },
     land: (under: string, to: Landing["to"] = "newest", mayFocus?: () => boolean) =>
       act(async () => held.writer?.land({ mayFocus, to, under: { id: under, kind: "comment" } })),
+    navigate: (to: string | number, state?: unknown) =>
+      act(async () => {
+        if (typeof to === "number") await held.navigate?.(to);
+        else await held.navigate?.(to, { state });
+      }),
     redraw: (drawn: TreeNode) => view.rerender(draw(drawn)),
     show: (shown: boolean) => act(async () => held.show?.(shown)),
     view,
@@ -6103,6 +6137,148 @@ test("a focus taken off the opening's row while the row stays on the page ends t
   );
   expect(rowsFor(container, "comment-0")).toHaveLength(1);
   expect(document.activeElement).toBe(document.body);
+});
+
+for (const order of ["before", "after"] as const) {
+  test(`Back renews a retained opening with the main handoff ${order} its row frame`, async () => {
+    setViewport(1440);
+    const frames = framesByHand();
+    const tree = renderPageTree(twoCommentsTree(), "alice", {
+      address: `/issues/${KEY}/conversation`,
+    });
+    const { container } = tree.view;
+    const main = document.createElement("main");
+    main.tabIndex = -1;
+    container.before(main);
+    main.append(container);
+    try {
+      await frames.run();
+      expect(focusedRow(container)).toBe("comment-1");
+      const first = rowsFor(container, "comment-1")[0];
+      const originalKey = tree.arrival().key;
+      act(() => {
+        first?.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift" }));
+        main.focus();
+      });
+      await tree.navigate("/");
+      await tree.navigate(-1);
+      expect(tree.arrival().key).toBe(originalKey);
+      expect(rowsFor(container, "comment-1")[0]).toBe(first);
+
+      if (order === "before") act(() => focusPageMain(main, tree.arrival()));
+      await frames.run();
+      expect(focusedRow(container)).toBe("comment-1");
+      if (order === "after") act(() => focusPageMain(main, tree.arrival()));
+      expect(focusedRow(container)).toBe("comment-1");
+
+      const second = rowsFor(container, "comment-2")[0];
+      act(() => second?.focus());
+      act(() => focusPageMain(main, tree.arrival()));
+      expect(document.activeElement).toBe(second);
+    } finally {
+      tree.view.unmount();
+      main.remove();
+      frames.restore();
+    }
+  });
+}
+
+test("a reader move ends the retained opening's frame and main handoff until a real navigation", async () => {
+  setViewport(1440);
+  const frames = framesByHand();
+  const tree = renderPageTree(twoCommentsTree(), "alice", {
+    address: `/issues/${KEY}/conversation`,
+  });
+  const { container } = tree.view;
+  const main = document.createElement("main");
+  main.tabIndex = -1;
+  const elsewhere = document.createElement("button");
+  elsewhere.textContent = "Elsewhere";
+  container.before(main);
+  main.append(container, elsewhere);
+  try {
+    await frames.run();
+    act(() => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Shift" })
+      );
+      main.focus();
+    });
+    await tree.navigate("/");
+    await tree.navigate(-1);
+    act(() => elsewhere.focus());
+    await frames.run();
+    act(() => focusPageMain(main, tree.arrival()));
+    expect(document.activeElement).toBe(elsewhere);
+
+    await tree.navigate("/");
+    await tree.navigate(-1);
+    act(() => focusPageMain(main, tree.arrival()));
+    await frames.run();
+    expect(focusedRow(container)).toBe("comment-1");
+  } finally {
+    tree.view.unmount();
+    main.remove();
+    frames.restore();
+  }
+});
+
+test("a validated continued navigation keeps a cancelled opening but an invalid continuation does not", async () => {
+  setViewport(1440);
+  const frames = framesByHand();
+  const tree = renderPageTree(twoCommentsTree(), "alice", {
+    address: `/issues/${KEY}/conversation`,
+  });
+  const { container } = tree.view;
+  const main = document.createElement("main");
+  main.tabIndex = -1;
+  container.before(main);
+  main.append(container);
+  try {
+    await frames.run();
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    const following = tree.following();
+    const continued = `/issues/${KEY}/conversation?q=first`;
+    await tree.navigate(continued, { continuedFrom: { address: continued, following } });
+    act(() => focusPageMain(main, tree.arrival()));
+    await frames.run();
+    expect(document.activeElement).toBe(document.body);
+
+    await tree.navigate(`/issues/${KEY}/conversation?q=second`, {
+      continuedFrom: { address: continued, following },
+    });
+    act(() => focusPageMain(main, tree.arrival()));
+    await frames.run();
+    expect(focusedRow(container)).toBe("comment-1");
+  } finally {
+    tree.view.unmount();
+    main.remove();
+    frames.restore();
+  }
+});
+
+test("an unrelated main focus cannot renew a cancelled opening through a redraw", async () => {
+  setViewport(1440);
+  const frames = framesByHand();
+  const root = twoCommentsTree();
+  const tree = renderPageTree(root, "alice", { address: `/issues/${KEY}/conversation` });
+  const { container } = tree.view;
+  const main = document.createElement("main");
+  main.tabIndex = -1;
+  container.before(main);
+  main.append(container);
+  try {
+    await frames.run();
+    act(() => main.focus());
+    tree.redraw({ ...root, children: [...root.children] });
+    await frames.run();
+    act(() => focusPageMain(main, tree.arrival()));
+    expect(document.activeElement).toBe(main);
+  } finally {
+    tree.view.unmount();
+    main.remove();
+    frames.restore();
+  }
 });
 
 test("the question the page opened on takes back a focus a redraw drops, and keeps it", async () => {

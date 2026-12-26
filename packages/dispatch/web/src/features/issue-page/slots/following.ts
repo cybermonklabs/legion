@@ -26,6 +26,10 @@ export interface ContinuedFollowing {
   };
 }
 
+export function continuesFollowing(location: Location, following: string | undefined): boolean {
+  return following !== undefined && continuedAt(location)?.following === following;
+}
+
 export function continuesExpiredFollowing(location: Location): boolean {
   return continuedAt(location)?.expired === true;
 }

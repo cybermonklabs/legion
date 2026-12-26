@@ -916,8 +916,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     if (!pageChanged || !navigated) return;
     if (workspace.shown && hasPaneFocus()) return;
     if (continuesExpired) return;
-    focusPageMain(mainRef.current);
-  }, [continuesExpired, location.key, pageIdentity, workspace.shown]);
+    focusPageMain(mainRef.current, location);
+  }, [continuesExpired, location, pageIdentity, workspace.shown]);
 
   const navigation = (
     <NavigationContents

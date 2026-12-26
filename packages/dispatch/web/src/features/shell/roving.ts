@@ -12,20 +12,45 @@ export function focusIsLoose(place: Element | null): boolean {
 }
 
 let focusingPageMain: HTMLElement | null = null;
+let focusingPageArrival: object | undefined;
 
-export function focusPageMain(main: HTMLElement | null): void {
+const pageMainOwners = new WeakMap<
+  HTMLElement,
+  { readonly arrival: object; readonly take: () => boolean }
+>();
+
+export function ownPageMainFocus(
+  main: HTMLElement,
+  arrival: object,
+  take: () => boolean
+): () => void {
+  const owner = { arrival, take };
+  pageMainOwners.set(main, owner);
+  return () => {
+    if (pageMainOwners.get(main) === owner) pageMainOwners.delete(main);
+  };
+}
+
+export function focusPageMain(main: HTMLElement | null, arrival?: object): void {
   if (main === null) return;
+  const owner = pageMainOwners.get(main);
+  if (arrival !== undefined && owner?.arrival === arrival && owner.take()) return;
   const previous = focusingPageMain;
+  const previousArrival = focusingPageArrival;
   focusingPageMain = main;
+  focusingPageArrival = arrival;
   try {
     main.focus();
   } finally {
     focusingPageMain = previous;
+    focusingPageArrival = previousArrival;
   }
 }
 
-export function isPageMainFocus(element: Node): boolean {
-  return element === focusingPageMain;
+export function isPageMainFocus(element: Node, arrival?: object): boolean {
+  return (
+    element === focusingPageMain && (arrival === undefined || arrival === focusingPageArrival)
+  );
 }
 
 export function watchFocusLeaving(
