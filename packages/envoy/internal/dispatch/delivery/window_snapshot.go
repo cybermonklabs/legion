@@ -11,11 +11,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/prtext"
 )
 
 func everyProject(string, bool) bool { return true }
@@ -236,7 +236,7 @@ func dispatchClaimKey(body string) string {
 func dispatchClaimKeyOf(lines iter.Seq[string]) string {
 	for line := range lines {
 		key, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "Dispatch: ")
-		if ok && len(key) <= 21 && prtext.IsKey(key) {
+		if ok && len(key) <= 21 && attributiontext.IsKey(key) {
 			return key
 		}
 	}

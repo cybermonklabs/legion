@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/prtext"
+	"github.com/sjawhar/envoy/attributiontext"
 )
 
 const noAttributionReason = "no source names an issue of the pull request's repository"
@@ -58,7 +58,7 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 		}
 		for i, message := range texts.CommitMessages {
 			_, below, _ := strings.Cut(message, "\n")
-			if line := prtext.TrailerNaming(below, key); line != "" {
+			if line := attributiontext.TrailerNaming(below, key); line != "" {
 				return fmt.Sprintf("the trailer %q of commit %d of %d", line, i+1, len(texts.CommitMessages))
 			}
 		}
@@ -84,12 +84,12 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 }
 
 func mentionsIssue(text, key string) bool {
-	return slices.Contains(prtext.Keys(text), key)
+	return slices.Contains(attributiontext.Keys(text), key)
 }
 
 func trailerLineNaming(lines []string, key string) string {
 	for _, line := range lines {
-		if named := prtext.TrailerNaming(line, key); named != "" {
+		if named := attributiontext.TrailerNaming(line, key); named != "" {
 			return named
 		}
 	}
