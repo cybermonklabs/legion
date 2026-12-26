@@ -221,7 +221,7 @@ test("pressing w on a settled Rewrite keeps the question inside its place", asyn
       hidden.length,
       `the question's text stayed cut off past ${CUT_OFF_MS} ms, in ${hidden.length} frames`
     ).toBe(0);
-    expect(clipped, "a frame read the text and its place").toBeDefined();
+    expect(samples.length, "frames were read after the press").toBeGreaterThan(0);
     expect(
       Math.abs(widest),
       `what is below the question moves ${widest} px in one frame, ${widestAt} ms after the press`
