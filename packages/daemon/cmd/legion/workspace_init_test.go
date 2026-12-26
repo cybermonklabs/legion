@@ -357,21 +357,99 @@ func (v *issueVolume) runner(t *testing.T) fixturegit.Runner {
 	return fixturegit.Isolated(t, t.TempDir())
 }
 
-func (v *issueVolume) withRemote(t *testing.T, defaultBranch string) *issueVolume {
-	t.Helper()
-	dir := t.TempDir()
-	remote := filepath.Join(dir, "remote.git")
-	seed := filepath.Join(dir, "seed")
+type issueRemoteTemplateKey struct {
+	defaultBranch string
+	realJJ        string
+}
+
+var issueRemoteTemplates struct {
+	sync.Mutex
+	remotes map[issueRemoteTemplateKey]string
+}
+
+func issueRemoteTemplate(defaultBranch, realJJ string) (string, error) {
+	issueRemoteTemplates.Lock()
+	defer issueRemoteTemplates.Unlock()
+	key := issueRemoteTemplateKey{defaultBranch: defaultBranch, realJJ: realJJ}
+	if remote, ok := issueRemoteTemplates.remotes[key]; ok {
+		return remote, nil
+	}
+	if legionFixtureDir == "" {
+		return "", fmt.Errorf("TestMain made no directory for the workspace-init remote templates")
+	}
+	remote, err := makeIssueRemoteTemplate(defaultBranch, realJJ)
+	if err != nil {
+		return "", err
+	}
+	if issueRemoteTemplates.remotes == nil {
+		issueRemoteTemplates.remotes = make(map[issueRemoteTemplateKey]string)
+	}
+	issueRemoteTemplates.remotes[key] = remote
+	return remote, nil
+}
+
+func makeIssueRemoteTemplate(defaultBranch, realJJ string) (string, error) {
+	root, err := os.MkdirTemp(legionFixtureDir, "workspace-init-remote-")
+	if err != nil {
+		return "", err
+	}
+	complete := false
+	defer func() {
+		if !complete {
+			_ = os.RemoveAll(root)
+		}
+	}()
+	run := func(argv []string) error {
+		home, err := os.MkdirTemp(root, "home-")
+		if err != nil {
+			return err
+		}
+		ctx, cancel, err := standInContext()
+		if err != nil {
+			return err
+		}
+		defer cancel()
+		if _, bounded := ctx.Deadline(); !bounded {
+			var cancelBound context.CancelFunc
+			ctx, cancelBound = context.WithTimeout(ctx, testwait.DefaultSpan)
+			defer cancelBound()
+		}
+		command := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		command.Dir, command.Env = root, fixtureenv.Isolated(home)
+		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
+		command.WaitDelay = time.Second
+		output, err := command.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("workspace-init remote template: %s in %s: %w\n%s", strings.Join(argv, " "), root, err, output)
+		}
+		return nil
+	}
+	remote, seed := filepath.Join(root, "remote.git"), filepath.Join(root, "seed")
 	for _, argv := range [][]string{
 		fixturegit.InitBare(remote, defaultBranch),
-		append([]string{v.realJJ}, fixturegit.JJInit(seed, true)[1:]...),
-		{v.realJJ, "describe", "-m", "seed", "-R", seed},
-		{v.realJJ, "bookmark", "set", defaultBranch, "-r", "@", "-R", seed},
-		{v.realJJ, "git", "remote", "add", "origin", remote, "-R", seed},
-		{v.realJJ, "git", "push", "--remote", "origin", "--bookmark", defaultBranch, "-R", seed},
+		append([]string{realJJ}, fixturegit.JJInit(seed, true)[1:]...),
+		{realJJ, "describe", "-m", "seed", "-R", seed},
+		{realJJ, "bookmark", "set", defaultBranch, "-r", "@", "-R", seed},
+		{realJJ, "git", "remote", "add", "origin", remote, "-R", seed},
+		{realJJ, "git", "push", "--remote", "origin", "--bookmark", defaultBranch, "-R", seed},
 	} {
-		v.runner(t).Run(dir, argv...)
+		if err := run(argv); err != nil {
+			return "", err
+		}
 	}
+	complete = true
+	return remote, nil
+}
+
+func (v *issueVolume) withRemote(t *testing.T, defaultBranch string) *issueVolume {
+	t.Helper()
+	template, err := issueRemoteTemplate(defaultBranch, v.realJJ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	fixturegit.CopyTree(t, template, remote)
 	v.env["WINIT_REMOTE"] = remote
 	v.defaultBranch = defaultBranch
 	return v

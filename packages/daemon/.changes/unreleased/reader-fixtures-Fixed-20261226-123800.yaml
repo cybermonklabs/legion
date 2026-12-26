@@ -3,8 +3,9 @@ body: |-
   Reader verification fixtures use the current claim-write and receiving-session wait contracts,
   and recognize migration rollback tables without requiring runtime write fences on them.
   Role-push fixtures reuse an immutable Git seed while keeping each origin, clone and JJ state
-  private. Live model stand-ins distinguish composed role prompts from deep-worker prompts,
-  and controller sandbox fixtures use the existing short keeper cadence.
+  private. Workspace-init fixtures copy binary-owned bare templates keyed by branch and JJ path.
+  Live model stand-ins distinguish composed role prompts from deep-worker prompts, and controller
+  sandbox fixtures use the existing short keeper cadence.
 time: 2026-12-26T12:38:00Z
 custom:
     Issue: pr9239
