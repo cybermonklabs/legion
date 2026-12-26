@@ -48,6 +48,11 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import {
+  diagnoseInboxReview,
+  inboxReviewDiagnostic,
+  recordInboxReview,
+} from "./inbox-review-diagnostic";
 import { answerTo, pendingWrites, runClockUntil } from "./keyed-writes";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
@@ -425,53 +430,70 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
     // SLOW(>=2s): seed an approval, open it in its pane and wait for the real review and redraw.
     test(`Request changes on an approval at ${width} px ${items} hands the focus on once its review lands`, async ({
       page,
-    }) => {
-      await page.setViewportSize({ height: 900, width });
-      await seedProject();
-      const next = another ? await seedAsk("Replay mirror", "Which mirror?") : undefined;
-      const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
-      const artifact = issue.primary_artifact_id;
-      const { ask } = withOpenedAsk(await requestApproval(artifact, {}, asSession()));
-      await page.goto("/");
-      const head = await askControls(page, ask.id);
-      await head.getByRole("button", { exact: true, name: "Request changes" }).press("Enter");
-      const dialog = page.getByRole("dialog", { name: "Request changes" });
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole("textbox").fill("Name the rollback step.");
-      const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
-      const read =
-        width === 1024 && !another
-          ? await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/)
-          : undefined;
+    }, testInfo) => {
+      const diagnostic =
+        inboxReviewDiagnostic === undefined ? undefined : await recordInboxReview(page, testInfo);
       try {
-        await pressAndRelease(submit, "POST", new RegExp(`/api/v1/artifacts/${artifact}/reviews$`));
-        if (read === undefined) {
-          await expectInboxLanding(page, ask.id, next?.ask.id, width, dialog);
-        } else {
-          await expect.poll(read.count).toBeGreaterThan(0);
-          await expect(dialog).toHaveCount(0);
-          await expect(readingView(page)).toHaveCount(0);
-          await expect(
-            inboxRow(page, ask.id),
-            "the held read still lists the reviewed ask"
-          ).toHaveCount(1);
-          const inbox = page.getByRole("region", { exact: true, name: "Inbox" });
-          await expect(
-            inbox,
-            "focus is already on Inbox before its empty read answers"
-          ).toBeFocused();
-          const retainedInbox = await captureControl(inbox, "Inbox before the read answers");
-          await read.release();
-          await expect(inboxRow(page, ask.id)).toHaveCount(0);
-          await expect(paneScroller(page)).toHaveCount(0);
-          await afterPress(page);
-          await expectFocus(retainedInbox, {
-            expected: "the same outer Inbox node",
-            message: "the empty read preserves focus that was not lost",
-          });
+        await page.setViewportSize({ height: 900, width });
+        await seedProject();
+        const next = another ? await seedAsk("Replay mirror", "Which mirror?") : undefined;
+        const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+        const artifact = issue.primary_artifact_id;
+        const { ask } = withOpenedAsk(await requestApproval(artifact, {}, asSession()));
+        await page.goto("/");
+        const head = await askControls(page, ask.id);
+        await head.getByRole("button", { exact: true, name: "Request changes" }).press("Enter");
+        const dialog = page.getByRole("dialog", { name: "Request changes" });
+        await expect(dialog).toBeVisible();
+        await dialog.getByRole("textbox").fill("Name the rollback step.");
+        if (diagnostic !== undefined && inboxReviewDiagnostic !== "natural") {
+          await diagnoseInboxReview(
+            page,
+            artifact,
+            ask.id,
+            next?.ask.id,
+            diagnostic,
+            () => expectInboxLanding(page, ask.id, next?.ask.id, width, dialog)
+          );
+          return;
+        }
+        const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
+        const read =
+          width === 1024 && !another
+            ? await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/)
+            : undefined;
+        try {
+          await pressAndRelease(submit, "POST", new RegExp(`/api/v1/artifacts/${artifact}/reviews$`));
+          if (read === undefined) {
+            await expectInboxLanding(page, ask.id, next?.ask.id, width, dialog);
+          } else {
+            await expect.poll(read.count).toBeGreaterThan(0);
+            await expect(dialog).toHaveCount(0);
+            await expect(readingView(page)).toHaveCount(0);
+            await expect(
+              inboxRow(page, ask.id),
+              "the held read still lists the reviewed ask"
+            ).toHaveCount(1);
+            const inbox = page.getByRole("region", { exact: true, name: "Inbox" });
+            await expect(
+              inbox,
+              "focus is already on Inbox before its empty read answers"
+            ).toBeFocused();
+            const retainedInbox = await captureControl(inbox, "Inbox before the read answers");
+            await read.release();
+            await expect(inboxRow(page, ask.id)).toHaveCount(0);
+            await expect(paneScroller(page)).toHaveCount(0);
+            await afterPress(page);
+            await expectFocus(retainedInbox, {
+              expected: "the same outer Inbox node",
+              message: "the empty read preserves focus that was not lost",
+            });
+          }
+        } finally {
+          await read?.release();
         }
       } finally {
-        await read?.release();
+        await diagnostic?.attach();
       }
     });
   }

@@ -27,6 +27,7 @@ import {
   useFocusPlace,
   type WritePress,
 } from "../../components/focus-place";
+import { noteInboxReview } from "../../components/inbox-review-diagnostic";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { closestMatching } from "../shell/roving";
 import { askMovedTo, changedAskOf } from "./answer-changes";
@@ -273,12 +274,37 @@ export function useInboxHandOff({
       place.kind === "pane" ? focusNoScroll(target) : landFirstInSight([target]) !== null;
     if (madeStop && !landed) target.removeAttribute("tabindex");
     if (landed) keepFocusThroughRedraw(press, target);
+    noteInboxReview("item-loss-destination", {
+      place,
+      target,
+      landed,
+      active: document.activeElement,
+    });
     return landed;
   };
-  useFocusLossOwner(inboxRef, readItemLoss);
+  const readNotedItemLoss = () => {
+    const before = itemPlace.current;
+    noteInboxReview("item-loss-before", {
+      place: before,
+      connected: before?.element.isConnected,
+      selected: paneSelection.id,
+      paneId: paneSelection.paneId,
+      active: document.activeElement,
+    });
+    const claimed = readItemLoss();
+    noteInboxReview("item-loss-after", {
+      claimed,
+      place: itemPlace.current,
+      selected: paneSelection.id,
+      paneId: paneSelection.paneId,
+      active: document.activeElement,
+    });
+    return claimed;
+  };
+  useFocusLossOwner(inboxRef, readNotedItemLoss);
 
   useLayoutEffect(() => {
-    readItemLoss();
+    readNotedItemLoss();
   });
 
   useLayoutEffect(() => {

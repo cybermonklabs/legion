@@ -283,6 +283,7 @@ import { useInboxHandOff } from "./useInboxHandOff";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
+import { noteInboxReview } from "../../components/inbox-review-diagnostic";
 
 /** One of the **Filter** panel's controls that opens a popover of its own: one of the four
  *  filter fields, the assignee control beside them, or Done's **Answered by**. */
@@ -1887,10 +1888,12 @@ function InboxBody({
       failed: (id) => {
         if (reviewedHere.current.get(id) !== "out") return;
         reviewedHere.current.delete(id);
+        noteInboxReview("review-failed", { id });
         setReleased((count) => count + 1);
       },
       sent: (id) => {
         reviewedHere.current.set(id, "out");
+        noteInboxReview("review-sent", { id });
       },
     }),
     []
@@ -2416,6 +2419,12 @@ function InboxBody({
     // A review from the column's head lands here too, and its row stays named until the read
     // after it drops the row (`reviewedHere`).
     if (reviewedHere.current.get(id) === "out") reviewedHere.current.set(id, "landed");
+    noteInboxReview("review-answer-recorded", {
+      id,
+      review: reviewedHere.current.get(id),
+      selected: paneSelection.id,
+      paneId: paneSelection.paneId,
+    });
     if (keysOnShownRow && paneSelection.selectedNow.current === id) {
       paneSelection.select(paneSelection.nextAfterSelected());
     }
@@ -2453,6 +2462,23 @@ function InboxBody({
     rows,
     readerTook,
   });
+  useLayoutEffect(() => {
+    noteInboxReview("inbox-commit", {
+      selected: paneSelection.id,
+      paneId: paneSelection.paneId,
+      reviews: [...reviewedHere.current],
+      rows: rows().map((row) => row.dataset.inboxRow),
+      pane: paneRef.current,
+      list: listScroller.current,
+      active: document.activeElement,
+    });
+  });
+  useEffect(() => {
+    const render = () => setReleased((count) => count + 1);
+    if (window.__inboxReviewDiagnostic === undefined) return;
+    window.addEventListener("inbox-review-render", render);
+    return () => window.removeEventListener("inbox-review-render", render);
+  }, []);
   const dismissDrawn = useRef(dismissThread);
   useLayoutEffect(() => {
     dismissDrawn.current = dismissThread;
@@ -2916,6 +2942,13 @@ function InboxBody({
   // (`components/focus-place.ts`'s doc has the rule).
   useLayoutEffect(() => {
     const noted = paneFocus.current;
+    noteInboxReview("pane-loss-before", {
+      noted,
+      connected: noted?.element.isConnected,
+      selected: paneSelection.id,
+      paneId: paneSelection.paneId,
+      active: document.activeElement,
+    });
     if (noted === null) return;
     const question = noted.question;
     if (noted.element.isConnected) {
@@ -2930,12 +2963,19 @@ function InboxBody({
       taken: question !== undefined && readerTook(question),
     };
     const stop = lostFocusStop();
+    noteInboxReview("pane-loss-stop", { noted, stop, active: document.activeElement });
     if (stop === undefined) return;
     paneFocus.current = null;
     const ownLeave = noted.leave.own;
     const taken = noted.leave.taken || (question !== undefined && readerTook(question));
     if (stop === null) {
       focusEmptyList(listScroller.current, ownLeave || taken);
+      noteInboxReview("pane-loss-empty-list", {
+        list: listScroller.current,
+        ownLeave,
+        taken,
+        active: document.activeElement,
+      });
       return;
     }
     const step = readerStep.current;
@@ -4977,7 +5017,11 @@ function InboxBody({
     return (
       <>
         {headerLineOf(mode === "reading" && emptySubject !== undefined)}
-        {page(empty, emptySubject, credentialElementTiming)}
+        {page(
+          <IndependentReadTogether>{empty}</IndependentReadTogether>,
+          emptySubject,
+          credentialElementTiming
+        )}
         {failureOnly && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
