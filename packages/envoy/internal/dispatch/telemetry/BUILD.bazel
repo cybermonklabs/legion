@@ -601,7 +601,10 @@ _PART_CASE_CAPS = {
             "telemetry_containers_deliveries_parsed_test",
             "telemetry_containers_tree_facts_test",
             "telemetry_containers_tree_facts_cache_test",
-        ] else []),
+        ] else []) + ([
+            "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",
+            "//packages/contracts:fixtures/dispatch-events/step-recorded.json",
+        ] if name == "telemetry_containers_private_records_test" else []),
         deadline = budget[1],
         env = {"TELEMETRY_GITHUB_USE_REQUIRE_SEED": "1"} if github_use_volume else {},
         package_test_files = not github_use_volume,
