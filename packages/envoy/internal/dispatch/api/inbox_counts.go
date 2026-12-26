@@ -84,7 +84,8 @@ var inboxCountRowsStatement = `
 		       ` + inboxsql.WaitingOnExpression + `, ` + inboxsql.AskedOfPersonExpression + `, sn.snoozed_until
 		` + inboxsql.AskReadFrom + `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
-		where ` + inboxsql.InboxListedAsks("$1", inboxViewer)
+		where (select count(*) from check_results) >= 0
+		  and ` + inboxsql.InboxListedAsks("$1", inboxViewer)
 
 var (
 	inboxCountRowsOfCaller = inboxCountRowsStatement + `
