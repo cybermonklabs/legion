@@ -109,9 +109,9 @@ func RefusePublication(err error, end End) error {
 
 type publicationCheckKey struct{}
 
-// WithPublicationCheck installs a final authority check before the publication commits.
-func WithPublicationCheck(ctx context.Context, check func(context.Context, pgx.Tx) error) context.Context {
-	return context.WithValue(ctx, publicationCheckKey{}, check)
+// WithPublicationCheck prepares a final authority check under the lease before writes can change the run.
+func WithPublicationCheck(ctx context.Context, prepare func(context.Context, pgx.Tx) (func(context.Context, pgx.Tx) error, error)) context.Context {
+	return context.WithValue(ctx, publicationCheckKey{}, prepare)
 }
 
 // WithLeasedPublication guards a worker operation with its current lease and settles authoritative refusals.
@@ -132,8 +132,14 @@ func withPublicationLocked(ctx context.Context, tx pgx.Tx, id string, publish fu
 	if err != nil {
 		return err
 	}
-	err = publish(writes)
-	if check, ok := ctx.Value(publicationCheckKey{}).(func(context.Context, pgx.Tx) error); err == nil && ok {
+	var check func(context.Context, pgx.Tx) error
+	if prepare, ok := ctx.Value(publicationCheckKey{}).(func(context.Context, pgx.Tx) (func(context.Context, pgx.Tx) error, error)); ok {
+		check, err = prepare(ctx, writes)
+	}
+	if err == nil {
+		err = publish(writes)
+	}
+	if err == nil && check != nil {
 		err = check(ctx, writes)
 	}
 	if err != nil {

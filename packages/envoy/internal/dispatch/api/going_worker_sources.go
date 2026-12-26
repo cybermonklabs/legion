@@ -66,6 +66,27 @@ func goingRosterSources(body []byte) ([]string, error) {
 	return paths, nil
 }
 
+func goingIssueRelationshipSources(body []byte) ([]string, error) {
+	var issue struct {
+		Parent       string   `json:"parent"`
+		PriorityFrom string   `json:"priority_from"`
+		BlockedBy    []string `json:"blocked_by"`
+		Needs        []string `json:"needs"`
+	}
+	if err := json.Unmarshal(body, &issue); err != nil {
+		return nil, err
+	}
+	keys := append(issue.BlockedBy, issue.Needs...)
+	keys = append(keys, issue.Parent, issue.PriorityFrom)
+	var paths []string
+	for _, key := range keys {
+		if text.IsIssueKey(key) {
+			paths = append(paths, "/api/v2/issues/"+url.PathEscape(key))
+		}
+	}
+	return paths, nil
+}
+
 func goingPlanSources(plan *goingplan.Plan) ([]string, error) {
 	paths := make([]string, 0, len(plan.Rows))
 	for _, row := range plan.Rows {

@@ -82,6 +82,9 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		return agentwire.CallAnswer{}, refusal
 	}
 	if _, lost := a.authorizeWorker(ctx, request); lost != nil {
+		if a.private != nil && refusal != nil && refusal.Code == agentwire.CodeGrantEnded && lost.Code == agentwire.CodeStaleLease {
+			return agentwire.CallAnswer{}, refusal
+		}
 		return agentwire.CallAnswer{}, lost
 	}
 	if refusal != nil {
@@ -240,18 +243,26 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 		if err != nil {
 			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
-		if a.private != nil && answer.Status == http.StatusOK {
+	}
+	if a.private != nil && answer.Status == http.StatusOK {
+		if request.Tool == agentwire.ReadRoster || route.issue != "" {
 			if answer.Cut {
 				answer.Body = nil
 				return answer, nil
 			}
-			paths, err = goingRosterSources(answer.Body)
+			var projected []string
+			var err error
+			if request.Tool == agentwire.ReadRoster {
+				projected, err = goingRosterSources(answer.Body)
+				paths = nil
+			} else {
+				projected, err = goingIssueRelationshipSources(answer.Body)
+			}
 			if err != nil {
 				return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 			}
+			paths = append(paths, projected...)
 		}
-	}
-	if a.private != nil && answer.Status == http.StatusOK {
 		err := goingrun.WithLeasedPublication(a.publicationContext(ctx, request.Run), a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) error {
 			current, refusal := a.authorizeCallOn(ctx, tx, request, true)
 			if refusal != nil {
