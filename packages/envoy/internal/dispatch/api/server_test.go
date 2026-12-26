@@ -425,8 +425,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		NoCompactionQueue:  options.noCompactionQueue,
-		SafeDeleteHooks:    safeDeleteHooks, TestHooks: options.documentTestHooks,
+		NoCompactionQueue: options.noCompactionQueue,
+		SafeDeleteHooks:   safeDeleteHooks, TestHooks: options.documentTestHooks,
 		DocumentDeleteFile: options.documentDeleteFile,
 	})
 	atEnd(func() {
