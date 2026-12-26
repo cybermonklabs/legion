@@ -79,6 +79,7 @@ const (
 	KindHoldReleased     Kind = "hold_released"
 	KindProcessesEnded   Kind = "processes_ended"
 	KindProcessesLost    Kind = "processes_lost"
+	KindCgroupRetired    Kind = "cgroup_retired"
 	KindEvidenceAsked    Kind = "evidence_asked"
 	KindCallsFenced      Kind = "calls_fenced"
 	KindMigrated         Kind = "migrated"
@@ -94,7 +95,7 @@ func (k Kind) Valid() bool {
 		KindCancelRequested, KindCompactRequested, KindWorkspaceSet, KindCancelApplied,
 		KindCompactionFailed, KindTurnEnded, KindCheckpoint, KindDocRevision, KindOutputChunk,
 		KindStopRequested, KindStopChildren, KindStopComplete, KindChildStopped, KindHoldSet,
-		KindHoldReleased, KindProcessesEnded, KindProcessesLost, KindEvidenceAsked, KindCallsFenced, KindMigrated:
+		KindHoldReleased, KindProcessesEnded, KindProcessesLost, KindCgroupRetired, KindEvidenceAsked, KindCallsFenced, KindMigrated:
 		return true
 	}
 	return false

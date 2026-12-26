@@ -74,14 +74,18 @@ const ReplayFromCheckpoint = "from-checkpoint"
 
 // The methods and the notification.
 const (
-	MethodSubmit       = "_" + Namespace + "/submit"
-	MethodState        = "_" + Namespace + "/state"
-	MethodCompact      = "_" + Namespace + "/compact"
-	MethodHistory      = "_" + Namespace + "/history"
-	MethodStop         = "_" + Namespace + "/stop"
-	MethodStopComplete = "_" + Namespace + "/stop_complete"
-	MethodWorkspace    = "_" + Namespace + "/workspace"
-	MethodTurnEnded    = "_" + Namespace + "/turn_ended"
+	MethodSubmit           = "_" + Namespace + "/submit"
+	MethodState            = "_" + Namespace + "/state"
+	MethodCompact          = "_" + Namespace + "/compact"
+	MethodHistory          = "_" + Namespace + "/history"
+	MethodStop             = "_" + Namespace + "/stop"
+	MethodStopComplete     = "_" + Namespace + "/stop_complete"
+	MethodWorkspace        = "_" + Namespace + "/workspace"
+	MethodTurnEnded        = "_" + Namespace + "/turn_ended"
+	MethodVerifyPodDeleted = "_" + Namespace + "/verify_pod_deleted"
+	MethodRetireDirectory  = "_" + Namespace + "/retire_directory"
+	MethodRetirements      = "_" + Namespace + "/retirements"
+	MethodFinishRetire     = "_" + Namespace + "/finish_retire"
 )
 
 // MethodSteering is the steering convention of Claude Code's ACP adapter, Nori and Martty: a
@@ -120,7 +124,7 @@ func Extensions() ExtensionSet {
 		NewSession:    []string{KeyAgent, KeyAgentDefinition, KeyWorkspace, KeyTools, KeyDeliveryID},
 		LoadSession:   []string{KeyAfterSeq},
 		Update:        []string{KeySeq, KeyDelta, KeyTurn, KeyStep, KeyDeliveryID, KeySource, KeyCheckpoint},
-		Methods:       []string{MethodSubmit, MethodState, MethodCompact, MethodHistory, MethodStop, MethodWorkspace, MethodSteering},
+		Methods:       []string{MethodSubmit, MethodState, MethodCompact, MethodHistory, MethodStop, MethodWorkspace, MethodSteering, MethodVerifyPodDeleted, MethodRetireDirectory, MethodRetirements, MethodFinishRetire},
 		Notifications: []string{MethodTurnEnded, MethodStopComplete},
 	}
 }
@@ -291,6 +295,7 @@ type StateResult struct {
 	SessionID        string            `json:"sessionId"`
 	Owner            string            `json:"owner"`
 	Activity         string            `json:"activity"`
+	Waiting          int               `json:"waiting"`
 	Stopping         []PendingStop     `json:"stopping"`
 	HeldBy           []string          `json:"heldBy"`
 	WaitingFor       WaitingFor        `json:"waitingFor"`
@@ -424,6 +429,30 @@ type StopComplete struct {
 	RequestSeq       int64   `json:"requestSeq"`
 	DeliveryID       string  `json:"deliveryId"`
 	SettledInputSeqs []int64 `json:"settledInputSeqs"`
+}
+
+type VerifyPodDeletedParams struct {
+	ExecutorID  string `json:"executorId"`
+	Incarnation string `json:"incarnation"`
+}
+
+type VerifyPodDeletedResult struct {
+	Outcome  string `json:"outcome"`
+	Evidence string `json:"evidence"`
+	Reason   string `json:"reason"`
+}
+
+type RetireDirectoryParams struct {
+	Directory string `json:"directory"`
+}
+
+type RetireDirectoryResult struct {
+	RetirementID int64 `json:"retirementId"`
+}
+
+type FinishRetireParams struct {
+	RetirementID int64 `json:"retirementId"`
+	Removed      bool  `json:"removed"`
 }
 
 // WorkspaceParams is MethodWorkspace's request: the session's workspace from now on, nil for none

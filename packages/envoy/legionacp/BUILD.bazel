@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "legionacp",
@@ -6,4 +6,10 @@ go_library(
     importpath = "github.com/sjawhar/envoy/legionacp",
     visibility = ["//visibility:public"],
     deps = ["@com_github_coder_acp_go_sdk//:acp-go-sdk"],
+)
+
+go_test(
+    name = "legionacp_test",
+    srcs = ["stop_test.go"],
+    embed = [":legionacp"],
 )

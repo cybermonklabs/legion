@@ -11,12 +11,13 @@ import (
 // Input is the body of KindInput. DeliveryID is unique within a session: the log keeps the first
 // input of each and answers a repeat with that input's seq.
 type Input struct {
-	DeliveryID string `json:"delivery_id"`
-	Source     Source `json:"source"`
-	Wake       bool   `json:"wake"`
-	Items      []Item `json:"items"`
-	SourceCall string `json:"source_call,omitempty"`
-	SettledBy  int64  `json:"settled_by,omitempty"`
+	DeliveryID    string `json:"delivery_id"`
+	Source        Source `json:"source"`
+	Wake          bool   `json:"wake"`
+	Items         []Item `json:"items"`
+	SourceCall    string `json:"source_call,omitempty"`
+	SettledBy     int64  `json:"settled_by,omitempty"`
+	ReceivedAfter *int64 `json:"received_after,omitempty"`
 }
 
 // Source is where an input came from.
@@ -109,15 +110,15 @@ const (
 // ToolStarted records a start before the tool runs. Executor authors must name their live
 // registration and the claimed workspace; a driver starting a compiled tool only names the call.
 type ToolStarted struct {
-	CallID              string    `json:"call_id"`
-	ExecutorID          string    `json:"executor_id"`
-	PID                 int       `json:"pid"`
-	PGID                int       `json:"pgid"`
-	WorkspaceDir        string    `json:"workspace_dir,omitempty"`
-	ExecutorIncarnation string    `json:"executor_incarnation,omitempty"`
-	Incarnation         uuid.UUID `json:"incarnation"`
-	Generation          int64     `json:"generation"`
-	Namespace           bool      `json:"namespace,omitempty"`
+	CallID              string `json:"call_id"`
+	ExecutorID          string `json:"executor_id"`
+	PID                 int    `json:"pid"`
+	PGID                int    `json:"pgid"`
+	WorkspaceDir        string `json:"workspace_dir,omitempty"`
+	ExecutorIncarnation string `json:"executor_incarnation,omitempty"`
+	CgroupID            uint64 `json:"cgroup_id,omitempty"`
+	Generation          int64  `json:"generation"`
+	Namespace           bool   `json:"namespace,omitempty"`
 }
 
 // ToolResult is the body of KindToolResult. OutputRef names the output chunks [From, To) that
@@ -249,14 +250,24 @@ type HoldReleased struct {
 
 type ProcessesEnded struct {
 	Incarnation
-	Generation int64 `json:"generation"`
-	Cutoff     int64 `json:"cutoff"`
+	Generation int64  `json:"generation"`
+	Cutoff     int64  `json:"cutoff"`
+	Scope      string `json:"scope,omitempty"`
+	CgroupID   uint64 `json:"cgroup_id,omitempty"`
+	RequestSeq int64  `json:"request_seq,omitempty"`
 }
 
 type ProcessesLost struct {
 	Incarnation
 	Generation int64  `json:"generation"`
 	Reason     string `json:"reason"`
+}
+
+type CgroupRetired struct {
+	Incarnation
+	CgroupID   uint64 `json:"cgroup_id"`
+	RequestSeq int64  `json:"request_seq"`
+	Cutoff     int64  `json:"cutoff"`
 }
 
 type EvidenceAsked struct {

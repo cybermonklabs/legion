@@ -1,6 +1,7 @@
 package event
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
@@ -26,7 +27,7 @@ func TestStopKinds(t *testing.T) {
 	for _, kind := range []Kind{
 		KindStopRequested, KindStopChildren, KindStopComplete, KindChildStopped,
 		KindHoldSet, KindHoldReleased, KindProcessesEnded, KindProcessesLost,
-		KindEvidenceAsked, KindCallsFenced, KindMigrated,
+		KindEvidenceAsked, KindCallsFenced, KindCgroupRetired, KindMigrated,
 	} {
 		if !kind.Valid() {
 			t.Errorf("new kind %q is not valid", kind)
@@ -39,5 +40,71 @@ func TestStopKinds(t *testing.T) {
 	}
 	if TurnCode("closed").Valid() {
 		t.Error("closed is not a valid turn code")
+	}
+}
+
+func TestInputReceivedAfterRoundTrip(t *testing.T) {
+	t.Parallel()
+	zero, positive := int64(0), int64(41)
+	for _, tc := range []struct {
+		name    string
+		value   *int64
+		present bool
+	}{
+		{"absent", nil, false},
+		{"zero", &zero, true},
+		{"positive", &positive, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := Encode(Input{ReceivedAfter: tc.value})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := fields["received_after"]; ok != tc.present {
+				t.Fatalf("received_after present = %v, want %v: %s", ok, tc.present, body)
+			}
+			got, err := Decode[Input](body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got.ReceivedAfter == nil) != (tc.value == nil) ||
+				(tc.value != nil && *got.ReceivedAfter != *tc.value) {
+				t.Fatalf("ReceivedAfter = %v, want %v", got.ReceivedAfter, tc.value)
+			}
+		})
+	}
+}
+
+func TestCgroupEvidenceRoundTrip(t *testing.T) {
+	t.Parallel()
+	inc := Incarnation{ExecutorID: "executor-1", Incarnation: uuid.MustParse("ad9c02f8-a43b-498d-a35c-7099065e3cad")}
+	want := ProcessesEnded{Incarnation: inc, Generation: 2, Cutoff: 5, Scope: "session_cgroup", CgroupID: 99, RequestSeq: 7}
+	body, err := Encode(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode[ProcessesEnded](body)
+	if err != nil || got != want {
+		t.Fatalf("process evidence = %+v, %v; want %+v", got, err, want)
+	}
+	retired := CgroupRetired{Incarnation: inc, CgroupID: 99, RequestSeq: 7, Cutoff: 5}
+	body, err = Encode(retired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Decode[CgroupRetired](body); err != nil || got != retired {
+		t.Fatalf("retirement = %+v, %v; want %+v", got, err, retired)
+	}
+	start := ToolStarted{ExecutorIncarnation: inc.Incarnation.String(), Generation: 2, CgroupID: 99}
+	body, err = Encode(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Decode[ToolStarted](body); err != nil || got.ExecutorIncarnation != start.ExecutorIncarnation || got.Generation != start.Generation || got.CgroupID != start.CgroupID {
+		t.Fatalf("tool start = %+v, %v; want %+v", got, err, start)
 	}
 }
