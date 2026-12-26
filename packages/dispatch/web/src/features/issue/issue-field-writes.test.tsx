@@ -4195,3 +4195,139 @@ test("the saved look of a page holding both issue reads comes from the shape the
   ).toEqual(cachedLook(whole, pick));
   expect(cachedLook(both, pick)).not.toEqual(cachedLook(narrow, pick));
 });
+
+// Task 29's proof: the page's three reads of one issue start in a fixed order, finish in each of
+// the six orders, and a refused pick puts back the answer the issue is newest at while the
+// recovery read is still open. A single-key stale read is the seventh case: an answer the cache
+// rejects as older must not become the answer the refusal puts back.
+const WHOLE_KEY = ["issue", issue.key, "full"] as const;
+const OLDEST = "2026-09-09T00:00:00Z";
+const NEWEST = "2026-09-09T00:05:00Z";
+
+function landingAnswers() {
+  return {
+    inbox: [
+      {
+        ...inboxRow,
+        issue: { assignee: issue.assignee, key: issue.key, title: issue.title },
+        priority: 2 as IssuePriority,
+      },
+    ] as InboxRow[],
+    narrow: { ...details, priority: 3 as IssuePriority, updated_at: OLDEST },
+    whole: { ...details, priority: 0 as IssuePriority, updated_at: NEWEST },
+  };
+}
+
+async function refusePick(client: DispatchQueryClient, refusal: { reject: (e: Error) => void }) {
+  await act(async () => {
+    void writesOf(client)
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: "CORE-1 set to P1",
+        presentation: "indicator",
+        request: issuePatchRequest(issue.key, { priority: 1 }),
+        target: `issue:${issue.key}`,
+      })
+      .catch(() => undefined);
+  });
+  await act(async () => {
+    refusal.reject(closed());
+  });
+}
+
+for (const order of [
+  ["whole", "inbox", "narrow"],
+  ["whole", "narrow", "inbox"],
+  ["narrow", "whole", "inbox"],
+  ["narrow", "inbox", "whole"],
+  ["inbox", "whole", "narrow"],
+  ["inbox", "narrow", "whole"],
+] as const) {
+  test(`a refused pick keeps the newest answer when the reads finish ${order.join(", ")}`, async () => {
+    const refusal = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockImplementationOnce(() => refusal.promise);
+    const client = signedInHolding();
+    const answers = landingAnswers();
+    const gates = {
+      inbox: Promise.withResolvers<void>(),
+      narrow: Promise.withResolvers<void>(),
+      whole: Promise.withResolvers<void>(),
+    };
+    // The reads START in one order, always, and only their FINISH order varies.
+    const started = [
+      client.fetchQuery({
+        queryFn: async () => {
+          await gates.whole.promise;
+          return answers.whole;
+        },
+        queryKey: WHOLE_KEY,
+      }),
+      client.fetchQuery({
+        queryFn: async () => {
+          await gates.inbox.promise;
+          return answers.inbox;
+        },
+        queryKey: inboxKey,
+      }),
+      client.fetchQuery({
+        queryFn: async () => {
+          await gates.narrow.promise;
+          return answers.narrow;
+        },
+        queryKey: detailKey,
+      }),
+    ];
+    try {
+      for (const name of order) {
+        await act(async () => {
+          gates[name].resolve();
+          await tick(0);
+        });
+      }
+      await act(async () => {
+        await Promise.all(started);
+      });
+      expect(client.getQueryData<IssueDetails>(WHOLE_KEY)?.priority).toBe(0);
+
+      await refusePick(client, refusal);
+      await waitFor(() =>
+        expect(
+          client.getQueryData<IssueDetails>(WHOLE_KEY)?.priority,
+          "the refusal put back an answer the issue has moved past"
+        ).toBe(0)
+      );
+    } finally {
+      patchIssue.mockRestore();
+    }
+  });
+}
+
+test("a refused pick keeps the newest answer when one key answers with an older reply", async () => {
+  const refusal = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementationOnce(() => refusal.promise);
+  const client = signedInHolding();
+  const answers = landingAnswers();
+  await act(async () => {
+    await client.fetchQuery({ queryFn: async () => answers.whole, queryKey: WHOLE_KEY });
+  });
+  // The same key answers again with something the issue has moved past.
+  await act(async () => {
+    await client.fetchQuery({
+      queryFn: async () => ({ ...answers.narrow, updated_at: OLDEST }),
+      queryKey: WHOLE_KEY,
+      staleTime: 0,
+    });
+  });
+  try {
+    await refusePick(client, refusal);
+    await waitFor(() =>
+      expect(
+        client.getQueryData<IssueDetails>(WHOLE_KEY)?.priority,
+        "the refusal put back a reply the key had already moved past"
+      ).toBe(0)
+    );
+  } finally {
+    patchIssue.mockRestore();
+  }
+});
