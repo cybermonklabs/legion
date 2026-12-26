@@ -200,7 +200,8 @@ one_program() { # dir variant
 	local dir=$1 variant=$2 slug store fresh cgo ngo ntk i
 	slug=$(slug_of "$dir")
 	local flags
-	mapfile -t flags < <(variant_flags "$variant") || { say "SKIP $dir $variant: unknown variant"; return 1; }
+	mapfile -t flags < <(variant_flags "$variant")
+	((${#flags[@]} >= 3)) || { say "SKIP $dir $variant: unknown build variant"; return 1; }
 	cgo=${flags[0]}
 	ngo=${flags[1]}
 	local goflags=() tkflags=()
