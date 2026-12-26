@@ -51,10 +51,6 @@ func (p threadPosition) activity() string { return p.at.UTC().Format(threadActiv
 
 func (p threadPosition) cursor() string { return p.activity() + "," + p.id }
 
-func (p threadPosition) newerThan(other threadPosition) bool {
-	return p.at.After(other.at) || (p.at.Equal(other.at) && p.id > other.id)
-}
-
 func parseThreadPosition(raw string) (threadPosition, bool) {
 	at, id, _ := strings.Cut(raw, ",")
 	stamp, timeErr := time.Parse(threadActivityTime, at)
@@ -218,6 +214,27 @@ func threadAuthorMatches(actor string) string {
   when 'session' then %[1]s->>'id' = $2
   else false end)`, actor)
 }
+
+const commentThreadHasActivity = `
+ select exists (
+  select 1 from comments root
+  where root.issue_key = $1 and root.id = $2 and root.reply_to is null and root.ask_id is null
+   and root.created_at <= $3
+   and (root.created_at = $3 or exists (
+    select 1 from comments reply
+    where reply.issue_key = root.issue_key and reply.reply_to = root.id and reply.ask_id is null
+     and reply.created_at = $3
+   ))
+ )`
+
+const messageThreadHasActivity = `
+ with recursive entries as (
+  select id, created_at from messages
+  where issue_key = $1 and id = $2 and in_reply_to is null and created_at <= $3
+  union all
+  select m.id, m.created_at from entries e join messages m on m.in_reply_to = e.id
+ )
+ select exists (select 1 from entries where created_at = $3)`
 
 type commentThreadRow struct {
 	commentRead
@@ -441,13 +458,33 @@ var (
   order by picked.pos`
 )
 
+func askActivityTimestamp(text string) string {
+	return `regexp_replace(` + text + `, '(\.\d{6})\d+', '\1')::timestamptz`
+}
+
+var askThreadHasActivity = `
+ select exists (
+  select 1 from asks a
+  where a.issue_key = $1 and a.id = $2 and a.created_at <= $3
+   and ($3 in (a.created_at, ` + askActivityTimestamp(asks.NodeAnsweredAtTextOf("a")) + `,
+     ` + askActivityTimestamp(`(`+asks.NodeResolutionOf("a")+`)->>'at'`) + `)
+    or exists (select 1 from comments c where c.ask_id = a.id and c.created_at = $3)
+    or exists (
+     select 1 from events e
+     where e.issue_key = a.issue_key and e.payload->>'id' = a.id::text
+      and e.type in ('ask.answered', 'ask.resolved')
+      and $3 = ` + askActivityTimestamp(`case e.type when 'ask.answered' then e.payload->'answer'->>'at'
+       else e.payload->'resolution'->>'at' end`) + `
+    ))
+ )`
+
 func askThreadPageStatement(stateFilter string) string {
 	resolution := `(` + asks.NodeResolutionOf("a") + `)`
 	return `
  with threads as (
   select a.id, greatest(a.created_at, max(c.created_at),
-   regexp_replace(` + asks.NodeAnsweredAtTextOf("a") + `, '(\.\d{6})\d+', '\1')::timestamptz,
-   regexp_replace(` + resolution + `->>'at', '(\.\d{6})\d+', '\1')::timestamptz
+   ` + askActivityTimestamp(asks.NodeAnsweredAtTextOf("a")) + `,
+   ` + askActivityTimestamp(resolution+`->>'at'`) + `
   ) as last_activity_at, null::text as with_person
   from asks a left join comments c on c.ask_id = a.id
   where a.issue_key = $1` + stateFilter + `

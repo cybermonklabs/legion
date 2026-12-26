@@ -171,10 +171,7 @@ func TestAnApproveOnlyTokenKeepsBothDecisionAddressesAndNoOtherStates(t *testing
 		for _, state := range []string{"reopened", ""} {
 			response := rig.send(t, rig.approveOnly, http.MethodPut, row.route,
 				map[string]string{"state": state, "text_sha256": digest})
-			if !refusedAsApproveOnly(response) {
-				t.Errorf("PUT %s with state %q: got %d %s, want APPROVE_ONLY_TOKEN",
-					row.route, state, response.Code, response.Body)
-			}
+			requireRefused(t, response, http.StatusBadRequest, "STATE_INVALID")
 		}
 		response := rig.send(t, rig.approveOnly, http.MethodPut, row.route,
 			map[string]string{"state": "kept", "text_sha256": digest})

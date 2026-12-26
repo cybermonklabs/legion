@@ -87,6 +87,7 @@ type agentsRead struct {
 	total         int
 	limit, offset int
 	body          string
+	order         string
 }
 
 // readAgentsV2 reads GET /api/v2/agents with query as alice.
@@ -97,7 +98,11 @@ func readAgentsV2(t *testing.T, handler http.Handler, query string) agentsRead {
 		target += "?" + query
 	}
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	read := agentsRead{status: response.Code, body: response.Body.String()}
+	read := agentsRead{
+		status: response.Code,
+		body:   response.Body.String(),
+		order:  response.Header().Get("Dispatch-Agents-Order"),
+	}
 	if response.Code != http.StatusOK {
 		return read
 	}
@@ -152,6 +157,47 @@ func TestAgentsV2AnswersTheSessionsInTheOrderOfTheirSessionID(t *testing.T) {
 	requireAgents(t, "GET /api/v2/agents of two sessions of one heartbeat", readAgentsV2(t, tiedHandler, ""), 3, "s-a", "s-b", "s-c")
 	tied.join("s-0", 1)
 	requireAgents(t, "GET /api/v2/agents once a session of the oldest heartbeat joined", readAgentsV2(t, tiedHandler, ""), 4, "s-0", "s-a", "s-b", "s-c")
+}
+
+func TestAgentsV2MarksSessionIDOrderOnEveryPage(t *testing.T) {
+	t.Parallel()
+	_, handler := newAgentsListener(t, maps.Clone(agentsHeartbeats))
+	for _, row := range []struct {
+		query string
+		total int
+		ids   []string
+	}{
+		{"limit=2", 6, []string{"s-a", "s-b"}},
+		{"limit=2&offset=2", 6, []string{"s-c", "s-d"}},
+		{"limit=2&after=s-b&offset=0", 4, []string{"s-c", "s-d"}},
+		{"limit=2&after=s-e&offset=0", 1, []string{"s-f"}},
+		{"limit=2&after=s-f&offset=0", 0, nil},
+	} {
+		t.Run(row.query, func(t *testing.T) {
+			read := readAgentsV2(t, handler, row.query)
+			requireAgents(t, row.query, read, row.total, row.ids...)
+			if read.order != "session_id" {
+				t.Errorf("Dispatch-Agents-Order = %q, want session_id", read.order)
+			}
+		})
+	}
+	legacy := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+	if legacy.Code != http.StatusOK || legacy.Header().Get("Dispatch-Agents-Order") != "" {
+		t.Errorf("GET /api/v1/agents: status=%d headers=%v, want 200 without Dispatch-Agents-Order", legacy.Code, legacy.Header())
+	}
+}
+
+func TestOpenAPIV2DeclaresAgentSessionIDOrderHeader(t *testing.T) {
+	t.Parallel()
+	var document map[string]any
+	if err := json.Unmarshal(renderOpenAPI(t, apiV2), &document); err != nil {
+		t.Fatal(err)
+	}
+	schema := openAPIAt(document, "paths", "/api/v2/agents", "get", "responses", "200",
+		"headers", "Dispatch-Agents-Order", "schema")
+	if schema["type"] != "string" {
+		t.Errorf("GET /api/v2/agents OpenAPI header schema = %v, want type string", schema)
+	}
 }
 
 // after keeps the sessions whose id sorts after it, and total counts them: a page by limit and
@@ -288,6 +334,9 @@ func TestAReadOfTheAgentsByAfterReadsEachSessionThatStoodThroughItOnce(t *testin
 		answer := readAgentsV2(t, handler, query)
 		if answer.status != http.StatusOK {
 			t.Fatalf("page %d (%s): status=%d body=%s", page, query, answer.status, answer.body)
+		}
+		if answer.order != "session_id" {
+			t.Errorf("page %d (%s): Dispatch-Agents-Order = %q, want session_id", page, query, answer.order)
 		}
 		read = append(read, answer.ids...)
 		if len(answer.ids) < 2 {

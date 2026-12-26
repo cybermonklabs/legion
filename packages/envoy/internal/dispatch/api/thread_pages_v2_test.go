@@ -29,8 +29,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -510,6 +508,7 @@ func TestEachThreadRouteTakesEachFilterItsV1PageTakes(t *testing.T) {
 		if len(all) < 10 {
 			t.Fatalf("the fixture's %s page holds %d threads, want 10 or more", route.name, len(all))
 		}
+		requireThreads(t, "positions issued by v2", f.v2Page(t, route, "limit=100").refs(t), all)
 		replace := strings.NewReplacer("{pos}", all[4].position(), "{doc}", f.document)
 		for _, filter := range threadFilters[route.name] {
 			t.Run(route.name+" "+filter.v1, func(t *testing.T) {
@@ -618,6 +617,7 @@ func TestTheV2ThreadRoutesAnswerTheV1ActivityPagesThreads(t *testing.T) {
 			})
 
 			t.Run("after, and after with a before, under no filter and under one", func(t *testing.T) {
+				requireThreads(t, "positions issued by v2", f.v2Page(t, route, "limit=100").refs(t), all)
 				for _, set := range []threadsSet{sets[0], sets[3]} {
 					filtered := f.v1Walk(t, route, set.v1, 100, "")
 					for _, older := range []int{0, 3, 5, 8} {
@@ -744,7 +744,7 @@ func TestTheV2ThreadRoutesAnswerTheV1ActivityPagesThreads(t *testing.T) {
 // TestTheV2ThreadRouteTotalCountsTheSelectedThreads: total is the count of the threads the filters
 // and the position select, whatever limit and offset the page holds: under each filter, before each
 // thread and after each thread and between two, under a filter and a position together, with an
-// offset inside the selection and past its end, and with a before below every thread (an empty
+// offset inside the selection and past its end, and with a before at the oldest thread (an empty
 // page and total 0). limit and offset are the page's own, and an offset applies after the filters
 // and the position.
 func TestTheV2ThreadRouteTotalCountsTheSelectedThreads(t *testing.T) {
@@ -753,6 +753,7 @@ func TestTheV2ThreadRouteTotalCountsTheSelectedThreads(t *testing.T) {
 	for _, route := range threadsRoutes {
 		t.Run(route.name, func(t *testing.T) {
 			all := f.v1Walk(t, route, "", 100, "")
+			requireThreads(t, "positions issued by v2", f.v2Page(t, route, "limit=100").refs(t), all)
 			n := len(all)
 			sets := f.sets(route)
 			total := func(what, query string, want []threadRef, limit, offset int) {
@@ -798,13 +799,9 @@ func TestTheV2ThreadRouteTotalCountsTheSelectedThreads(t *testing.T) {
 			}
 			total("an offset past the end of a filter", sets[3].v2, f.v1Walk(t, route, sets[3].v1, 100, ""), 3, n)
 
-			nothing := f.v2Page(t, route, "before="+url.QueryEscape("2000-01-01T00:00:00.000000Z,"+uuid.NewString()))
+			nothing := f.v2Page(t, route, "before="+url.QueryEscape(all[n-1].position()))
 			if len(nothing.Items) != 0 || nothing.Total != 0 || nothing.Items == nil {
-				t.Errorf("a before below every thread answered %d items and total %d, want an empty list and total 0", len(nothing.Items), nothing.Total)
-			}
-			everything := f.v2Page(t, route, "limit=100&after="+url.QueryEscape("2000-01-01T00:00:00.000000Z,"+uuid.NewString()))
-			if everything.Total != n || len(everything.Items) != n {
-				t.Errorf("an after below every thread answered %d items and total %d, want %d of both", len(everything.Items), everything.Total, n)
+				t.Errorf("a before at the oldest thread answered %d items and total %d, want an empty list and total 0", len(nothing.Items), nothing.Total)
 			}
 		})
 	}
@@ -823,6 +820,116 @@ func refusedAs(t *testing.T, what string, response *httptest.ResponseRecorder, s
 		if !strings.Contains(text, mention) {
 			t.Errorf("%s answered %q, which does not name %q", what, text, mention)
 		}
+	}
+}
+
+func TestV2ThreadPagesRejectFabricatedPositions(t *testing.T) {
+	t.Parallel()
+	f := newThreadsV2Fixture(t)
+	other := createInteractionIssue(t, f.handler, "OTHR", "Another issue with thread routes", "A second visible issue.")
+	for index, route := range threadsRoutes {
+		t.Run(route.name, func(t *testing.T) {
+			page := f.v2Page(t, route, "limit=3").refs(t)
+			if len(page) != 3 || !page[0].newerThan(page[1]) || !page[1].newerThan(page[2]) {
+				t.Fatalf("need three distinct positions in descending order, got %v", page)
+			}
+			issued := page[1]
+			stamp, err := time.Parse(threadActivityTime, issued.at)
+			if err != nil {
+				t.Fatalf("parse served timestamp %q: %v", issued.at, err)
+			}
+			wrongRoute := threadsRoutes[(index+1)%len(threadsRoutes)]
+			foreign := f.v2Page(t, wrongRoute, "limit=1").refs(t)[0]
+			fabricated := map[string]string{
+				"unknown ID below newest": issued.at + ",00000000-0000-0000-0000-000000000001",
+				"wrong time for real ID":  stamp.Add(-time.Microsecond).Format(threadActivityTime) + "," + issued.id,
+				"position of other route": foreign.position(),
+			}
+			for _, param := range []string{"before", "after"} {
+				t.Run(param, func(t *testing.T) {
+					query := param + "=" + url.QueryEscape(issued.position())
+					accepted := f.v2Page(t, route, query).refs(t)
+					if len(accepted) == 0 {
+						t.Fatalf("issuing route returned an empty page for %s", query)
+					}
+					want := page[0]
+					if param == "before" {
+						want = page[2]
+					}
+					if accepted[0] != want {
+						t.Errorf("%s starts with %v, want %v", query, accepted[0], want)
+					}
+					for name, position := range fabricated {
+						query := param + "=" + url.QueryEscape(position)
+						for _, options := range []listReadOptions{{}, {etag: "*"}} {
+							response := f.v2Read(t, route, query, options)
+							if response.Code != http.StatusBadRequest {
+								t.Errorf("%s with If-None-Match %q answered %d, want 400", name, options.etag, response.Code)
+								continue
+							}
+							refusedAs(t, name, response, http.StatusBadRequest, "POSITION_INVALID", param, "last_activity_at,id")
+							if etag := response.Header().Get("ETag"); etag != "" {
+								t.Errorf("%s answered an ETag %q for an invalid position", name, etag)
+							}
+						}
+					}
+					crossed := listRead(t, f.handler, route.v2Target(other.Key)+"?"+query, listReadOptions{})
+					refusedAs(t, "position of other issue", crossed, http.StatusBadRequest, "POSITION_INVALID", param, "last_activity_at,id")
+				})
+			}
+		})
+	}
+}
+
+func TestV2AskThreadPositionSurvivesAnswerReplacement(t *testing.T) {
+	t.Parallel()
+	f := newThreadsV2Fixture(t)
+	route := threadsRoute{"asks", "ask-threads"}
+	ask := createPartAsk(t, f.handler, f.key, "May an answer be replaced?")
+	original := answerSearchAsk(t, f.handler, ask.ID, map[string]any{"text": "First answer."})
+	written := f.v2Page(t, route, "limit=1").refs(t)[0]
+	if written.id != ask.ID || written.at != original.At.UTC().Format(threadActivityTime) {
+		t.Fatalf("route wrote %v, want the answer time of ask %s", written, ask.ID)
+	}
+	answerSearchAsk(t, f.handler, ask.ID, map[string]any{
+		"text": "Replacement answer.", "expected_answer_at": original.At,
+	})
+	moved := f.v2Page(t, route, "limit=1").refs(t)[0]
+	if moved.id != ask.ID || !moved.newerThan(written) {
+		t.Fatalf("route wrote %v after replacement, want ask %s above %v", moved, ask.ID, written)
+	}
+	page := f.v2Page(t, route, "after="+url.QueryEscape(written.position()))
+	requireThreads(t, "page above the replaced answer", page.refs(t), []threadRef{moved})
+}
+
+func TestV2PostThreadPositionsSurviveSoftDelete(t *testing.T) {
+	t.Parallel()
+	f := newThreadsV2Fixture(t)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	posts := []struct {
+		route threadsRoute
+		id    string
+	}{
+		{threadsRoute{"comments", "comment-threads"}, f.writeComment(t, "A comment to delete", "alice", nil, 200)},
+		{threadsRoute{"messages", "message-threads"}, seedPageMessage(t, f.database, f.key, alice, nil, nil, 200)},
+	}
+	for _, post := range posts {
+		t.Run(post.route.name, func(t *testing.T) {
+			written := f.v2Page(t, post.route, "limit=1").refs(t)[0]
+			if written.id != post.id {
+				t.Fatalf("route wrote %v, want the post %s", written, post.id)
+			}
+			response := dispatchRequest(t, f.handler, http.MethodDelete, "/api/v2/"+post.route.name+"/"+post.id, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("soft delete: %d %s, want 200", response.Code, response.Body.String())
+			}
+			current := f.v2Page(t, post.route, "limit=100").refs(t)
+			if len(current) < 2 || current[0] != written {
+				t.Fatalf("the deleted post lost its position %v: %v", written, current)
+			}
+			page := f.v2Page(t, post.route, "limit=100&before="+url.QueryEscape(written.position()))
+			requireThreads(t, "page below the deleted post", page.refs(t), current[1:])
+		})
 	}
 }
 
@@ -860,7 +967,7 @@ func TestTheV2ThreadRoutesRefuseWhatTheyCannotAnswer(t *testing.T) {
 	f := newThreadsV2Fixture(t)
 	for _, route := range threadsRoutes {
 		t.Run(route.name, func(t *testing.T) {
-			all := f.v1Walk(t, route, "", 100, "")
+			all := f.v2Page(t, route, "limit=100").refs(t)
 			newest := all[0]
 			refuse := func(what, query string, status int, code string, mentions ...string) {
 				t.Helper()
@@ -907,10 +1014,7 @@ func TestTheV2ThreadRoutesRefuseWhatTheyCannotAnswer(t *testing.T) {
 				t.Errorf("an after at the newest thread answered %d items and total %d, want none: the route wrote that position", len(atNewest.Items), atNewest.Total)
 			}
 
-			// A before above every thread answers the newest page, which is no position the route did not write.
-			if above := f.v2Page(t, route, "limit=100&before="+url.QueryEscape(future)); len(above.Items) != len(all) {
-				t.Errorf("a before in the future answered %d threads, want all %d", len(above.Items), len(all))
-			}
+			refuse("a before in the future", "before="+url.QueryEscape(future), http.StatusBadRequest, "POSITION_INVALID", "before", "last_activity_at,id")
 
 			refuse("an empty author", "author=", http.StatusBadRequest, "INVALID_QUERY", "author")
 			refuse("a repeated author", "author=alice&author=bob", http.StatusBadRequest, "INVALID_QUERY", "author")
@@ -945,11 +1049,7 @@ func TestTheV2ThreadRoutesRefuseWhatTheyCannotAnswer(t *testing.T) {
 		})
 	}
 
-	// An after the route wrote for a thread that has since left what a filter selects is a position
-	// the route wrote still: the bound is the newest thread of the issue, under no filter, and the
-	// thread's last activity only grows. Each thread below is the newest one its filter selects, and
-	// leaves the filter's set by an entry that is newer than every thread.
-	t.Run("an after the route wrote for a thread that has left a filter's set", func(t *testing.T) {
+	t.Run("a position the route wrote for a thread that has left a filter's set", func(t *testing.T) {
 		f := newThreadsV2Fixture(t)
 		leave := map[string]struct {
 			filter string
@@ -981,6 +1081,8 @@ func TestTheV2ThreadRoutesRefuseWhatTheyCannotAnswer(t *testing.T) {
 			if len(after.Items) != 0 || after.Total != 0 {
 				t.Errorf("%s with the after of a thread that left it answered %d items and total %d, want 200 and none", leave[route.name].filter, len(after.Items), after.Total)
 			}
+			before := f.v2Page(t, route, joinQuery(leave[route.name].filter, "limit=100", "before="+url.QueryEscape(written.position())))
+			requireThreads(t, "before the thread that left the filter", before.refs(t), nowSelected)
 		}
 	})
 
@@ -1068,7 +1170,7 @@ func TestTheV2ThreadRoutesAnswer304OnTheirETag(t *testing.T) {
 	f := newThreadsV2Fixture(t)
 	for _, route := range threadsRoutes {
 		t.Run(route.name, func(t *testing.T) {
-			all := f.v1Walk(t, route, "", 100, "")
+			all := f.v2Page(t, route, "limit=100").refs(t)
 			position := url.QueryEscape(all[4].position())
 			common := []string{"limit=3", "offset=1", "before=" + position, "after=" + position, "author=alice"}
 			var own []string

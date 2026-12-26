@@ -74,6 +74,7 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	w.Header().Set(agentsOrderHeader, agentsOrderBySessionID)
 	WriteJSON(w, http.StatusOK, newPage(rows, window.Total, query.pageQuery))
 }
 

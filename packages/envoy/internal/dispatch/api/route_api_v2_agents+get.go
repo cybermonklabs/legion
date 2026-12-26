@@ -4,6 +4,11 @@ import (
 	"net/http"
 )
 
+const (
+	agentsOrderHeader      = "Dispatch-Agents-Order"
+	agentsOrderBySessionID = "session_id"
+)
+
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/agents", Auth: authAny, Versions: onlyV2,
@@ -24,7 +29,12 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.listAgentsV2,
 		Resource: "agents", Kind: kindLog, Key: "{session_id}", Position: agentsPosition,
 		Query:    agentsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[agentResponse]{}},
+		Shape: routeShape{
+			Status: http.StatusOK, Response: page[agentResponse]{},
+			Headers: map[string]string{
+				agentsOrderHeader: "The value " + agentsOrderBySessionID + " identifies pages ordered by session ID with after and before positions.",
+			},
+		},
 		Refusals: listRefusals(envoyListenerRefusals()...),
 	}
 })

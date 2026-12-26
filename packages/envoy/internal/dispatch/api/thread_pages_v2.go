@@ -145,27 +145,23 @@ func (p threadPage) canonical() string {
 		p.limit, p.offset, cursor(p.before), cursor(p.after), p.author, p.withPerson)
 }
 
-// requireAfterWritten refuses an after above the newest thread of the issue on the route, 400
-// POSITION_INVALID naming after and the position's fields (R5): no thread stands at or above it, so
-// it names no position the route wrote. The newest thread is of the whole route, with no filter
-// applied (newest is a page of one thread read with none), and not of the threads the request's
-// filters keep: a thread's last activity only grows and a thread never leaves the route's threads
-// (a deleted entry still counts), so no position the route wrote is above it, where a filter can
-// drop a thread the route wrote a position for (an ask answered under state=open, a reply of a
-// person's under with_person=false). selected is the page the request read: a thread it keeps
-// stands above after, so the route's newest thread does too, and newest is read only where the
-// page kept none.
-func requireAfterWritten(after *threadPosition, selected selectedThreads, newest func() (selectedThreads, error)) error {
-	if after == nil || selected.total > 0 {
-		return nil
-	}
-	route, err := newest()
-	if err != nil {
-		return fmt.Errorf("read the newest thread of the issue: %w", err)
-	}
-	if len(route.positions) == 0 || after.newerThan(route.positions[0]) {
-		return errorf(apicode.PositionInvalid,
-			"after is %q, above this log's last %s: no thread of the issue stands at or above it", after.cursor(), threadActivityPosition.Field)
+func (s *server) requireThreadActivityPositions(ctx context.Context, key string, page threadPage, statement string) error {
+	for _, bound := range []struct {
+		name     string
+		position *threadPosition
+	}{{"before", page.before}, {"after", page.after}} {
+		if bound.position == nil {
+			continue
+		}
+		var found bool
+		err := s.deps.Store.Pool.QueryRow(ctx, statement, key, bound.position.id, bound.position.at).Scan(&found)
+		if err != nil {
+			return fmt.Errorf("read %s thread position: %w", bound.name, err)
+		}
+		if !found {
+			return errorf(apicode.PositionInvalid, "%s is %q, which matches no %s of a thread on this issue and route",
+				bound.name, bound.position.cursor(), threadActivityPosition.Field)
+		}
 	}
 	return nil
 }
@@ -242,6 +238,10 @@ func (s *server) listIssueCommentThreadsV2(w http.ResponseWriter, r *http.Reques
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
+	if err := s.requireThreadActivityPositions(r.Context(), key, page, commentThreadHasActivity); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	trees := wantsDisplayTrees(r)
 	etag := s.commentThreadsV2ETag(who, key, artifact, basis, page, trees)
 	if answerNotModified(w, r, etag) {
@@ -253,12 +253,6 @@ func (s *server) listIssueCommentThreadsV2(w http.ResponseWriter, r *http.Reques
 	}
 	selected, err := s.selectCommentThreads(r.Context(), key, artifact, page)
 	if err != nil {
-		s.refuseThreadPage(w, r, err)
-		return
-	}
-	if err := requireAfterWritten(page.after, selected, func() (selectedThreads, error) {
-		return s.selectCommentThreads(r.Context(), key, "", threadPage{limit: 1})
-	}); err != nil {
 		s.refuseThreadPage(w, r, err)
 		return
 	}
@@ -327,14 +321,12 @@ func (s *server) listIssueMessageThreadsV2(w http.ResponseWriter, r *http.Reques
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	selected, err := s.selectMessageThreads(r.Context(), key, page)
-	if err != nil {
+	if err := s.requireThreadActivityPositions(r.Context(), key, page, messageThreadHasActivity); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := requireAfterWritten(page.after, selected, func() (selectedThreads, error) {
-		return s.selectMessageThreads(r.Context(), key, threadPage{limit: 1})
-	}); err != nil {
+	selected, err := s.selectMessageThreads(r.Context(), key, page)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -400,14 +392,12 @@ func (s *server) listIssueAskThreadsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	selected, err := s.selectAskThreads(r.Context(), key, query.State, page)
-	if err != nil {
+	if err := s.requireThreadActivityPositions(r.Context(), key, page, askThreadHasActivity); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := requireAfterWritten(page.after, selected, func() (selectedThreads, error) {
-		return s.selectAskThreads(r.Context(), key, "all", threadPage{limit: 1})
-	}); err != nil {
+	selected, err := s.selectAskThreads(r.Context(), key, query.State, page)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
