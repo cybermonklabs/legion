@@ -135,13 +135,14 @@ class SizeRatchetTest(unittest.TestCase):
         self.base_graph.return_value = RuleGraph(base)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            size_ratchet.check(RuleGraph(rules), self.work, base_rules=base_rules)
-        actual = (self.work / "test-size-problems").read_text().splitlines()
+            result = size_ratchet.check(RuleGraph(rules), self.work, base_rules=base_rules)
+        actual = result.errors
         self.assertEqual(len(actual), len(errors), actual)
         for error in errors:
             self.assertTrue(any(error in line for line in actual), (error, actual))
         if summary:
             self.assertIn(summary, output.getvalue())
+        return result
 
     def test_existing_budgets_may_stay_or_shrink(self):
         self.check([rule(deadline=180)], row(), summary="compared 1 exception")
@@ -206,8 +207,7 @@ class SizeRatchetTest(unittest.TestCase):
         self.check([], errors=("the rule graph contains no runnable tests",))
 
     def test_deleted_target_with_retained_row_warns(self):
-        self.check([BASE_RULES[1]], row(), base=BASE_RULES)
-        warnings = (self.work / "test-size-warnings").read_text().splitlines()
+        warnings = self.check([BASE_RULES[1]], row(), base=BASE_RULES).warnings
         self.assertEqual(len(warnings), 1, warnings)
         self.assertIn(LABEL, warnings[0])
 
@@ -302,20 +302,18 @@ class SizeRatchetTest(unittest.TestCase):
         )
 
     def test_an_inherited_finding_fails_nothing_and_is_listed_for_a_warning(self):
-        inherited = self.work / "test-size-inherited"
         base = [rule(deadline=180), rule(MOVED)]
         unlisted = f"{MOVED}: unlisted test budget (medium, moderate, -)"
-        self.check(base, row(), base=base)
-        self.assertEqual(len(inherited.read_text().splitlines()), 1)
-        self.assertIn(unlisted, inherited.read_text())
-        self.check(
+        warnings = self.check(base, row(), base=base).warnings
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn(f"the change base has this already: {unlisted}", warnings[0])
+        changed = self.check(
             [*base, rule("//pkg:new_test")],
             row(),
             base=base,
             errors=("//pkg:new_test: unlisted test budget (medium, moderate, -)",),
         )
-        self.assertEqual(len(inherited.read_text().splitlines()), 1)
-        self.assertIn(unlisted, inherited.read_text())
+        self.assertEqual(changed.warnings, warnings)
 
     def test_a_change_still_fails_where_it_is_worse_than_its_base(self):
         base = [
@@ -775,10 +773,10 @@ class SizeRatchetTest(unittest.TestCase):
                     size_ratchet, "base_exceptions", return_value=({}, "fixture")
                 ),
             ):
-                size_ratchet.check(head, self.work)
+                result = size_ratchet.check(head, self.work)
             finding = f"{LABEL}: unlisted test budget (medium, moderate, 180)"
-            self.assertIn(finding, (self.work / "test-size-problems").read_text())
-            self.assertEqual((self.work / "test-size-inherited").read_text(), "")
+            self.assertTrue(any(finding in problem for problem in result.errors), result.errors)
+            self.assertEqual(result.warnings, [])
             query.assert_called_once()
 
     def test_multiline_base_read_failure_marks_each_line_unknown(self):
