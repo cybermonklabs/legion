@@ -30,7 +30,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			uri := testnats.URL(t)
-			// The live publish's own bound (publishBound) runs on the client's clock for a core
+			// The live publish's own bound (PublishBound) runs on the client's clock for a core
 			// topic and on its acknowledgement clock for a stored one: a fake held until the
 			// test's give-up, so only the publish's own context ends it.
 			heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
