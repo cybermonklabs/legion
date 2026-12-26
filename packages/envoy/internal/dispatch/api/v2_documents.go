@@ -266,6 +266,7 @@ type projectArtifactsV2Query struct {
 	pageQuery
 	Issue          queryFilter[string] `query:"issue"`
 	Slug           string              `query:"slug"`
+	Reference      string              `query:"reference"`
 	IncludeDeleted bool                `query:"include_deleted"`
 	Include        []string            `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
 }
@@ -408,6 +409,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	shape.list("include", query.Include)
 	shape.flag("include_deleted", query.IncludeDeleted)
 	shape.given("issue", query.Issue.Set)
+	shape.given("reference", query.Reference != "")
 	shape.given("slug", query.Slug != "")
 	shape.page(query.pageQuery)
 	noteReadShape(r.Context(), shape)
@@ -422,10 +424,22 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	switch {
 	case query.Issue.None:
 		list.where("issue_key is null")
+		if query.Reference != "" {
+			list.where("session_id is null")
+		}
 	case query.Issue.Set:
 		list.where("issue_key = " + list.argument(query.Issue.Value))
 	}
-	list.bySlugOrStanding(query.Slug)
+	if query.Reference == "" {
+		list.bySlugOrStanding(query.Slug)
+	} else {
+		list.bySlugOrStanding("")
+		placeholder := list.argument(query.Reference)
+		list.where("(id::text = " + placeholder + " or slug = " + placeholder + " or name = " + placeholder + ")")
+		if query.Slug != "" {
+			list.bySlugOrStanding(query.Slug)
+		}
+	}
 	if !query.IncludeDeleted {
 		list.live()
 	}
