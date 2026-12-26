@@ -3161,12 +3161,19 @@ function InboxBody({
   const pickerOrigin = useRef<string | null>(null);
   const snoozeOrigin = () => {
     const active = document.activeElement;
-    const origin =
-      rowAround(active) ??
-      (active instanceof HTMLElement && active !== document.body ? active : null);
+    const origin = active instanceof HTMLElement && active !== document.body ? active : null;
+    const row = rowAround(active);
     return {
       get current() {
-        if (origin?.isConnected && origin.closest("[hidden], [inert]") === null) return origin;
+        for (const target of [origin, row]) {
+          if (
+            target?.isConnected &&
+            !target.matches(":disabled") &&
+            target.closest("[hidden], [inert]") === null
+          ) {
+            return target;
+          }
+        }
         const region = regionRef.current;
         const reading = region?.querySelector<HTMLElement>("[data-inbox-reading-row]");
         const scroller = reading?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);

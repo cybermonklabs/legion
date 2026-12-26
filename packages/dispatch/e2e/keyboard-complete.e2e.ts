@@ -446,6 +446,24 @@ for (const surface of ["split pane", "drawer"] as const) {
     expect(snoozeWrites).toBe(0);
     expect(commentRequests).toHaveLength(0);
     await expect.soft(row, `Tab from marked Snooze in the ${surface}`).toBeFocused();
+
+    const mark = row.getByRole("checkbox", { name: /^Select / });
+    await expect(mark).toBeChecked();
+    for (const key of ["Tab", "Escape"]) {
+      await mark.focus();
+      await expect(mark).toBeFocused();
+      await page.keyboard.press("h");
+      await expect(markedChoices).toBeVisible();
+      await expect(search).toBeFocused();
+      await page.keyboard.press(key);
+      await expect(markedChoices).toHaveCount(0);
+      expect(snoozeWrites).toBe(0);
+      expect(commentRequests).toHaveLength(0);
+      await expect
+        .soft(mark, `${key} returns to the marked checkbox in the ${surface}`)
+        .toBeFocused();
+    }
+
     if (surface === "drawer") {
       await expect(page.getByRole("dialog", { name: "Inbox" })).toBeVisible();
     }

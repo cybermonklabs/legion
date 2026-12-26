@@ -148,8 +148,12 @@ test.describe("inbox selection", () => {
 
     await page.keyboard.press("h");
     const picker = listTrigger(bar, "Snooze selected asks");
-    await expect(picker).toBeFocused();
+    const search = page.getByRole("combobox", { name: "Search snooze times" });
+    await expect(picker).toHaveAttribute("aria-expanded", "true");
+    await expect(search).toBeFocused();
     await page.keyboard.press("Escape");
+    await expect(picker).toHaveAttribute("aria-expanded", "false");
+    await expect(rows.nth(1).getByRole("checkbox")).toBeFocused();
 
     await page.keyboard.press("j");
     if (hasReadingPane(page)) {
@@ -158,7 +162,8 @@ test.describe("inbox selection", () => {
       await expect(rows.nth(2)).toBeFocused();
     }
     await page.keyboard.press("h");
-    await expect(picker).toBeFocused();
+    await expect(picker).toHaveAttribute("aria-expanded", "true");
+    await expect(search).toBeFocused();
   });
 
   test("Escape leaves the bulk picker for the row it was opened from, keeping the marks", async ({
@@ -171,7 +176,9 @@ test.describe("inbox selection", () => {
     await goToRow(page, 0);
     const rowPicker = await rowSnooze(page, await askIdOf(page, 0));
     await page.keyboard.press("h");
-    await expect(rowPicker).toBeFocused();
+    const search = page.getByRole("combobox", { name: "Search snooze times" });
+    await expect(rowPicker).toHaveAttribute("aria-expanded", "true");
+    await expect(search).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(rows.nth(0)).toBeFocused();
 
@@ -181,7 +188,8 @@ test.describe("inbox selection", () => {
     await expect(bar).toContainText("1 selected");
     await page.keyboard.press("h");
     const picker = listTrigger(bar, "Snooze selected asks");
-    await expect(picker).toBeFocused();
+    await expect(picker).toHaveAttribute("aria-expanded", "true");
+    await expect(search).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(rows.nth(1)).toBeFocused();
     await expect(bar).toContainText("1 selected");
@@ -280,7 +288,8 @@ test.describe("inbox selection", () => {
       const onlyPicker = await rowSnooze(page, await askIdOf(page, 0));
       await goToRow(page, 0);
       await page.keyboard.press("h");
-      await expect(onlyPicker).toBeFocused();
+      await expect(onlyPicker).toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByRole("combobox", { name: "Search snooze times" })).toBeFocused();
       expect(wrote).toBe(false);
     }
   );
