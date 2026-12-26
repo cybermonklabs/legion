@@ -896,29 +896,22 @@ before rolling back to a broker without it.
 
 ### Audit reader and drills
 
-nats-server publishes an event on `$JS.EVENT.ADVISORY.API` for each answer of its JetStream API, in
-the account of the client that asked. `natsgrant.AuditRead()` is the grant of the reader of those
-events (`cmd/audit-reader/README.md`): it subscribes to that subject alone and publishes only under
-its own inbox prefix, `_INBOX_envoy._audit_read.>`. The reader sends no request. The publish entry is
-there because nats-server reads an empty allow list as every subject. The event of a stored-message
-get holds the message, so give `audit-read/-/*=system:serviceaccount:<namespace>:<name>` to the
-reader's service account alone, one that nothing else runs under. No other grant subscribes to the
-subject.
+nats-server publishes an event on `$JS.EVENT.ADVISORY.API` for each answer of its JetStream API, in the account of the client that asked.
+`natsgrant.AuditRead()` is the grant of the reader of those events (`cmd/audit-reader/README.md`): it subscribes to that subject alone and publishes only under its own inbox prefix, `_INBOX_envoy._audit_read.>`.
+The reader sends no request.
+The publish entry is there because nats-server reads an empty allow list as every subject.
+The event of a stored-message get holds the message, so give `audit-read/-/*=system:serviceaccount:<namespace>:<name>` to the reader's service account alone, one that nothing else runs under.
+No other grant subscribes to the subject.
 
-`natsgrant.AuditDrill()` and `natsgrant.AuditDrillControl()` are the grants of two drills of the
-alert on a stream's write. Each publishes `$JS.API.STREAM.DELETE.audit/drill` and under its own inbox
-prefix (`_INBOX_envoy._audit_drill`, `_INBOX_envoy._audit_drill_control`), and subscribes to that
-prefix alone. nats-server refuses the stream name `audit/drill` at a create and at a restore, since
-it holds a path separator, so the delete changes nothing: the hub answers it with "stream not found"
-(10059) and publishes its audit event. A deployment lists the control's name in the reader's set of
-makers and leaves the other one out, so one delete opens the alert and the other does not. A client
-sends the delete as a plain request, because nats.go's JetStream calls refuse the name before they
-send it. Each drill has a CONNECT user of its own, the name of its kind, so the account that runs the
-drills can also hold a `service` and a `capture-read` entry.
+`natsgrant.AuditDrill()` and `natsgrant.AuditDrillControl()` are the grants of two drills of the alert on a stream's write.
+Each publishes `$JS.API.STREAM.DELETE.audit/drill` and under its own inbox prefix (`_INBOX_envoy._audit_drill`, `_INBOX_envoy._audit_drill_control`), and subscribes to that prefix alone.
+nats-server refuses the stream name `audit/drill` at a create and at a restore, since it holds a path separator, so the delete changes nothing: the hub answers it with "stream not found" (10059) and publishes its audit event.
+A deployment lists the control's name in the reader's set of makers and leaves the other one out, so one delete opens the alert and the other does not.
+A client sends the delete as a plain request, because nats.go's JetStream calls refuse the name before they send it.
+Each drill has a CONNECT user of its own, the name of its kind, so the account that runs the drills can also hold a `service` and a `capture-read` entry.
 
-Each of the three kinds takes no machine id, `*` alone as its scope, and a Kubernetes service
-account. A broker built before these kinds refuses to start while `BROKER_NATS_SERVICES` lists one,
-so deploy a broker that knows them before you add an entry.
+Each of the three kinds takes no machine id, `*` alone as its scope, and a Kubernetes service account.
+A broker built before these kinds refuses to start while `BROKER_NATS_SERVICES` lists one, so deploy a broker that knows them before you add an entry.
 
 ### Leader step-down
 

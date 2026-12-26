@@ -28,12 +28,16 @@ type link struct {
 	confirmed   time.Time
 	tokenExpiry time.Time
 
-	lameDuck  bool
-	lastEvent time.Time
-	reads     bool
-	taken     int
-	dropped   int
-	checked   time.Time
+	lameDuck     bool
+	lastEvent    time.Time
+	qualified    time.Time
+	currentSince time.Time
+	earned       time.Time
+	ended        bool
+	prefixes     []*idPrefix
+	taken        int
+	dropped      int
+	checked      time.Time
 
 	ids, missing map[string]struct{}
 	shared       bool
@@ -163,5 +167,15 @@ func (l *link) read(at, sent time.Time) {
 	l.lastEvent = at
 	if !sent.IsZero() && sent.Before(at) {
 		l.lastEvent = sent
+	}
+}
+
+func (l *link) earnReading() {
+	if !l.earned.IsZero() {
+		return
+	}
+	l.earned = l.qualified
+	if l.currentSince.After(l.earned) {
+		l.earned = l.currentSince
 	}
 }

@@ -64,6 +64,8 @@ type Reader struct {
 	current, next *link
 	dialled       chan dialled
 	dialling      bool
+	dialOverlap   bool
+	dialPrefixes  []*idPrefix
 	dialNext      time.Time
 	failures      int
 	complainedAt  time.Time
@@ -88,6 +90,7 @@ func New(config Config) *Reader {
 		now:     time.Now,
 	}
 	r.ledger.fence = r.fence
+	r.ledger.readingEpoch = r.readingEpoch
 	return r
 }
 
@@ -120,9 +123,7 @@ func (r *Reader) Run(ctx context.Context) error {
 		case closed := <-r.current.closures():
 			r.lose(closed)
 		case closed := <-r.next.closures():
-			r.finish(r.next)
-			r.complain("the hub closed the audit reader's new connection", closed.err)
-			r.next = nil
+			r.loseNext(closed)
 		case <-r.current.lameDucks():
 			r.current.lameDuck = true
 		case <-r.next.lameDucks():
@@ -141,9 +142,12 @@ func (r *Reader) Run(ctx context.Context) error {
 
 func (r *Reader) stop() error {
 	at := r.now()
+	r.ledger.stopAt = at
 	for r.loseClosed() {
 	}
 	r.ledger.roll(at)
+	for r.loseClosed() {
+	}
 	r.retire(r.current)
 	r.retire(r.next)
 	r.ledger.stopped(at)
@@ -169,22 +173,32 @@ func (r *Reader) tend(ctx context.Context) {
 	r.ledger.roll(r.now())
 	now := r.now()
 	r.readDrops(now)
+	if closed, ok := r.closed(r.next); ok {
+		r.loseNext(closed)
+	}
+	r.resume()
+	now = r.now()
 	if r.next != nil {
 		overlap := 2 * r.config.Timing.Settle
 		compared := now.Sub(r.next.comparing)
 		switch open := now.Sub(r.next.confirmed); {
-		case open >= overlap && compared >= r.config.Timing.Settle && r.next.reads && r.next.shared && len(r.next.missing) == 0:
+		case open >= overlap && compared >= r.config.Timing.Settle && !r.next.qualified.IsZero() && r.next.shared && len(r.next.missing) == 0:
 			r.handOver()
 		case !r.next.comparing.IsZero() && compared >= r.config.Timing.Settle+r.config.Timing.Retry && len(r.next.missing) != 0:
 			r.complain("the audit reader's new connection does not read every event the old one reads", nil)
 			r.retire(r.next)
 			r.next = nil
+			r.endOverlap()
 		}
 	}
 	if r.dialling || r.next != nil || now.Before(r.dialNext) || !r.wantsConnection(now) {
 		return
 	}
 	r.dialling = true
+	r.dialOverlap = r.current != nil
+	if r.dialOverlap {
+		r.ledger.startOverlap()
+	}
 	r.dialNext = now.Add(r.config.Timing.Retry)
 	go func() {
 		made, err := r.dial()
@@ -225,6 +239,11 @@ func (r *Reader) token() (string, error) {
 
 func (r *Reader) adopt(made dialled) {
 	if made.err != nil {
+		if r.dialOverlap {
+			r.endOverlap()
+		}
+		r.releasePrefixes(r.dialPrefixes)
+		r.dialPrefixes = nil
 		r.complain("the audit reader did not connect to the hub", made.err)
 		if r.current == nil {
 			r.dialNext = r.now().Add(min(beat<<r.failures, r.config.Timing.Retry))
@@ -233,11 +252,19 @@ func (r *Reader) adopt(made dialled) {
 		return
 	}
 	r.failures, r.complainedAt = 0, time.Time{}
+	made.link.prefixes = append(made.link.prefixes, r.dialPrefixes...)
+	r.dialPrefixes = nil
 	r.config.Log.Info("the audit reader connected to the hub", "server", made.link.server)
 	if r.current == nil {
 		r.current = made.link
+		r.current.currentSince = r.now()
+		r.earnReading(r.current)
+		if r.dialOverlap {
+			r.endOverlap()
+		}
 		return
 	}
+	r.ledger.startOverlap()
 	r.next = made.link
 }
 
@@ -248,16 +275,23 @@ func (r *Reader) readWaiting(l *link) {
 }
 
 func (r *Reader) read(l *link, msg *nats.Msg) {
+	live := !l.ended && !l.conn.IsClosed() && len(l.closed) == 0
 	now := r.now()
 	l.taken++
-	event, ok := r.ledger.message(now, msg.Data)
+	event, ok := r.ledger.decode(now, msg.Data)
 	if !ok {
 		return
 	}
+	write, is, err := event.StreamWrite()
 	l.read(now, event.Time)
 	settle := r.config.Timing.Settle
-	if l.settled(now, settle) {
-		l.reads = true
+	if l.settled(now, settle) && live && err == nil {
+		if l.qualified.IsZero() {
+			l.qualified = now
+		}
+		if l == r.current {
+			l.earnReading()
+		}
 	}
 	switch {
 	case l == r.next:
@@ -276,23 +310,86 @@ func (r *Reader) read(l *link, msg *nats.Msg) {
 			r.next.missing[event.ID] = struct{}{}
 		}
 	}
+	r.ledger.event(now, event, write, is, err)
+}
+
+func (r *Reader) readingEpoch() time.Time {
+	l := r.current
+	if l == nil || l.conn.IsClosed() || len(l.closed) != 0 {
+		return time.Time{}
+	}
+	return l.earned
+}
+
+func (r *Reader) earnReading(l *link) {
+	if !l.earned.IsZero() || l.qualified.IsZero() || l.ended || l.conn.IsClosed() || len(l.closed) != 0 {
+		return
+	}
+	l.earnReading()
+}
+
+func (r *Reader) endOverlap() {
+	prefix := r.ledger.endOverlap()
+	if prefix == nil {
+		return
+	}
+	for _, l := range []*link{r.current, r.next} {
+		if l != nil {
+			l.prefixes = append(l.prefixes, prefix)
+			prefix.waiting++
+		}
+	}
+	if r.dialling && r.dialOverlap {
+		r.dialPrefixes = append(r.dialPrefixes, prefix)
+		prefix.waiting++
+	}
+	if prefix.waiting == 0 {
+		r.ledger.releasePrefix(prefix)
+	}
+}
+
+func (r *Reader) releasePrefixes(prefixes []*idPrefix) {
+	for _, prefix := range prefixes {
+		prefix.waiting--
+		if prefix.waiting == 0 {
+			r.ledger.releasePrefix(prefix)
+		}
+	}
 }
 
 func (r *Reader) resume() {
-	for r.current != nil && r.current.reads && !r.ledger.isReading() {
+	for r.current != nil {
+		if r.loseClosed() {
+			continue
+		}
 		now := r.now()
 		if r.ledger.isOver(now) {
 			r.ledger.roll(now)
 			continue
 		}
-		r.ledger.reading(now)
+		if r.current.earned.IsZero() || r.ledger.isReading() {
+			return
+		}
+		r.ledger.resume()
+		return
 	}
 }
 
 func (r *Reader) handOver() {
+	if closed, ok := r.closed(r.next); ok {
+		r.loseNext(closed)
+		return
+	}
 	if !r.loseClosed() {
-		r.retire(r.current)
+		old := r.current
+		r.retire(old)
+		if !old.earned.IsZero() {
+			r.ledger.rememberReading(old.earned, time.Time{})
+		}
 		r.current, r.next = r.next, nil
+		r.current.currentSince = r.now()
+		r.earnReading(r.current)
+		r.endOverlap()
 	}
 	r.current.ids, r.current.missing = nil, nil
 	r.resume()
@@ -300,42 +397,83 @@ func (r *Reader) handOver() {
 
 func (r *Reader) lose(closed closure) {
 	lost := r.current
+	lost.ended = true
 	r.finish(lost)
-	r.ledger.lost(lost.lostFrom(closed))
+	epoch := lost.earned
+	if epoch.After(closed.at) {
+		epoch = time.Time{}
+	}
+	r.ledger.rememberReading(epoch, lost.lostFrom(closed))
+	r.releasePrefixes(lost.prefixes)
+	lost.prefixes = nil
 	r.complain("the audit reader lost its connection to the hub", closed.err)
 	r.current, r.next = r.next, nil
+	if r.current != nil {
+		r.current.currentSince = r.now()
+		if closed.at.After(r.current.currentSince) {
+			r.current.currentSince = closed.at
+		}
+		r.earnReading(r.current)
+		r.endOverlap()
+	} else if !r.dialling || !r.dialOverlap {
+		r.ledger.forgetIDs()
+	} else {
+		r.endOverlap()
+	}
 	r.dialNext = lost.started.Add(connectEvery)
 }
 
+func (r *Reader) loseNext(closed closure) {
+	r.next.ended = true
+	r.finish(r.next)
+	r.releasePrefixes(r.next.prefixes)
+	r.next.prefixes = nil
+	r.complain("the hub closed the audit reader's new connection", closed.err)
+	r.next = nil
+	r.endOverlap()
+}
+
 func (r *Reader) loseClosed() bool {
-	if r.current == nil {
-		return false
+	if closed, ok := r.closed(r.current); ok {
+		r.lose(closed)
+		return true
+	}
+	return false
+}
+
+func (r *Reader) closed(l *link) (closure, bool) {
+	if l == nil {
+		return closure{}, false
 	}
 	select {
-	case closed := <-r.current.closed:
-		r.lose(closed)
+	case closed := <-l.closed:
+		return closed, true
 	default:
-		if !r.current.conn.IsClosed() {
-			return false
+		if !l.conn.IsClosed() {
+			return closure{}, false
 		}
-		r.lose(closure{at: r.now(), err: r.current.conn.LastError()})
+		return closure{at: r.now(), err: l.conn.LastError()}, true
 	}
-	return true
 }
 
 func (r *Reader) retire(l *link) {
 	if l == nil {
 		return
 	}
-	at := r.now()
 	err := l.sub.Drain()
 	if err == nil {
 		err = l.flush()
 	}
 	r.finish(l)
+	l.ended = true
 	l.close()
+	r.releasePrefixes(l.prefixes)
+	l.prefixes = nil
 	if err != nil && l == r.current {
-		r.unfenced(l, r.ledger.unfenced(at), "terminal", err)
+		until := r.ledger.unfenced(r.now())
+		for end := r.ledger.counting.Add(r.ledger.minute); !end.After(until); end = end.Add(r.ledger.minute) {
+			r.unfenced(l, end, "terminal", err)
+		}
 	}
 }
 
@@ -380,6 +518,10 @@ func (r *Reader) fence(end time.Time) bool {
 			fenced = false
 		}
 		r.finish(l)
+		if err == nil {
+			r.releasePrefixes(l.prefixes)
+			l.prefixes = nil
+		}
 		r.finish(r.next)
 		if !r.loseClosed() {
 			break

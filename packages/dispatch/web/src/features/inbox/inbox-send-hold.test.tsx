@@ -1,8 +1,14 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { onlineManager, useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { act, waitFor, within } from "@testing-library/react";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+  useInfiniteQuery,
+  useQuery,
+} from "@tanstack/react-query";
+import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -1161,5 +1167,97 @@ test("an Inbox Reply is held, saying Replying, while a composer outside the Inbo
     expect(sent).toEqual(["page"]);
   } finally {
     view.unmount();
+  }
+});
+
+function KeptHostInbox({
+  children,
+  subject,
+}: {
+  children: ReactNode;
+  round: number;
+  subject: InboxListRow;
+}): ReactNode {
+  const [, setReleased] = useState(0);
+  const renders = useRef(0);
+  renders.current += 1;
+  const presented = useRef<readonly PlacedRow[]>([]);
+  const ownSend = useInboxOwnSend({
+    inInbox: () => true,
+    presented,
+    readsAdopted: true,
+    release: () => setReleased((count) => count + 1),
+    renders,
+    retained: () => subject,
+    shownId: rowId(subject),
+    threads: [],
+    viewStop: () => null,
+  });
+  return <InboxOwnSendContext value={ownSend.contextFor(subject)}>{children}</InboxOwnSendContext>;
+}
+
+const SendReader = memo(function SendReader({
+  hosts,
+  press,
+  seen,
+}: {
+  hosts: unknown[];
+  press: { readonly ask: Ask };
+  seen: boolean[];
+}): ReactNode {
+  const host = useContext(InboxOwnSendContext);
+  hosts.push(host);
+  seen.push(host?.settling(press) === true);
+  return null;
+});
+
+test("the Inbox's send host keeps its identity across Inbox renders that change no send, and changes when a send starts", () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const subject: InboxListRow = { ask: issueAsk({ id: open.id }), kind: "ask" };
+  const press = { ask: open };
+  const hosts: unknown[] = [];
+  const seen: boolean[] = [];
+  function Writes({ round }: { round: number }): ReactNode {
+    const answers = useOutstandingAnswerWrites();
+    const declines = useOutstandingAnswerWrites();
+    const clarifications = useOutstandingAnswerWrites();
+    const replies = useOutstandingAnswerWrites();
+    return (
+      <AskAnswerWritesContext value={answers}>
+        <AskDeclineWritesContext value={declines}>
+          <AskClarificationWritesContext value={clarifications}>
+            <AskReplyWritesContext value={replies}>
+              <KeptHostInbox round={round} subject={subject}>
+                <SendReader hosts={hosts} press={press} seen={seen} />
+              </KeptHostInbox>
+            </AskReplyWritesContext>
+          </AskClarificationWritesContext>
+        </AskDeclineWritesContext>
+      </AskAnswerWritesContext>
+    );
+  }
+  const client = new QueryClient();
+  const inClient = (round: number) => (
+    <QueryClientProvider client={client}>
+      <Writes round={round} />
+    </QueryClientProvider>
+  );
+  const view = render(inClient(0));
+  try {
+    expect(seen).toEqual([false]);
+    view.rerender(inClient(1));
+    expect(seen, "an Inbox render that changes no send does not draw the reader again").toEqual([
+      false,
+    ]);
+    const host = hosts[0] as {
+      onAskSendStart: (press: { readonly ask: Ask }, takesRow: boolean) => void;
+    };
+    act(() => host.onAskSendStart(press, true));
+    view.rerender(inClient(2));
+    expect(seen.at(-1), "the reader draws again and sees its send settling").toBe(true);
+    expect(hosts.at(-1)).not.toBe(hosts[0]);
+  } finally {
+    view.unmount();
+    client.clear();
   }
 });

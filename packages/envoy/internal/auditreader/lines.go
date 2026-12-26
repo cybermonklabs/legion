@@ -73,8 +73,9 @@ type gapLine struct {
 }
 
 const (
-	nameBytes = 8 << 10
-	textBytes = 1 << 10
+	nameBytes    = 8 << 10
+	textBytes    = 1 << 10
+	replicaBytes = 512
 )
 
 func newWriteLine(of head, event jsaudit.Event, write jsaudit.StreamWrite, maker bool) writeLine {
@@ -115,7 +116,7 @@ func quotedSize(r rune) int {
 	switch {
 	case r == '"', r == '\\', r == '\b', r == '\f', r == '\n', r == '\r', r == '\t':
 		return 2
-	case r < ' ', r == utf8.RuneError, r == '\u2028', r == '\u2029':
+	case r < ' ', r == '\u2028', r == '\u2029':
 		return len(`\u0000`)
 	default:
 		return utf8.RuneLen(r)

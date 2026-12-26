@@ -22,12 +22,14 @@ envoy-audit-reader \
 ```
 
 - `--servers`: the hub's URLs, separated by commas.
+  At least one server URL with a hostname is required, and no URL may carry userinfo (credentials): the reader always connects with its own service token.
   The reader tries them in the order given at each connect.
 
 - `--service-token-file`: the platform token that the hub's auth callout admits the reader by, as the service `audit-read` (`packages/envoy/infra/docs/nats-permissions.md`, "Audit reader and drills").
   The reader reads the file again at each connect, and waits for a file that is missing or empty.
 
 - `--replica`: the name that each line gives this reader.
+  It must fit within 512 bytes of JSON, including quotes, or the reader does not start.
 
 - `--maker`: an identity that may write a stream, exactly as the hub names it in `client.user`: `<kind>/<machine id>` or `<kind>/<account>` for a service of the callout, or the public key of a static user.
   Repeat it for each one.
@@ -92,6 +94,10 @@ A minute that would count as read is omitted if the reader cannot establish its 
 
 A minute counts as read when `events_read` is above 0 and `events_dropped` is 0.
 An event is counted in the oldest minute not yet decided when the reader takes it from the channel, not by its `event_time`, also during catch-up or on a replacement connection.
+The first settled event with a readable answer uses the connection's liveness at consumption, before clock sampling or decoding, to establish its reading epoch.
+An event whose answer cannot be read never starts reading, but the event ID still counts for delivery comparison and duplicate protection.
+An overlapping replacement must have read such a readable answer before a handover, and starts its epoch no earlier than its promotion to the current connection.
+An independent close or a terminal drain after live consumption preserves the reading interval already earned; an event first consumed from a closed connection earns none.
 
 The reader reads its buffer's count of drops several times a second.
 Where it could not, as while its output takes no line, it cannot tell which of the minutes since its last look lost the events.
@@ -101,13 +107,16 @@ Before closing a minute, the reader accounts for each connection that was curren
 For the connection that is still current, it sends a new PING after the minute's end and waits at most 2 seconds for the matching PONG, then reads the finite snapshot of queued events and the cumulative drop count.
 A replacement that is not yet current has no coverage obligation, so a failed or rejected replacement withholds nothing.
 A connection that the reader retires stops its subscription, waits at most 2 seconds for a matching PONG, and accounts its queued events and drops before it closes.
-A terminal flush that times out or loses its connection before that matching PONG fails, whoever closed the connection; its failed evidence stays for its minute, and retirement writes no disconnect gap.
+A terminal flush that times out or loses its connection before that matching PONG fails, whoever closed the connection; the failure stands for each minute until the reader has accounted the connection's events and closed it, and retirement writes no disconnect gap.
 When the hub or the client closes the current connection before retirement starts, the reader writes its disconnect gap and still writes the heartbeat, with any gap part that starts before the minute's end written before the heartbeat.
 A live flush that finds such an independent close follows the same rule, and an earlier gap does not excuse a failed flush of the connection that is current at the minute's end.
 
 The fence accounts for the connection's messages ordered before its matching PONG.
 It does not fence events still awaiting server publication or route delivery.
 No server-to-reader clock synchronization is assumed.
+
+Overlapping connections share event-ID protection until each surviving connection proves and accounts for its duplicate-bearing prefix, or closes and has its remaining prefix accounted.
+Failed fences and later overlaps do not release that protection, and later unique IDs do not join the completed overlap's frozen set.
 
 If the fence fails, a zero-read or dropped-event heartbeat still reports its actual counts.
 Only a heartbeat that would claim positive, zero-drop coverage is withheld.
@@ -131,17 +140,25 @@ One or more for each disconnect, and one for each minute and cause in which even
 | `start`, `end` | the span |
 | `events_dropped` | how many events were lost; absent on a disconnect, whose count nobody knows |
 
+Every audit answer must carry a nonempty string `type`, even for a request that does not write a stream.
+A missing or unreadable type counts as an undecoded event; an unfamiliar readable type alone does not.
+Once the type is readable, the request subject decides whether it is a stream write.
+
 A disconnect's gap starts when the connection closed.
 Where the connection had gone silent, or the last event read was sent more than 5 seconds before the close, the gap starts at that event's time.
-It ends at the first event read 2 seconds or more after the hub confirmed the new subscription, which gives the hub's other servers time to learn of it.
+It ends at the first event with a readable answer read 2 seconds or more after the hub confirmed the new subscription, which gives the hub's other servers time to learn of it.
 Where a replacement already counts as reading when the old connection closes independently, the gap ends no earlier than that close.
 
 A gap that lasts over a minute's end has a line for each part.
 The reader writes the part up to a minute's end before that minute's heartbeat, and the next part starts at the time at which that one ends.
 Where a gap starts in an earlier minute than the one in which the reader notices it, the part up to this minute's start is written at once.
+An already-known backdated loss still precedes its affected heartbeat when the connection's promotion epoch is waiting for a later minute.
 So lines of the cause `disconnect` in which one's `end` is the next one's `start` are one gap, and a reader that is killed in a gap has already shown the minutes that it closed.
 
 A connection that the reader replaces before its user ends, or because its server shuts down for an update, gives no gap.
+
+Shutdown takes its cutoff before accounting for closed connections.
+It applies no reading epoch after that cutoff and ends an open disconnect there, while retaining terminal writes and all pending drop records.
 
 ### Losses that no line shows
 

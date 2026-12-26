@@ -92,7 +92,6 @@ var answerVerbs = map[string]Verb{
 }
 
 type answer struct {
-	Type           string `json:"type"`
 	DeliverSubject string `json:"deliver_subject"`
 	Config         struct {
 		Name string `json:"name"`
@@ -108,16 +107,21 @@ type answer struct {
 // update and a finished restore with a create's answer, and a client can ask for a create's answer
 // to an info request. A cluster's first answer to a restore has no subject (nats-server 2.15.4,
 // processStreamRestore), and nor has its own answer to a move of a stream or a consumer that no
-// client asked for. Then the answer's type decides, as it does for a request on a whole account. An
-// error means that e may answer a write that cannot be told.
+// client asked for. Then the answer's type decides, as it does for a request on a whole account.
+// Every answer of the JetStream API names its type, so an event whose answer names none was not
+// read whole, whatever its subject. An error means that e may answer a write that cannot be told.
 func (e Event) StreamWrite() (StreamWrite, bool, error) {
+	text, kind, err := e.typedAnswer()
+	if err != nil {
+		return StreamWrite{}, false, err
+	}
 	if request, ok := strings.CutPrefix(e.Subject, streamAPI); ok {
 		name, stream, _ := strings.Cut(request, ".")
 		verb, ok := verbs[name]
 		if !ok {
 			return StreamWrite{}, false, nil
 		}
-		read, err := e.readAnswer()
+		read, err := e.readAnswer(text)
 		if err != nil {
 			return StreamWrite{}, false, err
 		}
@@ -127,16 +131,13 @@ func (e Event) StreamWrite() (StreamWrite, bool, error) {
 	if e.Subject != "" && !byAccount {
 		return StreamWrite{}, false, nil
 	}
-	read, err := e.readAnswer()
-	if err != nil {
-		return StreamWrite{}, false, err
-	}
-	if read.Type == "" {
-		return StreamWrite{}, false, fmt.Errorf("jsaudit: neither the subject of the event %s nor its answer's type names its request", e.ID)
-	}
-	verb, ok := answerVerbs[read.Type]
+	verb, ok := answerVerbs[kind]
 	if !ok {
 		return StreamWrite{}, false, nil
+	}
+	read, err := e.readAnswer(text)
+	if err != nil {
+		return StreamWrite{}, false, err
 	}
 	write := StreamWrite{Verb: verb, Stream: read.Config.Name, ByAccount: byAccount, Refusal: read.refusal()}
 	if verb == Restore {
@@ -145,14 +146,28 @@ func (e Event) StreamWrite() (StreamWrite, bool, error) {
 	return write, true, nil
 }
 
-func (e Event) readAnswer() (answer, error) {
-	var text string
-	var read answer
-	err := json.Unmarshal(e.answer, &text)
+func (e Event) typedAnswer() (text []byte, kind string, err error) {
+	var quoted string
+	var typed struct {
+		Type string `json:"type"`
+	}
+	err = json.Unmarshal(e.answer, &quoted)
 	if err == nil {
-		err = json.Unmarshal([]byte(text), &read)
+		text = []byte(quoted)
+		err = json.Unmarshal(text, &typed)
 	}
 	if err != nil {
+		return nil, "", fmt.Errorf("jsaudit: read the answer of the event %s: %w", e.ID, err)
+	}
+	if typed.Type == "" {
+		return nil, "", fmt.Errorf("jsaudit: the answer of the event %s names no type", e.ID)
+	}
+	return text, typed.Type, nil
+}
+
+func (e Event) readAnswer(text []byte) (answer, error) {
+	var read answer
+	if err := json.Unmarshal(text, &read); err != nil {
 		return answer{}, fmt.Errorf("jsaudit: read the answer of the event %s: %w", e.ID, err)
 	}
 	return read, nil

@@ -1316,7 +1316,7 @@ test("API client sends inline artifacts as JSON", async () => {
     ["Idempotency-Key", "upload-1"],
     ["Content-Type", "application/json"],
     ["Dispatch-Trees", "1"],
-    ["Dispatch-Web-Capabilities", "document-delete"],
+    ["Dispatch-Web-Capabilities", "document-delete,send-at-commit"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     content: "# Draft",
@@ -1334,7 +1334,10 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
   await api.ownerArtifactText({ project: "CORE" }, "guide-md");
   await api.getArtifact("artifact-1");
 
-  const capabilities: [string, string] = ["Dispatch-Web-Capabilities", "document-delete"];
+  const capabilities: [string, string] = [
+    "Dispatch-Web-Capabilities",
+    "document-delete,send-at-commit",
+  ];
   const readsAsks: [string, string][] = [
     ["Dispatch-Asks", "1"],
     ["Dispatch-Trees", "1"],

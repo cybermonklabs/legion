@@ -10,12 +10,13 @@ import (
 )
 
 type ledger struct {
-	out     io.Writer
-	replica string
-	makers  Makers
-	minute  time.Duration
-	err     error
-	fence   func(time.Time) bool
+	out          io.Writer
+	replica      string
+	makers       Makers
+	minute       time.Duration
+	err          error
+	fence        func(time.Time) bool
+	readingEpoch func() time.Time
 
 	heartbeatFrom time.Time
 	counting      time.Time
@@ -24,11 +25,26 @@ type ledger struct {
 
 	seen, seenBefore map[string]struct{}
 	lastRead         time.Time
+	overlap          bool
+	overlapIDs       map[string]struct{}
+	prefixes         []*idPrefix
 
-	readingSince  time.Time
-	lostSince     time.Time
-	counted       bool
-	unfencedUntil time.Time
+	readingSince    time.Time
+	lostSince       time.Time
+	counted         bool
+	unfencedUntil   time.Time
+	readingFloor    time.Time
+	pendingReadings []readingInterval
+	stopAt          time.Time
+}
+
+type idPrefix struct {
+	ids     map[string]struct{}
+	waiting int
+}
+
+type readingInterval struct {
+	epoch, lost time.Time
 }
 
 type loss struct {
@@ -66,13 +82,119 @@ func (l *ledger) unfenced(at time.Time) (until time.Time) {
 	return until
 }
 
+func (l *ledger) startOverlap() {
+	l.overlap = true
+}
+
+func (l *ledger) endOverlap() *idPrefix {
+	l.overlap = false
+	if len(l.overlapIDs) == 0 {
+		l.overlapIDs = nil
+		return nil
+	}
+	prefix := &idPrefix{ids: l.overlapIDs}
+	l.prefixes = append(l.prefixes, prefix)
+	l.overlapIDs = nil
+	return prefix
+}
+
+func (l *ledger) releasePrefix(prefix *idPrefix) {
+	for i, frozen := range l.prefixes {
+		if frozen == prefix {
+			l.prefixes = slices.Delete(l.prefixes, i, i+1)
+			break
+		}
+	}
+	if l.seen == nil {
+		l.seen = prefix.ids
+	} else {
+		for id := range prefix.ids {
+			l.seen[id] = struct{}{}
+		}
+	}
+}
+
+func (l *ledger) forgetIDs() {
+	l.seen, l.seenBefore, l.overlapIDs = nil, nil, nil
+	l.prefixes = nil
+}
+
+func (l *ledger) protect(id string) {
+	if l.overlap {
+		if l.overlapIDs == nil {
+			l.overlapIDs = map[string]struct{}{}
+		}
+		l.overlapIDs[id] = struct{}{}
+	}
+}
+
+func (l *ledger) readingAllowed(at time.Time) bool {
+	return l.stopAt.IsZero() || !at.After(l.stopAt)
+}
+
+func (l *ledger) resume() {
+	for len(l.pendingReadings) != 0 {
+		interval := l.pendingReadings[0]
+		if l.readingAllowed(interval.epoch) && l.isOver(interval.epoch) {
+			return
+		}
+		l.pendingReadings = slices.Delete(l.pendingReadings, 0, 1)
+		l.applyReading(interval)
+	}
+	if l.isReading() || l.readingEpoch == nil {
+		return
+	}
+	epoch := l.readingEpoch()
+	if epoch.IsZero() || !l.readingAllowed(epoch) {
+		return
+	}
+	l.qualify(epoch)
+	if !l.isOver(epoch) {
+		l.startReading(epoch)
+	}
+}
+
+func (l *ledger) rememberReading(epoch, lost time.Time) {
+	if !epoch.IsZero() {
+		l.qualify(epoch)
+	}
+	interval := readingInterval{epoch: epoch, lost: lost}
+	if len(l.pendingReadings) != 0 || (l.readingAllowed(epoch) && l.isOver(epoch)) {
+		l.pendingReadings = append(l.pendingReadings, interval)
+		if !lost.IsZero() {
+			l.lost(lost)
+			l.counted = false
+		}
+		return
+	}
+	l.applyReading(interval)
+}
+
+func (l *ledger) applyReading(interval readingInterval) {
+	if !interval.epoch.IsZero() && l.readingAllowed(interval.epoch) && !l.isReading() {
+		if !interval.lost.IsZero() && !interval.lost.After(interval.epoch) && !l.lostSince.IsZero() {
+			return
+		}
+		l.startReading(interval.epoch)
+	}
+	if !interval.lost.IsZero() {
+		l.lost(interval.lost)
+	}
+}
+
 func (l *ledger) roll(at time.Time) {
+	if !l.stopAt.IsZero() && at.After(l.stopAt) {
+		at = l.stopAt
+	}
 	if l.counting.IsZero() {
 		l.counting = at.Truncate(l.minute)
 	}
+	l.resume()
+	rolled := l.isOver(at)
 	for l.isOver(at) {
 		end := l.counting.Add(l.minute)
 		fenced := (l.fence == nil || l.fence(end)) && !l.counting.Before(l.unfencedUntil)
+		l.resume()
 		if !l.lostSince.IsZero() && l.lostSince.Before(end) {
 			l.writeDisconnect(end)
 			l.lostSince = end
@@ -88,6 +210,9 @@ func (l *ledger) roll(at time.Time) {
 			l.counted = covered && l.isReading() && !l.counting.Before(l.readingSince)
 		}
 		l.counting, l.eventsRead = end, 0
+		l.resume()
+	}
+	if rolled {
 		l.seen, l.seenBefore = nil, l.seen
 	}
 }
@@ -112,24 +237,36 @@ func (l *ledger) writeLosses(minute time.Time) (events int) {
 }
 
 func (l *ledger) message(at time.Time, data []byte) (jsaudit.Event, bool) {
+	event, ok := l.decode(at, data)
+	if !ok {
+		return jsaudit.Event{}, false
+	}
+	write, is, err := event.StreamWrite()
+	l.event(at, event, write, is, err)
+	return event, true
+}
+
+func (l *ledger) decode(at time.Time, data []byte) (jsaudit.Event, bool) {
 	event, err := jsaudit.Read(data)
 	if err != nil {
 		l.undecoded(at)
 		return jsaudit.Event{}, false
 	}
-	l.event(at, event)
 	return event, true
 }
 
-func (l *ledger) event(at time.Time, event jsaudit.Event) {
+func (l *ledger) event(at time.Time, event jsaudit.Event, write jsaudit.StreamWrite, is bool, err error) {
 	if l.has(event.ID) {
+		l.protect(event.ID)
 		return
 	}
-	if l.seen == nil {
-		l.seen = map[string]struct{}{}
+	l.protect(event.ID)
+	if !l.overlap {
+		if l.seen == nil {
+			l.seen = map[string]struct{}{}
+		}
+		l.seen[event.ID] = struct{}{}
 	}
-	l.seen[event.ID] = struct{}{}
-	write, is, err := event.StreamWrite()
 	if err != nil {
 		l.undecoded(at)
 		return
@@ -144,7 +281,13 @@ func (l *ledger) event(at time.Time, event jsaudit.Event) {
 func (l *ledger) has(id string) bool {
 	_, now := l.seen[id]
 	_, before := l.seenBefore[id]
-	return now || before
+	_, overlap := l.overlapIDs[id]
+	for _, prefix := range l.prefixes {
+		if _, frozen := prefix.ids[id]; frozen {
+			return true
+		}
+	}
+	return now || before || overlap
 }
 
 func (l *ledger) undecoded(at time.Time) {
@@ -194,6 +337,9 @@ func (l *ledger) lose(cause int, minute, from, to time.Time, events int) {
 	}
 	lost.to = to
 	lost.events += events
+	if to.After(l.readingFloor) {
+		l.readingFloor = to
+	}
 	l.counted = false
 	if l.isReading() {
 		l.readingSince = to
@@ -202,12 +348,26 @@ func (l *ledger) lose(cause int, minute, from, to time.Time, events int) {
 
 func (l *ledger) reading(at time.Time) {
 	l.roll(at)
+	l.startReading(at)
+}
+
+func (l *ledger) qualify(at time.Time) {
+	if !l.readingAllowed(at) {
+		return
+	}
 	if l.heartbeatFrom.IsZero() {
 		l.heartbeatFrom = at.Truncate(l.minute)
 		if l.heartbeatFrom.Before(at) {
 			l.heartbeatFrom = l.heartbeatFrom.Add(l.minute)
 		}
 	}
+}
+
+func (l *ledger) startReading(at time.Time) {
+	if !l.readingAllowed(at) {
+		return
+	}
+	l.qualify(at)
 	if !l.lostSince.IsZero() {
 		if at.After(l.lostSince) {
 			l.writeDisconnect(at)
@@ -215,6 +375,9 @@ func (l *ledger) reading(at time.Time) {
 		l.lostSince = time.Time{}
 	}
 	l.readingSince = at
+	if l.readingFloor.After(l.readingSince) {
+		l.readingSince = l.readingFloor
+	}
 	l.counted = false
 }
 
@@ -231,7 +394,16 @@ func (l *ledger) lost(from time.Time) {
 }
 
 func (l *ledger) stopped(at time.Time) {
+	if l.stopAt.IsZero() {
+		l.stopAt = at
+	}
+	at = l.stopAt
 	l.roll(at)
+	for len(l.pendingReadings) != 0 {
+		interval := l.pendingReadings[0]
+		l.pendingReadings = slices.Delete(l.pendingReadings, 0, 1)
+		l.applyReading(interval)
+	}
 	minutes := make([]int64, 0, len(l.losses))
 	for minute := range l.losses {
 		minutes = append(minutes, minute)
@@ -240,7 +412,7 @@ func (l *ledger) stopped(at time.Time) {
 	for _, minute := range minutes {
 		l.writeLosses(time.Unix(0, minute))
 	}
-	if !l.lostSince.IsZero() {
+	if !l.lostSince.IsZero() && l.lostSince.Before(at) {
 		l.reading(at)
 	}
 }

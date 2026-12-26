@@ -6,7 +6,19 @@ body: |-
   span in which it may have missed an event (`cmd/audit-reader/README.md`). Before claiming that a minute
   was read, it fences each connection's preceding messages and counts its drops. A failed fence omits
   only an otherwise counting heartbeat and makes the reader not ready; zero-read and drop counts stay
-  truthful.
+  truthful. A failed terminal fence remains unproved through final event and drop accounting and close,
+  including each minute entered while that work waits. A closed replacement keeps the healthy current
+  connection, and overlapping connections retain deduplication through delayed adoption and catch-up
+  until each surviving connection accounts its duplicate-bearing prefix, without retaining later unique
+  events indefinitely. An answer must be readable before its live, settled event can start reading or
+  make a replacement eligible for handover; unreadable answers still contribute delivery IDs and count
+  as drops. Reading intervals earned before a close or in a terminal drain remain accounted when output
+  blocks. Known backdated loss precedes its heartbeat, and shutdown applies no reading epoch after its
+  fixed cutoff while retaining terminal writes and drops. Text bounds use the output encoder's JSON
+  byte sizes.
+  Every audit answer requires a readable type; an unreadable answer counts as a drop even when its
+  subject names no stream write. Startup refuses empty or hostless server URLs, URL credentials and
+  replica names over 512 bytes of JSON.
   The NATS auth service takes three more kinds in `BROKER_NATS_SERVICES`: `audit-read` for the reader,
   and `audit-drill` and `audit-drill-control`, whose one request deletes a stream that cannot exist, to
   test an alert on the reader's lines. Deploy a broker that knows them before you add an entry: an older

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,6 +36,8 @@ type fencePeer struct {
 	terminal     []string
 	ended        chan struct{}
 	closeOnUnsub bool
+	closeOnPing  bool
+	closeAt      time.Time
 }
 
 func newFenceLink(t *testing.T, capacity int) (*link, *fencePeer) {
@@ -87,6 +90,9 @@ func newFenceLink(t *testing.T, capacity int) (*link, *fencePeer) {
 				}
 				peer.terminal = nil
 			case "PING":
+				if peer.closeOnPing {
+					_ = conn.Close()
+				}
 				if len(peer.replies) != 0 {
 					reply := peer.replies[0]
 					peer.replies = peer.replies[1:]
@@ -108,7 +114,15 @@ func newFenceLink(t *testing.T, capacity int) (*link, *fencePeer) {
 		nats.Token(fenceCredential),
 		nats.NoReconnect(), nats.PingInterval(time.Hour), nats.Timeout(2*time.Second), nats.FlusherTimeout(2*time.Second),
 		nats.NoCallbacksAfterClientClose(), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}),
-		nats.ClosedHandler(func(conn *nats.Conn) { closed <- closure{at: at("55s"), err: conn.LastError()} }))
+		nats.ClosedHandler(func(conn *nats.Conn) {
+			peer.mu.Lock()
+			closedAt := peer.closeAt
+			peer.mu.Unlock()
+			if closedAt.IsZero() {
+				closedAt = at("55s")
+			}
+			closed <- closure{at: closedAt, err: conn.LastError()}
+		}))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	events := make(chan *nats.Msg, capacity)
@@ -123,7 +137,7 @@ func newFenceLink(t *testing.T, capacity int) (*link, *fencePeer) {
 
 func (p *fencePeer) message(id string) {
 	body := fmt.Appendf(nil, `{"type":"io.nats.jetstream.advisory.v1.api_audit","id":%q,"subject":%q,"request":%q,"response":%q}`,
-		id, "$JS.API.STREAM.DELETE."+id, fenceRequest, `{"body":"`+fenceResponse+`"}`)
+		id, "$JS.API.STREAM.DELETE."+id, fenceRequest, `{"type":"io.nats.jetstream.api.v1.stream_delete_response","success":true,"body":"`+fenceResponse+`"}`)
 	_, _ = fmt.Fprintf(p.conn, "MSG audit %s %d\r\n%s\r\n", p.sid, len(body), body)
 }
 
@@ -133,6 +147,14 @@ func (p *fencePeer) send(ids ...string) {
 	for _, id := range ids {
 		p.message(id)
 	}
+}
+
+func (p *fencePeer) sendAnswer(id, response string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	body := fmt.Appendf(nil, `{"type":"io.nats.jetstream.advisory.v1.api_audit","id":%q,"subject":%q,"response":%q}`,
+		id, "$JS.API.STREAM.DELETE."+id, response)
+	_, _ = fmt.Fprintf(p.conn, "MSG audit %s %d\r\n%s\r\n", p.sid, len(body), body)
 }
 
 func (p *fencePeer) block() {
@@ -171,13 +193,13 @@ func (d *driven) receives(t *testing.T, peer *fencePeer, clock, id string) {
 	d.read(d.current, testwait.Receive(t, "the actual subscription event "+id, d.current.events))
 }
 
-func requireFenceDiagnostic(t *testing.T, log *bytes.Buffer, connection *link, end time.Time, phase, outcome string) {
+func requireFenceDiagnostic(t *testing.T, log *bytes.Buffer, connection *link, ends []time.Time, phase, outcome string) {
 	t.Helper()
 	for _, sensitive := range []string{fenceCredential, fenceRequest, fenceResponse} {
 		require.NotContains(t, log.String(), sensitive)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(log.Bytes()))
-	count := 0
+	var got []time.Time
 	for {
 		var diagnostic struct {
 			MinuteEnd         time.Time `json:"minute_end"`
@@ -194,18 +216,103 @@ func requireFenceDiagnostic(t *testing.T, log *bytes.Buffer, connection *link, e
 		if diagnostic.MinuteEnd.IsZero() {
 			continue
 		}
-		count++
-		require.Equal(t, end, diagnostic.MinuteEnd)
+		got = append(got, diagnostic.MinuteEnd)
 		require.Equal(t, connection.server, diagnostic.Server)
 		require.Equal(t, connection.started, diagnostic.ConnectionStarted)
 		require.Equal(t, phase, diagnostic.Phase)
 		require.Equal(t, outcome, diagnostic.Outcome)
 	}
-	require.Equal(t, 1, count)
+	require.Equal(t, ends, got)
 }
 
 func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 	t.Parallel()
+	t.Run("an unreadable answer cannot qualify before a readable successor", func(t *testing.T) {
+		for _, start := range []string{"startup", "reconnect"} {
+			t.Run(start, func(t *testing.T) {
+				t.Parallel()
+				d, peer, log := fenceDriven(t)
+				if start == "startup" {
+					d.ledger.heartbeatFrom, d.ledger.readingSince = time.Time{}, time.Time{}
+				} else {
+					d.receives(t, peer, "10s", "BEFORE_GAP")
+					old := d.current
+					d.at = at("20s")
+					d.lose(closure{at: d.at, err: io.EOF})
+					old.close()
+					d.current, peer = newFenceLink(t, 8)
+					d.current.started, d.current.confirmed, d.current.checked, d.current.currentSince = at("25s"), at("25s"), at("25s"), at("25s")
+				}
+				replacement, nextPeer := newFenceLink(t, 8)
+				replacement.started, replacement.confirmed, replacement.checked = at("25s"), at("25s"), at("25s")
+				d.at = at("25s")
+				d.adopt(dialled{link: replacement})
+				d.at = at("30s")
+				peer.sendAnswer("SHARED_UNREADABLE", `{}`)
+				d.read(d.current, testwait.Receive(t, "the current connection's unreadable answer", d.current.events))
+				d.resume()
+				nextPeer.sendAnswer("SHARED_UNREADABLE", `{}`)
+				d.read(replacement, testwait.Receive(t, "the replacement's same unreadable answer", replacement.events))
+				assert.Equal(t, 1, d.current.taken)
+				assert.Equal(t, 1, replacement.taken)
+				assert.Equal(t, at("30s"), d.current.lastEvent)
+				assert.Equal(t, at("30s"), replacement.lastEvent)
+				assert.True(t, replacement.shared)
+				assert.Empty(t, replacement.missing)
+				assert.Contains(t, replacement.ids, "SHARED_UNREADABLE")
+				assert.True(t, d.current.qualified.IsZero())
+				assert.True(t, d.current.earned.IsZero())
+				assert.True(t, replacement.qualified.IsZero())
+				assert.False(t, d.ledger.isReading())
+				if start == "startup" {
+					assert.True(t, d.ledger.heartbeatFrom.IsZero())
+				} else {
+					assert.Equal(t, at("10s"), d.ledger.lostSince)
+				}
+				d.at = at("60s")
+				d.ledger.roll(d.at)
+				if start == "startup" {
+					assert.Empty(t, d.out.heartbeats(t))
+				} else {
+					assert.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 1"}, d.out.heartbeats(t))
+				}
+				d.receives(t, peer, "70s", "READABLE_SUCCESSOR")
+				d.resume()
+				assert.Equal(t, at("70s"), d.current.qualified)
+				assert.Equal(t, at("70s"), d.current.earned)
+				assert.Equal(t, at("70s"), d.ledger.readingSince)
+				if start == "startup" {
+					assert.Equal(t, at("120s"), d.ledger.heartbeatFrom)
+				}
+				d.at = at("120s")
+				d.ledger.roll(d.at)
+				assert.Error(t, d.ledger.ready(d.at))
+				d.receives(t, peer, "130s", "WHOLE_READABLE_MINUTE")
+				d.at = at("180s")
+				d.ledger.roll(d.at)
+				wantHeartbeats := []string{"12:02:00 to 12:03:00 read 1 dropped 0"}
+				wantGaps := []string{"undecoded 12:00:30 to 12:00:30 dropped 1"}
+				wantWrites := 2
+				if start == "reconnect" {
+					wantHeartbeats = append([]string{
+						"12:00:00 to 12:01:00 read 1 dropped 1",
+						"12:01:00 to 12:02:00 read 1 dropped 0",
+					}, wantHeartbeats...)
+					wantGaps = []string{
+						"disconnect 12:00:10 to 12:01:00",
+						"undecoded 12:00:10 to 12:00:30 dropped 1",
+						"disconnect 12:01:00 to 12:01:10",
+					}
+					wantWrites = 3
+				}
+				assert.Equal(t, wantHeartbeats, d.out.heartbeats(t))
+				assert.Equal(t, wantGaps, d.out.gaps(t))
+				assert.Len(t, d.out.lines(t, "write"), wantWrites)
+				assert.NoError(t, d.ledger.ready(d.at))
+				assert.NotContains(t, log.String(), `"minute_end"`)
+			})
+		}
+	})
 	t.Run("a quiet minute with an early event qualifies", func(t *testing.T) {
 		t.Parallel()
 		d, peer, log := fenceDriven(t)
@@ -215,6 +322,488 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 0"}, d.out.heartbeats(t))
 		require.NoError(t, d.ledger.ready(d.at))
 		require.Empty(t, log.String())
+	})
+	t.Run("events taken only by fences start whole minute coverage", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.ledger.heartbeatFrom, d.ledger.readingSince = time.Time{}, time.Time{}
+		for _, row := range []struct {
+			clock string
+			id    string
+		}{
+			{"60.1s", "FIRST_FENCE"},
+			{"120.1s", "NEXT_FENCE"},
+			{"180.1s", "WHOLE_MINUTE"},
+		} {
+			peer.mu.Lock()
+			peer.replies = [][]string{{row.id}}
+			peer.mu.Unlock()
+			d.at = at(row.clock)
+			d.tend(t.Context())
+			require.False(t, d.current.qualified.IsZero())
+			require.True(t, d.ledger.isReading())
+			if row.clock != "180.1s" {
+				require.Error(t, d.ledger.ready(d.at))
+			}
+		}
+		require.Equal(t, []string{"12:02:00 to 12:03:00 read 1 dropped 0"}, d.out.heartbeats(t))
+		require.Len(t, d.out.lines(t, "write"), 3)
+		require.NoError(t, d.ledger.ready(d.at))
+		require.Empty(t, d.out.gaps(t))
+		require.Empty(t, log.String())
+	})
+	t.Run("blocked first qualifying consumption keeps its original epoch", func(t *testing.T) {
+		for _, mode := range []string{"ordinary write", "fence INFO before write"} {
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				d, peer, log := fenceDriven(t)
+				d.ledger.heartbeatFrom, d.ledger.readingSince = time.Time{}, time.Time{}
+				qualified, heartbeatFrom := at("59s"), at("60s")
+				if mode == "fence INFO before write" {
+					qualified, heartbeatFrom = at("60.1s"), at("120s")
+					d.current.events <- audited("FIRST_INFO", "$JS.API.INFO")
+				}
+				peer.send("FIRST_WRITE")
+				require.NoError(t, d.current.flush())
+				d.ledger.out = advancingOutput{written: d.out, before: func() { d.at = at("121s") }}
+				d.at = qualified
+				if mode == "ordinary write" {
+					d.read(d.current, testwait.Receive(t, "the first qualifying write", d.current.events))
+					d.resume()
+				} else {
+					d.tend(t.Context())
+				}
+				d.ledger.out = d.out
+				assert.Equal(t, qualified, d.ledger.readingSince)
+				assert.Equal(t, heartbeatFrom, d.ledger.heartbeatFrom)
+				assert.Error(t, d.ledger.ready(d.at))
+				d.receives(t, peer, "130s", "LATER_POSITIVE_MINUTE")
+				d.at = at("180s")
+				d.tend(t.Context())
+				want := []string{"12:02:00 to 12:03:00 read 1 dropped 0"}
+				if mode == "ordinary write" {
+					want = append([]string{"12:01:00 to 12:02:00 read 0 dropped 0"}, want...)
+				}
+				assert.Equal(t, want, d.out.heartbeats(t))
+				assert.NoError(t, d.ledger.ready(d.at))
+				assert.Len(t, d.out.lines(t, "write"), 2)
+				assert.Empty(t, d.out.gaps(t))
+				assert.Empty(t, log.String())
+			})
+		}
+	})
+	t.Run("earned live qualification survives close during blocked output", func(t *testing.T) {
+		for _, start := range []string{"startup", "reconnect"} {
+			for _, path := range []string{"select", "fence"} {
+				t.Run(start+"/"+path, func(t *testing.T) {
+					t.Parallel()
+					d, peer, log := fenceDriven(t)
+					if path == "fence" {
+						d.ledger.minute = 30 * time.Second
+					}
+					if start == "startup" {
+						d.ledger.heartbeatFrom, d.ledger.readingSince = time.Time{}, time.Time{}
+					} else {
+						d.receives(t, peer, "10s", "BEFORE_GAP")
+						old := d.current
+						d.at = at("20s")
+						d.lose(closure{at: d.at, err: io.EOF})
+						old.close()
+						d.current, peer = newFenceLink(t, 8)
+						d.current.started, d.current.confirmed, d.current.checked, d.current.currentSince = at("25s"), at("25s"), at("25s"), at("25s")
+					}
+					current := d.current
+					peer.send("QUALIFIED_WHILE_LIVE")
+					require.NoError(t, current.flush())
+					closedDuringOutput := false
+					d.ledger.out = advancingOutput{written: d.out, before: func() {
+						if closedDuringOutput {
+							return
+						}
+						closedDuringOutput = true
+						require.Equal(t, at("30s"), current.qualified)
+						require.False(t, current.conn.IsClosed())
+						peer.mu.Lock()
+						err := peer.conn.Close()
+						peer.mu.Unlock()
+						require.NoError(t, err)
+						closed := testwait.Receive(t, "the qualified current connection's close during output", current.closed)
+						closed.at = at("33s")
+						current.closed <- closed
+						d.at = at("40s")
+					}}
+					d.at = at("30s")
+					if path == "select" {
+						d.read(current, testwait.Receive(t, "the live current connection's qualifying event", current.events))
+						d.resume()
+					} else {
+						d.ledger.roll(d.at)
+					}
+					d.ledger.out = d.out
+					assert.True(t, closedDuringOutput)
+					assert.Nil(t, d.current)
+					assert.Equal(t, at("30s"), d.ledger.readingSince)
+					assert.Equal(t, at("33s"), d.ledger.lostSince)
+					assert.Error(t, d.ledger.ready(d.at))
+					wantHeartbeatFrom := noon
+					if start == "startup" {
+						wantHeartbeatFrom = at("60s")
+						if path == "fence" {
+							wantHeartbeatFrom = at("30s")
+						}
+					}
+					assert.Equal(t, wantHeartbeatFrom, d.ledger.heartbeatFrom)
+					d.at = at("120s")
+					d.ledger.roll(d.at)
+					var gaps, heartbeats []string
+					if start == "reconnect" {
+						gaps = append(gaps, "disconnect 12:00:10 to 12:00:30")
+					}
+					if path == "fence" {
+						gaps = append(gaps,
+							"disconnect 12:00:33 to 12:01:00",
+							"disconnect 12:01:00 to 12:01:30",
+							"disconnect 12:01:30 to 12:02:00")
+						if start == "reconnect" {
+							heartbeats = append(heartbeats, "12:00:00 to 12:00:30 read 2 dropped 0")
+						}
+						heartbeats = append(heartbeats,
+							"12:00:30 to 12:01:00 read 0 dropped 0",
+							"12:01:00 to 12:01:30 read 0 dropped 0",
+							"12:01:30 to 12:02:00 read 0 dropped 0")
+					} else {
+						gaps = append(gaps,
+							"disconnect 12:00:33 to 12:01:00",
+							"disconnect 12:01:00 to 12:02:00")
+						if start == "reconnect" {
+							heartbeats = append(heartbeats, "12:00:00 to 12:01:00 read 2 dropped 0")
+						}
+						heartbeats = append(heartbeats, "12:01:00 to 12:02:00 read 0 dropped 0")
+					}
+					assert.Equal(t, gaps, d.out.gaps(t))
+					assert.Equal(t, heartbeats, d.out.heartbeats(t))
+					assert.Less(t, strings.Index(d.out.String(), `"event_id":"QUALIFIED_WHILE_LIVE"`), strings.Index(d.out.String(), `"kind":"heartbeat"`))
+					assert.NotContains(t, log.String(), `"minute_end"`)
+				})
+			}
+		}
+	})
+	t.Run("a queued event consumed after independent close cannot qualify", func(t *testing.T) {
+		for _, start := range []string{"startup", "reconnect"} {
+			for _, path := range []string{"select", "fence"} {
+				t.Run(start+"/"+path, func(t *testing.T) {
+					t.Parallel()
+					d, peer, log := fenceDriven(t)
+					if start == "startup" {
+						d.ledger.heartbeatFrom, d.ledger.readingSince = time.Time{}, time.Time{}
+					} else {
+						d.receives(t, peer, "10s", "BEFORE_GAP")
+						old := d.current
+						d.at = at("20s")
+						d.lose(closure{at: d.at, err: io.EOF})
+						old.close()
+						d.current, peer = newFenceLink(t, 8)
+						d.current.started, d.current.confirmed, d.current.checked, d.current.currentSince = at("25s"), at("25s"), at("25s"), at("25s")
+					}
+					current := d.current
+					peer.send("QUEUED_BEFORE_CLOSE")
+					require.NoError(t, current.flush())
+					peer.mu.Lock()
+					err := peer.conn.Close()
+					peer.mu.Unlock()
+					require.NoError(t, err)
+					closed := testwait.Receive(t, "the independent close before qualifying consumption", current.closed)
+					closed.at = at("29s")
+					current.closed <- closed
+					d.at = at("30s")
+					if path == "select" {
+						d.read(current, testwait.Receive(t, "the event first consumed after close", current.events))
+						d.resume()
+					} else {
+						d.at = at("60s")
+						d.ledger.roll(d.at)
+					}
+					d.at = at("120s")
+					d.ledger.roll(d.at)
+					assert.Nil(t, d.current)
+					assert.False(t, d.ledger.isReading())
+					assert.Error(t, d.ledger.ready(d.at))
+					if start == "startup" {
+						assert.True(t, d.ledger.heartbeatFrom.IsZero())
+						assert.Empty(t, d.out.heartbeats(t))
+						assert.Empty(t, d.out.gaps(t))
+					} else {
+						assert.Equal(t, []string{
+							"disconnect 12:00:10 to 12:01:00",
+							"disconnect 12:01:00 to 12:02:00",
+						}, d.out.gaps(t))
+						assert.Equal(t, []string{
+							"12:00:00 to 12:01:00 read 2 dropped 0",
+							"12:01:00 to 12:02:00 read 0 dropped 0",
+						}, d.out.heartbeats(t))
+					}
+					assert.NotContains(t, log.String(), `"minute_end"`)
+				})
+			}
+		}
+	})
+	t.Run("qualifying consumption keeps its entry liveness through decode", func(t *testing.T) {
+		for _, start := range []string{"startup", "reconnect"} {
+			for _, state := range []string{"live at entry", "closed before entry"} {
+				t.Run(start+"/"+state, func(t *testing.T) {
+					t.Parallel()
+					d, peer, log := fenceDriven(t)
+					if start == "startup" {
+						d.ledger.heartbeatFrom, d.ledger.readingSince = time.Time{}, time.Time{}
+					} else {
+						d.receives(t, peer, "10s", "BEFORE_GAP")
+						old := d.current
+						d.at = at("20s")
+						d.lose(closure{at: d.at, err: io.EOF})
+						old.close()
+						d.current, peer = newFenceLink(t, 8)
+						d.current.started, d.current.confirmed, d.current.checked, d.current.currentSince = at("25s"), at("25s"), at("25s"), at("25s")
+					}
+					current := d.current
+					peer.send("CONSUMED_VALID_EVENT")
+					require.NoError(t, current.flush())
+					msg := testwait.Receive(t, "the valid settled event at the consumption boundary", current.events)
+					closeCurrent := func() {
+						peer.mu.Lock()
+						peer.closeAt = at("31s")
+						err := peer.conn.Close()
+						peer.mu.Unlock()
+						require.NoError(t, err)
+						closed := testwait.Receive(t, "the independent close at the decode boundary", current.closed)
+						current.closed <- closed
+					}
+					closedAtClock := false
+					d.at = at("30s")
+					if state == "closed before entry" {
+						closeCurrent()
+					}
+					d.now = func() time.Time {
+						if state == "live at entry" && !closedAtClock {
+							require.False(t, current.conn.IsClosed())
+							require.Empty(t, current.closed)
+							closedAtClock = true
+							closeCurrent()
+						}
+						return d.at
+					}
+					d.read(current, msg)
+					d.now = func() time.Time { return d.at }
+					d.resume()
+					assert.Equal(t, state == "live at entry", closedAtClock)
+					assert.Nil(t, d.current)
+					assert.Equal(t, 1, current.taken)
+					if state == "live at entry" {
+						assert.Equal(t, at("30s"), current.earned)
+					} else {
+						assert.True(t, current.earned.IsZero())
+					}
+					d.at = at("120s")
+					d.ledger.roll(d.at)
+					var gaps, heartbeats []string
+					if state == "live at entry" {
+						if start == "startup" {
+							assert.Equal(t, at("60s"), d.ledger.heartbeatFrom)
+						} else {
+							gaps = append(gaps, "disconnect 12:00:10 to 12:00:30")
+							heartbeats = append(heartbeats, "12:00:00 to 12:01:00 read 2 dropped 0")
+						}
+						gaps = append(gaps,
+							"disconnect 12:00:31 to 12:01:00",
+							"disconnect 12:01:00 to 12:02:00")
+						heartbeats = append(heartbeats, "12:01:00 to 12:02:00 read 0 dropped 0")
+					} else if start == "startup" {
+						assert.True(t, d.ledger.heartbeatFrom.IsZero())
+					} else {
+						gaps = []string{
+							"disconnect 12:00:10 to 12:01:00",
+							"disconnect 12:01:00 to 12:02:00",
+						}
+						heartbeats = []string{
+							"12:00:00 to 12:01:00 read 2 dropped 0",
+							"12:01:00 to 12:02:00 read 0 dropped 0",
+						}
+					}
+					assert.Equal(t, gaps, d.out.gaps(t))
+					assert.Equal(t, heartbeats, d.out.heartbeats(t))
+					assert.Len(t, d.out.lines(t, "write"), 1+map[string]int{"startup": 0, "reconnect": 1}[start])
+					assert.Error(t, d.ledger.ready(d.at))
+					assert.NotContains(t, log.String(), `"minute_end"`)
+				})
+			}
+		}
+	})
+	t.Run("catchup preserves two disposed generations earned intervals", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.receives(t, peer, "10s", "BEFORE_GAP")
+		old := d.current
+		d.at = at("20s")
+		d.lose(closure{at: d.at, err: io.EOF})
+		old.close()
+		first, firstPeer := newFenceLink(t, 8)
+		first.started, first.confirmed, first.checked = at("25s"), at("25s"), at("25s")
+		d.at = at("25s")
+		d.adopt(dialled{link: first})
+		second, secondPeer := newFenceLink(t, 8)
+		second.started, second.confirmed, second.checked = at("26s"), at("26s"), at("26s")
+		d.at = at("26s")
+		d.adopt(dialled{link: second})
+		d.at = at("70s")
+		firstPeer.send("FIRST_EARNED")
+		d.ledger.out = advancingOutput{written: d.out, before: func() {
+			d.at = at("130s")
+			firstPeer.mu.Lock()
+			err := firstPeer.conn.Close()
+			firstPeer.mu.Unlock()
+			require.NoError(t, err)
+			closed := testwait.Receive(t, "the first generation's close during blocked output", first.closed)
+			closed.at = at("73s")
+			first.closed <- closed
+		}}
+		d.read(first, testwait.Receive(t, "the first current generation's qualifying event", first.events))
+		d.ledger.out = d.out
+		d.lose(testwait.Receive(t, "the first pending generation's close", first.closed))
+		require.Same(t, second, d.current)
+		d.at = at("131s")
+		secondPeer.send("SECOND_EARNED")
+		d.ledger.out = advancingOutput{written: d.out, before: func() {
+			secondPeer.mu.Lock()
+			err := secondPeer.conn.Close()
+			secondPeer.mu.Unlock()
+			require.NoError(t, err)
+			closed := testwait.Receive(t, "the second generation's close during blocked output", second.closed)
+			closed.at = at("134s")
+			second.closed <- closed
+			d.at = at("140s")
+		}}
+		d.read(second, testwait.Receive(t, "the second current generation's qualifying event", second.events))
+		d.ledger.out = d.out
+		d.lose(testwait.Receive(t, "the second pending generation's close", second.closed))
+		d.at = at("180s")
+		d.ledger.roll(d.at)
+		assert.Nil(t, d.current)
+		assert.Equal(t, at("131s"), d.ledger.readingSince)
+		assert.Equal(t, []string{
+			"disconnect 12:00:10 to 12:01:00",
+			"disconnect 12:01:00 to 12:01:10",
+			"disconnect 12:01:13 to 12:02:00",
+			"disconnect 12:02:00 to 12:02:11",
+			"disconnect 12:02:14 to 12:03:00",
+		}, d.out.gaps(t))
+		assert.Equal(t, []string{
+			"12:00:00 to 12:01:00 read 3 dropped 0",
+			"12:01:00 to 12:02:00 read 0 dropped 0",
+			"12:02:00 to 12:03:00 read 0 dropped 0",
+		}, d.out.heartbeats(t))
+		assert.Error(t, d.ledger.ready(d.at))
+		assert.NotContains(t, log.String(), `"minute_end"`)
+	})
+	t.Run("promotion cannot backdate a blocked replacement epoch or its gap end", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.receives(t, peer, "3s", "OLD")
+		replacement, nextPeer := newFenceLink(t, 8)
+		replacement.started, replacement.confirmed, replacement.checked = at("50s"), at("50s"), at("50s")
+		d.adopt(dialled{link: replacement})
+		d.at = at("53s")
+		nextPeer.send("QUALIFYING_REPLACEMENT")
+		d.ledger.out = advancingOutput{written: d.out, before: func() { d.at = at("121s") }}
+		d.read(replacement, testwait.Receive(t, "the replacement's blocked qualifying write", replacement.events))
+		d.ledger.out = d.out
+		d.current.closed <- closure{at: at("55s"), err: io.EOF}
+		d.tend(t.Context())
+		assert.Same(t, replacement, d.current)
+		assert.Equal(t, at("121s"), d.ledger.readingSince)
+		assert.Equal(t, []string{
+			"disconnect 12:00:03 to 12:01:00",
+			"disconnect 12:01:00 to 12:02:00",
+			"disconnect 12:02:00 to 12:02:01",
+		}, d.out.gaps(t))
+		assert.Error(t, d.ledger.ready(d.at))
+		d.receives(t, nextPeer, "130s", "PARTIAL_MINUTE")
+		d.at = at("180s")
+		d.tend(t.Context())
+		assert.Error(t, d.ledger.ready(d.at))
+		d.receives(t, nextPeer, "190s", "WHOLE_MINUTE")
+		d.at = at("240s")
+		d.tend(t.Context())
+		assert.NoError(t, d.ledger.ready(d.at))
+		assert.Equal(t, []string{
+			"12:00:00 to 12:01:00 read 2 dropped 0",
+			"12:01:00 to 12:02:00 read 0 dropped 0",
+			"12:02:00 to 12:03:00 read 1 dropped 0",
+			"12:03:00 to 12:04:00 read 1 dropped 0",
+		}, d.out.heartbeats(t))
+		assert.NotContains(t, log.String(), `"minute_end"`)
+	})
+	t.Run("a reconnect qualifies before a write blocked within its minute", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.receives(t, peer, "10s", "BEFORE_GAP")
+		d.at = at("20s")
+		d.lose(closure{at: d.at, err: io.EOF})
+		replacement, nextPeer := newFenceLink(t, 8)
+		replacement.started, replacement.confirmed, replacement.checked = at("25s"), at("25s"), at("25s")
+		d.adopt(dialled{link: replacement})
+		d.at = at("30s")
+		nextPeer.send("FIRST_RECONNECTED_WRITE")
+		d.ledger.out = advancingOutput{written: d.out, before: func() { d.at = at("40s") }}
+		d.read(d.current, testwait.Receive(t, "the reconnect's first qualifying write", d.current.events))
+		d.resume()
+		d.ledger.out = d.out
+		assert.Equal(t, at("30s"), d.ledger.readingSince)
+		assert.Equal(t, []string{"disconnect 12:00:10 to 12:00:30"}, d.out.gaps(t))
+		assert.Error(t, d.ledger.ready(d.at))
+		d.at = at("60s")
+		d.tend(t.Context())
+		d.receives(t, nextPeer, "70s", "LATER_WHOLE_MINUTE")
+		d.at = at("120s")
+		d.tend(t.Context())
+		assert.Equal(t, []string{
+			"12:00:00 to 12:01:00 read 2 dropped 0",
+			"12:01:00 to 12:02:00 read 1 dropped 0",
+		}, d.out.heartbeats(t))
+		assert.NoError(t, d.ledger.ready(d.at))
+		assert.NotContains(t, log.String(), `"minute_end"`)
+	})
+	t.Run("a promoted reading replacement ends the gap before its next event", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.receives(t, peer, "3s", "OLD")
+		replacement, nextPeer := newFenceLink(t, 8)
+		replacement.started, replacement.confirmed = at("50s"), at("50s")
+		d.adopt(dialled{link: replacement})
+		d.at = at("53s")
+		nextPeer.send("ALREADY_READING")
+		d.read(replacement, testwait.Receive(t, "the replacement's qualifying event", replacement.events))
+		peer.mu.Lock()
+		err := peer.conn.Close()
+		peer.mu.Unlock()
+		require.NoError(t, err)
+		closed := testwait.Receive(t, "the old connection's independent close", d.current.closed)
+		d.at = at("55s")
+		closed.at = d.at
+		d.lose(closed)
+		d.tend(t.Context())
+		require.Same(t, replacement, d.current)
+		require.Equal(t, []string{"disconnect 12:00:03 to 12:00:55"}, d.out.gaps(t))
+		require.Error(t, d.ledger.ready(d.at))
+		d.at = at("60s")
+		d.tend(t.Context())
+		d.receives(t, nextPeer, "61s", "LATER_MINUTE")
+		d.at = at("120s")
+		d.tend(t.Context())
+		require.Equal(t, []string{
+			"12:00:00 to 12:01:00 read 2 dropped 0",
+			"12:01:00 to 12:02:00 read 1 dropped 0",
+		}, d.out.heartbeats(t))
+		require.NoError(t, d.ledger.ready(d.at))
+		require.NotContains(t, log.String(), `"minute_end"`)
 	})
 	t.Run("failure preserves zero and dropped heartbeats", func(t *testing.T) {
 		for _, row := range []struct {
@@ -241,7 +830,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 				d.ledger.roll(d.at)
 				require.Equal(t, row.want, d.out.heartbeats(t))
 				require.Error(t, d.ledger.ready(d.at))
-				requireFenceDiagnostic(t, log, d.current, at("60s"), "minute", "timeout")
+				requireFenceDiagnostic(t, log, d.current, []time.Time{at("60s")}, "minute", "timeout")
 				if row.drops == 0 {
 					require.Empty(t, d.out.gaps(t))
 				}
@@ -261,7 +850,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		d.ledger.roll(d.at)
 		require.Empty(t, d.out.heartbeats(t))
 		require.Error(t, d.ledger.ready(d.at))
-		requireFenceDiagnostic(t, log, d.current, at("60s"), "minute", "timeout")
+		requireFenceDiagnostic(t, log, d.current, []time.Time{at("60s")}, "minute", "timeout")
 	})
 	t.Run("a failed replacement withholds nothing", func(t *testing.T) {
 		t.Parallel()
@@ -290,7 +879,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		d.at = at("125s")
 		d.ledger.roll(d.at)
 		require.Error(t, d.ledger.ready(d.at))
-		requireFenceDiagnostic(t, log, d.current, at("120s"), "minute", "timeout")
+		requireFenceDiagnostic(t, log, d.current, []time.Time{at("120s")}, "minute", "timeout")
 		peer.unblock()
 		d.receives(t, peer, "131s", "RECOVERY")
 		d.at = at("180s")
@@ -326,6 +915,47 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		require.Len(t, d.out.lines(t, "write"), 4)
 		require.Empty(t, d.out.gaps(t))
 	})
+	t.Run("timestamped catchup belongs to the oldest undecided minute", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.receives(t, peer, "1s", "EARLY")
+		for _, row := range []struct {
+			id    string
+			stamp time.Time
+		}{
+			{"OLD_TIMESTAMP", at("-60s")},
+			{"ENDED_TIMESTAMP", at("90s")},
+			{"FUTURE_TIMESTAMP", at("300s")},
+		} {
+			body := fmt.Sprintf(`{"type":"io.nats.jetstream.advisory.v1.api_audit","id":%q,"timestamp":%q,"subject":%q,"response":%q}`,
+				row.id, row.stamp.Format(time.RFC3339Nano), "$JS.API.STREAM.DELETE."+row.id,
+				`{"type":"io.nats.jetstream.api.v1.stream_delete_response","success":true}`)
+			peer.mu.Lock()
+			_, err := fmt.Fprintf(peer.conn, "MSG audit %s %d\r\n%s\r\n", peer.sid, len(body), body)
+			peer.mu.Unlock()
+			require.NoError(t, err)
+		}
+		require.NoError(t, d.current.conn.FlushTimeout(2*time.Second))
+		require.Len(t, d.current.events, 3)
+		require.Equal(t, 1, d.current.taken)
+		d.at = at("190s")
+		d.ledger.roll(d.at)
+		require.Equal(t, []string{
+			"12:00:00 to 12:01:00 read 4 dropped 0",
+			"12:01:00 to 12:02:00 read 0 dropped 0",
+			"12:02:00 to 12:03:00 read 0 dropped 0",
+		}, d.out.heartbeats(t))
+		writes := d.out.lines(t, "write")
+		require.Len(t, writes, 4)
+		require.Equal(t, []any{"EARLY", "OLD_TIMESTAMP", "ENDED_TIMESTAMP", "FUTURE_TIMESTAMP"},
+			[]any{writes[0]["event_id"], writes[1]["event_id"], writes[2]["event_id"], writes[3]["event_id"]})
+		require.Equal(t, at("-60s").Format(time.RFC3339Nano), writes[1]["event_time"])
+		require.Equal(t, at("90s").Format(time.RFC3339Nano), writes[2]["event_time"])
+		require.Equal(t, at("300s").Format(time.RFC3339Nano), writes[3]["event_time"])
+		require.Less(t, strings.Index(d.out.String(), `"event_id":"FUTURE_TIMESTAMP"`), strings.Index(d.out.String(), `"kind":"heartbeat"`))
+		require.Empty(t, d.out.gaps(t))
+		require.Empty(t, log.String())
+	})
 	t.Run("reading and stopped cannot bypass the fence", func(t *testing.T) {
 		for _, close := range []string{"reading", "stopped"} {
 			t.Run(close, func(t *testing.T) {
@@ -341,7 +971,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 				}
 				require.Empty(t, d.out.heartbeats(t))
 				require.Error(t, d.ledger.ready(d.at))
-				requireFenceDiagnostic(t, log, d.current, at("60s"), "minute", "timeout")
+				requireFenceDiagnostic(t, log, d.current, []time.Time{at("60s")}, "minute", "timeout")
 			})
 		}
 	})
@@ -362,6 +992,33 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		require.Less(t, strings.Index(d.out.String(), `"kind":"gap"`), strings.Index(d.out.String(), `"kind":"heartbeat"`))
 		require.NotContains(t, log.String(), `"minute_end"`)
 	})
+	t.Run("a live flush discovers an independent close without a failed proof", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.receives(t, peer, "1s", "READ")
+		peer.block()
+		d.at = at("60s")
+		finished := make(chan struct{})
+		go func() {
+			d.ledger.roll(d.at)
+			close(finished)
+		}()
+		testwait.Until(t, "the live minute flush's PING", func() (int, bool) {
+			peer.mu.Lock()
+			defer peer.mu.Unlock()
+			return peer.waiting, peer.waiting > 0
+		})
+		peer.mu.Lock()
+		err := peer.conn.Close()
+		peer.mu.Unlock()
+		require.NoError(t, err)
+		testwait.Receive(t, "the live minute flush after the hub closed", finished)
+		require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 0"}, d.out.heartbeats(t))
+		require.Equal(t, []string{"disconnect 12:00:01 to 12:01:00"}, d.out.gaps(t))
+		require.Less(t, strings.Index(d.out.String(), `"kind":"gap"`), strings.Index(d.out.String(), `"kind":"heartbeat"`))
+		require.Error(t, d.ledger.ready(d.at))
+		require.NotContains(t, log.String(), `"minute_end"`)
+	})
 	t.Run("a close after minute end does not defer its heartbeat", func(t *testing.T) {
 		t.Parallel()
 		d, peer, log := fenceDriven(t)
@@ -372,6 +1029,30 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 0"}, d.out.heartbeats(t))
 		require.Empty(t, d.out.gaps(t), "the gap starts after this heartbeat's end")
 		require.Error(t, d.ledger.ready(d.at))
+		require.NotContains(t, log.String(), `"minute_end"`)
+	})
+	t.Run("natural close during handover keeps replacement current and writes real gap", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.receives(t, peer, "1s", "OLD")
+		replacement, nextPeer := newFenceLink(t, 8)
+		replacement.qualified = at("53s")
+		d.next = replacement
+		peer.mu.Lock()
+		require.NoError(t, peer.conn.Close())
+		peer.mu.Unlock()
+		closed := testwait.Receive(t, "the old connection natural close", d.current.closed)
+		d.current.closed <- closed
+		d.at = at("56s")
+		d.handOver()
+		require.Same(t, replacement, d.current)
+		require.Nil(t, d.next)
+		d.receives(t, nextPeer, "59s", "NEW")
+		d.at = at("60s")
+		d.ledger.roll(d.at)
+		require.Equal(t, []string{"disconnect 12:00:01 to 12:00:56"}, d.out.gaps(t))
+		require.Equal(t, []string{"12:00:00 to 12:01:00 read 2 dropped 0"}, d.out.heartbeats(t))
+		require.Less(t, strings.Index(d.out.String(), `"kind":"gap"`), strings.Index(d.out.String(), `"kind":"heartbeat"`))
 		require.NotContains(t, log.String(), `"minute_end"`)
 	})
 	t.Run("an earlier gap does not excuse a failed live fence at minute end", func(t *testing.T) {
@@ -390,7 +1071,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		require.Equal(t, []string{"disconnect 12:00:01 to 12:00:30"}, d.out.gaps(t))
 		require.Empty(t, d.out.heartbeats(t))
 		require.Error(t, d.ledger.ready(d.at))
-		requireFenceDiagnostic(t, log, d.current, at("60s"), "minute", "timeout")
+		requireFenceDiagnostic(t, log, d.current, []time.Time{at("60s")}, "minute", "timeout")
 	})
 	t.Run("a connection that closes as it starts to read leaves the gap open", func(t *testing.T) {
 		t.Parallel()
@@ -399,7 +1080,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		d.lose(closure{at: at("20s"), err: nats.ErrStaleConnection})
 		var second *fencePeer
 		d.current, second = newFenceLink(t, 8)
-		d.current.reads = true
+		d.current.qualified = at("30s")
 		second.mu.Lock()
 		require.NoError(t, second.conn.Close())
 		second.mu.Unlock()
@@ -421,7 +1102,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		peer.block()
 		d.at = at("60s")
 		d.ledger.roll(d.at)
-		requireFenceDiagnostic(t, log, d.current, at("60s"), "minute", "timeout")
+		requireFenceDiagnostic(t, log, d.current, []time.Time{at("60s")}, "minute", "timeout")
 		d.lose(closure{at: at("65s"), err: io.EOF})
 		d.at = at("120s")
 		d.ledger.roll(d.at)
@@ -434,9 +1115,109 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 
 func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 	t.Parallel()
+	t.Run("an unreadable comparison keeps delivery progress separate from qualification", func(t *testing.T) {
+		for _, mode := range []string{"only unreadable answers", "old first readable answer is terminal"} {
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				d, peer, log := fenceDriven(t)
+				d.ledger.heartbeatFrom, d.ledger.readingSince = time.Time{}, time.Time{}
+				replacement, nextPeer := newFenceLink(t, 8)
+				replacement.started, replacement.confirmed, replacement.checked = at("25s"), at("25s"), at("25s")
+				d.at = at("25s")
+				d.adopt(dialled{link: replacement})
+				old := d.current
+				d.at = at("30s")
+				peer.sendAnswer("ONLY_UNREADABLE", `{}`)
+				d.read(old, testwait.Receive(t, "the old connection's unreadable comparison", old.events))
+				d.resume()
+				nextPeer.sendAnswer("ONLY_UNREADABLE", `{}`)
+				d.read(replacement, testwait.Receive(t, "the new connection's unreadable comparison", replacement.events))
+				assert.Equal(t, 1, old.taken)
+				assert.Equal(t, 1, replacement.taken)
+				assert.True(t, replacement.shared)
+				assert.Empty(t, replacement.missing)
+				assert.Equal(t, at("30s"), replacement.comparing)
+				assert.True(t, old.earned.IsZero())
+				assert.True(t, replacement.qualified.IsZero())
+				d.at = at("32s")
+				d.tend(t.Context())
+				require.Same(t, old, d.current, "an unreadable comparison cannot retire the old connection")
+				require.Same(t, replacement, d.next)
+				require.False(t, old.conn.IsClosed())
+				require.False(t, replacement.conn.IsClosed())
+				assert.True(t, d.ledger.heartbeatFrom.IsZero())
+				wantHeartbeats, wantWrites := []string{"12:02:00 to 12:03:00 read 1 dropped 0"}, 2
+				if mode == "only unreadable answers" {
+					d.at = at("60s")
+					d.tend(t.Context())
+					require.Same(t, old, d.current)
+					require.Same(t, replacement, d.next)
+					assert.False(t, d.ledger.isReading())
+					assert.Empty(t, d.out.heartbeats(t))
+					d.at = at("70s")
+					nextPeer.send("NEXT_READABLE")
+					d.read(replacement, testwait.Receive(t, "the replacement's first readable answer", replacement.events))
+					d.tend(t.Context())
+					assert.True(t, old.earned.IsZero())
+					assert.Equal(t, at("70s"), replacement.earned)
+					assert.Equal(t, at("70s"), d.ledger.readingSince)
+					assert.Equal(t, at("120s"), d.ledger.heartbeatFrom)
+				} else {
+					d.at = at("57s")
+					nextPeer.send("NEXT_READABLE")
+					d.read(replacement, testwait.Receive(t, "the replacement's first readable answer", replacement.events))
+					assert.Equal(t, at("57s"), replacement.qualified)
+					assert.True(t, replacement.earned.IsZero())
+					peer.mu.Lock()
+					peer.terminal = []string{"NEXT_READABLE", "FIRST_READABLE_TERMINAL"}
+					peer.mu.Unlock()
+					terminalWriteBeforeClose := false
+					d.ledger.out = advancingOutput{written: d.out, before: func() {
+						if !old.conn.IsClosed() {
+							terminalWriteBeforeClose = true
+							require.Same(t, old, d.current)
+							require.Equal(t, 3, old.taken)
+							require.Len(t, d.out.lines(t, "write"), 1)
+						}
+						d.at = at("61s")
+					}}
+					d.at = at("59s")
+					d.tend(t.Context())
+					d.ledger.out = d.out
+					assert.True(t, terminalWriteBeforeClose)
+					assert.Equal(t, at("59s"), old.qualified)
+					assert.Equal(t, 3, old.taken)
+					assert.Equal(t, at("59s"), old.earned)
+					assert.Equal(t, at("61s"), replacement.earned)
+					assert.Equal(t, at("59s"), d.ledger.readingSince)
+					assert.Equal(t, at("60s"), d.ledger.heartbeatFrom)
+					d.receives(t, nextPeer, "70s", "AFTER_HANDOVER")
+					wantHeartbeats, wantWrites = append([]string{"12:01:00 to 12:02:00 read 1 dropped 0"}, wantHeartbeats...), 4
+				}
+				assert.Same(t, replacement, d.current)
+				assert.Nil(t, d.next)
+				assert.True(t, old.conn.IsClosed())
+				d.at = at("120s")
+				d.ledger.roll(d.at)
+				if mode == "only unreadable answers" {
+					assert.Error(t, d.ledger.ready(d.at))
+				} else {
+					assert.NoError(t, d.ledger.ready(d.at))
+				}
+				d.receives(t, nextPeer, "130s", "WHOLE_READABLE_MINUTE")
+				d.at = at("180s")
+				d.ledger.roll(d.at)
+				assert.NoError(t, d.ledger.ready(d.at))
+				assert.Equal(t, wantHeartbeats, d.out.heartbeats(t))
+				assert.Equal(t, []string{"undecoded 12:00:30 to 12:00:30 dropped 1"}, d.out.gaps(t))
+				assert.Len(t, d.out.lines(t, "write"), wantWrites)
+				assert.NotContains(t, log.String(), `"minute_end"`)
+			})
+		}
+	})
 	t.Run("a successful old terminal prefix is written before close", func(t *testing.T) {
 		t.Parallel()
-		d, peer, _ := fenceDriven(t)
+		d, peer, log := fenceDriven(t)
 		d.receives(t, peer, "1s", "EARLY")
 		d.next, _ = newFenceLink(t, 8)
 		old := d.current
@@ -451,6 +1232,71 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		d.ledger.roll(d.at)
 		require.Equal(t, []string{"12:00:00 to 12:01:00 read 3 dropped 0"}, d.out.heartbeats(t))
 		require.Empty(t, d.out.gaps(t))
+		require.Empty(t, log.String())
+	})
+	t.Run("a successful retirement writes a backdated promoted close before its heartbeat", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.receives(t, peer, "1s", "INITIAL")
+		replacement, nextPeer := newFenceLink(t, 8)
+		replacement.started, replacement.confirmed, replacement.checked = at("50s"), at("50s"), at("50s")
+		d.at = at("50s")
+		d.adopt(dialled{link: replacement})
+		d.at = at("57s")
+		nextPeer.send("SHARED")
+		d.read(replacement, testwait.Receive(t, "the replacement's last event before promotion", replacement.events))
+		d.receives(t, peer, "57s", "SHARED")
+		old := d.current
+		peer.mu.Lock()
+		peer.terminal = []string{"OLD_FINAL"}
+		peer.mu.Unlock()
+		nextPeer.mu.Lock()
+		nextPeer.closeOnPing, nextPeer.closeAt = true, at("62.25s")
+		nextPeer.mu.Unlock()
+		d.now = func() time.Time {
+			if replacement.conn.IsClosed() {
+				return at("62.25s")
+			}
+			return d.at
+		}
+		advanced := false
+		d.ledger.out = advancingOutput{written: d.out, before: func() {
+			if !advanced {
+				advanced = true
+				require.Same(t, old, d.current)
+				require.False(t, old.conn.IsClosed())
+				d.at = at("60.5s")
+			}
+		}}
+		d.at = at("59s")
+		d.handOver()
+		d.ledger.out = d.out
+		assert.True(t, advanced)
+		assert.True(t, old.conn.IsClosed())
+		assert.True(t, replacement.conn.IsClosed())
+		assert.Nil(t, d.current)
+		assert.Equal(t, at("60.5s"), replacement.currentSince)
+		assert.Equal(t, 3, old.taken)
+		assert.Equal(t, 1, replacement.taken)
+		assert.Equal(t, []string{"12:00:00 to 12:01:00 read 3 dropped 0"}, d.out.heartbeats(t))
+		assert.Equal(t, []string{"disconnect 12:00:57 to 12:01:00"}, d.out.gaps(t))
+		assert.Less(t, strings.Index(d.out.String(), `"kind":"gap"`), strings.Index(d.out.String(), `"kind":"heartbeat"`))
+		assert.False(t, d.ledger.isReading(), "the queued promotion cannot erase its earlier loss")
+		d.at = at("120s")
+		d.now = func() time.Time { return d.at }
+		d.ledger.roll(d.at)
+		assert.Equal(t, []string{
+			"disconnect 12:00:57 to 12:01:00",
+			"disconnect 12:01:00 to 12:02:00",
+		}, d.out.gaps(t))
+		assert.Equal(t, []string{
+			"12:00:00 to 12:01:00 read 3 dropped 0",
+			"12:01:00 to 12:02:00 read 0 dropped 0",
+		}, d.out.heartbeats(t))
+		assert.Len(t, d.out.lines(t, "write"), 3)
+		assert.Error(t, d.ledger.ready(d.at))
+		assert.False(t, d.ledger.isReading())
+		assert.NotContains(t, log.String(), `"minute_end"`)
 	})
 	t.Run("a failed terminal fence remains uncertain after cleanup close", func(t *testing.T) {
 		t.Parallel()
@@ -474,7 +1320,229 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		require.Empty(t, d.out.heartbeats(t))
 		require.Empty(t, d.out.gaps(t))
 		require.Error(t, d.ledger.ready(d.at))
-		requireFenceDiagnostic(t, log, old, at("60s"), "terminal", "timeout")
+		requireFenceDiagnostic(t, log, old, []time.Time{at("60s")}, "terminal", "timeout")
+	})
+	t.Run("failed retirement covers every minute the old connection remained current", func(t *testing.T) {
+		for _, row := range []struct {
+			name  string
+			start string
+			ends  []time.Time
+			want  []string
+		}{
+			{
+				"timeout inside the minute", "50s", []time.Time{at("60s")},
+				[]string{"12:01:00 to 12:02:00 read 1 dropped 0"},
+			},
+			{
+				"timeout across the minute end", "59s", []time.Time{at("60s"), at("120s")}, nil,
+			},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				d, peer, log := fenceDriven(t)
+				d.receives(t, peer, "1s", "INITIAL")
+				replacement, nextPeer := newFenceLink(t, 8)
+				start := at(row.start)
+				replacement.started, replacement.confirmed = start.Add(-6*time.Second), start.Add(-6*time.Second)
+				d.adopt(dialled{link: replacement})
+				d.at = start.Add(-2 * time.Second)
+				nextPeer.send("SHARED")
+				d.read(replacement, testwait.Receive(t, "the replacement's comparison event", replacement.events))
+				peer.send("SHARED")
+				d.read(d.current, testwait.Receive(t, "the current connection's comparison event", d.current.events))
+				require.Equal(t, start.Add(-2*time.Second), d.next.comparing)
+				old := d.current
+				d.at = start.Add(-time.Nanosecond)
+				d.tend(t.Context())
+				require.Same(t, old, d.current)
+				peer.mu.Lock()
+				peer.terminal, peer.blocked = []string{"OLD_FINAL"}, true
+				peer.mu.Unlock()
+				began := time.Now()
+				d.now = func() time.Time { return start.Add(time.Since(began)) }
+				d.tend(t.Context())
+				ended := d.now()
+				require.Less(t, time.Since(began), 4*time.Second)
+				require.Equal(t, row.start == "59s", ended.After(at("60s")))
+				require.True(t, old.conn.IsClosed())
+				require.Same(t, replacement, d.current)
+				require.Nil(t, d.next)
+				require.Equal(t, 3, old.taken)
+				require.Len(t, d.out.lines(t, "write"), 3)
+				require.NoError(t, replacement.flush())
+				d.now = func() time.Time { return d.at }
+				d.at = at("62s")
+				d.ledger.roll(d.at)
+				require.Empty(t, d.out.heartbeats(t))
+				require.Error(t, d.ledger.ready(d.at))
+				d.receives(t, nextPeer, "70s", "NEW")
+				d.at = at("120s")
+				d.ledger.roll(d.at)
+				require.Equal(t, row.want, d.out.heartbeats(t))
+				if row.want == nil {
+					require.Error(t, d.ledger.ready(d.at))
+				} else {
+					require.NoError(t, d.ledger.ready(d.at))
+				}
+				d.receives(t, nextPeer, "130s", "WHOLE_RECOVERY")
+				d.at = at("180s")
+				d.ledger.roll(d.at)
+				require.NoError(t, d.ledger.ready(d.at))
+				d.receives(t, nextPeer, "181s", "STILL_HEALTHY")
+				d.at = at("240s")
+				d.ledger.roll(d.at)
+				want := append(append([]string(nil), row.want...),
+					"12:02:00 to 12:03:00 read 1 dropped 0", "12:03:00 to 12:04:00 read 1 dropped 0")
+				require.Equal(t, want, d.out.heartbeats(t))
+				require.NoError(t, d.ledger.ready(d.at))
+				require.Empty(t, d.out.gaps(t))
+				requireFenceDiagnostic(t, log, old, row.ends, "terminal", "timeout")
+			})
+		}
+	})
+	t.Run("failed terminal accounting remains current through delayed output", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.receives(t, peer, "1s", "INITIAL")
+		replacement, nextPeer := newFenceLink(t, 8)
+		replacement.started, replacement.confirmed = at("53s"), at("53s")
+		d.adopt(dialled{link: replacement})
+		d.at = at("57s")
+		nextPeer.send("SHARED")
+		d.read(replacement, testwait.Receive(t, "the replacement's comparison event", replacement.events))
+		d.receives(t, peer, "57s", "SHARED")
+		old := d.current
+		d.at = at("59s").Add(-time.Nanosecond)
+		d.tend(t.Context())
+		require.Same(t, old, d.current)
+		peer.mu.Lock()
+		peer.terminal, peer.blocked = []string{"OLD_QUEUED"}, true
+		peer.mu.Unlock()
+		writes := 0
+		d.ledger.out = advancingOutput{written: d.out, before: func() {
+			require.Same(t, old, d.current)
+			require.False(t, old.conn.IsClosed())
+			require.Equal(t, at("59s"), d.at)
+			peer.mu.Lock()
+			waiting := peer.waiting
+			peer.mu.Unlock()
+			require.Positive(t, waiting)
+			writes++
+			d.at = at("61s")
+		}}
+		d.at = at("59s")
+		d.tend(t.Context())
+		d.ledger.out = d.out
+		require.Equal(t, 1, writes)
+		require.Equal(t, at("61s"), d.at)
+		require.True(t, old.conn.IsClosed())
+		require.Same(t, replacement, d.current)
+		require.Nil(t, d.next)
+		require.Len(t, d.out.lines(t, "write"), 3)
+		require.NoError(t, replacement.flush())
+		d.at = at("62s")
+		d.ledger.roll(d.at)
+		require.Empty(t, d.out.heartbeats(t))
+		d.receives(t, nextPeer, "70s", "NEW")
+		d.at = at("120s")
+		d.ledger.roll(d.at)
+		require.Empty(t, d.out.heartbeats(t))
+		require.Error(t, d.ledger.ready(d.at))
+		d.receives(t, nextPeer, "130s", "WHOLE_RECOVERY")
+		d.at = at("180s")
+		d.ledger.roll(d.at)
+		require.Equal(t, []string{"12:02:00 to 12:03:00 read 1 dropped 0"}, d.out.heartbeats(t))
+		require.NoError(t, d.ledger.ready(d.at))
+		require.Empty(t, d.out.gaps(t))
+		requireFenceDiagnostic(t, log, old, []time.Time{at("60s"), at("120s")}, "terminal", "timeout")
+	})
+	t.Run("an unread current connection retains its terminal prefix", func(t *testing.T) {
+		for _, row := range []struct {
+			name    string
+			blocked bool
+			drops   int
+		}{
+			{"success", false, 0},
+			{"timeout", true, 0},
+			{"timeout with drops", true, 3},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				d, peer, log := fenceDriven(t)
+				d.receives(t, peer, "10s", "BEFORE")
+				d.at = at("60s")
+				d.ledger.roll(d.at)
+				require.NoError(t, d.ledger.ready(d.at))
+				unread, terminalPeer := newFenceLink(t, 2)
+				unread.started, unread.confirmed = at("61s"), at("61s")
+				d.adopt(dialled{link: unread})
+				peer.mu.Lock()
+				err := peer.conn.Close()
+				peer.mu.Unlock()
+				require.NoError(t, err)
+				closed := testwait.Receive(t, "the original current connection's close", d.current.closed)
+				d.at = at("65s")
+				closed.at = d.at
+				d.lose(closed)
+				require.Same(t, unread, d.current)
+				require.Zero(t, unread.taken)
+				require.True(t, unread.qualified.IsZero())
+				require.False(t, d.ledger.isReading())
+				require.Error(t, d.ledger.ready(d.at))
+				d.readDrops(d.at)
+				replacement, nextPeer := newFenceLink(t, 8)
+				replacement.started, replacement.confirmed = at("66s"), at("66s")
+				d.adopt(dialled{link: replacement})
+				d.at = at("69s")
+				nextPeer.send("NEXT")
+				d.read(replacement, testwait.Receive(t, "the reading replacement's event", replacement.events))
+				require.False(t, replacement.qualified.IsZero())
+				require.NoError(t, replacement.flush())
+				terminalPeer.mu.Lock()
+				terminalPeer.terminal = []string{"UNREAD_ONE", "UNREAD_TWO"}
+				for i := range row.drops {
+					terminalPeer.terminal = append(terminalPeer.terminal, fmt.Sprintf("DROP_%d", i))
+				}
+				terminalPeer.blocked = row.blocked
+				terminalPeer.mu.Unlock()
+				prefixBeforeClose := 0
+				d.ledger.out = advancingOutput{written: d.out, before: func() {
+					if !unread.conn.IsClosed() {
+						require.Same(t, unread, d.current)
+						prefixBeforeClose++
+					}
+				}}
+				require.Zero(t, unread.taken)
+				d.at = at("70s")
+				require.NoError(t, d.stop())
+				d.ledger.out = d.out
+				require.Equal(t, 2, prefixBeforeClose)
+				require.True(t, unread.conn.IsClosed())
+				require.True(t, replacement.conn.IsClosed())
+				require.Equal(t, 2, unread.taken)
+				require.Equal(t, row.drops, unread.dropped)
+				require.Equal(t, 3, d.ledger.eventsRead)
+				writes := d.out.lines(t, "write")
+				require.Len(t, writes, 4)
+				require.Equal(t, []any{"BEFORE", "NEXT", "UNREAD_ONE", "UNREAD_TWO"},
+					[]any{writes[0]["event_id"], writes[1]["event_id"], writes[2]["event_id"], writes[3]["event_id"]})
+				require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 0"}, d.out.heartbeats(t))
+				gaps := []string{"disconnect 12:00:10 to 12:01:00"}
+				if row.drops != 0 {
+					gaps = append(gaps, "drop 12:01:05 to 12:01:10 dropped 3")
+				}
+				gaps = append(gaps, "disconnect 12:01:00 to 12:01:10")
+				require.Equal(t, gaps, d.out.gaps(t))
+				require.Error(t, d.ledger.ready(d.at))
+				if row.blocked {
+					require.Equal(t, at("120s"), d.ledger.unfencedUntil)
+					requireFenceDiagnostic(t, log, unread, []time.Time{at("120s")}, "terminal", "timeout")
+				} else {
+					require.True(t, d.ledger.unfencedUntil.IsZero())
+					require.NotContains(t, log.String(), `"minute_end"`)
+				}
+			})
+		}
 	})
 	t.Run("an unread promoted current still needs its own fence", func(t *testing.T) {
 		t.Parallel()
@@ -490,7 +1558,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		d.ledger.roll(d.at)
 		require.Empty(t, d.out.heartbeats(t))
 		require.Empty(t, d.out.gaps(t))
-		requireFenceDiagnostic(t, log, d.current, at("60s"), "minute", "timeout")
+		requireFenceDiagnostic(t, log, d.current, []time.Time{at("60s")}, "minute", "timeout")
 	})
 	t.Run("a hub close during terminal flush is not successful evidence", func(t *testing.T) {
 		t.Parallel()
@@ -509,30 +1577,111 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		require.Empty(t, d.out.heartbeats(t))
 		require.Empty(t, d.out.gaps(t), "a retirement failure is not an independent disconnect")
 		require.Error(t, d.ledger.ready(d.at))
-		requireFenceDiagnostic(t, log, old, at("60s"), "terminal", nats.ErrConnectionClosed.Error())
+		requireFenceDiagnostic(t, log, old, []time.Time{at("60s")}, "terminal", nats.ErrConnectionClosed.Error())
 	})
-	t.Run("natural close during handover keeps replacement current and writes real gap", func(t *testing.T) {
+	t.Run("an independent close during stop output keeps its genuine gap", func(t *testing.T) {
+		for _, row := range []struct {
+			name  string
+			read  string
+			close string
+			gaps  []string
+		}{
+			{"close before the cutoff", "50s", "55s", []string{"disconnect 12:00:55 to 12:01:00", "disconnect 12:01:00 to 12:01:01"}},
+			{"close at the cutoff", "59s", "61s", nil},
+			{"recent close after the cutoff", "59s", "62s", nil},
+			{"silent close after the cutoff", "50s", "62s", []string{"disconnect 12:00:50 to 12:01:00", "disconnect 12:01:00 to 12:01:01"}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				d, peer, log := fenceDriven(t)
+				d.receives(t, peer, row.read, "READ")
+				current := d.current
+				closedDuringOutput := false
+				d.ledger.out = advancingOutput{written: d.out, before: func() {
+					d.at = at("121s")
+					if closedDuringOutput {
+						return
+					}
+					closedDuringOutput = true
+					peer.mu.Lock()
+					err := peer.conn.Close()
+					peer.mu.Unlock()
+					require.NoError(t, err)
+					closed := testwait.Receive(t, "the connection close during stop's heartbeat", current.closed)
+					closed.at = at(row.close)
+					current.closed <- closed
+				}}
+				d.at = at("61s")
+				require.NoError(t, d.stop())
+				d.ledger.out = d.out
+				assert.True(t, closedDuringOutput)
+				assert.Nil(t, d.current)
+				assert.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 0"}, d.out.heartbeats(t))
+				assert.Equal(t, row.gaps, d.out.gaps(t))
+				assert.NotContains(t, log.String(), `"minute_end"`)
+			})
+		}
+	})
+	t.Run("stop cannot end a gap at a replacement promoted after its cutoff", func(t *testing.T) {
 		t.Parallel()
 		d, peer, log := fenceDriven(t)
-		d.receives(t, peer, "1s", "OLD")
+		d.receives(t, peer, "18s", "BEFORE_CLOSE")
 		replacement, nextPeer := newFenceLink(t, 8)
-		replacement.reads = true
-		d.next = replacement
+		replacement.started, replacement.confirmed, replacement.checked = at("15s"), at("15s"), at("15s")
+		d.at = at("18s")
+		d.adopt(dialled{link: replacement})
+		d.at = at("19s")
+		nextPeer.send("QUALIFIED_NEXT")
+		d.read(replacement, testwait.Receive(t, "the replacement qualified before the stop", replacement.events))
+		old := d.current
+		peer.send("QUEUED_BEFORE_CLOSE")
+		require.NoError(t, old.flush())
 		peer.mu.Lock()
-		require.NoError(t, peer.conn.Close())
+		peer.closeAt = at("20s")
+		err := peer.conn.Close()
 		peer.mu.Unlock()
-		closed := testwait.Receive(t, "the old connection natural close", d.current.closed)
-		d.current.closed <- closed
-		d.at = at("56s")
-		d.handOver()
-		require.Same(t, replacement, d.current)
-		require.Nil(t, d.next)
-		d.receives(t, nextPeer, "59s", "NEW")
-		d.at = at("60s")
-		d.ledger.roll(d.at)
-		require.Equal(t, []string{"disconnect 12:00:01 to 12:00:56"}, d.out.gaps(t))
-		require.Equal(t, []string{"12:00:00 to 12:01:00 read 2 dropped 0"}, d.out.heartbeats(t))
-		require.NotContains(t, log.String(), `"minute_end"`)
+		require.NoError(t, err)
+		closed := testwait.Receive(t, "the current connection's independent close before the stop", old.closed)
+		old.closed <- closed
+		advanced := false
+		d.ledger.out = advancingOutput{written: d.out, before: func() {
+			if !advanced {
+				advanced = true
+				require.Same(t, old, d.current)
+				require.Same(t, replacement, d.next)
+				d.at = at("25s")
+			}
+		}}
+		d.at = at("21s")
+		require.NoError(t, d.stop())
+		d.ledger.out = d.out
+		assert.True(t, advanced)
+		assert.Equal(t, at("25s"), replacement.currentSince)
+		assert.True(t, old.conn.IsClosed())
+		assert.True(t, replacement.conn.IsClosed())
+		assert.Equal(t, 2, old.taken)
+		assert.Equal(t, 1, replacement.taken)
+		assert.Len(t, d.out.lines(t, "write"), 3)
+		assert.Equal(t, 3, d.ledger.eventsRead)
+		assert.Equal(t, []string{"disconnect 12:00:20 to 12:00:21"}, d.out.gaps(t))
+		assert.Empty(t, d.out.heartbeats(t))
+		assert.NotContains(t, log.String(), `"minute_end"`)
+	})
+	t.Run("stop rejects a direct later reading interval without losing a due loss", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.receives(t, peer, "18s", "BEFORE_STOP")
+		d.at = at("21s")
+		require.NoError(t, d.stop())
+		d.ledger.rememberReading(time.Time{}, at("20s"))
+		d.ledger.rememberReading(at("25s"), time.Time{})
+		assert.False(t, d.ledger.isReading())
+		assert.Equal(t, at("20s"), d.ledger.lostSince)
+		d.ledger.stopped(at("21s"))
+		assert.Equal(t, []string{"disconnect 12:00:20 to 12:00:21"}, d.out.gaps(t))
+		assert.Empty(t, d.out.heartbeats(t))
+		assert.Len(t, d.out.lines(t, "write"), 1)
+		assert.NotContains(t, log.String(), `"minute_end"`)
 	})
 	t.Run("stop keeps all terminal drops across its fixed cutoff", func(t *testing.T) {
 		t.Parallel()

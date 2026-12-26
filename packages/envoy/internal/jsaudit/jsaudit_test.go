@@ -56,6 +56,8 @@ func TestAStreamWriteIsReadFromItsSubjectOrElseFromItsAnswer(t *testing.T) {
 			jsaudit.StreamWrite{Verb: jsaudit.Delete, ByAccount: true}},
 		{"a move of an account's stream", "$JS.API.ACCOUNT.STREAM.MOVE.$G.ONE", natsserver.JSApiStreamUpdateResponse{ApiResponse: of(natsserver.JSApiStreamUpdateResponseType), StreamInfo: config("ONE")},
 			jsaudit.StreamWrite{Verb: jsaudit.Update, Stream: "ONE", ByAccount: true}},
+		{"a named write with an unfamiliar readable answer", "$JS.API.STREAM.DELETE.ONE", of("example.unfamiliar.response"),
+			jsaudit.StreamWrite{Verb: jsaudit.Delete, Stream: "ONE"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			event, err := jsaudit.Read(audited(t, row.subject, row.response))
@@ -90,6 +92,15 @@ func TestEveryOtherAuditedAnswerIsNoStreamWrite(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, is, "the answer %s on the subject %q is read as a stream write", kind, subject)
 	}
+	for _, subject := range []string{"$JS.API.INFO", "$JS.API.STREAM.INFO.ONE", "", "$JS.API.ACCOUNT.PURGE.$G"} {
+		t.Run("unfamiliar readable type on "+subject, func(t *testing.T) {
+			event, err := jsaudit.Read(audited(t, subject, map[string]any{"type": "example.unfamiliar.response", "config": 7, "error": "not a write's error"}))
+			require.NoError(t, err)
+			_, is, err := event.StreamWrite()
+			require.NoError(t, err)
+			require.False(t, is)
+		})
+	}
 }
 
 func TestAnEventThatCannotBeReadIsAnError(t *testing.T) {
@@ -98,14 +109,23 @@ func TestAnEventThatCannotBeReadIsAnError(t *testing.T) {
 		_, err := jsaudit.Read([]byte(raw))
 		require.Error(t, err, "%q", raw)
 	}
-	for _, subject := range []string{"", "$JS.API.STREAM.CREATE.ONE"} {
-		event, err := jsaudit.Read([]byte(`{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"x","subject":"` + subject + `","response":"cut sho"}`))
-		require.NoError(t, err)
-		_, _, err = event.StreamWrite()
-		require.Error(t, err, "an answer that is no JSON on the subject %q", subject)
+	for _, subject := range []string{"", "$JS.API.STREAM.CREATE.ONE", "$JS.API.INFO", "$JS.API.STREAM.INFO.ONE", "$JS.API.CONSUMER.INFO.ONE.two", "$JS.API.ACCOUNT.PURGE.$G"} {
+		t.Run("subject="+subject, func(t *testing.T) {
+			for _, response := range []any{
+				"cut sho", struct{}{}, nil,
+				map[string]any{"type": ""}, map[string]any{"type": nil}, map[string]any{"type": 7},
+			} {
+				event, err := jsaudit.Read(audited(t, subject, response))
+				require.NoError(t, err)
+				_, is, err := event.StreamWrite()
+				require.Error(t, err, "subject %q response %#v", subject, response)
+				require.False(t, is)
+			}
+			event, err := jsaudit.Read([]byte(`{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"x","subject":"` + subject + `","response":{"type":"not encoded as a string"}}`))
+			require.NoError(t, err)
+			_, is, err := event.StreamWrite()
+			require.Error(t, err, "the audit response is not a JSON string on %q", subject)
+			require.False(t, is)
+		})
 	}
-	event, err := jsaudit.Read(audited(t, "", struct{}{}))
-	require.NoError(t, err)
-	_, _, err = event.StreamWrite()
-	require.Error(t, err, "an event that names its request neither by its subject nor by its answer's type")
 }

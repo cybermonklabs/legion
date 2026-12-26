@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -540,13 +541,53 @@ func TestARenewalWritesNoGapAndMissesNoWrite(t *testing.T) {
 			if row.life < time.Minute {
 				h.keepFresh(t, r, row.life)
 			}
-			r.awaitReady(t)
+			type requestAttempt struct {
+				Subject          string
+				Issued, Returned time.Time
+				Error            string
+			}
+			var attempts []requestAttempt
+			var joined bool
+			var queriedAt, failedAt time.Time
+			var readyResult, stdout, stderr string
+			ready := func() string {
+				queriedAt = time.Now()
+				readyResult = r.ready()
+				return readyResult
+			}
+			captureFailure := sync.OnceFunc(func() {
+				failedAt = time.Now()
+				stdout, stderr = r.out.String(), r.log.String()
+			})
+			t.Cleanup(func() {
+				if !t.Failed() {
+					return
+				}
+				captureFailure()
+				t.Logf("first failure at %s; last readiness query at %s: %q", failedAt.Format(time.RFC3339Nano), queriedAt.Format(time.RFC3339Nano), readyResult)
+				t.Logf("reader stdout:\n%s\nreader stderr:\n%s", stdout, stderr)
+				if !joined {
+					t.Logf("writer did not join during cleanup; request history unavailable")
+					return
+				}
+				for _, attempt := range attempts {
+					t.Logf("writer request subject=%q issued=%s returned=%s transport_error=%q", attempt.Subject, attempt.Issued.Format(time.RFC3339Nano), attempt.Returned.Format(time.RFC3339Nano), attempt.Error)
+				}
+			})
+			testwait.Until(t, "the reader to be ready", func() (string, bool) {
+				why := ready()
+				return why, why == ""
+			})
 
 			conn := h.connect(t, 1, "writer", audithub.AsStatic(writer))
-			stop, wrote := make(chan struct{}), make(chan []string)
+			type writerResult struct {
+				streams  []string
+				attempts []requestAttempt
+			}
+			stop, wrote := make(chan struct{}), make(chan writerResult, 1)
 			go func() {
-				var streams []string
-				defer func() { wrote <- streams }()
+				var result writerResult
+				defer func() { wrote <- result }()
 				ticker := time.NewTicker(10 * time.Millisecond)
 				defer ticker.Stop()
 				for i := 0; ; i++ {
@@ -556,24 +597,65 @@ func TestARenewalWritesNoGapAndMissesNoWrite(t *testing.T) {
 					case <-ticker.C:
 					}
 					stream := fmt.Sprintf("NONE_%d", i)
-					if _, err := conn.Request("$JS.API.STREAM.DELETE."+stream, nil, time.Second); err == nil {
-						streams = append(streams, stream)
+					attempt := requestAttempt{Subject: "$JS.API.STREAM.DELETE." + stream, Issued: time.Now()}
+					_, err := conn.Request(attempt.Subject, nil, time.Second)
+					attempt.Returned = time.Now()
+					if err != nil {
+						attempt.Error = err.Error()
+					}
+					result.attempts = append(result.attempts, attempt)
+					if err == nil {
+						result.streams = append(result.streams, stream)
 					}
 				}
 			}()
-			connections := func() int { return strings.Count(r.log.String(), "connected to the hub") }
+			var streams []string
+			closeWriter := sync.OnceFunc(func() { close(stop) })
+			stopWriter := func() []string {
+				closeWriter()
+				if !joined {
+					var result writerResult
+					if t.Failed() {
+						var ok bool
+						result, ok = testwait.Within(wrote, testwait.CleanupShare())
+						if !ok {
+							t.Errorf("the renewal writer did not return its request history during cleanup; history unavailable")
+							return nil
+						}
+					} else {
+						result = testwait.Receive(t, "the renewal writer to stop and return its request history", wrote)
+					}
+					streams, attempts, joined = result.streams, result.attempts, true
+				}
+				return streams
+			}
+			t.Cleanup(func() {
+				if t.Failed() {
+					captureFailure()
+				}
+				stopWriter()
+			})
+			connections := func() int {
+				r.log.mu.Lock()
+				defer r.log.mu.Unlock()
+				return bytes.Count(r.log.text.Bytes(), []byte("connected to the hub"))
+			}
 			for range renewals {
 				before := connections()
 				if row.during != nil {
 					row.during(t, h, r)
 				}
-				testwait.Until(t, "another connection of the reader", func() (string, bool) {
-					require.Empty(t, r.ready(), "a renewal leaves the reader ready: %v\n%s", r.out.lines(t, "gap"), &r.log)
-					return r.log.String(), connections() > before && len(h.ClientsOf("envoy-audit-reader reader-0")) == 1
+				testwait.Until(t, "another connection of the reader", func() (int, bool) {
+					why := ready()
+					if why != "" {
+						captureFailure()
+					}
+					require.Empty(t, why, "a renewal leaves the reader ready")
+					count := connections()
+					return count, count > before && len(h.ClientsOf("envoy-audit-reader reader-0")) == 1
 				})
 			}
-			close(stop)
-			streams := testwait.Receive(t, "the writes", wrote)
+			streams = stopWriter()
 			require.Greater(t, len(streams), 100)
 			last := streams[len(streams)-1]
 			testwait.Until(t, "the line of the last write", func() (string, bool) { return last, strings.Contains(r.out.String(), last+`"`) })
@@ -650,6 +732,86 @@ func TestAReaderWaitsForItsTokensFile(t *testing.T) {
 			require.Contains(t, r.ready(), "not reading")
 			h.refresh(t, r, time.Hour)
 			r.awaitReady(t)
+		})
+	}
+}
+
+func TestAReaderRefusesSettingsThatWouldChangeItsIdentity(t *testing.T) {
+	t.Parallel()
+	userinfo := url.UserPassword("other-user", "private-password")
+	for _, row := range []struct {
+		name, servers, replica string
+		refused                bool
+	}{
+		{"empty server entries", " , , ", "reader-0", true},
+		{"a server without a host", "nats://", "reader-0", true},
+		{"a port without a host", "nats://:4222", "reader-0", true},
+		{"a bare port without a host", ":4222", "reader-0", true},
+		{"whitespace around a hostless server", " \tnats:// \n", "reader-0", true},
+		{"whitespace around a hostless port", " \tnats://:4222 \n", "reader-0", true},
+		{"a later server without a host", "nats://hub.example:4222,nats://:4222", "reader-0", true},
+		{"a websocket without a host", "ws://", "reader-0", true},
+		{"a websocket path without a host", "ws:///nats", "reader-0", true},
+		{"a secure websocket port without a host", "wss://:443/nats", "reader-0", true},
+		{"a server username and password", (&url.URL{Scheme: "nats", User: userinfo, Host: "hub.example:4222"}).String(), "reader-0", true},
+		{"an implicit-scheme token", "private-token@hub.example:4222", "reader-0", true},
+		{"credentials on a later server", "nats://hub.example:4222," + (&url.URL{Scheme: "tls", User: userinfo, Host: "other.example:4222"}).String(), "reader-0", true},
+		{"an empty username", (&url.URL{Scheme: "ws", User: url.UserPassword("", "private-password"), Host: "hub.example:8080", Path: "/nats"}).String(), "reader-0", true},
+		{"encoded userinfo", "wss://" + strings.ReplaceAll(userinfo.String(), "-", "%2D") + "@hub.example:443/nats", "reader-0", true},
+		{"one byte beyond the replica bound", "nats://hub.example:4222", strings.Repeat("r", replicaBytes-1), true},
+		{"escaped replica beyond the bound", "nats://hub.example:4222", strings.Repeat(`"`, replicaBytes/2), true},
+		{"control replica beyond the bound", "nats://hub.example:4222", strings.Repeat("\x01", 86), true},
+		{"replacement runes beyond the replica bound", "nats://hub.example:4222", strings.Repeat("\ufffd", 171), true},
+		{"replacement runes one byte beyond the bound", "nats://hub.example:4222", strings.Repeat("\ufffd", 170) + "r", true},
+		{"invalid bytes beyond the normalization bound", "nats://hub.example:4222", strings.Repeat("\xff", 171), true},
+		{"invalid bytes one byte beyond the bound", "nats://hub.example:4222", strings.Repeat("\xff", 170) + "r", true},
+		{"mixed replacement encodings beyond the bound", "nats://hub.example:4222", strings.Repeat("\ufffd", 170) + "\xff", true},
+		{"HTML replica beyond the bound", "nats://hub.example:4222", strings.Repeat("<>&", 170) + "<", true},
+		{"line separators beyond the bound", "nats://hub.example:4222", strings.Repeat("\u2028", 86), true},
+		{"an explicit server", "nats://hub.example:4222", "reader-0", false},
+		{"a bare server", "hub.example:4222", "reader-0", false},
+		{"an explicit loopback server", "nats://127.0.0.1:4222", "reader-0", false},
+		{"an IPv6 server", "nats://[::1]:4222", "reader-0", false},
+		{"a websocket path", "wss://hub.example:443/nats", "reader-0", false},
+		{"an unencrypted websocket path", "ws://127.0.0.1:8080/nats", "reader-0", false},
+		{"empty entries around a server", " , nats://hub.example:4222 , ", "reader-0", false},
+		{"replica at the byte bound", "nats://hub.example:4222", strings.Repeat("r", replicaBytes-2), false},
+		{"escaped replica at the bound", "nats://hub.example:4222", strings.Repeat(`"`, (replicaBytes-2)/2), false},
+		{"control replica at the bound", "nats://hub.example:4222", strings.Repeat("\x01", 85), false},
+		{"replacement runes at the replica bound", "nats://hub.example:4222", strings.Repeat("\ufffd", 170), false},
+		{"invalid bytes at the normalization bound", "nats://hub.example:4222", strings.Repeat("\xff", 170), false},
+		{"mixed replacement encodings at the bound", "nats://hub.example:4222", strings.Repeat("\ufffd", 169) + "\xff", false},
+		{"HTML replica at the bound", "nats://hub.example:4222", strings.Repeat("<>&", 170), false},
+		{"line separators at the bound", "nats://hub.example:4222", strings.Repeat("\u2028", 85), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			listened := false
+			command := Command{
+				Stdout: &stdout, Stderr: &stderr, Timing: Deployed(),
+				Listening: func(string) { listened = true },
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			args := []string{
+				"--servers", row.servers, "--service-token-file", filepath.Join(t.TempDir(), "absent-token"),
+				"--replica", row.replica, "--maker", "dispatch/example", "--listen", "127.0.0.1:0",
+			}
+			code := command.Run(ctx, args)
+			if row.refused {
+				require.Equal(t, exitUsage, code, "%s", stderr.String())
+				require.False(t, listened, "invalid identity settings started the reader")
+				require.Empty(t, stdout.String())
+			} else {
+				require.Equal(t, exitDone, code, "%s", stderr.String())
+				require.True(t, listened, "valid identity settings were refused")
+				given, err := command.parse(args)
+				require.NoError(t, err)
+				require.Equal(t, row.replica, given.replica, "accepted replica identities must remain whole")
+			}
+			for _, secret := range []string{"other-user", "private-password", "private-token", "other%2Duser", "private%2Dpassword"} {
+				require.NotContains(t, stderr.String(), secret)
+			}
 		})
 	}
 }

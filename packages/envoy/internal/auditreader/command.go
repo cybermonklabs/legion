@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -42,6 +43,13 @@ type arguments struct {
 
 var errFlags = errors.New("the flags could not be read")
 
+type byteCount int
+
+func (n *byteCount) Write(text []byte) (int, error) {
+	*n += byteCount(len(text))
+	return len(text), nil
+}
+
 func (c Command) parse(args []string) (arguments, error) {
 	var given arguments
 	flags := flag.NewFlagSet("envoy-audit-reader", flag.ContinueOnError)
@@ -73,10 +81,35 @@ func (c Command) parse(args []string) (arguments, error) {
 	case *servers == "" || given.tokenFile == "" || given.replica == "":
 		return arguments{}, errors.New("--servers, --service-token-file and --replica are required")
 	}
+	var replicaSize byteCount
+	if err := writeTo(&replicaSize, given.replica); err != nil {
+		return arguments{}, fmt.Errorf("--replica cannot be encoded as JSON: %w", err)
+	}
+	if replicaSize-byteCount(len("\n")) > replicaBytes {
+		return arguments{}, fmt.Errorf("--replica must fit within %d bytes of JSON", replicaBytes)
+	}
 	listed := strings.Split(*servers, ",")
 	urls, position, why := natsurl.Check(listed)
 	if why != "" {
 		return arguments{}, fmt.Errorf("--servers: NATS server URL %d of %d cannot be read: %s", position, len(listed), why)
+	}
+	if len(urls) == 0 {
+		return arguments{}, errors.New("--servers must name at least one server")
+	}
+	for i, server := range urls {
+		if !strings.Contains(server, "://") {
+			server = "nats://" + server
+		}
+		parsed, err := url.Parse(server)
+		if err != nil {
+			return arguments{}, fmt.Errorf("--servers: NATS server URL %d of %d cannot be read", i+1, len(urls))
+		}
+		if parsed.Hostname() == "" {
+			return arguments{}, fmt.Errorf("--servers: NATS server URL %d of %d must include a hostname", i+1, len(urls))
+		}
+		if parsed.User != nil {
+			return arguments{}, fmt.Errorf("--servers: NATS server URL %d of %d must not include credentials", i+1, len(urls))
+		}
 	}
 	given.servers = urls
 	return given, nil
