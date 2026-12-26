@@ -118,22 +118,6 @@ type ArchitectStall struct {
 // its role, and the controller's otherwise, in a controller notice row of the same kind.
 const AgentDecisionNotice NoticeKind = "agent-decision"
 
-// NoticePerClaim is whether one unpublished controller notice of kind stands per claim — the
-// issue, the role and the claim that name it (Notice.Claim, none for the role's own claim) —
-// rather than one per project (admit.Admission.wakeController reads it before it queues a wake).
-//
-// A tree-stalled notice names one root whose tree has stopped, and carries no role: the stall
-// is the whole tree's and not one agent's. So its key is the issue alone, which is what an
-// empty role gives it — the role is a term the pending read leaves out when the caller names
-// none (Store.ControllerNoticePending) — and the issue is the tree's root. It is keyed that way
-// because a project can have two trees stopped at once, which is the very shape its controller
-// most needs to read: keyed per project, the second tree's notice would be dropped for as long
-// as the first tree's waited in the outbox, and no pass could tell the controller of it until
-// that first notice was published.
-func NoticePerClaim(kind NoticeKind) bool {
-	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
-}
-
 // A kind this release retired: nothing here queues one, and a row of one that an earlier release
 // left is retired by the sender on this stored kind, before any decode, so a row whose fields or
 // class this release no longer has is retired instead of refused. A release that retires another

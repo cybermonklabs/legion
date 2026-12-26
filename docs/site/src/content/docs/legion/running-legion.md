@@ -2661,11 +2661,6 @@ Closing the terminal leaves the project without one, and the daemon logs
 ### Alerts
 
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
-Each `stall-stopped` alert has the key
-`outbox/<row id>/<created_at>`: the id and the created_at of its outbox row, in integer
-microseconds since the epoch. A store made afresh, restored or cloned counts its row ids on from a
-number the old store used, and the created_at gives each of its alerts a line of its own on the
-same day.
 
 A `terminal-fact-failed` alert is a claim's ready or failure that the daemon could not apply, and a
 `launch-fact-failed` alert is a claim's launch fact that it could not apply, live or in the boot's
@@ -2719,11 +2714,11 @@ The daemon publishes as its own Google identity, through Application Default Cre
 its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value
 that is not a topic's full name stops the daemon at boot, naming the variable;
 `legion config check` does not read it.
-If an alert cannot publish, its outbox row retries.
+If publishing fails, the daemon retries while it is running.
 With the variable unset, alerts reach no one and never the controller.
 Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
 naming the alert and the variable.
-The notice's outbox row ends rather than being tried again.
+Without a topic, the daemon does not retry publication.
 Set the variable before upgrading.
 
 ### Read a wait on a delivery issue

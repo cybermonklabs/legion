@@ -89,8 +89,6 @@ func TestAPendingFaultCopyFinishesWithoutReachingTheController(t *testing.T) {
 	now := time.Now().UTC()
 	var logged bytes.Buffer
 	runner, listener := routedOutbox(t, &logged, func() time.Time { return now })
-	alerts := &pubsubStandin{}
-	runner.alerts = alertRouteTo(t, &logged, alerts)
 	root := noticeTree(t, runner.pool, runner.records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaimOn(t, sup, root.Key, supervise.StateWorking, "ses_arch")
@@ -180,9 +178,6 @@ func TestAPendingFaultCopyFinishesWithoutReachingTheController(t *testing.T) {
 	}
 	if got := listener.attemptedTopics(); len(got) != 0 {
 		t.Errorf("the sender attempted %v, want no Envoy send for a retired row", got)
-	}
-	if attempts, messages := alerts.state(); attempts != 0 || len(messages) != 0 {
-		t.Errorf("the alert publisher received %d attempts and %v, want no send for a retired row", attempts, messages)
 	}
 	if after := readOtherRows(); after != otherRows || outboxRows(t, runner.pool) != otherRows.count {
 		t.Errorf("outbox did not settle just the local retired rows; peer rows now %s, want only the unchanged peer rows %s", after.json, otherRows.json)

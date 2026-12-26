@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -117,9 +116,6 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
-	}
-	if claim.IsTreeArchitect(fact.Role, issue.Key, fact.Tree) {
-		return intake.Result{}, nil
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{
 		Kind: record.ClaimWriteRefusedNotice, Role: fact.Role, Reason: claimWriteRefusedReason(issue.Key, fact),

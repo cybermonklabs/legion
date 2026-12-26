@@ -1,14 +1,12 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -54,18 +52,6 @@ func (a *pubsubStandin) state() (int, []map[string]string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.attempts, append([]map[string]string(nil), a.messages...)
-}
-
-func alertRouteTo(t *testing.T, logged *bytes.Buffer, topic *pubsubStandin) *alertline.Route {
-	t.Helper()
-	server := httptest.NewServer(topic)
-	t.Cleanup(server.Close)
-	route, err := alertline.NewRoute(context.Background(), slog.New(slog.NewJSONHandler(logged, nil)), "LEGION",
-		"projects/scratch-project/topics/alerts-to-slack", option.WithEndpoint(server.URL+"/"), option.WithoutAuthentication())
-	if err != nil {
-		t.Fatalf("NewRoute: %v", err)
-	}
-	return route
 }
 
 func TestTheAlertRouteTakesItsTopicFromTheEnvironment(t *testing.T) {

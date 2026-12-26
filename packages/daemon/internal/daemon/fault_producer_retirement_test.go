@@ -125,15 +125,18 @@ projects:
 	}
 	defer w.closeNATS()
 
-	out := &outbox{alerts: w.alerts, dispatchProject: cfg.Project}
-	alert := record.ControllerNotice{Kind: "stall-stopped", Role: claim.RoleImplementer, Reason: "the worker's stalled turn could not be stopped"}
-	row := mustOutboxRow(t, "CAPTURE-3", alert, time.Now())
-	row.ID = 1
-	if err := out.controllerNotice(ctx, row, alert); err != nil {
-		t.Fatalf("publish the independent stalled-turn alert: %v", err)
+	// The control the later zero is read against: the alert route the daemon still keeps for the
+	// facts it leaves unapplied reaches this topic. The sender's own alert branch is gone with the
+	// retired controller-notice kinds, so no outbox row raises an alert here.
+	control := alertline.Alert{Project: cfg.Project, Kind: terminalFactFailedAlert, Issue: "CAPTURE-3",
+		Role: string(claim.RoleImplementer), Key: "terminal/CAPTURE-3/1",
+		Text: "The daemon could not apply the implementer's terminal fact."}
+	if err := w.alerts.Deliver(ctx, control); err != nil {
+		t.Fatalf("deliver the control alert on the daemon's own alert route: %v", err)
 	}
-	if attempts, got := topic.state(); attempts != 1 || len(got) != 1 || got[0]["summary"] != "stall-stopped on CAPTURE-3, role implementer" {
-		t.Fatalf("control alert: %d publish attempts, messages %v; want the stalled-turn report once", attempts, got)
+	if attempts, got := topic.state(); attempts != 1 || len(got) != 1 ||
+		got[0]["summary"] != "terminal-fact-failed on CAPTURE-3, role implementer" {
+		t.Fatalf("control alert: %d publish attempts, messages %v; want the unapplied-fact report once", attempts, got)
 	}
 
 	facts := make(watchedCutoverFacts, 3)
@@ -210,7 +213,7 @@ projects:
 	default:
 		t.Fatal("GitHub intake acknowledged the checks without applying them")
 	}
-	t.Log("the old subject delivered the cancellation, the independent alert published, and PR 42 and its failed unit check applied")
+	t.Log("the old subject delivered the cancellation, the control alert published, and PR 42 and its failed unit check applied")
 	info, err := consumer.Info(ctx)
 	if err != nil || len(info.Config.FilterSubjects) == 0 {
 		t.Fatalf("could not read the GitHub consumer's nonempty filter list: info %v, error %v", info, err)
@@ -227,10 +230,10 @@ projects:
 		t.Errorf("configured cancellation made %d GitHub Actions reads; want none", got)
 	}
 	if attempts, got := topic.state(); attempts != 1 || len(got) != 1 {
-		t.Errorf("alert topic saw %d publishes, messages %v; want only the stalled-turn report, no watched-run alert", attempts, got)
+		t.Errorf("alert topic saw %d publishes, messages %v; want only the control report, no watched-run alert", attempts, got)
 	}
-	if lines := loggedMessages(t, logs.String(), alertline.Message); len(lines) != 1 || lines[0]["kind"] != "stall-stopped" {
-		t.Errorf("alert log lines = %v; want the stalled-turn report only", lines)
+	if lines := loggedMessages(t, logs.String(), alertline.Message); len(lines) != 1 || lines[0]["kind"] != terminalFactFailedAlert {
+		t.Errorf("alert log lines = %v; want the control report only", lines)
 	}
 }
 

@@ -29,8 +29,6 @@ func TestARetiredArchitectRouteQueuesNothing(t *testing.T) {
 			ctx := t.Context()
 			var logged bytes.Buffer
 			runner, listener := routedOutbox(t, &logged, time.Now)
-			topic := &pubsubStandin{}
-			runner.alerts = alertRouteTo(t, &logged, topic)
 			root := retroRunningTree()
 			putOutboxIssue(t, runner.pool, runner.records, root)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -55,9 +53,6 @@ func TestARetiredArchitectRouteQueuesNothing(t *testing.T) {
 			if got := listener.attemptedTopics(); len(got) != 0 {
 				t.Errorf("published to %v, want no delivery", got)
 			}
-			if _, messages := topic.state(); len(messages) != 0 {
-				t.Errorf("the alert topic received %d messages, want none", len(messages))
-			}
 		})
 	}
 }
@@ -71,8 +66,6 @@ func TestTheSenderDropsAReleasedEscalationOrStallRowUnsent(t *testing.T) {
 	ctx := t.Context()
 	var logged bytes.Buffer
 	runner, listener := routedOutbox(t, &logged, time.Now)
-	topic := &pubsubStandin{}
-	runner.alerts = alertRouteTo(t, &logged, topic)
 	for _, seeded := range []struct {
 		payload string
 		decodes bool
@@ -107,9 +100,6 @@ func TestTheSenderDropsAReleasedEscalationOrStallRowUnsent(t *testing.T) {
 	}
 	if want := []string{"agent-question"}; !slices.Equal(kinds, want) {
 		t.Errorf("the controller was sent %v, want only the historical question", kinds)
-	}
-	if _, messages := topic.state(); len(messages) != 0 {
-		t.Errorf("the alert topic received %d messages, want none", len(messages))
 	}
 	if rows := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice); rows != 0 {
 		t.Errorf("%d controller notice rows left, want none: a retired row is retired, not refused or tried again", rows)

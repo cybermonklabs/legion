@@ -60,16 +60,16 @@ type ConsumerSpec struct {
 
 	RankWatch func(key string, blockers []string) bool
 
-	Renames ghrepo.Renames
-	AckWait time.Duration
-	NakDelay time.Duration
+	Renames     ghrepo.Renames
+	AckWait     time.Duration
+	NakDelay    time.Duration
 	NakDelayCap time.Duration
 
-	GiveUpDeliveries int
-	GiveUpAfter      time.Duration
+	GiveUpDeliveries     int
+	GiveUpAfter          time.Duration
 	RetentionMargin      time.Duration
 	EnqueueGivenUpNotice func(context.Context, pgx.Tx, record.OutboxRow) error
-	DispatchGivenUp func(issue string)
+	DispatchGivenUp      func(issue string)
 
 	DispatchGap func()
 	GitHubGap   func(context.Context) error

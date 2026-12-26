@@ -631,6 +631,7 @@
 ["TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames"]	120
 ["TestARetireLookRowMatchesBeforeAndAfterEviction"]	120
 ["TestARetireTaskRowMatchesBeforeAndAfterEviction"]	120
+["TestARetiredAlertKindReachesNoController"]	120
 ["TestARetiredArchitectRouteQueuesNothing"]	120
 ["TestARetiredClaimsOwedPauseStopHoldsAndCoversTheRoundsPod"]	120
 ["TestARetiredClaimsStepAgentMatchesBeforeAndAfterEviction"]	120
@@ -850,7 +851,6 @@
 ["TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook"]	120
 ["TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere"]	120
 ["TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled"]	120
-["TestAnAlertWithAnAlertTopicReachesNoController"]	120
 ["TestAnAnsweredCloseReadMakesDueTheReadsThatBeganFailingSinceThePreviousAnswer"]	120
 ["TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds"]	120
 ["TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicationEnds"]	120
