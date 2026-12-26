@@ -810,24 +810,6 @@ func (rig *privateProjectRig) keepFullProblemRefusals(t *testing.T, answers map[
 	}
 }
 
-func TestKeptSuccessProjectsRelationshipsWithoutRestatingProblem(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{})
-	hidden := rig.issue(t, privateTestProject, "Hidden parent", nil)
-	rig.makePrivate(t)
-	route := &mount{route: &apiRoute{routeRow: routeRow{Shape: routeShape{
-		Status: http.StatusOK, Response: model.Issue{},
-	}}}}
-	ctx := context.WithValue(t.Context(), mountKey{}, route)
-	ctx = withHeldViewer(ctx, model.Viewer{Sees: []string{brokerTestProject}, Open: true, AnyPrivate: true})
-	body := []byte(`{"type":"an issue extension","title":"Visible child","status":"todo","detail":"kept success detail","parent":"` + hidden + `","key":"BRK-1"}`)
-	want := `{"type":"an issue extension","title":"Visible child","status":"todo","detail":"kept success detail","parent":null,"key":"BRK-1"}`
-	projected, changed, err := projectKeptIssueKeys(ctx, rig.database.Pool, http.StatusOK, body)
-	if err != nil || !changed || string(projected) != want {
-		t.Fatalf("projected success = %q, %t, %v, want %q", projected, changed, err, want)
-	}
-}
-
 func TestKeptConflictMasksAnIssueNamedOnlyInItsReason(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

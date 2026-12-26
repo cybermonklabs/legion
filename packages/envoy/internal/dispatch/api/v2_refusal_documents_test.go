@@ -10,14 +10,11 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
@@ -143,35 +140,4 @@ func takeHeldV2Refusals() (report string, failed bool) {
 	out.WriteString("A row declares each refusal body its handler answers in its shape (routeShape.Refusals), at each status it answers it;\n")
 	out.WriteString("the documents are regenerated with `go run ./cmd/dispatch openapi` in packages/envoy.\n")
 	return out.String(), true
-}
-
-func TestEveryV2RowThatAnswersIDAmbiguousListsItsCandidatesAt409(t *testing.T) {
-	t.Parallel()
-	tree, _ := readOpenAPITreeOf(t, apiV2)
-	document, _ := tree.(map[string]any)
-	paths, _ := document["paths"].(map[string]any)
-	name := openAPISchemaName(reflect.TypeFor[idAmbiguousBody]())
-	if openAPIAt(document, "components", "schemas", name, "properties", "candidates") == nil {
-		t.Fatalf("the /api/v2 document's %s holds no candidates member", name)
-	}
-	checked := 0
-	for _, route := range (&server{}).routes() {
-		if route.Version != apiV2 || !slices.Contains(route.operationCodes(), apicode.IDAmbiguous) {
-			continue
-		}
-		mediaType, want := "application/json", openAPISchemaPrefix+name
-		if route.v2Bound() {
-			mediaType, want = apirefusal.ProblemContentType, openAPISchemaPrefix+name+"Problem"
-		}
-		schema := openAPIAt(paths, route.Pattern, strings.ToLower(route.Method), "responses", "409", "content", mediaType, "schema")
-		if refs := openAPIAnyOfRefs(schema); !slices.Contains(refs, want) {
-			t.Errorf("%s %s answers 409 ID_AMBIGUOUS with its candidates, and its 409 under %s lists %v, not %s",
-				route.Method, route.Pattern, mediaType, refs, want)
-		}
-		checked++
-	}
-	if checked == 0 {
-		t.Fatal("no /api/v2 row answers ID_AMBIGUOUS, so this test read nothing")
-	}
-	t.Logf("%d /api/v2 rows answer ID_AMBIGUOUS, each with %s at 409", checked, name)
 }

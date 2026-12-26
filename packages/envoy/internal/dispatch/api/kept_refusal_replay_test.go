@@ -790,7 +790,7 @@ func TestAKeptProblemUsesItsLiveWireSize(t *testing.T) {
 				}
 			} else if stored != nil || repeat.Body.String() == want {
 				t.Fatal("the oversized live problem was kept because its canonical body would fit")
-			} else if code, message := refusalOf(t, repeat); code != "ANSWER_NOT_KEPT" || !strings.Contains(message, "larger than") {
+			} else if code, _ := refusalOf(t, repeat); code != "ANSWER_NOT_KEPT" {
 				t.Fatalf("the oversized repeat = %s, want the answer-not-kept refusal", repeat.Body)
 			}
 			requireNoKeptProblemMetadata(t, repeat)

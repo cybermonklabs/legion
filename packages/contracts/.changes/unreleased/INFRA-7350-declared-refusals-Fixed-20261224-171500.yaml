@@ -22,7 +22,6 @@ body: |-
   its own legacy form. Private markers
   reach neither response headers nor successor links. The live answer-size and answer-not-kept
   rules, `/api/v1` and intentionally legacy or raw replay behavior remain unchanged.
-  The reference retains the request-matching inputs and earlier-build upstream-text rewrite rule.
 time: 2026-12-24T17:15:00Z
 custom:
     Issue: INFRA-7350

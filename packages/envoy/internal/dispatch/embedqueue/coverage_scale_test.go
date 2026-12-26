@@ -526,7 +526,11 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 				mustMaintain(t, database.Pool, step.sql)
 				continue
 			}
-			mustExec(t, database.Pool, step.sql)
+			tx := storetest.BoundedTransaction(t, database, scaleMeasurementBound)
+			mustExec(t, tx, step.sql)
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("%s: commit the preparation: %v", stage, err)
+			}
 		}
 		var size int64
 		var sizeText string

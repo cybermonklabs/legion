@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The coverage-scale measurement runs each non-maintenance preparation statement in its own
+  finite transaction, committed before maintenance and recounts. Large-corpus setup no longer
+  inherits the production role's shorter statement timeout; measured bounds and verdicts are
+  unchanged.
+time: 2026-12-25T23:30:00Z
+custom:
+    Issue: INFRA-7350
