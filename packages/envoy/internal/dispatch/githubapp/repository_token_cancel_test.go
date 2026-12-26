@@ -122,6 +122,7 @@ func TestAnExhaustedRESTPermitDoesNotFailAnOrdinaryRepositoryToken(t *testing.T)
 }
 
 func TestAnotherCallersRefusedPermitDoesNotFailAPermittedRepositoryToken(t *testing.T) {
+	t.Parallel()
 	_, pemText := githubtest.Key(t)
 	synctest.Test(t, func(t *testing.T) {
 		fake := &limitGitHub{installationID: 7}

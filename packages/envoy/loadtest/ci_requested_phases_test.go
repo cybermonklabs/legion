@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -2351,11 +2352,15 @@ func TestCIRequestedAPresentBoundaryKeepsAStandingFailureAfterItsWritersRecover(
 		t.Run(phase.name, func(t *testing.T) {
 			t.Parallel()
 			for _, suffix := range []struct {
-				name    string
-				damaged bool
+				name        string
+				damagedFile string
+				postphase   bool
 			}{
 				{name: "intact later suffix"},
-				{name: "damaged later suffix", damaged: true},
+				{name: "damaged later suffix", damagedFile: crLogFile("listener")},
+				{name: "damaged later KV suffix", damagedFile: crFileKV},
+				{name: "intact later suffix with only a postphase gap", postphase: true},
+				{name: "damaged later KV suffix with only a postphase gap", damagedFile: crFileKV, postphase: true},
 			} {
 				t.Run(suffix.name, func(t *testing.T) {
 					t.Parallel()
@@ -2371,16 +2376,50 @@ func TestCIRequestedAPresentBoundaryKeepsAStandingFailureAfterItsWritersRecover(
 					for _, row := range e.kv {
 						e.rev = max(e.rev, row.Rev)
 					}
+					var missing uint64
+					if !suffix.postphase {
+						e.record(head+5, h.Add(-20*time.Minute))
+						missing = e.next()
+						e.record(head+6, h.Add(-15*time.Minute))
+					}
 					request := e.request(head, h.Add(-crAnswerBound-40*time.Second))
 					e.request(head+shortOffset, h.Add(-crAnswerBound-20*time.Second))
 					e.record(head+stalledOffset, h.Add(-70*time.Second))
 					e.record(head+coveredOffset, h.Add(-time.Second))
 					e.rewrite(head+afterOffset, 1, h.Add(time.Second))
+					if suffix.postphase {
+						missing = e.next()
+					}
 					e.answer(head, request, h.Add(2*time.Second))
 					e.calls = append(e.calls, crGitHubRequest{
 						T: h.Add(2 * time.Second), Done: h.Add(3 * time.Second), Method: "GET", Route: crRouteCheckRuns,
 						Status: 500, SHA: crHeadSHA(head), Number: head, Page: 1, PerPage: 100,
 					})
+					gapReason := fmt.Sprintf("observer %s recorded gaps=1 [{From:%d To:%d ", crKVStream, missing, missing)
+					checkRecovery := func(j *crJudgment) *crJudgment {
+						t.Helper()
+						crRequireVerdict(t, j, "FIXED_FAIL")
+						selected := j.Warm
+						if phase.cold {
+							selected = j.Cold
+						}
+						hasGap := slices.ContainsFunc(selected.Invalid, func(reason string) bool { return strings.Contains(reason, gapReason) })
+						if hasGap == suffix.postphase {
+							t.Errorf("phase gap reason present %t, want %t for revision %d; invalid: %q", hasGap, !suffix.postphase, missing, selected.Invalid)
+						}
+						armHasGap := slices.ContainsFunc(j.Reasons, func(reason string) bool {
+							return strings.Contains(reason, selected.Phase+" phase ") && strings.Contains(reason, gapReason)
+						})
+						if armHasGap == suffix.postphase {
+							t.Errorf("arm gap reason present %t, want %t for revision %d; reasons: %q", armHasGap, !suffix.postphase, missing, j.Reasons)
+						}
+						for _, entry := range selected.Entries {
+							if crExcludedBy(entry, fmt.Sprintf("a KV observer gap of revisions %d to %d", missing, missing)) {
+								t.Errorf("entry %+v; the gap must remain disjoint from every request window", entry)
+							}
+						}
+						return selected
+					}
 					dir := e.write(t)
 					if phase.cold {
 						e.until = e.run.WarmCensus.Retain.Started
@@ -2438,7 +2477,8 @@ func TestCIRequestedAPresentBoundaryKeepsAStandingFailureAfterItsWritersRecover(
 					if phase.cold {
 						selected = atBoundary.Cold
 					}
-					if entry := crEntryOf(t, selected, crKeyVerify, head); entry.Stands || entry.Final || len(entry.Excluded) == 0 {
+					if entry := crEntryOf(t, selected, crKeyVerify, head); entry.Stands || entry.Final || len(entry.Excluded) == 0 ||
+						entry.Contribution != "not judged: the arm is INVALID" {
 						t.Fatalf("boundary-only entry %+v; its window reaches the KV writer's source-local stall", entry)
 					}
 					rows.now = func() time.Time { return h.Add(31 * time.Second) }
@@ -2454,24 +2494,47 @@ func TestCIRequestedAPresentBoundaryKeepsAStandingFailureAfterItsWritersRecover(
 					if recovery.Number <= boundary.Number || recovery.source(crFileKV).Stalled || recovery.source(crFileRecord).Stalled {
 						t.Fatalf("recovery %+v; want a later capture after both source-local stalls cleared", recovery)
 					}
-					listener := filepath.Join(dir, crLogFile("listener"))
-					crAppendLine(t, listener, "time="+h.Add(41*time.Second).Format(time.RFC3339Nano)+" level=INFO msg=after-recovery")
+					intact := checkRecovery(crJudged(t, dir))
+					file := suffix.damagedFile
+					if file == "" {
+						file = crFileKV
+					}
+					path := filepath.Join(dir, file)
+					if file == crFileKV {
+						clock.set(h.Add(41 * time.Second))
+						row := crKVEntry{Rev: e.next(), T: h.Add(41 * time.Second), Op: "put", Kind: crKeyOther, Key: "after-recovery"}
+						observer.send(crObserved{seq: row.Rev, stored: row.T, line: row})
+						crWritten(t, observer, row.Rev)
+					} else {
+						crAppendLine(t, path, "time="+h.Add(41*time.Second).Format(time.RFC3339Nano)+" level=INFO msg=after-recovery")
+					}
 					final, err := crSealFinal(dir, h.Add(42*time.Second))
 					if err != nil {
 						t.Fatal(err)
 					}
-					if suffix.damaged {
-						crFlipAt(t, listener, recovery.source(crLogFile("listener")).Bytes+2)
+					damaged := suffix.damagedFile != ""
+					if damaged {
+						crFlipAt(t, path, recovery.source(file).Bytes+2)
 					}
 					if !crReadSealed(dir, &recovery, nil, nil).holds(crOfKind(crKeyVerify)) ||
-						crReadSealed(dir, &final, nil, nil).holds(crOfKind(crKeyVerify)) == suffix.damaged {
-						t.Fatalf("source integrity does not match damaged later suffix %t", suffix.damaged)
+						crReadSealed(dir, &final, nil, nil).holds(crOfKind(crKeyVerify)) == damaged {
+						t.Fatalf("source integrity does not match damaged later suffix %t in %s", damaged, file)
 					}
 					j := crJudged(t, dir)
-					crRequireVerdict(t, j, "FIXED_FAIL")
-					selected = j.Warm
+					selected = checkRecovery(j)
+					byKindAndKey := func(a, b crCensusEntry) int {
+						if order := strings.Compare(a.Kind, b.Kind); order != 0 {
+							return order
+						}
+						return strings.Compare(a.Key, b.Key)
+					}
+					entries, intactEntries := slices.Clone(selected.Entries), slices.Clone(intact.Entries)
+					slices.SortFunc(entries, byKindAndKey)
+					slices.SortFunc(intactEntries, byKindAndKey)
+					if !bytes.Equal(crMarshal(t, entries), crMarshal(t, intactEntries)) {
+						t.Error("later suffix changed the recovered requests' classifications, exclusions, finality or contributions")
+					}
 					if phase.cold {
-						selected = j.Cold
 						if !bytes.Equal(crMarshal(t, j.Warm), crMarshal(t, atBoundary.Warm)) {
 							t.Error("later cold captures changed the independently frozen warm judgment")
 						}
@@ -2480,10 +2543,11 @@ func TestCIRequestedAPresentBoundaryKeepsAStandingFailureAfterItsWritersRecover(
 						t.Errorf("phase end %s, want actual %s at %s", selected.End, phase.name, h)
 					}
 					if entry := crEntryOf(t, selected, crKeyVerify, head); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 ||
-						!entry.AnsweredAt.IsZero() || entry.Outcome != "unanswered" {
+						!entry.AnsweredAt.IsZero() || entry.Outcome != "unanswered" || entry.Contribution != "failure that stands, final" {
 						t.Errorf("recovered entry %+v; the verified prefix before %s proves its W/O-40s deadline was missed, without the later answer or GitHub error", entry, phase.name)
 					}
-					if entry := crEntryOf(t, selected, crKeyVerify, head+shortOffset); entry.Stands || entry.Final {
+					if entry := crEntryOf(t, selected, crKeyVerify, head+shortOffset); entry.Stands || entry.Final ||
+						entry.Contribution != "failure, not final: the evidence is INVALID" {
 						t.Errorf("short-margin entry %+v; its deadline is only 20s before %s, not the required 30s", entry, phase.name)
 					}
 					if slices.ContainsFunc(selected.Entries, func(entry crCensusEntry) bool { return entry.Head == crFixtureKey(head+afterOffset) }) {

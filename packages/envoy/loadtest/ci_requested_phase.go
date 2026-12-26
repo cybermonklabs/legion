@@ -1500,8 +1500,16 @@ func crJudgePhase(r *crSealReader, seals []crSeal, end time.Time, sealed *crSeal
 		}
 		earlier := judged[crKeyOf(&held[i])]
 		if earlier == nil {
-			earlier, _ = judgeAt(r.evidence(&held[i]))
+			verified := r.evidence(&held[i])
+			earlier, _ = judgeAt(verified)
 			judged[crKeyOf(&held[i])] = earlier
+			for _, observer := range verified.observers {
+				for _, problem := range observer.gapProblems(verified.at) {
+					if !slices.Contains(invalid, problem) {
+						invalid = append(invalid, problem)
+					}
+				}
+			}
 		}
 		k := time.Time{}
 		if j.Phase == "cold" {
