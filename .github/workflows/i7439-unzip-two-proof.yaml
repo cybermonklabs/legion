@@ -1,0 +1,266 @@
+name: Scratch system-unzip two-wrapper proof
+run-name: System-unzip two wrappers · ${{ github.sha }}
+
+on:
+  push:
+    branches: [scratch/i7439-unzip-two-6d28-v2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  unzip-two-wrappers:
+    name: unzip-two-wrappers
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 100
+    env:
+      CI: 'true'
+      GITHUB_ACTIONS: 'true'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare evidence and distinct hosted identity
+        run: |
+          set -euo pipefail
+          PROOF_DIR="$RUNNER_TEMP/i7439-unzip-two-proof"
+          printf 'PROOF_DIR=%s\n' "$PROOF_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$PROOF_DIR/prebuild" "$PROOF_DIR/test"
+          date +%s > "$PROOF_DIR/job-start-epoch"
+          cp "$GITHUB_EVENT_PATH" "$PROOF_DIR/push-event.json"
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg workflow "$GITHUB_WORKFLOW_REF" \
+            --arg workflow_sha "$GITHUB_WORKFLOW_SHA" --arg event "$GITHUB_EVENT_NAME" \
+            --arg ref "$GITHUB_REF" --arg head "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
+            --arg attempt "$GITHUB_RUN_ATTEMPT" --arg job "$GITHUB_JOB" \
+            '{repository: $repository, workflow: $workflow, workflow_sha: $workflow_sha,
+              event: $event, ref: $ref, push_head: $head, run: $run, attempt: $attempt, job: $job}' \
+            > "$PROOF_DIR/run-identity.json"
+          printf '%s\n' 'Only the two approved original script wrappers. One hosted run in the total-eight independent-run ceiling, outside every special/timing/exclusive interval. Job safety cap 100 minutes; workload budget 90 minutes from this step with a 10-minute evidence reserve; prebuild cap 60 minutes. Original short/60-second test timeouts are unchanged. Runtime and resource sufficiency remain unknown until observed. Original77ae failures are not erased.' > "$PROOF_DIR/boundary.txt"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.after }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify two-file workflow child and select exact candidate first parent
+        id: source
+        run: |
+          set -euo pipefail
+          exec > >(tee "$PROOF_DIR/source-setup.log") 2>&1
+          trap 'printf "%s\n" "$?" > "$PROOF_DIR/source-setup.exit"' EXIT
+          python3 -I .github/scripts/i7439-unzip-two-proof.py source
+
+      - name: Verify real system unzip or install only the absent package through sudo apt
+        id: unzip
+        run: |
+          set -euo pipefail
+          exec > >(tee "$PROOF_DIR/system-unzip.log") 2>&1
+          trap 'printf "%s\n" "$?" > "$PROOF_DIR/system-unzip.exit"' EXIT
+          python3 -I "$PROOF_DIR/proof.py" unzip-setup
+
+      - name: Set up the pinned candidate's original Bazel action
+        id: setup
+        uses: ./.github/actions/setup-bazel
+        env:
+          BASH_ENV: ${{ runner.temp }}/i7439-unzip-two-proof/setup-log.sh
+        with:
+          bazel-diff: 'false'
+          host-go: 'false'
+          export-go-env: 'false'
+          restore-repository-cache: 'false'
+          require-remote-cache: 'false'
+
+      - name: Record actual runner budgets and unchanged setup configuration
+        id: resources
+        run: |
+          set -euo pipefail
+          exec > >(tee "$PROOF_DIR/resources.log") 2>&1
+          python3 -I "$PROOF_DIR/proof.py" resources
+          df -h / /mnt/legion-bazel-sandbox
+
+      - name: Stage original base snapshots and exact selected tool source input declarations
+        id: declarations
+        run: |
+          set -euo pipefail
+          exec > >(tee "$PROOF_DIR/comparison-base.log") 2>&1
+          trap 'printf "%s\n" "$?" > "$PROOF_DIR/comparison-base.exit"' EXIT
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin "$LEGION_BASE_SHA"
+          [[ $(git rev-parse 'FETCH_HEAD^{commit}') == "$LEGION_BASE_SHA" ]]
+          snapshots="$PROOF_DIR/change-base"
+          python3 -I "$GITHUB_WORKSPACE/bazel/stage-change-base.py" --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+          printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+          mapfile -t targets < "$PROOF_DIR/targets.txt"
+          expression="filter(\"^(@@)?//\", deps(set(${targets[*]})))"
+          flags=("--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots" --repo_env=LEGION_BASE_KIND=pull-request --repo_env=REGISTRY_MODE=head "--repo_env=REGISTRY_BASE_SHA=$LEGION_BASE_SHA" "--repo_env=REGISTRY_HEAD_SHA=$TESTED_SHA")
+          printf '%s\n' "$expression" > "$PROOF_DIR/selected-declarations.query"
+          bazel query "${flags[@]}" --output=streamed_jsonproto --noproto:locations \
+            --proto:rule_inputs_and_outputs --proto:flatten_selects \
+            --proto:output_rule_attrs=srcs,tags,target_compatible_with,exec_compatible_with,env,env_inherit,args,data,size,timeout,test,service,services,race,binaries,gotags,gc_goopts,x_defs,importpath,embedsrcs,shard_count,embed \
+            "$expression" > "$PROOF_DIR/selected-declarations.jsonl" 2> "$PROOF_DIR/selected-declarations.stderr"
+          bazel query "${flags[@]}" --output=label "deps(set(${targets[*]}))" \
+            > "$PROOF_DIR/selected-deps.labels" 2> "$PROOF_DIR/selected-deps.stderr"
+          python3 -I "$PROOF_DIR/proof.py" declarations
+          bazel info --config=ci "${flags[@]}" bazel-testlogs > "$PROOF_DIR/testlogs-path"
+          [[ -s "$PROOF_DIR/testlogs-path" ]]
+
+      - name: Prebuild only the two unchanged public wrappers
+        id: prebuild
+        timeout-minutes: 60
+        env:
+          BEP_DIR: ${{ runner.temp }}/i7439-unzip-two-proof/prebuild
+        run: |
+          set -euo pipefail
+          exec > >(tee "$BEP_DIR/phase.log") 2>&1
+          trap 'status=$?; printf "%s\n" "$status" > "$BEP_DIR/phase.exit"; [[ -f "$BEP_DIR/process.exit" ]] || printf "%s\n" "$status" > "$BEP_DIR/process.exit"' EXIT
+          python3 -I "$PROOF_DIR/proof.py" guard before-prebuild
+          source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+          deadline=$(( $(<"$PROOF_DIR/job-start-epoch") + 5400 - $(date +%s) ))
+          if (( deadline > 3590 )); then deadline=3590; fi
+          printf '%s\n' "$deadline" > "$BEP_DIR/safety-budget-seconds"
+          ci_bazel_prepare "$deadline"
+          mapfile -t targets < "$PROOF_DIR/targets.txt"
+          set +e
+          ci_bazel_run build --config=ci --build_tests_only --test_tag_filters=-manual \
+            "--jobs=$BAZEL_CPUS" "--local_resources=cpu=$BAZEL_CPUS" "--local_resources=memory=$BAZEL_MEMORY_MB" \
+            --skip_incompatible_explicit_targets \
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" "--repo_env=LEGION_BASE_SNAPSHOTS=$LEGION_BASE_SNAPSHOTS" \
+            --repo_env=LEGION_BASE_KIND=pull-request --repo_env=REGISTRY_MODE=head \
+            "--repo_env=REGISTRY_BASE_SHA=$LEGION_BASE_SHA" "--repo_env=REGISTRY_HEAD_SHA=$TESTED_SHA" \
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA" --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion \
+            --build_event_publish_all_actions "--build_event_json_file=$BEP_DIR/build.json" \
+            "--execution_log_compact_file=$BEP_DIR/exec.binpb.zst" \
+            "${targets[@]}" 2>&1 | tee "$BEP_DIR/bazel.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s\n' "${statuses[0]}" > "$BEP_DIR/process.exit"
+          printf '%s\n' "${statuses[1]}" > "$BEP_DIR/log-tee.exit"
+          [[ "${statuses[1]}" == 0 ]]
+          exit "${statuses[0]}"
+
+      - name: Retain prebuild BEP and original CI conversion
+        id: prebuild-record
+        if: always() && steps.source.outcome == 'success' && steps.prebuild.outcome != 'skipped'
+        run: |
+          set -uo pipefail
+          set +e
+          python3 -I "$PROOF_DIR/proof.py" guard after-prebuild
+          guarded=$?
+          python3 -I "$PROOF_DIR/proof.py" collect prebuild 2>&1 | tee "$PROOF_DIR/prebuild/collection.log"
+          collected=("${PIPESTATUS[@]}")
+          printf '%s\n' "${collected[1]}" > "$PROOF_DIR/prebuild/collection-tee.exit"
+          python3 -I "$PROOF_DIR/proof.py" record prebuild 2>&1 | tee "$PROOF_DIR/prebuild/result-reader.log"
+          recorded=("${PIPESTATUS[@]}")
+          printf '%s\n' "${recorded[1]}" > "$PROOF_DIR/prebuild/result-reader-tee.exit"
+          [[ "$guarded" == 0 && "${collected[0]}" == 0 && "${collected[1]}" == 0 && "${recorded[0]}" == 0 && "${recorded[1]}" == 0 ]]
+
+      - name: Bind exact built jq and tar tool outputs
+        id: tools
+        if: success() && steps.prebuild.outcome == 'success' && steps.prebuild-record.outcome == 'success'
+        run: |
+          set -euo pipefail
+          exec > >(tee "$PROOF_DIR/tools.log") 2>&1
+          trap 'printf "%s\n" "$?" > "$PROOF_DIR/tools.exit"' EXIT
+          flags=(--config=ci "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" "--repo_env=LEGION_BASE_SNAPSHOTS=$LEGION_BASE_SNAPSHOTS" --repo_env=LEGION_BASE_KIND=pull-request --repo_env=REGISTRY_MODE=head "--repo_env=REGISTRY_BASE_SHA=$LEGION_BASE_SHA" "--repo_env=REGISTRY_HEAD_SHA=$TESTED_SHA")
+          bazel info "${flags[@]}" execution_root > "$PROOF_DIR/prebuild/execution-root.path"
+          bazel cquery "${flags[@]}" --output=files 'set(//bazel/tools:jq @tar//:tar)' > "$PROOF_DIR/prebuild/tool-files.txt"
+          python3 -I "$PROOF_DIR/proof.py" tools
+
+      - name: Run both public labels once uncached with the original ordinary test strategy
+        id: test
+        if: success() && steps.prebuild.outcome == 'success' && steps.prebuild-record.outcome == 'success' && steps.tools.outcome == 'success'
+        timeout-minutes: 90
+        env:
+          BEP_DIR: ${{ runner.temp }}/i7439-unzip-two-proof/test
+        run: |
+          set -euo pipefail
+          exec > >(tee "$BEP_DIR/phase.log") 2>&1
+          trap 'status=$?; printf "%s\n" "$status" > "$BEP_DIR/phase.exit"; [[ -f "$BEP_DIR/process.exit" ]] || printf "%s\n" "$status" > "$BEP_DIR/process.exit"' EXIT
+          python3 -I "$PROOF_DIR/proof.py" guard before-test
+          source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+          deadline=$(( $(<"$PROOF_DIR/job-start-epoch") + 5400 - $(date +%s) ))
+          printf '%s\n' "$deadline" > "$BEP_DIR/safety-budget-seconds"
+          ci_bazel_prepare "$deadline"
+          mapfile -t targets < "$PROOF_DIR/targets.txt"
+          set +e
+          ci_bazel_run test --config=ci --build_tests_only --test_tag_filters=-manual \
+            --test_timeout=60,300,900,4200 --strategy=TestRunner=processwrapper-sandbox \
+            "--jobs=$BAZEL_CPUS" "--local_resources=cpu=$BAZEL_CPUS" "--local_resources=memory=$BAZEL_MEMORY_MB" \
+            --skip_incompatible_explicit_targets \
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" "--repo_env=LEGION_BASE_SNAPSHOTS=$LEGION_BASE_SNAPSHOTS" \
+            --repo_env=LEGION_BASE_KIND=pull-request --repo_env=REGISTRY_MODE=head \
+            "--repo_env=REGISTRY_BASE_SHA=$LEGION_BASE_SHA" "--repo_env=REGISTRY_HEAD_SHA=$TESTED_SHA" \
+            --local_test_jobs=1 --nocache_test_results --flaky_test_attempts=1 --runs_per_test=1 \
+            --test_output=all --build_event_publish_all_actions \
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA" --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion \
+            "--build_event_json_file=$BEP_DIR/bep.json" "--execution_log_compact_file=$BEP_DIR/exec.binpb.zst" \
+            "${targets[@]}" 2>&1 | tee "$BEP_DIR/bazel.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s\n' "${statuses[0]}" > "$BEP_DIR/process.exit"
+          printf '%s\n' "${statuses[1]}" > "$BEP_DIR/log-tee.exit"
+          [[ "${statuses[1]}" == 0 ]]
+          exit "${statuses[0]}"
+
+      - name: Retain complete original reports before CI conversion
+        id: test-record
+        if: always() && steps.source.outcome == 'success' && steps.test.outcome != 'skipped'
+        run: |
+          set -uo pipefail
+          set +e
+          python3 -I "$PROOF_DIR/proof.py" guard after-test
+          guarded=$?
+          python3 -I "$PROOF_DIR/proof.py" collect test 2>&1 | tee "$PROOF_DIR/test/collection.log"
+          collected=("${PIPESTATUS[@]}")
+          printf '%s\n' "${collected[1]}" > "$PROOF_DIR/test/collection-tee.exit"
+          python3 -I "$PROOF_DIR/proof.py" record test 2>&1 | tee "$PROOF_DIR/test/result-reader.log"
+          recorded=("${PIPESTATUS[@]}")
+          printf '%s\n' "${recorded[1]}" > "$PROOF_DIR/test/result-reader-tee.exit"
+          [[ "$guarded" == 0 && "${collected[0]}" == 0 && "${collected[1]}" == 0 && "${recorded[0]}" == 0 && "${recorded[1]}" == 0 ]]
+
+      - name: Retain final prerequisite and source bytes then stop the original Bazel server
+        id: teardown
+        if: always() && steps.source.outcome == 'success'
+        run: |
+          set -uo pipefail
+          set +e
+          exec > >(tee "$PROOF_DIR/teardown.log") 2>&1
+          python3 -I "$PROOF_DIR/proof.py" guard before-teardown
+          before=$?
+          python3 -I "$PROOF_DIR/proof.py" final-unzip
+          unzip_status=$?
+          cp "$HOME/.bazelrc" "$PROOF_DIR/final.bazelrc"
+          config_status=$?
+          shutdown_status=0
+          if command -v bazel > /dev/null; then
+            timeout --kill-after=5s 60s bazel shutdown || shutdown_status=$?
+          else
+            shutdown_status=127
+          fi
+          printf '%s\n' "$shutdown_status" > "$PROOF_DIR/bazel-shutdown.exit"
+          python3 -I "$PROOF_DIR/proof.py" guard after-teardown
+          after=$?
+          status=0
+          if [[ "$before" != 0 || "$unzip_status" != 0 || "$config_status" != 0 || "$shutdown_status" != 0 || "$after" != 0 ]]; then status=1; fi
+          printf '%s\n' "$status" > "$PROOF_DIR/teardown.exit"
+          exit "$status"
+
+      - name: Qualify only actual original artifacts and shell assertion signals
+        if: always() && steps.source.outcome == 'success'
+        run: |
+          set -euo pipefail
+          python3 -I "$PROOF_DIR/proof.py" qualify 2>&1 | tee "$PROOF_DIR/qualification.log"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: i7439-unzip-two-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/i7439-unzip-two-proof/
+          retention-days: 14
+          if-no-files-found: error
+          include-hidden-files: true
