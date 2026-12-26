@@ -52,9 +52,19 @@ The undo is to end the poll, or to end the read-only token, by its kind:
 
 A rate limit GitHub already answered still ends at its own time, whichever undo is taken.
 
+## Deploy tokens
+
+For a deployment recorder, configure `BROKER_EXCHANGE_DEPLOY_WORKFLOWS` for the reusable recorder, not a direct job in the caller workflow.
+The [broker configuration reference](/legion/broker/reference/config/) gives the entry's required identity fields.
+Grant its verified caller service and fixed session the repository and program pairs it records through `DISPATCH_DEPLOY_RECORDER_ROWS` in the [Dispatch configuration reference](/legion/dispatch/reference/configuration/).
+For the permitted routes, read the `DeploysScope` declarations under [`internal/dispatch/api`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api); the generated [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) give their contracts and refusals.
+
 ## Approve-only tokens
 
 Personal-token mint and update (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/me/agent-tokens/{id}`) are excluded from the routes that admit an approve-only token because they could write an approve credential to the box.
+
+For command-plan review and reversal, use your own current sign-in, including when retrying a keyed request.
+An agent token is not a substitute, whatever scopes it holds; see the current-sign-in routes in the [HTTP API reference](/legion/dispatch/reference/api/).
 
 ## Project scope
 

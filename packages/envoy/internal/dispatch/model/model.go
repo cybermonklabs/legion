@@ -150,6 +150,7 @@ type Credential struct {
 	Projects             []string
 	ResultsOnly          bool
 	CI                   *oauthwire.Run
+	DeploysOnly          bool
 	ServiceAccount       bool
 	ServiceAccountIssuer string
 }

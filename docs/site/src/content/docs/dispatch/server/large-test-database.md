@@ -13,6 +13,8 @@ cd packages/envoy
 go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
 ```
 
+The seed disables `statement_timeout` on its connections because it loads a database it alone writes and its statements grow with `--scale`.
+
 It ends with one full `search_term_stats` build for every project, so no measured related-terms pass is a first-use full build, and with `vacuum (analyze)`, not `analyze`:
 a freshly loaded table has no all-visible pages, so the planner avoids an index-only scan on it however good the statistics are.
 

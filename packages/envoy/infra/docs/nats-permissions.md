@@ -700,15 +700,20 @@ broker-minted credential with the same grant. See the [ClickHouse grant test](..
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the info, unfiltered create, pull and acknowledgements of
-`dispatch-ci`, which Dispatch creates itself and never deletes; the info, both create forms, pull
+`dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS`, which Dispatch creates itself, and of
+`dispatch-ci` there, which a release that reads the combined lane creates; the stream info of
+`ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS` and the info, pull and acknowledgements of `dispatch-ci` and
+`dispatch-ci-receipts` on them, which the topology declares and Dispatch only binds; no delete of any
+of these CI durables; the info, both create forms, pull
 and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
 calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
 subscription to every session's agent-stream frames; and publication and subscription on
 `dispatch.rooms.>` for document-room messages and their replies under the same prefix. A
 `gcp:NatsHub` user with `dispatchMachineId`
-holds it, and the hub's duplicate-durable check reserves for that user every durable Dispatch
-binds (`core.DispatchReservedDurables()`): the three above, `dispatch-ci` and
-`merge-bot-runner-events`. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
+holds it, and the hub's duplicate-durable check reserves for that user the durables
+`core.DispatchReservedDurables()` lists: the three above, `dispatch-ci`, `dispatch-ci-notifications`
+and `merge-bot-runner-events`.
+No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,
 `notifications.github.>`, and the CI lane, `notifications.ci.>`, from the base entries' deny.

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -137,7 +138,7 @@ func Seed(ctx context.Context, options Options) error {
 	if out == nil {
 		out = io.Discard
 	}
-	database, err := store.Open(ctx, options.DatabaseURL)
+	database, err := openSeedStore(ctx, options.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -181,6 +182,28 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 }
 
 var seedTables = []string{"projects", "issues"}
+
+func openSeedStore(ctx context.Context, databaseURL string) (*store.Store, error) {
+	unbounded, err := withNoStatementTimeout(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	return store.Open(ctx, unbounded)
+}
+
+func withNoStatementTimeout(databaseURL string) (string, error) {
+	if !strings.HasPrefix(databaseURL, "postgres://") && !strings.HasPrefix(databaseURL, "postgresql://") {
+		return databaseURL + " statement_timeout=0", nil
+	}
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		return "", errors.New("--database-url does not parse as a postgres:// URL")
+	}
+	query := parsed.Query()
+	query.Set("statement_timeout", "0")
+	parsed.RawQuery = query.Encode()
+	return parsed.String(), nil
+}
 
 func refuseFilledDatabase(ctx context.Context, database *store.Store) error {
 	found := make([]string, 0, len(seedTables))
