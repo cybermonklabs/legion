@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Browser callers can import Going values from @legion/contracts/going without loading
+  unrelated schemas. Stop no-answer causes have a synchronous schema-free reader and
+  share their known-cause tuple with the existing response schema.
+time: 2026-12-26T07:24:00Z
+custom:
+  Issue: INFRA-5612
