@@ -162,7 +162,7 @@ const (
 	MarkCopyMaxBytes             = 7442
 	MarkEndMaxBytes              = 216
 	EndAnsweredMaxBytes          = 165
-	LaneMessageMaxBytes          = 124177
+	LaneMessageMaxBytes          = 124039
 	MarkHeldMaxBytes             = 412
 	HeldMaxBytes                 = 0
 	IdentityRecordMaxBytes       = 80
