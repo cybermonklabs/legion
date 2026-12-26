@@ -856,6 +856,7 @@ _FULL_SHARD_WORKERS = 4
             "x86_64",
         ],
         tools = ["node"] + ([
+            "prepush_strace",
             "playwright_all",
             "postgresql_server",
             "weed",
