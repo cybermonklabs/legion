@@ -1348,6 +1348,19 @@ const HeadWinsItsSpellings = `not exists (
 var (
 	headsAttributedWriterRead   = "with recursive " + linkedPullRequestTerms() + ",\n\t" + storedHeadsRelation + "\n" + headsAttributedQuery
 	headsAttributedAnsweredRead = "with recursive " + linkedPullRequestTerms() + ",\n\t" + answeredHeadsRelation(2, "") + "\n" + headsAttributedQuery
+	headsAttributedHeldRead     = `
+	with attributed as (` + headsAttributedWriterRead + `)
+	select h.* from attributed h
+	where not exists (
+		select from unnest($2::text[]) as held(commit)
+		where held.commit <> h.head_sha and not exists (
+			select from pull_request_former_heads f
+			where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
+			  and f.number = h.number and f.head_sha = held.commit
+		)
+	)
+	order by repo, number
+	limit 1`
 )
 
 // HeadsAttributedTo is every open or merged pull request that is issueKey's — attributed to it,
@@ -1369,10 +1382,18 @@ var (
 // writer's read passes none and reads the stored rows, and a read-only caller's read passes its
 // own and reads the stored rows with them laid on.
 // A proposed basis instead previews the edit against stored heads only.
-func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis) ([]AttributedHead, error) {
+// With heldCommits, answers must be empty and proposed nil: it instead returns at most one stored
+// pull request that has held every supplied commit as a current or former head, first by
+// repository and number, in the same snapshot.
+func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis, heldCommits ...string) ([]AttributedHead, error) {
 	var rows pgx.Rows
 	var err error
 	switch {
+	case len(heldCommits) != 0:
+		if proposed != nil || !answers.empty() {
+			return nil, fmt.Errorf("read the pull request heads of %s: held commits apply only to stored heads", issueKey)
+		}
+		rows, err = q.Query(ctx, headsAttributedHeldRead, issueKey, heldCommits)
 	case proposed != nil:
 		var urls []string
 		if proposed.Links != nil {
