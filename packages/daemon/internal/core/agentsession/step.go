@@ -33,6 +33,10 @@ func step(s State, e Event, reuseCalls bool) (State, []Effect) {
 		return contextFull(s, e.Method)
 	case CompactFailed:
 		return compactFailed(s, e)
+	case CompleteRefused:
+		return completeRefused(s, e.Request)
+	case RetryStops:
+		return tryComplete(s)
 	case ToolStarted:
 		return toolStarted(advance(s, e.Seq), e, reuseCalls), nil
 	case ToolResult:
@@ -56,19 +60,43 @@ func step(s State, e Event, reuseCalls bool) (State, []Effect) {
 		return toolPlanned(s, e, reuseCalls)
 	case CancelRequested:
 		return cancelRequested(s)
-	case CloseRequested:
-		return closeRequested(s)
 	case CancelApplied:
 		return cancelApplied(s, e)
 	case TurnEnded:
 		return turnEnded(s, e)
 	case Checkpoint:
-		return checkpoint(s, e), nil
-	case SessionEnded:
-		return sessionEnded(s)
-	case ChildEndPublished:
-		if s.Session == SessionPublishing {
-			s.Session = SessionClosed
+		return tryComplete(checkpoint(s, e))
+	case StopRequested:
+		return stopRequested(s, e)
+	case ChildrenStopping:
+		return childrenStopping(s, e)
+	case ChildStopped:
+		s.Awaiting = slices.DeleteFunc(slices.Clone(s.Awaiting), func(a ChildAsk) bool {
+			return a.Child == e.Child && a.Request == e.Request
+		})
+		return tryComplete(s)
+	case StopComplete:
+		return stopComplete(s, e.Request)
+	case HoldSet:
+		s.Held = union(s.Held, e.Origins)
+		return stopTurn(s, CodeCancelled)
+	case HoldReleased:
+		s.Held = slices.DeleteFunc(slices.Clone(s.Held), func(o string) bool { return o == e.Origin })
+		return resume(s)
+	case ProcessesEnded:
+		return processesEnded(s, e)
+	case ProcessesLost:
+		s.AwaitingEvidence = withWait(s.AwaitingEvidence, e.Incarnation, func(w EvidenceWait) EvidenceWait {
+			w.Lost = true
+			return w
+		})
+		return s, nil
+	case CallsFenced:
+		s.AwaitingEvidence = withoutWait(s.AwaitingEvidence, e.Incarnation)
+		return tryComplete(s)
+	case EvidenceAsked:
+		if len(s.Stops) > 0 && e.Request == newest(s) {
+			s.EvidenceRound = e.Request
 		}
 		return s, nil
 	}
@@ -99,17 +127,31 @@ func seqOf(e Event) int64 {
 		return e.Seq
 	case CancelRequested:
 		return e.Seq
-	case CloseRequested:
-		return e.Seq
 	case CancelApplied:
 		return e.Seq
 	case TurnEnded:
 		return e.Seq
 	case Checkpoint:
 		return e.Seq
-	case SessionEnded:
+	case StopRequested:
 		return e.Seq
-	case ChildEndPublished:
+	case ChildrenStopping:
+		return e.Seq
+	case ChildStopped:
+		return e.Seq
+	case StopComplete:
+		return e.Seq
+	case HoldSet:
+		return e.Seq
+	case HoldReleased:
+		return e.Seq
+	case ProcessesEnded:
+		return e.Seq
+	case ProcessesLost:
+		return e.Seq
+	case CallsFenced:
+		return e.Seq
+	case EvidenceAsked:
 		return e.Seq
 	}
 	return 0
@@ -123,11 +165,11 @@ func advance(s State, seq int64) State {
 }
 
 func input(s State, e Input) (State, []Effect) {
-	if !e.Wake || s.Session != SessionOpen {
+	if !e.Wake {
 		return s, nil
 	}
 	waiting := appendInt(s.Waiting, e.Seq)
-	if s.Phase != Idle {
+	if s.Phase != Idle || blocked(s) {
 		s.Waiting = waiting
 		return s, nil
 	}
@@ -167,12 +209,12 @@ func callModel(s State) (State, []Effect) {
 	return s, []Effect{CallModel{Turn: s.Turn, Step: s.Step}}
 }
 
-func endWaits(s State, code TurnCode) bool {
-	return code == CodeCostLimit || code == CodeStepLimit || s.Session == SessionClosing
+func endWaits(code TurnCode) bool {
+	return code == CodeCostLimit || code == CodeStepLimit
 }
 
 func settleInputs(s State, code TurnCode) State {
-	if !endWaits(s, code) {
+	if !endWaits(code) {
 		s.Taken = concatInts(s.Taken, s.Joined)
 		s.Joined = nil
 	}
@@ -259,6 +301,13 @@ func toolPlanned(s State, e ToolPlanned, reuseCalls bool) (State, []Effect) {
 }
 
 func toolStarted(s State, e ToolStarted, reuseCalls bool) State {
+	if e.Incarnation.ID != "" && !placedOn(s.Calls, e.Call, PlaceDriver) {
+		s.AwaitingEvidence = withWait(s.AwaitingEvidence, e.Incarnation, func(w EvidenceWait) EvidenceWait {
+			w.LastStarted = max(w.LastStarted, e.Seq)
+			return w
+		})
+		s.EvidenceRound = 0
+	}
 	if !known(s.Calls, e.Call) {
 		s.Calls = appendCall(s.Calls, reuseCalls, tombstone(s, e.Call, e.Seq))
 		return s
@@ -352,27 +401,6 @@ func cancelApplied(s State, e CancelApplied) (State, []Effect) {
 	return afterClose(s)
 }
 
-func closeRequested(s State) (State, []Effect) {
-	if s.Session != SessionOpen {
-		return s, nil
-	}
-	switch s.Phase {
-	case Idle:
-		return endSessionClosed(s)
-	case Ending:
-		s.Session = SessionClosing
-		return s, nil
-	}
-	s.Session = SessionClosing
-	return cancelRequested(s)
-}
-
-func endSessionClosed(s State) (State, []Effect) {
-	s.Session = SessionEnding
-	s.EndCode = CodeClosed
-	return s, []Effect{EndSession{Code: CodeClosed}}
-}
-
 func limitReached(s State, turn int64) (State, []Effect) {
 	if turn != s.Turn || (s.Phase != Starting && s.Phase != Running) || s.Cancel != CancelNone {
 		return s, nil
@@ -410,13 +438,8 @@ func turnEnded(s State, e TurnEnded) (State, []Effect) {
 	s.Taken = nil
 	s.Waiting = concatInts(s.Joined, s.Waiting)
 	s.Joined = nil
-	if s.Session == SessionClosing {
-		return endSessionClosed(s)
-	}
-	if s.Parent != "" && s.Session == SessionOpen {
-		s.Session = SessionEnding
-		s.EndCode = e.Code
-		return s, []Effect{EndSession{Code: e.Code}}
+	if blocked(s) {
+		return tryComplete(s)
 	}
 	if len(s.Waiting) > 0 {
 		return startTurn(s, s.Waiting)
@@ -441,18 +464,6 @@ func checkpoint(s State, e Checkpoint) State {
 	return s
 }
 
-func sessionEnded(s State) (State, []Effect) {
-	if s.Session != SessionEnding {
-		return s, nil
-	}
-	if s.Parent == "" {
-		s.Session = SessionClosed
-		return s, nil
-	}
-	s.Session = SessionPublishing
-	return s, []Effect{PublishChildEnd{Parent: s.Parent}}
-}
-
 func compactFailed(s State, e CompactFailed) (State, []Effect) {
 	s.Compacting = false
 	s.Method = ""
@@ -461,12 +472,17 @@ func compactFailed(s State, e CompactFailed) (State, []Effect) {
 	if e.HistoryRefused {
 		code = CodeHistoryRefused
 	}
-	return stopTurn(s, code)
+	s, effects := stopTurn(s, code)
+	s, more := tryComplete(s)
+	return s, append(effects, more...)
 }
 
 func contextFull(s State, method string) (State, []Effect) {
 	if s.Compacting {
 		return s, nil
+	}
+	if blocked(s) {
+		return s, []Effect{CompactSkipped{Reason: ReasonStopping}}
 	}
 	b := boundary(s)
 	if b <= s.Floor || b > s.Seq || b > s.Shown || !validBoundary(s.Calls, b) {
@@ -577,20 +593,27 @@ func recovered(s State, e Recovered) (State, []Effect) {
 		effects = append(effects, EndTurn{Code: s.Code, Inputs: concatInts(s.Started, s.Taken),
 			EndedBy: s.EndedBy})
 	}
-	if keep {
-		effects = append(effects, Compact{Method: s.Method, CoversTo: s.CoversTo})
-	} else {
+	switch {
+	case keep && blocked(s):
+		effects = append(effects, CompactSkipped{Reason: ReasonStopping})
+		fallthrough
+	case !keep:
 		s.Compacting = false
 		s.Method = ""
 		s.CoversTo = 0
+	default:
+		effects = append(effects, Compact{Method: s.Method, CoversTo: s.CoversTo})
 	}
-	switch s.Session {
-	case SessionEnding:
-		effects = append(effects, EndSession{Code: s.EndCode})
-	case SessionPublishing:
-		effects = append(effects, PublishChildEnd{Parent: s.Parent})
+	s.Asking = 0
+	if quiet(s) && len(s.AwaitingEvidence) == 0 {
+		for _, stop := range s.Stops {
+			if stop.Completing {
+				effects = append(effects, CompleteStop{Request: stop.Seq, Settled: stop.Settled})
+			}
+		}
 	}
-	return s, effects
+	s, more := tryComplete(s)
+	return s, append(effects, more...)
 }
 
 func killList(calls []Call) []CallID {
@@ -601,6 +624,15 @@ func killList(calls []Call) []CallID {
 		}
 	}
 	return kill
+}
+
+func placedOn(calls []Call, id CallID, p Placement) bool {
+	for _, c := range calls {
+		if c.ID == id {
+			return c.Placement == p
+		}
+	}
+	return false
 }
 
 func known(calls []Call, id CallID) bool {
@@ -689,4 +721,187 @@ func concatInts(a, b []int64) []int64 {
 	}
 	out := make([]int64, 0, len(a)+len(b))
 	return append(append(out, a...), b...)
+}
+
+// blocked says whether a stop or a hold keeps the session from starting work.
+func blocked(s State) bool {
+	return len(s.Stops) > 0 || len(s.Held) > 0
+}
+
+// newest is the largest request seq of the pending stops.
+func newest(s State) int64 {
+	var n int64
+	for _, stop := range s.Stops {
+		n = max(n, stop.Seq)
+	}
+	return n
+}
+
+// quiet says whether the session's own work is over: no turn, no open call, no compaction, every
+// stop's children recorded and none still stopping.
+func quiet(s State) bool {
+	if s.Phase != Idle || anyOpen(s.Calls) || s.Compacting || len(s.Awaiting) > 0 {
+		return false
+	}
+	for _, stop := range s.Stops {
+		if !stop.Asked {
+			return false
+		}
+	}
+	return true
+}
+
+func stopRequested(s State, e StopRequested) (State, []Effect) {
+	s.Stops = append(slices.Clone(s.Stops), Stop{Seq: e.Seq})
+	s.Held = union(s.Held, e.Origins)
+	s, effects := stopTurn(s, CodeCancelled)
+	s, more := tryComplete(s)
+	return s, append(effects, more...)
+}
+
+func childrenStopping(s State, e ChildrenStopping) (State, []Effect) {
+	s.Stops = mapStop(s.Stops, e.Request, func(stop Stop) Stop {
+		stop.Asked = true
+		return stop
+	})
+	for _, a := range e.Children {
+		if !slices.Contains(s.Awaiting, a) {
+			s.Awaiting = append(slices.Clip(s.Awaiting), a)
+		}
+	}
+	return tryComplete(s)
+}
+
+func stopComplete(s State, request int64) (State, []Effect) {
+	s.Stops = slices.DeleteFunc(slices.Clone(s.Stops), func(stop Stop) bool { return stop.Seq == request })
+	return resume(s)
+}
+
+// resume starts a turn of the waiting inputs once nothing blocks the session and no turn runs.
+func resume(s State) (State, []Effect) {
+	if blocked(s) || s.Phase != Idle || len(s.Waiting) == 0 {
+		return s, nil
+	}
+	return startTurn(s, s.Waiting)
+}
+
+func processesEnded(s State, e ProcessesEnded) (State, []Effect) {
+	for _, w := range s.AwaitingEvidence {
+		if w.Incarnation != e.Incarnation || e.Cutoff < w.LastStarted {
+			continue
+		}
+		if w.Lost && e.Scope != ScopeSessionCgroup {
+			s.AwaitingEvidence = withWait(s.AwaitingEvidence, e.Incarnation, func(w EvidenceWait) EvidenceWait {
+				w.Covered = e.Cutoff
+				return w
+			})
+			break
+		}
+		s.AwaitingEvidence = withoutWait(s.AwaitingEvidence, e.Incarnation)
+		break
+	}
+	return tryComplete(s)
+}
+
+// completeRefused takes back a completion the log refused: the stop is pending again, with its
+// settled inputs waiting, and the driver retries it with RetryStops once it has fed the events the
+// refusal was about.
+func completeRefused(s State, request int64) (State, []Effect) {
+	for _, stop := range s.Stops {
+		if stop.Seq != request || !stop.Completing {
+			continue
+		}
+		s.Waiting = union(s.Waiting, stop.Settled)
+		slices.Sort(s.Waiting)
+		s.Stops = mapStop(s.Stops, request, func(stop Stop) Stop {
+			stop.Completing = false
+			stop.Settled = nil
+			return stop
+		})
+	}
+	return s, nil
+}
+
+// tryComplete completes the pending stops once the session is quiet: first it asks for evidence
+// that the processes its executors started have ended, once per newest request, and completes
+// nothing while any is missing; then each stop not completing yet settles the waiting inputs that
+// committed before it.
+func tryComplete(s State) (State, []Effect) {
+	if len(s.Stops) == 0 || !quiet(s) {
+		return s, nil
+	}
+	if len(s.AwaitingEvidence) > 0 {
+		n := newest(s)
+		if s.EvidenceRound >= n || s.Asking >= n {
+			return s, nil
+		}
+		s.Asking = n
+		incarnations := make([]Incarnation, len(s.AwaitingEvidence))
+		for i, w := range s.AwaitingEvidence {
+			incarnations[i] = w.Incarnation
+		}
+		return s, []Effect{EndProcesses{Request: n, Incarnations: incarnations}}
+	}
+	var effects []Effect
+	stops := slices.Clone(s.Stops)
+	for i, stop := range stops {
+		if stop.Completing {
+			continue
+		}
+		var settled, waiting []int64
+		for _, q := range s.Waiting {
+			if q < stop.Seq {
+				settled = append(settled, q)
+			} else {
+				waiting = append(waiting, q)
+			}
+		}
+		s.Waiting = waiting
+		stops[i].Completing = true
+		stops[i].Settled = settled
+		effects = append(effects, CompleteStop{Request: stop.Seq, Settled: settled})
+	}
+	s.Stops = stops
+	return s, effects
+}
+
+func mapStop(stops []Stop, seq int64, f func(Stop) Stop) []Stop {
+	out := slices.Clone(stops)
+	for i, stop := range out {
+		if stop.Seq == seq {
+			out[i] = f(stop)
+		}
+	}
+	return out
+}
+
+// withWait applies f to incarnation's wait, which it adds when absent.
+func withWait(waits []EvidenceWait, inc Incarnation, f func(EvidenceWait) EvidenceWait) []EvidenceWait {
+	out := slices.Clone(waits)
+	for i, w := range out {
+		if w.Incarnation == inc {
+			out[i] = f(w)
+			return out
+		}
+	}
+	return append(out, f(EvidenceWait{Incarnation: inc}))
+}
+
+func withoutWait(waits []EvidenceWait, inc Incarnation) []EvidenceWait {
+	out := slices.DeleteFunc(slices.Clone(waits), func(w EvidenceWait) bool { return w.Incarnation == inc })
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// union is xs with each of ys not already in it, in order.
+func union[T comparable](xs, ys []T) []T {
+	out := slices.Clip(xs)
+	for _, y := range ys {
+		if !slices.Contains(out, y) {
+			out = append(out, y)
+		}
+	}
+	return out
 }

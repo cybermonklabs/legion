@@ -16,7 +16,11 @@ import (
 //
 // Layout 1 adds Shown after Lost. A layout-0 state reads Shown as 0, which only holds compaction
 // back until the session's next answered reply.
-const StateVersion = 1
+//
+// Layout 2 replaces the session's end state and end code after CoversTo with Stops, Awaiting, Held,
+// AwaitingEvidence, Asking and EvidenceRound. A state of layout 0 or 1 reads them as empty and
+// drops its end state, so a session that an earlier release ended continues.
+const StateVersion = 2
 
 // EncodeState writes a checkpoint's core_state in layout StateVersion, the format the Lean copy
 // reads: an int64 as 8 bytes little-endian, a bool as one byte, a length as an unsigned varint, a
@@ -52,8 +56,32 @@ func EncodeState(s State) []byte {
 	w.bool(s.Compacting)
 	w.string(s.Method)
 	w.int64(s.CoversTo)
-	w.int64(int64(s.Session))
-	w.int64(int64(s.EndCode))
+	w.count(len(s.Stops))
+	for _, stop := range s.Stops {
+		w.int64(stop.Seq)
+		w.bool(stop.Asked)
+		w.bool(stop.Completing)
+		w.ints(stop.Settled)
+	}
+	w.count(len(s.Awaiting))
+	for _, a := range s.Awaiting {
+		w.string(a.Child)
+		w.int64(a.Request)
+	}
+	w.count(len(s.Held))
+	for _, o := range s.Held {
+		w.string(o)
+	}
+	w.count(len(s.AwaitingEvidence))
+	for _, ev := range s.AwaitingEvidence {
+		w.string(ev.Incarnation.Executor)
+		w.string(ev.Incarnation.ID)
+		w.int64(ev.LastStarted)
+		w.int64(ev.Covered)
+		w.bool(ev.Lost)
+	}
+	w.int64(s.Asking)
+	w.int64(s.EvidenceRound)
 	w.bool(s.Lost)
 	w.int64(s.Shown)
 	return w.buf
@@ -101,14 +129,47 @@ func Init(version int, state []byte) (State, error) {
 	s.Compacting = r.bool()
 	s.Method = r.string()
 	s.CoversTo = r.int64()
-	s.Session = SessionState(r.enum(uint64(SessionClosed)))
-	s.EndCode = TurnCode(r.enum(uint64(CodeHistoryRefused)))
+	if version < 2 {
+		// The end state (open to closed) and end code of layouts 0 and 1, which no state holds now.
+		r.enum(4)
+		if code := TurnCode(r.enum(uint64(CodeHistoryRefused))); code == reservedTurnCode {
+			r.fail(fmt.Errorf("reserved turn code %d", code))
+		}
+	} else {
+		if n := r.count(); n > 0 {
+			s.Stops = make([]Stop, n)
+			for i := range s.Stops {
+				s.Stops[i] = Stop{Seq: r.int64(), Asked: r.bool(), Completing: r.bool(), Settled: r.ints()}
+			}
+		}
+		if n := r.count(); n > 0 {
+			s.Awaiting = make([]ChildAsk, n)
+			for i := range s.Awaiting {
+				s.Awaiting[i] = ChildAsk{Child: r.string(), Request: r.int64()}
+			}
+		}
+		if n := r.count(); n > 0 {
+			s.Held = make([]string, n)
+			for i := range s.Held {
+				s.Held[i] = r.string()
+			}
+		}
+		if n := r.count(); n > 0 {
+			s.AwaitingEvidence = make([]EvidenceWait, n)
+			for i := range s.AwaitingEvidence {
+				s.AwaitingEvidence[i] = EvidenceWait{Incarnation: Incarnation{Executor: r.string(), ID: r.string()},
+					LastStarted: r.int64(), Covered: r.int64(), Lost: r.bool()}
+			}
+		}
+		s.Asking = r.int64()
+		s.EvidenceRound = r.int64()
+	}
 	s.Lost = r.bool()
 	if version >= 1 {
 		s.Shown = r.int64()
 	}
-	if s.Code == reservedTurnCode || s.EndCode == reservedTurnCode {
-		r.fail(fmt.Errorf("reserved turn code %d", reservedTurnCode))
+	if s.Code == reservedTurnCode || s.Code == reservedClosedCode {
+		r.fail(fmt.Errorf("reserved turn code %d", s.Code))
 	}
 	if r.err == nil && len(r.buf) > 0 {
 		r.err = fmt.Errorf("%d bytes remain after the fields of layout %d", len(r.buf), version)
