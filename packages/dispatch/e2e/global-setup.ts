@@ -28,6 +28,7 @@ import {
   pinnedTo,
 } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
+import { observePhase } from "./local-instance-support";
 import { controlPortVariable } from "./process-control";
 import { stubSelection } from "./stub/selection";
 
@@ -177,6 +178,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   }
   if (previousDatabase) {
     console.error(`startup phase ${Date.now() / 1000} Playwright global setup begin`);
+    observePhase("Playwright global setup begin");
   }
   if (previousDatabase && (count !== 1 || bus || githubEventsRun || harnessProcessCount !== 2)) {
     throw new Error("The cross-build private stack requires one worker and two Dispatch servers");
@@ -205,6 +207,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
   if (previousDatabase) {
     console.error(`startup phase ${Date.now() / 1000} Playwright global setup end`);
+    observePhase("Playwright global setup end");
   }
 }
 

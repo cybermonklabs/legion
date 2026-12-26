@@ -25,6 +25,7 @@ import type { Actor, GatedStep } from "../web/src/api/types";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
+import { observePhase } from "./local-instance-support";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import {
   cookieHeader,
@@ -1207,8 +1208,13 @@ export function rotateLiveSockets(options: ApiOptions = {}) {
   return post("/api/v1/live/_test/rotate", {}, { as: "agent", ...options });
 }
 
-export function quiesceDocuments(options: ApiOptions = {}) {
-  return post("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
+export async function quiesceDocuments(options: ApiOptions = {}) {
+  observePhase("quiesce begin", { target: options.process ?? "all" });
+  try {
+    return await post("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
+  } finally {
+    observePhase("quiesce end", { target: options.process ?? "all" });
+  }
 }
 
 export function injectEmptiedTask(id: string, options: ApiOptions = {}) {

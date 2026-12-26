@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
+observer_enabled="${DISPATCH_E2E_OBSERVER:-}"
+observer_target="${DISPATCH_E2E_PROCESS_NAME:-server}"
+observer_phase() {
+  if [ "$observer_enabled" = 1 ]; then
+    local boot
+    read -r boot _ </proc/uptime || boot=unavailable
+    printf 'probe28 wall=%s boot_s=%s pid=%s target=%s phase=%s\n' "$EPOCHREALTIME" "$boot" "$$" "$observer_target" "$1"
+  fi
+}
+observer_phase server-wrapper-enter
 
 case "${DISPATCH_E2E_PROCESSES:-1}" in
   1)
@@ -347,7 +357,9 @@ for name in "${inherited[@]}"; do
   esac
 done
 
+observer_phase app-key-begin
 app_pem="$(openssl genrsa 2048 2>/dev/null)"
+observer_phase app-key-end
 
 migrate_database="$(cd "$(dirname "$0")" && pwd)/migrate-database.sh"
 cd "$(dirname "$0")/../../envoy"
@@ -357,12 +369,25 @@ if [ -z "$server_bin" ]; then
 fi
 migrate_env=()
 if [ "$migrate_step" = "1" ]; then
+  observer_phase migrate-help-begin
   if ! env -i "$server_bin" migrate --help >/dev/null; then
+    observer_phase migrate-help-failed
     echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
     exit 1
   fi
+  observer_phase migrate-help-end
+  observer_phase migrate-begin
+  if [ "$observer_enabled" = 1 ]; then
+    trap 'observer_phase "migrate-failed-$?"' ERR
+  fi
   bash "$migrate_database" "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
+  if [ "$observer_enabled" = 1 ]; then
+    trap - ERR
+  fi
+  observer_phase migrate-end
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
+else
+  observer_phase no-explicit-migrate-subprocess
 fi
 
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
@@ -379,6 +404,7 @@ fi
 if [ -n "$server_log" ]; then
   exec 2> >(tee -a "$server_log" >&2)
 fi
+observer_phase serving-exec
 exec "${listen[@]}" env \
   "${broker_env[@]}" \
   "${file_store_env[@]}" \

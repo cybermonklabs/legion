@@ -15,6 +15,7 @@ import {
   announceWait,
   Interrupted,
   interruptedBefore,
+  observePhase,
   type PipedRunning,
   Supervisor,
   startCheck,
@@ -108,6 +109,9 @@ function watch(
     (line) => {
       const match = port === undefined ? listener.report.exec(line) : null;
       if (match !== null) port = Number(match[1]);
+      if (line.startsWith("probe28 ")) {
+        observePhase("server wrapper boundary received", { listener: listener.id, boundary: line });
+      }
     },
     copy
   );
@@ -285,6 +289,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
           dispatchPackage,
           baseEnv
         );
+        observePhase("listener child spawned", { listener: listener.id, child_pid: running.child.pid });
         const watched = watch(running, listener, options.logDir, options.processLogDir);
         processes.push(watched);
         return { baseEnv, listener, watched };
@@ -296,6 +301,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       );
       for (const [index, { baseEnv, listener, watched }] of started.entries()) {
         env[harnessVariables[listener.key]] = String(ports[index]);
+        observePhase("listener child ready", { listener: listener.id, child_pid: watched.child.pid });
         if (listener.key === "dispatchA" || listener.key === "dispatchB") {
           managedByTarget[listener.key === "dispatchA" ? "a" : "b"] = {
             baseEnv,

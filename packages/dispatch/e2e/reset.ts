@@ -6,6 +6,7 @@ import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
 import { harnessProcessCount } from "./harness-processes";
+import { observePhase } from "./local-instance-support";
 import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
 import { controlPort, restoreProcesses } from "./process-control";
@@ -623,16 +624,25 @@ ${rewrites
 }
 
 export async function resetDatabase(): Promise<void> {
+  observePhase("reset begin");
   if (
     harnessProcessCount === 2 &&
     !(process.env.DISPATCH_E2E_REUSE_SERVERS === "1" && controlPort() === undefined)
   ) {
     await restoreProcesses();
+    observePhase("reset processes restored");
   }
   const resets = await Promise.allSettled([
     measured("reset-sql", () =>
       quiesceDocuments()
-        .then(resetDatabaseOnce)
+        .then(async () => {
+          observePhase("reset SQL begin");
+          try {
+            await resetDatabaseOnce();
+          } finally {
+            observePhase("reset SQL end");
+          }
+        })
         .then(() => quiesceDocuments())
     ),
     measured("reset-fakes", async () => {
@@ -648,6 +658,7 @@ export async function resetDatabase(): Promise<void> {
   ]);
   for (const reset of resets) if (reset.status === "rejected") throw reset.reason;
   forgetSessions();
+  observePhase("reset end");
 }
 
 export async function tablesTheResetMisses(): Promise<string[]> {

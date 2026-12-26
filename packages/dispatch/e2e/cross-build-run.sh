@@ -2,6 +2,9 @@
 set -euo pipefail
 
 printf 'startup phase %s cross-build launcher entered\n' "$EPOCHREALTIME" >&2
+export DISPATCH_E2E_OBSERVER=1
+read -r observer_boot _ </proc/uptime || observer_boot=unavailable
+printf 'probe28 wall=%s boot_s=%s pid=%s phase=wrapper-enter\n' "$EPOCHREALTIME" "$observer_boot" "$$"
 
 : "${TEST_SRCDIR:?}" "${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE:?the target must declare the earlier Dispatch release}"
 : "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must supply a test output directory}"
@@ -44,6 +47,8 @@ export DISPATCH_E2E_PREVIOUS_PG_KEY="$TEST_SRCDIR/${BUN_RUNNER_RUNFILE_ONLY_PREV
 export DISPATCH_E2E_PREVIOUS_PG_DIGEST="$TEST_SRCDIR/${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST:?the target must declare its previous PostgreSQL digest}"
 export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
+read -r observer_boot _ </proc/uptime || observer_boot=unavailable
+printf 'probe28 wall=%s boot_s=%s pid=%s phase=wrapper-exec-driver\n' "$EPOCHREALTIME" "$observer_boot" "$$"
 exec bun e2e/cross-build-driver.ts --config e2e/playwright.config.ts \
   --project=chromium --output "$TEST_UNDECLARED_OUTPUTS_DIR/test-results" \
   e2e/cross-build.multiprocess.e2e.ts "$@"

@@ -1,10 +1,97 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { createWriteStream, writeSync } from "node:fs";
+import { createWriteStream, readFileSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
 import type { Ask, InboxRow } from "../web/src/api/types";
 import { groupKey, reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
+
+let observerGroups:
+  | readonly { readonly dir: string; readonly scope: string; readonly files: readonly string[] }[]
+  | undefined;
+
+export function observePhase(phase: string, fields: Record<string, unknown> = {}): void {
+  if (process.env.DISPATCH_E2E_OBSERVER !== "1") return;
+  const wall = Date.now() / 1000;
+  const monoNs = process.hrtime.bigint().toString();
+  const read = (path: string): string => {
+    try {
+      return readFileSync(path, "utf8").trim();
+    } catch (error) {
+      return `unavailable:${(error as NodeJS.ErrnoException).code ?? "unknown"}`;
+    }
+  };
+  observerGroups ??= (() => {
+    const groups = read("/proc/self/cgroup").split("\n").map((line) => line.split(":"));
+    const found: { dir: string; scope: string; files: readonly string[] }[] = [];
+    const decode = (path: string) =>
+      path.replace(/\\([0-7]{3})/g, (_, octal: string) =>
+        String.fromCharCode(Number.parseInt(octal, 8))
+      );
+    for (const line of read("/proc/self/mountinfo").split("\n")) {
+      const parts = line.split(" ");
+      const dash = parts.indexOf("-");
+      const kind = parts[dash + 1];
+      if (dash < 6 || (kind !== "cgroup2" && kind !== "cgroup")) continue;
+      const controllers = (parts[dash + 3] ?? "").split(",");
+      const group = groups.find((entry) =>
+        kind === "cgroup2"
+          ? entry[1] === ""
+          : entry[1]?.split(",").some((controller) => controllers.includes(controller))
+      );
+      if (group?.[2] === undefined) continue;
+      const root = decode(parts[3]);
+      const mount = decode(parts[4]);
+      const path = group.slice(2).join(":");
+      if (root !== "/" && path !== root && !path.startsWith(`${root}/`)) continue;
+      let dir = join(mount, root === "/" ? path : path.slice(root.length));
+      const files =
+        kind === "cgroup2"
+          ? [
+              "cpu.stat", "cpu.max", "cpu.pressure",
+              "memory.current", "memory.max", "memory.events", "memory.pressure",
+              "io.stat", "io.max", "io.pressure",
+            ]
+          : controllers.includes("cpu")
+            ? ["cpu.stat", "cpu.cfs_quota_us", "cpu.cfs_period_us", "cpuacct.usage"]
+            : controllers.includes("memory")
+              ? ["memory.usage_in_bytes", "memory.limit_in_bytes", "memory.failcnt"]
+              : controllers.includes("blkio")
+                ? ["blkio.throttle.io_service_bytes", "blkio.throttle.io_serviced"]
+                : controllers.includes("cpuacct")
+                  ? ["cpuacct.usage"]
+                  : [];
+      if (files.length === 0) continue;
+      for (let depth = 0; ; depth += 1) {
+        found.push({ dir, files, scope: `${kind}:${files[0]}:ancestor-${depth}` });
+        if (dir === mount) break;
+        const parent = dirname(dir);
+        if (parent === dir || (parent !== mount && !parent.startsWith(`${mount}/`))) break;
+        dir = parent;
+      }
+    }
+    return found;
+  })();
+  const pressure = observerGroups.map(({ dir, files, scope }) => ({
+    scope,
+    counters: Object.fromEntries(files.map((file) => [file, read(join(dir, file))])),
+  }));
+  try {
+    console.log(`probe28 ${JSON.stringify({
+      wall,
+      mono_ns: monoNs,
+      boot_s: read("/proc/uptime").split(" ")[0],
+      pid: process.pid,
+      phase,
+      ...fields,
+      cgroup: pressure.length === 0 ? "unavailable:no-matching-mount" : pressure,
+      host_pressure: Object.fromEntries(
+        ["cpu", "memory", "io"].map((kind) => [kind, read(`/proc/pressure/${kind}`)])
+      ),
+    })}`);
+  } catch {}
+}
 
 export class Interrupted extends Error {}
 
@@ -25,9 +112,11 @@ export function interruptedBefore(fact: string, since: number): Interrupted {
 
 export function announceWait(who: string, fact: string): () => void {
   const since = Date.now();
+  observePhase("wait begin", { who, fact });
   writeSync(2, `${who}: waiting, with no bound of its own, until ${fact}\n`);
   return () => {
     const seconds = ((Date.now() - since) / 1000).toFixed(1);
+    observePhase("wait end", { who, fact });
     writeSync(2, `${who}: no longer waiting (after ${seconds} s) until ${fact}\n`);
   };
 }
@@ -238,6 +327,9 @@ export function watchOutput(
     for await (const chunk of stream as AsyncIterable<Uint8Array>) {
       if (file === undefined) process.stderr.write(chunk);
       else file.write(chunk);
+      if (file !== undefined && process.env.DISPATCH_E2E_OBSERVER === "1") {
+        process.stdout.write(chunk);
+      }
       kept?.write(chunk);
       const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
       partial = lines.pop() ?? "";

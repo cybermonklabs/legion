@@ -111,6 +111,7 @@ import {
   watchLiveSocketHandshakes,
   watchLiveSockets,
 } from "./live-socket-watch";
+import { observePhase } from "./local-instance-support";
 import { killProcess, restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
@@ -242,6 +243,7 @@ test.describe.configure({ timeout: 24_000 });
 test.beforeEach(async () => {
   if (process.env.DISPATCH_E2E_PREVIOUS_PG_TEMPLATE) {
     console.error(`startup phase ${Date.now() / 1000} browser row entered`);
+    observePhase("browser row entered");
   }
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
 });

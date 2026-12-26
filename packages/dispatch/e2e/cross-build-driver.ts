@@ -194,21 +194,34 @@ if (import.meta.main) {
   } else {
     void reaperStarted("/tmp");
     let stopPool: ((keepLogs: boolean) => Promise<void>) | undefined;
+    const observePhase = (phase: string, fields: Record<string, unknown> = {}): void => {
+      if (process.env.DISPATCH_E2E_OBSERVER !== "1") return;
+      console.log(`probe28 ${JSON.stringify({
+        wall: Date.now() / 1000, mono_ns: process.hrtime.bigint().toString(),
+        pid: process.pid, phase, ...fields,
+      })}`);
+    };
+    observePhase("driver begin");
     process.exitCode = await runWithPrivateStack(
       command,
       async (signal) => {
         console.error(`startup phase ${Date.now() / 1000} private stack boot begin`);
+        observePhase("private stack boot begin");
         const { startStacks, stopStacks } = await import("./harness-pool");
         stopPool = stopStacks;
         const [stack] = await startStacks(1, { databaseTemplate: archive, signal });
         if (stack === undefined)
           throw new Error("The cross-build supervisor did not start a stack");
         console.error(`startup phase ${Date.now() / 1000} private stack boot end`);
+        observePhase("private stack boot end");
         return stack;
       },
       async (keepLogs) => {
+        observePhase("private stack stop begin");
         await stopPool?.(keepLogs);
+        observePhase("private stack stop end");
       }
     );
+    observePhase("driver end", { status: process.exitCode });
   }
 }

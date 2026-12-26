@@ -23,6 +23,7 @@ import {
   announceWait,
   Interrupted,
   interruptedBefore,
+  observePhase,
   Supervisor,
   watchOutput,
 } from "./local-instance-support";
@@ -442,7 +443,77 @@ async function startRestoredCluster(
   const running = supervisor.startPiped("the private Postgres", argv, dir, server);
   const log = join(dir, "postgres.log");
   const output = watchOutput(running, log, () => {});
+  const observation = new AbortController();
+  let sampleTimer: NodeJS.Timeout | undefined;
+  let samples = 0;
+  const stopObserver = (): void => {
+    if (observation.signal.aborted) return;
+    observation.abort();
+    clearTimeout(sampleTimer);
+    signal?.removeEventListener("abort", stopObserver);
+    running.child.off("exit", stopObserver);
+    observePhase("private SQL sampler stopped", { samples });
+  };
+  const sample = async (): Promise<void> => {
+    if (observation.signal.aborted) return;
+    samples += 1;
+    const started = process.hrtime.bigint().toString();
+    try {
+      const activity = await sqlAt(
+        `${url}&application_name=dispatch-e2e-observer&connect_timeout=1` +
+          "&options=-c%20default_transaction_read_only%3Don%20-c%20statement_timeout%3D750ms",
+        [
+          `WITH activity AS (
+             SELECT pid, leader_pid, backend_type, state, wait_event_type, wait_event,
+               round(extract(epoch FROM clock_timestamp() - xact_start) * 1000) AS xact_ms,
+               round(extract(epoch FROM clock_timestamp() - query_start) * 1000) AS query_ms,
+               substring(upper(ltrim(query)) FROM '^[A-Z]+') AS command,
+               octet_length(query) AS query_bytes, query_id,
+               pg_blocking_pids(pid) AS blockers
+             FROM pg_stat_activity
+             WHERE datname = current_database() AND pid <> pg_backend_pid()
+           )
+           SELECT json_build_object(
+             'server_at', clock_timestamp(),
+             'connections', (SELECT count(*) FROM activity),
+             'idle', (SELECT count(*) FROM activity WHERE state = 'idle'),
+             'activity', (SELECT coalesce(json_agg(a ORDER BY pid), '[]'::json)
+               FROM activity a WHERE state IS DISTINCT FROM 'idle'
+                 OR pid IN (SELECT unnest(blockers) FROM activity)),
+             'waiting_locks', (SELECT coalesce(json_agg(json_build_object(
+               'pid', pid, 'type', locktype, 'mode', mode, 'relation_oid', relation,
+               'transactionid', transactionid, 'classid', classid, 'objid', objid
+             ) ORDER BY pid), '[]'::json) FROM pg_locks
+               WHERE NOT granted AND pid IN (SELECT pid FROM activity))
+           )`,
+        ],
+        AbortSignal.any([observation.signal, AbortSignal.timeout(1_500)])
+      );
+      observePhase("private SQL sample", {
+        sample: samples,
+        started_mono_ns: started,
+        activity: JSON.parse(activity),
+      });
+    } catch (error) {
+      observePhase("private SQL sample unavailable", {
+        sample: samples,
+        code: (error as NodeJS.ErrnoException).code ?? "query-failed",
+        stopped: observation.signal.aborted,
+      });
+    }
+    if (samples >= 120) stopObserver();
+    if (!observation.signal.aborted) {
+      sampleTimer = setTimeout(() => void sample(), 1_000);
+      sampleTimer.unref();
+    }
+  };
+  if (env.DISPATCH_E2E_OBSERVER === "1") {
+    signal?.addEventListener("abort", stopObserver, { once: true });
+    running.child.once("exit", stopObserver);
+    if (signal?.aborted) stopObserver();
+  }
   const stop = async (): Promise<void> => {
+    if (env.DISPATCH_E2E_OBSERVER === "1") stopObserver();
     await supervisor.stopOne(running.child, 2_000, "SIGQUIT");
     await output.drained;
   };
@@ -456,6 +527,8 @@ async function startRestoredCluster(
       ),
       supervisor.firstExit(),
     ]);
+    observePhase("private Postgres ready", { child_pid: running.child.pid });
+    if (env.DISPATCH_E2E_OBSERVER === "1" && !observation.signal.aborted) void sample();
     return { socketDirectory: dir, url, stop };
   } catch (error) {
     await stop();
