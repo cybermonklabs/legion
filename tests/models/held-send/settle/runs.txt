@@ -1,0 +1,13 @@
+x_calm
+x_outage
+x_db
+x_stream
+x_both
+f_marker_calm
+f_fence_outage
+f_inWindow_outage
+f_newId_calm
+f_moveFirst_outage
+f_settleAway_calm
+f_restored_db
+f_restored_stream
