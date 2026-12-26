@@ -124,9 +124,7 @@ This is the step the policy-subset proof needs of the Go: `CipherProof.cipher_sl
 about `canMatch (actionEqBound …)` and `canMatch (resourceEqBound …)`, and `compile` computes
 them with this function. -/
 theorem wp_scopeCanMatch (g : GoInterface) (s : Scope) (ge : GoEntityUID) (uid : EntityUID)
-    (hc : EntityCoding)
-    (hsb : ∀ b : EntityUID, Scope.eqBound s = some b → Segmented b.ty)
-    (hsu : Segmented uid.ty)
+    (hp : uid.ty.path = []) (hcol : ':' ∉ uid.ty.id.toList)
     (hs : ScopeHolds g s) (he : EntityUIDHolds ge uid) :
     {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy }}
       (App (App (Val (@! github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopeCanMatch))
@@ -142,7 +140,7 @@ theorem wp_scopeCanMatch (g : GoInterface) (s : Scope) (ge : GoEntityUID) (uid :
     obtain ⟨e, heb, rfl⟩ := hs
     rw [show _root_.CipherProof.canMatch (Scope.eqBound (.eq u)) uid =
         (decide (e.Type' = ge.Type') && decide (e.ID' = ge.ID')) from
-      (EntityUIDHolds.fields_beq hc (hsb u rfl) hsu heb he).symm]
+      (EntityUIDHolds.fields_beq hp hcol heb he).symm]
     exact wp_scopeCanMatch_eq e ge
   | mem u =>
     simp only [ScopeHolds] at hs
@@ -160,9 +158,7 @@ theorem wp_scopeCanMatch (g : GoInterface) (s : Scope) (ge : GoEntityUID) (uid :
 /-- The action scope's case: `action in [...]` is `ScopeTypeInSet`, for which the Go answers
 `true`, as `CipherProof.actionEqBound` answers `none`. -/
 theorem wp_scopeCanMatch_action (g : GoInterface) (a : ActionScope) (ge : GoEntityUID)
-    (uid : EntityUID) (hc : EntityCoding)
-    (hsb : ∀ b : EntityUID, _root_.CipherProof.actionEqBound a = some b → Segmented b.ty)
-    (hsu : Segmented uid.ty)
+    (uid : EntityUID) (hp : uid.ty.path = []) (hcol : ':' ∉ uid.ty.id.toList)
     (ha : ActionScopeHolds g a) (he : EntityUIDHolds ge uid) :
     {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy }}
       (App (App (Val (@! github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopeCanMatch))
@@ -172,7 +168,7 @@ theorem wp_scopeCanMatch_action (g : GoInterface) (a : ActionScope) (ge : GoEnti
   cases a with
   | actionScope s =>
     simp only [ActionScopeHolds] at ha
-    exact wp_scopeCanMatch g s ge uid hc (fun b hb => hsb b hb) hsu ha he
+    exact wp_scopeCanMatch g s ge uid hp hcol ha he
   | actionInAny us =>
     simp only [ActionScopeHolds] at ha
     obtain ⟨sl, rfl⟩ := ha
@@ -180,9 +176,7 @@ theorem wp_scopeCanMatch_action (g : GoInterface) (a : ActionScope) (ge : GoEnti
 
 /-- The resource scope's case. -/
 theorem wp_scopeCanMatch_resource (g : GoInterface) (r : ResourceScope) (ge : GoEntityUID)
-    (uid : EntityUID) (hc : EntityCoding)
-    (hsb : ∀ b : EntityUID, _root_.CipherProof.resourceEqBound r = some b → Segmented b.ty)
-    (hsu : Segmented uid.ty)
+    (uid : EntityUID) (hp : uid.ty.path = []) (hcol : ':' ∉ uid.ty.id.toList)
     (hr : ResourceScopeHolds g r) (he : EntityUIDHolds ge uid) :
     {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy }}
       (App (App (Val (@! github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopeCanMatch))
@@ -192,7 +186,7 @@ theorem wp_scopeCanMatch_resource (g : GoInterface) (r : ResourceScope) (ge : Go
   cases r with
   | resourceScope s =>
     simp only [ResourceScopeHolds] at hr
-    exact wp_scopeCanMatch g s ge uid hc (fun b hb => hsb b hb) hsu hr he
+    exact wp_scopeCanMatch g s ge uid hp hcol hr he
 
 end proof
 

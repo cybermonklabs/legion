@@ -12,6 +12,7 @@ module
 
 public import CipherProof.Statements.Slice
 public import Perennial.Code.github_com.cedar_policy.cedar_go.x.exp.ast
+import all Init.Data.String.Defs
 
 @[expose] public section
 
@@ -39,58 +40,96 @@ def EntityTypeHolds (g : GoString) (t : EntityType) : Prop :=
 def EntityUIDHolds (g : GoEntityUID) (u : EntityUID) : Prop :=
   g.Type' = goEntityType u.ty ∧ g.ID' = stringToGoString u.eid
 
-/-- A Cedar name no second name writes the string of: no segment of it holds a `:`.
-`ToString Name` joins the path with `"::"`, so `{ id := "B", path := ["A"] }` and
-`{ id := "A::B", path := [] }` write the same string, and only this condition separates them.
-Who makes it true: cedar-go's policy parser builds a type name by splitting the text at `"::"`,
-so no segment it produces holds a `:`, and the constant names of `uid("Credential", …)` and its
-siblings hold none. -/
-def Segmented (t : EntityType) : Prop :=
-  ∀ s ∈ t.id :: t.path, s.contains ':' = false
+/-! `ByteArray.toList` is the list of an array's bytes. Lean's core library has no lemma for
+it, and `goString_inj` needs one. -/
 
-/--
-The two facts about the encodings that let a Go entity equality be read as a Cedar one.
+theorem byteArray_toList_loop (bs : ByteArray) (i : Nat) (r : List UInt8) :
+    ByteArray.toList.loop bs i r = r.reverse ++ bs.data.toList.drop i := by
+  fun_induction ByteArray.toList.loop bs i r with
+  | case1 i r h ih =>
+    rw [ih]
+    have hi : i < bs.data.toList.length := by simpa using h
+    have hget : bs.get! i = bs.data.toList[i] := by
+      rcases bs with ⟨arr⟩
+      simp only [ByteArray.get!, Array.getElem_toList]
+      exact getElem!_pos arr i h
+    rw [List.drop_eq_getElem_cons hi, hget]
+    simp
+  | case2 i r h =>
+    rw [List.drop_eq_nil_of_le (by simp; omega), List.append_nil]
 
-`goString_inj` is true and is not proved here: `String.toUTF8` is injective, and Legion's
-`Legion/Proof/Daemon/Strings.lean:32` at `317aa6310f78` proves exactly this statement at these
-pins. `toString_inj` is false without `Segmented` and true with it. Neither is a fact about
-cedar-go or about the Go translation: both are facts about Cedar's `Name` and Lean's `String`,
-and they are named here so that a reader sees where the Cedar reading of a Go equality rests.
--/
-structure EntityCoding : Prop where
-  goString_inj : ∀ a b : String, stringToGoString a = stringToGoString b → a = b
-  toString_inj : ∀ t₁ t₂ : EntityType, Segmented t₁ → Segmented t₂ →
-    toString t₁ = toString t₂ → t₁ = t₂
+theorem byteArray_toList_eq (bs : ByteArray) : bs.toList = bs.data.toList := by
+  simp [ByteArray.toList, byteArray_toList_loop]
 
-/-- The entity type names this engine builds: the Go string literals at the `uid(...)` call
-sites of `internal/cipher/cedarpolicy`, with `uid` (entities.go:236) the only constructor —
-`Action` (decide.go:53, snapshot.go:50, 66, 263, principalclasses.go:17), `Credential`
-(entities.go:57, snapshot.go:50, 242, 281, 288), `Profile` (snapshot.go:66, 287), `Person`
-(entities.go:77, principalclasses.go:115), `Service` (entities.go:91,
-principalclasses.go:122), `Workload` (entities.go:96, principalclasses.go:119),
-`GitHubAccount` (entities.go:176, 215) and `GitHubRepository` (entities.go:216). Each is one
-segment, so each is a Cedar name with an empty path. -/
-def engineTypeNames : List EntityType :=
-  [{ id := "Action", path := [] },
-   { id := "Credential", path := [] },
-   { id := "Profile", path := [] },
-   { id := "Person", path := [] },
-   { id := "Service", path := [] },
-   { id := "Workload", path := [] },
-   { id := "GitHubAccount", path := [] },
-   { id := "GitHubRepository", path := [] }]
+/-- A Lean string is determined by the Go string that holds it: `stringToGoString` is its UTF-8
+bytes, and `String.toUTF8` is injective. So an entity id carries no condition at all. -/
+theorem goString_inj {a b : String} (h : stringToGoString a = stringToGoString b) : a = b := by
+  unfold stringToGoString at h
+  have hbyte : ∀ x y : UInt8, BitVec.ofNat 8 x.toNat = BitVec.ofNat 8 y.toNat → x = y := by
+    intro x y hxy
+    have hx := x.toNat_lt
+    have hy := y.toNat_lt
+    have hn := congrArg BitVec.toNat hxy
+    simp only [BitVec.toNat_ofNat] at hn
+    apply UInt8.toNat_inj.mp
+    omega
+  have hl : a.toUTF8.toList = b.toUTF8.toList := (List.map_inj_right hbyte).mp h
+  rw [byteArray_toList_eq, byteArray_toList_eq] at hl
+  have hb : a.toUTF8 = b.toUTF8 := ByteArray.ext (Array.toList_inj.mp hl)
+  exact String.toByteArray_inj.mp (by simpa using hb)
 
-/-- `Segmented` holds of every type name this engine builds, so the premise of
-`EntityUIDHolds.inj` is discharged here for them rather than left to a caller. An entity id is
-never asked for it: `stringToGoString` is injective on every string, so a credential name, a
-login or an `owner/repo` carries no condition. -/
-theorem segmented_engineTypeNames : ∀ t ∈ engineTypeNames, Segmented t := by
-  first
-    | decide
-    | simp [engineTypeNames, Segmented]
+/-! `String.join` is declared in `Init.Data.String.Defs` with a sealed body, so this file
+imports that module with `import all` and proves what it needs of it here. Nothing else in the
+project asks for the body. -/
 
-theorem segmented_of_engine {u : EntityUID} (h : u.ty ∈ engineTypeNames) : Segmented u.ty :=
-  segmented_engineTypeNames _ h
+private theorem foldl_append_left (a : String) (xs : List String) :
+    xs.foldl (· ++ ·) a = a ++ xs.foldl (· ++ ·) "" := by
+  induction xs generalizing a with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.foldl_cons, String.empty_append]
+    rw [ih (a ++ x), ih x, String.append_assoc]
+
+theorem join_nil : String.join [] = "" := by
+  unfold String.join
+  simp
+
+theorem join_cons (x : String) (xs : List String) :
+    String.join (x :: xs) = x ++ String.join xs := by
+  unfold String.join
+  simp only [List.foldl_cons, String.empty_append]
+  exact foldl_append_left x xs
+
+/-- A name of one segment holding no `:` is the only name that writes its string. The condition
+is on the name asked about and on no other: a name with a path writes a string holding `"::"`,
+so it cannot write this one, and a name without a path writes its id. This is what replaces a
+condition on the parsed type name in a policy's scope, which nobody can vouch for. -/
+theorem toString_inj_of_simple {t₁ t₂ : EntityType} (hp : t₂.path = [])
+    (hcol : ':' ∉ t₂.id.toList) (h : toString t₁ = toString t₂) : t₁ = t₂ := by
+  have ht₂ : toString t₂ = t₂.id := by
+    obtain ⟨i₂, p₂⟩ := t₂
+    simp only at hp
+    subst hp
+    simp [toString, join_nil]
+  obtain ⟨i₁, p₁⟩ := t₁
+  cases p₁ with
+  | nil =>
+    have ht₁ : toString ({ id := i₁, path := [] } : EntityType) = i₁ := by
+      simp [toString, join_nil]
+    rw [ht₁, ht₂] at h
+    obtain ⟨i₂, p₂⟩ := t₂
+    simp only at hp h
+    subst hp
+    subst h
+    rfl
+  | cons q qs =>
+    exfalso
+    apply hcol
+    have hcons : toString ({ id := i₁, path := q :: qs } : EntityType) =
+        q ++ "::" ++ toString ({ id := i₁, path := qs } : EntityType) := by
+      simp [toString, join_cons, String.append_assoc]
+    rw [← ht₂, ← h, hcons]
+    simp [String.toList_append]
 
 /-- A Go scope node and the Cedar `Scope` it holds. `x/exp/ast` declares six scope node types;
 the sixth, `ScopeTypeInSet`, is an action scope alone, and is `ActionScopeHolds`'s case. -/
@@ -132,11 +171,11 @@ def ResourceScopeHolds (g : GoInterface) (r : ResourceScope) : Prop :=
   match r with
   | .resourceScope s => ScopeHolds g s
 
-/-- One Go `EntityUID` holds one Cedar `EntityUID`. The premises are `EntityCoding` and the
-two names' `Segmented`: without them the claim is false, because two Cedar names can write one
-Go type name. -/
-theorem EntityUIDHolds.inj {g₁ g₂ : GoEntityUID} {u₁ u₂ : EntityUID} (hc : EntityCoding)
-    (s₁ : Segmented u₁.ty) (s₂ : Segmented u₂.ty)
+/-- One Go `EntityUID` holds one Cedar `EntityUID`. The only condition is on the name asked
+about, `u₂.ty`: one segment, no `:`. The name on the other side is the one a policy's scope
+carries, which is parsed and unconstrained. -/
+theorem EntityUIDHolds.inj {g₁ g₂ : GoEntityUID} {u₁ u₂ : EntityUID}
+    (hp : u₂.ty.path = []) (hcol : ':' ∉ u₂.ty.id.toList)
     (h₁ : EntityUIDHolds g₁ u₁) (h₂ : EntityUIDHolds g₂ u₂) : g₁ = g₂ ↔ u₁ = u₂ := by
   obtain ⟨ht₁, hi₁⟩ := h₁
   obtain ⟨ht₂, hi₂⟩ := h₂
@@ -145,8 +184,8 @@ theorem EntityUIDHolds.inj {g₁ g₂ : GoEntityUID} {u₁ u₂ : EntityUID} (hc
     have hgt : goEntityType u₁.ty = goEntityType u₂.ty := by rw [← ht₁, ← ht₂, h]
     have hgi : stringToGoString u₁.eid = stringToGoString u₂.eid := by rw [← hi₁, ← hi₂, h]
     have hty : u₁.ty = u₂.ty :=
-      hc.toString_inj _ _ s₁ s₂ (hc.goString_inj _ _ hgt)
-    have hid : u₁.eid = u₂.eid := hc.goString_inj _ _ hgi
+      toString_inj_of_simple hp hcol (goString_inj hgt)
+    have hid : u₁.eid = u₂.eid := goString_inj hgi
     obtain ⟨t₁, i₁⟩ := u₁
     obtain ⟨t₂, i₂⟩ := u₂
     simp_all
@@ -162,11 +201,11 @@ theorem EntityUIDHolds.inj {g₁ g₂ : GoEntityUID} {u₁ u₂ : EntityUID} (hc
 of the two Cedar entities. This is what carries the equality scope's case of `scopeCanMatch`.
 The Goose structure has no `DecidableEq`, so the Go side is written field by field, which is
 also the shape the struct comparison steps to. -/
-theorem EntityUIDHolds.fields_beq {g₁ g₂ : GoEntityUID} {u₁ u₂ : EntityUID} (hc : EntityCoding)
-    (s₁ : Segmented u₁.ty) (s₂ : Segmented u₂.ty)
+theorem EntityUIDHolds.fields_beq {g₁ g₂ : GoEntityUID} {u₁ u₂ : EntityUID}
+    (hp : u₂.ty.path = []) (hcol : ':' ∉ u₂.ty.id.toList)
     (h₁ : EntityUIDHolds g₁ u₁) (h₂ : EntityUIDHolds g₂ u₂) :
     (decide (g₁.Type' = g₂.Type') && decide (g₁.ID' = g₂.ID')) = (u₁ == u₂) := by
-  have h := EntityUIDHolds.inj hc s₁ s₂ h₁ h₂
+  have h := EntityUIDHolds.inj hp hcol h₁ h₂
   have hsplit : (g₁ = g₂) ↔ (g₁.Type' = g₂.Type' ∧ g₁.ID' = g₂.ID') := by
     obtain ⟨a, b⟩ := g₁
     obtain ⟨c, d⟩ := g₂

@@ -13,8 +13,6 @@ Perennial.CipherBridge.in_ne_eq
 Perennial.CipherBridge.inSet_ne_eq
 Perennial.CipherBridge.is_ne_eq
 Perennial.CipherBridge.isIn_ne_eq
-Perennial.CipherBridge.segmented_engineTypeNames
-Perennial.CipherBridge.segmented_of_engine
 Perennial.CipherBridge.GoScopeKeeps.nil
 Perennial.CipherBridge.GoScopeKeeps.of_ne
 Perennial.CipherBridge.GoScopeKeeps.eq_iff

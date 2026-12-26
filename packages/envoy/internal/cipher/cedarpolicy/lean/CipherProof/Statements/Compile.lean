@@ -107,9 +107,7 @@ theorem GoScopeKeeps.iff_canMatch {g : GoInterface} {s : Scope} {e : GoEntityUID
     {uid : EntityUID}
     (hinj : ∀ x y : github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeEq,
       (#x : val) = #y → x = y)
-    (hc : EntityCoding)
-    (hsb : ∀ b : EntityUID, Scope.eqBound s = some b → Segmented b.ty)
-    (hsu : Segmented uid.ty)
+    (hp : uid.ty.path = []) (hcol : ':' ∉ uid.ty.id.toList)
     (hs : ScopeHolds g s) (he : EntityUIDHolds e uid) :
     GoScopeKeeps g e ↔ _root_.CipherProof.canMatch (Scope.eqBound s) uid = true := by
   cases s with
@@ -122,7 +120,7 @@ theorem GoScopeKeeps.iff_canMatch {g : GoInterface} {s : Scope} {e : GoEntityUID
     obtain ⟨b, hb, rfl⟩ := hs
     simp only [Scope.eqBound, _root_.CipherProof.canMatch]
     rw [GoScopeKeeps.eq_iff]
-    have hfields := EntityUIDHolds.fields_beq hc (hsb u rfl) hsu hb he
+    have hfields := EntityUIDHolds.fields_beq hp hcol hb he
     constructor
     · intro h
       have hbe : b = e := by
@@ -156,16 +154,14 @@ theorem GoScopeKeeps.iff_actionCanMatch {g : GoInterface} {a : ActionScope} {e :
     {uid : EntityUID}
     (hinj : ∀ x y : github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeEq,
       (#x : val) = #y → x = y)
-    (hc : EntityCoding)
-    (hsb : ∀ b : EntityUID, _root_.CipherProof.actionEqBound a = some b → Segmented b.ty)
-    (hsu : Segmented uid.ty)
+    (hp : uid.ty.path = []) (hcol : ':' ∉ uid.ty.id.toList)
     (ha : ActionScopeHolds g a) (he : EntityUIDHolds e uid) :
     GoScopeKeeps g e ↔
       _root_.CipherProof.canMatch (_root_.CipherProof.actionEqBound a) uid = true := by
   cases a with
   | actionScope s =>
     simp only [ActionScopeHolds] at ha
-    exact GoScopeKeeps.iff_canMatch hinj hc (fun b hb => hsb b hb) hsu ha he
+    exact GoScopeKeeps.iff_canMatch hinj hp hcol ha he
   | actionInAny us =>
     simp only [ActionScopeHolds] at ha
     obtain ⟨sl, rfl⟩ := ha
@@ -175,16 +171,14 @@ theorem GoScopeKeeps.iff_resourceCanMatch {g : GoInterface} {r : ResourceScope}
     {e : GoEntityUID} {uid : EntityUID}
     (hinj : ∀ x y : github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeEq,
       (#x : val) = #y → x = y)
-    (hc : EntityCoding)
-    (hsb : ∀ b : EntityUID, _root_.CipherProof.resourceEqBound r = some b → Segmented b.ty)
-    (hsu : Segmented uid.ty)
+    (hp : uid.ty.path = []) (hcol : ':' ∉ uid.ty.id.toList)
     (hr : ResourceScopeHolds g r) (he : EntityUIDHolds e uid) :
     GoScopeKeeps g e ↔
       _root_.CipherProof.canMatch (_root_.CipherProof.resourceEqBound r) uid = true := by
   cases r with
   | resourceScope s =>
     simp only [ResourceScopeHolds] at hr
-    exact GoScopeKeeps.iff_canMatch hinj hc (fun b hb => hsb b hb) hsu hr he
+    exact GoScopeKeeps.iff_canMatch hinj hp hcol hr he
 
 /-- The part of a stored `*cedar.Policy` this obligation reads: its action and its resource
 scope node. `compile` reads no other part of a policy, so this is the policy relation the
@@ -197,26 +191,20 @@ def PolicyScopesHold (scopes : GoInterface × GoInterface) (p : Policy) : Prop :
 def GoKeeps (k : GoResourceKey) (scopes : GoInterface × GoInterface) : Prop :=
   GoScopeKeeps scopes.1 k.action' ∧ GoScopeKeeps scopes.2 k.resource'
 
-/-- The key's two entities are names no second name writes the string of. -/
-def SegmentedKeys (action resource : EntityUID) : Prop :=
-  Segmented action.ty ∧ Segmented resource.ty
-
-/-- The same of the two bounds a policy's scopes name, where they name one. -/
-def SegmentedBounds (p : Policy) : Prop :=
-  (∀ b : EntityUID, _root_.CipherProof.actionEqBound p.actionScope = some b → Segmented b.ty) ∧
-  (∀ b : EntityUID, _root_.CipherProof.resourceEqBound p.resourceScope = some b → Segmented b.ty)
-
+/-- The two keys' names are each one segment with no `:`, the only condition any theorem here
+puts on a name. An entity id carries none. -/
 theorem GoKeeps.iff_cipherKeeps {k : GoResourceKey} {action resource : EntityUID}
     {scopes : GoInterface × GoInterface} {p : Policy}
     (hinj : ∀ x y : github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeEq,
       (#x : val) = #y → x = y)
-    (hc : EntityCoding) (hsk : SegmentedKeys action resource) (hsp : SegmentedBounds p)
+    (hpa : action.ty.path = []) (hca : ':' ∉ action.ty.id.toList)
+    (hpr : resource.ty.path = []) (hcr : ':' ∉ resource.ty.id.toList)
     (hk : ResourceKeyHolds k action resource) (hp : PolicyScopesHold scopes p) :
     GoKeeps k scopes ↔ _root_.CipherProof.cipherKeeps action resource p = true := by
   unfold GoKeeps _root_.CipherProof.cipherKeeps
   rw [Bool.and_eq_true,
-    GoScopeKeeps.iff_actionCanMatch hinj hc hsp.1 hsk.1 hp.1 hk.1,
-    GoScopeKeeps.iff_resourceCanMatch hinj hc hsp.2 hsk.2 hp.2 hk.2]
+    GoScopeKeeps.iff_actionCanMatch hinj hpa hca hp.1 hk.1,
+    GoScopeKeeps.iff_resourceCanMatch hinj hpr hcr hp.2 hk.2]
 
 /-!
 ## The obligation
@@ -237,14 +225,14 @@ theorem RetainsExactlyGo.cedar {k : GoResourceKey} {action resource : EntityUID}
     {scopesOf : Loc → GoInterface × GoInterface} {policies view : GMap GoPolicyID Loc}
     (hinj : ∀ x y : github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeEq,
       (#x : val) = #y → x = y)
-    (hc : EntityCoding) (hsk : SegmentedKeys action resource)
+    (hpa : action.ty.path = []) (hca : ':' ∉ action.ty.id.toList)
+    (hpr : resource.ty.path = []) (hcr : ':' ∉ resource.ty.id.toList)
     (hk : ResourceKeyHolds k action resource) (h : RetainsExactlyGo k scopesOf policies view)
-    {id : GoPolicyID} {l : Loc} {p : Policy} (hsp : SegmentedBounds p)
-    (hp : policies.lookup id = some l)
+    {id : GoPolicyID} {l : Loc} {p : Policy} (hp : policies.lookup id = some l)
     (hs : PolicyScopesHold (scopesOf l) p) :
     view.lookup id = some l ↔ _root_.CipherProof.cipherKeeps action resource p = true := by
   rw [h.2 id l hp]
-  exact GoKeeps.iff_cipherKeeps hinj hc hsk hsp hk hs
+  exact GoKeeps.iff_cipherKeeps hinj hpa hca hpr hcr hk hs
 
 /-- `Compiled.policies` against the revision's rows: the ids are the row ids, and the policy
 stored at an id is what that row's text parses to. `parses text l` is the named premise about

@@ -24,7 +24,6 @@ public import CipherProof.Statements.Compile
 #print axioms Perennial.CipherBridge.EntityUIDHolds.inj
 #print axioms Perennial.CipherBridge.EntityUIDHolds.fields_beq
 #print axioms Perennial.CipherBridge.EntityUIDHolds.sample
-#print axioms Perennial.CipherBridge.segmented_engineTypeNames
 #print axioms Perennial.CipherBridge.GoScopeKeeps.iff_canMatch
 #print axioms Perennial.CipherBridge.GoKeeps.iff_cipherKeeps
 #print axioms Perennial.CipherBridge.RetainsExactlyGo.cedar
