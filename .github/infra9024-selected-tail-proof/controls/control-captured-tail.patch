@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -102,7 +102,7 @@
+ 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+ 		}
+ 		result := &listenerwire.CatchupTailResult{
+-			MailboxStreamID: taken.identity, TailSeq: tail, TailAt: taken.at, PredecessorMail: listenerwire.CatchupPredecessorMail(held),
++			MailboxStreamID: taken.identity, TailSeq: max(tail, taken.tail), TailAt: taken.at, PredecessorMail: listenerwire.CatchupPredecessorMail(held),
+ 			Registration: listenerwire.CatchupTailRegistration{
+ 				Change: c.class.Change, ContextRetirementPair: c.class.Pair, Watermark: c.class.Watermark,
+ 				AccountedSeq: accountedSeq, AccountedAt: accountedAt,

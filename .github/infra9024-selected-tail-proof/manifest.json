@@ -1,0 +1,173 @@
+{
+  "baseline_commit": "9c33e17a32927c38ee591d2706907ebffcd6a215",
+  "apply_order": [
+    "prerequisites/c5.patch",
+    "historical-inputs/fix.patch",
+    "one selected controls/control-<name>.patch"
+  ],
+  "source_prerequisite_commit": "ada7390f22448a369b87b6f45ef9eca6bf29a0c3",
+  "control_run": {
+    "log": "evidence/nr-tail-controls-20261225T174104Z-44417.log",
+    "remote_run_id": "20261225T174220Z-9c33e17a3292-2e02",
+    "kind": "native Go builds route, not qualifying requires-docker Bazel/BEP",
+    "result": "each listed mutation exited 1; original complete driver reported RESULT failures=0"
+  },
+  "baseline_run": {
+    "log": "evidence/nr-tail-new-20261225T174103Z-44415.log",
+    "qualification": "historical native baseline on baseline + c5.patch + fix.patch; not combined-head evidence",
+    "remote_run_id": "20261225T174111Z-9c33e17a3292-fbe3"
+  },
+  "combined_source": "3c2fbf294a98fd5d1e0463971315ff49fc727175",
+  "combined_head_qualification": "pending; originals are not recut and no historical result is attributed to the combined head",
+  "controls": [
+    {
+      "patch": "controls/control-captured-tail.patch",
+      "tests": [
+        "TestAQuietContextsTailIgnoresOtherSessionsMail",
+        "TestAnEmptyMailboxTailIsZeroAndStartsNoRead"
+      ],
+      "intended_failure": "Returns max(selected mailbox end, captured stream tail) instead of the selected mailbox end.",
+      "expected_exit": 1
+    },
+    {
+      "patch": "controls/control-all-session-mailboxes.patch",
+      "tests": [
+        "TestAnActivatedTailNamesOnlyItsOwnMailbox"
+      ],
+      "intended_failure": "Disables own-mailbox selection despite qualified current activation.",
+      "expected_exit": 1
+    },
+    {
+      "patch": "controls/control-own-mailbox-only.patch",
+      "tests": [
+        "TestAnUnactivatedTailFindsASiblingsCopy"
+      ],
+      "intended_failure": "Forces own-mailbox selection for unactivated or identity/registration-mismatched positions.",
+      "expected_exit": 1
+    },
+    {
+      "patch": "controls/control-codec-tail-bound.patch",
+      "tests": [
+        "TestARestoredQuietTailNamesItsMailboxBelowTheRestoreBoundary"
+      ],
+      "intended_failure": "Validates restored_through against the selected mailbox tail rather than the captured whole-stream tail.",
+      "expected_exit": 1
+    },
+    {
+      "patch": "controls/control-no-restore-bound.patch",
+      "tests": [
+        "TestARestoredBoundaryAboveTheCapturedTailAnswersUnavailable"
+      ],
+      "intended_failure": "Allows a restore boundary above the captured whole-stream tail.",
+      "expected_exit": 1
+    },
+    {
+      "patch": "controls/control-old-stream-activation.patch",
+      "tests": [
+        "TestOldestOwedTakesNoActivationOfAnotherMailboxStream"
+      ],
+      "intended_failure": "Keeps activation across a mailbox identity mismatch, suppressing older owed mail.",
+      "expected_exit": 1
+    }
+  ],
+  "files": [
+    {
+      "path": "controls/control-captured-tail.patch",
+      "bytes": 723,
+      "sha256": "002c14b66fe98c55ddfea6c5e84e4f5fe47f0c3144b0a6467c690d6d8ff0de0f"
+    },
+    {
+      "path": "controls/control-all-session-mailboxes.patch",
+      "bytes": 555,
+      "sha256": "11dab456a9dffd9e468e645a96df68c7452354453cac2c4b839b8c07bb0e2e07"
+    },
+    {
+      "path": "controls/control-own-mailbox-only.patch",
+      "bytes": 554,
+      "sha256": "e40fbfde103ac808c93338ecfab86324a0585ede9016579188b40d0e2e1e9796"
+    },
+    {
+      "path": "controls/control-codec-tail-bound.patch",
+      "bytes": 708,
+      "sha256": "9e67680fce42c650c061c552dbe93a983b4d6e58a39173028145b6a99f9c5cec"
+    },
+    {
+      "path": "controls/control-no-restore-bound.patch",
+      "bytes": 572,
+      "sha256": "08be8f366ea1db6692e0b98fbc3a4fb87d4943614ea41ea45932604000dfc93b"
+    },
+    {
+      "path": "controls/control-old-stream-activation.patch",
+      "bytes": 477,
+      "sha256": "998c573e219560ed5907585c7eff3eb986ea6a82789d59e643d2d1ea4b882ab4"
+    },
+    {
+      "path": "prerequisites/c5.patch",
+      "bytes": 60941,
+      "sha256": "b925ae0036e4a7f34550cff0cf8db50339a771bb3857b2bf2e659ff89af67996"
+    },
+    {
+      "path": "prerequisites/fix.patch",
+      "bytes": 33856,
+      "sha256": "131dc95c7b54f9806f6ae94ad8c82d95d68f7a06ad4157288cfc00bdd086abe9"
+    },
+    {
+      "path": "original/prove.sh",
+      "bytes": 4259,
+      "sha256": "e5eae65d8dde058f0cb800230fd10b8b03402c6f7877f3737dd1c6eda3ccc4c6"
+    },
+    {
+      "path": "original/launch.sh",
+      "bytes": 395,
+      "sha256": "c94c4eeedbeecadc77284c9a2c41fd2cd59e7590fbbbb141ab4d16d966b17a2a"
+    },
+    {
+      "path": "original/mkcontrols.py",
+      "bytes": 3018,
+      "sha256": "079d494a23cfa88ced81d8fe303f2fc73aa75cdfd75bd5e8f858fae951708eb3"
+    },
+    {
+      "path": "original/report.md",
+      "bytes": 21123,
+      "sha256": "68131ffb8aae2c2a902a1bdb2222d6d0829e01e51c36264c060b14121b64d0fb"
+    },
+    {
+      "path": "evidence/nr-tail-controls-20261225T174104Z-44417.log",
+      "bytes": 42575,
+      "sha256": "020d91188f3b0063f1507af67f15d6f775f930eed701789b9f38908918aa38a5"
+    },
+    {
+      "path": "evidence/nr-tail-new-20261225T174103Z-44415.log",
+      "bytes": 45950,
+      "sha256": "85d817262336c52f74d0097bea1178dcd30398cefa0c292b8aa08564b6e47a4c"
+    },
+    {
+      "path": "controls/control-expired-retired.patch",
+      "bytes": 624,
+      "sha256": "cd8bf571f2a3b904d65b8de796cdd3012c3f63f90cffad15a4fe3c7e8a72c284"
+    },
+    {
+      "path": "controls/control-unresolved-retired.patch",
+      "bytes": 652,
+      "sha256": "f8d0f20997e818b037b276067803702f822c14c04b27397314dca2dbac5bd784"
+    },
+    {
+      "path": "controls/control-slot-first.patch",
+      "bytes": 570,
+      "sha256": "565a2efa02d655068151bb6dea07680f10e849e55f8d513a4dc40d24fd437301"
+    },
+    {
+      "path": "controls/control-challenged-progress.patch",
+      "bytes": 475,
+      "sha256": "ed4b4c4cfe56c6606f8f952e3184659bf3a7e3586cb374aebd803e84b9f91e0c"
+    },
+    {
+      "path": "historical-inputs/fix.patch",
+      "bytes": 33852,
+      "sha256": "2c859c4ce4fad8ed22b56d89ef5af9e4946b3810f16176f640f5f570dfffd65f"
+    }
+  ],
+  "driver_scope": "Original prove.sh controls runs all ten original mutations (twelve test invocations). Six requested selected-tail mutations are listed in controls; the four other original mutations are included only to preserve the unmodified driver inputs.",
+  "staging": "The historical launcher stages prerequisites/c5.patch, historical-inputs/fix.patch, original/prove.sh and controls/*.patch under _gate/ by basename. Its original command is bash _gate/prove.sh controls. No driver is run by this handoff.",
+  "prerequisite_provenance": "historical-inputs/fix.patch is byte-identical to _gate/fix.patch extracted from both historical run tarballs. prerequisites/fix.patch is the post-gofmt re-export: one struct field alignment in tail_mailboxes_live_test.go plus that patch index hash differs. No control patch, target test or assertion differs. The baseline log therefore correctly lists that test file as unformatted; that log is not attributed to the canonical post-gofmt tree."
+}
