@@ -37,13 +37,15 @@ type IssueState struct {
 	Slot       *int
 	WaitingOn  json.RawMessage
 	claims     map[string]string
+	inTurn     map[string]bool
 }
 
 // RoleClaim is one role with a claim on an issue, and where that claim is in its life (the
 // daemon's supervise.ClaimState: `working`, `idle`, `retired`, or whatever a later daemon names).
 type RoleClaim struct {
-	Role  string `json:"role"`
-	State string `json:"state"`
+	Role   string `json:"role"`
+	State  string `json:"state"`
+	InTurn bool   `json:"in_turn"`
 }
 
 // Observe takes one newest observation into the issue, as legion_current holds it: the field, its
@@ -81,15 +83,31 @@ func (s *IssueState) Observe(field string, value []byte, at time.Time) {
 			s.claims = map[string]string{}
 		}
 		s.claims[role] = state
+	case strings.HasPrefix(field, InTurnFieldPrefix):
+		var inTurn *bool
+		if err := json.Unmarshal(value, &inTurn); err != nil {
+			return
+		}
+		role := strings.TrimPrefix(field, InTurnFieldPrefix)
+		if inTurn == nil {
+			delete(s.inTurn, role)
+			return
+		}
+		if s.inTurn == nil {
+			s.inTurn = map[string]bool{}
+		}
+		s.inTurn[role] = *inTurn
 	}
 }
 
-// Working is the roles of the issue in a turn, their claim `working`, sorted by name: the roles a
-// board card shows. It is never nil, so a card with no role in a turn carries an empty list.
+func (s *IssueState) inTurnOf(role, state string) bool {
+	return s.inTurn[role] || state == claimWorking
+}
+
 func (s *IssueState) Working() []string {
 	working := []string{}
 	for role, state := range s.claims {
-		if state == claimWorking {
+		if s.inTurnOf(role, state) {
 			working = append(working, role)
 		}
 	}
@@ -105,13 +123,13 @@ func (s *IssueState) Roles() []RoleClaim {
 	roles := make([]RoleClaim, 0, len(s.claims))
 	for _, role := range legionclaim.Roles {
 		if state, held := s.claims[role]; held {
-			roles = append(roles, RoleClaim{Role: role, State: state})
+			roles = append(roles, RoleClaim{Role: role, State: state, InTurn: s.inTurnOf(role, state)})
 		}
 	}
 	known := len(roles)
 	for role, state := range s.claims {
 		if !slices.Contains(legionclaim.Roles, role) {
-			roles = append(roles, RoleClaim{Role: role, State: state})
+			roles = append(roles, RoleClaim{Role: role, State: state, InTurn: s.inTurnOf(role, state)})
 		}
 	}
 	slices.SortFunc(roles[known:], func(a, b RoleClaim) int { return strings.Compare(a.Role, b.Role) })
