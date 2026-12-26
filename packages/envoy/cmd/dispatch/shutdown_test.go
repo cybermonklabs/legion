@@ -1562,7 +1562,7 @@ func namedApplication(t *testing.T, env map[string]string, databaseURL, applicat
 			continue
 		}
 		key, _, _ := strings.Cut(pair, "=")
-		if name, err := url.PathUnescape(key); err == nil && name == "application_name" {
+		if name, err := url.PathUnescape(key); err == nil && strings.EqualFold(name, "application_name") {
 			continue
 		}
 		kept = append(kept, pair)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -127,6 +128,11 @@ func TestEachPendingChangeIsMovedOnceUnderConcurrentDrains(t *testing.T) {
 	const drainsApplication = "delivery concurrent drains"
 	drainPool := storetest.Reopened(t, &store.Store{Pool: shared}, func(config *pgxpool.Config) {
 		config.MaxConns = drains
+		for name := range config.ConnConfig.RuntimeParams {
+			if strings.EqualFold(name, "application_name") {
+				delete(config.ConnConfig.RuntimeParams, name)
+			}
+		}
 		config.ConnConfig.RuntimeParams["application_name"] = drainsApplication
 	}).Pool
 	gate := takeChangeLock(t, ctx, pool)

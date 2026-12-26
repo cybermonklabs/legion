@@ -521,7 +521,7 @@ func seedDatabaseURL(t *testing.T, databaseURL string) string {
 			continue
 		}
 		key, _, _ := strings.Cut(pair, "=")
-		if name, err := url.PathUnescape(key); err == nil && name == "application_name" {
+		if name, err := url.PathUnescape(key); err == nil && strings.EqualFold(name, "application_name") {
 			continue
 		}
 		kept = append(kept, pair)
@@ -718,9 +718,6 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
-// seedQueue is one read of the wait for the seed to queue behind a hold (seedRunDrives' queuedAt):
-// how many backends wait behind the hold, and the seed's output, the buffer itself, which only the
-// wait's give-up copies.
 type seedQueue struct {
 	backends []uint32
 	queued   uint32

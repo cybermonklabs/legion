@@ -3014,6 +3014,11 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 	t.Parallel()
 	database := storetest.Open(t)
 	reads := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		for name := range config.ConnConfig.RuntimeParams {
+			if strings.EqualFold(name, "application_name") {
+				delete(config.ConnConfig.RuntimeParams, name)
+			}
+		}
 		config.ConnConfig.RuntimeParams["application_name"] = keywordFillReadsApplication
 	})
 	holder := lockKeywordFillCursorTable(t, database)
