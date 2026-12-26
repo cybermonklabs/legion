@@ -391,6 +391,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.documentClock == nil && settle == 0 {
 		settle = 20 * time.Millisecond
 	}
+	serverClock := options.clock
+	if options.relay && serverClock == nil {
+		serverClock = clocktest.Held()
+	}
 	lifetime := options.lifetime
 	if lifetime == nil {
 		lifetime = t.Context()
@@ -523,7 +527,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
-		Clock:                    options.clock,
+		Clock:                    serverClock,
 		Logger:                   cmp.Or(options.logger, logs),
 		CIEvidence:               options.ciEvidence,
 		DispatchChecks:           options.dispatchChecks,
