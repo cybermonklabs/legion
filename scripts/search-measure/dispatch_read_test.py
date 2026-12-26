@@ -182,15 +182,19 @@ class TheLocalCommandRoute(unittest.TestCase):
                     client.get(ISSUE_PATH, tries=1)
             self.assertEqual(refused.exception.status, 404)
 
-    def test_a_server_failure_is_tried_again_and_then_unanswered(self):
+    def test_a_failure_with_no_code_word_is_refused_once_with_its_words(self):
+        """The command names a code for what it refuses, so text without one is not retried:
+        a number in it is not a status, which is what the earlier parser read it as."""
         with self.environment():
             client = ReadOnlyDispatch()
             with patch("dispatch_read.subprocess.run") as run:
                 run.return_value = unittest.mock.Mock(returncode=1, stdout=b"",
                                                       stderr=b"503 Service Unavailable")
-                with self.assertRaises(DispatchUnanswered):
+                with self.assertRaises(DispatchRefused) as refused:
                     client.get(ISSUE_PATH, tries=2)
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_count, 1)
+            self.assertIsNone(refused.exception.status)
+            self.assertIn("503 Service Unavailable", refused.exception.body)
 
     def test_a_named_token_keeps_the_bearer_route(self):
         with self.environment():
@@ -225,22 +229,69 @@ class TheLocalCommandRoute(unittest.TestCase):
             self.assertEqual(refused.exception.status, 404)
             self.assertIn("not found", refused.exception.body)
 
-    def test_a_message_with_no_known_code_is_not_called_a_refusal(self):
+    def test_no_number_in_a_message_is_read_as_a_status(self):
         for text in (b"ACME-503 is gone", b"450 of 900 rows, then HTTP 503", b"1999 was a year"):
             with self.subTest(text=text), self.environment():
                 client = ReadOnlyDispatch()
                 with patch("dispatch_read.subprocess.run") as run:
                     run.return_value = unittest.mock.Mock(returncode=1, stdout=text, stderr=b"")
-                    with self.assertRaises(DispatchUnanswered):
+                    with self.assertRaises(DispatchRefused) as refused:
                         client.get(ISSUE_PATH, tries=1)
+                self.assertIsNone(refused.exception.status)
+                self.assertIn(text.decode(), refused.exception.body)
 
-    def test_a_path_with_a_query_does_not_go_through_the_command(self):
+    def test_a_code_the_map_does_not_name_keeps_its_own_words(self):
         with self.environment():
             client = ReadOnlyDispatch()
             with patch("dispatch_read.subprocess.run") as run:
-                with self.assertRaises(DispatchUnanswered):
-                    client.get("/api/v1/search?q=a+person%27s+words", tries=1)
+                run.return_value = unittest.mock.Mock(
+                    returncode=1, stdout=b"SEARCH_WEDGED: the index is rebuilding", stderr=b"")
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get(ISSUE_PATH, tries=1)
+            self.assertEqual(run.call_count, 1)
+            self.assertIn("the index is rebuilding", refused.exception.body)
+
+    def test_a_code_naming_its_own_status_carries_it(self):
+        for text, status in ((b"HTTP_502: Bad Gateway", 502), (b"NO_IDENTITY: unauthorized", 401)):
+            with self.subTest(text=text), self.environment():
+                client = ReadOnlyDispatch()
+                with patch("dispatch_read.subprocess.run") as run:
+                    run.return_value = unittest.mock.Mock(returncode=1, stdout=text, stderr=b"")
+                    with self.assertRaises((DispatchRefused, DispatchUnanswered)) as raised:
+                        client.get(ISSUE_PATH, tries=1)
+                self.assertEqual(raised.exception.status, status)
+
+    def test_a_warning_on_stderr_does_not_hide_the_refusal_on_stdout(self):
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(
+                    returncode=1, stdout=b"NOT_FOUND: not found\n", stderr=b"warning: slow read\n")
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get(ISSUE_PATH, tries=1)
+            self.assertEqual(refused.exception.status, 404)
+            self.assertIn("not found", refused.exception.body)
+
+    def test_a_path_with_a_query_is_refused_without_naming_the_query(self):
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run, patch("dispatch_read.time.sleep") as slept:
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get("/api/v1/search?q=a+person%27s+words", tries=3)
             run.assert_not_called()
+            slept.assert_not_called()
+            self.assertNotIn("person", str(refused.exception))
+
+    def test_a_5xx_from_the_command_carries_its_status_and_is_tried_again(self):
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(
+                    returncode=1, stdout=b"UNAVAILABLE: service unavailable", stderr=b"")
+                with self.assertRaises(DispatchUnanswered) as unanswered:
+                    client.get(ISSUE_PATH, tries=2)
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(unanswered.exception.status, 503)
 
 
 if __name__ == "__main__":

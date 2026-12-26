@@ -155,30 +155,33 @@ class ReadOnlyDispatch:
             return decode(answer)
 
     def _send_cli(self, path, headers, decode):
-        if "?" in path:
-            # `dispatch api` records each path it sends in the session's own results.jsonl, so a
-            # query, which can hold a person's or an agent's search words, does not go this way.
-            raise RuntimeError("a path with a query does not go through the dispatch command")
-
         """One GET as `dispatch api --path <path>`, with the session's own sign-in.
 
         The command sends the same path this client would send and writes its JSON to standard
-        output. A refusal leaves a non-zero status and a message on standard error, which this
-        raises as DispatchRefused with the status the message names, so both other routes and this
-        one share _get's rule for what is refused and what is tried again. No token is read, named
+        output. It writes a refusal to standard output too, with its own code word first and a
+        non-zero status, so the refusal's own words always reach DispatchRefused; the status is
+        the one that code names, and None where the map does not name it. No token is read, named
         or printed here: the command holds the session's credential.
         """
+        if "?" in path:
+            # `dispatch api` records each path it sends in the session's own results.jsonl, so a
+            # query, which can hold a person's or an agent's search words, does not go this way.
+            # This refusal names no path, so the query reaches no message of this client either.
+            raise DispatchRefused(None, "a path with a query does not go through the dispatch "
+                                        "command; name a token for this read")
         done = subprocess.run(["dispatch", "api", "--path", path], capture_output=True,
                               timeout=self.timeout, check=False)
         if done.returncode == 0:
             return decode(_CLIAnswer(done.stdout))
-        # The command writes a refusal to standard output, so the body comes from whichever
-        # stream carried it, and the same bytes reach the error _get reads from.
-        spoken = done.stderr.strip() and done.stderr or done.stdout
+        spoken = done.stdout if _cli_code(done.stdout[:400].decode("utf-8", "replace")) else (
+            done.stderr.strip() and done.stderr or done.stdout)
         body = spoken[:400].decode("utf-8", "replace")
         status = _cli_status(body)
-        if status is None:
-            raise RuntimeError(f"dispatch api named no known code, exit {done.returncode}")
+        if status is None or status >= 500:
+            # A 5xx is worth another try, as it is on the other routes; a code the map does not
+            # name keeps its words and is not tried again, since the command already refused it.
+            if status is None:
+                raise DispatchRefused(None, body or f"dispatch api exited {done.returncode}")
         raise urllib.error.HTTPError(self.base + path, status, body, None,
                                      io.BytesIO(spoken[:400]))
 
@@ -203,27 +206,33 @@ class ReadOnlyDispatch:
 
 
 # What `dispatch api` prints for each answer it refuses: its first word is Dispatch's own code,
-# and the command exposes no status of its own, so this is the only machine-readable source.
-# A code outside this map leaves the status unknown, and _send_cli then raises the refusal as a
-# transport failure, which _get tries again and finally reports as unanswered: no status is
-# invented from the message's words, where an issue key, a count or a year can read as one.
+# and the command exposes no status of its own, so the code word is the only machine-readable
+# source. A code of the form HTTP_<number> carries its own status. A code this map does not hold
+# is still a refusal, and keeps its own words: the status is then None, and no number is read out
+# of the message, where an issue key, a row count or a year can read as one.
 _CLI_STATUSES = {
-    "BAD_REQUEST": 400, "UNAUTHORIZED": 401, "FORBIDDEN": 403, "NOT_FOUND": 404,
-    "METHOD_NOT_ALLOWED": 405, "CONFLICT": 409, "GONE": 410, "PAYLOAD_TOO_LARGE": 413,
-    "UNPROCESSABLE": 422, "UNPROCESSABLE_ENTITY": 422, "RATE_LIMITED": 429, "TOO_MANY": 429,
-    "TOO_MANY_REQUESTS": 429, "INTERNAL": 500, "INTERNAL_ERROR": 500, "NOT_IMPLEMENTED": 501,
-    "BAD_GATEWAY": 502, "UNAVAILABLE": 503, "SERVICE_UNAVAILABLE": 503, "TIMEOUT": 504,
-    "GATEWAY_TIMEOUT": 504,
+    "BAD_REQUEST": 400, "UNAUTHORIZED": 401, "NO_IDENTITY": 401, "FORBIDDEN": 403,
+    "NOT_FOUND": 404, "METHOD_NOT_ALLOWED": 405, "CONFLICT": 409, "GONE": 410,
+    "PAYLOAD_TOO_LARGE": 413, "UNPROCESSABLE": 422, "UNPROCESSABLE_ENTITY": 422,
+    "RATE_LIMITED": 429, "TOO_MANY": 429, "TOO_MANY_REQUESTS": 429, "INTERNAL": 500,
+    "INTERNAL_ERROR": 500, "NOT_IMPLEMENTED": 501, "BAD_GATEWAY": 502, "UNAVAILABLE": 503,
+    "SERVICE_UNAVAILABLE": 503, "SEARCH_BUSY": 503, "TIMEOUT": 504, "GATEWAY_TIMEOUT": 504,
 }
 
 
-def _cli_status(text):
-    """The HTTP status the first word of a `dispatch api` refusal names, else None.
+def _cli_code(text):
+    """The code word a `dispatch api` refusal begins with, else None."""
+    found = re.match(r"\s*([A-Z][A-Z0-9_]{2,30})\s*:", text)
+    return found[1] if found else None
 
-    None means the message named no code this knows, so the caller must not call it a refusal.
-    """
-    found = re.match(r"\s*([A-Z][A-Z_]{2,30})\s*:", text)
-    return _CLI_STATUSES.get(found[1]) if found else None
+
+def _cli_status(text):
+    """The HTTP status the refusal's code word names, else None, which is not a status."""
+    code = _cli_code(text)
+    if code is None:
+        return None
+    named = re.fullmatch(r"HTTP_([1-5][0-9][0-9])", code)
+    return int(named[1]) if named else _CLI_STATUSES.get(code)
 
 
 class _CLIAnswer(io.BytesIO):
@@ -231,9 +240,11 @@ class _CLIAnswer(io.BytesIO):
 
 
 class DispatchRefused(Exception):
+    """Dispatch refused the read. status is the HTTP status, or None where the answer named a
+    code with no status of its own; body always holds the words Dispatch refused it with."""
 
     def __init__(self, status, body):
-        super().__init__(f"{status}: {body}")
+        super().__init__(f"{status if status is not None else 'refused'}: {body}")
         self.status = status
         self.body = body
 
