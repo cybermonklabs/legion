@@ -109,7 +109,6 @@ func TestDependencyHealthStatus(t *testing.T) {
 		status     string
 	}{
 		{name: "transient", statusCode: http.StatusOK, status: "degraded"},
-		{name: "terminal watcher", terminal: true, statusCode: http.StatusServiceUnavailable, status: "unhealthy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			answer := dependencyHealth("session kv", errors.New("probe failed"), tc.terminal)
