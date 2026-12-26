@@ -526,7 +526,7 @@ test.each(["Retry", "close and reopen"] as const)(
         resume = within(list()).getByRole("button", { name: SHOW_MORE });
         expect(resume.textContent).toBe(showMoreName(25));
       }
-      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await waitFor(() => expect(queryClient.isFetching({ queryKey: ["referenced-by"] })).toBe(0));
       const recoveryReads = reads.page.mock.calls.length;
       const again = Promise.withResolvers<ReferencedByPage>();
       reads.page.mockImplementationOnce(() => again.promise);
