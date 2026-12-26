@@ -476,6 +476,34 @@ class TheLocalCommandRoute(unittest.TestCase):
                     client.get("/api/v1/issues/INFRA-2", tries=3)
         self.assertEqual(len(server.requests), 4, "the word said 503, so the 404 was asked again")
 
+    def test_one_word_with_two_statuses_stops_on_the_409_and_tries_the_500_again(self):
+        """The pair this whole rule exists for, through the real command's own line.
+
+        `DOC_SCHEMA` is 409 for a stored document outside its schema and 500 for an internal
+        failure, and the command prints the same words for both. Stated as 409 the read stops after
+        one call; stated as 500 it is tried again and the next answer is served.
+        """
+        words = b"DOC_SCHEMA: the stored tree is outside its schema"
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(returncode=1, stdout=words,
+                                                      stderr=b"dispatch: status: 409\n")
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get("/api/v1/artifacts/a/text", tries=3)
+            self.assertEqual((run.call_count, refused.exception.status), (1, 409))
+            self.assertIn("outside its schema", refused.exception.body)
+
+            with patch("dispatch_read.subprocess.run") as run:
+                run.side_effect = [
+                    unittest.mock.Mock(returncode=1, stdout=words,
+                                       stderr=b"dispatch: status: 500\n"),
+                    unittest.mock.Mock(returncode=0, stdout=b'{"key": "INFRA-1"}', stderr=b""),
+                ]
+                self.assertEqual(client.get("/api/v1/artifacts/a/text", tries=3)["key"],
+                                 "INFRA-1")
+                self.assertEqual(run.call_count, 2)
+
     def test_a_command_that_states_no_status_falls_back_to_the_code_word(self):
         """An older `dispatch` states nothing, so the word still decides and the client still
         works: this is what keeps the map worth holding."""

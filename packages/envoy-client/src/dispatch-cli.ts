@@ -459,6 +459,18 @@ export async function runDispatchCli(
 
   if (job) return await jobResultCommand(parsed, env, io, print, refuse);
 
+  /** State on standard error the status of an answer `dispatch api` could not use.
+   *
+   * A refusal's code word does not always name one status: the server answers
+   * FILE_STORE_UNAVAILABLE with 502 and with 503, and DOC_SCHEMA with 409 for a stored document
+   * outside its schema and 500 for an internal failure. Standard output keeps the refusal's own
+   * words, unchanged; a reader that must decide whether to ask again reads the number from here.
+   */
+  const stateStatus = (error: unknown): void => {
+    if (parsed.tool !== "dispatch_api") return;
+    const answered = answeredStatus(error);
+    if (answered !== undefined) io.stderr(`${DISPATCH_STATUS_PREFIX}${answered}\n`);
+  };
   const hostless = command?.hostless !== undefined && ledgerHost() === undefined;
   const privateReservation =
     parsed.tool === "dispatch_api" &&
@@ -494,6 +506,9 @@ export async function runDispatchCli(
       else writeBody(result.body);
       return OK;
     } catch (error) {
+      // The hostless call returns here, not through the tail below, so the status is stated here
+      // too: a reader of this command needs the number from every path it refuses by.
+      stateStatus(error);
       print(messageFor(error));
       return REFUSED;
     }
@@ -713,8 +728,7 @@ export async function runDispatchCli(
     text = (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n");
     // Here, where the status is known, and not at a later return: a refusal leaves this command
     // by more than one path, and a reader needs the number from every one of them.
-    const answered = tool === "dispatch_api" ? answeredStatus(error) : undefined;
-    if (answered !== undefined) io.stderr(`${DISPATCH_STATUS_PREFIX}${answered}\n`);
+    stateStatus(error);
     if (error instanceof DispatchWriteLandedError) {
       entry = { tool, details: { landed_without_answer: error.code } };
       code = OK;
