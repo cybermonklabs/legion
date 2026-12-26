@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -68,13 +69,42 @@ func answersFile(t *testing.T, decls map[string]string) string {
 	return path
 }
 
+// TestMain is the command itself where a test runs this binary as one.
+func TestMain(m *testing.M) {
+	if os.Getenv("REUSE_RECORD_COMMAND") != "" {
+		main()
+	}
+	os.Exit(m.Run())
+}
+
+func TestTheProgramExitsWithWhatTheCommandGives(t *testing.T) {
+	t.Parallel()
+	raw := rawDirectory(t)
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want, args := range [][]string{
+		flagsFor(filepath.Join(t.TempDir(), "store"), raw),
+		flagsFor(filepath.Join(t.TempDir(), "store"), filepath.Join(raw, "gone")),
+		{"-nothing"},
+	} {
+		run := exec.CommandContext(t.Context(), binary, args...)
+		run.Env = append(os.Environ(), "REUSE_RECORD_COMMAND=1")
+		out, _ := run.CombinedOutput()
+		if got := run.ProcessState.ExitCode(); got != want {
+			t.Errorf("the program exits %d over %q, want %d:\n%s", got, args, want, out)
+		}
+	}
+}
+
 func TestTheCommandWritesTheRecordsOfADirectoryOfRawFiles(t *testing.T) {
 	t.Parallel()
 	raw := rawDirectory(t)
 	store := filepath.Join(t.TempDir(), "store")
 	notes := &strings.Builder{}
-	if code := command(t.Context(), flagsFor(store, raw), notes); code != codeWritten {
-		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, codeWritten)
+	if code := command(t.Context(), flagsFor(store, raw), notes); code != 0 {
+		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, 0)
 	}
 	// Every record of a run the converter leaves a question class open for is incomplete, and the
 	// notes say which class, so that a reader of a job's log never takes an incomplete record for
@@ -163,14 +193,15 @@ func TestTheCommandRefusesFlagsItCannotUse(t *testing.T) {
 		"a commit that is not hex":            {args: []string{"-store", "s", "-target", target, "-run", "r", "-commit", strings.Repeat("z", 40), "-writer", writer, "raw"}, want: "needs 40 hex digits in -commit"},
 		"a shard before the first":            {args: []string{"-store", "s", "-target", target, "-run", "r", "-commit", commit, "-writer", writer, "-shard", "-1", "raw"}, want: "counts a shard from 1"},
 		"no raw path":                         {args: []string{"-store", "s", "-target", target, "-run", "r", "-commit", commit, "-writer", writer, "-exit", "0"}, want: "needs the path of a raw file"},
-		"a flag it does not know":             {args: []string{"-nothing"}, want: "flag provided but not defined"},
+		"a flag it does not know":             {args: append(flagsFor(t.TempDir(), "-nothing"), rawDirectory(t)), want: "flag provided but not defined"},
+		"a store that is no absolute path":    {args: flagsFor("s", "raw"), want: "is not an absolute path"},
 		"the package flag it no longer takes": {args: []string{"-store", "s", "-target", target, "-package", pkgPath, "-run", "r", "-commit", commit, "-writer", writer, "raw"}, want: "flag provided but not defined"},
 		"no exit status":                      {args: []string{"-store", "s", "-target", target, "-run", "r", "-commit", commit, "-writer", writer, "raw"}, want: "needs -exit"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			notes := &strings.Builder{}
-			if code := command(t.Context(), tc.args, notes); code != codeUsage {
-				t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, codeUsage)
+			if code := command(t.Context(), tc.args, notes); code != 2 {
+				t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, 2)
 			}
 			if !strings.Contains(notes.String(), tc.want) {
 				t.Fatalf("the notes are %q, want one that holds %q", notes, tc.want)
@@ -179,13 +210,47 @@ func TestTheCommandRefusesFlagsItCannotUse(t *testing.T) {
 	}
 }
 
+func TestACommitIsTakenInEitherCase(t *testing.T) {
+	t.Parallel()
+	for _, given := range []string{"0123456789abcdefABCDEF0123456789abcdefAB", commit} {
+		if !isCommit(given) {
+			t.Errorf("%s is refused, and it is 40 hex digits", given)
+		}
+	}
+	for _, given := range []string{"`", "g", "@", "G", "/", ":"} {
+		if given = strings.Repeat(given, 40); isCommit(given) {
+			t.Errorf("%s is taken for a commit", given)
+		}
+	}
+}
+
+func TestARunOfNoShardIsNamedAlone(t *testing.T) {
+	t.Parallel()
+	store, notes := filepath.Join(t.TempDir(), "store"), &strings.Builder{}
+	args := []string{"-store", store, "-target", target, "-run", "run-1", "-commit", commit, "-writer", writer, "-exit", "0", rawDirectory(t)}
+	if code := command(t.Context(), args, notes); code != 0 {
+		t.Fatalf("the command exits %d with the notes %q, want 0", code, notes)
+	}
+	records, err := reuse.Dir(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := records.Records(t.Context(), reuse.Unit{Kind: reuse.UnitTest, Name: []string{target, pkgPath, "TestFoo"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := set.Records(); len(held) != 1 || held[0].Run != "run-1" {
+		t.Fatalf("the store holds %+v, want one record of run-1", held)
+	}
+}
+
 func TestTheCommandFailsOnARawPathItCannotRead(t *testing.T) {
 	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "raw")
 	notes := &strings.Builder{}
 	store := filepath.Join(t.TempDir(), "store")
-	if code := command(t.Context(), flagsFor(store, missing), notes); code != codeFailed {
-		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, codeFailed)
+	if code := command(t.Context(), flagsFor(store, missing), notes); code != 1 {
+		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, 1)
 	}
 	if !strings.Contains(notes.String(), missing) {
 		t.Fatalf("the notes are %q, want ones that name %s", notes, missing)
@@ -200,8 +265,8 @@ func TestTheCommandFailsWhereTheStoreCannotHoldARecord(t *testing.T) {
 		t.Fatalf("writing %s: %v", store, err)
 	}
 	notes := &strings.Builder{}
-	if code := command(t.Context(), flagsFor(store, raw), notes); code != codeFailed {
-		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, codeFailed)
+	if code := command(t.Context(), flagsFor(store, raw), notes); code != 1 {
+		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, 1)
 	}
 	if !strings.Contains(notes.String(), "TestFoo") {
 		t.Fatalf("the notes are %q, want ones that name the record they could not write", notes)
@@ -214,8 +279,8 @@ func TestTheCommandNamesTheExitStatusOfARunThatDidNotEndCleanly(t *testing.T) {
 	store := filepath.Join(t.TempDir(), "store")
 	notes := &strings.Builder{}
 	args := []string{"-store", store, "-target", target, "-run", "run-1", "-commit", commit, "-writer", writer, "-exit", "2", raw}
-	if code := command(t.Context(), args, notes); code != codeWritten {
-		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, codeWritten)
+	if code := command(t.Context(), args, notes); code != 0 {
+		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, 0)
 	}
 	if want := "the test binary exited with status 2, so no record of the run is complete, of the 1 it wrote\n"; !strings.HasPrefix(notes.String(), want) {
 		t.Fatalf("the notes are %q, want them to start with %q", notes, want)

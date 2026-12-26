@@ -25,7 +25,7 @@ func (w *Walker) Decide(req reuse.Request) (reuse.Decision, error) {
 	}
 	if !editsWhatItHandedOver(req) {
 		decision := reuse.Decide(req)
-		return decision, w.checkDecision(req, decision)
+		return decision, w.CheckDecision(req, decision)
 	}
 	unit := slices.Clone(req.Unit.Name)
 	trust := slices.Clone(trustedBy(req.Trust))
@@ -48,10 +48,14 @@ func (w *Walker) Decide(req reuse.Request) (reuse.Decision, error) {
 		copy(rec.Unit.Name, held[i].Unit.Name)
 		copy(rec.Reads, held[i].Reads)
 	}
-	return decision, w.checkDecision(req, decision)
+	return decision, w.CheckDecision(req, decision)
 }
 
-func (w *Walker) checkDecision(req reuse.Request, decision reuse.Decision) error {
+// CheckDecision holds a decision to the request it answers: the unit it reports, the reason it
+// gives, the record it reuses, and one verdict for each record the store held, in that order.
+// Decide holds the shipped decision to this check; a control hands it a decision of its own, so
+// a test can show that a decision which reads other records than the store held is refused here.
+func (w *Walker) CheckDecision(req reuse.Request, decision reuse.Decision) error {
 	if !sameUnit(decision.Unit, req.Unit) {
 		return fmt.Errorf("the decision reports the unit %q, not the unit it was asked about %q", decision.Unit, req.Unit)
 	}

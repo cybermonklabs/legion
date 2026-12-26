@@ -251,9 +251,16 @@ type dir struct {
 }
 
 // Dir returns a store that keeps each unit's records in a directory of its own under root, one
-// file per record, written whole or not at all. It resolves root against the working directory as
-// it is when Dir is called, so a working directory that moves later moves no record of the store
-// it returns.
+// file per record, written whole or not at all.
+//
+// The root must be an absolute path with no ".." element, and Dir refuses any other before it
+// cleans or joins any part of it. Cleaning drops a ".." element without following links: with
+// child a link to another directory, "/base/child/../records" cleans to "/base/records", which is
+// not the directory that name reaches. Dir reads no working directory.
+//
+// The root must name one directory for as long as any store on it is in use, in every process
+// that uses it. The store cannot see a name repointed while it is in use, and an invalidation
+// running then can write its withdrawal in a directory other than the one its record is in.
 func Dir(root string) (Store, error) {
 	store, err := newDir(root, time.Now)
 	if err != nil {
@@ -263,11 +270,13 @@ func Dir(root string) (Store, error) {
 }
 
 func newDir(root string, now func() time.Time) (dir, error) {
-	abs, err := filepath.Abs(root)
-	if err != nil {
-		return dir{}, fmt.Errorf("could not resolve the root %s against the working directory: %w", root, err)
+	if !filepath.IsAbs(root) {
+		return dir{}, fmt.Errorf("the root %q is not an absolute path, so it names a directory the working directory of the moment decides", root)
 	}
-	return dir{root: dirRoot(abs), now: now}, nil
+	if slices.Contains(strings.Split(root, string(filepath.Separator)), "..") {
+		return dir{}, fmt.Errorf(`the root %q holds a ".." element, so it names a directory a symbolic link above that element can move`, root)
+	}
+	return dir{root: dirRoot(root), now: now}, nil
 }
 
 func (r dirRoot) unitPath(unit Unit) string {
@@ -366,9 +375,17 @@ func stored(path string, id RecordID) bool {
 	return err == nil && rec.ID == id
 }
 
-// Add writes the record under its own identity. Where the file there already holds this record,
-// the moment the store first took it stands, also where another writer landed it while this call
-// was reading the clock; a file that holds anything else is replaced.
+// Add writes the record under its own identity. Where no file is there, or the file there already
+// holds this record, the moment the store first took it stands, also where another writer landed
+// it while this call was reading the clock: the record is landed with a link, which keeps the
+// file already in place.
+//
+// A file that holds anything else is a damaged file, and it is replaced by a rename, which keeps
+// no file. Two calls that repair such a file at the same time can land in either order, so the
+// moment the repaired file carries is the moment of whichever repair landed last, not of the
+// first: between the read that finds the file still damaged and the rename that replaces it,
+// another call can land a repair of its own. The promise above is for a record no file holds and
+// for one a file already holds, not for the repair of a damaged file.
 func (d dir) Add(_ context.Context, rec Record) error {
 	if err := rec.Valid(); err != nil {
 		return err

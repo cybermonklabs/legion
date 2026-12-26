@@ -166,17 +166,16 @@ func expand(paths []string) ([]string, []error) {
 	var failures []error
 	for _, path := range paths {
 		info, err := os.Stat(path)
+		var entries []os.DirEntry
+		if err == nil && info.IsDir() {
+			entries, err = os.ReadDir(path)
+		}
 		if err != nil {
 			failures = append(failures, err)
 			continue
 		}
 		if !info.IsDir() {
 			expanded = append(expanded, path)
-			continue
-		}
-		entries, err := os.ReadDir(path)
-		if err != nil {
-			failures = append(failures, err)
 			continue
 		}
 		before := len(expanded)
