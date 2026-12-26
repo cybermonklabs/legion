@@ -102,7 +102,7 @@ func TestAnEarlierResultOwnsItsStagesInALaterLostReply(t *testing.T) {
 			preliminary++
 		}
 		if c.ProviderErrorRun == 2 && d.ProviderErrorRetries == 2 && !committed {
-			if err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
+			if _, err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
 				t.Fatalf("setup: committing result B's combined write: %v", err)
 			}
 			committed = true

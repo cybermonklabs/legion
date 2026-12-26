@@ -146,9 +146,13 @@ func TestARetainedBusyRejectionPreservesTurnOwnership(t *testing.T) {
 		if s.reads != 1 || s.checkpoints != 1 || c.State != StateWorking || c.Pending == nil || c.Pending.Phase != "" || !c.Pending.ConfirmedAt.IsZero() {
 			t.Fatalf("setup: working rebuild reads=%d checkpoints=%d state=%s pending=%+v", s.reads, s.checkpoints, c.State, c.Pending)
 		}
+		if err := h.handleQuiet(StreamHello{Claim: h.token, Generation: h.generation()}); err != nil && !errors.Is(err, errWritesWait) {
+			t.Fatal(err)
+		}
+		if c := h.claim(); c.State != StateIdle || c.LastTurnEnd.IsZero() {
+			t.Fatalf("the restored-turn query did not discover the end during cooldown: state=%s end=%s", c.State, c.LastTurnEnd)
+		}
 		h.advance(testProbe)
-		h.must(StreamHello{Claim: h.token, Generation: h.generation()})
-		h.observe(runtime.Alive)
 		got := h.prompts()
 		c = h.store.load(h.token)
 		if len(got) != 2 || got[1].DeliveryID != sent.DeliveryID || got[1].SendID == sent.SendID || c.State != StateIdle {
@@ -168,7 +172,7 @@ func TestALegacyProviderCheckpointKeepsItsCommittedInternalAttempt(t *testing.T)
 		attempts++
 		switch attempts {
 		case 1:
-			if err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
+			if _, err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
 				t.Fatalf("setup: first bounded attempt did not commit: %v", err)
 			}
 			return cutAfterTheBegin

@@ -3,8 +3,8 @@ package api
 // 20261223151242 pod-update-busy-past-bound: dispatch://INFRA-8862 -- `issues/pod-update` decides
 // holding the pod-update walk's turn, and answers within one bound (30 s) that its wait for that
 // turn, its wait for an operation of the issue in flight (a replacement of the issue's pod, or the
-// finish of the records one left standing) and the reads its decision makes of other components
-// under the turn (a project's pause's holds, the pod's repository from the runtime) share. Past that
+// finish of the records one left standing) and its reads under the turn (the project's claims
+// from the store and the pod's repository from the runtime) share. Past that
 // bound it answers 503 `POD_UPDATE_BUSY`, which before answered only a request whose wait for the
 // turn ran out, and no round has opened. A release of the project begun while the request waited
 // answers 409 `PROJECT_RELEASED`, as the route answers one begun before it. A round already open

@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -275,8 +277,7 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 	}{
 		{name: "no claim records a pod", status: http.StatusNotFound, code: "NO_POD", says: "no claim of " + podUpdateIssue + " records a process in a pod",
 			roles: []podUpdateRole{
-				{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true, contract: api.DaemonAPIVersion(),
-					suspendedBy: supervise.SuspendedByOperator},
+				{role: claim.RoleImplementer, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion()},
 			}},
 		{name: "no claim runs a worker in the pod", status: http.StatusNotFound, code: "NO_POD", says: "no claim of " + podUpdateIssue + " runs a worker in its pod " + podUpdatePod,
 			roles: []podUpdateRole{
@@ -806,59 +807,71 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 		t.Errorf("the refused requests left %d asks, want none: %+v", len(asks), asks)
 	}
 
-	rig.s.podRoundRecordBound = 0
 	<-walk
+	claims, err := rig.pool.BeginTx(context.Background(), pgx.TxOptions{})
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the claims: %v", err)
+	}
+	letGo := sync.OnceFunc(func() { _ = claims.Rollback(context.Background()) })
+	t.Cleanup(letGo)
+	if _, err := claims.Exec(context.Background(), "lock table claims in access exclusive mode"); err != nil {
+		t.Fatalf("lock the claims against the request's read: %v", err)
+	}
+	answers = serve(context.Background())
+	select {
+	case recorder = <-answers:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("a live request never answered within %s while its read of the claims waited, though its bound is %s", 10*time.Second, rig.s.podRoundRecordBound)
+	}
+	busy(recorder)
+	select {
+	case walk <- struct{}{}:
+		<-walk
+	default:
+		t.Error("the request whose read of the claims passed its bound still holds the walk's turn")
+	}
+	rig.s.podRoundRecordBound = 0
+	parent, cancelParent := context.WithCancel(context.Background())
+	defer cancelParent()
+	cancelled := make(chan error, 1)
+	go func() {
+		_, _, err := rig.s.postRequestedPodUpdate(parent, podUpdateIssue)
+		cancelled <- err
+	}()
+	testwait.Eventually(t, "the request's claim census to wait for the table lock", func() bool {
+		var waiting bool
+		err := claims.QueryRow(context.Background(), `select exists(select 1 from pg_stat_activity
+			where datname=current_database() and pg_backend_pid()=any(pg_blocking_pids(pid))
+				and query ilike '%select c.token%')`).Scan(&waiting)
+		return err == nil && waiting
+	})
+	cancelParent()
+	if err := testwait.Receive(t, "the blocked census to answer after parent cancellation", cancelled); !errors.Is(err, context.Canceled) {
+		t.Errorf("the cancelled census answered %v, want context.Canceled", err)
+	}
+	select {
+	case walk <- struct{}{}:
+		<-walk
+	default:
+		t.Error("the cancelled census still holds the walk's turn")
+	}
+	letGo()
+	for _, role := range roles {
+		rig.settle(role)
+		if c := rig.claimOf(role); c.UpdateRound != "" {
+			t.Errorf("the %s records round %q after a blocked census expired or was cancelled, want none", role, c.UpdateRound)
+		}
+	}
+	if opened, inFlight := charged(rig.s); !opened.IsZero() || len(inFlight) != 0 {
+		t.Errorf("the blocked census charged an opening at %v, in flight %v, want nothing charged", opened, inFlight)
+	}
+	if asks := rig.asks(); len(asks) != 0 {
+		t.Errorf("the blocked census left %d asks, want none: %+v", len(asks), asks)
+	}
+
 	route.answered(podUpdateIssue, requestedRound)
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
-	}
-}
-
-// A controller request whose bind of a pause's unbound stops is still waiting at its bound opens
-// no round: the bind's cancelled wait is no answer, so the request answers 503 POD_UPDATE_BUSY as
-// any read past the bound does. The negative control is a request that goes on to open the round.
-func TestPodUpdateTheControllerAsksForIsBusyWhenItsPauseStopBindOutlivesItsBound(t *testing.T) {
-	t.Parallel()
-	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-	rig.stoppedInPod(claim.RoleImplementer, "")
-
-	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
-	conn, release, err := rig.s.supervisor.store.PG().Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take a connection to hold the stop rows: %v", err)
-	}
-	t.Cleanup(release)
-	t.Cleanup(conn.Release)
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the stop rows: %v", err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(ctx, `select id from project_pause_stops where issue = $1 for update`, podUpdateIssue); err != nil {
-		t.Fatalf("lock the stop rows: %v", err)
-	}
-
-	rig.s.podRoundRecordBound = 300 * time.Millisecond
-	answer, asked, err := rig.s.postRequestedPodUpdate(rig.ctx, podUpdateIssue)
-	var refused *api.PodUpdateRefused
-	if !errors.As(err, &refused) || refused.Refusal != api.PodUpdateBusy {
-		t.Fatalf("the request answered %+v asking %v with error %v, want POD_UPDATE_BUSY while its bind of the stops waits past its bound", answer, asked, err)
-	}
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatalf("release the stop rows: %v", err)
-	}
-	for _, role := range roles {
-		handled := make(chan struct{})
-		rig.sup.drained(rig.tokens[role], handled)
-		testwait.Receive(t, "the "+string(role)+"'s machine to handle the events posted before", handled)
-		if c := rig.claimOf(role); c.UpdateRound != "" {
-			t.Errorf("the %s records round %q after the busy request, want none", role, c.UpdateRound)
-		}
-	}
-	if asks := rig.asks(); len(asks) != 0 {
-		t.Errorf("the busy request left %d asks, want none: %+v", len(asks), asks)
 	}
 }
 

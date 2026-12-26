@@ -34,7 +34,7 @@ type CaseReceipt = {
 };
 type ReportEvidence = {
   mainCohort: Artifact;
-  holdingCohort: Artifact;
+  unansweredCohort: Artifact;
   combinedCohort: Artifact;
   reportOutput: Artifact;
   controlsOutput: Artifact;
@@ -75,7 +75,7 @@ function proofCase(arm: string, variant: string, order: number): ProofCase {
 }
 
 const GROUPS: Record<string, ProofCase[]> = {
-  "head-main-holding": [proofCase("head", "main", 0), proofCase("head", "holding", 6)],
+  "head-main-unanswered": [proofCase("head", "main", 0), proofCase("head", "unanswered", 6)],
   "head-records": [proofCase("head", "records", 1)],
   "head-gone": [proofCase("head", "gone", 2)],
   "head-fallback": [proofCase("head", "fallback", 3)],
@@ -87,7 +87,7 @@ const GROUPS: Record<string, ProofCase[]> = {
   "head-pause": [proofCase("head", "pause", 10)],
   "base-main": [proofCase("base", "main", 11)],
   "partial-main": [proofCase("partial", "main", 12)],
-  "holdgate-holding": [proofCase("holdgate", "holding", 13)],
+  "holdgate-unread": [proofCase("holdgate", "unread", 13)],
   "standing-records": [proofCase("standing", "records", 14)],
 };
 
@@ -246,7 +246,7 @@ export function validateCase(
         : entry.arm === "partial"
           ? ["setup-margin/SCHED-1", "setup-margin/SCHED-2", "P-answer-margin", "Q-both-barriers"]
           : entry.arm === "holdgate"
-            ? ["watch-before-bound/holding"]
+            ? ["watch-before-bound/unread"]
             : entry.arm === "standing"
               ? ["setup-margin/SCHED-40"]
               : [];
@@ -266,9 +266,9 @@ export function validateCase(
     }
     if (entry.arm === "holdgate") {
       check(
-        log.includes("FAIL hold-crossed/holding:"),
+        log.includes("FAIL hold-crossed/unread:"),
         "case-control",
-        "hold control did not reject crossing H"
+        "hold control did not reject crossing the unreadable-pod hold"
       );
     } else if (entry.arm === "standing") {
       check(
@@ -401,7 +401,7 @@ export function readReceipt(file: string): Receipt {
     const report = object(value.report, file, "report");
     receipt.report = {
       mainCohort: artifactSchema(report.mainCohort, file),
-      holdingCohort: artifactSchema(report.holdingCohort, file),
+      unansweredCohort: artifactSchema(report.unansweredCohort, file),
       combinedCohort: artifactSchema(report.combinedCohort, file),
       reportOutput: artifactSchema(report.reportOutput, file),
       controlsOutput: artifactSchema(report.controlsOutput, file),
@@ -598,20 +598,20 @@ function verifyGroup(
     if (finding) throw new ReceiptError(file, finding.kind, finding.message);
     cohorts.push(readCohort(artifacts.cohort, file, entry, definition));
   }
-  if (receipt.group !== "head-main-holding") {
+  if (receipt.group !== "head-main-unanswered") {
     if (receipt.report !== undefined)
-      throw new ReceiptError(file, "report-group", "only head-main-holding owns report evidence");
+      throw new ReceiptError(file, "report-group", "only head-main-unanswered owns report evidence");
     return;
   }
   const evidence = receipt.report;
   if (!evidence)
-    throw new ReceiptError(file, "report-missing", "main and H report evidence is required");
+    throw new ReceiptError(file, "report-missing", "main and U report evidence is required");
   const body = Object.fromEntries(
     Object.entries(evidence).map(([name, artifact]) => [name, retained(file, artifact)])
   );
   if (
     !isDeepStrictEqual(evidence.mainCohort, receipt.cases[0].artifacts.cohort) ||
-    !isDeepStrictEqual(evidence.holdingCohort, receipt.cases[1].artifacts.cohort)
+    !isDeepStrictEqual(evidence.unansweredCohort, receipt.cases[1].artifacts.cohort)
   )
     throw new ReceiptError(
       file,
@@ -619,19 +619,20 @@ function verifyGroup(
       "report must use the selected cases' cohorts"
     );
   try {
-    const [main, holding] = cohorts;
+    const [main, unanswered] = cohorts;
     const combined = {
       ...main,
-      claims: [...(main.claims as unknown[]), ...(holding.claims as unknown[])],
-      rounds: [...(main.rounds as unknown[]), ...(holding.rounds as unknown[])],
-      observedAt: holding.observedAt,
+      claims: [...(main.claims as unknown[]), ...(unanswered.claims as unknown[])],
+      rounds: [...(main.rounds as unknown[]), ...(unanswered.rounds as unknown[])],
+      snapshots: [...(main.snapshots as unknown[]), ...(unanswered.snapshots as unknown[])],
+      observedAt: unanswered.observedAt,
     };
     const captured = object(JSON.parse(body.combinedCohort), file, "combined cohort");
     if (!isDeepStrictEqual(captured, combined))
       throw new ReceiptError(
         file,
         "report-combination",
-        "combined cohort differs from main plus H"
+        "combined cohort differs from main plus U"
       );
     const report = evaluate(captured);
     if (report.verdict !== "pass") throw new ReceiptError(file, "report-verdict", report.reason);
@@ -749,10 +750,10 @@ export function writeReceipt(
       };
     }),
   };
-  if (group === "head-main-holding") {
+  if (group === "head-main-unanswered") {
     receipt.report = {
       mainCohort: receipt.cases[0].artifacts.cohort,
-      holdingCohort: receipt.cases[1].artifacts.cohort,
+      unansweredCohort: receipt.cases[1].artifacts.cohort,
       combinedCohort: artifact(join(directory, "cohort.json")),
       reportOutput: artifact(join(directory, "report.log")),
       controlsOutput: artifact(join(directory, "report-controls.log")),

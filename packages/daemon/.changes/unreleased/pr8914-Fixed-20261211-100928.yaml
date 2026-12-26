@@ -7,9 +7,9 @@ body: |-
   supervised per-issue goroutines, so a slow API server delays no other issue; while an issue's
   records are being finished the walk decides nothing of it, and the controller's request opens no
   round over it. `issues/pod-update` waits for that finish or replacement without holding the
-  walk's turn, and its reads under the turn of a project's pause's holds and of the pod's
-  repository share one 30-second bound with its waits: past it the request answers 503
-  POD_UPDATE_BUSY and has opened no round (daemon API entry pod-update-busy-past-bound). Only the
+  walk's turn. Its claim and repository reads and its waits share one 30-second bound:
+  past it the request answers 503 POD_UPDATE_BUSY and has opened no round
+  (daemon API entry 20261223151242, pod-update-busy-past-bound). Only the
   record of an issue's open round, while it stands, holds that round; a launch's record, a record
   of a round that is over, and a record the walk ends itself keep no round from opening or being
   decided at its bound. A finish after which no record it left standing holds its issue has the
@@ -33,8 +33,8 @@ body: |-
   and no record of its pod needs a read, the walk decides the issue before it hands the records of
   other targets on, and before the decision a finish reads each act of the round's pod records
   once and at most one record of another target. Active operations keep their durable records
-  protected from recovery through completion and round-end posts. Existing holds, pause clocks,
-  opening limits and runtime last-word checks remain in force. While a project release holds the
+  protected from recovery through completion and round-end posts. Existing holds, opening limits
+  and runtime last-word checks remain in force. While a project release holds the
   project, the scheduler asks, opens, decides and replaces nothing, and the release waits for a
   pass in flight and for each replacement and finish it started before it records anything; a
   controller request that meets the release's mark while it waits answers 409 PROJECT_RELEASED,

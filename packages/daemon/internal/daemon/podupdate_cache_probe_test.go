@@ -54,7 +54,7 @@ func coldRoundRig(t *testing.T, at time.Time, answered bool) (*podUpdateRig, *po
 
 func podlessCacheRig(t *testing.T) (*podUpdateRig, *podUpdateCacheRuntime) {
 	t.Helper()
-	held := podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, "", false)
+	held := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	answered := answeredThenSuspended(claim.RoleTester)
 	held.reasons, answered.reasons = roundBreakingDrift, roundBreakingDrift
 	rig := newPodUpdateRig(t, held, answered)
@@ -225,10 +225,6 @@ func TestPodUpdateACacheHoldDecidesNothingUntilItClears(t *testing.T) {
 	}
 }
 
-// TestPodUpdateADecisionComesWithinTwoMinutesOfTheCacheClearing drives each path in its slowest order
-// and wants the decision 20 s inside the two minutes: the slowest sum, a round that breaks its pod, is a
-// walk's 60 s, the controller's 30 s turn and the live check's 10 s bound, so a looser bound in a sum
-// takes the decision past the allowance.
 func TestPodUpdateADecisionComesWithinTwoMinutesOfTheCacheClearing(t *testing.T) {
 	t.Parallel()
 	const within = 2*time.Minute - 20*time.Second

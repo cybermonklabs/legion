@@ -33,6 +33,7 @@ Unknown input is omitted or marked unknown, never filled from an assumption.
 | `provenance.revision` | Exact source revision of the tested/running daemon. |
 | `claims` | Independently selected claim snapshots, including those whose enqueue never appears. |
 | `rounds` | Independently selected rounds, including those whose decision never appears. |
+| `snapshots` | Read-only fixture claim observations, including U C before its answer and all U claims after C settles while B stays unanswered. |
 | `slowSteps` | Completed slow-step intervals: `step`, `startedAt`, `endedAt`, numeric `seconds`, `sharedSweep: true` for a step that blocks the old shared sweep path. |
 
 Each `claims` element contains:
@@ -63,7 +64,7 @@ Each `claims` element contains:
   A claim with no publication to its expected topic and round counts as one publication gap, each further publication there as a duplicate, and each publication elsewhere or of another round as a wrong topic.
 
 The ask deadline is `max(openedAt, lastReady) + 2 minutes`.
-Once that deadline has passed, a missing known enqueue is a failure, including H's ready role while a different role remains suspended.
+Once that deadline has passed, a missing known enqueue is a failure, including U's ready C while B remains unanswered.
 A readiness at or after the effective bound is recorded as near-bound behavior, not given a fresh grace period.
 The report does not convert unknown eligibility into a pass.
 
@@ -98,22 +99,30 @@ Unknown bound, hold, clock, readiness, identity or provenance evidence makes the
 
 ## Captured fixture controls
 
-The [kind proof](pod-update-scheduling-kind.md) writes `cohort.json` for its main case and H.
-Its runner combines those captured cohorts, runs `report` on them, which must PASS, and runs the controls.
-The command refuses an input that is not marked `source: fixture`, lacks H's independently selected eligible ready role, or lacks a due unheld round with decision and later completion.
+The [kind proof](pod-update-scheduling-kind.md) writes `cohort.json` for its main case and unanswered-peer round U.
+Its runner combines those captured cohorts' claims, rounds and snapshots, runs `report` on them, which must PASS, and runs the controls.
+The command refuses an input that is not marked `source: fixture`, lacks U's independently selected eligible tester C, or lacks a due unheld round with decision and later completion.
+U C's selected snapshot must precede its answer; separate retained snapshots establish C's later answer and settled report and B's sole unanswered hold.
+The head fixture must make C ready at least four minutes before U's effective bound and record its answer and settled report at least two minutes before that bound.
+Those are fixture setup margins, not new report deadlines.
+Missing either margin makes the head setup invalid; controls retain the readiness margin and independent observations when an answer or report fails.
 It does not generate successful evidence to make its controls run.
 
 The expected output is:
 
 ```text
-ok missing-ask: H's independent ready snapshot remains; missing ask FAIL
+ok missing-ask: U C's pre-answer snapshot and later settlement remain; B stays unanswered; missing ask FAIL
 ok missing-decision: later completion remains; missing due decision FAIL
 ok delayed-completion: completion moved five minutes; timely decision PASS
 ok missing-input: missing eligibility/bound input INCONCLUSIVE; no pass
 pod update scheduling report controls: PASS
 ```
 
-The first control removes every enqueue and publication for H's eligible ready claim while keeping its snapshot and the other claim's suspension.
+The first control removes every enqueue and publication for U's eligible ready C while keeping its pre-answer snapshot, its later answer and settled report, and B's unanswered-hold evidence.
+C is the delayed tester of issue `SCHED-10`, and `replacementHeldByOtherClaim` identifies B.
+A hold on B is never an exemption from asking C.
+The later snapshots retain claim, session, pod and round identity, `answeredAt`, `lastTurnStart`, `activityAt`, `backgroundRunning` and state.
+The controls require C's answer after its selected snapshot, a settled report from C, a later settled but unanswered B snapshot, and the round's `onlyUnansweredHold` evidence.
 The second removes the due unheld round's decision while retaining completion.
 The third moves only completion five minutes later and requires the timely decision case to remain a pass.
 The fourth independently removes readiness and bound inputs and requires the affected cases to be inconclusive and the overall report not to pass.

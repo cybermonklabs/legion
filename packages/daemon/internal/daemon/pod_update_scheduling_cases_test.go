@@ -74,16 +74,14 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 	const q = "SCHED-2"
 	a, b, c := schedulingRoles.A, schedulingRoles.B, schedulingRoles.C
 	r := newSchedulingRig(t, true, map[string][]claim.Role{p: {a, b, c}, q: {a, b, c}})
-	all := []claim.Role{a, b, c}
 	for _, issue := range []string{p, q} {
-		for _, role := range all {
+		for _, role := range []claim.Role{a, b} {
 			token := r.token(issue, role)
 			if !r.ready(token, time.Now().Add(12*time.Minute)) {
 				t.Fatalf("setup: %s never ready", token)
 			}
 		}
 		r.assertPod(r.token(issue, a))
-		r.suspendBy(r.token(issue, c), supervise.SuspendedByReleased)
 		for _, role := range []claim.Role{a, b} {
 			r.tell(r.token(issue, role), schedulingPlan{Turn: "open"})
 		}
@@ -146,14 +144,14 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 	r.until(end, func() bool {
 		now := time.Now().UTC()
 		if !pResumed {
-			r.action(r.token(p, c), "resume")
+			r.startInPod(r.token(p, c))
 			pResumed = true
 		}
 		if !qResumed && !now.Before(qCheckpoint) {
 			if !schedulingEntered(pCall) {
-				r.fail("P-call-before-Q", "P's actual runtime call is not held; Q still resumes at its checkpoint")
+				r.fail("P-call-before-Q", "P's actual runtime call is not held; Q still launches at its checkpoint")
 			}
-			r.action(r.token(q, c), "resume")
+			r.startInPod(r.token(q, c))
 			qResumed = true
 		}
 		for _, item := range []struct {
@@ -166,7 +164,7 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 		}{{p, pr, po, pb, pResumed, &pEligible, &pc, &pDeadline}, {q, qr, qo, qb, qResumed, &qEligible, &qc, &qDeadline}} {
 			if item.resumed && !*item.eligible {
 				x := r.stored(r.token(item.issue, c))
-				if supervise.SaidReady(x.State) && x.Locator != nil && x.UpdateRound == item.round {
+				if r.readyInRound(x, item.round) {
 					*item.eligible = true
 					*item.row = r.selectClaim(x.Token, item.round, item.opened, item.bound)
 					*item.deadline = x.LastReady.Add(schedulingLimit)
@@ -174,7 +172,7 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 					if item.issue == p {
 						margin = 4 * time.Minute
 					}
-					r.require("setup-margin/"+item.issue, !x.LastReady.After(item.bound.Add(-margin)), "late C eligibility missed the required prebound setup margin")
+					r.require("setup-margin/"+item.issue, !x.LastReady.After(item.bound.Add(-margin)) && !now.After(item.bound.Add(-margin)), "late C eligibility missed the required prebound setup margin")
 					r.tell(r.token(item.issue, b), schedulingPlan{Answer: item.round, Report: true})
 					r.tell(x.Token, schedulingPlan{Turn: "open"})
 				}
@@ -182,14 +180,24 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 		}
 		if pEligible && !pEnded {
 			bc := r.stored(r.token(p, b))
-			if bc.State != supervise.StateWorking && claim.ReadSessionWork(bc.ActivityAt, bc.LastTurnStart, bc.ActivityBackground) == claim.WorkSettled && r.stored(r.token(p, c)).UpdateTaskedAt != nil {
-				r.tell(r.token(p, c), schedulingPlan{Answer: pr, Report: true})
+			cc := r.stored(r.token(p, c))
+			asked := cc.UpdateRound == pr && cc.UpdateTaskedAt != nil
+			if bc.State != supervise.StateWorking && claim.ReadSessionWork(bc.ActivityAt, bc.LastTurnStart, bc.ActivityBackground) == claim.WorkSettled &&
+				(asked || !now.Before(pDeadline)) {
+				plan := schedulingPlan{Report: true}
+				if asked {
+					plan.Answer = pr
+				}
+				r.tell(r.token(p, c), plan)
 				pEnded = true
 			}
 		}
 		if qEligible && !qEnded {
 			bc := r.stored(r.token(q, b))
-			if bc.State != supervise.StateWorking && claim.ReadSessionWork(bc.ActivityAt, bc.LastTurnStart, bc.ActivityBackground) == claim.WorkSettled && r.stored(r.token(q, c)).UpdateTaskedAt != nil {
+			cc := r.stored(r.token(q, c))
+			asked := cc.UpdateRound == qr && cc.UpdateTaskedAt != nil
+			if bc.State != supervise.StateWorking && claim.ReadSessionWork(bc.ActivityAt, bc.LastTurnStart, bc.ActivityBackground) == claim.WorkSettled &&
+				(asked || !now.Before(qDeadline)) {
 				r.tell(r.token(q, c), schedulingPlan{Report: true})
 				qEnded = true
 			}
@@ -271,10 +279,10 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 	pCall.letGo()
 	orphan.letGo()
 	if !pEligible {
-		r.fail("P-C-enqueue", "C never became ready and round-bearing; missing ask deadline")
+		r.fail("setup-margin/"+p, "C never became ready in the round's pod; control setup is invalid")
 	}
 	if !qEligible {
-		r.fail("Q-C-enqueue", "C never became ready and round-bearing; missing ask deadline")
+		r.fail("setup-margin/"+q, "C never became ready in the round's pod; control setup is invalid")
 	}
 	if !qDecisionChecked {
 		r.fail("Q-bound", "Q observation loop ended without its bound checkpoint")
@@ -300,16 +308,6 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 	r.finish()
 }
 
-// TestPodUpdateSchedulingRecordsLive is the standing-records case of c-records. The replacement
-// calls of two other issues' rounds fail, so their records stand, and each read of their acts
-// fails at once until Q's round is recorded open; from then each read waits until Q's effective
-// bound plus three minutes and fails, as reads of an API server that does not answer would. Q's A
-// and B answer, B with a turn held open as the main case's barrier until C is ready; Q's late role
-// C is resumed once a held read is in flight and stays Q's only unanswered hold. C's ask and Q's
-// decision must come on time, each finish of a standing issue's records must log its duration,
-// and neither standing issue may be decided while its record stands. The within-30s checks judge
-// the control built from the change before its finish of standing records left the walk's turn:
-// it must miss C's ask and Q's runtime call by at least 30 s.
 func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 	fixtureenv.Live(t)
 	const q, r1, r2 = "SCHED-40", "SCHED-41", "SCHED-42"
@@ -319,13 +317,15 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 	r := newSchedulingRig(t, true, seeds)
 	for issue, roles := range seeds {
 		for _, role := range roles {
+			if issue == q && role == c {
+				continue
+			}
 			if token := r.token(issue, role); !r.ready(token, time.Now().Add(12*time.Minute)) {
 				t.Fatalf("setup: %s never ready", token)
 			}
 		}
 	}
 	r.assertPod(r.token(q, a))
-	r.suspendBy(r.token(q, c), supervise.SuspendedByReleased)
 	r.rt.mu.Lock()
 	r.rt.failReplace = map[string]bool{r1: true, r2: true}
 	r.rt.failAct = map[string]bool{r1: true, r2: true}
@@ -392,24 +392,27 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 	}) {
 		t.Fatalf("setup: no read of a standing record's act was held by %s", qb.Add(-5*time.Minute).Format(time.RFC3339Nano))
 	}
-	r.action(cToken, "resume")
+	r.startInPod(cToken)
 	var cRow map[string]any
 	var cDeadline time.Time
 	cAskChecked, cLateChecked, qDecisionChecked, qLateChecked, cEnded := false, false, false, false, false
 	r.until(held.Add(2*time.Minute), func() bool {
 		now := time.Now().UTC()
 		if cRow == nil {
-			if x := r.stored(cToken); supervise.SaidReady(x.State) && x.Locator != nil && x.UpdateRound == qr && x.LastReady.After(holdStart) {
+			if x := r.stored(cToken); r.readyInRound(x, qr) && x.LastReady.After(holdStart) {
 				cRow = r.selectClaim(cToken, qr, qo, qb)
 				cDeadline = x.LastReady.Add(schedulingLimit)
-				r.require("setup-margin/"+q, !x.LastReady.After(qb.Add(-2*time.Minute)), "late C eligibility missed the required prebound setup margin")
+				r.require("setup-margin/"+q, !x.LastReady.After(qb.Add(-2*time.Minute)) && !now.After(qb.Add(-2*time.Minute)), "late C eligibility missed the required prebound setup margin")
 				r.tell(r.token(q, b), schedulingPlan{Answer: qr, Report: true})
 				r.tell(cToken, schedulingPlan{Turn: "open"})
 			}
 		}
 		if cRow != nil && !cEnded {
 			bc := r.stored(r.token(q, b))
-			if bc.State != supervise.StateWorking && claim.ReadSessionWork(bc.ActivityAt, bc.LastTurnStart, bc.ActivityBackground) == claim.WorkSettled && r.stored(cToken).UpdateTaskedAt != nil {
+			cc := r.stored(cToken)
+			asked := cc.UpdateRound == qr && cc.UpdateTaskedAt != nil
+			if bc.State != supervise.StateWorking && claim.ReadSessionWork(bc.ActivityAt, bc.LastTurnStart, bc.ActivityBackground) == claim.WorkSettled &&
+				(asked || !now.Before(cDeadline)) {
 				r.tell(cToken, schedulingPlan{Report: true})
 				cEnded = true
 			}
@@ -453,7 +456,7 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 		return false
 	})
 	if cRow == nil {
-		r.fail("slowrecovery-C-eligible", "C never became ready and round-bearing after the act reads began to wait")
+		r.fail("setup-margin/"+q, "C never became ready in the round's pod after the held act read; control setup is invalid")
 	}
 
 	for _, issue := range standing {
@@ -531,6 +534,16 @@ func (r *schedulingRig) replacementCalls(issue string) []schedulingCall {
 	return slices.DeleteFunc(r.calls(issue), func(call schedulingCall) bool {
 		return call.Method != "ReplacePod" && call.Method != "ReplaceIssuePod"
 	})
+}
+
+func (r *schedulingRig) recordLaunches(row map[string]any, since, through time.Time) {
+	launches := []map[string]any{}
+	for _, call := range r.rt.observations() {
+		if call.Issue == row["issue"] && (call.Method == "Spawn" || call.Method == "Resume") && !call.Started.Before(since) && !call.Started.After(through) {
+			launches = append(launches, map[string]any{"at": call.Started, "method": call.Method})
+		}
+	}
+	row["launches"] = launches
 }
 func (r *schedulingRig) checkUnanswered(line map[string]any, token claim.Token) {
 	rows, ok := line["unanswered"].([]any)

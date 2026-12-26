@@ -28,11 +28,11 @@ type resultCheckpointStore struct {
 	checkpoints int
 }
 
-func (s *resultCheckpointStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
+func (s *resultCheckpointStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error) {
 	s.checkpoints++
 	if s.full != nil {
 		if err := s.full(c, d); err != nil {
-			return err
+			return false, err
 		}
 	}
 	return s.memStore.PutClaimAndDelivery(ctx, c, d)
@@ -47,10 +47,10 @@ func (s *resultCheckpointStore) PutDelivery(ctx context.Context, token claim.Tok
 	return s.memStore.PutDelivery(ctx, token, d)
 }
 
-func (s *resultCheckpointStore) PutClaim(ctx context.Context, c Claim) error {
+func (s *resultCheckpointStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	if s.putClaim != nil {
 		if err := s.putClaim(c); err != nil {
-			return err
+			return false, err
 		}
 	}
 	return s.memStore.PutClaim(ctx, c)
@@ -208,7 +208,7 @@ func TestTerminalCheckpointOwedAndLostReplyRetryWithoutRemutation(t *testing.T) 
 				attempts++
 				if attempts == 1 {
 					if committed {
-						if err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
+						if _, err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -286,7 +286,7 @@ func TestTerminalReceiptFencesItsOriginalPublishedIdentity(t *testing.T) {
 			case "task-generation":
 				c.Pending.Generation++
 			}
-			if err := h.store.PutClaimAndDelivery(h.ctx, StoredClaim(c), *c.Pending); err != nil {
+			if _, err := h.store.PutClaimAndDelivery(h.ctx, StoredClaim(c), *c.Pending); err != nil {
 				t.Fatal(err)
 			}
 			h.advance(0)
@@ -322,7 +322,7 @@ func TestTerminalReceiptKeepsTheIdentityPublishedBeforeItsMutexWait(t *testing.T
 			case "session":
 				h.m.claim.Session = "ses_next"
 			}
-			if err := h.store.PutClaimAndDelivery(h.ctx, h.m.stored(), h.m.forStore(*h.m.claim.Pending)); err != nil {
+			if _, err := h.store.PutClaimAndDelivery(h.ctx, h.m.stored(), h.m.forStore(*h.m.claim.Pending)); err != nil {
 				t.Fatal(err)
 			}
 			h.m.publish()
@@ -366,7 +366,7 @@ func TestTerminalSixthProviderNoticeWaitsForCheckpointAndRunsOnce(t *testing.T) 
 	r.AgentInvoked, r.Error, r.HTTPStatus = true, "overloaded", 529
 	c := h.store.load(h.token)
 	c.ProviderErrorRun = 5
-	if err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
 		t.Fatal(err)
 	}
 	notices := 0
@@ -387,14 +387,14 @@ func TestTerminalSixthProviderNoticeWaitsForCheckpointAndRunsOnce(t *testing.T) 
 }
 
 func TestAskedEndsOwnDeferredResultAccountingWithoutRunningItsContinuation(t *testing.T) {
-	for _, action := range []string{"stop", "suspend", "close"} {
+	for _, action := range []string{"stop", "close"} {
 		for _, refusals := range []int{0, 2} {
 			t.Run(fmt.Sprintf("%s/refusals=%d", action, refusals), func(t *testing.T) {
 				h, s, r := resultRecoveryHarness(t)
 				if action == "close" {
 					c := h.store.load(h.token)
 					c.Tree, c.Issue, c.Role = "ROOT-1", "ROOT-1", claim.RoleArchitect
-					if err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
+					if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -412,14 +412,11 @@ func TestAskedEndsOwnDeferredResultAccountingWithoutRunningItsContinuation(t *te
 					h.advance(testProbe)
 				}
 				before := s.checkpoints
-				var ev Event = RequestStop{Claim: h.token, By: SuspendedByOperator, Asked: true}
-				if action == "suspend" {
-					ev = RequestSuspend{Claim: h.token, By: SuspendedByOperator, Asked: true}
-				}
+				var ev Event = RequestStop{Claim: h.token, By: AskedByOperator, Asked: true}
 				if action == "close" {
 					ev = RequestOperatorClose{Claim: h.token}
 				}
-				if err := h.handle(ev); err != nil && !errors.Is(err, ErrSuspendHeld) {
+				if err := h.handle(ev); err != nil {
 					t.Fatal(err)
 				}
 				if s.checkpoints != before+1 {
@@ -428,50 +425,9 @@ func TestAskedEndsOwnDeferredResultAccountingWithoutRunningItsContinuation(t *te
 				wantResultCheckpoint(t, h, r, false)
 				h.advance(testProbe)
 				h.wantPrompts(3)
-				if action == "suspend" {
-					h.wantState(StateSuspended)
-				} else {
-					h.wantState(StateRetired)
-				}
+				h.wantState(StateQueued)
 			})
 		}
-	}
-}
-
-func TestAskedSuspensionRetriesItsResultAccountingAcrossRefusalAndResume(t *testing.T) {
-	for _, refused := range []bool{false, true} {
-		t.Run(fmt.Sprintf("operator-write-refused=%t", refused), func(t *testing.T) {
-			h, s, r := resultRecoveryHarness(t)
-			h.must(r)
-			s.full = func(Claim, Delivery) error { return checkRefusal() }
-			h.advance(0)
-			s.full = func(Claim, Delivery) error {
-				if refused {
-					return checkRefusal()
-				}
-				return errBoom
-			}
-			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator, Asked: true}); err == nil {
-				t.Fatal("the operator checkpoint did not fail")
-			}
-			s.full = nil
-			h.advance(testProbe)
-			wantResultCheckpoint(t, h, r, false)
-			if !refused {
-				h.wantState(StateSuspended)
-			}
-			if !refused {
-				h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
-				h.connect()
-				h.register()
-				h.ready()
-			}
-			h.observe(runtime.Alive)
-			h.advance(testRPC)
-			if b := h.claim().Budgets; b.PromptRetires != 0 || b.PromptFailures > 1 {
-				t.Fatalf("resume spent an old silence budget: %+v", b)
-			}
-		})
 	}
 }
 
@@ -528,7 +484,7 @@ func TestLegacyTerminalReceiptUsesOnlyItsInMemorySendCursor(t *testing.T) {
 }
 
 func TestRejectedAskedEndsSuppressNoTerminalContinuation(t *testing.T) {
-	for _, action := range []string{"stop", "suspend", "close"} {
+	for _, action := range []string{"stop", "close"} {
 		t.Run(action, func(t *testing.T) {
 			h, s, r := resultRecoveryHarness(t)
 			r.AgentInvoked, r.Error, r.HTTPStatus = true, "invalid request", 400
@@ -536,10 +492,7 @@ func TestRejectedAskedEndsSuppressNoTerminalContinuation(t *testing.T) {
 			h.must(r)
 			h.advance(0)
 			before, calls := s.checkpoints, len(h.rt.Calls())
-			var ev Event = RequestStop{Claim: h.token, By: SuspendedByDaemon, Asked: true}
-			if action == "suspend" {
-				ev = RequestSuspend{Claim: h.token, By: SuspendSource("invalid"), Asked: true}
-			}
+			var ev Event = RequestStop{Claim: h.token, By: Asker("invalid"), Asked: true}
 			if action == "close" {
 				ev = RequestOperatorClose{Claim: h.token}
 			}
@@ -581,13 +534,14 @@ func TestDeletedOperatorTaskRepairsOnlyItsClaimAccountingAfterRepeatedRefusal(t 
 	s.full = nil
 	h.store.fail("RetireDelivery", checkRefusal())
 	s.read = func() (bool, error) { return false, errBoom }
-	if err := h.handle(RequestStop{Claim: h.token, By: SuspendedByOperator, Asked: true}); err == nil {
+	if err := h.handle(RequestEnd{Claim: h.token, ProjectRelease: true, Reason: "the operator releases the project"}); err == nil {
 		t.Fatal("the operator's terminal checkpoint was not refused")
 	}
 	h.store.fail("RetireDelivery", nil)
 	c := h.store.load(h.token)
-	c.State, c.Locator, c.Budgets.PromptFailures = StateRetired, nil, 2
-	if err := h.store.RetireDelivery(h.ctx, StoredClaim(c), id); err != nil {
+	c.State, c.Locator, c.Budgets.PromptFailures = StateQueued, nil, 2
+	h.store.leaveWorkflow(c.Issue)
+	if _, err := h.store.RetireDelivery(h.ctx, StoredClaim(c), id); err != nil {
 		t.Fatal(err)
 	}
 	s.read = nil
@@ -601,14 +555,14 @@ func TestDeletedOperatorTaskRepairsOnlyItsClaimAccountingAfterRepeatedRefusal(t 
 	}
 	h.advance(testProbe)
 	h.advance(2 * testProbe)
-	if c := h.store.load(h.token); c.Pending != nil || c.Budgets.PromptFailures != 0 || c.State != StateRetired {
+	if c := h.store.load(h.token); c.Pending != nil || c.Budgets.PromptFailures != 0 || c.State != StateQueued || !c.Over {
 		t.Fatalf("deleted task was recreated or lost its accounting: %+v", c)
 	}
 	if h.m.hasPromptResults() {
 		h.advance(testProbe)
 	}
 	if !h.m.Evict() {
-		t.Fatal("the repaired retired claim retained an unfinished accounting obligation")
+		t.Fatal("the repaired claim marked over retained an unfinished accounting obligation")
 	}
 }
 
@@ -645,7 +599,7 @@ func TestAnOwedCleanResultKeepsTheLaterTurnEndForItsContinuation(t *testing.T) {
 	h, s, r := resultRecoveryHarness(t)
 	c := h.store.load(h.token)
 	c.State = StateWorking
-	if err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
 		t.Fatal(err)
 	}
 	r.AgentInvoked, r.Error, r.Status = true, "", shimwire.PromptStatusCompleted
@@ -660,60 +614,6 @@ func TestAnOwedCleanResultKeepsTheLaterTurnEndForItsContinuation(t *testing.T) {
 	h.advance(testProbe)
 	if c := h.claim(); c.State != StateIdle || c.Pending != nil || c.ServingGeneration != 7 {
 		t.Fatalf("owed result lost the later turn end: %+v", c)
-	}
-}
-
-func TestAHeldAskedSuspensionKeepsItsDeadlineAcrossResultCheckpointRefusal(t *testing.T) {
-	for _, clean := range []bool{false, true} {
-		for _, failure := range []string{"none", "owed", "refused"} {
-			t.Run(fmt.Sprintf("clean=%t/checkpoint=%s", clean, failure), func(t *testing.T) {
-				h, s, r := resultRecoveryHarness(t)
-				h.m.mu.Lock()
-				h.m.claim.State = StateWorking
-				h.m.startTurn(r.DeliveryID)
-				h.m.publish()
-				c := h.m.stored()
-				h.m.mu.Unlock()
-				if err := h.store.PutClaim(h.ctx, c); err != nil {
-					t.Fatal(err)
-				}
-				if clean {
-					r.AgentInvoked, r.Error, r.Status = true, "", shimwire.PromptStatusCompleted
-				}
-				switch failure {
-				case "owed":
-					s.full = func(Claim, Delivery) error { return errBoom }
-				case "refused":
-					s.full = func(Claim, Delivery) error { return checkRefusal() }
-				}
-				h.must(r)
-				h.advance(0)
-				if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator, Asked: true}); !errors.Is(err, ErrSuspendHeld) {
-					t.Fatalf("working suspension returned %v, want the normal held suspension", err)
-				}
-				deadline := h.m.held.Deadline
-				before := len(h.calls("Suspend"))
-				h.advance(testStop - time.Nanosecond)
-				if len(h.calls("Suspend")) != before {
-					t.Fatal("the accepted suspension stopped the process before its deadline")
-				}
-				h.advance(time.Nanosecond)
-				if len(h.calls("Suspend")) != before+1 || (failure == "none" && h.claim().State != StateSuspended) {
-					t.Fatalf("accepted suspension at its deadline: state=%s stops=%d, want suspended and %d",
-						h.claim().State, len(h.calls("Suspend")), before+1)
-				}
-				if failure == "refused" && (h.m.held == nil || !h.m.held.Deadline.Equal(deadline) || h.m.held.By != SuspendedByOperator) {
-					t.Fatalf("checkpoint refusal lost the accepted suspension: %+v\n%s", h.m.held, h.logs.String())
-				}
-				s.full = nil
-				h.advance(testProbe)
-				h.wantState(StateSuspended)
-				if c := h.store.load(h.token); c.Budgets.PromptFailures != 0 || c.Pending == nil {
-					t.Fatalf("the suspension lost received accounting: %+v", c)
-				}
-				h.wantPrompts(3)
-			})
-		}
 	}
 }
 
@@ -741,7 +641,7 @@ func TestDeferredResultSettlementMakesRequestsWaitRatherThanAnswerThem(t *testin
 		}},
 		{name: "close", event: func(h *harness) Event {
 			return RequestTreeClose{Claim: h.token}
-		}, done: func(t *testing.T, h *harness) { h.wantState(StateRetired) }},
+		}, done: func(t *testing.T, h *harness) { h.wantState(StateQueued) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, s, r := resultRecoveryHarness(t)
@@ -773,7 +673,7 @@ func TestTerminalCheckpointReadsTheRawCommittedMarkBeforeMergingLiveSends(t *tes
 				attempts++
 				if attempts == 1 {
 					if committed {
-						if err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
+						if _, err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -795,14 +695,14 @@ func TestTerminalCheckpointReadsTheRawCommittedMarkBeforeMergingLiveSends(t *tes
 }
 
 func TestAcceptedAskedEndsSuppressPermanentProviderFailureAfterCheckpointRefusal(t *testing.T) {
-	for _, action := range []string{"stop", "suspend", "close"} {
+	for _, action := range []string{"stop", "close"} {
 		t.Run(action, func(t *testing.T) {
 			h, s, r := resultRecoveryHarness(t)
 			r.AgentInvoked, r.Error, r.HTTPStatus = true, "invalid request", 400
 			if action == "close" {
 				c := h.store.load(h.token)
 				c.Tree, c.Issue, c.Role = "ROOT-1", "ROOT-1", claim.RoleArchitect
-				if err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
+				if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -811,10 +711,7 @@ func TestAcceptedAskedEndsSuppressPermanentProviderFailureAfterCheckpointRefusal
 			h.advance(0)
 			h.advance(testProbe)
 			s.full = nil
-			var ev Event = RequestStop{Claim: h.token, By: SuspendedByOperator, Asked: true}
-			if action == "suspend" {
-				ev = RequestSuspend{Claim: h.token, By: SuspendedByOperator, Asked: true}
-			}
+			var ev Event = RequestStop{Claim: h.token, By: AskedByOperator, Asked: true}
 			if action == "close" {
 				ev = RequestOperatorClose{Claim: h.token}
 			}
@@ -824,11 +721,7 @@ func TestAcceptedAskedEndsSuppressPermanentProviderFailureAfterCheckpointRefusal
 			if c.ProviderErrorRun != 1 || c.FailureCause != "" || c.Pending == nil || c.Pending.ProviderErrorRetries != 0 {
 				t.Fatalf("accepted operator action lost accounting or ran permanent failure: %+v", c)
 			}
-			if action == "suspend" {
-				h.wantState(StateSuspended)
-			} else {
-				h.wantState(StateRetired)
-			}
+			h.wantState(StateQueued)
 			h.wantPrompts(3)
 		})
 	}
@@ -909,7 +802,7 @@ func TestAReplayInAnUnreadEpisodeCountsAResultWhoseOwnWriteWasRefused(t *testing
 					committedOnce := false
 					s.full = func(c Claim, d Delivery) error {
 						if !committedOnce {
-							if err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
+							if _, err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
 								t.Fatal(err)
 							}
 							committedOnce = true
@@ -972,7 +865,7 @@ func TestAnOrdinaryProviderResultResumesOnlyItsUnfinishedAccountingInAnUnreadEpi
 							return nil
 						}
 						if stage == "lost-reply" {
-							if err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
+							if _, err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
 								t.Fatal(err)
 							}
 						}
@@ -1031,25 +924,21 @@ func TestAnOrdinaryProviderResultResumesOnlyItsUnfinishedAccountingInAnUnreadEpi
 }
 
 func TestAFailedOperatorReleaseLeavesTheTerminalContinuationLive(t *testing.T) {
-	for _, action := range []string{"stop", "suspend", "close"} {
+	for _, action := range []string{"stop", "close"} {
 		t.Run(action, func(t *testing.T) {
 			h, _, r := resultRecoveryHarness(t)
 			if action == "close" {
 				c := h.store.load(h.token)
 				c.Tree, c.Issue, c.Role = "ROOT-1", "ROOT-1", claim.RoleArchitect
-				if err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
+				if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
 					t.Fatal(err)
 				}
 			}
 			r.AgentInvoked, r.Error, r.HTTPStatus = true, "invalid request", 400
 			h.must(r)
 			h.advance(0)
-			var ev Event = RequestStop{Claim: h.token, By: SuspendedByOperator, Asked: true}
+			var ev Event = RequestStop{Claim: h.token, By: AskedByOperator, Asked: true}
 			h.rt.FailRelease(errBoom)
-			if action == "suspend" {
-				ev = RequestSuspend{Claim: h.token, By: SuspendedByOperator, Asked: true}
-				h.rt.FailSuspend(errBoom)
-			}
 			if action == "close" {
 				ev = RequestOperatorClose{Claim: h.token}
 			}
@@ -1057,7 +946,6 @@ func TestAFailedOperatorReleaseLeavesTheTerminalContinuationLive(t *testing.T) {
 				t.Fatalf("operator %s returned %v, want its runtime failure", action, err)
 			}
 			h.rt.FailRelease(nil)
-			h.rt.FailSuspend(nil)
 			h.advance(testProbe)
 			if c := h.claim(); c.State != StateFailed || c.FailureCause != CauseProviderError {
 				t.Fatalf("failed %s suppressed the terminal error: state=%s cause=%s", action, c.State, c.FailureCause)
@@ -1081,7 +969,7 @@ func TestLegacyAmbiguousCheckpointSurvivesARefusedRepairWithoutRecounting(t *tes
 					switch attempts {
 					case 1:
 						if committed {
-							if err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
+							if _, err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
 								t.Fatal(err)
 							}
 						}
@@ -1113,7 +1001,7 @@ func TestATerminalAnsweredFailureNoticeRetriesWithoutANewObservation(t *testing.
 			h, _, r := resultRecoveryHarness(t)
 			c := h.store.load(h.token)
 			c.Pending.AnsweredFailures = 2
-			if err := h.store.PutClaimAndDelivery(h.ctx, StoredClaim(c), *c.Pending); err != nil {
+			if _, err := h.store.PutClaimAndDelivery(h.ctx, StoredClaim(c), *c.Pending); err != nil {
 				t.Fatal(err)
 			}
 			attempts, told := 0, 0
@@ -1283,7 +1171,7 @@ func TestAnObservationCannotPublishAnOwedResultCheckpointThroughItsAnswerNotice(
 	h, s, r := resultRecoveryHarness(t)
 	c := h.store.load(h.token)
 	c.Pending.AnsweredFailures = 2
-	if err := h.store.PutClaimAndDelivery(h.ctx, StoredClaim(c), *c.Pending); err != nil {
+	if _, err := h.store.PutClaimAndDelivery(h.ctx, StoredClaim(c), *c.Pending); err != nil {
 		t.Fatal(err)
 	}
 	notices := 0
@@ -1327,7 +1215,7 @@ func TestLegacyResultsReconcileTheCombinedCheckpointOfDistinctIssuedResults(t *t
 			s.full = func(c Claim, d Delivery) error {
 				attempts++
 				if attempts == 1 {
-					if err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
+					if _, err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
 						t.Fatal(err)
 					}
 					return errBoom
@@ -1380,7 +1268,7 @@ func TestALegacyCleanCheckpointKeepsItsConfirmationAtStoreTimestampPrecision(t *
 				t.Fatal("setup: the submitted confirmation has no sub-microsecond precision")
 			}
 			d.ConfirmedAt = d.ConfirmedAt.Truncate(time.Microsecond)
-			if err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
+			if _, err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
 				t.Fatal(err)
 			}
 			return errBoom
@@ -1410,7 +1298,7 @@ func TestABusyResultKeepsTheLaterTurnEndAcrossCheckpointReapplication(t *testing
 			h, s, r := resultRecoveryHarness(t)
 			c := h.store.load(h.token)
 			c.State = StateWorking
-			if err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
 				t.Fatal(err)
 			}
 			r.Outcome, r.Error = runtime.OutcomeAgentBusy, busyWords
@@ -1565,7 +1453,7 @@ func TestAnOrdinaryCleanLostReplyTransfersItsUntoldConfirmationOnce(t *testing.T
 	h, s, r := resultRecoveryHarness(t)
 	c := h.store.load(h.token)
 	c.State = StateWorking
-	if err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
 		t.Fatal(err)
 	}
 	h.advance(0)
@@ -1579,7 +1467,7 @@ func TestAnOrdinaryCleanLostReplyTransfersItsUntoldConfirmationOnce(t *testing.T
 		confirmed++
 	}
 	s.full = func(c Claim, d Delivery) error {
-		if err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
+		if _, err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
 			t.Fatal(err)
 		}
 		return errBoom
@@ -1621,7 +1509,7 @@ func TestAnOrdinarySixthProviderNoticeStaysToldAcrossUnreadTransfer(t *testing.T
 	h, s, r := resultRecoveryHarness(t)
 	c := h.store.load(h.token)
 	c.ProviderErrorRun = 5
-	if err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
 		t.Fatal(err)
 	}
 	h.advance(0)
@@ -1676,7 +1564,7 @@ func TestALegacyBusyResultNeedsItsOwnCommittedReadMarkCheckpoint(t *testing.T) {
 			} else {
 				c.Pending.DeliveredAt, c.Pending.MarkedBy = time.Time{}, ""
 			}
-			if err := h.store.PutClaimAndDelivery(h.ctx, StoredClaim(c), *c.Pending); err != nil {
+			if _, err := h.store.PutClaimAndDelivery(h.ctx, StoredClaim(c), *c.Pending); err != nil {
 				t.Fatal(err)
 			}
 			s := &resultCheckpointStore{memStore: h.store}
@@ -1718,7 +1606,7 @@ func TestARetainedPostTurnResendRetriesItsActualSendRecordingFailure(t *testing.
 			h, s, r := resultRecoveryHarness(t)
 			c := h.store.load(h.token)
 			c.State = StateWorking
-			if err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
 				t.Fatal(err)
 			}
 			r.Outcome, r.Error = runtime.OutcomeAgentBusy, busyWords
@@ -1754,7 +1642,7 @@ func TestARetainedPostTurnSendGuardDoesNotKeepTheResultUnfinished(t *testing.T) 
 	h, _, r := resultRecoveryHarness(t)
 	c := h.store.load(h.token)
 	c.State = StateWorking
-	if err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
 		t.Fatal(err)
 	}
 	r.Outcome, r.Error = runtime.OutcomeAgentBusy, busyWords
@@ -1838,7 +1726,7 @@ func TestAPromotedOrdinaryRepairKeepsItsUntoldConfirmationThroughALaterRefusal(t
 	h, s, r := resultRecoveryHarness(t)
 	c := h.store.load(h.token)
 	c.State = StateWorking
-	if err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
 		t.Fatal(err)
 	}
 	h.advance(0)
@@ -1871,6 +1759,11 @@ func TestAPromotedOrdinaryRepairKeepsItsUntoldConfirmationThroughALaterRefusal(t
 	}
 	h.store.fail("PutClaim", checkRefusal())
 	_ = h.handleQuiet(StreamTurnEnd{Claim: h.token})
+	reads := s.reads
+	h.advance(testProbe)
+	if s.reads <= reads || attempts < 2 {
+		t.Fatalf("setup: promoted repair was not actually refused and reread: attempts=%d reads=%d->%d", attempts, reads, s.reads)
+	}
 	h.store.fail("PutClaim", nil)
 	s.full = nil
 	h.advance(testProbe)

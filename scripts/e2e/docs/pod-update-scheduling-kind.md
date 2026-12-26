@@ -27,7 +27,7 @@ No case, assertion or wall-clock window changes with selection.
 
 ```sh
 bash scripts/e2e/pod-update-scheduling-kind.sh --list-groups
-LEGION_E2E_IMAGE=<worker-image>@sha256:<digest> bash scripts/e2e/pod-update-scheduling-kind.sh --group head-main-holding
+LEGION_E2E_IMAGE=<worker-image>@sha256:<digest> bash scripts/e2e/pod-update-scheduling-kind.sh --group head-main-unanswered
 bash scripts/e2e/pod-update-scheduling-kind.sh --build-only
 bash scripts/e2e/pod-update-scheduling-kind.sh --group partial-main --build-only
 bash scripts/e2e/pod-update-scheduling-kind.sh --verify-receipts <full-tested-SHA> <receipt.json>...
@@ -35,7 +35,7 @@ bash scripts/e2e/pod-update-scheduling-kind.sh --verify-receipts <full-tested-SH
 
 | Group | Cases, in group order |
 | --- | --- |
-| `head-main-holding` | `head-main`, `head-holding`, then their combined report and all four report controls |
+| `head-main-unanswered` | `head-main`, `head-unanswered`, then their combined report and all four report controls |
 | `head-records` | `head-records` |
 | `head-gone` | `head-gone` |
 | `head-fallback` | `head-fallback` |
@@ -47,7 +47,7 @@ bash scripts/e2e/pod-update-scheduling-kind.sh --verify-receipts <full-tested-SH
 | `head-pause` | `head-pause` |
 | `base-main` | `base-main` |
 | `partial-main` | `partial-main` |
-| `holdgate-holding` | `holdgate-holding` |
+| `holdgate-unread` | `holdgate-unread` |
 | `standing-records` | `standing-records` |
 
 The [receipt command](pod-update-scheduling-receipts.md) owns the group-to-case inventory, selector parsing, case validator and receipt verification.
@@ -71,9 +71,9 @@ Each schema-one receipt records its group, full tested SHA, pinned base and stan
 Each case records its test, arm revision, driver and arm image digests, executable SHA-256, original driver exit status, and relative paths plus SHA-256 hashes for its driver log, status file, executable-hash file, daemon log, pod log and cohort.
 Every cohort also records the arm and variant observed from the driver's environment, its source revision, its environment image and the loaded `provenance.configuration.runtime.kubernetes.image`.
 Both worker-image references must be digest-pinned to the case's arm image.
-The receipt writer parses and validates these fields for every selected case, not only the main and H report inputs.
+The receipt writer parses and validates these fields for every selected case, not only the main and U report inputs.
 The receipt also binds every selected image's revision, digest and captured version file.
-`head-main-holding` additionally binds both captured cohorts, their combined cohort, the report output and all four controls' output.
+`head-main-unanswered` additionally binds both captured cohorts, their combined cohort, the report output and all four controls' output.
 The receipt stores no trusted pass flag.
 
 `--verify-receipts` is offline and needs only Bash and Bun; it reads the supplied full Git commit SHA without querying a registry or service.
@@ -91,7 +91,9 @@ Run it on an amd64 Linux VM with a privileged Docker daemon, as [Running end-to-
 A GKE build or grade worker cannot run this proof: those workers reject privileged containers.
 Do not run kind, Docker, the driver builds or the proof in a shared issue pod.
 `LEGION_E2E_IMAGE` names, by digest, the worker image built from the tested commit.
-Where it is unset, the script resolves the checkout's worker image by digest, from its `test-<full commit SHA>` tag or else its `sha-<12 hex of HEAD>` tag (`lib/kind-sandbox.sh`), and fails naming the commit if neither resolves; dispatch `worker-image-build.yaml` on a ref at that commit to publish it.
+Where it is unset, the script resolves the checkout's worker image by digest, from its `test-<full commit SHA>` tag or else its `sha-<12 hex of HEAD>` tag (`lib/kind-sandbox.sh`), and fails naming the commit if neither resolves.
+To publish a missing test image, run `gh workflow run release.yaml --repo cybermonklabs/legion --ref <branch>` on a non-main branch pinned to that commit.
+Its successful run triggers the test-image publisher; this route also builds the Envoy and loadtest images.
 The image's own `legion version` is checked against that head before the builds, and its output is retained as `worker-image-version.txt`.
 An older compatible image or a merge-ref image is not accepted.
 Each arm's daemon launches its pods on the worker image of its own revision, since a launcher speaks the daemon it was built with: the head and holdgate arms on the head's image, the base and partial controls on `b7563a82`'s, and the standing control on `9b6ba5cb`'s.
@@ -145,7 +147,7 @@ The split-pod fixture seeds only the temporary in-flight claim/process identity 
 Both source pods are real, independently read from Kubernetes.
 The wrapper delegates physical drift and process reads before translating the process identity to the in-flight claim.
 It manufactures no successful read and does not replace the split decision.
-The test checks that no suspension, pause, unanswered claim, turn, background report or unreadable pod masks that hold.
+The test checks that no pause, unanswered claim, turn, background report or unreadable pod masks that hold.
 After the fixture settles the locator back to one real pod, ordinary daemon startup scheduling must decide the round.
 
 The test database uses the existing `recordOutboxWrites` trigger, with a capture timestamp, to retain committed asks after normal outbox deletion.
@@ -154,7 +156,7 @@ No production history table, service or audit hook is added.
 
 ## Main timing case
 
-P and Q each have ready A and B and idle-release-suspended C.
+P and Q each have ready A and B and queued C whose launch the fixture delays through a supported launch path.
 Grace is ten minutes and the orphan sweep uses its production one-minute interval.
 The walk opens breaking-drift rounds and asks A and B.
 Both answer; A ends and reports settled while B keeps its turn open as the setup barrier.
@@ -163,9 +165,11 @@ The driver lists every publication of the claim's ask rows, whatever its topic, 
 It knows a publication of an ask row by its key, which names the row's id, alone as the control trees' daemons write it or followed by that row's own `created_at` as the head's daemon writes it.
 
 The runtime's next orphan reconciliation then blocks for at least twenty minutes.
-P's C resumes into the round's actual pod and must become ready and round-bearing at least four minutes before the effective bound.
+P's C launches into the round's actual pod and must become ready at least four minutes before the effective bound.
 Only after that does P's B end its turn and report settled.
 C must receive its ask within two minutes of `max(openedAt, LastReady)`.
+The fixture selects C from its independent ready-session snapshot before inspecting membership or ask events.
+The head must record C in the round; archived controls must not wait for missing membership, asks or accepted answers.
 Only after delivery and B's settled report may C answer, end its turn and report settled, at least two minutes before the bound.
 The driver verifies that no hold remains from the claims themselves.
 P's decision must come after C's stored answer and settled report, and before its bound.
@@ -178,9 +182,9 @@ Where it is, P's round is decided again after its bound, so its report row names
 The driver requires the in-flight replacement record to remain standing and exactly one runtime call while the barrier stands.
 `ReadAct` is not blocked or hidden, so recovery that incorrectly forgets an active operation is detected.
 
-Q's C resumes at an independent wall-clock checkpoint even when P never reaches its call on the base.
+Q's C launches at an independent wall-clock checkpoint even when P never reaches its call on the base.
 On the fixed checkout P's actual call must already be held.
-Q's C must be ready and round-bearing at least two minutes before its bound.
+Q's C must be ready at least two minutes before its bound, and the head must record it in the round.
 Then B ends and reports; C receives its ask, ends its turn and reports settled but never answers.
 The driver reads the claims to establish C's missing answer as the sole remaining hold.
 No decision may precede Q's bound.
@@ -200,8 +204,9 @@ P's separately logged operation duration must span Q's bound plus two minutes.
 The replacement calls of two other issues' rounds fail before they reach the cluster, so each round's record stands, and each read of whether their act was made fails at once.
 Once Q's round is recorded open, each such read waits until Q's effective bound plus three minutes and then fails, as reads of an API server that does not answer would.
 The wrapper holds reads of those two issues only and never takes the runtime's pod turn.
-Q's A and B are asked and answer; B holds its turn open, as in the main case, so the round cannot end while the released C has no process.
-Q's C resumes once the wrapper records a held read in flight, must be ready and round-bearing at least two minutes before Q's bound, and then B ends its turn; C ends its turn and reports settled without answering, so it is Q's only hold.
+Q's A and B are asked and answer; B holds its turn open, as in the main case, so the round cannot end while queued C has no ready session.
+Q's C launches once the wrapper records a held read in flight, must be ready at least two minutes before Q's bound, and then B ends its turn; C ends its turn and reports settled without answering, so it is Q's only hold.
+The fixture selects C independently before reading membership or asks, requires membership on the head, and does not wait for missing membership or asks in archived controls.
 
 Each of Q's asks must come within two minutes of `max(openedAt, LastReady)`, and Q's decision within two minutes of its bound, judged as in the main case.
 Neither standing issue may be decided in any round, nor get a runtime replacement call, after the failed call that left its record standing, since every read of its act fails and that record stands to the end of the case.
@@ -215,15 +220,15 @@ The script removes its fixture namespace's Sandboxes and claims between cases.
 
 | Case | Required observation |
 | --- | --- |
-| `holding` (H) | The ready claim is selected from its snapshot while a different claim remains operator-suspended; its ask is timely, and no decision or replacement crosses the suspension through bound plus two minutes; authorized resume clears it and the existing round is decided within two minutes. |
-| `pause` | An actual project pause crosses the original bound without replacement; the running effective bound moves; the pause owes held launches to B and C alone, and each comes back ready after the resume; their written paced let-out provides the let-out evidence; the final effective bound, not the original bound or resume time, sets the decision deadline. |
-| `noprocess` | Both role processes are stopped through daemon-source suspension while the actual pod remains readable; the wrapper exposes read-by-issue but no replacement-by-issue; no decision crosses the no-process hold; restoring a usable recorded wait on that real pod clears the hold without new grace. |
+| `unanswered` (U) | A answers and settles, B settles without answering, then delayed queued C becomes ready at least four minutes before the bound; C's pre-answer snapshot stays selected, its ask is timely despite B's missing answer, and C answers and settles at least two minutes before the bound; B is then the sole pre-bound hold, and the decision is due within two minutes of the effective bound. |
+| `pause` | A project pause starts with more than two minutes of grace remaining and crosses bound plus two minutes without a decision or replacement; an independently observed active turn prevents pre-bound completion; after overdue resume, isolated from launch decisions, the scheduler rereads claims and holds and decides within two minutes without changing the original opening or bound. |
+| `noprocess` | Supported lifecycle actions remove both usable recorded process paths while the actual pod stays readable; the wrapper exposes read-by-issue but no replacement-by-issue; no decision crosses the no-process hold; restoring a usable recorded wait on that real pod clears the hold without new grace. |
 | `fallback` | The separate runtime variant exposes valid issue-level replacement; an answered, settled round with no process must decide and actually replace by issue rather than invent a hold. |
 | `split` | Two in-flight claim pod records refer to independently readable real pods, with no other hold; the watch starts before the bound, and the split holds from then past bound plus two minutes; settling to one pod permits the real scheduling decision within two minutes. |
 | `unread` | The wrapper fails a real pod's read while every other input is valid; no decision or replacement crosses it past bound plus two minutes; restoring the read gives the decision two minutes, not a fresh grace. |
 | `gone` | The real runtime confirms the fixture pod is gone; the existing round ends without a replacement call. |
 | `restart` | Committed asks remain queued while publication is blocked; daemon restart retains the stored round and row IDs; two scheduling opportunities insert no duplicate; release publishes once on the correct role topic. |
-| `nearbound` | C resumes during the final minute and must become ready in the round's pod in that minute, before the bound (`nearbound-C-ready`); the driver prints readiness and the original effective bound and requires the bound decision without extending grace. |
+| `nearbound` | Delayed queued C launches during the final minute and must become ready in the round's pod in that minute, before the bound (`nearbound-C-ready`); the driver prints readiness and the effective bound and requires the bound decision without extending grace. |
 
 Before an intentional daemon stop in the restart and split cases, each live agent acknowledges an explicit quiet plan after finishing its earlier HTTP posts.
 Only then does the fixture stop the daemon; after boot serves again, it releases that plan.
@@ -238,12 +243,41 @@ That restores the usable recorded path the scheduler already supports.
 It avoids changing the existing launch hook: an ordinary launch with no process after the bound could itself replace the pod before the scheduler observes a restored process.
 The physical pod read and subsequent replacement remain real.
 
-The no-process case turns the idle release off (`idle_minutes: 0`).
-Both of its roles stay suspended with no process past the ten-minute idle period, and the release would otherwise delete the pod the case holds readable, ending the round as a gone pod.
+In U, A and B receive their asks when the round opens.
+A answers and reports settled; B reports settled without answering.
+C's independent ready-session snapshot is captured before its membership or ask is inspected.
+After C's timely ask, answer and settled report, the fixture snapshots all claims to establish B's missing answer as the sole hold.
+On the head, C must be ready at least four minutes before U's effective bound, and its answer and settled report must arrive at least two minutes before that bound.
+A fixture that misses either margin is invalid setup, not a product failure.
+Controls retain the readiness margin and independent observations even when the required answer or report fails.
+The report retains both moments: C's later answer cannot erase its earlier ask eligibility, and B's hold never excuses C's missing ask.
 
-The pause case requires the pause's `launch_owed` lines to name B and C alone, each of them ready again after the resume, and A, owed no launch, stopped; the resume lets the two launches out one a minute, and the second, let out after the hold ends, carries the pause clock past the hold's end.
-How its setup makes B and C each owe a launch is the fixture's (`schedulingPauseCase` in `pod_update_scheduling_holds_test.go`), and so is how a fixture suspension waits out a turn its claim is in (`suspendBy`).
-A let-out is written apart from its launch, so the case reads the final effective bound only once two reads agree on the latest let-out.
+The pause case follows the daemon's effective bound (`opened + grace` on pinned `main`), not a separate pause-clock formula.
+Pause while more than two minutes remain before that bound and maintain the pause past bound plus two minutes.
+Record the original opening, effective bound, pause time and resume time independently.
+No replacement decision or replacement may cross the pause.
+
+Keep an independently observed real claim in an active turn in the round's pod across pause and resume, through the scheduler decision or its deadline.
+The claim must not be failed, passed over, awaiting a pod or already settled.
+Capture its session, pod, turn and round-opening evidence before pause and after resume, and verify that its turn remains active through that observation window.
+The active turn prevents completion before the bound but must no longer hold replacement once the round is correctly overdue.
+
+Isolate post-resume launches before they enter a machine decision, through the scheduler decision or its deadline.
+That fixture barrier must hold no machine mutex, walk turn or registered replacement operation and must create no replacement hold.
+Resume while overdue and require the changed scheduling path to reread current claims and holds.
+Once pause is the last applicable hold to clear, require the scheduler's replacement decision within two minutes.
+Record that decision's origin and effective bound beside the independent active-turn observation.
+A launch-path replacement, runtime call or completion alone cannot satisfy the assertion.
+Release fixture barriers after observing the decision or deadline, on either outcome.
+
+Keep the original opening and effective bound.
+The recorded pre-pause remaining grace must exceed the two-minute post-resume observation window.
+This active-turn setup prevents a restarted or pause-extended grace from passing by early completion: the claim would still hold a round that was not yet overdue.
+Reject changed opening or bound evidence and a missing scheduler decision by the deadline.
+The unreadable-pod gate-bypass control remains separate.
+Stopped roles need not run before that overdue decision.
+A breaking-drift replacement after resume can discard unpublished work on a pod-owned disk; kept volumes and ordinary-drift workspace rules retain their existing behavior.
+This is a source-level consequence, not a reproduced loss or a work-preservation guarantee.
 
 ## Driver controls
 
@@ -256,15 +290,18 @@ The cases run head-main and head-records first, then the other head cases shorte
 - `head`: the checkout's working source.
 
 - `base`: an archive of exactly `b7563a8277b6f7c0f422231635dc920d5f053ce0`, overlaid with only the current fixture and its three nil-default boot seams, not a scheduler fix.
-  One call of the copied fixture is adapted to the base's older signature: its pause-hold read to `PausePodHoldsSince`, which still takes a reviewer floor-wait list, passed `nil`.
+  Revision-specific adapters change only fixture setup and compile-time interfaces needed for the supported delayed launch; the archived daemon's production scheduling remains unchanged.
+  All archived arms adapt the fixture's supported process-end operation to the archived stop request and retired state, disable archived idle pod release, and use their older claim-write and workspace-reader signatures.
+  Runtime wrapper methods keep the archived interface signatures and delegate to that arm's real runtime.
 
 - `partial`: the same exact base, with unchanged `reconcilePodUpdates` moved to its own loop but replacement calls still inline.
 
-- `holdgate`: a scratch copy of the checkout with the preserved suspension gates bypassed at the bound in both `completePodUpdate` and the fresh `replacePodForRound` check.
-  The mutant carries the real pod's process through to the attempted replacement, while leaving the runtime's final hold check intact.
+- `holdgate`: a scratch copy of the checkout with the unreadable-pod decision gate bypassed at the new scheduling entry point.
+  The mutant keeps the real unread observation, valid process and other hold inputs, and downstream replacement checks intact.
 
 - `standing`: an archive of exactly `9b6ba5cb924b896dee803de008261bf209a4629a`, this change before its finish of standing records left the walk's turn, overlaid with only the current fixture.
-  It needs no seam, and one call of its copied live fixture is adapted to its older signature: the App token stand-in to `ReadToken`, which still takes a repository list there.
+  Its revision-specific adapters likewise change fixture setup and compile-time interfaces only, never the archived production scheduling.
+  The copied App token stand-in uses the archived `ReadToken` signature with its repository list and forwards that list to `outboxTokens.ReadToken`.
 
 Every control is judged on the times it reached: a committed ask row, a runtime replacement call or a decision line against its deadline.
 A log line an old build does not write fails no control on its own.
@@ -279,17 +316,19 @@ The validator reads all committed rows, without relying on production enqueue lo
 Base and partial must each establish `ok setup-margin/SCHED-1` and `ok setup-margin/SCHED-2`.
 Partial must also establish `ok P-answer-margin` and `ok Q-both-barriers`, and must not print `FAIL P-call-before-Q:` at Q's earlier resume checkpoint.
 `P-call-before-Q` has no positive line, and a later passing Q barrier cannot repair that failed precondition.
-Holdgate must establish `ok watch-before-bound/holding`; a failed or missing watch window cannot qualify its hold-crossing failure.
+Holdgate must establish `ok watch-before-bound/unread`; a failed or missing watch window cannot qualify its hold-crossing failure.
 Standing must establish `ok setup-margin/SCHED-40`.
 An explicit failure of any setup key required by that arm rejects the control even if it also prints the positive line.
 Base's expected `P-call-before-Q` and `Q-both-barriers` failures remain allowed, as do old controls' `Q-sole-unanswered` and absent-instrumentation failures.
-The H mutant must fail at `hold-crossed/holding`, not at setup or a timeout.
+The unreadable-pod mutant must fail at `hold-crossed/unread`, not at setup or a timeout.
 The runtime's final replacement checks remain real in that mutant.
 The standing control holds every walk and ask pass in a held read, so it must miss C's ask deadline and Q's decision deadline by more than 30 seconds each (`within-30s/ask/…-sched-40-tester`, `within-30s/call/SCHED-40`).
 Every mutation refuses a missing or ambiguous anchor and touches scratch copies only.
+A control that fails to build, boot or meet its setup margins is invalid and never counts as the expected behavioral failure.
 Existing tests are not changed or weakened.
 
-The script runs `report` on the captured main and H cohorts, where it must PASS, and then the report's four controls on the same cohort, not on invented successful asks.
+The script runs `report` on the captured main and U cohorts, where it must PASS, and then the report's four controls on the same cohort, not on invented successful asks.
+It concatenates both cohorts' claims, rounds and snapshots, preserving U's pre-answer C evidence and its later C-settled/B-unanswered evidence.
 See [pod-update-scheduling-report.ts](pod-update-scheduling-report.md).
 
 ## Structured production log contract

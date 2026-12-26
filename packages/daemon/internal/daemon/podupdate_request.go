@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -45,7 +44,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		}()
 		if err != nil && waiting.Err() != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
 			return s.refuseBusyPodUpdate(ctx, issue, bound,
-				"a read the decision of the request for %[2]s makes under the walk's turn, of the pod's repository or of a project's pause's holds, did not answer until %[1]s: the request holds the turn while it lives and at most %[3]s, all told, and gave it back. Nothing was opened; ask again in %[4]s")
+				"a read the decision of the request for %[2]s makes under the walk's turn, of the project's claims or of the pod's repository, did not answer until %[1]s: the request holds the turn while it lives and at most %[3]s, all told, and gave it back. Nothing was opened; ask again in %[4]s")
 		}
 		var inFlight podOperationInFlight
 		if !errors.As(err, &inFlight) {
@@ -80,7 +79,7 @@ func (s *supervision) decideRequestedPodUpdate(ctx, waits context.Context, issue
 	if s.plan.release.held() {
 		return refusePodUpdate(api.PodUpdateReleased, "the pod update of %s refused: %s", issue, api.ProjectReleaseHeldSentence)
 	}
-	claims, err := s.supervisor.LiveClaims(ctx)
+	claims, err := s.supervisor.LiveClaims(waits)
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 	}
@@ -88,7 +87,7 @@ func (s *supervision) decideRequestedPodUpdate(ctx, waits context.Context, issue
 	group := byIssue[issue]
 	if len(group) == 0 {
 		return refusePodUpdate(api.PodUpdateNoClaim,
-			"this daemon supervises no claim of %s that has not retired, so it runs no pod of that issue", issue)
+			"this daemon supervises no claim of %s that is not over, so it runs no pod of that issue", issue)
 	}
 	now := s.plan.clock.Now()
 	sweep := s.readPodUpdateSweep(now, byIssue)
@@ -104,17 +103,6 @@ func (s *supervision) decideRequestedPodUpdate(ctx, waits context.Context, issue
 	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {
 		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
 	}
-	holds, err := s.podPauseHolds(waits, issue, group, now)
-	if err != nil {
-		return api.PodUpdateResponse{}, nil, fmt.Errorf("read whether a project's pause holds the pod of %s: %w", issue, err)
-	}
-	if pod == "" && open == "" && holds[issue].holds.unused() {
-		if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
-			if current, read := reader.IssuePod(issue); read {
-				pod = current
-			}
-		}
-	}
 	switch {
 	case split:
 		return refusePodUpdate(api.PodUpdatePodChanging,
@@ -128,7 +116,7 @@ func (s *supervision) decideRequestedPodUpdate(ctx, waits context.Context, issue
 	}
 	if pod == "" {
 		return refusePodUpdate(api.PodUpdateNoPod,
-			"no claim of %s records a process in a pod: each one is suspended or between launches, or runs in no pod at all. Nothing was opened; ask again once a claim of the issue runs in its pod", issue)
+			"no claim of %s records a process in a pod: each one is between launches or runs in no pod at all. Nothing was opened; ask again once a claim of the issue runs in its pod", issue)
 	}
 	told := s.noticeGroup(group)
 	round := supervise.PodRound(pod)
@@ -148,11 +136,11 @@ func (s *supervision) decideRequestedPodUpdate(ctx, waits context.Context, issue
 	if err := waits.Err(); err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("the reads before the opening of %s's round: %w", issue, err)
 	}
-	clock := s.roundClockAt(now, holds[issue])
+	clock := s.roundClockAt(now)
 	step := s.openPodUpdateUnderLimits(context.WithoutCancel(ctx), &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
-			"a project's pause holds pod %s of %s, which a claim of the issue records, and the hold is still needed: a pause began after the request read the project as running, or more than a launch that waits for this pod's round still needs the pod, such as a claim with a process in it. Nothing was opened. Ask again at a later wake: the hold ends once a role of the pod is ready, and a round over a held pod that nothing needs, or only such launches, replaces it only after the launcher reads every visible jj commit and every Git ref outside jj's own on its disk and finds nothing that origin lacks", pod, issue)
+			"the project was paused after the request read it as running, and no update round opens while the project is paused. Nothing was opened. Ask again after the project's resume")
 	}
 	if step.held != "" {
 		return refusePodUpdate(api.PodUpdateLimited, "%s", podUpdateLimitHolds(issue, step.held, step.heldSet))
@@ -229,7 +217,7 @@ func (s *supervision) podRoundRecorded(ctx context.Context, issue, round string)
 		return false, fmt.Errorf("read the claims of %s for the record of round %s: %w", issue, round, err)
 	}
 	return slices.ContainsFunc(claims, func(c supervise.Claim) bool {
-		return c.Issue == issue && c.State != supervise.StateRetired && memberOf(c, round)
+		return c.Issue == issue && memberOf(c, round)
 	}), nil
 }
 

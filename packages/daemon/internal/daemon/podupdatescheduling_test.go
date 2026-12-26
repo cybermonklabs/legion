@@ -31,7 +31,7 @@ func TestPodUpdateActiveReplacementKeepsItsRecordAndAsksLateClaim(t *testing.T) 
 		if _, opening := event.(supervise.PodUpdateOpen); opening {
 			opens.Add(1)
 		}
-	}}, readyWorker(claim.RoleImplementer), suspendedRole(claim.RoleTester, supervise.SuspendedByReleased))
+	}}, readyWorker(claim.RoleImplementer), queuedRole(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
@@ -163,10 +163,6 @@ func (r *podUpdateRig) walkHeld(hold func(during func()), what string) (free fun
 	return free, done
 }
 
-// TestPodUpdateARoleStartedInTheRoundsPodIsAskedWithinTwoMinutes starts the passes in their slowest
-// order, the role ready just after an ask pass, and wants the ask written 20 s inside the two
-// minutes, the passes' own time: a walk that holds the round joins the role, so the ask pass after
-// it asks at 60 s, where a walk that joins nobody leaves the join to that ask pass and the ask to 120 s.
 func TestPodUpdateARoleStartedInTheRoundsPodIsAskedWithinTwoMinutes(t *testing.T) {
 	t.Parallel()
 	implementer, tester, reviewer := claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer
@@ -305,21 +301,22 @@ func TestPodUpdateAJoinNeverReopensAnEndedRound(t *testing.T) {
 
 func TestPodUpdateDecisionLogFollowsFreshHoldsAndPrecedesWorkspaceRead(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RoleTester, supervise.SuspendedByOperator))
+	pause := &orderPause{}
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: pause.Paused}, readyWorker(claim.RoleImplementer), queuedRole(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	rig.clock.advance(podUpdateGrace + time.Minute)
+	pause.id.Store(1)
 	replace := podReplacement{issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod, reasons: recordedReasons(podUpdateDrift)}
 	rig.s.makePodReplacement(rig.ctx, replace)
 	const decided = "supervise: pod update replacement decided"
 	if lines := loggedLines(t, rig.logs.String(), decided); len(lines) != 0 || rig.workspaceReads() != 0 {
-		t.Fatalf("a fresh holding suspension produced a decision or workspace read: %v", lines)
+		t.Fatalf("a fresh project pause produced a decision or workspace read: %v", lines)
 	}
-	rig.intoPod(claim.RoleTester, podUpdatePod)
-	rig.handle(claim.RoleTester, supervise.RequestResume{Claim: rig.tokens[claim.RoleTester], By: supervise.SuspendedByOperator})
-	rig.registerInto(claim.RoleTester, podUpdatePod)
+	pause.id.Store(0)
+	rig.wakesInto(claim.RoleTester, podUpdatePod)
 	rig.settleAll()
 	rig.rt.OnWorkspaceWork(func() {
 		lines := loggedLines(t, rig.logs.String(), decided)
@@ -428,12 +425,6 @@ func (r *staleDriftRuntime) PodDrift(ctx context.Context, k runtime.Known) (runt
 	return r.Runtime.PodDrift(ctx, k)
 }
 
-// Once the API server answers again, the walk that meets each claim's cached failed read refreshes
-// every one of them, so the next walk decides the round already past its bound. The walk that
-// meets the cached failures reads the pod as unread: it decides nothing and tells the controller
-// of the round. The negative control is groupDrift returning at the first claim's failed read,
-// which refreshes one claim a walk: the second walk then meets the next claim's cached failure and
-// replaces nothing.
 func TestPodUpdateCachedClaimFailuresRecoverForTheNextWalk(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester}
@@ -567,12 +558,6 @@ func (r *slowActRuntime) ReadAct(ctx context.Context, issue string, act runtime.
 	return r.Runtime.ReadAct(ctx, issue, act, decide)
 }
 
-// A replacement record another round's failed call left standing is finished off the scheduler's
-// path: while every read of its act waits on the API server, the next walk still decides the
-// other issue's round at its bound, and the issue whose record is being finished stays active,
-// its record standing. The negative control is the walk reading each standing record's act
-// itself, under its turn, before its issues: the other issue's round is then never decided while
-// the read waits.
 func TestPodUpdateSchedulerDoesNotWaitForAnotherRoundsStandingRecord(t *testing.T) {
 	t.Parallel()
 	rig := newLimitRig(t, fleetIssueA, fleetIssueB)
@@ -630,7 +615,7 @@ type seamStore struct {
 	reads        int
 }
 
-func (s *seamStore) PutClaim(ctx context.Context, c supervise.Claim) error {
+func (s *seamStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	s.mu.Lock()
 	var err error
 	if c.Token == s.token {
@@ -641,7 +626,7 @@ func (s *seamStore) PutClaim(ctx context.Context, c supervise.Claim) error {
 	}
 	s.mu.Unlock()
 	if err != nil {
-		return err
+		return false, err
 	}
 	return s.Store.PutClaim(ctx, c)
 }
@@ -769,37 +754,6 @@ func (sc *seamCase) toldMarkLands(what string) {
 	})
 }
 
-// The pod-update scheduler waits on no seam of another component's work or lock. While a row holds
-// its seam, issue B's round, a minute past its bound, is decided at the walk (R2), and issue C's
-// round, which that walk opens, is asked at the next ask-only pass (R1). The row then releases its
-// seam and requires what the seam owes to be made on its owner's path. In the rows lock, owedwrite
-// and refusedmark, no read of A's pod is answered, so the walk tells the controller of A's round and
-// tries the told mark on A's architect:
-//
-//   - lock: the architect's machine is held in a decision, and the mark takes its lock without
-//     waiting (supervise's Machine.PodUpdateTold). A walk after release writes the mark.
-//   - owedwrite: the architect's claim write is owed, and its owed report would wait on the
-//     workflow, held here, so the mark settles no owed write. After release, the architect's next
-//     decision lands the owed write, and a walk then writes the mark.
-//   - refusedmark: the store refuses the mark's write, and the read of the claim's row that the
-//     refusal owes answers another process, whose stop the runtime holds: the read and the stop are
-//     the machine's own (supervise's deferRefusal), made at its reread timer. A walk after release
-//     writes the mark.
-//   - pendingsecret: A's drift read waits on a read off the walk (runtime.ErrReadPending), so A's
-//     round is decided nothing, told nothing and stays open. Before the bounds, a walk first finds
-//     the read pending, and the ask-only pass after it asks A's ready architect once. The read's
-//     answer asks for a walk (runtime.WithStoredReads' landed), which replaces A's pod.
-//   - request: a controller request for C holds the walk's turn inside its read of C's pod's
-//     repository, and gives the turn back at its bound (decideRequestedPodUpdate's waits) with a
-//     busy answer and no round opened, so the walk runs.
-//
-// The negative controls take the bound away, one row each: markRound waiting for the lock (lock),
-// markRound without its owed-write check (owedwrite), the refusal settled at the mark's own unlock
-// (refusedmark), the walk read without runtime.WithStoredReads (pendingsecret), and the request
-// deciding under its own context (request). Each fails its row on B's decision, but pendingsecret's
-// fails sooner, on the walk before the bounds, which then waits on A's read. Two more take away
-// what a seam owes: deferRefusal arming no reread timer fails refusedmark on A's machine reading its
-// claim, and a walk whose landed asks for no walk fails pendingsecret on that walk.
 func TestThePodUpdateSchedulerWaitsOnNoSeam(t *testing.T) {
 	t.Parallel()
 	const fleetIssueC = "LEGION-421"
@@ -853,7 +807,7 @@ func TestThePodUpdateSchedulerWaitsOnNoSeam(t *testing.T) {
 						Severity: "ERROR", ConstraintName: "claims_state_check"}
 				})
 				hold, a := make(chan struct{}), sc.a
-				sc.rig.rt.HoldSuspend(func(loc runtime.Locator) {
+				sc.rig.rt.HoldStop(func(loc runtime.Locator) {
 					if loc.Claim == a {
 						<-hold
 					}
@@ -1067,10 +1021,6 @@ func (r *sideBySideReads) ReadAct(ctx context.Context, issue string, _ runtime.R
 	return decide(ctx, runtime.ActNotMade)
 }
 
-// Two operations of one walk take connections of the store's pool side by side: while one
-// operation's read holds a connection, the other's read forgets its record through the store.
-// The negative control is one guard mark shared by every operation of the walk: the pool then
-// refuses the second connection as a nested acquire, and that record stands.
 func TestPodUpdateOperationsOfOneWalkTakeConnectionsSideBySide(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -1096,11 +1046,6 @@ func TestPodUpdateOperationsOfOneWalkTakeConnectionsSideBySide(t *testing.T) {
 	}
 }
 
-// A finish that leaves no record of its issue standing has the scheduler walk again at once,
-// outside its alternation, so a round whose failed call took nothing is tried again right after
-// the finish, as when the walk finished its issues' records itself, not at the walk a sweep later.
-// The negative control is a finish that sends nothing on rewalk: the pass after the walk that
-// handed the record on is then the ask-only pass, and the retry waits for the walk after it.
 func TestPodUpdateSchedulerWalksAgainOnceAFinishClearsItsIssue(t *testing.T) {
 	t.Parallel()
 	rig := newLimitRig(t, fleetIssueA)
@@ -1194,17 +1139,6 @@ func (r *staggeredActs) readsOf(issue string) int {
 	return r.reads[issue]
 }
 
-// Two issues whose launch records keep reading uncertain do not keep the scheduler walking. A
-// launch's record names no round, so a finish that leaves it standing marks its issue and asks for
-// a walk at once (runPodOperation), and that walk hands no records on (walkPodUpdates): each record
-// is read again only by the next periodic walk. Here the two issues' first reads end apart, each
-// after the walk the other's finish asked for has passed, so the two asks for a walk never merge
-// into one. Once the walk B's finish asked for has passed, no further walk runs and no record is
-// read again until the next periodic walk, which reads each once more.
-//
-// The negative control is a walk a finish asks for that hands records on as the periodic walk
-// does: the walk B's finish asks for hands A's record on again, and the two finishes then start
-// each other again, one act read apart, with no periodic walk between.
 func TestPodUpdateTwoIssuesWhoseLaunchRecordsReadUncertainDoNotKeepTheSchedulerWalking(t *testing.T) {
 	t.Parallel()
 	rig := newFleetRig(t, limitIssue(1, fleetIssueA), limitIssue(2, fleetIssueB))
@@ -1212,7 +1146,7 @@ func TestPodUpdateTwoIssuesWhoseLaunchRecordsReadUncertainDoNotKeepTheSchedulerW
 		recorded, err := launchRecordOf(runtime.TakenPod{Operation: "launch-" + issue, Claim: rig.tokens[fleetClaim{issue, claim.RoleArchitect}],
 			Issue: issue, Why: "the launch replaces what the issue's Sandbox holds", Act: runtime.VolumeAct("uid-sandbox-" + issue), Work: roundUnpushed})
 		if err == nil {
-			err = rig.sup.store.RecordPodReplacement(rig.ctx, podUpdateProject, recorded, false)
+			err = rig.sup.store.RecordPodReplacement(rig.ctx, podUpdateProject, recorded)
 		}
 		if err != nil {
 			t.Fatalf("record the launch's replacement of %s's Sandbox: %v", issue, err)
@@ -1255,8 +1189,6 @@ func TestPodUpdateTwoIssuesWhoseLaunchRecordsReadUncertainDoNotKeepTheSchedulerW
 	})
 }
 
-// After a finish that leaves only a launch's record of no round standing, whose every read fails,
-// the controller's request opens the issue's round, and the walk decides that round at its bound.
 func TestPodUpdateTheControllerAsksForBesideAStandingLaunchRecordIsDecidedAtTheBound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -1278,10 +1210,6 @@ func TestPodUpdateTheControllerAsksForBesideAStandingLaunchRecordIsDecidedAtTheB
 	}
 }
 
-// A round whose pod a launch replaced as the round's own ends at the walk, beside an earlier
-// launch's record of the issue's volume whose act the runtime cannot say was made: the walk ends
-// that round itself, with no read, so the volume record holds nothing of it. The control subtest
-// has no such record.
 func TestPodUpdateALaunchReplacedRoundEndsBesideAStandingLaunchRecord(t *testing.T) {
 	t.Parallel()
 	for _, standing := range []bool{false, true} {
@@ -1292,7 +1220,7 @@ func TestPodUpdateALaunchReplacedRoundEndsBesideAStandingLaunchRecord(t *testing
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			launching := releasedUnasked(claim.RoleTester)
-			heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, "", false)
+			heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 			launching.reasons, heldAsk.reasons = roundBreakingDrift, roundBreakingDrift
 			rig := newPodUpdateRig(t, launching, heldAsk)
 			rig.drifts(roundBreakingDrift)

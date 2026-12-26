@@ -109,6 +109,7 @@ func (m *Machine) applyProviderError(t providerErrorTurn) (providerErrorClass, *
 	var notice *providerErrorNotice
 	if !t.beforeCleanTurn {
 		m.claim.ProviderErrorRun++
+		m.resultStage(resultProvider)
 		notice = m.providerErrorsNotice(t.model, class.cause, t.next)
 	}
 	m.log.Warn(t.line, append(t.attrs, "httpStatus", t.status, "model", t.model, "providerErrorRun", m.claim.ProviderErrorRun)...)
@@ -116,14 +117,13 @@ func (m *Machine) applyProviderError(t providerErrorTurn) (providerErrorClass, *
 }
 
 func (m *Machine) providerErrorRunOver(line string, attrs ...any) bool {
-	if r := m.ordinaryResult; r != nil {
-		r.providerApplied = true
-	}
 	if m.claim.ProviderErrorRun == 0 {
 		return false
 	}
 	m.log.Info(line, append(attrs, "providerErrorRun", m.claim.ProviderErrorRun)...)
 	m.claim.ProviderErrorRun = 0
+	m.invalidateResultStages("", resultProvider)
+	m.resultStage(resultProvider)
 	return true
 }
 
@@ -159,6 +159,7 @@ func (m *Machine) providerErrorClears(ctx context.Context, cause string) error {
 func (m *Machine) prepareProviderRetry(cause string) {
 	p := m.claim.Pending
 	p.ProviderErrorRetries++
+	m.resultStage(resultRetry)
 	p.ProviderErrorNote = providerErrorTask(cause)
 }
 

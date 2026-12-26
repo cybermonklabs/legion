@@ -302,21 +302,43 @@ func (m *Machine) endLaunchFailureHold() {
 	m.arm(TimerRelaunch, 0, "")
 }
 
-func (m *Machine) ForgetLaunchFailures(ctx context.Context, by string) error {
+func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (forgot string, err error) {
 	m.mu.Lock()
 	defer m.unlock()
-	m.section = "ForgetLaunchFailures"
+	m.section = "PrepareAskedRetry"
 	if err := m.rereadWait(); err != nil {
-		return err
+		return "", err
 	}
-	if len(m.claim.LaunchFailureTimes) == 0 {
-		return nil
+	if fresh && (!RunsNothingState(m.claim.State) || m.claim.Locator != nil) {
+		return "", &RefusedError{State: m.claim.State, Request: "retry in a new session",
+			Reason: "the claim has a process now, so its session was kept; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
 	}
-	m.log.Info("supervise: a retry asked outside the workflow starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
-		"by", by, "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
-	m.clearLaunchFailures()
-	m.endLaunchFailureHold()
-	return m.persist(ctx)
+	changed := false
+	if len(m.claim.LaunchFailureTimes) > 0 {
+		m.log.Info("supervise: a retry a person or the controller asked starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
+			"by", string(by), "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
+		m.clearLaunchFailures()
+		m.endLaunchFailureHold()
+		changed = true
+	}
+	if fresh && m.claim.Session != "" {
+		why, err := forgottenBy(by)
+		if err != nil {
+			return "", err
+		}
+		forgot = m.claim.Session
+		m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before the workflow's start reaches the claim",
+			"by", string(by), "session", forgot, "state", m.claim.State)
+		m.forgetSession(why)
+		changed = true
+	}
+	if !changed {
+		return "", nil
+	}
+	if err := m.persist(ctx); err != nil {
+		return "", err
+	}
+	return forgot, nil
 }
 
 func (m *Machine) launchBudgetSpent() bool {
@@ -373,9 +395,6 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 			"limit", m.deps.Limits.PromptFailures)
 		return m.persist(ctx)
 	}
-	if m.held != nil {
-		return m.suspendHeld(ctx)
-	}
 	retires := m.claim.Budgets.PromptRetires + 1
 	last := retires >= m.deps.Limits.PromptRetires
 	if last {
@@ -384,7 +403,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 		if err := m.checkLaunch(ctx); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
 		}
-		if err := m.suspendProcess(ctx, endRetired); err != nil {
+		if err := m.stopProcess(ctx, endRetired); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: suspend: %w", m.claim.Token, failures, err)
 		}
 	}
@@ -400,9 +419,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 }
 
 func (m *Machine) endSilentRun() bool {
-	if r := m.ordinaryResult; r != nil {
-		r.silenceApplied = true
-	}
+	m.resultStage(resultSilence)
 	b := &m.claim.Budgets
 	if b.PromptFailures == 0 {
 		return false
@@ -428,6 +445,10 @@ func (m *Machine) settleAnswer(ctx context.Context, a taskAnswer) error {
 	if p != nil {
 		kept = *p
 	}
+	var applied promptResultStages
+	if r := m.ordinaryResult; r != nil {
+		applied = r.applied
+	}
 	ended, i := m.applyAnswer(a)
 	if i < 0 || p == nil || p.ID != a.delivery {
 		if ended {
@@ -441,6 +462,9 @@ func (m *Machine) settleAnswer(ctx context.Context, a taskAnswer) error {
 		}
 		p.AnsweredFailures, p.SendFailures = kept.AnsweredFailures, kept.SendFailures
 		p.LastSendFailureAt, p.LastSendError = kept.LastSendFailureAt, kept.LastSendError
+		if r := m.ordinaryResult; r != nil {
+			r.applied = r.applied&^(resultAnswer|resultFailure) | applied&(resultAnswer|resultFailure)
+		}
 		return err
 	}
 	if a.failed {
@@ -466,8 +490,10 @@ func (m *Machine) applyAnswer(a taskAnswer) (ended bool, i int) {
 	if p := m.claim.Pending; i >= 0 && p != nil && p.ID == a.delivery && a.failed {
 		if a.why != "" {
 			p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(a.why))
+			m.resultStage(resultFailure)
 		}
 		p.AnsweredFailures++
+		m.resultStage(resultAnswer)
 	}
 	return ended, i
 }
@@ -490,21 +516,50 @@ func (s issuedSend) same(other issuedSend) bool {
 }
 
 func (m *Machine) issuedWith(delivery, request string, generation uint64) []issuedSend {
-	return m.capIssued(append(slices.Clone(m.issued), issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: generation}}))
+	sends := m.capIssued(slices.Clone(m.issued))
+	for i := 0; len(sends) >= maxIssuedSends && i < len(sends); {
+		if m.protectsIssued(sends[i]) {
+			i++
+			continue
+		}
+		sends = slices.Delete(sends, i, i+1)
+	}
+	if len(sends) >= maxIssuedSends {
+		return nil
+	}
+	return append(sends, issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: generation}})
 }
 
 func (m *Machine) capIssued(sends []issuedSend) []issuedSend {
 	for i := 0; len(sends) > maxIssuedSends && i < len(sends); {
 		s := sends[i]
-		if slices.ContainsFunc(m.resultReceipts, func(r *promptResultReceipt) bool {
-			return r.phase != resultFinished && r.delivery == s.delivery && r.send == s.Request && r.generation == s.Generation
-		}) {
+		if m.protectsIssued(s) {
 			i++
 			continue
 		}
 		sends = slices.Delete(sends, i, i+1)
 	}
 	return sends
+}
+
+func (m *Machine) protectsIssued(s issuedSend) bool {
+	matches := func(id promptResultIdentity) bool {
+		return id.delivery == s.delivery && id.send == s.Request && id.generation == s.Generation
+	}
+	if slices.ContainsFunc(m.resultReceipts, func(r *promptResultReceipt) bool {
+		return r.phase < resultAccounted && matches(r.promptResultIdentity)
+	}) || slices.ContainsFunc(m.unfinishedResults, func(r *promptResultOrigin) bool {
+		return matches(r.receipt.promptResultIdentity)
+	}) || m.ordinaryResult != nil && matches(m.ordinaryResult.receipt.promptResultIdentity) {
+		return true
+	}
+	protected := false
+	m.resultIngress.Range(func(_, value any) bool {
+		arrival := value.(promptResultArrival)
+		protected = arrival.valid && matches(arrival.id)
+		return !protected
+	})
+	return protected
 }
 
 func (m *Machine) issuedOf(delivery string) []IssuedSend {
@@ -598,13 +653,13 @@ func (m *Machine) tellAnsweredFailures(ctx context.Context) error {
 		reason += " The last failed send's error was: " + p.LastSendError
 	}
 	told := false
-	err := m.writeClaim(ctx, func(ctx context.Context) error {
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
 		_, err := m.deps.Store.TellAnsweredFailures(ctx, m.claim.Token, m.forStore(*p), func(ctx context.Context) error {
 			var err error
 			told, err = m.deps.PromptAnswersReached(ctx, m.current(), reason)
 			return err
 		})
-		return err
+		return false, err
 	})
 	if err != nil {
 		m.logStoreFailure(ctx, err, slog.LevelWarn, answeredNoticeUnwritten, "delivery", p.ID, "answeredFailures", p.AnsweredFailures)

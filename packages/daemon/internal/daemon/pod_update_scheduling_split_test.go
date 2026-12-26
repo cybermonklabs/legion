@@ -100,7 +100,7 @@ func schedulingSplitCase(t *testing.T) {
 	r.mu.Lock()
 	r.aliases = map[claim.Token]schedulingAlias{b: {physical: *physical.Locator, logical: logical}}
 	r.mu.Unlock()
-	if err := r.st.PutClaim(r.ctx, original); err != nil {
+	if _, err := r.st.PutClaim(r.ctx, original); err != nil {
 		r.t.Fatal(err)
 	}
 	r.setUnread(false)
@@ -108,7 +108,7 @@ func schedulingSplitCase(t *testing.T) {
 	r.resumeAgentPosts()
 	r.snapshot(issue)
 	for _, x := range r.group(issue) {
-		if x.SuspendedBy != "" || x.State == supervise.StateWorking || x.UpdateSignalledAt == nil ||
+		if x.Locator == nil || x.State == supervise.StateWorking || x.UpdateSignalledAt == nil ||
 			claim.ReadSessionWork(x.ActivityAt, x.LastTurnStart, x.ActivityBackground) != claim.WorkSettled {
 			r.t.Fatal("setup: unrelated hold masks split")
 		}
@@ -125,7 +125,7 @@ func schedulingSplitCase(t *testing.T) {
 	r.d.stop()
 	restored := r.stored(b)
 	restored.Locator = &originalProcess
-	if err := r.st.PutClaim(r.ctx, restored); err != nil {
+	if _, err := r.st.PutClaim(r.ctx, restored); err != nil {
 		r.t.Fatal(err)
 	}
 	r.mu.Lock()

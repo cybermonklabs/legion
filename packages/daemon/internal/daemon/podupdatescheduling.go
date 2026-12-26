@@ -64,7 +64,7 @@ func (s *supervision) podUpdateAskPass(ctx context.Context) {
 }
 
 func (s *supervision) passClaims(ctx context.Context) ([]supervise.Claim, bool) {
-	claims, err := s.sweepClaims(ctx)
+	claims, _, err := s.sweepClaims(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read the claims for pod update scheduling", "error", err)
@@ -169,14 +169,7 @@ func (s *supervision) askLivePodRound(ctx context.Context, issue string) {
 	if round == "" || s.roundOver(issue, group, round) {
 		return
 	}
-	clock, err := s.clockWithHoldsNow(ctx, issue, group)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Error("supervise: read pause holds to settle an update round's asks", "issue", issue, "round", round, "error", err)
-		}
-		return
-	}
-	s.askOpenRound(ctx, issue, group, round, clock)
+	s.askOpenRound(ctx, issue, group, round, s.roundClockNow())
 }
 
 func (s *supervision) askOpenRound(ctx context.Context, issue string, group []supervise.Claim, round string, clock roundClock) {
@@ -311,7 +304,7 @@ func (s *supervision) logPodReplacementDecision(ctx context.Context, replace pod
 		DeliveryState string    `json:"deliveryState"`
 	}
 	unanswered := make([]unansweredClaim, 0)
-	for _, c := range unansweredClaims(group, replace.round, clock) {
+	for _, c := range waitingClaims(group, replace.round, clock) {
 		delivery := "unasked"
 		if c.UpdateRound == replace.round && c.UpdateTaskedAt != nil {
 			delivery = "delivered"

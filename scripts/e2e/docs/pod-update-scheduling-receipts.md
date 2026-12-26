@@ -39,7 +39,7 @@ Each receipt is one JSON object with these fields:
 | `standingSha` | `9b6ba5cb924b896dee803de008261bf209a4629a` |
 | `images` | Exactly one image entry for the head and each selected control revision |
 | `cases` | Exactly the group's case entries, in inventory order |
-| `report` | Required only for `head-main-holding` |
+| `report` | Required only for `head-main-unanswered` |
 
 Each `images` entry holds `revision`, `digest` and `version`.
 `digest` is `sha256:<64 lowercase hex>`.
@@ -89,9 +89,10 @@ The configured image is read from `api.SettingsOf(r.cfg)`, independently of the 
 Both digests must match the case's verified arm image.
 A missing, malformed or contradictory configured image is refused as `cohort-configured-image`, naming `provenance.configuration.runtime.kubernetes.image`.
 
-`report` holds artifact references named `mainCohort`, `holdingCohort`, `combinedCohort`, `reportOutput` and `controlsOutput`.
+`report` holds artifact references named `mainCohort`, `unansweredCohort`, `combinedCohort`, `reportOutput` and `controlsOutput`.
 The first two must be the corresponding selected cases' cohort references.
-The combined object is the main object with both claims arrays and both rounds arrays concatenated, and `observedAt` taken from H.
+The combined object is the main object with both claims arrays, both rounds arrays and both snapshots arrays concatenated, and `observedAt` taken from U.
+The retained snapshots preserve U C's independent pre-answer eligibility and its later answered, settled state beside B's sole unanswered hold.
 The retained report must exactly match a fresh `evaluate` result and its PASS line.
 The retained controls output must exactly match a fresh run of all four controls and their PASS line.
 
@@ -110,7 +111,7 @@ Both require `ok setup-margin/SCHED-1` and `ok setup-margin/SCHED-2`.
 Partial additionally requires `ok P-answer-margin` and `ok Q-both-barriers`, and refuses `FAIL P-call-before-Q:` at Q's resume checkpoint.
 `P-call-before-Q` has no positive line.
 A later passing Q barrier does not excuse either failed P precondition.
-Holdgate requires H's hold-crossing failure and `ok watch-before-bound/holding`, with no failed watch-window setup.
+Holdgate requires the unreadable-pod hold-crossing failure and `ok watch-before-bound/unread`, with no failed watch-window setup.
 Standing requires C's ask and Q's decision failures beyond thirty seconds.
 Standing also requires `ok setup-margin/SCHED-40`.
 Each required setup key must have its exact positive line and no `FAIL <key>:` line, even if `OBSERVATIONS-COMPLETE` and all expected behavioral failures are present.
@@ -130,7 +131,7 @@ Positive head cases still fail when the fixture rejects duplicate committed asks
 
 Verification parses every case's cohort and compares its observed arm and variant with the inventory, its revision with the case's verified arm revision, and both its environment and configured worker-image digests with the case's verified arm image.
 It rejects malformed or contradictory cohort evidence even when the artifact hashes have been recomputed.
-The main and H report still requires their exact combination, a passing report verdict and all four controls running cleanly.
+The main and U report still requires their exact combination, a passing report verdict and all four controls running cleanly.
 No receipt success flag is trusted.
 Only a complete accepted set prints `pod update scheduling kind e2e: PASS (verified complete proof receipts)`.
 The SHA-256 references detect changed retained bytes; receipts are not signed attestations.
@@ -146,8 +147,12 @@ The test constructs explicitly synthetic evidence in its own temporary directory
 It accepts a complete set, rewrites every group through the receipt writer, and refuses missing or duplicated groups, misplaced cases, mixed revisions or digests, setup-only controls, missing PASS lines, changed statuses and missing or edited evidence.
 For every case it changes each observed identity field independently while updating the artifact hash, and requires a provenance refusal rather than a hash refusal.
 It checks malformed non-report cohorts, a gone cohort relabeled as pause, failed or missing setup margins, contradictory setup lines, partial P precondition failures and a missing partial runtime barrier.
+It exercises U C's missing ask despite B's unanswered hold, preserves C's pre-answer eligibility after its later answer and report, and rejects an early U decision while B is the sole hold.
+Missing readiness or bound evidence stays inconclusive; later completion neither excuses a missing due decision nor invalidates a timely decision.
+Controls require C's later answer and settlement and B's sole unanswered-hold evidence; recombination refuses a combined cohort that drops those retained snapshots.
 It changes the configured image independently for every report and non-report cohort, recomputes artifact hashes, and requires both verification and the writer to refuse the evidence.
 Its live CLI, writer and offline controls distinguish missing and late first enqueues from timely duplicates, including a timely first row followed by a late second row.
+The report CLI is exercised with the captured synthetic combination, a missing C enqueue, missing readiness and malformed JSON; the expected exit statuses are zero, one, two and one.
 Expected base barrier failures and old controls' absent instrumentation remain accepted.
 It also checks the report combination and controls, the default case order, every group's case selection, and selector refusal before setup tools can run.
 It runs `--build-only` for one head group with stand-in `go` and `git` commands, and requires one driver build and no image or cluster tool.

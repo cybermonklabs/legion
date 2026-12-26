@@ -34,7 +34,7 @@ const otherDigest = `sha256:${"e".repeat(64)}`;
 const executableHash = "d".repeat(64);
 const probe = "IMAGE-PROBE-STAND-IN runtime=*sandbox.Runtime\n";
 const groups = [
-  ["head-main-holding", "head-main", "head-holding"],
+  ["head-main-unanswered", "head-main", "head-unanswered"],
   ["head-records", "head-records"],
   ["head-gone", "head-gone"],
   ["head-fallback", "head-fallback"],
@@ -46,7 +46,7 @@ const groups = [
   ["head-pause", "head-pause"],
   ["base-main", "base-main"],
   ["partial-main", "partial-main"],
-  ["holdgate-holding", "holdgate-holding"],
+  ["holdgate-unread", "holdgate-unread"],
   ["standing-records", "standing-records"],
 ];
 const directories: string[] = [];
@@ -90,8 +90,8 @@ function digestOf(revision: string): string {
 function logOf(id: string): string {
   if (id.startsWith("head-")) return `${probe}\x16--- PASS: ${testOf(id)} (1.00s)\n`;
   const lines = ["OBSERVATIONS-COMPLETE"];
-  if (id === "holdgate-holding") {
-    lines.push("ok watch-before-bound/holding", "FAIL hold-crossed/holding: synthetic");
+  if (id === "holdgate-unread") {
+    lines.push("ok watch-before-bound/unread", "FAIL hold-crossed/unread: synthetic");
   } else if (id === "standing-records") {
     lines.push("ok setup-margin/SCHED-40");
     lines.push("FAIL within-30s/ask/synthetic-sched-40-tester: synthetic");
@@ -111,17 +111,21 @@ function logOf(id: string): string {
 }
 
 function cohort(caseId: string) {
-  const holding = caseId.endsWith("-holding");
+  const unanswered = caseId === "head-unanswered";
   const [arm, variant] = caseId.split("-");
   const revision = revisionOf(caseId);
   const at = (minute: number) => `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
-  const id = holding ? "synthetic-H" : "synthetic-main";
+  const issue = unanswered ? "SCHED-10" : "SCHED-2";
+  const id = unanswered ? "synthetic-sched-10-tester" : "synthetic-main";
+  const peer = "synthetic-sched-10-planner";
+  const readyAt = at(unanswered ? 2 : 0);
+  const enqueuedAt = at(unanswered ? 3 : 1);
   return {
     schema: 1,
     source: "fixture",
     synthetic: true,
     observationStarted: at(0),
-    observedAt: at(holding ? 16 : 15),
+    observedAt: at(unanswered ? 16 : 15),
     clockKnown: true,
     provenance: {
       arm,
@@ -133,7 +137,7 @@ function cohort(caseId: string) {
     claims: [
       {
         id,
-        issue: id,
+        issue,
         role: "tester",
         claim: id,
         session: id,
@@ -141,48 +145,95 @@ function cohort(caseId: string) {
         pod: id,
         round: id,
         openedAt: at(0),
-        lastReady: at(0),
+        lastReady: readyAt,
         effectiveBound: at(10),
-        snapshotAt: at(0),
+        snapshotAt: readyAt,
         selectedBeforeEvents: true,
         eligibilityKnown: true,
         clockKnown: true,
         eligible: true,
-        ...(holding ? { replacementHeldByOtherClaim: "synthetic-suspended-role" } : {}),
+        ...(unanswered ? { replacementHeldByOtherClaim: peer } : {}),
         enqueues: [
           {
             claim: id,
             session: id,
             round: id,
-            enqueuedAt: at(1),
+            enqueuedAt,
             roundOpenedAt: at(0),
-            lastReady: at(0),
-            rowAt: at(1),
+            lastReady: readyAt,
+            rowAt: enqueuedAt,
             rowId: id,
           },
         ],
-        publications: [{ at: at(1), topic: `notifications.role.${id}`, round: id }],
+        publications: [{ at: enqueuedAt, topic: `notifications.role.${id}`, round: id }],
       },
     ],
     rounds: [
       {
         id: `${id}-round`,
-        issue: id,
+        issue,
         round: id,
         openedAt: at(0),
         effectiveBound: at(10),
         selectedBeforeEvents: true,
         holdKnown: true,
         clockKnown: true,
-        holds: holding
-          ? [{ kind: "suspended", startedAt: at(0), endedAt: null, evidence: "synthetic hold" }]
-          : [],
-        dueAtBound: !holding,
-        decisions: holding ? [] : [{ decidedAt: at(11), effectiveBound: at(10) }],
-        completions: holding ? [] : [{ at: at(13), evidence: "synthetic completion" }],
+        holds: [],
+        dueAtBound: true,
+        ...(unanswered ? { onlyUnansweredHold: true } : {}),
+        decisions: [{ decidedAt: at(11), effectiveBound: at(10) }],
+        completions: [{ at: at(13), evidence: "synthetic completion" }],
         launches: [],
       },
     ],
+    snapshots: unanswered
+      ? [
+          {
+            at: at(2),
+            issue,
+            claim: id,
+            role: "tester",
+            session: id,
+            pod: id,
+            round: id,
+            state: "ready",
+            lastReady: readyAt,
+            answeredAt: null,
+          },
+          {
+            at: at(4),
+            issue,
+            claim: id,
+            role: "tester",
+            session: id,
+            pod: id,
+            round: id,
+            state: "ready",
+            lastReady: readyAt,
+            answeredAt: at(4),
+            lastTurnStart: at(2),
+            lastTurnEnd: at(4),
+            activityAt: at(4),
+            backgroundRunning: false,
+          },
+          {
+            at: at(4),
+            issue,
+            claim: peer,
+            role: "planner",
+            session: peer,
+            pod: id,
+            round: id,
+            state: "ready",
+            lastReady: at(0),
+            answeredAt: null,
+            lastTurnStart: at(0),
+            lastTurnEnd: at(1),
+            activityAt: at(1),
+            backgroundRunning: false,
+          },
+        ]
+      : [],
     slowSteps: [
       {
         step: "synthetic-orphans",
@@ -195,17 +246,164 @@ function cohort(caseId: string) {
   };
 }
 
-function combine<T extends { claims: unknown[]; rounds: unknown[]; observedAt: string }>(
-  main: T,
-  holding: T
-) {
+function combine<
+  T extends { claims: unknown[]; rounds: unknown[]; snapshots: unknown[]; observedAt: string },
+>(main: T, unanswered: T): T {
   return {
     ...main,
-    claims: [...main.claims, ...holding.claims],
-    rounds: [...main.rounds, ...holding.rounds],
-    observedAt: holding.observedAt,
+    claims: [...main.claims, ...unanswered.claims],
+    rounds: [...main.rounds, ...unanswered.rounds],
+    snapshots: [...main.snapshots, ...unanswered.snapshots],
+    observedAt: unanswered.observedAt,
   };
 }
+
+test("U's pre-answer C stays eligible after its later answer while B alone holds replacement", () => {
+  const input = combine(cohort("head-main"), cohort("head-unanswered"));
+  const original = structuredClone(input);
+  const c = input.claims[1];
+  const round = input.rounds[1];
+  expect(evaluate(input).cases.find((row) => row.id === c.id)?.status).toBe("pass");
+  expect(input).toEqual(original);
+
+  c.enqueues = [];
+  c.publications = [];
+  const report = evaluate(input);
+  expect(report.verdict).toBe("fail");
+  expect(report.findings).toContainEqual({
+    id: c.id,
+    kind: "missing-ask",
+    detail: expect.any(String),
+  });
+  expect(report.cases.find((row) => row.id === round.id)?.status).toBe("pass");
+});
+
+test("report controls require U's independently captured settlement snapshots", () => {
+  const input = combine(cohort("head-main"), cohort("head-unanswered"));
+  input.snapshots = [];
+  expect(() => controls(input)).toThrow();
+});
+
+test("U's unanswered peer prevents an early decision, not C's ask", () => {
+  const input = combine(cohort("head-main"), cohort("head-unanswered"));
+  const round = input.rounds[1];
+  round.decisions[0].decidedAt = "2026-01-01T00:09:59.000Z";
+  const report = evaluate(input);
+  expect(report.verdict).toBe("fail");
+  expect(
+    report.findings.some((row) => row.id === round.id && row.kind === "early-decision")
+  ).toBe(true);
+  expect(report.cases.find((row) => row.id === input.claims[1].id)?.status).toBe("pass");
+});
+
+for (const [field, target] of [
+  ["lastReady", "claim"],
+  ["effectiveBound", "round"],
+] as const) {
+  test(`missing U ${field} evidence is inconclusive, never a pass`, () => {
+    const input = combine(cohort("head-main"), cohort("head-unanswered"));
+    const row = target === "claim" ? input.claims[1] : input.rounds[1];
+    Reflect.deleteProperty(row, field);
+    const report = evaluate(input);
+    expect(report.verdict).toBe("inconclusive");
+    expect(report.cases.find((result) => result.id === row.id)?.status).toBe("inconclusive");
+  });
+}
+
+test("U's later completion cannot excuse a missing due decision or delay a timely one", () => {
+  const input = combine(cohort("head-main"), cohort("head-unanswered"));
+  const round = input.rounds[1];
+  round.completions[0].at = "2026-01-01T00:18:00.000Z";
+  expect(evaluate(input).cases.find((row) => row.id === round.id)?.status).toBe("pass");
+  round.decisions = [];
+  const report = evaluate(input);
+  expect(report.verdict).toBe("fail");
+  expect(
+    report.findings.some((row) => row.id === round.id && row.kind === "missing-decision")
+  ).toBe(true);
+});
+
+for (const [field, value] of [
+  ["session", "another-session"],
+  ["round", "another-round"],
+  ["claim", "synthetic-sched-10-planner"],
+] as const) {
+  test(`U C cannot use an enqueue for another ${field}`, () => {
+    const input = combine(cohort("head-main"), cohort("head-unanswered"));
+    const c = input.claims[1];
+    c.enqueues[0][field] = value;
+    const report = evaluate(input);
+    expect(report.verdict).toBe("fail");
+    expect(report.findings.some((row) => row.id === c.id && row.kind === "missing-ask")).toBe(true);
+  });
+}
+
+for (const field of ["roundOpenedAt", "lastReady"] as const) {
+  test(`U C's enqueue ${field} must match its independent snapshot`, () => {
+    const input = combine(cohort("head-main"), cohort("head-unanswered"));
+    const c = input.claims[1];
+    c.enqueues[0][field] = "2026-01-01T00:01:00.000Z";
+    const report = evaluate(input);
+    expect(report.verdict).toBe("inconclusive");
+    expect(report.findings.some((row) => row.id === c.id && row.kind === "unknown-enqueue")).toBe(true);
+  });
+}
+
+test("U's later answered state cannot replace its independently selected eligibility", () => {
+  const input = combine(cohort("head-main"), cohort("head-unanswered"));
+  const c = input.claims[1];
+  Object.assign(c, { alreadyAnswered: true });
+  const report = evaluate(input);
+  expect(report.verdict).toBe("inconclusive");
+  expect(report.cases.find((row) => row.id === c.id)?.status).toBe("inconclusive");
+});
+
+for (const missing of ["C answer", "C settlement", "B unanswered", "sole hold", "pre-answer selection"]) {
+  test(`report controls require U's ${missing} evidence`, () => {
+    const input = combine(cohort("head-main"), cohort("head-unanswered"));
+    if (missing === "C answer") input.snapshots[1].answeredAt = null;
+    if (missing === "C settlement") input.snapshots[1].backgroundRunning = true;
+    if (missing === "B unanswered") input.snapshots[2].answeredAt = "2026-01-01T00:04:00.000Z";
+    if (missing === "sole hold") input.rounds[1].onlyUnansweredHold = false;
+    if (missing === "pre-answer selection") Object.assign(input.claims[1], { alreadyAnswered: true });
+    expect(() => controls(input)).toThrow();
+  });
+}
+
+test("the report CLI evaluates captured U evidence and refuses a missing ask or unknown readiness", () => {
+  const directory = scratch();
+  const file = join(directory, "cohort.json");
+  const input = combine(cohort("head-main"), cohort("head-unanswered"));
+  const command = join(import.meta.dir, "pod-update-scheduling-report.ts");
+  writeFileSync(file, JSON.stringify(input));
+  const passed = Bun.spawnSync([process.execPath, command, "report", file]);
+  expect(passed.exitCode).toBe(0);
+  expect(passed.stderr.toString()).toBe("");
+  const controlled = Bun.spawnSync([process.execPath, command, "controls", file]);
+  expect(controlled.exitCode).toBe(0);
+  expect(controlled.stderr.toString()).toBe("");
+
+  const c = input.claims[1];
+  c.enqueues = [];
+  c.publications = [];
+  writeFileSync(file, JSON.stringify(input));
+  const failed = Bun.spawnSync([process.execPath, command, "report", file]);
+  expect(failed.exitCode).toBe(1);
+  const output = failed.stdout.toString().split("\npod update scheduling report:")[0];
+  expect(JSON.parse(output).findings).toContainEqual({
+    id: c.id,
+    kind: "missing-ask",
+    detail: expect.any(String),
+  });
+  Reflect.deleteProperty(c, "lastReady");
+  writeFileSync(file, JSON.stringify(input));
+  const unknown = Bun.spawnSync([process.execPath, command, "report", file]);
+  expect(unknown.exitCode).toBe(2);
+  writeFileSync(file, "{");
+  const malformed = Bun.spawnSync([process.execPath, command, "report", file]);
+  expect(malformed.exitCode).toBe(1);
+  expect(malformed.stderr.toString()).not.toBe("");
+});
 
 function evidence() {
   const directory = scratch();
@@ -255,13 +453,13 @@ function evidence() {
         };
       }),
     };
-    if (group === "head-main-holding") {
-      const combined = combine(cohort("head-main"), cohort("head-holding"));
+    if (group === "head-main-unanswered") {
+      const combined = combine(cohort("head-main"), cohort("head-unanswered"));
       const report = evaluate(combined);
       expect(report.verdict).toBe("pass");
       receipt.report = {
         mainCohort: receipt.cases[0].artifacts.cohort,
-        holdingCohort: receipt.cases[1].artifacts.cohort,
+        unansweredCohort: receipt.cases[1].artifacts.cohort,
         combinedCohort: artifact(
           file,
           join(directory, "cohort.json"),
@@ -475,18 +673,45 @@ const refusals: Refusal[] = [
         const report = reportOf(receipt);
         replaceArtifact(paths[0], receipt.cases[0].artifacts.cohort, JSON.stringify(main));
         report.mainCohort = receipt.cases[0].artifacts.cohort;
-        const combined = combine(main, cohort("head-holding"));
+        const combined = combine(main, cohort("head-unanswered"));
         replaceArtifact(paths[0], report.combinedCohort, JSON.stringify(combined));
       }),
   },
   {
-    name: "a combined cohort that is not main plus H",
+    name: "a recombined U cohort with no C enqueue after C later answered",
+    kind: "report-verdict",
+    at: 0,
+    change: (paths) =>
+      editReceipt(paths[0], (receipt) => {
+        const unanswered = cohort("head-unanswered");
+        unanswered.claims[0].enqueues = [];
+        unanswered.claims[0].publications = [];
+        const report = reportOf(receipt);
+        replaceArtifact(paths[0], receipt.cases[1].artifacts.cohort, JSON.stringify(unanswered));
+        report.unansweredCohort = receipt.cases[1].artifacts.cohort;
+        const combined = combine(cohort("head-main"), unanswered);
+        replaceArtifact(paths[0], report.combinedCohort, JSON.stringify(combined));
+      }),
+  },
+  {
+    name: "a combined cohort that omits U",
     kind: "report-combination",
     at: 0,
     change: (paths) =>
       editReceipt(paths[0], (receipt) => {
         const { combinedCohort } = reportOf(receipt);
         replaceArtifact(paths[0], combinedCohort, JSON.stringify(cohort("head-main")));
+      }),
+  },
+  {
+    name: "a combined cohort that drops U's answer and sole-unanswered snapshots",
+    kind: "report-combination",
+    at: 0,
+    change: (paths) =>
+      editReceipt(paths[0], (receipt) => {
+        const combined = combine(cohort("head-main"), cohort("head-unanswered"));
+        combined.snapshots = [];
+        replaceArtifact(paths[0], reportOf(receipt).combinedCohort, JSON.stringify(combined));
       }),
   },
   {
@@ -750,7 +975,7 @@ test("a head case needs its own PASS line at line start", () => {
 });
 
 test("a control needs a nonzero status and each of its named lines", () => {
-  for (const id of ["base-main", "partial-main", "holdgate-holding", "standing-records"]) {
+  for (const id of ["base-main", "partial-main", "holdgate-unread", "standing-records"]) {
     const entry = { id, arm: id.split("-")[0], test: testOf(id) };
     const log = logOf(id);
     expect(validateCase(entry, 1, log)).toEqual([]);
@@ -762,13 +987,19 @@ test("a control needs a nonzero status and each of its named lines", () => {
   }
 });
 
+test("the unread holdgate control cannot qualify by crossing a different hold", () => {
+  const entry = { id: "holdgate-unread", arm: "holdgate", test: testOf("holdgate-unread") };
+  const log = logOf(entry.id).replace("hold-crossed/unread:", "hold-crossed/split:");
+  expect(validateCase(entry, 1, log).map(({ kind }) => kind)).toEqual(["case-control"]);
+});
+
 for (const [id, keys] of [
   ["base-main", ["setup-margin/SCHED-1", "setup-margin/SCHED-2"]],
   [
     "partial-main",
     ["setup-margin/SCHED-1", "setup-margin/SCHED-2", "P-answer-margin", "Q-both-barriers"],
   ],
-  ["holdgate-holding", ["watch-before-bound/holding"]],
+  ["holdgate-unread", ["watch-before-bound/unread"]],
   ["standing-records", ["setup-margin/SCHED-40"]],
 ] as const) {
   test(`${id} needs established setup even after completing its expected failures`, () => {
@@ -977,7 +1208,7 @@ for (const [name, change] of [
 for (const [index, id, key] of [
   [10, "base-main", "setup-margin/SCHED-1"],
   [11, "partial-main", "Q-both-barriers"],
-  [12, "holdgate-holding", "watch-before-bound/holding"],
+  [12, "holdgate-unread", "watch-before-bound/unread"],
   [13, "standing-records", "setup-margin/SCHED-40"],
 ] as const) {
   for (const [name, log] of [
@@ -1012,14 +1243,14 @@ test("the complete proof keeps its order and a group selects its own cases", () 
     "head-fallback",
     "head-restart",
     "head-nearbound",
-    "head-holding",
+    "head-unanswered",
     "head-noprocess",
     "head-unread",
     "head-split",
     "head-pause",
     "base-main",
     "partial-main",
-    "holdgate-holding",
+    "holdgate-unread",
     "standing-records",
   ]);
   for (const [group, ...ids] of groups) {
@@ -1077,6 +1308,8 @@ const refusedSelectors = [
   ["--group", ""],
   ["--group", "unknown"],
   ["--group", "toString"],
+  ["--group", "head-main-holding"],
+  ["--group", "holdgate-holding"],
   ["--group", "head-records", "--group", "head-gone"],
   ["--build-only", "--build-only"],
   ["--list-groups", "--list-groups"],
@@ -1160,7 +1393,7 @@ test("the live case CLI requires established setup for completed controls", () =
   for (const [id, key] of [
     ["base-main", "setup-margin/SCHED-2"],
     ["partial-main", "setup-margin/SCHED-2"],
-    ["holdgate-holding", "watch-before-bound/holding"],
+    ["holdgate-unread", "watch-before-bound/unread"],
     ["standing-records", "setup-margin/SCHED-40"],
   ]) {
     const log = join(directory, id, "driver.log");

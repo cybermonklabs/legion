@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The negative control is the walk without its read of the mark: it opens the round while the
-// release holds.
 func TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -50,15 +48,6 @@ func TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod(t *testing.T) {
 	}
 }
 
-// The project release holds a round as a fixed hold does: while its mark holds, the scheduler
-// decides nothing of a round whose bound has passed, and once the mark clears, the first walk
-// decides it at the bound the round always had, with no new grace period and no bound moved by the
-// time the mark held, well within two minutes of the clear. Here the round is open over the
-// implementer's pod, the implementer has not answered, and the bound passes while the mark holds.
-//
-// The negative controls: the walk without its read of the mark decides the round while the release
-// holds; a walk that moves the bound by the time the mark held, as a pause's hold moves it, decides
-// at the first walk after the clear against a later bound than the round's.
 func TestAReleasedDaemonDecidesARoundAtItsBoundOnceTheMarkClears(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, onRecord(readyWorker(claim.RoleImplementer)))

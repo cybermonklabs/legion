@@ -534,7 +534,11 @@ export function controls(input: ObjectValue): string[] {
   const rows = list(input.claims),
     rounds = list(input.rounds);
   const held = rows.find(
-    (c) => c.eligible === true && text(c.replacementHeldByOtherClaim) !== undefined
+    (c) =>
+      c.issue === "SCHED-10" &&
+      c.role === "tester" &&
+      c.eligible === true &&
+      text(c.replacementHeldByOtherClaim) !== undefined
   );
   const due = rounds.find(
     (r) =>
@@ -546,9 +550,39 @@ export function controls(input: ObjectValue): string[] {
   );
   if (!held || !due)
     throw new Error(
-      "controls require captured fixture H's eligible ready claim and a due unheld round with decision plus completion"
+      "controls require captured fixture U's eligible ready claim C and a due unheld round with decision plus completion"
     );
   if (input.source !== "fixture") throw new Error("controls accept captured fixture evidence only");
+  const settledSnapshots = list(input.snapshots).filter((snapshot) => {
+    const activity = moment(snapshot.activityAt);
+    const turn = moment(snapshot.lastTurnStart);
+    return (
+      snapshot.pod === held.pod &&
+      snapshot.round === held.round &&
+      snapshot.state !== "working" &&
+      snapshot.backgroundRunning === false &&
+      activity !== undefined &&
+      activity > 0 &&
+      turn !== undefined &&
+      activity >= turn
+    );
+  });
+  const selectedAt = moment(held.snapshotAt) ?? Infinity;
+  const answered = settledSnapshots
+    .filter((s) => s.claim === held.claim && s.session === held.session)
+    .map((s) => moment(s.answeredAt))
+    .find((at) => at !== undefined && at >= selectedAt);
+  const peerUnanswered = settledSnapshots.some(
+    (s) =>
+      s.claim === held.replacementHeldByOtherClaim &&
+      s.answeredAt === null &&
+      (moment(s.at) ?? -Infinity) >= (answered ?? Infinity)
+  );
+  const soleHold = rounds.some((r) => r.round === held.round && r.onlyUnansweredHold === true);
+  if (!peerUnanswered || !soleHold)
+    throw new Error(
+      "controls require U C's later answer and settled report with B as the sole unanswered hold"
+    );
   const outputs: string[] = [];
   const missingAsk = clone(input);
   const ask = list(missingAsk.claims).find((c) => c.id === held.id);
@@ -561,10 +595,12 @@ export function controls(input: ObjectValue): string[] {
     askReport.verdict !== "fail"
   ) {
     throw new Error(
-      "missing-ask control did not fail H while retaining its snapshot and the other claim's suspension"
+      "missing-ask control did not fail U's C while retaining its pre-answer snapshot, later answer and settled report, and B's unanswered hold"
     );
   }
-  outputs.push("ok missing-ask: H's independent ready snapshot remains; missing ask FAIL");
+  outputs.push(
+    "ok missing-ask: U C's pre-answer snapshot and later settlement remain; B stays unanswered; missing ask FAIL"
+  );
   const missingDecision = clone(input);
   const missingDecisionRound = list(missingDecision.rounds).find((r) => r.id === due.id);
   if (missingDecisionRound === undefined)

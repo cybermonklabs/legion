@@ -69,7 +69,7 @@ type standingFixture func(t *testing.T, rig *podUpdateRig) store.PodReplacement
 func writeStanding(t *testing.T, rig *podUpdateRig, r store.PodReplacement, err error) store.PodReplacement {
 	t.Helper()
 	if err == nil {
-		err = rig.s.supervisor.store.RecordPodReplacement(rig.ctx, podUpdateProject, r, false)
+		err = rig.s.supervisor.store.RecordPodReplacement(rig.ctx, podUpdateProject, r)
 	}
 	if err != nil {
 		t.Fatalf("write the standing record: %v", err)
@@ -115,7 +115,7 @@ func launchRecordAs(operation string, act runtime.RecordedAct, withPod bool) sta
 func takenByLaunch(t *testing.T, rig *podUpdateRig, act runtime.RecordedAct) {
 	t.Helper()
 	recorded := launchRecordAs("launch-taking-"+act.Target, act, false)(t, rig)
-	if _, err := rig.s.supervisor.store.FinishPodReplacement(rig.ctx, podUpdateProject, podUpdateIssue, recorded.Operation, nil, nil, nil); err != nil {
+	if _, err := rig.s.supervisor.store.FinishPodReplacement(rig.ctx, podUpdateProject, podUpdateIssue, recorded.Operation, nil, nil); err != nil {
 		t.Fatalf("finish the taking launch's record: %v", err)
 	}
 }
@@ -157,12 +157,6 @@ type standingRow struct {
 	reversed    *standingWant
 }
 
-// TestTheStandingRecordsLoop drives the one loop over an issue's standing records through the
-// walk's read (standingReplacements, which leaves unread and hands on), the walk and the finish it
-// starts (walkAndStart, runPodOperation, which reads each act), and the walk that finish asks for,
-// and holds each row to what the sweep decided when it finished the records itself before its
-// issues: a record holds its issue's round while it stands only where it is the record of that
-// open round and not the walk's.
 func TestTheStandingRecordsLoop(t *testing.T) {
 	t.Parallel()
 	byIssue, viaLaunchRecord := ownRecord(viaIssue), ownRecord(viaLaunch)
@@ -322,10 +316,6 @@ func (r *podUpdateRig) loopDecides(t *testing.T, want standingWant, open bool, a
 	}
 }
 
-// A launch's delete of the issue's Sandbox over the pod of a round past its bound, whose act was
-// made, is finished before the round is decided: the round ends as the launch's act, with the
-// launch's one workspace-taken notice and no word on the issue, and no replacement of the round's
-// pod is decided.
 func TestADueRoundsPodTakenByALaunchEndsAsTheLaunchsAct(t *testing.T) {
 	t.Parallel()
 	rig := standingRig(t, false)
@@ -349,11 +339,6 @@ func TestADueRoundsPodTakenByALaunchEndsAsTheLaunchsAct(t *testing.T) {
 	}
 }
 
-// Records of other targets, of no round, whose reads each take a minute, delay the decision of a
-// round past its bound by one read at most: the walk five seconds before the bound decides the
-// round, not due yet, and hands the records on; their finish reads one of them across the bound and
-// leaves the others for a later walk; and the walk it asks for decides the round within two minutes
-// of its bound (dispatch://INFRA-8862 R2).
 func TestADueRoundIsDecidedBesideSlowReadsOfOtherTargets(t *testing.T) {
 	t.Parallel()
 	rig := standingRig(t, false)

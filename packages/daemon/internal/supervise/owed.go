@@ -10,7 +10,6 @@ import (
 
 type owedClaimWrite struct {
 	reports    []owedReport
-	stops      []PauseStop
 	retire     string
 	completion PhaseCompletion
 	after      afterRecord
@@ -84,7 +83,7 @@ func (m *Machine) repair(ctx context.Context) {
 	if m.owedWrite == nil {
 		return
 	}
-	if m.owedWrite.retire == "" || len(m.owedWrite.stops) > 0 {
+	if m.owedWrite.retire == "" {
 		if !m.repairWrite(ctx) {
 			return
 		}
@@ -117,7 +116,12 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 		c.CompletedPhase = completion
 		c.CompletionWrite = completion
 	}
-	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.RetireDelivery(ctx, c, id) })
+	origins := m.promptWrite(&c, nil, resultClaimStages, 0)
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
+		over, err := m.deps.Store.RetireDelivery(ctx, c, id)
+		promptWriteWritten(origins, err)
+		return over, err
+	})
 	switch {
 	case err == nil:
 		m.confirmWork(c.WorkAdvance)
@@ -147,7 +151,7 @@ func (m *Machine) repairFailed(method string, err error) {
 }
 
 func (m *Machine) dropOwedWrite(method string, err error) {
-	m.refusedWrite(method, err, "droppedReports", len(m.owedWrite.reports), "droppedStops", len(m.owedWrite.stops))
+	m.refusedWrite(method, err, "droppedReports", len(m.owedWrite.reports))
 	m.owedWrite = nil
 }
 

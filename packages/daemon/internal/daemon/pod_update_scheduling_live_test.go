@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -71,6 +70,7 @@ type schedulingRig struct {
 	slowSteps       []map[string]any
 	failures        []string
 	publicationHeld bool
+	launchesHeld    bool
 	agentPostsHeld  bool
 	quietSessions   map[string]bool
 	started         time.Time
@@ -140,12 +140,6 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 	cfg.ControllerLaunch = config.ControllerLaunchOperator
 	cfg.PodUpdateGrace = schedulingGrace
 	cfg.WorkerWakesPerMinute = 0
-	if os.Getenv("LEGION_E2E_CASE") == "pause" {
-		cfg.WorkerWakesPerMinute = 1
-	}
-	if os.Getenv("LEGION_E2E_CASE") == "noprocess" {
-		cfg.Runtime.Kubernetes.IdleRelease.IdleMinutes = 0
-	}
 	cfg.ControllerWakeInterval = time.Hour
 	cfg.NatsURLs = []string{workflowNATS(t)}
 	cfg.LeakCheck, err = liveLeakCheckSetting()
@@ -230,6 +224,12 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 			c := supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role,
 				State: supervise.StateLaunching, Generation: 1, ServingGeneration: 1,
 				BootTokenHash: supervise.HashBootToken("interrupted-" + string(token))}
+			switch os.Getenv("LEGION_E2E_CASE") {
+			case "main", "records", "nearbound", "unanswered":
+				if role == schedulingRoles.C {
+					c.State, c.Generation, c.ServingGeneration, c.BootTokenHash = supervise.StateQueued, 0, 0, nil
+				}
+			}
 			claims = append(claims, c)
 			writePrompt(t, cfg, token)
 		}
@@ -395,6 +395,14 @@ func (r *schedulingRig) boot() {
 		holdOutbox: func(row record.OutboxRow) bool {
 			r.mu.Lock()
 			defer r.mu.Unlock()
+			if r.launchesHeld && row.Issue == schedulingHoldIssue && row.Kind == record.OutboxKindSupervise {
+				var request struct {
+					Op string `json:"op"`
+				}
+				if json.Unmarshal(row.Payload, &request) != nil || request.Op == "start" {
+					return true
+				}
+			}
 			return r.publicationHeld && row.Kind == record.OutboxKindUpdateAsk
 		},
 	}, r.logger)
@@ -490,24 +498,38 @@ func (r *schedulingRig) ready(token claim.Token, deadline time.Time) bool {
 		return supervise.SaidReady(c.State) && c.Locator != nil && c.Locator.Sandbox != nil && !c.LastReady.IsZero()
 	})
 }
-func (r *schedulingRig) action(token claim.Token, verb string) {
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/"+verb, nil, true)
-	if status != http.StatusOK && status != http.StatusAccepted {
-		r.t.Fatalf("%s %s: %d %s", verb, token, status, body)
+
+func (r *schedulingRig) startInPod(token claim.Token) {
+	machine, ok := r.sup.Machine(token)
+	if !ok {
+		r.t.Fatalf("setup: no machine %s for delayed launch", token)
+	}
+	go func() {
+		if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil && r.ctx.Err() == nil {
+			r.fail("setup-launch/"+string(token), "%v", err)
+		}
+	}()
+}
+
+func (r *schedulingRig) endProcess(token claim.Token) {
+	machine, ok := r.sup.Machine(token)
+	if !ok {
+		r.t.Fatalf("setup: no machine %s to end its process", token)
+	}
+	if err := machine.Handle(r.ctx, supervise.RequestEnd{Claim: token, Reason: "fixture ends its settled session"}); err != nil {
+		r.t.Fatal(err)
+	}
+	if !r.until(time.Now().Add(2*time.Minute), func() bool {
+		c := r.stored(token)
+		return c.State == supervise.StateQueued && c.Locator == nil
+	}) {
+		r.t.Fatalf("setup: %s did not become queued without a process", token)
 	}
 }
 
-func (r *schedulingRig) suspendBy(token claim.Token, by supervise.SuspendSource) {
-	machine, ok := r.sup.Machine(token)
-	if !ok {
-		r.t.Fatalf("no machine %s", token)
-	}
-	if err := machine.Handle(r.ctx, supervise.RequestSuspend{Claim: token, By: by, Reason: "fixture suspension"}); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
-		r.t.Fatal(err)
-	}
-	if !r.until(time.Now().Add(2*time.Minute), func() bool { return r.stored(token).State == supervise.StateSuspended }) {
-		r.t.Fatalf("%s did not settle its fixture suspension", token)
-	}
+func (r *schedulingRig) readyInRound(c supervise.Claim, round string) bool {
+	return supervise.SaidReady(c.State) && c.Session != "" && !c.LastReady.IsZero() &&
+		c.Locator != nil && c.Locator.Sandbox != nil && supervise.PodRound(c.Locator.Sandbox.PodUID) == round
 }
 func (r *schedulingRig) open(issue string) (string, time.Time, time.Time) {
 	for _, candidate := range r.group(issue) {
@@ -522,6 +544,9 @@ func (r *schedulingRig) open(issue string) (string, time.Time, time.Time) {
 	var opened time.Time
 	if !r.until(time.Now().Add(3*time.Minute), func() bool {
 		for _, c := range r.group(issue) {
+			if c.State == supervise.StateQueued && c.Generation == 0 {
+				continue
+			}
 			if c.UpdateRound == "" || c.UpdateOpenedAt == nil {
 				return false
 			}
@@ -550,7 +575,7 @@ func (r *schedulingRig) selectClaim(token claim.Token, round string, opened, bou
 	row := map[string]any{"id": string(token) + "/" + c.Session, "issue": c.Issue, "role": c.Role, "claim": string(token),
 		"session": c.Session, "state": string(c.State), "pod": pod, "round": round, "openedAt": opened,
 		"lastReady": c.LastReady, "effectiveBound": bound, "snapshotAt": time.Now().UTC(), "selectedBeforeEvents": true,
-		"eligibilityKnown": selected && candidate.Session == c.Session, "eligible": true, "clockKnown": true,
+		"eligibilityKnown": selected && candidate.Session == c.Session && r.readyInRound(c, round), "eligible": true, "clockKnown": true,
 		"alreadyDelivered": candidate.UpdateRound == round && candidate.UpdateTaskedAt != nil,
 		"alreadyAnswered":  candidate.UpdateRound == round && candidate.UpdateSignalledAt != nil}
 	r.selected = append(r.selected, row)
@@ -564,10 +589,16 @@ func (r *schedulingRig) snapshot(issue string) {
 			pod = c.Locator.Sandbox.PodUID
 		}
 		r.snapshots = append(r.snapshots, map[string]any{"at": time.Now().UTC(), "claim": c.Token, "issue": c.Issue, "role": c.Role,
+			"generation": c.Generation, "incarnation": func() string {
+				if c.Locator != nil {
+					return c.Locator.Incarnation
+				}
+				return ""
+			}(),
 			"state": c.State, "session": c.Session, "pod": pod, "round": c.UpdateRound, "openedAt": c.UpdateOpenedAt,
 			"lastReady": c.LastReady, "deliveredAt": c.UpdateTaskedAt, "answeredAt": c.UpdateSignalledAt,
 			"lastTurnStart": c.LastTurnStart, "lastTurnEnd": c.LastTurnEnd, "activityAt": c.ActivityAt,
-			"backgroundRunning": c.ActivityBackground, "suspendedBy": c.SuspendedBy})
+			"backgroundRunning": c.ActivityBackground})
 	}
 }
 func (r *schedulingRig) logLines(message, round string) []map[string]any {
@@ -624,6 +655,7 @@ func (r *schedulingRig) checkAsk(row map[string]any, waitBy time.Time) {
 	}
 	deadline = deadline.Add(schedulingLimit)
 	r.until(waitBy, func() bool { return len(r.askRows(issue, round, role)) > 0 && r.stored(token).UpdateTaskedAt != nil })
+	r.require("round-member/"+string(token), r.stored(token).UpdateRound == round, "ready claim in the round's pod must record the open round")
 	rows := r.askRows(issue, round, role)
 	r.require("ask-row/"+string(token), len(rows) == 1, fmt.Sprintf("exactly one committed ask required; got %d", len(rows)))
 	var enqueues []map[string]any
@@ -717,7 +749,7 @@ func (r *schedulingRig) decide(row map[string]any, earliest, deadline time.Time)
 func (r *schedulingRig) calls(issue string) []schedulingCall {
 	var result []schedulingCall
 	for _, call := range r.rt.observations() {
-		if call.Issue == issue {
+		if call.Issue == issue && call.Method != "Spawn" && call.Method != "Resume" {
 			result = append(result, call)
 		}
 	}

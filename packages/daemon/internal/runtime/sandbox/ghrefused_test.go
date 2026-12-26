@@ -411,16 +411,6 @@ func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 	}
 }
 
-// The pod-update walk's drift read of a narrowed pod (runtime.WithStoredReads) waits on no read of
-// a slot's Secret. The walk's first read answers runtime.ErrReadPending at once, and a second
-// walk's read, made while the tester's Secret read hangs, answers it too. The Secret read's answer
-// calls the walk back (landed), and the walk's read after that answers the tester's missing owner
-// as the synchronous read does. A Secret read that fails is an answer too: the walk's read then
-// answers that failure, not pending again.
-//
-// The negative controls: slotOwnerDrift reading the Secret whatever the reading (the flag ignored)
-// fails the hanging row on the walk's first read, which does not return; and a failed read whose
-// answer is not held fails the failing row, whose walk reads stay pending.
 func TestTheWalksDriftReadOfANarrowedPodWaitsOnNoSecretRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -626,18 +616,6 @@ func awaitDrift(t *testing.T, read func() (runtime.DriftReasons, error)) (runtim
 	return got.reasons, got.err
 }
 
-// After an outage of the Secret reads, one stored read of the walk starts the next read of every
-// narrowed slot, not only of the first slot whose held answer failed: a walk that stopped at that
-// slot would refresh one slot a walk, so a pod of n slots would stay unread for n walks after the
-// API server recovered. Every slot's first answer, each a failure, has called the walk back before
-// the API server recovers, so no first answer's callback stands in for a refresh. The read once it
-// recovered answers the first slot's held failure with no partial drift and starts a read of each
-// slot; a refresh of a held answer calls the walk back none, and the read after the refreshes end
-// answers every slot's missing owner as the synchronous read does.
-//
-// The negative control: drift returning at the first slot's failure fails the refresh check, only
-// the architect slot's Secret having been read again, and the read after it, which still answers
-// the tester slot's held failure.
 func TestTheWalkRefreshesEveryNarrowedSlotAfterASecretOutage(t *testing.T) {
 	t.Parallel()
 	contract := narrowedGitHubContract(t)
@@ -721,19 +699,6 @@ func TestTheWalkRefreshesEveryNarrowedSlotAfterASecretOutage(t *testing.T) {
 	}
 }
 
-// A pod its Sandbox makes again, as Agent Sandbox does after an eviction or a node loss, is another
-// pod under the same Sandbox uid, built from the template as it stands then: here a template whose
-// tester projection holds sjawhar alone, where the pod before it held acme alone. Each lacks an
-// owner, so each reads its slot's Secret. The walk's stored reads keep each pod's answers and reads
-// apart. The new pod's first read is pending on its own Secret read, whether the old pod left an
-// answer held or a read in flight, and once its answer lands it reads its own projection. An old
-// read that ends after the new pod's answer leaves that answer as it was. The old pod's read is held
-// on the client's rate limiter, outside the fake client's lock, so the new pod's read runs while it
-// waits.
-//
-// The negative control: keying a slot's answers and reads by the Sandbox's uid fails the held row,
-// whose new pod reads the old pod's answer at once, and the flight row, whose new pod starts no read
-// of its own while the old pod's runs, so its own answer never calls the walk back.
 func TestARecreatedNarrowedPodsStoredReadsBelongToItsPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

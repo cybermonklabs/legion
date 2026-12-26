@@ -85,7 +85,7 @@ base_image='' standing_image=''
 if [ "$mode" = run ]; then
   if [ -z "$image" ]; then
     image=$(kind_sandbox_worker_image "$head_revision") ||
-      fail "No worker image for $head_revision. Dispatch worker-image-build.yaml on a ref at that commit or set LEGION_E2E_IMAGE to its image by digest."
+      fail "No worker image for $head_revision. Use the commit-matching publication route in scripts/e2e/docs/pod-update-scheduling-kind.md or set LEGION_E2E_IMAGE to that commit's image by digest."
   fi
   [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail 'LEGION_E2E_IMAGE must be <worker image>@sha256:<64 hex>'
   [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail 'GNU tar with --zstd is required'
@@ -101,11 +101,11 @@ if [ "$mode" = run ]; then
   }
   worker_image_of "$head_revision" "$image" worker-image-version.txt
   if needs_base; then
-    base_image=$(kind_sandbox_worker_image "$base") || fail "No worker image for $base. Dispatch worker-image-build.yaml on a ref at that commit."
+    base_image=$(kind_sandbox_worker_image "$base") || fail "No worker image for $base. Use the pinned-revision publication route in scripts/e2e/docs/pod-update-scheduling-kind.md; a different revision's image is not accepted."
     worker_image_of "$base" "$base_image" "worker-image-version-${base:0:12}.txt"
   fi
   if needs_arm standing; then
-    standing_image=$(kind_sandbox_worker_image "$standing") || fail "No worker image for $standing. Dispatch worker-image-build.yaml on a ref at that commit."
+    standing_image=$(kind_sandbox_worker_image "$standing") || fail "No worker image for $standing. Use the pinned-revision publication route in scripts/e2e/docs/pod-update-scheduling-kind.md; a different revision's image is not accepted."
     worker_image_of "$standing" "$standing_image" "worker-image-version-${standing:0:12}.txt"
   fi
 fi
@@ -177,16 +177,42 @@ for(const tree of [base,partial]){
 \treturn nil
 }`,"image probe stand-in seam");
   writeFileSync(kube,source);
-  const fixture=tree+"/packages/daemon/internal/daemon/pod_update_scheduling_holds_test.go";
-  source=readFileSync(fixture,"utf8");
-  source=replaceOne(source,"r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, []string{issue})","r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, nil, []string{issue})","base store read signature");
-  writeFileSync(fixture,source);
+}
+for(const [tree,revision] of [[base,"b7563a82"],[partial,"b7563a82"],[standing,"9b6ba5cb"]]){
+  if(!existsSync(tree))continue;
+  const fixture=tree+"/packages/daemon/internal/daemon/";
+  const live=fixture+"pod_update_scheduling_live_test.go";
+  let source=readFileSync(live,"utf8");
+  source=replaceOne(source,"supervise.RequestEnd{Claim: token, Reason: \"fixture ends its settled session\"}","supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: \"fixture ends its settled session\"}",revision+" supported process end");
+  source=replaceOne(source,"return c.State == supervise.StateQueued && c.Locator == nil","return c.State == supervise.StateSuspended && c.Locator == nil",revision+" archived end state");
+  source=replaceOne(source,"\tcfg.WorkerWakesPerMinute = 0","\tcfg.WorkerWakesPerMinute = 0\n\tcfg.Runtime.Kubernetes.IdleRelease.IdleMinutes = 0",revision+" fixture disables idle pod release");
+  writeFileSync(live,source);
+  const split=fixture+"pod_update_scheduling_split_test.go";
+  source=readFileSync(split,"utf8");
+  for(const claim of ["original","restored"]){
+    source=replaceOne(source,"if _, err := r.st.PutClaim(r.ctx, "+claim+"); err != nil {","if err := r.st.PutClaim(r.ctx, "+claim+"); err != nil {",revision+" claim write "+claim);
+  }
+  writeFileSync(split,source);
+  const runtime=fixture+"pod_update_scheduling_runtime_test.go";
+  source=readFileSync(runtime,"utf8");
+  source=replaceOne(source,"PodWorkspaceWork(ctx context.Context, issue string, heads []string)","PodWorkspaceWork(ctx context.Context, issue string, all bool, heads []string)",revision+" workspace reader signature");
+  source=replaceOne(source,"r.real.PodWorkspaceWork(ctx, issue, heads)","r.real.PodWorkspaceWork(ctx, issue, all, heads)",revision+" workspace reader forwarding");
+  source=replaceOne(source,"authorize func(context.Context) (bool, error), settle ...func(context.Context, runtime.ActRead) error) error {","authorize func(context.Context) (bool, error)) error {",revision+" issue suspender signature");
+  source=replaceOne(source,"r.real.SuspendIssue(ctx, issue, tree, authorize, settle...)","r.real.SuspendIssue(ctx, issue, tree, authorize)",revision+" issue suspender forwarding");
+  source=replaceOne(source,"func (r *schedulingRuntime) IssueSandbox(",`func (r *schedulingRuntime) IssuePodImage(issue string) runtime.PodImage {
+	return r.real.IssuePodImage(issue)
+}
+func (r *schedulingRuntime) ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error), writing func(context.Context) error) (bool, error) {
+	return r.real.ReleaseIssue(ctx, issue, tree, authorize, writing)
+}
+func (r *schedulingRuntime) IssueSandbox(`,revision+" pod image and release delegates");
+  writeFileSync(runtime,source);
 }
 if(existsSync(standing)){
-const live=standing+"/packages/daemon/internal/daemon/pod_update_scheduling_live_test.go";
-let tokens=readFileSync(live,"utf8");
-tokens=replaceOne(tokens,"ReadToken(ctx context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {\n\treturn (outboxTokens{}).ReadToken(ctx, app, owner)","ReadToken(ctx context.Context, app appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {\n\treturn (outboxTokens{}).ReadToken(ctx, app, owner, repositories)","standing token source signature");
-writeFileSync(live,tokens);
+  const live=standing+"/packages/daemon/internal/daemon/pod_update_scheduling_live_test.go";
+  let source=readFileSync(live,"utf8");
+  source=replaceOne(source,"ReadToken(ctx context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {\n\treturn (outboxTokens{}).ReadToken(ctx, app, owner)","ReadToken(ctx context.Context, app appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {\n\treturn (outboxTokens{}).ReadToken(ctx, app, owner, repositories)","standing token source signature");
+  writeFileSync(live,source);
 }
 if(existsSync(partial)){
 const daemon=partial+"/packages/daemon/internal/daemon/daemon.go";
@@ -208,22 +234,13 @@ source=replaceOne(source,"func (s *supervision) reconcileOrphans(ctx context.Con
 writeFileSync(daemon,source);
 }
 if(existsSync(holdgate)){
-let source;
 const pod=holdgate+"/packages/daemon/internal/daemon/podupdate.go";
-source=readFileSync(pod,"utf8");
-for(const name of ["completePodUpdate","replacePodForRound"]){
-  const entry="func (s *supervision) "+name+"(";
-  const start=source.indexOf(entry), end=source.indexOf("\nfunc ",start+entry.length);
-  if(start<0 || end<0)throw new Error("new scheduling hold gate: "+name+" entry disappeared");
-  const gate="\treading := readReplacement(live, round, clock)";
-  const block=replaceOne(source.slice(start,end),gate,gate+`
-  if clock.pastBound(live, round) && len(heldClaims(live, round, clock)) > 0 {
-    reading.wait = replacementReady
-    reading.through, _ = podProcess(live, round)
-  }`,name+" preserved hold gate");
-  source=source.slice(0,start)+block+source.slice(end);
-}
-writeFileSync(pod,source);
+let source=readFileSync(pod,"utf8");
+const entry="func (s *supervision) reconcileIssuePodUpdate(";
+const start=source.indexOf(entry), end=source.indexOf("\nfunc ",start+entry.length);
+if(start<0 || end<0)throw new Error("new scheduling unread gate: entry disappeared");
+const block=replaceOne(source.slice(start,end),"\tif drift.reading != podRead {","\tif drift.reading != podRead && !(drift.reading == podUnread && open != \"\" && clock.pastBound(group, open)) {","new scheduling unreadable-pod gate");
+writeFileSync(pod,source.slice(0,start)+block+source.slice(end));
 }
 JS
 if needs_arm base; then
@@ -308,17 +325,17 @@ for selected in "${cases[@]}"; do
   run_case "$arm" "$variant" "$test"
 done
 
-if has_group head-main-holding; then
+if has_group head-main-unanswered; then
   begin report
-  if [ -f "$evidence/head-main/cohort.json" ] && [ -f "$evidence/head-holding/cohort.json" ]; then
-    jq -s '.[0] as $main | $main + {claims: (.[0].claims + .[1].claims), rounds: (.[0].rounds + .[1].rounds), observedAt: .[1].observedAt}' \
-      "$evidence/head-main/cohort.json" "$evidence/head-holding/cohort.json" >"$evidence/cohort.json"
+  if [ -f "$evidence/head-main/cohort.json" ] && [ -f "$evidence/head-unanswered/cohort.json" ]; then
+    jq -s '.[0] as $main | $main + {claims: (.[0].claims + .[1].claims), rounds: (.[0].rounds + .[1].rounds), snapshots: (.[0].snapshots + .[1].snapshots), observedAt: .[1].observedAt}' \
+      "$evidence/head-main/cohort.json" "$evidence/head-unanswered/cohort.json" >"$evidence/cohort.json"
     bun "$root/scripts/e2e/pod-update-scheduling-report.ts" report "$evidence/cohort.json" | tee "$evidence/report.log" ||
-      { note 'the report on the captured main and H cohort did not PASS'; failed=1; }
+      { note 'the report on the captured main and U cohort did not PASS'; failed=1; }
     bun "$root/scripts/e2e/pod-update-scheduling-report.ts" controls "$evidence/cohort.json" | tee "$evidence/report-controls.log" ||
       { note 'the report controls did not PASS'; failed=1; }
   else
-    note 'captured main and H cohorts are required for the report and its controls'; failed=1
+    note 'captured main and U cohorts are required for the report and its controls'; failed=1
   fi
 fi
 begin verdict

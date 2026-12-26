@@ -34,7 +34,7 @@ func (m *Machine) displaced(ctx context.Context, observation runtime.Observation
 	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
 		return err
 	}
-	if retired, err := m.retireWhileChildrenWait(ctx); retired {
+	if ended, err := m.endWhileChildrenWait(ctx); ended {
 		return err
 	}
 	written := m.persist(ctx)
@@ -118,7 +118,7 @@ func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Obse
 	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
 		return err
 	}
-	if retired, err := m.retireWhileChildrenWait(ctx); retired {
+	if ended, err := m.endWhileChildrenWait(ctx); ended {
 		return err
 	}
 	m.log.Info(continuedFromOutsideLine, "starting", starting, "detail", observation.Detail)
@@ -212,12 +212,11 @@ const (
 	EndRelaunchParked      ProcessEnd = "relaunch parked"
 	EndRelaunchWaitsForPod ProcessEnd = "relaunch waits for its pod"
 	EndRelaunchPending     ProcessEnd = "relaunch pending"
-	EndSuspended           ProcessEnd = "suspended"
 	EndFailed              ProcessEnd = "failed"
 )
 
 func ProcessEnds() []ProcessEnd {
-	return []ProcessEnd{EndNotMade, EndRelaunched, EndRelaunchParked, EndRelaunchWaitsForPod, EndRelaunchPending, EndSuspended, EndFailed}
+	return []ProcessEnd{EndNotMade, EndRelaunched, EndRelaunchParked, EndRelaunchWaitsForPod, EndRelaunchPending, EndFailed}
 }
 
 func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
@@ -237,9 +236,6 @@ func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemo
 	if err := m.interrupted(ctx, interruption, outOfMemory); err != nil {
 		return err
 	}
-	if m.held != nil {
-		return m.endHeld(ctx, false, stopOwed)
-	}
 	return m.launch(ctx, ending)
 }
 
@@ -256,10 +252,7 @@ func (m *Machine) endReached(found string, parked *wake) ProcessEnd {
 		}
 		return EndRelaunched
 	}
-	switch m.claim.State {
-	case StateSuspended:
-		return EndSuspended
-	case StateFailed:
+	if m.claim.State == StateFailed {
 		return EndFailed
 	}
 	return EndRelaunchPending

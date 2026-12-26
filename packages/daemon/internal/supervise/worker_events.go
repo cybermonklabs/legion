@@ -221,14 +221,32 @@ func (m *Machine) WriteOwedWorkerEvents(ctx context.Context) {
 	m.writeOwedWorkerEventsAlone(ctx)
 }
 
-func (m *Machine) withOwedEvents(write func(context.Context) error) func(context.Context) error {
+func (m *Machine) withOwedEvents(write func(context.Context) error, observe func(error)) func(context.Context) error {
 	m.dropAgedOwedEvents()
 	events := m.decidedOwedEvents()
+	alone := func(ctx context.Context) error {
+		err := write(ctx)
+		observe(err)
+		return err
+	}
 	if len(events) == 0 || m.deps.WorkerEventsWith == nil {
-		return write
+		return alone
 	}
 	return func(ctx context.Context) error {
-		err := m.deps.WorkerEventsWith(ctx, events, write)
+		included := false
+		var rowErr error
+		err := m.deps.WorkerEventsWith(ctx, events, func(ctx context.Context) error {
+			included = true
+			rowErr = write(ctx)
+			return rowErr
+		})
+		if included {
+			if rowErr != nil {
+				observe(rowErr)
+			} else {
+				observe(err)
+			}
+		}
 		if err != nil && writeFailureOf(err) == WriteOwed {
 			return err
 		}
@@ -241,7 +259,7 @@ func (m *Machine) withOwedEvents(write func(context.Context) error) func(context
 			m.log.Info(owedWorkerEventLine, workerEventAttrs(event)...)
 		}
 		if err != nil {
-			return write(ctx)
+			return alone(ctx)
 		}
 		return nil
 	}

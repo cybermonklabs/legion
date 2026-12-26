@@ -63,6 +63,13 @@ type schedulingRuntime struct {
 }
 
 func (r *schedulingRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	finish := r.record("Spawn", spec.Issue, "")
+	loc, err := r.spawn(ctx, spec)
+	finish(err)
+	return loc, err
+}
+
+func (r *schedulingRuntime) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	r.mu.Lock()
 	waiting, held := r.awaiting[spec.Claim]
 	r.mu.Unlock()
@@ -73,6 +80,8 @@ func (r *schedulingRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (
 }
 
 func (r *schedulingRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	finish := r.record("Resume", spec.Issue, "")
+	defer finish(runtime.ErrSessionFileMissing)
 	return runtime.Locator{}, runtime.ErrSessionFileMissing
 }
 
@@ -203,9 +212,6 @@ func (r *schedulingRuntime) ReadAct(ctx context.Context, issue string, act runti
 	return errors.New("proof: the API server answered neither read of the act")
 }
 func (r *schedulingRuntime) IssuePod(issue string) (string, bool) { return r.real.IssuePod(issue) }
-func (r *schedulingRuntime) IssuePodImage(issue string) runtime.PodImage {
-	return r.real.IssuePodImage(issue)
-}
 func (r *schedulingRuntime) IssueSandbox(issue string) (string, bool) {
 	return r.real.IssueSandbox(issue)
 }
@@ -227,14 +233,11 @@ func (r *schedulingRuntime) IssueKeepsVolume(issue string, since time.Time) bool
 func (r *schedulingRuntime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, heads []string) (runtime.WorkspaceWork, error) {
 	return r.real.WorkspaceWork(ctx, issue, token, heads)
 }
-func (r *schedulingRuntime) PodWorkspaceWork(ctx context.Context, issue string, all bool, heads []string) (runtime.WorkspaceWork, error) {
-	return r.real.PodWorkspaceWork(ctx, issue, all, heads)
+func (r *schedulingRuntime) PodWorkspaceWork(ctx context.Context, issue string, heads []string) (runtime.WorkspaceWork, error) {
+	return r.real.PodWorkspaceWork(ctx, issue, heads)
 }
-func (r *schedulingRuntime) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error)) error {
-	return r.real.SuspendIssue(ctx, issue, tree, authorize)
-}
-func (r *schedulingRuntime) ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error), writing func(context.Context) error) (bool, error) {
-	return r.real.ReleaseIssue(ctx, issue, tree, authorize, writing)
+func (r *schedulingRuntime) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error), settle ...func(context.Context, runtime.ActRead) error) error {
+	return r.real.SuspendIssue(ctx, issue, tree, authorize, settle...)
 }
 
 type schedulingIssueRuntime struct{ *schedulingRuntime }

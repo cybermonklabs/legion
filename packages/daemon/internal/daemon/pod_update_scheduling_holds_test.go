@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -32,15 +30,15 @@ func TestPodUpdateSchedulingHoldsLive(t *testing.T) {
 	fixtureenv.Live(t)
 	variant := os.Getenv("LEGION_E2E_CASE")
 	run, known := map[string]func(*testing.T){
-		"gone":      schedulingGoneCase,
-		"fallback":  schedulingFallbackCase,
-		"restart":   schedulingRestartCase,
-		"nearbound": schedulingNearBoundCase,
-		"holding":   schedulingHoldingCase,
-		"noprocess": schedulingNoProcessCase,
-		"unread":    schedulingUnreadCase,
-		"split":     schedulingSplitCase,
-		"pause":     schedulingPauseCase,
+		"gone":       schedulingGoneCase,
+		"fallback":   schedulingFallbackCase,
+		"restart":    schedulingRestartCase,
+		"nearbound":  schedulingNearBoundCase,
+		"unanswered": schedulingUnansweredCase,
+		"noprocess":  schedulingNoProcessCase,
+		"unread":     schedulingUnreadCase,
+		"split":      schedulingSplitCase,
+		"pause":      schedulingPauseCase,
 	}[variant]
 	if !known {
 		t.Fatalf("LEGION_E2E_CASE is %q, which names no hold variant", variant)
@@ -52,6 +50,9 @@ func newSchedulingHoldRig(t *testing.T, issueReplacer bool, more ...claim.Role) 
 	roles := append([]claim.Role{schedulingRoles.A, schedulingRoles.B}, more...)
 	r := newSchedulingRig(t, issueReplacer, map[string][]claim.Role{schedulingHoldIssue: roles})
 	for _, role := range roles {
+		if role == schedulingRoles.C && (os.Getenv("LEGION_E2E_CASE") == "nearbound" || os.Getenv("LEGION_E2E_CASE") == "unanswered") {
+			continue
+		}
 		token := r.token(schedulingHoldIssue, role)
 		if !r.ready(token, time.Now().Add(12*time.Minute)) {
 			t.Fatalf("setup: %s not ready", token)
@@ -92,7 +93,7 @@ func (r *schedulingRig) watchHold(h schedulingHold, kind, crossed string) time.T
 	r.require("watch-before-bound/"+kind, start.Before(h.bound), fmt.Sprintf("the watch of the %s hold must start before the bound %s; it started %s",
 		kind, h.bound.Format(time.RFC3339Nano), start.Format(time.RFC3339Nano)))
 	r.until(h.bound.Add(schedulingLimit+time.Second), func() bool {
-		if len(r.logLines(schedulingDecisionLog, h.round)) > 0 || len(r.calls(schedulingHoldIssue)) > 0 {
+		if len(r.logLines(schedulingDecisionLog, h.round)) > 0 || len(r.replacementCalls(schedulingHoldIssue)) > 0 {
 			r.failOnce("hold-crossed/"+kind, crossed)
 		}
 		return false
@@ -126,11 +127,11 @@ func (r *schedulingRig) removeProcesses(h schedulingHold) runtime.Locator {
 		r.t.Fatal("setup: answered processes did not settle before removal")
 	}
 	usable := *r.stored(a).Locator
-	r.suspendBy(a, supervise.SuspendedByDaemon)
-	r.suspendBy(b, supervise.SuspendedByDaemon)
+	r.endProcess(a)
+	r.endProcess(b)
 	for _, x := range r.group(issue) {
-		if x.Locator != nil || !x.PassedOverByRound() {
-			r.t.Fatal("setup: no-process fixture has a process or holding suspension")
+		if x.Locator != nil || x.State != supervise.StateQueued {
+			r.t.Fatal("setup: no-process fixture still records a usable process")
 		}
 	}
 	pod, read := r.rt.real.IssuePod(issue)
@@ -150,7 +151,7 @@ func schedulingGoneCase(t *testing.T) {
 	issue := schedulingHoldIssue
 	before := r.stored(r.token(issue, schedulingRoles.A))
 	known := runtime.Known{Claim: before.Token, Locator: before.Locator}
-	if _, err := r.rt.real.ReleaseIssue(r.ctx, issue, issue, func(context.Context) (bool, error) { return true, nil }, nil); err != nil {
+	if err := r.rt.real.SuspendIssue(r.ctx, issue, issue, func(context.Context) (bool, error) { return true, nil }); err != nil {
 		t.Fatal(err)
 	}
 	r.require("gone-real-read", r.until(time.Now().Add(time.Minute), func() bool { _, err := r.rt.real.PodDrift(r.ctx, known); return errors.Is(err, runtime.ErrPodGone) }), "real runtime must confirm old pod gone")
@@ -194,7 +195,17 @@ func schedulingNoProcessCase(t *testing.T) {
 		r.rt.mu.Lock()
 		r.rt.awaiting = map[claim.Token]runtime.Locator{a: usable}
 		r.rt.mu.Unlock()
-		r.action(a, "resume")
+		machine, ok := r.sup.Machine(a)
+		if !ok {
+			t.Fatal("setup: no process-restoration machine")
+		}
+		if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: a, Exempt: true}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+			t.Fatalf("restore the real recorded pod path: %v, want the supported awaiting-round response", err)
+		}
+		waiting, _ := machine.AwaitsPod()
+		if waiting == nil || waiting.Sandbox == nil || supervise.PodRound(waiting.Sandbox.PodUID) != h.round {
+			t.Fatal("restored launch records no usable wait on the existing round's real pod")
+		}
 	})
 	r.finish()
 }
@@ -207,27 +218,103 @@ func schedulingUnreadCase(t *testing.T) {
 	if !r.until(time.Now().Add(time.Minute), func() bool { return r.settled(schedulingHoldIssue, h.round, "") }) {
 		t.Fatal("setup: unread fixture has another answer/turn/report hold")
 	}
+	for _, x := range r.group(schedulingHoldIssue) {
+		if x.Locator == nil || x.Locator.Sandbox == nil || supervise.PodRound(x.Locator.Sandbox.PodUID) != h.round {
+			t.Fatal("setup: unread fixture needs usable processes in the round's real pod")
+		}
+		if _, err := r.rt.real.PodDrift(r.ctx, runtime.Known{Claim: x.Token, Locator: x.Locator}); err != nil {
+			t.Fatalf("setup: underlying real pod read failed: %v", err)
+		}
+		if _, err := r.rt.PodDrift(r.ctx, runtime.Known{Claim: x.Token, Locator: x.Locator}); err == nil {
+			t.Fatal("setup: unread fixture did not observe the failed real-pod read")
+		}
+	}
 	r.holdPastBound(h, "unread", time.Now().UTC(), func() { r.setUnread(false) })
 	r.finish()
 }
 
-func schedulingHoldingCase(t *testing.T) {
-	r := newSchedulingHoldRig(t, true)
-	a, b := r.token(schedulingHoldIssue, schedulingRoles.A), r.token(schedulingHoldIssue, schedulingRoles.B)
-	r.suspendBy(b, supervise.SuspendedByOperator)
-	h := r.openHold()
-	r.askA(h)["replacementHeldByOtherClaim"] = string(b)
-	r.tell(b, schedulingPlan{Answer: h.round, Report: true})
-	if r.stored(b).SuspendedBy != supervise.SuspendedByOperator {
-		t.Fatal("setup: H's operator suspension is absent")
+func schedulingUnansweredCase(t *testing.T) {
+	r := newSchedulingHoldRig(t, true, schedulingRoles.C)
+	issue := schedulingHoldIssue
+	a, b, c := r.token(issue, schedulingRoles.A), r.token(issue, schedulingRoles.B), r.token(issue, schedulingRoles.C)
+	for _, token := range []claim.Token{a, b} {
+		r.tell(token, schedulingPlan{Turn: "open"})
 	}
 	if !r.until(time.Now().Add(time.Minute), func() bool {
-		x := r.stored(a)
-		return x.State != supervise.StateWorking && x.UpdateSignalledAt != nil && claim.ReadSessionWork(x.ActivityAt, x.LastTurnStart, x.ActivityBackground) == claim.WorkSettled
+		return r.stored(a).State == supervise.StateWorking && r.stored(b).State == supervise.StateWorking
 	}) {
-		t.Fatal("setup: H ready claim still has unrelated answer/turn/report hold")
+		t.Fatal("setup: U's A/B turns did not start")
 	}
-	r.holdPastBound(h, "holding", h.opened, func() { r.action(b, "resume") })
+	h := r.openHold()
+	h.row["dueAtBound"] = true
+	h.row["onlyUnansweredHold"] = true
+	for _, token := range []claim.Token{a, b} {
+		r.checkAsk(r.selectClaim(token, h.round, h.opened, h.bound), h.opened.Add(schedulingLimit))
+		plan := schedulingPlan{Report: true}
+		if token == a {
+			plan.Answer = h.round
+		}
+		r.tell(token, plan)
+	}
+	if !r.until(time.Now().Add(time.Minute), func() bool {
+		for _, token := range []claim.Token{a, b} {
+			x := r.stored(token)
+			if x.State == supervise.StateWorking || claim.ReadSessionWork(x.ActivityAt, x.LastTurnStart, x.ActivityBackground) != claim.WorkSettled ||
+				(token == a) != (x.UpdateSignalledAt != nil) {
+				return false
+			}
+		}
+		return true
+	}) {
+		t.Fatal("setup: U needs settled A answered and B unanswered before C launches")
+	}
+	r.startInPod(c)
+	ready := r.until(h.bound.Add(-4*time.Minute), func() bool { return r.readyInRound(r.stored(c), h.round) })
+	r.require("setup-margin/"+issue, ready && !r.stored(c).LastReady.After(h.bound.Add(-4*time.Minute)) && !time.Now().After(h.bound.Add(-4*time.Minute)),
+		"U's C must become ready in the round's pod at least four minutes before the bound")
+	if ready {
+		row := r.selectClaim(c, h.round, h.opened, h.bound)
+		row["replacementHeldByOtherClaim"] = string(b)
+		deadline := r.stored(c).LastReady.Add(schedulingLimit)
+		r.checkAsk(row, deadline)
+		x := r.stored(c)
+		if x.UpdateRound == h.round && x.UpdateTaskedAt != nil {
+			r.tell(c, schedulingPlan{Answer: h.round, Report: true})
+		} else {
+			r.tell(c, schedulingPlan{Report: true})
+		}
+		settledBeforeMargin := r.until(h.bound.Add(-2*time.Minute), func() bool {
+			if !r.settled(issue, h.round, b) {
+				return false
+			}
+			h.row["soleUnansweredSnapshotAt"] = time.Now().UTC()
+			r.snapshot(issue)
+			return true
+		})
+		r.require("U-sole-unanswered", settledBeforeMargin, "settled B's missing answer must be U's sole replacement hold after C answers and settles")
+		x = r.stored(c)
+		r.require("U-answer-margin", settledBeforeMargin && x.UpdateSignalledAt != nil && !x.UpdateSignalledAt.After(h.bound.Add(-2*time.Minute)) &&
+			!x.ActivityAt.After(h.bound.Add(-2*time.Minute)) && !time.Now().After(h.bound.Add(-2*time.Minute)),
+			"setup: U's C must give its accepted answer and settled report at least two minutes before the bound")
+	}
+	r.until(h.bound, func() bool {
+		for _, line := range r.logLines(schedulingDecisionLog, h.round) {
+			if at, ok := schedulingLineTime(line, "decidedAt"); !ok || at.Before(h.bound) {
+				r.failOnce("U-no-early-decision", "U decided before its bound while B remained unanswered")
+			}
+		}
+		for _, call := range r.replacementCalls(issue) {
+			if call.Started.Before(h.bound) {
+				r.failOnce("U-no-early-decision", "U attempted replacement before its bound while B remained unanswered")
+			}
+		}
+		return false
+	})
+	r.decide(h.row, h.bound, h.bound.Add(schedulingLimit))
+	r.require("decided-by-deadline/"+issue, r.until(h.bound.Add(schedulingLimit), func() bool {
+		at, ok := r.decidedAt(issue, h.round, h.opened)
+		return ok && !at.Before(h.bound) && !at.After(h.bound.Add(schedulingLimit))
+	}), "U's replacement decision must come within two minutes of its existing bound")
 	r.finish()
 }
 
@@ -280,16 +367,18 @@ func schedulingNearBoundCase(t *testing.T) {
 	r := newSchedulingHoldRig(t, true, schedulingRoles.C)
 	issue := schedulingHoldIssue
 	b, c := r.token(issue, schedulingRoles.B), r.token(issue, schedulingRoles.C)
-	r.suspendBy(c, supervise.SuspendedByReleased)
+	if x := r.stored(c); x.State != supervise.StateQueued || x.Generation != 0 || x.Locator != nil {
+		t.Fatal("setup: near-bound C must wait queued and unlaunched")
+	}
 	h := r.openAsked()
 	finalMinute := h.bound.Add(-time.Minute)
 	r.until(finalMinute, func() bool { return !time.Now().Before(finalMinute) })
-	r.action(c, "resume")
-	ready := r.ready(c, h.bound)
+	r.startInPod(c)
+	ready := r.until(h.bound, func() bool { return r.readyInRound(r.stored(c), h.round) })
 	x := r.stored(c)
 	r.snapshot(issue)
 	fmt.Printf("NEAR-BOUND ready=%s bound=%s round=%s\n", x.LastReady.Format(time.RFC3339Nano), h.bound.Format(time.RFC3339Nano), h.round)
-	inRound := ready && x.LastReady.Before(h.bound) && x.UpdateRound == h.round && supervise.SaidReady(x.State)
+	inRound := ready && !x.LastReady.Before(finalMinute) && x.LastReady.Before(h.bound) && r.readyInRound(x, h.round)
 	r.require("nearbound-C-ready", inRound, "C must become ready in the round's pod in the minute before its bound")
 	if inRound {
 		r.tell(b, schedulingPlan{Answer: h.round, Report: true})
@@ -305,142 +394,186 @@ func schedulingNearBoundCase(t *testing.T) {
 }
 
 func schedulingPauseCase(t *testing.T) {
-	r := newSchedulingHoldRig(t, true, schedulingRoles.C)
+	r := newSchedulingHoldRig(t, true)
 	h := r.openAsked()
 	issue := schedulingHoldIssue
-	b, c := r.token(issue, schedulingRoles.B), r.token(issue, schedulingRoles.C)
-	for _, role := range []claim.Role{schedulingRoles.A, schedulingRoles.C} {
-		r.tell(r.token(issue, role), schedulingPlan{Turn: "open"})
+	a, b := r.token(issue, schedulingRoles.A), r.token(issue, schedulingRoles.B)
+	if !r.until(time.Now().Add(time.Minute), func() bool {
+		x := r.stored(a)
+		return x.State != supervise.StateWorking && x.UpdateSignalledAt != nil &&
+			claim.ReadSessionWork(x.ActivityAt, x.LastTurnStart, x.ActivityBackground) == claim.WorkSettled
+	}) {
+		t.Fatal("setup: pause needs settled answered A before pausing")
 	}
-	if !r.until(time.Now().Add(2*time.Minute), func() bool {
-		for _, x := range r.group(issue) {
-			if x.State != supervise.StateWorking {
-				return false
+	r.checkAsk(r.selectClaim(b, h.round, h.opened, h.bound), h.opened.Add(schedulingLimit))
+	if !r.until(time.Now().Add(time.Minute), func() bool {
+		x := r.stored(b)
+		return x.State == supervise.StateWorking && x.UpdateSignalledAt == nil && r.readyInRound(x, h.round)
+	}) {
+		t.Fatal("setup: pause needs B's real unanswered turn before the bound")
+	}
+	before := r.stored(b)
+	r.snapshot(issue)
+	beforeLoc := *before.Locator
+	activeObservations := []map[string]any{}
+	observeActive := func(stage string) bool {
+		x := r.stored(b)
+		m, supervised := r.sup.Machine(b)
+		if !supervised {
+			return false
+		}
+		awaited, _ := m.AwaitsPod()
+		incarnation, pod := "", ""
+		if x.Locator != nil {
+			incarnation = x.Locator.Incarnation
+			if x.Locator.Sandbox != nil {
+				pod = x.Locator.Sandbox.PodUID
 			}
 		}
-		return true
-	}) {
-		t.Fatal("setup: not every role held a turn open before the pause")
+		obs, err := r.rt.real.Probe(r.ctx, beforeLoc)
+		active := r.readyInRound(x, h.round) && x.State == supervise.StateWorking && x.UpdateRound == h.round &&
+			x.Session == before.Session && x.Generation == before.Generation && incarnation == beforeLoc.Incarnation &&
+			sameSchedulingTime(x.LastTurnStart, before.LastTurnStart) && sameSchedulingTime(x.LastTurnEnd, before.LastTurnEnd) &&
+			x.UpdateOpenedAt != nil && sameSchedulingTime(*x.UpdateOpenedAt, *before.UpdateOpenedAt) &&
+			x.UpdateSignalledAt == nil && !x.PassedOverByRound() && awaited == nil && m.View().WakeWaiting == nil &&
+			err == nil && obs.Kind == runtime.Alive
+		activeObservations = append(activeObservations, map[string]any{
+			"at": time.Now().UTC(), "stage": stage, "claim": b, "session": x.Session, "generation": x.Generation,
+			"incarnation": incarnation, "pod": pod, "state": x.State, "round": x.UpdateRound, "openedAt": x.UpdateOpenedAt,
+			"lastTurnStart": x.LastTurnStart, "lastTurnEnd": x.LastTurnEnd, "active": active, "awaitingPod": awaited != nil,
+			"runtimeObservation": obs.Kind, "runtimeError": fmt.Sprint(err)})
+		return active
 	}
-	untaken := func(x claim.Token) bool {
-		p := r.stored(x).Pending
-		return p != nil && p.ConfirmedAt.IsZero()
+	if !observeActive("before-pause") {
+		t.Fatal("setup: no independent real active-turn witness before pause")
 	}
-	for _, x := range []claim.Token{b, c} {
-		if untaken(x) {
-			continue
-		}
-		status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(x)+"/deliver",
-			map[string]any{"task": "fixture task held across the pause"}, true)
-		if status != http.StatusOK && status != http.StatusAccepted && status != http.StatusConflict {
-			t.Fatalf("deliver %s: %d %s", x, status, body)
-		}
-		if !r.until(time.Now().Add(2*time.Minute), func() bool { return untaken(x) }) {
-			t.Fatalf("setup: %s holds no task its open turn has not taken (its deliver answered %d %s)", x, status, body)
-		}
+	r.mu.Lock()
+	r.launchesHeld = true
+	r.mu.Unlock()
+	t.Cleanup(func() {
+		r.mu.Lock()
+		r.launchesHeld = false
+		r.mu.Unlock()
+	})
+	h.row["activeTurnObservations"] = activeObservations
+	start := time.Now().UTC()
+	if !start.Before(h.bound.Add(-schedulingLimit)) {
+		t.Fatal("setup: pause must start with more than two minutes of the original grace remaining")
 	}
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", map[string]any{"reason": "fixture pause across original wall-clock bound"}, true)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", map[string]any{"reason": "fixture pause across the effective bound"}, true)
 	if status != http.StatusOK {
 		t.Fatalf("pause: %d %s", status, body)
 	}
-	for _, role := range []claim.Role{schedulingRoles.A, schedulingRoles.B, schedulingRoles.C} {
-		r.tell(r.token(issue, role), schedulingPlan{Report: true})
+	held, found, err := r.st.OpenPause(r.ctx, r.cfg.Project)
+	if err != nil || !found {
+		t.Fatalf("setup: project pause is absent: found=%t error=%v", found, err)
 	}
+	if !held.Since.Before(h.bound.Add(-schedulingLimit)) {
+		t.Fatal("setup: recorded project pause must begin with more than two minutes of original grace remaining")
+	}
+	start = held.Since
 	if !r.until(time.Now().Add(2*time.Minute), func() bool {
-		for _, x := range r.group(issue) {
-			if x.State != supervise.StateSuspended {
-				return false
-			}
-		}
-		return true
+		x := r.stored(a)
+		m, ok := r.sup.Machine(a)
+		var stopped bool
+		err := r.st.Pool().QueryRow(r.ctx, `select exists(select 1 from project_pause_stops where pause_id=$1 and claim=$2 and ended_as='stopped')`, held.ID, string(a)).Scan(&stopped)
+		return err == nil && stopped && x.State == supervise.StateQueued && x.Locator == nil && ok && m.View().WakeWaiting == nil && m.Deciding() == nil
 	}) {
-		t.Fatal("setup: pause did not stop all roles after setup turn ended")
+		t.Fatal("setup: pause did not acknowledge ending settled A's session")
 	}
-	if !r.until(time.Now().Add(2*time.Minute), func() bool {
-		standing, err := r.st.OpenPausePodHolds(r.ctx, r.cfg.Project)
-		return err == nil && len(standing) > 0
-	}) {
-		t.Fatal("setup: actual pause recorded no pod hold")
+	solePrebound := func() bool { return observeActive("paused") }
+	if !solePrebound() {
+		t.Fatal("setup: pause did not preserve B's real unanswered in-turn process")
 	}
-	owed := map[string]bool{}
-	for _, line := range r.logLines("pause: a role stopped", "") {
-		if stopped, _ := line["claim"].(string); line["launch_owed"] == true {
-			owed[stopped] = true
+	r.snapshot(issue)
+	r.require("watch-before-bound/pause", time.Now().Before(h.bound), "setup: pause watch must begin before the original effective bound")
+	r.until(h.bound.Add(schedulingLimit+time.Second), func() bool {
+		if !solePrebound() {
+			r.failOnce("pause-active-through-pause", "B's independently read real turn ended while the project pause stood")
 		}
-	}
-	if len(owed) != 2 || !owed[string(b)] || !owed[string(c)] {
-		t.Fatalf("setup: the pause owes held launches to %v, want B's and C's alone so the resume paces the second", owed)
-	}
-	crossed := r.until(h.bound.Add(time.Second), func() bool {
-		return len(r.logLines(schedulingDecisionLog, h.round)) > 0 || len(r.calls(issue)) > 0
+		if len(r.logLines(schedulingDecisionLog, h.round)) > 0 || len(r.replacementCalls(issue)) > 0 {
+			r.failOnce("hold-crossed/pause", "replacement decision or runtime replacement crossed the project pause")
+		}
+		return false
 	})
-	r.require("pause-original-bound", !crossed, "pause must prevent decision/replacement across original bound")
-	moving := r.effectiveBound(issue, h.opened)
-	r.require("pause-moving-bound", moving.After(h.bound), "standing pause must move the effective bound")
+	if !solePrebound() {
+		t.Fatal("setup: B's unanswered real turn ended before the overdue resume")
+	}
+	if obs, err := r.rt.real.Probe(r.ctx, beforeLoc); err != nil || obs.Kind != runtime.Alive {
+		t.Fatalf("setup: B's real process was not alive before overdue resume: obs=%+v err=%v", obs, err)
+	}
+	for _, token := range []claim.Token{a, b} {
+		m, ok := r.sup.Machine(token)
+		if !ok || m.View().WakeWaiting != nil || m.Deciding() != nil {
+			t.Fatalf("setup: %s has a parked launch wake or active machine decision before resume", token)
+		}
+	}
+	for _, line := range r.logLines("supervise: the project is paused; its gate holds this claim's launch, and the claim's session is ended for the pause", "") {
+		if line["pause"] == float64(held.ID) && (line["claim"] == string(a) || line["claim"] == string(b)) {
+			t.Fatal("setup: a relevant launch already entered the machine's pause gate before resume")
+		}
+	}
+	resuming := time.Now().UTC()
 	if status, body = r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true); status != http.StatusOK {
 		t.Fatalf("resume: %d %s", status, body)
 	}
-	for _, token := range []claim.Token{b, c} {
-		r.require("pause-letout-ready/"+string(token), r.ready(token, time.Now().Add(4*time.Minute)), "the launch the pause owed must bring the role back ready after the resume")
-		r.tell(token, schedulingPlan{Report: true})
+	cleared := time.Now().UTC()
+	if _, found, err := r.st.OpenPause(r.ctx, r.cfg.Project); err != nil || found {
+		t.Fatalf("resume left an unread or standing pause: found=%t error=%v", found, err)
 	}
-	var holds []store.PausePodHold
-	var letOut time.Time
-	paced := r.until(time.Now().Add(time.Minute), func() bool {
-		read, err := r.pausePodHolds(h.opened, time.Now(), issue)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var latest time.Time
-		for _, hold := range read {
-			if hold.LetOut.After(latest) {
-				latest = hold.LetOut
-			}
-		}
-		written := latest.Equal(letOut) && slices.ContainsFunc(read, func(hold store.PausePodHold) bool { return hold.LetOut.Sub(hold.EndedAt) > 30*time.Second })
-		holds, letOut = read, latest
-		return written
-	})
-	r.require("pause-paced-letout", paced, "case must observe a written paced held-launch let-out extending the pause clock")
-	final := r.effectiveBound(issue, h.opened)
-	var evidence []map[string]any
-	for _, hold := range holds {
-		evidence = append(evidence, map[string]any{"kind": "pause", "startedAt": hold.HeldAt, "endedAt": hold.EndedAt, "letOut": hold.LetOut, "evidence": "store.PausePodHoldsSince, actual pause and paced launches"})
+	h.row["decisionOrigin"] = "scheduler"
+	h.row["pauseStartedAt"], h.row["resumeStartedAt"], h.row["resumedAt"] = start, resuming, cleared
+	h.row["activeTurnObservations"] = activeObservations
+	if m, ok := r.sup.Machine(a); !ok || m.View().WakeWaiting != nil {
+		r.fail("pause-no-parked-wake", "stopped role A must hold no machine-parked launch wake across resume")
 	}
-	h.row["holds"] = evidence
-	h.row["effectiveBound"] = final
+	r.require("pause-overdue-unanswered", cleared.After(h.bound) && (solePrebound() || len(r.logLines(schedulingDecisionLog, h.round)) > 0),
+		"the overdue resumed round must retain B's pre-bound-only answer/turn hold, not a passed-over queued claim")
+	r.snapshot(issue)
+	h.row["holds"] = []map[string]any{{"kind": "pause", "startedAt": start, "endedAt": cleared, "evidence": "actual project pause, no stopped-role launch admitted, and B's independently read unanswered real turn"}}
 	h.row["dueAtBound"] = true
-	fmt.Printf("PAUSE original=%s moving=%s final=%s\n", h.bound.Format(time.RFC3339Nano), moving.Format(time.RFC3339Nano), final.Format(time.RFC3339Nano))
-	r.decide(h.row, final, final.Add(schedulingLimit))
+	h.row["lastHoldClearedAt"] = cleared
+	fmt.Printf("PAUSE original=%s resumed=%s effectiveBound=%s\n", h.bound.Format(time.RFC3339Nano), cleared.Format(time.RFC3339Nano), h.bound.Format(time.RFC3339Nano))
+	deadline := cleared.Add(schedulingLimit)
+	activeUntilDecision := true
+	r.until(deadline, func() bool {
+		active := observeActive("after-resume")
+		if len(r.logLines(schedulingDecisionLog, h.round)) > 0 {
+			return true
+		}
+		activeUntilDecision = activeUntilDecision && active
+		return false
+	})
+	h.row["activeTurnObservations"] = activeObservations
+	r.require("pause-active-through-decision", activeUntilDecision, "the independent real unanswered turn must persist until the scheduler decision or deadline")
+	r.decide(h.row, resuming, deadline)
+	through := deadline
+	for _, line := range r.logLines(schedulingDecisionLog, h.round) {
+		if at, ok := schedulingLineTime(line, "decidedAt"); ok && at.Before(through) {
+			through = at
+		}
+	}
+	r.recordLaunches(h.row, start, through)
+	r.require("pause-scheduler-only", len(h.row["launches"].([]map[string]any)) == 0,
+		"no Spawn or Resume may reach the runtime before the changed scheduler's decision or its deadline")
+	h.row["decisionOrigin"] = "unknown"
+	if len(r.logLines(schedulingDecisionLog, h.round)) > 0 && len(h.row["launches"].([]map[string]any)) == 0 {
+		h.row["decisionOrigin"] = "scheduler"
+	}
+	for _, line := range r.logLines(schedulingDecisionLog, h.round) {
+		bound, known := schedulingLineTime(line, "effectiveBound")
+		r.require("pause-no-new-grace", known && sameSchedulingTime(bound, h.bound), "the resumed decision must retain the independent opening plus grace")
+		rows, _ := line["unanswered"].([]any)
+		namedB := len(rows) == 1
+		if namedB {
+			entry, _ := rows[0].(map[string]any)
+			namedB = entry["claim"] == string(b) && entry["session"] == before.Session
+		}
+		r.require("pause-unanswered-B", namedB, "the overdue scheduler decision must record active unanswered B as its sole unanswered claim")
+	}
+	r.mu.Lock()
+	r.launchesHeld = false
+	r.mu.Unlock()
+	r.completed(h.row)
 	r.finish()
-}
-
-func (r *schedulingRig) effectiveBound(issue string, opened time.Time) time.Time {
-	now := time.Now()
-	holds, err := r.pausePodHolds(opened, now, issue)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	bound := opened.Add(schedulingGrace)
-	for _, h := range holds {
-		start := h.HeldAt
-		if start.Before(opened) {
-			start = opened
-		}
-		end := h.EndedAt
-		if end.IsZero() {
-			end = now
-		}
-		if h.LetOut.After(end) {
-			end = h.LetOut
-		}
-		if end.After(start) {
-			bound = bound.Add(end.Sub(start))
-		}
-	}
-	return bound
-}
-
-func (r *schedulingRig) pausePodHolds(since, now time.Time, issue string) ([]store.PausePodHold, error) {
-	return r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, []string{issue})
 }

@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The scheduling proof finds each ask's publication by its key (namesAskRow), so a key form the
-// daemon writes and the matcher does not read makes the proof count every ask as unpublished. The
-// keys of this release are built with the record package's own functions, so a change of their form
-// fails here rather than in a four-hour kind run; the control trees' forms are written out, since
-// their daemons write them still. A key of another row, of a row's id with another created_at, or of
-// another claim names none of the claim's asks, whichever field of it reads as the row's id.
 func TestTheSchedulingProofFindsAnAskPublicationByItsRowAndItsCreatedAt(t *testing.T) {
 	t.Parallel()
 	const own, other = claim.Token("legion-csched-sched-1-tester"), claim.Token("legion-csched-sched-1-implementer")

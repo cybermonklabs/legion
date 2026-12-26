@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type replacementRecord struct {
@@ -40,7 +39,6 @@ type heldRead struct {
 	Commits    []string          `json:"commits,omitempty"`
 	Count      int               `json:"count,omitempty"`
 	Failed     string            `json:"failed,omitempty"`
-	AllHeads   bool              `json:"allHeads,omitempty"`
 	Confirmed  *heldConfirmation `json:"confirmed,omitempty"`
 }
 
@@ -55,9 +53,8 @@ func heldConfirmationOf(confirmed store.PodReleaseConfirmation) heldConfirmation
 	return heldConfirmation{ID: confirmed.ID, ConfirmedBy: confirmed.ConfirmedBy, Source: confirmed.Source, ConfirmedAt: confirmed.ConfirmedAt}
 }
 
-func heldReadOf(work runtime.WorkspaceWork, err error, repo string, allHeads bool) heldRead {
-	return heldRead{Head: work.Head, Changed: work.Changed, Commits: work.Commits, Count: work.Count, Failed: failedText(err), Repository: repo,
-		AllHeads: allHeads}
+func heldReadOf(work runtime.WorkspaceWork, err error, repo string) heldRead {
+	return heldRead{Head: work.Head, Changed: work.Changed, Commits: work.Commits, Count: work.Count, Failed: failedText(err), Repository: repo}
 }
 
 func failedText(err error) string {
@@ -68,7 +65,7 @@ func failedText(err error) string {
 }
 
 func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store.PodReplacement, error) {
-	held := heldReadOf(read.work, read.err, read.origin.StringOrEmpty(), read.allHeads)
+	held := heldReadOf(read.work, read.err, read.origin.StringOrEmpty())
 	held.Confirmed = read.confirmed
 	encoded, err := json.Marshal(replacementRecord{Round: read.round, Reasons: reasons, By: read.by.String(),
 		Role: read.role, At: read.at.UTC(), heldRead: held})
@@ -79,7 +76,7 @@ func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store
 }
 
 func launchRecordOf(taken runtime.TakenPod) (store.PodReplacement, error) {
-	encoded, err := json.Marshal(replacementRecord{Claim: taken.Claim, Why: taken.Why, heldRead: heldReadOf(taken.Work, taken.Err, taken.Repository, false)})
+	encoded, err := json.Marshal(replacementRecord{Claim: taken.Claim, Why: taken.Why, heldRead: heldReadOf(taken.Work, taken.Err, taken.Repository)})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -103,7 +100,7 @@ func (r replacementRecord) read(pod string) workspaceRead {
 	case viaLaunch.String():
 		by = viaLaunch
 	}
-	read := workspaceRead{round: r.Round, by: by, role: r.Role, pod: pod, at: r.At, allHeads: r.AllHeads, confirmed: r.Confirmed}
+	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At, confirmed: r.Confirmed}
 	if r.Repository != "" {
 		read.origin, _ = ghrepo.Parse("the repository the record's round's pod was built from", r.Repository)
 	}
@@ -172,29 +169,19 @@ func launchMessage(taken runtime.TakenPod) func(recordedRead) string {
 	}
 }
 
-func (s *supervision) recordRoundReplacement(ctx context.Context, issue, round, pod, reasons string, read workspaceRead) (store.PodReplacement, error) {
+func (s *supervision) recordRoundReplacement(ctx context.Context, issue, round, pod, reasons string, read workspaceRead) (store.PodReplacement, bool) {
 	recorded, err := roundRecordOf(issue, pod, read, reasons)
 	if err == nil {
-		err = s.supervisor.store.RecordPodReplacement(ctx, s.plan.project, recorded, allHeadsClean(read))
+		err = s.supervisor.store.RecordPodReplacement(ctx, s.plan.project, recorded)
 	}
-	switch {
-	case err == nil:
-		return recorded, nil
-	case errors.Is(err, runtime.ErrPauseStopCovers):
-		s.log.Info(replacementFencedLine, append([]any{"issue", issue, "round", round, "pod", pod, "replacer", read.by.String()}, read.attrs()...)...)
-	case ctx.Err() == nil:
-		s.log.Error("supervise: write the record of this update round's replacement; nothing is replaced, and the round stays open",
-			"issue", issue, "round", round, "pod", pod, "replacer", read.by.String(), "error", err)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("supervise: write the record of this update round's replacement; nothing is replaced, and the round stays open",
+				"issue", issue, "round", round, "pod", pod, "replacer", read.by.String(), "error", err)
+		}
+		return store.PodReplacement{}, false
 	}
-	return store.PodReplacement{}, err
-}
-
-const replacementFencedLine = "supervise: a project's pause stopped a role in the pod of this update round after the round's last reading of the stops, and the record of the replacement read the stop; the replacement was decided over no clean read of every head of the pod's disk, so nothing is replaced and the round stays open"
-
-const launchRecordFencedReason = "the record of the replacement read a stop of a project's pause that covers the pod, committed after the launch's last reading of the stops, over no clean read of every head of the pod's disk"
-
-func allHeadsClean(read workspaceRead) bool {
-	return read.allHeads && read.clean()
+	return recorded, true
 }
 
 func (s *supervision) recordedDue(recorded store.PodReplacement, asked *bool, due func(context.Context) error) func(context.Context) error {
@@ -235,7 +222,7 @@ func (s *supervision) finishReplacement(ctx context.Context, operation, issue, p
 	if yield {
 		yielded = movedRead
 	}
-	finish, err := s.supervisor.store.FinishPodReplacement(ctx, s.plan.project, issue, operation, yielded, notice, workflow.ReleasedWakeTask)
+	finish, err := s.supervisor.store.FinishPodReplacement(ctx, s.plan.project, issue, operation, yielded, notice)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
@@ -267,7 +254,7 @@ func (s *supervision) recordLaunchTakes(ctx context.Context, taken runtime.Taken
 	if err != nil {
 		return fmt.Errorf("encode the record of the replacement of %s's pod %s: %w", taken.Issue, taken.PodUID, err)
 	}
-	return s.supervisor.store.RecordPodReplacement(ctx, s.plan.project, recorded, false)
+	return s.supervisor.store.RecordPodReplacement(ctx, s.plan.project, recorded)
 }
 
 func (s *supervision) tellLaunchTook(ctx context.Context, taken runtime.TakenPod) {
