@@ -334,6 +334,13 @@ quint_home(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "model_quint_home_root",
+    srcs = [":model_quint_home"],
+    output_group = "home_root",
+    visibility = ["//visibility:public"],
+)
+
 linux_tool(
     name = "temurin_jre",
     repository = "temurin_jre",
