@@ -244,8 +244,12 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // another project with one ask on it (cutReadsEventlessIssue), and each takes its cut at the
 // database's now after its own writes, all of it once, in a template of the scenario's own
 // (cutScenarioFilled). Each runs the cases of cutReadsEachCase: no item, one in twenty and one in
-// two changed after the cut, each for every reader and for a reader who may see few. The cases of
-// a scenario run one after another, each in a copy of the scenario's template of its own, in which
+// two changed after the cut, each for every reader and for a reader who may see few. In original
+// each reader's case is a test of its own whose searches are its own parallel subtests: the build
+// of the template and both readers' searches together pass the 60 s case cap on a busy machine, and
+// the cap leaves out a wait for a parallel slot only once the test's function has returned. The
+// cases of one_message_crosses_cap run one after another. Each case runs in a copy of the
+// scenario's template of its own, in which
 // it makes every write cutReadsEachCase makes in its one database before that case, in the same
 // order (cutReadsCaseChanges), and no case writes into another's. A case's copy, its pools and its
 // servers go when the case ends, so each scenario holds one case's database and connections at a
@@ -297,41 +301,61 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 0)
+	holdOriginalCut(t, cutReadsCase{every: 0})
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChangesForAReaderOfFew(t *testing.T) {
+	t.Parallel()
+	holdOriginalCut(t, cutReadsCase{every: 0, few: true})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 20)
+	holdOriginalCut(t, cutReadsCase{every: 20})
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChangesForAReaderOfFew(t *testing.T) {
+	t.Parallel()
+	holdOriginalCut(t, cutReadsCase{every: 20, few: true})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 2)
+	holdOriginalCut(t, cutReadsCase{every: 2})
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChangesForAReaderOfFew(t *testing.T) {
+	t.Parallel()
+	holdOriginalCut(t, cutReadsCase{every: 2, few: true})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 0)
+	holdCrossingCut(t, 0)
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 20)
+	holdCrossingCut(t, 20)
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 2)
+	holdCrossingCut(t, 2)
 }
 
-func holdCutScenario(t *testing.T, crossing bool, every int) {
+func holdOriginalCut(t *testing.T, c cutReadsCase) {
 	t.Helper()
-	t.Run(cutScenarioName(crossing), func(t *testing.T) {
+	holdCutCase(t, false, c, make(map[string]map[string]map[string]int, 2))
+}
+
+func holdCrossingCut(t *testing.T, every int) {
+	t.Helper()
+	t.Run(cutScenarioName(true), func(t *testing.T) {
 		rawByProject := make(map[string]map[string]map[string]int, 2)
 		for _, c := range cutReadsCasesOf(every) {
 			t.Run(c.name(), func(t *testing.T) {
-				holdCutCase(t, crossing, c, rawByProject)
+				holdCutCase(t, true, c, rawByProject)
 			})
 		}
 	})
@@ -367,7 +391,7 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	}
 	controls := c.every == 0 && !c.few
 	scoped := cutSearchAt(t, database, cut, identity, "", rawByProject,
-		searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
+		searchParameters{text: searchAtCutQuery, project: project, who: alice, viewer: aliceSees}, true)
 	if controls {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			var windows int
@@ -385,20 +409,20 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	if !crossing {
 		status, since := cutReadsFilters(t, database, project, cut)
 		writtenSince := cutSearchAt(t, database, cut, identity, "updated_since", rawByProject,
-			searchParameters{text: searchAtCutQuery, project: project, since: &since, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
+			searchParameters{text: searchAtCutQuery, project: project, since: &since, who: alice, viewer: aliceSees}, true)
 		filtered = []cutSearch{
 			cutSearchAt(t, database, cut, identity, "status_"+status, rawByProject,
-				searchParameters{text: searchAtCutQuery, project: project, status: status, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true),
+				searchParameters{text: searchAtCutQuery, project: project, status: status, who: alice, viewer: aliceSees}, true),
 			writtenSince,
 		}
 		others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project", rawByProject,
-			searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)}, filtered...)
+			searchParameters{text: searchAtCutQuery, who: alice, viewer: aliceSees}, true)}, filtered...)
 		for at := range others {
 			others[at].routes = newRoutes()
 		}
 		if controls {
 			beforeFill = cutSearchAt(t, database, cut, identity, "before_fill", rawByProject,
-				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
+				searchParameters{text: searchAtCutQuery, project: project, who: alice, viewer: aliceSees}, false)
 		}
 	}
 	cutReadsCaseChanges(t, database, c)
@@ -620,9 +644,9 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	rawByProject map[string]map[string]map[string]int, parameters searchParameters, filled bool) cutSearch {
 	t.Helper()
 	versions := store.TextVersions{Cut: cut.Time()}
-	parameters.versions = &versions
+	parameters.versions, parameters.limit = &versions, searchMaxLimit
 	statement, _ := meaningStatementAtACut(parameters, filled)
-	query, scope := url.Values{"q": {parameters.text}}, meaningEveryProject
+	query, scope := url.Values{"q": {parameters.text}, "limit": {strconv.Itoa(searchMaxLimit)}}, meaningEveryProject
 	if parameters.project != "" {
 		query.Set("project", parameters.project)
 		if filled {
@@ -1201,7 +1225,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 	t.Helper()
 	capture := &cutCapture{handler: routes.handler}
 	var pages []cutRoutedPage
-	for offset := 0; ; offset += searchDefaultLimit {
+	for offset := 0; ; offset += searchMaxLimit {
 		paged := maps.Clone(query)
 		if offset > 0 {
 			paged.Set("offset", strconv.Itoa(offset))
@@ -1227,7 +1251,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 				label, page.stage, cutIdentities(page.head), page.head.Total, page.head.Reachable, cutIdentities(answered), answered.Total, answered.Reachable)
 		}
 		pages = append(pages, page)
-		if offset+searchDefaultLimit >= max(page.head.Reachable, page.main.Reachable) {
+		if offset+searchMaxLimit >= max(page.head.Reachable, page.main.Reachable) {
 			return pages
 		}
 	}
@@ -1240,7 +1264,7 @@ func cutEveryRow(statement explaintest.Statement) explaintest.Statement {
 }
 
 func cutPageOf(rows displaymodel.SearchResponse, offset int) displaymodel.SearchResponse {
-	from, to := min(offset, len(rows.Results)), min(offset+searchDefaultLimit, len(rows.Results))
+	from, to := min(offset, len(rows.Results)), min(offset+searchMaxLimit, len(rows.Results))
 	rows.Results, rows.Offset = rows.Results[from:to:to], offset
 	return rows
 }
