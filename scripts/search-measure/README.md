@@ -445,7 +445,9 @@ The run record includes the local file's path and SHA-256, or the artifact refer
 
 - `namespace`, `service_account`, `job_name_prefix`, and the digest-pinned `image` identify the Job and its image.
 - `cluster` names the worker that holds the evaluation account. Use a Kubernetes name of at most 63 characters.
-- `placement_annotation_key` is the nonempty pod-template annotation key the build manager reads to select the worker.
+- `placement_annotation_key` is the Kubernetes pod-template annotation key the build manager reads to select the worker.
+  Use a name of at most 63 characters, with an optional DNS subdomain prefix of at most 253 characters followed by `/`.
+  The key must differ from `session_title_annotation`.
 - `class_selector_key`, `classes.long`, `classes.long_ondemand`, `runtime_class`, and `storage_class` select the nodes, runtime, and scratch disk.
 - `labels` and `pod_labels` are string maps for the Job and pod template.
   A value of `{session}` becomes the caller's session ID.

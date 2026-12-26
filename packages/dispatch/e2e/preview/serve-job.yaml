@@ -8,6 +8,7 @@ metadata:
     project: '@PREVIEW_PROJECT@'
     '@PREVIEW_SESSION_LABEL@': '@SESSION@'
   annotations:
+    '@JOB_MARKER_KEY@': '@JOB_MARKER_VALUE@'
     '@PREVIEW_SESSION_TITLE_ANNOTATION@': '@TITLE@'
     '@PREVIEW_COMMIT_ANNOTATION@': '@COMMIT@'
 spec:

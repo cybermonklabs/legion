@@ -64,6 +64,9 @@ TOKEN_FILES = {
 }
 SUBSTITUTION = re.compile(r"\$\{(profile|env)\.([^{}]+)\}")
 SHA = re.compile(r"[0-9a-fA-F]{40}")
+DNS_LABEL = r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"
+ANNOTATION_PREFIX = re.compile(rf"{DNS_LABEL}(?:\.{DNS_LABEL})*")
+ANNOTATION_NAME = re.compile(r"[a-z0-9](?:[-a-z0-9_.]{0,61}[a-z0-9])?")
 _CLUSTER_NAME_URL = "http://metadata.google.internal/computeMetadata/v1/instance/attributes/cluster-name"
 
 
@@ -124,6 +127,15 @@ def load_profile(path):
 
 def _validate_profile(profile):
     _check_profile(profile, _json(HERE / "copy_run_profile.schema.json"), "profile")
+    key = profile["placement_annotation_key"]
+    # Kubernetes uses Go's simple lowercase mapping, which maps dotted I to one ASCII i.
+    kubernetes_key = key.replace("\N{LATIN CAPITAL LETTER I WITH DOT ABOVE}", "i").lower()
+    prefix, slash, name = kubernetes_key.rpartition("/")
+    if not ANNOTATION_NAME.fullmatch(name) or (
+            slash and (len(prefix) > 253 or not ANNOTATION_PREFIX.fullmatch(prefix))):
+        raise Refused("profile.placement_annotation_key: expected a Kubernetes annotation key")
+    if key == profile["session_title_annotation"]:
+        raise Refused("profile.placement_annotation_key: must differ from profile.session_title_annotation")
     token_path = PurePosixPath(profile["azure"]["token_path"])
     if not token_path.name or ".." in token_path.parts or token_path.parent == PurePosixPath("/"):
         raise Refused("profile.azure.token_path: expected a file under a token directory")
