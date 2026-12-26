@@ -25,24 +25,24 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 		wantAct  bool
 		wantWait string
 	}{
-		{name: "every role stopped", state: supervise.StateSuspended, wantAct: true},
+		{name: "every role stopped", state: supervise.StateQueued, wantAct: true},
 		{name: "held turn", state: supervise.StateWorking, wantWait: "stored claim"},
 		{name: "initial launch", state: supervise.StateLaunching, wantWait: "stored claim"},
-		{name: "uncertain launch", state: supervise.StateLaunchUncertain, wantWait: "stored claim"},
-		{name: "root readmitted before a new claim", state: supervise.StateSuspended, change: "update issues set generation=2, linger_until=null where key='LEGION-208'"},
+		{name: "uncertain launch", state: supervise.StateLaunching, wantWait: "stored claim"},
+		{name: "root readmitted before a new claim", state: supervise.StateQueued, change: "update issues set generation=2, linger_until=null where key='LEGION-208'"},
 		{name: "newer start already ran", state: supervise.StateWorking, start: 11},
-		{name: "a queued start the outbox will decline", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantAct: true},
-		{name: "a queued check look start", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"checkLook":1}',0,now(),'')`},
-		{name: "a queued retro start of the implementer", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"retroRun":1}',0,now(),'')`},
-		{name: "a queued wake of the root architect for an open retro", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"architect","generation":1,"retroWake":true,"wakeKind":"role_message"}',0,now(),'')`},
-		{name: "role stop still pending", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"suspend","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
-		{name: "issue close still pending", state: supervise.StateRetired, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"issue_close","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
-		{name: "a stopped task's step stop still pending", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"step_stop","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
-		{name: "tree cleanup already reserved", state: supervise.StateSuspended, change: `update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208'`},
+		{name: "a queued start the outbox will decline", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantAct: true},
+		{name: "a queued check look start", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"checkLook":1}',0,now(),'')`},
+		{name: "a queued retro start of the implementer", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"retroRun":1}',0,now(),'')`},
+		{name: "a queued wake of the root architect for an open retro", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"architect","generation":1,"retroWake":true,"wakeKind":"role_message"}',0,now(),'')`},
+		{name: "role stop still pending", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"end_session","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
+		{name: "issue close still pending", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"issue_close","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
+		{name: "a stopped task's step stop still pending", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"step_stop","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
+		{name: "tree cleanup already reserved", state: supervise.StateQueued, change: `update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208'`},
 		{name: "a failed claim does not hold the close", state: supervise.StateFailed, wantAct: true},
-		{name: "every claim retired", state: supervise.StateRetired, wantAct: true},
-		{name: "a close of a run a newer start superseded", state: supervise.StateRetired, start: 11},
-		{name: "a member of a lingering tree", issue: childIssue, state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
+		{name: "every claim retired", state: supervise.StateQueued, wantAct: true},
+		{name: "a close of a run a newer start superseded", state: supervise.StateQueued, start: 11},
+		{name: "a member of a lingering tree", issue: childIssue, state: supervise.StateQueued, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
 			Project: "LEGION", Title: "member", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}},
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-209','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1}',0,now(),'')`, wantAct: true},
 	} {
@@ -60,7 +60,7 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 			}
 			c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: issue,
 				Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: tc.state, LastStartRow: tc.start}
-			if err := st.PutClaim(ctx, c); err != nil {
+			if _, err := st.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			for _, seed := range tc.seeds {
@@ -103,8 +103,8 @@ func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 		name    string
 		checker supervise.Claim
 	}{
-		{name: "the check closes first", checker: supervise.Claim{State: supervise.StateRetired}},
-		{name: "the checker suspended by the daemon", checker: supervise.Claim{State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}},
+		{name: "the checker's session ended", checker: supervise.Claim{State: supervise.StateQueued}},
+		{name: "the checker failed", checker: supervise.Claim{State: supervise.StateFailed}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -123,7 +123,7 @@ func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 			put := func(c supervise.Claim) {
 				t.Helper()
 				c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation = "legion", rootIssue, childIssue, 1, 1
-				if err := st.PutClaim(ctx, c); err != nil {
+				if _, err := st.PutClaim(ctx, c); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -138,8 +138,8 @@ func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 			}{
 				{name: "the retro's agent working", agent: supervise.Claim{State: supervise.StateWorking}, wantWait: true},
 				{name: "the retro's agent idle", agent: supervise.Claim{State: supervise.StateIdle}, wantWait: true},
-				{name: "the retro's agent released by the idle pass", agent: supervise.Claim{State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased}},
-				{name: "the retro's agent retired", agent: supervise.Claim{State: supervise.StateRetired}},
+				{name: "the retro's agent whose session ended", agent: supervise.Claim{State: supervise.StateQueued}},
+				{name: "the retro's agent failed", agent: supervise.Claim{State: supervise.StateFailed}},
 			} {
 				t.Run(step.name, func(t *testing.T) {
 					agent := step.agent

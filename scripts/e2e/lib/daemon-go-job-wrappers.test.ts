@@ -958,6 +958,7 @@ async function runJobSteps({
     }
   }
   symlinkSync(join(import.meta.dir, "report-port.sh"), join(root, "report-port.sh"));
+  symlinkSync(join(import.meta.dir, "pinned-toolchain.sh"), join(root, "pinned-toolchain.sh"));
   writeFileSync(join(bin, "cc"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "git"),
@@ -1043,6 +1044,7 @@ print(json.dumps({'observed': Path(sys.argv[1]).name, 'tests': []}))
     config,
     JSON.stringify({
       ref,
+      env: { LEGION_BASE_SHA: requestedBase },
       steps: (multipleSteps ? [1, 2, 3] : [1]).map((n) => ({
         dir: "packages/envoy",
         packages: [`./step${n}`],
@@ -1127,7 +1129,6 @@ esac
         PATH: `${bin}:${dirname(jq)}:${dirname(python)}:${pythonEnv.PATH}`,
         TEST_ROOT: root,
         TEST_MERGE_BASE: mergeBase ?? undefined,
-        LEGION_BASE_SHA: requestedBase,
         ROUTE_DAMAGE: routeDamage,
         FIXTURE_FAULT: fixtureFault,
         FAIL_STEP: failStep?.toString(),

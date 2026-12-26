@@ -52,6 +52,9 @@ def step_packages(steps):
     known = {}
     groups = []
     for step in steps:
+        if "script" in step:
+            groups.append({})
+            continue
         directory = Path(step["dir"])
         group = {}
         for package in step["packages"]:
@@ -392,7 +395,7 @@ def prepare(directory, config, daemon_helper):
     for n, binding in enumerate(bindings, start=1):
         errors = binding.errors + list(dict.fromkeys(failed[label] for label in binding.targets if label in failed))
         if not errors:
-            helper = daemon_helper if config["steps"][n - 1]["dir"] == "packages/daemon" else ""
+            helper = daemon_helper if config["steps"][n - 1].get("dir") == "packages/daemon" else ""
             try:
                 env = step_env(binding.variables, paths, root, errors, helper)
                 if not errors:
