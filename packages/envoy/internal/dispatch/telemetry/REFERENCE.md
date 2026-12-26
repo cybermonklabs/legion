@@ -127,6 +127,7 @@ The table the reader inserts into: a Null table that keeps no row, whose view wr
 
 Dispatch's event log rows: every event of an issue, a document or a project, from its outbox, one row for each Dispatch event id.
 `legion_reader` reads them through `events.dispatch_events_public`.
+The table has no version column. Until a merge folds them, it can hold two rows of one event, and the merge keeps the later insert: INFRA-979 row 63's repair of 2026-12-26 wrote a later row for 271 hand-offs (see `events.issue_facts`' `waits_for`). So a statement that copies a row's columns out of this table reads it with `FINAL`; without `FINAL` it can copy the earlier row last.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -351,6 +352,7 @@ The CI stream's markers: a `workflow_job` or `workflow_run` delivery too large f
 
 GitHub API use: one row for each `github_rate` message a program publishes on the notification stream `ENVOY_NOTIFICATIONS`, keyed by its message id, with each field as published.
 Dispatch, each Legion daemon and the broker publish one message every minute for each scope they call GitHub under (an installation, an App's own key, or the program's `none` scope), quiet minutes included, on `notifications.envoy.github_rate.<account>._`, `notifications.envoy.github_rate._app.<app id>` and `notifications.envoy.github_rate._none.<program>`, each part a subject token. A message on another stream or subject, the retired `notifications.ci.<scope>.<id>.github_rate` among them, is no row.
+A message takes at most 65,536 bytes in the stream's file store, its subject, headers and checksum included. Dispatch and the daemon send a minute whose one message would take more as parts, each a message of its own under the next `seq`: the first part carries the windows, each caller's calls are in one part unless they fill no part alone, then each hold is in one part, and every part carries the minute's `read_at` and `leaving`, its place among the parts as `part` (from 1) and their count as `parts`, which a whole minute's message does not carry. A string of a call or a hold longer than 1,024 bytes is cut to 1,024 bytes. Every view sums the parts as it sums the messages of other minutes, and only a minute's last part says its process left (`events.github_rate_stream_days`), so a leaving minute whose last part was lost reads `incomplete`.
 The message id, `github-rate.<program>.<deployment>.<process>.<process_started_at, unix ns>.<scope_kind>.<scope_id>.<seq>`, is the envelope's `source_event_id` and `dedupe_key` and the publish's Nats-Msg-Id. The stream's duplicate window covers every message it keeps, so it drops a publish again under the same id; a copy the store takes anyway, delivered again or published under a new `event_id`, is one row.
 A message lost from its sequence is no row: its `seq` is missing from its (`program`, `deployment`, `process`, `process_started_at`, `scope_kind`, `scope_id`), and no row of zero calls stands in for it.
 A row whose message breaks the contract names each field it breaks in `malformed`: a time that is not RFC 3339 in UTC with `Z` and 0 to 9 fraction digits (another offset, `+00:00` among them, a unix time as a string or a number, an empty string) holds null; `previous_read_at` set on seq 1 or null on a later seq; `leaving` absent; a value outside its closed set; a value of another JSON type than the lane's example of the kind gives it (`seq`, the ids, a window's numbers, a call's count are numbers; a hold's `detail` is a string); a source that is not the program; a message id that is not the one built from the payload. `events.github_rate_malformed` counts them, and the table's skip index `has_malformed` lets it read only the granules that hold a malformed row.
@@ -371,8 +373,8 @@ A row whose message breaks the contract names each field it breaks in `malformed
 | `process_started_at` | `Nullable(DateTime64(9, 'UTC'))` | When the process started; with the process, it tells a restart under the same name and pid apart. Null where the message's time is out of the form. |
 | `seq` | `UInt64` | The message's number, from 1 for each process, start time and scope. |
 | `read_at` | `Nullable(DateTime64(9, 'UTC'))` | When the process read its counter for the message: its calls belong to the minute and hour of this time. Null where the message's time is out of the form. |
-| `previous_read_at` | `Nullable(DateTime64(9, 'UTC'))` | The `read_at` of the process's message before it for the scope; null on seq 1. |
-| `leaving` | `UInt8` | 1 on the last message of a scope that leaves the process's set, after which the scope's `seq` is no longer expected. |
+| `previous_read_at` | `Nullable(DateTime64(9, 'UTC'))` | The `read_at` of the process's message before it for the scope; null on seq 1. A part after the first of a minute sent in parts names its own minute's `read_at`. |
+| `leaving` | `UInt8` | 1 on the last minute's messages of a scope that leaves the process's set, each part of that minute, after which the scope's `seq` is no longer expected. |
 | `windows` | `Array(Tuple(resource String, limit UInt64, remaining UInt64, used UInt64, reset Nullable(DateTime64(9, 'UTC'))))` | Each live rate window of the scope at the reading, as GitHub's answers gave it: its resource, limit, remaining, used and reset. |
 | `callers` | `Array(Tuple(caller String, calls Array(Tuple(resource String, status_class String, count UInt64))))` | Every caller kind of the program's caller list, with its calls since the previous message by rate resource (`none` where no answer named one) and status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, or `error` for no answer); a caller that made none is listed with no call. Status class `refused` counts the calls the program refused locally under a hold: they never reached GitHub, so they are no call to it. |
 | `holds_set` | `Array(Tuple(hold_id String, scope_kind String, scope_id String, stops String, stops_name String, started_at Nullable(DateTime64(9, 'UTC')), until Nullable(DateTime64(9, 'UTC')), cause String, detail String))` | Each hold the process set or moved since its previous message: its id (`<scope>@<started_at, unix ms>` for a hold that stops every call of its scope or one caller's calls, and `<scope>/<resource>@<started_at, unix ms>` for a hold that stops one REST resource, so Dispatch reports an installation's REST-only limit as three holds, of `core`, `search` and `code_search`, and an App's or a user's as one, of `core`; one for two processes that set the same hold, and one for a hold whose end a later write moved, so a later message can carry it again with a later `until` and a new detail), its scope (`installation`, `app` or `user`) and scope id, what it stopped (`all`, `resource` or `caller`, with `stops_name`), its start and end, its cause (`primary_limit`, `secondary_limit`, `budget_floor` or `own_backoff`) and the detail the program recorded. |
@@ -412,7 +414,7 @@ A message written twice, a copy, adds its calls to `calls` twice, and counts twi
 
 ### events.github_rate_stream_hours
 
-For each process's scope and hour by `read_at`, which seqs its messages in the form hold, each once, and the `previous_read_at` of its first message: `events.github_use_hourly` finds in them each seq missing, and its hour, and the number of messages `events.github_rate_hour_cells` should have counted. The seqs are kept as their first and last and a mask of the seqs modulo 256, so a count of them is exact while an hour spans fewer than 256 seqs (60 at one message a minute); an hour that spans more reads `not collected`, and its calls are read from `calls_by_seq`.
+For each process's scope and hour by `read_at`, which seqs its messages in the form hold, each once, and the `previous_read_at` of its first message: `events.github_use_hourly` finds in them each seq missing, and its hour, and the number of messages `events.github_rate_hour_cells` should have counted. The seqs are kept as their first and last and a mask of the seqs modulo 256, so a count of them is exact while an hour spans fewer than 256 seqs (60 at one message a minute, and a minute sent in parts takes a seq for each part); an hour that spans more reads `not collected`, and its calls are read from `calls_by_seq`.
 A materialized view of `events.github_rate` adds a row for each insert; rows of one key merge into one. A copy changes no value.
 `legion_reader` does not read it.
 
@@ -449,7 +451,7 @@ A materialized view of `events.github_rate` adds a row for each insert; rows of 
 | `day` | `Date` | The day of the messages' `read_at`. |
 | `seq_last` | `SimpleAggregateFunction(max, UInt64)` | The day's last seq. |
 | `hour_last` | `SimpleAggregateFunction(max, DateTime('UTC'))` | The hour of the day's last message. |
-| `last_report` | `AggregateFunction(argMax, Tuple(DateTime64(9, 'UTC'), UInt8), UInt64)` | The `read_at` and `leaving` of the process's highest seq that day. |
+| `last_report` | `AggregateFunction(argMax, Tuple(DateTime64(9, 'UTC'), UInt8), UInt64)` | The `read_at` of the process's highest seq that day, and its `leaving` where it ends its minute: a whole minute's message, or the last part of a minute sent in parts (its `part` equal to its `parts`). An earlier part reads 0, so a process whose leaving minute lost its last part reads as stopped without leaving, and its last hour reads `incomplete`. |
 
 ### events.github_rate_hour_callers
 
@@ -1633,6 +1635,9 @@ A live read of one issue's segments (`issue_intervals`) takes about a second of 
 The window views (`issues_finished`, `stage_stats`, `issue_type_summaries`) are parameterized views: `issues` is a `LIKE` pattern over issue keys whose project is its prefix before the first `-` (`'ACME-%'`; a pattern with no `-` is refused), and `since` and `until` bound the window, `since` included.
 They read the stored rows of each issue's visits and segments (`events.issue_timeline_rows`, both in one row, so a figure reads them as of one moment), never the live views, because a live read recomputes every issue of the project: 797 MiB and 3.9 s for INFRA's 30 days, past `legion_dispatch_reader`'s limits of 200 MB and 5 s.
 
+**`stage_stats` and `issue_type_summaries` read, of each stored visit and segment, only the fields they count** (migration `20261225071000_stage_stats_window`): each joins those fields' subcolumns (`ARRAY JOIN visits.stage AS stage, visits.ended_at AS ended_at`), which ClickHouse reads alone, where `ARRAY JOIN visits AS v` reads every field of every element whatever fields the view names. With the whole arrays, Dispatch's board read of `stage_stats` over INFRA's 7 days grew to 192 MiB after the history loads of 2026-12-25 and failed at `legion_dispatch_reader`'s 200 MB, and `issue_type_summaries`, read next, reads the visits twice more.
+A read still grows with every visit and segment of the project's issues, at the width of the fields it names: on a local store of one project's 3,000 issues with 107,000 visits and 221,000 segments, most before the window, `stage_stats` reads 20 MB (175 MB with the whole arrays) and `issue_type_summaries` 27 MB (past 200 MB). A time bound stored in each row would not narrow it: the table is sorted by project and issue key, ClickHouse reads whole granules of 256 rows, and almost every granule holds an issue not done, whose open segment every window that ends now holds. A view that reads a few fields of a project's every visit or segment joins their subcolumns too.
+
 Every 30 seconds the refresh (`events.issue_timeline_rows_refresh`) computes again the issues whose stored row is stale, at most 2,000 a refresh, and replaces their rows.
 It reads `events.timeline_changes`, a log of each insert of a new event of an issue in the order of time, only from its mark on: the mark is a place in the log's order, `through` in the stored rows, and every row before it is done.
 An issue is stale when a row of the log from the mark on is later than 10 seconds before its stored row was computed (the margin covers an insert that landed while the refresh read), or it has no stored row; only those issues' stored rows are read, by key.
@@ -1643,6 +1648,8 @@ In the Replicated events database one replica runs each refresh and reads its ow
 Every 10 minutes the reconcile (`events.timeline_changes_reconcile`) writes a row of the log again, at its own time and `reconciled` 1, for each issue with a change 10 to 25 minutes old, and the next refresh computes that issue again from what the replica holds by then; a reconciled row is never reconciled again, so each change is reconciled once or twice, the last time 15 to 25 minutes after it.
 **So a stored row, and the timeline and window figures read from it, are up to 30 seconds and a refresh behind a change whose rows reached the refreshing replica within 10 seconds, and up to about 35 minutes behind one whose rows reached it within 15 minutes**; longer during a burst such as an agent's fill (a refresh per 2,000 issues). Rows later than 15 minutes are caught only when a second run of the reconcile falls in their window, at most 25 minutes after the change. What runs to now (an open segment, an open visit's age) runs to the read.
 On the volume test's store of 7 million rows (2 CPUs, 1 GiB), a refresh of 2,000 issues read about 10.7 million rows and used 222 to 263 MiB of memory in 8 to 12 s (a refresh of 1,000 issues used 202 MiB: most of it is the reads of the batch's projects); one with no new event read 18 rows.
+
+**Since migration `20261224105000_timeline_claims_linear`, `events.issue_intervals` and `events.stage_visits` no longer multiply an issue's claim states by its claims or its moments, nor its ordinary visits by its claim states.** For a fixed number of claims and visits, `issue_intervals` grows linearly with the moments its claim states make; it still reads each claim and each visit at each bound (a claim's or a visit's start or end), so it keeps a claims × bounds and a visits × bounds term, both small at production's sizes, at most 72 asks and 114 visits an issue (one issue of 1,600 asks took 177 MB, one of 3,200 took 671 MB). `stage_visits` still sums over each state for a state that ends before it starts (an open state whose start is after now) and for a visit that does not start before it ends. Before it, `issue_intervals` read every claim at each moment of the issue (about two moments per claim state), and `stage_visits` read every claim state at each visit; ClickHouse copies the array a lambda reads once for each element it runs on. One issue of 10,000 claim changes and 150 asks took 485 MB of `issue_intervals`, and one of 5,000 claim changes and 93 visits took 340 MB of `stage_visits`. In production on 2026-12-24, nearly every refresh computed again several issues of 5,000 to 10,600 claim spans, and runs of about 100 issues took 0.96 to 1.24 GiB of the 1.86 GiB limit. Now `issue_intervals` works out the label of each claim's and each visit's start and end, and of the start of the issue's open time, once, and each moment takes the label of the last of those at or before it. `stage_visits` takes each visit's claimed minutes from one sort of its role's claim states with the visits' starts and ends. The rows are the same. On a store of six such issues (10,000 claim changes, 300 asks and 2 visits each), the refresh's SELECT took 244 to 274 MB at its peak and the refresh 226 to 275 MB; with the former views the SELECT fails at 512 MiB. Most of that is ClickHouse planning the query, about 168 MB before it reads a row, so two such issues (the test's) take about the same: the refresh took 209 MB with its definer held to 256 MiB, where with the former `issue_intervals` its SELECT fails at 256 MiB.
 
 `legion_dispatch_reader` reads each view and table; `legion_reader` reads each view through its `_public` view, which keeps the rows of projects marked public.
 
@@ -1684,15 +1691,15 @@ After Dispatch applies the migration to a store that already holds events, an ag
 ```sql
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key != '';
+FROM events.dispatch_events FINAL WHERE issue_key != '';
 
 INSERT INTO events.pull_request_credit_events (project, event_id, issued_at, payload, written_at)
 SELECT project, event_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE type = 'issue.pull_request_attribution_changed';
+FROM events.dispatch_events FINAL WHERE type = 'issue.pull_request_attribution_changed';
 
 INSERT INTO events.project_default_assignees (project, event_id, issued_at, payload, written_at)
 SELECT project, event_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key = '' AND type = 'settings.project_default_assignee.updated';
+FROM events.dispatch_events FINAL WHERE issue_key = '' AND type = 'settings.project_default_assignee.updated';
 
 INSERT INTO events.pull_request_facts (fact_key, repository, number, kind, action, received_at, payload)
 SELECT fact_key, repository, number, kind, action, received_at, payload
@@ -1776,7 +1783,7 @@ WHERE type IN ('project.created', 'project.access_changed') AND project_key != '
 -- (d)
 INSERT INTO events.project_visibility (project_key, visibility, event_id, written_at, source_rank)
 SELECT project_key, JSONExtractString(payload, 'visibility') AS visibility, event_id, now64(3, 'UTC'), 1
-FROM events.dispatch_events
+FROM events.dispatch_events FINAL
 WHERE type IN ('project.created', 'project.access_changed') AND project_key != '' AND visibility IN ('public', 'private')
     AND event_id IN (SELECT event_id FROM events.dispatch_events_history);
 ```
@@ -1826,7 +1833,7 @@ The parameters let the store read the issue's PR heads and CI facts by their key
 
 **`legion_reader`'s CI time and visit segments read stored rows** (migration `20261223060000_stored_ci_segments`). `events.issue_ci_waits_public`, `events.issue_ci_totals_public` and `events.stage_visit_segments_public` are plain filtered reads of each issue's stored rows, with their columns, types and order and their privacy rules, which they apply at the read; they take no parameters, so a reader names the issue in the `WHERE`, as for the other per-issue views (`SELECT * FROM events.issue_ci_waits_public WHERE project = 'VLX' AND issue_key = 'VLX-4526'`). No reader but the tests named their parameters. The reason is the speed bar of 2026-12-23 04:07Z (see "Each issue's timeline"): as parameterized views over the live CI views, with a window function and three joins at each read, they took ClickHouse 1.0 to 1.8 s to analyse and plan for one issue on empty tables, and they could not read a project at all.
 Each issue's CI is a row of `events.issue_ci_rows`, written by the CI refresh (`events.issue_ci_rows_refresh`): every 30 seconds it computes again the issues whose CI row is stale, at most 250, with the timeline refresh's rule and log (`events.timeline_changes`) from a mark of its own, and replaces their rows. The CI is a refresh of its own because it is the heaviest part. On a local store at the volume test's scale (2,922 issues; 1.84 million job and 0.79 million run deliveries; a shared 8-CPU box, `max_threads = 2`), a timeline refresh of 2,000 issues that also computed the CI took 100 to 105 s and 2.9 to 3.3 GB, past its definer's 2,000,000,000 bytes, against 44 to 46 s and 1.4 GB without it. A CI refresh of 250 issues took 8.8 to 10.1 s and 0.27 to 0.30 GB, and one of 500 took 15 to 17.5 s and 0.43 to 0.58 GB. So about 3,400 issues take 14 CI refreshes, about 7 minutes.
-**So each of the three is as far behind the issue's newest change as the refresh that stores it**: the CI, up to 30 seconds and a CI refresh, longer during a burst (250 issues a refresh); a visit and its other claims, as `events.issue_timeline` is. An open visit's segments run to now at the read. An open CI job counts as `end_missing` 6 hours after its open start, and an open jobless attempt 35 days after, with no new event: each CI row stores when that next happens (`ci_due`), and every minute `events.timeline_changes_ci_due` marks changed each issue whose time has passed, so its stored CI follows within about a minute and a half. An issue the CI refresh has not stored has no row in `events.issue_ci_waits_public` or `events.issue_ci_totals_public`, and its visit segments have no `ci` time.
+**So each of the three is as far behind the issue's newest change as the refresh that stores it**: the CI, up to 30 seconds and a CI refresh, longer during a burst (250 issues a refresh); a visit and its other claims, as `events.issue_timeline` is; and a visit's segments, cut from the two rows by the segment refresh, up to 10 seconds and a segment refresh behind the later of them (see "Each stage visit's segments"). An open visit's segments run to now at the read. An open CI job counts as `end_missing` 6 hours after its open start, and an open jobless attempt 35 days after, with no new event: each CI row stores when that next happens (`ci_due`), and every minute `events.timeline_changes_ci_due` marks changed each issue whose time has passed, so its stored CI follows within about a minute and a half. An issue the CI refresh has not stored has no row in `events.issue_ci_waits_public` or `events.issue_ci_totals_public`, and its visit segments have no `ci` time.
 An insert into `events.ci_jobs_by_head`, `events.ci_runs_by_head` or `events.ci_markers` marks changed each issue that a pull request whose head the inserted rows name is credited to, as a pull request delivery already does. The insert reads `events.pull_request_head_events` by head through the projection `by_head` (every column, ordered by `repository`, `head_sha`), and the credits of those pull requests alone. A marker that names no head, which the views apply by its repository and object id, marks the issues of the heads of the job a `workflow_job` marker names, or of the run a `workflow_run` marker names and of that run's jobs, read by key through the projections `by_job` and `by_run` of `events.ci_jobs_by_head` and `by_run` of `events.ci_runs_by_head` (each the key and the head alone); one of a job or run the lane has not captured marks none, and that job's or run's own insert marks its issues later.
 
 After Dispatch applies the migration, an agent runs these once: the first eight build the projections in the parts written before it (a mutation each replica runs; until it ends, an insert's mark reads such a part in the table's own order, by repository); the last marks every stored issue changed, so both refreshes compute it again (the timeline refresh fills `segment_claims`, the CI refresh every CI row). Until an issue's CI row is stored, the three views give it as the paragraph above says:
@@ -2181,7 +2188,7 @@ The public rows of `events.issue_ci_totals`, read from each issue's stored CI ro
 
 ### events.issue_ci_rows
 
-Each issue's CI, stored one row per issue by the CI refresh (`events.issue_ci_rows_refresh`; see "CI on an issue's pull requests"), for `events.issue_ci_waits_public`, `events.issue_ci_totals_public` and `events.stored_visit_segments`. Read it with `FINAL`, which keeps the newest row. Each tuple holds its view's columns but `project` and `issue_key`, in the view's order. `legion_reader` does not read it.
+Each issue's CI, stored one row per issue by the CI refresh (`events.issue_ci_rows_refresh`; see "CI on an issue's pull requests"), for `events.issue_ci_waits_public`, `events.issue_ci_totals_public` and the segment refresh (`events.visit_segment_rows_refresh`). Read it with `FINAL`, which keeps the newest row. Each tuple holds its view's columns but `project` and `issue_key`, in the view's order. `legion_reader` does not read it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2306,7 +2313,7 @@ Each issue's CI, stored one row per issue by the CI refresh (`events.issue_ci_ro
 | `run_missing_count` | `UInt64` | As `events.issue_ci_summary`. |
 | `unsplit_missing_count` | `UInt64` | As `events.issue_ci_summary`. |
 | `ci_due` | `Nullable(DateTime64(3, 'UTC'))` | The earliest moment an open job or run of the row moves to `end_missing` by the clock alone: a job 6 hours after its open start, a run 35 days after. NULL where none does. |
-| `ci_claims` | `Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))` | The intervals the row's CI time unions, each (from, to): a closed job's queue and its execution, and a completed workflow attempt that no captured job can belong to. `events.stored_visit_segments` cuts a stage visit's time by them. |
+| `ci_claims` | `Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))` | The intervals the row's CI time unions, each (from, to): a closed job's queue and its execution, and a completed workflow attempt that no captured job can belong to. The segment refresh cuts a stage visit's time by them (`events.visit_segment_rows`). |
 
 ### Each stage visit's segments
 
@@ -2321,7 +2328,8 @@ Migration `20261222163556_stage_visit_segments` cuts each stage visit's time (`e
 4. `other`: the rest of the visit, where the issue's records name none of the above.
 
 Each visit with a start has four rows, one per segment, a segment no moment takes with 0 seconds. A visit whose start is missing has no length to split and no row. `spans` holds the segment's pieces of the visit in order, so a deployment can cut `other` again by sources of its own, such as the time its transcripts show lost to a restart or a compaction.
-The visits, and the claims that cut them, are the issue's stored rows', read by key (`events.stored_visit_segments`): its timeline row's visits and `segment_claims` (the queue's stays, the design gates and the spec reviews, which the timeline refresh computes) and its CI row's `ci_claims` (`events.issue_ci_rows`), each as far behind the issue's newest change as its refresh (`computed_at` is the timeline row's), and an issue no refresh has stored yet has no row. Each visit is cut by one sweep over its claims' ends, sorted once, so a read grows with the issue's CI intervals, not with their square: `TestStageVisitSegmentsReadManyJobsUnderTheReaderLimits` reads 8,000 jobs in one visit under `legion_dispatch_reader`'s limits.
+The visits, and the claims that cut them, are the issue's stored rows': its timeline row's visits and `segment_claims` (the queue's stays, the design gates and the spec reviews, which the timeline refresh computes) and its CI row's `ci_claims` (`events.issue_ci_rows`). The segment refresh (`events.visit_segment_rows_refresh`) cuts each issue's visits from those two rows and stores the cut, one row per issue, in `events.visit_segment_rows`, which `events.stored_visit_segments` reads by key, so a read cuts nothing. Every 10 seconds it cuts again, at most 1,000 a refresh and oldest first, each issue whose timeline row or CI row is newer than the two rows its stored cut was made from, or that has no stored cut; it finds them from the two tables' keys and `computed_at` alone. **So a visit's segments are as far behind the issue's newest change as the later of its two rows, and up to 10 seconds and a segment refresh more** (`computed_at` is the timeline row's), and an issue no refresh has cut yet has no row. An open visit is cut to its `cut_end`, 1 ms past the latest of its start and of each start and end of the claims it holds, after which no claim is open; the read cuts its spans at now and runs the span that ends at `cut_end` to now, so its segments run to now at the read, whatever now is. Each visit is cut by one sweep over its claims' ends, sorted once, so a cut grows with the issue's CI intervals, not with their square: `TestStageVisitSegmentsReadManyJobsUnderTheReaderLimits` cuts 8,000 jobs in one visit and reads them under `legion_dispatch_reader`'s limits.
+On a local store of 6,000 issues (2 threads, three loads), a segment refresh of 1,000 issues took 0.26 to 0.53 s and 32 to 88 MiB, one that found no stale issue 63 to 164 ms and 4 to 5 MiB, and one of all 6,000 issues 2.1 s and 208 MiB; a `legion_reader` login's read of one issue from `events.stage_visit_segments_public` took 38 to 55 ms, with or without rows, and of one project 117 to 150 ms.
 `events.stage_visit_segments` takes `project` and `issue_key` as parameters:
 
 ```sql
@@ -2345,7 +2353,7 @@ One row per stage visit with a start and per segment: the visit's seconds in tha
 | `ended_at` | `Nullable(DateTime64(3, 'UTC'))` | The visit's end, NULL while it is open. |
 | `open` | `UInt8` | 1 while the visit is open: its segments run to the read. |
 | `sessions` | `Array(String)` | The worker sessions the visit's records name, as `events.stage_visits`. |
-| `computed_at` | `DateTime64(3, 'UTC')` | When the refresh computed the issue's stored row, which these visits are read from. |
+| `computed_at` | `DateTime64(3, 'UTC')` | When the timeline refresh computed the issue's timeline row, which these visits were cut from. |
 | `segment` | `String` | `ci`, `merge_queue`, `spec_lock` or `other`. |
 | `seconds` | `Float64` | The visit's seconds in the segment. A visit's four rows sum to its `visit_seconds`. |
 | `visit_seconds` | `Float64` | The visit's length: from its start to its end, or to the read while it is open. |
@@ -2385,7 +2393,7 @@ Each issue of `issues` (as `events.pull_request_heads_of` takes it) with a desig
 
 ### events.stored_visit_segments
 
-Each stage visit's segments, as `events.stage_visit_segments` gives them, for every issue: from the issue's timeline row (its visits and `segment_claims`) and its CI row (`ci_claims`), each read by key, as their refreshes last computed them. An open visit runs to now at the read. `events.stage_visit_segments` and `events.stage_visit_segments_public` read it.
+Each stage visit's segments, as `events.stage_visit_segments` gives them, for every issue: the issue's stored cut (`events.visit_segment_rows`), read by key, as the segment refresh last cut it from the issue's timeline row (its visits and `segment_claims`) and its CI row (`ci_claims`). An open visit's spans are cut at now at the read and its last span runs to now, so it runs to now; `private_repo_count` is read at the read. `events.stage_visit_segments` and `events.stage_visit_segments_public` read it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2404,6 +2412,20 @@ Each stage visit's segments, as `events.stage_visit_segments` gives them, for ev
 | `visit_seconds` | `Float64` | As `events.stage_visit_segments`. |
 | `spans` | `Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))` | As `events.stage_visit_segments`. |
 | `private_repo_count` | `UInt64` | As `events.stage_visit_segments`. |
+
+### events.visit_segment_rows
+
+Each issue's stage visit segments, cut and stored one row per issue by the segment refresh (`events.visit_segment_rows_refresh`; see "Each stage visit's segments"), for `events.stored_visit_segments`. Read it with `FINAL`, which keeps the newest row. `legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue. |
+| `segments` | `Array(Tuple(stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, 'UTC')), ended_at Nullable(DateTime64(3, 'UTC')), open UInt8, sessions Array(String), segment String, spans Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC'))), cut_end DateTime64(3, 'UTC')))` | For each visit with a start and each segment, the visit's columns of `events.stage_visit_segments`, the segment, its spans, and `cut_end`, where the cut ended: the visit's end, or for an open visit 1 ms past the latest of its start and of each start and end of the claims it holds. The read cuts an open visit's spans at now and runs the one that ends at `cut_end` to now. |
+| `repos` | `Array(String)` | The repositories of the timeline row's pull requests and of the CI row's, which `private_repo_count` reads at the read. |
+| `computed_at` | `DateTime64(3, 'UTC')` | The `computed_at` of the timeline row the cut was made from. |
+| `ci_computed_at` | `DateTime64(3, 'UTC')` | The `computed_at` of the CI row the cut was made from; the epoch where the issue had none. |
+| `stored_at` | `DateTime64(3, 'UTC')` | When the segment refresh cut it; of two rows of one issue, `FINAL` keeps the later. |
 
 ### What the timeline does not hold
 
@@ -2465,7 +2487,7 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 | `ask_kind` | `LowCardinality(String)` | An ask's kind. |
 | `ask_state` | `LowCardinality(String)` | An ask's state; empty where the event carries none. |
 | `asked_of` | `String` | An ask's named recipient; empty for none. |
-| `waits_for` | `Array(String)` | What a hand-off waits for: its event's `waits_for` (the hand-off body's, which Dispatch carries where it is a non-empty list of texts), sorted; empty for a hand-off that names no wait and for every other event. An event stored before this column reads empty. |
+| `waits_for` | `Array(String)` | What a hand-off waits for: its event's `waits_for` (the hand-off body's, which Dispatch carries where it is a non-empty list of texts), sorted; empty for a hand-off that names no wait and for every other event. An event stored before this column reads empty. Dispatch's events carried no `waits_for` before 2026-12-24 09:10Z, so the live table's hand-offs from 2026-12-17 23:41:15Z until then had none; for the 271 of them whose hand-off names a wait, INFRA-979 row 63 wrote a later live row on 2026-12-26 that carries it, with `"waits_for_repaired_by": "INFRA-979 row 63"` in its payload and the repair's time as its `written_at`. |
 | `artifact_id` | `String` | The document an `issue.created` (its spec, `primary_artifact_id`), `artifact.created` or `artifact.version` names; empty otherwise. Added by migration `20261222063651_versions_prompts_blockers`. |
 | `artifact_name` | `String` | The document's name at an `artifact.created` or `artifact.version` (`spec.md`, `plan.md`). |
 | `artifact_role` | `LowCardinality(String)` | The part the document plays: `spec` for `issue.created` and a primary document's `artifact.created`, else the role an `artifact.created` carries or its slug names (`plan`, `verification`); empty for `artifact.version`, which carries none. |
@@ -3247,7 +3269,7 @@ The document versions read five columns this migration adds to `events.issue_fac
 ```sql
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key != '' AND type IN ('issue.created', 'artifact.created', 'artifact.version');
+FROM events.dispatch_events FINAL WHERE issue_key != '' AND type IN ('issue.created', 'artifact.created', 'artifact.version');
 
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, 0
@@ -3560,7 +3582,7 @@ They read sixteen columns this migration adds to `events.issue_facts` (`result_*
 ```sql
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deploy.recorded', 'issue.deployed');
+FROM events.dispatch_events FINAL WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deploy.recorded', 'issue.deployed');
 
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, 0
