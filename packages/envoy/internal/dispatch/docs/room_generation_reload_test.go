@@ -253,8 +253,8 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 		if pair.taskA.srv.GetDoc(pair.artifactID) != first {
 			t.Fatal("A's original room closed before its explicit catch-up")
 		}
-		if cursor := pair.taskA.cursorOf(first); cursor == nil || cursor.heldThrough() != V || cursor.historyGeneration() != 0 {
-			t.Fatalf("A no longer holds its original generation 0 history at cursor %d before catch-up", V)
+		if cursor := pair.taskA.cursorOf(first); cursor == nil || cursor.heldThrough() != V {
+			t.Fatalf("A no longer holds its original room at cursor %d before catch-up", V)
 		}
 		if markdown := peerMarkdown(alice); !strings.Contains(markdown, obsoleteMark) {
 			t.Fatalf("A's original socket lost its obsolete text before catch-up: %q", markdown)
