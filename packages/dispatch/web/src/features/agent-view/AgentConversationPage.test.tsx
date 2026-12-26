@@ -1740,7 +1740,12 @@ test.each(["live", "on replay", "in earlier turns"])(
     const toggle = within(row).getByRole("button", {
       name: /Background job completed \[bash\] bg_9 \(8\.7s\).*Background job failed \[bash\] bg_10.*Background job result bg_11/,
     });
-    expect(toggle.textContent?.trimStart()).toMatch(/^Background job completed/);
+    expect(toggle).toHaveAccessibleName(new RegExp(source));
+    const success = within(toggle).getAllByTestId("agent-background-job-summary")[0];
+    expect(success).toHaveTextContent("Completed");
+    expect(success).toHaveTextContent("[bash]");
+    expect(success).toHaveTextContent("bg_9");
+    expect(success).toHaveTextContent("8.7s");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(row.textContent).not.toContain("printf");
     expect(row.textContent).not.toContain("<system-notice>");

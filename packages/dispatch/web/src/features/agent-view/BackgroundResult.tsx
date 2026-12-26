@@ -7,6 +7,7 @@ import {
   dangerText,
   disclosureButtonText,
   focusVisibleRing,
+  linkText,
   surfaceMutedBg,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -15,21 +16,73 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import type { BackgroundCommand } from "./conversation";
 
-const JOB_STATUS_CLASS = {
-  cancelled: textSecondaryOnCanvas,
-  completed: successText,
-  failed: dangerText,
-} as const;
+const JOB_STATUS = {
+  cancelled: { label: "Cancelled", tone: textSecondaryOnCanvas },
+  completed: { label: "Completed", mark: "✓", tone: successText },
+  failed: { label: "Failed", mark: "×", tone: dangerText },
+  result: { label: "Result", tone: textSecondaryOnCanvas },
+};
+
+function jobDuration(durationMs: number | undefined): string | undefined {
+  return durationMs === undefined ? undefined : `${(durationMs / 1_000).toFixed(1)}s`;
+}
 
 function jobSummary({ durationMs, jobId, status, toolName }: AgentStreamBackgroundJob): string {
+  const duration = jobDuration(durationMs);
   return [
     `Background job ${status ?? "result"}`,
     toolName === undefined ? undefined : `[${toolName}]`,
     jobId,
-    durationMs === undefined ? undefined : `(${(durationMs / 1_000).toFixed(1)}s)`,
+    duration === undefined ? undefined : `(${duration})`,
   ]
     .filter((part) => part !== undefined)
     .join(" ");
+}
+
+function JobSummary({
+  job,
+  showSource,
+}: {
+  job: AgentStreamBackgroundJob;
+  showSource: boolean;
+}): ReactNode {
+  const { durationMs, jobId, status = "result", toolName } = job;
+  const presentation = JOB_STATUS[status];
+  const duration = jobDuration(durationMs);
+  return (
+    <span
+      className="flex min-w-0 flex-wrap items-baseline gap-x-1 [overflow-wrap:anywhere]"
+      data-testid="agent-background-job-summary"
+    >
+      <span className={`font-medium whitespace-nowrap ${presentation.tone}`}>
+        {"mark" in presentation ? <span className="mr-1">{presentation.mark}</span> : null}
+        <span className="md:hidden">{presentation.label}</span>
+        <span className="hidden md:inline">Background job {status}</span>
+      </span>
+      <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1">
+        {toolName === undefined ? null : (
+          <span className={`min-w-0 font-mono ${textSecondaryOnCanvas}`}>[{toolName}]</span>
+        )}
+        {jobId === undefined ? null : (
+          <span className={`min-w-0 font-mono ${linkText}`}>{jobId}</span>
+        )}
+        {duration === undefined ? null : (
+          <span className={`whitespace-nowrap tabular-nums ${textSecondaryOnCanvas}`}>
+            <span className="hidden md:inline">(</span>
+            {duration}
+            <span className="hidden md:inline">)</span>
+          </span>
+        )}
+      </span>
+      {showSource ? (
+        <span
+          className={`order-first font-medium whitespace-nowrap md:order-last ${textSecondaryOnCanvas}`}
+        >
+          Oh My Pi
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 /** The jobs and provenance label, then the disclosure chevron. */
@@ -46,48 +99,25 @@ export function BackgroundResult({
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
+  const summaries: readonly AgentStreamBackgroundJob[] = jobs.length === 0 ? [{}] : jobs;
   return (
     <>
       <button
         aria-controls={bodyId}
         aria-expanded={expanded}
+        aria-label={[...summaries.map(jobSummary), source].join(" ")}
         className={`flex min-h-11 w-full min-w-0 items-center justify-between gap-2 rounded py-1 text-left text-xs focus-visible:outline-none focus-visible:ring-2 md:min-h-6 md:items-start ${focusVisibleRing}`}
         data-testid="agent-event-toggle"
         onClick={() => setExpanded((open) => !open)}
         type="button"
       >
-        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 [overflow-wrap:anywhere]">
-          {jobs.length === 0 ? (
-            <span>Background job result</span>
-          ) : (
-            <span className="min-w-0">
-              {jobs.map((job, index) => (
-                <span
-                  className={`block ${job.status === undefined ? textSecondaryOnCanvas : JOB_STATUS_CLASS[job.status]}`}
-                  key={job.jobId ?? index}
-                >
-                  {job.status === "completed" ? (
-                    <span
-                      aria-hidden="true"
-                      className="mb-px mr-1.5 inline-block size-1.5 rounded-full bg-current"
-                    />
-                  ) : null}
-                  {job.status === "failed" ? (
-                    <span aria-hidden="true" className="mr-1.5 font-bold">
-                      ×
-                    </span>
-                  ) : null}
-                  {jobSummary(job)}
-                </span>
-              ))}
-            </span>
-          )}
-          <span aria-hidden="true" className={`font-medium ${textSecondaryOnCanvas}`}>
-            Oh My Pi
-          </span>
-          <span className="sr-only" data-testid="agent-event-source">
-            {source}
-          </span>
+        <span aria-hidden="true" className="min-w-0 flex-1">
+          {summaries.map((job, index) => (
+            <JobSummary job={job} key={job.jobId ?? index} showSource={index === 0} />
+          ))}
+        </span>
+        <span className="sr-only" data-testid="agent-event-source">
+          {source}
         </span>
         <span className={disclosureButtonText}>
           <ChevronIcon expanded={expanded} />
