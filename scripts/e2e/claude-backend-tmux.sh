@@ -132,14 +132,14 @@ drop_role_environment
 root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2ecc.$$.XXXXXXXX")
 evidence=${CLAUDE_E2E_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2ecc-evidence.XXXXXXXX")}
-if ! reason=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/model-gateway-unserved.sh --fresh "$evidence"); then
+if ! reason=$(bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --fresh "$evidence"); then
   echo "FAIL setup: $reason" >&2
   rmdir "$work"
   exit 1
 fi
 mkdir -p "$evidence/logs" "$evidence/transcripts"
 # shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/transcript.sh
+. "$root/scripts/e2e/lib/transcript.sh"
 transcript_to "$evidence/transcript.log"
 
 
@@ -209,25 +209,25 @@ note() { printf '   %s\n' "$*"; }
 pass() { printf 'ok %s\n' "$check"; }
 fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/rig.sh
+. "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/dispatch-identity.sh
+. "$root/scripts/e2e/lib/dispatch-identity.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/dispatch-broker.sh
+. "$root/scripts/e2e/lib/dispatch-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/omp-home.sh
+. "$root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/workflow.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/workflow.sh
+. "$root/scripts/e2e/lib/workflow.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/leftovers.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/leftovers.sh
+. "$root/scripts/e2e/lib/leftovers.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/claude-transcript.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/claude-transcript.sh
+. "$root/scripts/e2e/lib/claude-transcript.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/model-endpoint.sh
+. "$root/scripts/e2e/lib/model-endpoint.sh"
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../..")"/packages/envoy/scripts/lib/nats-host.sh
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 unset DISPATCH_TOKEN
 
@@ -299,7 +299,7 @@ cleanup() {
   fi
   printf "the run's evidence is %s\n" "$evidence" >&2
   [ -n "${ok:-}" ] || [[ $status =~ ^(129|130|143)$ ]] || [ ! -d "$evidence/model-gateway" ] ||
-    bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/model-gateway-unserved.sh --notes "$evidence/model-gateway" "$check_started" "$check" >&2 || true
+    bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --notes "$evidence/model-gateway" "$check_started" "$check" >&2 || true
 
 
   app_key_left "$work/app-key" || exit 1
@@ -615,9 +615,9 @@ read_step_models() {
     DISPATCH_SESSION_ID="ses_step_models_$ptoken" DISPATCH_URL="$dispatch_base" DISPATCH_TOKEN_FILE="$work/dispatch-token"
     LEGION_E2E_RUN="$LEGION_E2E_RUN")
   local -a check_args=(--issue "$issue" --daemon-log "$evidence/logs/daemon.log" --agents "$dir/agents.json")
-  timeout 600 env -i "${reading[@]}" bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/step-models-check.sh \
+  timeout 600 env -i "${reading[@]}" bash "$root/scripts/e2e/step-models-check.sh" \
     "${check_args[@]}" >"$plain" 2>&1 || plain_status=$?
-  timeout 600 env -i "${reading[@]}" bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/step-models-check.sh \
+  timeout 600 env -i "${reading[@]}" bash "$root/scripts/e2e/step-models-check.sh" \
     "${check_args[@]}" --lower-one >"$lower" 2>&1 || lower_status=$?
   for file in "$plain" "$lower"; do
     while IFS= read -r line; do note "${file##*/}: $line"; done <"$file"
@@ -741,11 +741,11 @@ chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
 case "$model_route" in
 gateway)
-  key_command=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/install-model-gateway.sh --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
+  key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
     fail "the Oh My Pi agents' model route through the Hawk model gateway could not be installed (the reason is above)"
   ;;
 key-file)
-  key_command=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/install-key-file-model-route.sh --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}") ||
+  key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}") ||
     fail "the Oh My Pi agents' model route through the key file could not be installed (the reason is above)"
   ;;
 esac
@@ -766,7 +766,7 @@ chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
 (cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion && go build -o "$work/legiond" ./cmd/legiond)
 (cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
   go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
-built=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/built-from.sh "$root" "$work/legion" "$work/legiond" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
+built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/legiond" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
 while IFS= read -r line; do note "$line"; done <<<"$built"
 start_postgres
 start_nats
@@ -791,8 +791,8 @@ dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "
 
 plugin_omp=()
 [ -z "${LEGION_OMP_PATH:-}" ] || plugin_omp=(--omp-path "$LEGION_OMP_PATH")
-envoy_manifest=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/install-plugin-profile.sh --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy" "${plugin_omp[@]}")
-manifest=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/install-plugin-profile.sh --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}")
+envoy_manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy" "${plugin_omp[@]}")
+manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}")
 pin=$(<"$root/.omp-pin")
 resolve_omp
 

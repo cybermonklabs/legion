@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   calls,
@@ -382,7 +382,10 @@ for (const [mode, command, answered, success] of [
 ] as const) {
   test(`Compose up uses completeness for ${mode}`, () => {
     const dir = scene(
-      `if [ "$1" = compose ]; then printf 'same compose output\\n'; ${command}; fi`
+      `case $1 in
+  compose) printf 'same compose output\\n'; ${command} ;;
+  logs) printf 'listener message\\n' ;;
+esac`
     );
     const compose = path.join(dir, "work/packages/envoy/deploy/compose");
     mkdirSync(compose, { recursive: true });
@@ -391,11 +394,11 @@ for (const [mode, command, answered, success] of [
       dir,
       singleNodeScript(
         dir,
-        `${["envoy_compose", "start_envoy"].map(singleNodeFunctions).join("\n")}
+        `${["envoy_compose", "start_envoy", "remove_envoy"].map(singleNodeFunctions).join("\n")}
 build_envoy_image() { :; }
 listener_answers() { echo listener-polled >>"$LOG"; }
 trap 'echo "started=\${envoy_compose_started} answered=\${envoy_compose_answered}" >>"$LOG"' EXIT
-start_envoy`,
+start_envoy${success ? "\nremove_envoy || exit $?" : ""}`,
         "1",
         "1"
       )
@@ -411,5 +414,11 @@ start_envoy`,
       listener: success,
       compose: `started=1 answered=${answered}`,
     });
+    if (success) {
+      expect(ran.lines).toContain("docker logs listener-test");
+      expect(readFileSync(path.join(dir, "work/evidence/logs/listener.log"), "utf8")).toBe(
+        "listener message\n"
+      );
+    }
   });
 }

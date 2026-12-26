@@ -584,18 +584,12 @@ test("services_down frees the NATS address lease after services_up returns", () 
       `esac\n`,
     { mode: 0o755 }
   );
-  const fixtureRig = path.join(dir, "packages/pi-legion/scripts/skill-scenarios/rig.sh");
-  const natsImage = "scripts/e2e/lib/nats-image.sh";
-  mkdirSync(path.dirname(fixtureRig), { recursive: true });
-  mkdirSync(path.dirname(path.join(dir, natsImage)), { recursive: true });
-  cpSync(path.join(root, natsImage), path.join(dir, natsImage));
-  writeFileSync(fixtureRig, fn("services_up"));
   const result = bash(
     `set -euo pipefail\n. "$1"\n` +
       `${dockerCallSource}\n` +
       `${fn("fail")}\n${fn("given_services")}\n${fn("owner_only")}\n` +
       `${fn("docker_daemon")}\n${fn("services_docker")}\n${fn("container_nats_ready")}\n` +
-      `${fn("claim_rig_nats_host")}\n. ${shellQuote(fixtureRig)}\n${fn("services_down")}\n` +
+      `${fn("claim_rig_nats_host")}\n${fn("services_up")}\n${fn("services_down")}\n` +
       `connections_needed() { per_run=1; needs=32; }\n` +
       `until_true() { shift 2; "$@"; }\n` +
       `listener_up() { envoy_port=$$; }\n` +
@@ -1102,7 +1096,8 @@ bounded_call 5 bash -c 'printf "client ran\\n"; printf "diagnostic\\n" >&2; exit
   function judgeHost(
     withBwrap: boolean,
     memory?: string,
-    stage?: (dirs: { bin: string; rigWork: string; parent: string }) => Record<string, string>
+    stage?: (dirs: { bin: string; rigWork: string; parent: string }) => Record<string, string>,
+    action: "judge-omp" | "judge-image" = "judge-omp"
   ) {
     const rigWork = freshDir("judge-no-docker");
     const bin = freshDir("judge-path");
@@ -1215,8 +1210,13 @@ exec "\${argv[@]}"
     }
     const env = stage?.({ bin, rigWork, parent });
     const result = childSpawn(
-      { ...JUDGE_OMP, part: "rig.sh judge-omp without Docker" },
-      ["bash", path.join(import.meta.dir, "rig.sh"), "judge-omp", "ste", dir, "answer.json"],
+      { ...JUDGE_OMP, part: `rig.sh ${action} without Docker` },
+      [
+        "bash",
+        path.join(import.meta.dir, "rig.sh"),
+        action,
+        ...(action === "judge-omp" ? ["ste", dir, "answer.json"] : []),
+      ],
       {
         PATH: bin,
         HOST_ONLY: "not for the judge",
@@ -1233,6 +1233,23 @@ exec "\${argv[@]}"
     );
     return { ...result, read, dir, parent, rigWork, agent, keys, key, ompBin };
   }
+
+  test("an invalid Docker-only timeout does not prevent automatic Bubblewrap fallback", () => {
+    const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ bin }) => {
+      const python = hostTool("python3");
+      if (!python) throw new Error("this judge control needs Python on PATH");
+      symlinkSync(python, path.join(bin, "python3"));
+      return { SKILL_SCENARIOS_DOCKER_TIMEOUT: "unused" };
+    });
+    expect({ exitCode, stderr: stderr.toString() }).toEqual({ exitCode: 3, stderr: "" });
+    expect(read("out.txt")).toBe("judged\nexit=3\n");
+  });
+
+  test("judge-image diagnoses a missing Docker client rather than running the refusal program", () => {
+    const { exitCode, stderr } = judgeHost(false, undefined, undefined, "judge-image");
+    expect(exitCode).toBe(1);
+    expect(stderr.toString()).toContain("judge-image: docker is not on PATH");
+  });
 
   test("a delegated cgroup caps a judge whose view holds only its inputs, profile and key", () => {
     const { exitCode, stderr, read, parent, dir, agent, keys, key, ompBin } = judgeHost(
@@ -3006,12 +3023,14 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       path.join(launcher, "rig.sh"),
       "echo 'skill-scenarios: fixture launch refused before world' >&2\nexit 1\n"
     );
+    for (const file of ["score.ts", "scored-scenarios.ts", "run-names"])
+      symlinkSync(path.join(scenarios, file), path.join(launcher, file));
     const result = bash(
-      `. "$3/attempt.sh"
+      `. "$2/attempt.sh"
 ${storeRunDefs()}
 work=$1 maps=$1/maps here=$2 start=0 scored_index=0
 scored_attempt forward-only head retro-defect 1`,
-      [work, scenarios, launcher],
+      [work, launcher],
       {
         SKILL_SCENARIOS_WORK: work,
         SKILL_SCENARIOS_MODEL: "standin",

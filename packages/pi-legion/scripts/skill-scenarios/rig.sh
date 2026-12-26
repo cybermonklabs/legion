@@ -628,7 +628,7 @@ fi
 case ${1:-} in
   run | batch | batch-scored | live-read)
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/subreaper.sh
-    . "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../..")"/scripts/e2e/lib/subreaper.sh
+    . "$root/scripts/e2e/lib/subreaper.sh"
     ;;
 esac
 work=${SKILL_SCENARIOS_WORK:-${TMPDIR:-/tmp}/skill-scenarios}
@@ -703,17 +703,17 @@ evidence=$work
 # shellcheck disable=SC2034 # lib/rig.sh's until_true reads it
 timeout_hook=
 # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/rig.sh disable=SC1091 # followed under shellcheck -x
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../..")"/scripts/e2e/lib/rig.sh
+. "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/docker-call.sh disable=SC1091 # followed under shellcheck -x
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../..")"/scripts/e2e/lib/docker-call.sh
+. "$root/scripts/e2e/lib/docker-call.sh"
 # shellcheck source-path=SCRIPTDIR/../../../.. source=packages/envoy/scripts/lib/pg-url.sh disable=SC1091 # followed under shellcheck -x
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../..")"/packages/envoy/scripts/lib/pg-url.sh
+. "$root/packages/envoy/scripts/lib/pg-url.sh"
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/rpc.sh disable=SC1091 # followed under shellcheck -x
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/rpc.sh
+. "$here/rpc.sh"
 # shellcheck source-path=SCRIPTDIR/../../../.. source=packages/envoy/scripts/lib/nats-host.sh disable=SC1091 # followed under shellcheck -x
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../..")"/packages/envoy/scripts/lib/nats-host.sh
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/owner-cases.sh disable=SC1091 # followed under shellcheck -x
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/owner-cases.sh
+. "$here/owner-cases.sh"
 
 bun_bin=$(pinned_bun "every command of the rig runs on the bun first on PATH") || exit 1
 
@@ -1482,7 +1482,7 @@ current_prebuilt() {
     return 1
   fi
   [ "$(cd "$1" && pwd -P)" = "$root" ] || return 1
-  key=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/label-texts.sh key "$1") || {
+  key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$1") || {
     [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || exit 1
     return 1
   }
@@ -1762,7 +1762,7 @@ services_up() {
       -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
       -c max_connections="$needs" -c pg_textsearch.compress_segments=off >>"$S/containers"
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/nats-image.sh disable=SC1091 # followed under shellcheck -x
-    . "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../..")"/scripts/e2e/lib/nats-image.sh
+    . "$root/scripts/e2e/lib/nats-image.sh" || return
     claim_rig_nats_host "$S" || fail "no loopback address could be claimed for NATS (above)"
     # shellcheck disable=SC2154 # nats-image.sh assigns it
     services_docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a "$nats_host" -p -1 >>"$S/containers"
@@ -2151,7 +2151,7 @@ cmd_judge_image() {
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
   [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
     fail "judge-image: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
-  command -v docker >/dev/null || fail "judge-image: docker is not on PATH. judge-image pulls the image that only the Docker judge needs."
+  docker_client_on_path || fail "judge-image: docker is not on PATH. judge-image pulls the image that only the Docker judge needs."
   docker_call_require_python || return $?
   judge_image_present judge-image
 }
@@ -2291,7 +2291,7 @@ cmd_judge_omp() {
   case "$(omp_ancestor "$dir" || true)" in "") ;; *) fail "judge-omp: $dir is under $(omp_ancestor "$dir"), whose plugins Oh My Pi would load" ;; esac
   case ${LEGION_E2E_MODEL_ROUTE:-gateway} in gateway | key-file | provider) ;; *) fail "judge-omp: LEGION_E2E_MODEL_ROUTE is '$LEGION_E2E_MODEL_ROUTE': it is gateway, key-file or provider" ;; esac
   [[ $omp_timeout =~ ^[1-9][0-9]*$ ]] || fail "judge-omp: SKILL_SCENARIOS_TIMEOUT is '$omp_timeout', not a whole number of seconds"
-  if [ -z "$bwrap" ] && command -v docker >/dev/null; then
+  if [ -z "$bwrap" ] && docker_client_on_path; then
     docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
     [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
       fail "judge-omp: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
@@ -3582,7 +3582,7 @@ scored_attempt() {
   mkdir -p "$work/scored-logs"
   err=$work/scored-logs/$name.err
   scored_index=$((scored_index + 1))
-  env "$case_var=$3" bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/rig.sh run "$1" "$2" "$4" "$scored_index" "$start" 2>"$err" || status=$?
+  env "$case_var=$3" bash "$here/rig.sh" run "$1" "$2" "$4" "$scored_index" "$start" 2>"$err" || status=$?
   cat "$err" >&2
   if [ "$status" != 0 ]; then
     scored_rig_error "$name" "$2" "$3" "$(grep '^skill-scenarios: ' "$err" | tail -n 1)" "$1"
@@ -4386,7 +4386,7 @@ cmd_batch() {
       index=$((index + 1))
       printf '%s %s %s %s %s\n' "$batch_scenario" "$label" "$n" "$index" "$start"
     done
-  done | xargs -r -P "$parallel" -L 1 bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/rig.sh run &
+  done | xargs -r -P "$parallel" -L 1 bash "$here/rig.sh" run &
   runs_pid=$!
   wait "$runs_pid"
 }

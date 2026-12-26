@@ -75,7 +75,9 @@ bun_test(
     ],
     data = [
         ":all_files",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
         "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
     ],
     directory = "",
     script = None,

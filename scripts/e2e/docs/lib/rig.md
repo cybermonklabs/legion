@@ -13,7 +13,8 @@ The caller sets `root` (the checkout), `work` (the run's scratch directory), `ev
 A caller that sweeps, or checks that no process of its run remains, also exports `LEGION_E2E_RUN=$work` once its transcript runs, names it in every start that gives its program exactly the settings it names (`env -i`, a `--setting` list, `start_with_settings`), and gives it to every pane of a tmux daemon it starts (`runtime.tmux.pane_env`, since a pane inherits no `LEGION_*` name of the daemon's): the processes that carry that mark are the run's ([`marked_processes`](./process-tree.md#libprocess-treesh)), and no process that only works under `$work` or names it on its command line is.
 Stage 1 calls `real_bin_path`, `keep_port`, `start_kept` and `held_only_by`.
 
-The rigs' [Docker check](./rig-services.md#librig-servicessh) refuses direct calls through their `PATH`.
+The rigs' [Docker check](./rig-services.md#librig-servicessh) sees only commands that execute and use the rig's guarded `PATH`.
+Run the rig branch you change.
 Use `rig_docker` to run a Docker command after choosing that backend.
 
 Each item below names a function, then what it does.

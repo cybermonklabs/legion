@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import { once } from "node:events";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { watch } from "node:fs/promises";
 import path from "node:path";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
@@ -13,6 +20,7 @@ import {
   namesCallAndBound,
   rigFunctions,
   run,
+  SPAWN_LIMIT_MS,
   scenes,
 } from "./rig-docker-harness";
 import { scriptFunctions, shellQuote } from "./script-functions";
@@ -34,6 +42,9 @@ rig_docker_wait=5
 status=0
 bash -c 'env docker ps' || status=$?
 printf 'direct status %s\\n' "$status" >>"$LOG"
+status=0
+env docker-compose ps || status=$?
+printf 'compose status %s\\n' "$status" >>"$LOG"
 choose_rig_backend || exit $?
 reply=$(rig_docker ps && [ "$rig_docker_complete" = yes ]) || exit $?
 printf '%s\\n' "$reply" >>"$LOG"`
@@ -41,12 +52,136 @@ printf '%s\\n' "$reply" >>"$LOG"`
   expect(result.code).toBe(0);
   expect(result.stderr).toContain("direct docker calls are not allowed");
   expect(result.stderr).toContain("rig_docker");
+  const composeRefusal = result.stderr.split("\n").find((line) => line.includes("docker-compose"));
+  expect(composeRefusal).toContain("rig_docker compose");
+  expect(composeRefusal).toContain("docker_call");
+  expect(composeRefusal).toContain("docker compose");
   expect(result.lines).toEqual([
     "direct status 126",
+    "compose status 126",
     "docker version --format {{.Server.Version}}",
     "docker ps",
     "from the daemon",
   ]);
+});
+
+for (const driver of [
+  "claude-backend-tmux",
+  "multi-task-release",
+  "single-node-acceptance",
+  "workflow-production",
+]) {
+  test(`${driver} guards Docker in the driver and its scratch Dispatch child`, () => {
+    const dir = scene("printf 'Docker stand-in reached\\n'");
+    const state = path.join(dir, "state");
+    const startup = path.join(dir, "startup.sh");
+    writeFileSync(
+      path.join(state, "dispatch"),
+      '#!/bin/sh\nprintf "dispatch resolves %s\\n" "$(command -v docker)" >>"$LOG"\nexec docker ps\n',
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      startup,
+      `if [[ \${0##*/} != ${shellQuote(`${driver}.sh`)} ]]; then return; fi
+export LEGION_E2E_SUBREAPER="$$ fixture"
+# Stop at the end of the actual entry point's local imports, before any proof
+# prerequisites or workloads run. Substitute the external gateway check, not
+# the Docker adapter, path snapshot, or service handoff.
+bash() {
+  case $1 in */model-gateway-unserved.sh) return 0;; esac
+  command bash "$@"
+}
+curl() { echo 'the test reached a live prerequisite' >&2; exit 97; }
+gh() { echo 'the test reached a live prerequisite' >&2; exit 97; }
+at_startup() {
+  trap - DEBUG
+  local rc=0
+  env docker ps || rc=$?
+  printf 'driver %s\\n' "$rc" >>"$LOG"
+  printf 'fixture\\n' >"$work/dispatch-token"
+  printf 'fixture\\n' >"$work/envoy-token"
+  app_key_unsets=() dispatch_identity_dispatch_env=() dispatch_broker_dispatch_env=()
+  pg_url=postgres://localhost nats_host=localhost listener_host=localhost port_nats=4222 port_dispatch=5432
+  dispatch_pid=fixture
+  start_held() {
+    while [[ $1 != -- ]]; do shift; done
+    shift
+    local status=0
+    "$@" || status=$?
+    printf 'dispatch %s\\n' "$status" >>"$LOG"
+  }
+  await_start() { :; }
+  start_scratch_dispatch "$STATE/dispatch"
+  exit 0
+}
+set -T
+trap 'if [[ $BASH_COMMAND == "unset DISPATCH_TOKEN" ]]; then at_startup; fi' DEBUG
+`
+    );
+    const script = path.join(import.meta.dir, "..", `${driver}.sh`);
+    const root = path.resolve(import.meta.dir, "../../..");
+    let args: string[] = [];
+    if (driver === "single-node-acceptance") {
+      const source = path.join(dir, "selected");
+      mkdirSync(path.join(source, "packages", "daemon"), { recursive: true });
+      args = ["--scenario", "counter-control", "--source", source];
+    } else if (driver === "workflow-production") {
+      args = ["--controls"];
+    }
+    const log = path.join(dir, "calls.log");
+    const ran = Bun.spawnSync(["/bin/bash", script, ...args], {
+      env: {
+        BASH_ENV: startup,
+        PATH: dockerTestPath(path.join(dir, "bin")),
+        TMPDIR: dir,
+        HOME: dir,
+        LOG: log,
+        STATE: state,
+      },
+      cwd: root,
+      timeout: SPAWN_LIMIT_MS,
+    });
+    if (ran.exitCode !== 0) throw new Error(`${driver} startup: ${ran.stdout}\n${ran.stderr}`);
+    expect({
+      status: ran.exitCode,
+      calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [],
+      diagnostics: `${ran.stderr.toString()}\n${ran.stdout.toString()}`.includes(
+        "direct docker calls are not allowed"
+      ),
+    }).toEqual({
+      status: 0,
+      calls: [
+        "driver 126",
+        `dispatch resolves ${path.join(realpathSync(import.meta.dir), "docker-path/docker")}`,
+        "dispatch 126",
+      ],
+      diagnostics: true,
+    });
+  });
+}
+
+test("the rig loads its selected exec helper after a relative import and a directory change", () => {
+  const dir = scene("");
+  const root = path.resolve(import.meta.dir, "../../..");
+  const other = path.join(dir, "state/packages/envoy/scripts/lib");
+  mkdirSync(other, { recursive: true });
+  writeFileSync(path.join(other, "exec-env.sh"), "return 9\n");
+  const ran = run(
+    dir,
+    `root=${shellQuote(root)}
+cd "$root"
+. scripts/e2e/lib/rig.sh
+cd "$STATE"
+if read_exec_env && declare -F exec_with_env >/dev/null; then echo loaded >>"$LOG"; fi
+unset -f exec_with_env
+exec_env_read= root=$STATE
+start_process() { echo unexpected-child >>"$LOG"; }
+status=0
+start_with_settings unused KEY=value -- /bin/true || status=$?
+printf 'load failure %s, cached=%s\\n' "$status" "$exec_env_read" >>"$LOG"`
+  );
+  expect(ran.lines).toEqual(["loaded", "load failure 9, cached="]);
+  expect(ran.stderr).toBe("");
 });
 
 function roundTripMs(name: string, composeClient?: string): number {

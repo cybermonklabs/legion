@@ -134,17 +134,20 @@ until_true() {
 exec_env_read=
 read_exec_env() {
   [ -z "$exec_env_read" ] || return 0
-  [ -r "$root/packages/envoy/scripts/lib/exec-env.sh" ] ||
-    fail "a start with settings needs $root/packages/envoy/scripts/lib/exec-env.sh, which this tree does not hold"
+  local lib=$root/packages/envoy/scripts/lib/exec-env.sh
+  if [ ! -r "$lib" ]; then
+    fail "a start with settings needs $lib, which this tree does not hold"
+    return 1
+  fi
   # shellcheck source-path=SCRIPTDIR source=../../../packages/envoy/scripts/lib/exec-env.sh
-  . "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../..")"/packages/envoy/scripts/lib/exec-env.sh
+  . "$lib" || return
   exec_env_read=yes
 }
 
 start_with_settings() {
   local _name=$1
   shift
-  read_exec_env
+  read_exec_env || return
   start_process "$_name" exec_with_env "$@"
 }
 
@@ -166,7 +169,7 @@ await_port_file() {
 }
 
 start_held() {
-  _held_exec start_held "$1" "$3" --port-file "$work/$1.port" "${@:4}"
+  _held_exec start_held "$1" "$3" --port-file "$work/$1.port" "${@:4}" || return
   await_port_file "$1" "$work/$1.port" "$2"
 }
 
@@ -177,7 +180,7 @@ _held_exec() {
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
     if [ "$1" = --setting ]; then
       [ $# -gt 1 ] || fail "$_caller $_name: --setting takes K=V"
-      read_exec_env
+      read_exec_env || return
       exec_env_entry "$2" ||
         fail "$_caller $_name: setting $((${#_settings[@]} + 1)) is no K=V whose K is a variable's name (not shown: a setting may hold a secret)"
       _settings+=("$2")

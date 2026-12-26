@@ -30,11 +30,13 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   The rigs put a refusal program named `docker` first on `PATH`.
   A call that looks up `docker` on this `PATH` fails, even through another shell or a wrapper.
   Use `rig_docker` for a rig that chose Docker, or `docker_call` in the skill rig to run under the same deadline and output checks.
-  Only the bounded runner skips the refusal program when it looks up the client.
+  The bounded runner skips the refusal program when it looks up the client to launch it.
   An unexercised code path that calls Docker directly is invisible until it runs.
   A call that names an executable by absolute path or discards the rig's `PATH` does not go through this check.
-  The `rig-docker`, `rig-services`, `rig-containers`, `leftovers`, and `single-node-docker` suites exercise the shell adapter and the service, cleanup, and single-node paths with stand-in clients.
-  The skill-scenario `rig` and `docker-daemon` suites exercise the skill batch and controller preflight paths.
+  The `rig-docker` suite exercises the four drivers' startup and the search path passed to their scratch Dispatch child.
+  The `rig-services`, `rig-containers`, `leftovers`, and `single-node-docker` suites cover service and cleanup paths with stand-in clients, not a real Compose project.
+  The skill-scenario `rig` and `docker-daemon` suites cover the skill batch and controller preflight.
+  The separate `judge_docker` target covers the judge's Docker routes with stand-ins; the shell adapter suites do not run the judge.
 
 - `rig_psql [-i] DATABASE PSQL_ARG...` runs `psql PSQL_ARG...` on the run's database `DATABASE`: in the Postgres container through `rig_docker`, with `-i` handing it stdin, or on `pg_url` where the run chose host services.
   It is the one place a rig's query branches on `rig_backend`.

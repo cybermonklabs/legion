@@ -49,23 +49,23 @@ note() { printf '   %s\n' "$*"; }
 pass() { printf 'ok %s\n' "$check"; }
 fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/rig.sh
+. "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/dispatch-identity.sh
+. "$root/scripts/e2e/lib/dispatch-identity.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/dispatch-broker.sh
+. "$root/scripts/e2e/lib/dispatch-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/omp-home.sh
+. "$root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/workflow.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/workflow.sh
+. "$root/scripts/e2e/lib/workflow.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/leftovers.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/leftovers.sh
+. "$root/scripts/e2e/lib/leftovers.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/model-endpoint.sh
+. "$root/scripts/e2e/lib/model-endpoint.sh"
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../..")"/packages/envoy/scripts/lib/nats-host.sh
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 unset DISPATCH_TOKEN
 
@@ -133,7 +133,7 @@ cleanup() {
   fi
   printf "the run's evidence is %s\n" "$evidence" >&2
   [ -n "${ok:-}" ] || [[ $status =~ ^(129|130|143)$ ]] || [ ! -d "$evidence/model-gateway" ] ||
-    bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/model-gateway-unserved.sh --notes "$evidence/model-gateway" "$check_started" "$check" >&2 || true
+    bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --notes "$evidence/model-gateway" "$check_started" "$check" >&2 || true
   app_key_left "$work/app-key" || exit 1
   if [ "$swept" != 0 ]; then
     [ -z "${ok:-}" ] || echo "$proof_name e2e: FAIL (process-sweep)" >&2
@@ -627,13 +627,13 @@ proof_prerequisites() {
   make_omp_home "$omp_home"
   case "$model_route" in
   gateway)
-    key_command=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/install-model-gateway.sh --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
+    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
       fail "the Oh My Pi agents' model route through the Hawk model gateway could not be installed (the reason is above)"
     ;;
   key-file)
     model_args=()
     [ -z "${LEGION_E2E_MODEL:-}" ] || model_args=(--model "$LEGION_E2E_MODEL")
-    key_command=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/install-key-file-model-route.sh --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}" "${model_args[@]}") ||
+    key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --key-dir "$work/model-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}") ||
       fail "the Oh My Pi agents' model route through the key file could not be installed (the reason is above)"
     ;;
   esac
@@ -673,7 +673,7 @@ proof_rig() {
     env -u GOWORK go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
     env -u GOWORK go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) >>"$evidence/logs/build.log" 2>&1 ||
     fail "the release's listener, Dispatch or fixturebuckets did not build; see $evidence/logs/build.log"
-  built=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/built-from.sh "$release" "${legion_bins[@]}" "$work/envoy-listener" "$work/envoy-dispatch") ||
+  built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$release" "${legion_bins[@]}" "$work/envoy-listener" "$work/envoy-dispatch") ||
     fail "lib/built-from.sh could not say what the run built from $release"
   while IFS= read -r line; do note "$line"; done <<<"$built"
   printf '%s\n' "release tree: $release" "release commit: $release_commit" "release tags: ${release_tags% }" "$built" >"$evidence/release.txt"

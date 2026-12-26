@@ -25,14 +25,14 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 release=${WORKFLOW_PRODUCTION_RELEASE_TREE:-$root}
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2ewp.$$.XXXXXXXX")
 evidence=${WORKFLOW_PRODUCTION_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2ewp-evidence.XXXXXXXX")}
-if ! reason=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/model-gateway-unserved.sh --fresh "$evidence"); then
+if ! reason=$(bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --fresh "$evidence"); then
   echo "FAIL setup: $reason" >&2
   rmdir "$work"
   exit 1
 fi
 mkdir -p "$evidence/logs" "$evidence/transcripts" "$evidence/checks" "$evidence/capture"
 # shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/transcript.sh
+. "$root/scripts/e2e/lib/transcript.sh"
 transcript_to "$evidence/transcript.log"
 export LEGION_E2E_RUN=$work
 ok=
@@ -57,7 +57,7 @@ issue_enclosing=
 issue_adopted=
 filed=()
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-proof.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/tmux-proof.sh
+. "$root/scripts/e2e/lib/tmux-proof.sh"
 
 case_8905=1de0e61d8cbad414afd37a88ca4b72a5138bee3b
 case_3149=602387ab359e8042e218ec7e8482e1becacb3133

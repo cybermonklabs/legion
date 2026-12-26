@@ -18,6 +18,17 @@ case ${PATH:-} in
 esac
 unset docker_call_dir
 
+# Do not confuse the refusal program with an installed Docker client.
+docker_client_on_path() {
+  local client
+  while IFS= read -r client; do
+    if [[ -z ${LEGION_E2E_DOCKER_GUARD:-} || ! $client -ef $LEGION_E2E_DOCKER_GUARD/docker ]]; then
+      return 0
+    fi
+  done < <(type -aP docker)
+  return 1
+}
+
 docker_call_require_python() {
   command -v python3 >/dev/null && [ -r "$docker_call_program" ] && return 0
   printf 'bounded call: python3 and %s are required\n' "$docker_call_program" >&2
