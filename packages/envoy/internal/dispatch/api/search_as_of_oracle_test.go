@@ -295,18 +295,19 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
 // lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // its four parallel search children share the case's 60-second budget and must not queue behind other top-level tests.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, false, 0)
 }
 
+//nolint:paralleltest // its four parallel search children share the case's 60-second budget and must not queue behind other top-level tests.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, false, 20)
 }
 
+//nolint:paralleltest // its four parallel search children share the case's 60-second budget and must not queue behind other top-level tests.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, false, 2)
 }
 
