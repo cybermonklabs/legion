@@ -288,7 +288,8 @@ type parkedRow struct {
 // Batch replays up to ReplayBatchSize due rows at now in one transaction of pool, and marks owed in
 // it the check states of the issues at each head the rows changed (MarkOwed). An error other than a
 // row's own (RetryLater, NeedsMessage, ErrPoison, a data or integrity error) rolls the whole batch
-// back, leaving every row as it was.
+// back, leaving every row as it was, and a lock conflict (ApplyAlone) is read before all of those,
+// so a row whose handler answers one inside its ErrPoison or its RetryLater is left as it was too.
 func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (ReplayOutcome, error) {
 	outcome := ReplayOutcome{Applied: map[string]int{}}
 	kinds := r.registry.Kinds()
@@ -371,6 +372,8 @@ func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now 
 		return false, err
 	}
 	switch {
+	case lockConflict(ctx, applyErr):
+		return false, applyErr
 	case errors.Is(applyErr, RetryLater):
 		return r.retry(ctx, tx, row, now, applyErr, outcome)
 	case errors.Is(applyErr, NeedsMessage) && msg.Repair == nil:
