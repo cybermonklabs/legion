@@ -256,25 +256,26 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 
 	issue := "/api/v1/issues/" + world.issue
 	for _, read := range []struct {
+		name   string
 		target string
 		named  bool
 		posts  []string
 	}{
-		{issue + "/comments", true, []string{reply, askReply}},
-		{"/api/v1/artifacts/" + document + "/comments", true, []string{remark}},
-		{"/api/v1/comments/" + root, true, []string{reply}},
-		{"/api/v1/comments/" + reply, true, []string{reply}},
-		{"/api/v1/comments/" + askReply, true, []string{askReply}},
-		{issue + "/messages", true, []string{message}},
-		{issue + "/messages/" + message, true, []string{message}},
-		{"/api/v1/messages/" + message, true, []string{message}},
-		{"/api/v1/messages/" + quote, true, []string{message}},
-		{issue + "/asks?thread=1", true, []string{askReply}},
-		{"/api/v1/asks/" + ask, true, []string{askReply}},
-		{"/api/v1/inbox?assignee=me", true, []string{askReply}},
-		{"/api/v1/asks/open?project=" + project, false, nil},
+		{"the issue's comments", issue + "/comments", true, []string{reply, askReply}},
+		{"the document's comments", "/api/v1/artifacts/" + document + "/comments", true, []string{remark}},
+		{"the thread root's own read", "/api/v1/comments/" + root, true, []string{reply}},
+		{"the deleted reply's own read", "/api/v1/comments/" + reply, true, []string{reply}},
+		{"the deleted ask reply's own read", "/api/v1/comments/" + askReply, true, []string{askReply}},
+		{"the issue's messages", issue + "/messages", true, []string{message}},
+		{"the deleted message under its issue", issue + "/messages/" + message, true, []string{message}},
+		{"the deleted message's own read", "/api/v1/messages/" + message, true, []string{message}},
+		{"the quoting message's own read", "/api/v1/messages/" + quote, true, []string{message}},
+		{"the issue's asks with their threads", issue + "/asks?thread=1", true, []string{askReply}},
+		{"the ask's own read", "/api/v1/asks/" + ask, true, []string{askReply}},
+		{"the inbox", "/api/v1/inbox?assignee=me", true, []string{askReply}},
+		{"open asks", "/api/v1/asks/open?project=" + project, false, nil},
 	} {
-		t.Run(read.target, func(t *testing.T) {
+		t.Run(read.name, func(t *testing.T) {
 			doc, absent := world.readAt(t, read.target, cut)
 			for _, problem := range words.deletedBodies(doc) {
 				t.Error(problem)
@@ -329,9 +330,12 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 		}
 	})
 
-	for _, history := range []string{"/api/v1/comments/" + reply + "/history", "/api/v1/messages/" + message + "/history"} {
-		t.Run(history, func(t *testing.T) {
-			doc, _ := world.readAt(t, history, cut)
+	for _, history := range []struct{ name, target string }{
+		{"the deleted reply's history", "/api/v1/comments/" + reply + "/history"},
+		{"the deleted message's history", "/api/v1/messages/" + message + "/history"},
+	} {
+		t.Run(history.name, func(t *testing.T) {
+			doc, _ := world.readAt(t, history.target, cut)
 			read, _ := doc.(map[string]any)
 			entries, _ := read["entries"].([]any)
 			if read["deleted_at"] == nil || len(entries) != 1 {
@@ -367,12 +371,16 @@ func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) 
 	world.settle(t)
 
 	issue := "/api/v1/issues/" + world.issue
-	for _, target := range []string{issue + "/messages", issue + "/messages/" + message, "/api/v1/messages/" + message} {
-		t.Run(target, func(t *testing.T) {
-			if posts := postsByID(world.readNow(t, target))[message]; len(posts) != 1 || posts[0].object["body"] != "The draft as edited after the cut." {
+	for _, read := range []struct{ name, target string }{
+		{"the issue's messages", issue + "/messages"},
+		{"the message under its issue", issue + "/messages/" + message},
+		{"the message's own read", "/api/v1/messages/" + message},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			if posts := postsByID(world.readNow(t, read.target))[message]; len(posts) != 1 || posts[0].object["body"] != "The draft as edited after the cut." {
 				t.Fatalf("the present read gives %v, want the body of the edit after the cut", posts)
 			}
-			doc, absent := world.readAt(t, target, cut)
+			doc, absent := world.readAt(t, read.target, cut)
 			posts := postsByID(doc)[message]
 			if len(posts) != 1 {
 				t.Fatalf("the answer at the cut holds the message %d times, want once: %s", len(posts), abbreviateValue(doc))
@@ -579,12 +587,15 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 	}
 
 	issue := "/api/v1/issues/" + world.issue
-	for _, target := range []string{
-		issue + "/comments", "/api/v1/comments/" + comment,
-		"/api/v1/asks/" + ask, issue + "/asks?thread=1", "/api/v1/inbox",
+	for _, read := range []struct{ name, target string }{
+		{"the issue's comments", issue + "/comments"},
+		{"the comment's own read", "/api/v1/comments/" + comment},
+		{"the ask's own read", "/api/v1/asks/" + ask},
+		{"the issue's asks with their threads", issue + "/asks?thread=1"},
+		{"the inbox", "/api/v1/inbox"},
 	} {
-		t.Run(target, func(t *testing.T) {
-			doc, absent := world.readAt(t, target, cut)
+		t.Run(read.name, func(t *testing.T) {
+			doc, absent := world.readAt(t, read.target, cut)
 			for _, held := range stringsHolding(doc, "gannet", "puffin", "cormorant") {
 				t.Errorf("%s gives part of a body the comment did not hold at the cut, or that no record holds", held)
 			}
@@ -649,20 +660,21 @@ func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	messageMembers := []string{"state", "reply_id", "envelope_id", "created_at", "requested_by", "delivery", "session_id"}
 	issue := "/api/v1/issues/" + world.issue
 	for _, read := range []struct {
+		name            string
 		target, post    string
 		left, given     []string
 		datedAttemptsOf string
 	}{
-		{issue + "/comments", comment, commentMembers, []string{"comment_id", "target", "attempt", "duplicate", "error"}, ""},
-		{"/api/v1/comments/" + comment, comment, commentMembers, []string{"comment_id", "target", "attempt", "duplicate", "error"}, ""},
-		{"/api/v1/asks/" + ask, comment, commentMembers, []string{"comment_id", "target", "attempt", "duplicate", "error"}, ""},
-		{issue + "/asks?thread=1", comment, commentMembers, []string{"comment_id", "target", "attempt", "duplicate", "error"}, ""},
-		{"/api/v1/inbox", comment, commentMembers, []string{"comment_id", "target", "attempt", "duplicate", "error"}, ""},
-		{issue + "/messages", message, messageMembers, []string{"message_id", "attempt", "duplicate", "error"}, dated},
-		{issue + "/messages/" + message, message, messageMembers, []string{"message_id", "attempt", "duplicate", "error"}, ""},
-		{"/api/v1/messages/" + message, message, messageMembers, []string{"message_id", "attempt", "duplicate", "error"}, ""},
+		{"the issue's comments", issue + "/comments", comment, commentMembers, []string{"comment_id", "target", "attempt", "duplicate", "error"}, ""},
+		{"the comment's own read", "/api/v1/comments/" + comment, comment, commentMembers, []string{"comment_id", "target", "attempt", "duplicate", "error"}, ""},
+		{"the ask's own read", "/api/v1/asks/" + ask, comment, commentMembers, []string{"comment_id", "target", "attempt", "duplicate", "error"}, ""},
+		{"the issue's asks with their threads", issue + "/asks?thread=1", comment, commentMembers, []string{"comment_id", "target", "attempt", "duplicate", "error"}, ""},
+		{"the inbox", "/api/v1/inbox", comment, commentMembers, []string{"comment_id", "target", "attempt", "duplicate", "error"}, ""},
+		{"the issue's messages", issue + "/messages", message, messageMembers, []string{"message_id", "attempt", "duplicate", "error"}, dated},
+		{"the message under its issue", issue + "/messages/" + message, message, messageMembers, []string{"message_id", "attempt", "duplicate", "error"}, ""},
+		{"the message's own read", "/api/v1/messages/" + message, message, messageMembers, []string{"message_id", "attempt", "duplicate", "error"}, ""},
 	} {
-		t.Run(read.target, func(t *testing.T) {
+		t.Run(read.name, func(t *testing.T) {
 			attemptsOf := func(doc any, id string) (string, []any) {
 				posts := postsByID(doc)[id]
 				if len(posts) != 1 {
@@ -800,24 +812,25 @@ func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
 
 	issue := "/api/v1/issues/" + world.issue
 	for _, read := range []struct {
+		name    string
 		target  string
 		leftOut []string
 	}{
-		{issue + "/comments", []string{onEdited, onKept, onAsk, onKeptAsk}},
-		{"/api/v1/comments/" + onEdited, []string{onEdited}},
-		{"/api/v1/comments/" + edited, []string{onEdited}},
-		{"/api/v1/comments/" + kept, []string{onKept}},
-		{"/api/v1/comments/" + onAsk, []string{onAsk}},
-		{"/api/v1/comments/" + onKeptAsk, []string{onKeptAsk}},
-		{issue + "/messages", []string{onMessage}},
-		{issue + "/messages/" + onMessage, []string{onMessage}},
-		{"/api/v1/messages/" + message, []string{onMessage}},
-		{"/api/v1/asks/" + ask, []string{onAsk}},
-		{"/api/v1/asks/" + keptAsk, []string{onKeptAsk}},
-		{issue + "/asks?thread=1", []string{onAsk, onKeptAsk}},
-		{"/api/v1/inbox", []string{onAsk, onKeptAsk}},
+		{"the issue's comments", issue + "/comments", []string{onEdited, onKept, onAsk, onKeptAsk}},
+		{"the reply to the comment edited after the cut", "/api/v1/comments/" + onEdited, []string{onEdited}},
+		{"the comment edited after the cut", "/api/v1/comments/" + edited, []string{onEdited}},
+		{"the comment not edited after the cut", "/api/v1/comments/" + kept, []string{onKept}},
+		{"the reply to the ask answered after the cut", "/api/v1/comments/" + onAsk, []string{onAsk}},
+		{"the reply to the ask not answered after the cut", "/api/v1/comments/" + onKeptAsk, []string{onKeptAsk}},
+		{"the issue's messages", issue + "/messages", []string{onMessage}},
+		{"the reply to the message under its issue", issue + "/messages/" + onMessage, []string{onMessage}},
+		{"the message edited after the cut", "/api/v1/messages/" + message, []string{onMessage}},
+		{"the ask answered after the cut", "/api/v1/asks/" + ask, []string{onAsk}},
+		{"the ask not answered after the cut", "/api/v1/asks/" + keptAsk, []string{onKeptAsk}},
+		{"the issue's asks with their threads", issue + "/asks?thread=1", []string{onAsk, onKeptAsk}},
+		{"the inbox", "/api/v1/inbox", []string{onAsk, onKeptAsk}},
 	} {
-		t.Run(read.target, func(t *testing.T) {
+		t.Run(read.name, func(t *testing.T) {
 			doc, absent := world.readAt(t, read.target, cut)
 			treesDoc, treesAbsent := world.readTreesAt(t, read.target, cut)
 			for _, id := range read.leftOut {
@@ -896,16 +909,17 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 	}
 	issue := "/api/v1/issues/" + world.issue
 	reads := []struct {
+		name    string
 		target  string
 		replies []string
 	}{
-		{issue + "/comments", []string{onTarget, onWithdrawn}},
-		{"/api/v1/comments/" + target, []string{onTarget}},
-		{"/api/v1/comments/" + onTarget, []string{onTarget}},
-		{"/api/v1/comments/" + onWithdrawn, []string{onWithdrawn}},
-		{issue + "/messages", []string{onMessage}},
-		{"/api/v1/messages/" + message, []string{onMessage}},
-		{issue + "/messages/" + onMessage, []string{onMessage}},
+		{"the issue's comments", issue + "/comments", []string{onTarget, onWithdrawn}},
+		{"the comment re-indexed after the cut", "/api/v1/comments/" + target, []string{onTarget}},
+		{"the reply to the re-indexed comment", "/api/v1/comments/" + onTarget, []string{onTarget}},
+		{"the reply to the comment deleted after the cut", "/api/v1/comments/" + onWithdrawn, []string{onWithdrawn}},
+		{"the issue's messages", issue + "/messages", []string{onMessage}},
+		{"the message re-indexed after the cut", "/api/v1/messages/" + message, []string{onMessage}},
+		{"the reply to the re-indexed message under its issue", issue + "/messages/" + onMessage, []string{onMessage}},
 	}
 	then := map[string]any{}
 	for _, read := range reads {
@@ -935,7 +949,7 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 	world.settle(t)
 
 	for _, read := range reads {
-		t.Run(read.target, func(t *testing.T) {
+		t.Run(read.name, func(t *testing.T) {
 			doc, absent := world.readAt(t, read.target, cut)
 			treesDoc, treesAbsent := world.readTreesAt(t, read.target, cut)
 			present := world.readNow(t, read.target)
@@ -1032,15 +1046,19 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 		}
 		requireNamedAbsent(t, place, object, absent, members...)
 	}
-	var askReads []string
-	for _, id := range all {
-		askReads = append(askReads, "/api/v1/asks/"+id)
-	}
-	for _, target := range append([]string{issue + "/asks", issue, "/api/v1/inbox", issue + "/events"}, askReads...) {
-		t.Run(target, func(t *testing.T) {
-			doc, absent := world.readAt(t, target, cut)
+	for _, read := range []struct{ name, target string }{
+		{"the issue's asks", issue + "/asks"},
+		{"the issue's own read", issue},
+		{"the inbox", "/api/v1/inbox"},
+		{"the issue's events", issue + "/events"},
+		{"the ask with options", "/api/v1/asks/" + withOptions},
+		{"the ask with no option", "/api/v1/asks/" + questionOnly},
+		{"the ask answered before the cut", "/api/v1/asks/" + answered},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			doc, absent := world.readAt(t, read.target, cut)
 			objects := askObjects(doc)
-			if id, alone := strings.CutPrefix(target, "/api/v1/asks/"); alone {
+			if id, alone := strings.CutPrefix(read.target, "/api/v1/asks/"); alone {
 				if len(objects[id]) != 1 || objects[id][0].object["question"] == "" {
 					t.Fatalf("the read of ask %s at the cut holds it %d times: %s", id, len(objects[id]), abbreviateValue(doc))
 				}
@@ -1060,11 +1078,16 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 		})
 	}
 
-	for _, target := range append([]string{issue + "/comments"}, askReads...) {
-		t.Run(target+" reply blocks", func(t *testing.T) {
-			doc, absent := world.readAt(t, target, cut)
-			treesDoc, treesAbsent := world.readTreesAt(t, target, cut)
-			alone := strings.HasPrefix(target, "/api/v1/asks/")
+	for _, read := range []struct{ name, target string }{
+		{"reply blocks in the issue's comments", issue + "/comments"},
+		{"reply blocks in the ask with options", "/api/v1/asks/" + withOptions},
+		{"reply blocks in the ask with no option", "/api/v1/asks/" + questionOnly},
+		{"reply blocks in the ask answered before the cut", "/api/v1/asks/" + answered},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			doc, absent := world.readAt(t, read.target, cut)
+			treesDoc, treesAbsent := world.readTreesAt(t, read.target, cut)
+			alone := strings.HasPrefix(read.target, "/api/v1/asks/")
 			for _, id := range all {
 				reply := replies[id]
 				if alone && len(postsByID(doc)[reply]) == 0 {
@@ -1098,11 +1121,11 @@ func TestAnAnchoredReadAtACutLeavesTheBlocksPlaceOut(t *testing.T) {
 		"anchor": map[string]any{"artifact": "spec", "quote": "Intro."}, "question": "Is the intro right?",
 	})).ID
 	cut := takeCut()
-	for _, read := range []struct{ target, object string }{
-		{"/api/v1/comments/" + comment, "comment"},
-		{"/api/v1/asks/" + ask, "ask"},
+	for _, read := range []struct{ name, target, object string }{
+		{"the comment's own read", "/api/v1/comments/" + comment, "comment"},
+		{"the ask's own read", "/api/v1/asks/" + ask, "ask"},
 	} {
-		t.Run(read.target, func(t *testing.T) {
+		t.Run(read.name, func(t *testing.T) {
 			if present, _ := world.readNow(t, read.target).(map[string]any)[read.object].(map[string]any); present["anchor_block"] == nil {
 				t.Fatalf("the present read gives no anchor_block: %s", abbreviateValue(present))
 			}
@@ -1134,12 +1157,12 @@ func TestAnAsksRouteReachAtACutIsLeftOutWhole(t *testing.T) {
 	ask := decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks",
 		map[string]any{"question": "Who holds the route?"})).ID
 	cut := takeCut()
-	for _, read := range []struct{ target, thread string }{
-		{"/api/v1/asks/" + ask, ""},
-		{"/api/v1/issues/" + world.issue + "/asks?thread=1", "/0/thread"},
-		{"/api/v1/inbox", "/0/thread"},
+	for _, read := range []struct{ name, target, thread string }{
+		{"the ask's own read", "/api/v1/asks/" + ask, ""},
+		{"the issue's asks with their threads", "/api/v1/issues/" + world.issue + "/asks?thread=1", "/0/thread"},
+		{"the inbox", "/api/v1/inbox", "/0/thread"},
 	} {
-		t.Run(read.target, func(t *testing.T) {
+		t.Run(read.name, func(t *testing.T) {
 			reach := func(doc any) map[string]any {
 				tokens := pointerTokens(read.thread)
 				var found map[string]any
@@ -1192,9 +1215,12 @@ func TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent(t *testing.T) {
 		t.Fatalf("write the request's events as an older build wrote them: %v", err)
 	}
 	cut := takeCut()
-	for _, target := range []string{"/api/v1/inbox", "/api/v1/asks/" + requested} {
-		t.Run(target, func(t *testing.T) {
-			doc, absent := world.readAt(t, target, cut)
+	for _, read := range []struct{ name, target string }{
+		{"the inbox", "/api/v1/inbox"},
+		{"the ask's own read", "/api/v1/asks/" + requested},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			doc, absent := world.readAt(t, read.target, cut)
 			var approval map[string]any
 			switch root := doc.(type) {
 			case []any:
@@ -1214,7 +1240,7 @@ func TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent(t *testing.T) {
 				t.Errorf("approval/documents at the cut is %s, which no event at the cut gives: the answer leaves it out", abbreviateValue(value))
 			}
 			want := "/ask/approval/documents"
-			if target == "/api/v1/inbox" {
+			if read.target == "/api/v1/inbox" {
 				want = "/*/approval/documents"
 			}
 			if !slices.Contains(absent, want) {
@@ -1266,18 +1292,18 @@ func TestAnOldApprovalRequestMovedBeforeTheCutWaitsOnItsAgentThen(t *testing.T) 
 	asOfSessionWrite(t, world.handler, http.MethodPost, request, maps.Clone(summary))
 	world.settle(t)
 
-	for _, target := range []string{
-		"/api/v1/issues/" + issue.Key,
-		"/api/v1/issues/" + issue.Key + "/asks",
-		"/api/v1/asks/" + requested,
-		"/api/v1/asks/open?project=ASOM",
-		"/api/v1/inbox",
+	for _, read := range []struct{ name, target string }{
+		{"the issue's own read", "/api/v1/issues/" + issue.Key},
+		{"the issue's asks", "/api/v1/issues/" + issue.Key + "/asks"},
+		{"the ask's own read", "/api/v1/asks/" + requested},
+		{"open asks", "/api/v1/asks/open?project=ASOM"},
+		{"the inbox", "/api/v1/inbox"},
 	} {
-		t.Run(target, func(t *testing.T) {
-			if turns := requestTurns(world.readNow(t, target), requested); !turnsAre(turns, "human") {
+		t.Run(read.name, func(t *testing.T) {
+			if turns := requestTurns(world.readNow(t, read.target), requested); !turnsAre(turns, "human") {
 				t.Fatalf("now the request's turns are %v, want human at each place: its agent handed it back", turns)
 			}
-			doc, _ := world.readAt(t, target, cut)
+			doc, _ := world.readAt(t, read.target, cut)
 			if turns := requestTurns(doc, requested); !turnsAre(turns, "agent") {
 				t.Errorf("at the cut the request's turns are %v, want agent at each place: a version had moved it past the version its agent handed over", turns)
 			}
