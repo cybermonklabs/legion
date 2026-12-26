@@ -9,7 +9,7 @@
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
-// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue),
+// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueueIn),
 // the document_search fill's record (store.FillDocumentSearch, the server's own pass) and the
 // keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
 // no rest between them, textversions.FillToHorizonUnpaced, to the newest seeded event). A Dispatch
@@ -34,6 +34,15 @@
 // figures are production's own, per issue Legion worked, rather than ten times them: they are
 // sized so that the Legion facts consumer's admission page of the project at --scale 1 is at
 // least production INFRA's (sizes.admissionPage).
+//
+// Every connection the seed opens runs with no statement_timeout: the URL it gives store.Open
+// carries statement_timeout=0 as a startup parameter (openSeedStore), which overrides the role's
+// default, and every pool the store opens copies it. The role that migrates the database gets a
+// 30 s default (migration 20261224031500_role_statement_timeout), which bounds a server's
+// statements, while the seed is a one-off bulk load of a database it alone writes, whose
+// statements grow with --scale. The parameter is appended to the string as given: pgx reads a
+// postgres:// URL by libpq's rules, where a key's last value wins and "#", "+" and spaces are
+// literal, so a URL decoded and encoded again would change the settings around it.
 //
 // Usage:
 //
@@ -192,7 +201,7 @@ func Seed(ctx context.Context, options Options) error {
 	if options.ApplicationName != nil {
 		opts = append(opts, store.WithApplicationName(*options.ApplicationName))
 	}
-	database, err := store.Open(ctx, options.DatabaseURL, opts...)
+	database, err := openSeedStore(ctx, options.DatabaseURL, opts...)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -236,6 +245,31 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 }
 
 var seedTables = []string{"projects", "issues"}
+
+func openSeedStore(ctx context.Context, databaseURL string, opts ...store.OpenOption) (*store.Store, error) {
+	return store.Open(ctx, withNoStatementTimeout(databaseURL), opts...)
+}
+
+func withNoStatementTimeout(databaseURL string) string {
+	rest, isURL := strings.CutPrefix(databaseURL, "postgresql://")
+	if !isURL {
+		rest, isURL = strings.CutPrefix(databaseURL, "postgres://")
+	}
+	if !isURL {
+		return databaseURL + " statement_timeout=0"
+	}
+	if i := strings.IndexAny(rest, "@/"); i >= 0 && rest[i] == '@' {
+		rest = rest[i+1:]
+	}
+	switch {
+	case !strings.Contains(rest, "?"):
+		return databaseURL + "?statement_timeout=0"
+	case strings.HasSuffix(rest, "?"), strings.HasSuffix(rest, "&"):
+		return databaseURL + "statement_timeout=0"
+	default:
+		return databaseURL + "&statement_timeout=0"
+	}
+}
 
 func refuseFilledDatabase(ctx context.Context, database *store.Store) error {
 	found := make([]string, 0, len(seedTables))
