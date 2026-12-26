@@ -60,9 +60,6 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
   ) {
     return [];
   }
-  // A move names the chain the issue now sits in, so the branch it left is in no list here.
-  const changed = event.payload.changed;
-  if (Array.isArray(changed) && changed.includes("parent")) return [{ queryKey: childBranchKey }];
   const ancestors = event.payload.ancestors;
   if (!Array.isArray(ancestors)) return [{ queryKey: childBranchKey }];
   const parents = new Set([
