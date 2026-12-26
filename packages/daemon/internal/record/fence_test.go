@@ -378,6 +378,8 @@ var openTables = map[string]string{
 	"answer_spend":                "the answer loop's project-wide daily model spend",
 	"legacy_agent_waits_migrated": "the migration's rollback record, not read or written by facts",
 	"phase_completed_at_backfill": "the migration's rollback record, not read or written by facts",
+
+	"github_pull_request_merge_dependencies": "GitHub pull request identities shared across issues, written under the pull request number lock in the issue's designation transaction",
 }
 
 func TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason(t *testing.T) {
