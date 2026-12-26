@@ -13,7 +13,10 @@ QUINT_INPUTS = [
 ]
 
 # keep
-SIM_TAGS = ["block-network", "x86_64"]
+SIM_TAGS = [
+    "block-network",
+    "x86_64",
+]
 
 # keep
 QUINT_TRACE_ENV = {"LEGION_TEST_SIM_TRACES": "$(rlocationpath :quint_replay_traces)"}
@@ -143,21 +146,29 @@ go_test(
 [
     go_control_run_test(
         name = "control_sim_%s_run" % control.replace("-", "_"),
+        size = "small",
+        deadline = 59,
+        env = QUINT_TRACE_ENV if kind == "quint" else {},
+        filter = "TestSimulation%s%d/%s" % (
+            kind.capitalize(),
+            shard,
+            witness,
+        ),
         library = library,
+        message = message,
         patch = "controls/%s.patch" % control,
+        services = ["postgres"],
+        tags = SIM_TAGS,
         test = ":sim_%s_%d_test" % (kind, shard),
-        filter = "TestSimulation%s%d/%s" % (kind.capitalize(), shard, witness),
         test_args = [
-            "-test.run=^TestSimulation%s%d$/^%s$" % (kind.capitalize(), shard, witness.replace(".", "\\.")),
+            "-test.run=^TestSimulation%s%d$/^%s$" % (
+                kind.capitalize(),
+                shard,
+                witness.replace(".", "\\."),
+            ),
             "-test.v",
             "-test.count=1",
         ],
-        message = message,
-        deadline = 59,
-        env = QUINT_TRACE_ENV if kind == "quint" else {},
-        services = ["postgres"],
-        size = "small",
-        tags = SIM_TAGS,
     )
     for control, library, kind, shard, witness, message in [
         ("ack-before-commit", "//packages/daemon/internal/agentsession/gateway", "quint", 1, "trace_0.itf.json", "answered before the model acknowledged"),
