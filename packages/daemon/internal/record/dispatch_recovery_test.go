@@ -1,0 +1,150 @@
+package record
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
+)
+
+func TestDispatchRecoveryPublishesWholeGenerationsAndRollsBackOnlyPublishedRows(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	r := NewStore()
+	ctx := t.Context()
+	const project, base, added, abandoned = "LEGION", "LEGION-1", "LEGION-2", "LEGION-3"
+	var generation int64
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, r.PutDispatchIssue(ctx, tx, DispatchReading{Key: base, Project: project, Seq: 9, Status: Carry("backlog"), Applied: true}))
+		var err error
+		generation, err = r.BeginDispatchRecovery(ctx, tx, project, "first")
+		must(t, err)
+		must(t, r.StageDispatchRecovery(ctx, tx, generation, []DispatchReading{
+			{Key: base, Seq: 7, Status: Carry("done"), Labels: Carry([]string{"archived"})},
+			{Key: added, Seq: 8, Status: Carry("done"), Parent: Carry(base), ClaimedBy: "session-1", ClaimSeq: 8},
+		}))
+		must(t, r.PutDispatchClaim(ctx, tx, added, "session-2", 10))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		rows, err := r.DispatchIssuesOf(ctx, tx, []string{base, added})
+		must(t, err)
+		if len(rows) != 1 || rows[0].Key != base || rows[0].Status != "backlog" || len(rows[0].Labels) != 0 {
+			t.Fatalf("the initial reader must see only its base observation, got %+v", rows)
+		}
+		must(t, r.PublishDispatchRecovery(ctx, tx, generation))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		rows, err := r.DispatchIssuesOf(ctx, tx, []string{base, added})
+		must(t, err)
+		if len(rows) != 2 || rows[0].Key != base || rows[0].Status != "backlog" || !slices.Equal(rows[0].Labels, []string{"archived"}) ||
+			rows[1].Key != added || rows[1].Parent != base || rows[1].ClaimedBy != "session-2" || rows[1].ClaimSeq != 10 {
+			t.Fatalf("the complete mirror mixed older status or claim data with its published fields: %+v", rows)
+		}
+		children, err := r.DispatchChildren(ctx, tx, []string{base})
+		must(t, err)
+		if got := children[base]; len(got) != 1 || got[0].Key != added {
+			t.Fatalf("the published child lookup returned %+v", got)
+		}
+		hasChild, err := r.HasDispatchChildren(ctx, tx, base)
+		must(t, err)
+		if !hasChild {
+			t.Fatal("the published child did not appear in the existence read")
+		}
+		must(t, r.PutDispatchIssue(ctx, tx, DispatchReading{Key: added, Project: project, Seq: 12, Parent: Carry("LEGION-9")}))
+		hasChild, err = r.HasDispatchChildren(ctx, tx, base)
+		must(t, err)
+		if hasChild {
+			t.Fatal("the existence read returned a published parent that a newer live event replaced")
+		}
+		id, err := r.BeginDispatchRecovery(ctx, tx, project, "abandoned")
+		must(t, err)
+		must(t, r.StageDispatchRecovery(ctx, tx, id, []DispatchReading{{Key: abandoned, Seq: 11, Status: Carry("done")}}))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		wayBack, err := migrations.WayBack(20261226002759)
+		must(t, err)
+		_, err = tx.Exec(ctx, wayBack)
+		must(t, err)
+		var status string
+		var applied int64
+		var labels []string
+		must(t, tx.QueryRow(ctx, `select status, applied_seq, labels from dispatch_issues where key = $1`, base).Scan(&status, &applied, &labels))
+		if status != "backlog" || applied != 9 || !slices.Equal(labels, []string{"archived"}) {
+			t.Fatalf("rollback left status=%s applied=%d labels=%v in the base", status, applied, labels)
+		}
+		var remaining bool
+		must(t, tx.QueryRow(ctx, `select exists (select 1 from dispatch_issues where key = $1)
+			or exists (select 1 from dispatch_recovery_generations)`, abandoned).Scan(&remaining))
+		if remaining {
+			t.Fatal("rollback exposed an incomplete key or left a recovery generation behind")
+		}
+		must(t, tx.QueryRow(ctx, `select status from dispatch_issues where key = $1`, added).Scan(&status))
+		if status != "done" {
+			t.Errorf("the prior binary would read %s as %q, want done", added, status)
+		}
+	})
+}
+
+func TestDispatchRecoveryKeepsTheKeyAndParentIndexPaths(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(ctx, `
+			insert into dispatch_issues (key, project, status, dispatch_seq, parent)
+			select 'LEGION-' || n, 'LEGION', 'done', 1, 'PARENT-' || n from generate_series(1, 30000) n;
+			insert into dispatch_recovery_generations (project, listing, state) values ('LEGION', 'fixture', 'published');
+			insert into dispatch_recovery_rows (generation, key, seq, status, parent, blockers, labels, rank, claimed_by, claim_seq)
+			select id, 'LEGION-' || n, 2, 'done', 'PARENT-' || n, '{}', '{}', '', '', 0
+			from dispatch_recovery_generations cross join generate_series(1, 30000) n;
+			analyze dispatch_issues; analyze dispatch_recovery_generations; analyze dispatch_recovery_rows;`)
+		must(t, err)
+		for _, tc := range []struct {
+			name, query string
+			arg         any
+			want        []string
+		}{
+			{"keys", fmt.Sprintf(dispatchIssueWithoutMerges, `select unnest($1::text[])
+				union select unnest(judged.blockers) from dispatch_mirror_rows($1) judged`) + ` where i.project is not null order by i.key`,
+				[]string{"LEGION-1000"}, []string{"dispatch_issues_pkey", "dispatch_recovery_rows_key"}},
+			{"parents", fmt.Sprintf(dispatchIssueWithoutMerges, dispatchKeysUnderParents) + ` where i.parent = any($1) order by i.key`,
+				[]string{"PARENT-1000"}, []string{"dispatch_issues_parent", "dispatch_recovery_rows_parent"}},
+			{"child existence", hasDispatchChildrenSQL, "PARENT-1000", []string{"dispatch_issues_parent", "dispatch_recovery_rows_parent"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, generic := range []bool{false, true} {
+					var plan json.RawMessage
+					if generic {
+						results, err := tx.Conn().PgConn().Exec(ctx, `explain (generic_plan, format json) `+tc.query).ReadAll()
+						must(t, err)
+						if len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1 {
+							t.Fatalf("PostgreSQL did not return a single generic plan: %+v", results)
+						}
+						plan = results[0].Rows[0][0]
+					} else {
+						must(t, tx.QueryRow(ctx, `explain (format json) `+tc.query, tc.arg).Scan(&plan))
+					}
+					var roots []struct{ Plan json.RawMessage }
+					must(t, json.Unmarshal(plan, &roots))
+					if len(roots) != 1 || len(roots[0].Plan) == 0 {
+						t.Fatalf("PostgreSQL did not return a single plan: %s", plan)
+					}
+					nodes := pgplan.Nodes(t, roots[0].Plan)
+					for _, index := range tc.want {
+						if !slices.ContainsFunc(nodes, func(node pgplan.Node) bool {
+							return node.Index == index && node.IndexCond != ""
+						}) {
+							t.Errorf("the populated mirror plan (generic=%v) did not bound %s by its index: %s", generic, index, plan)
+						}
+					}
+				}
+			})
+		}
+	})
+}

@@ -87,11 +87,20 @@ func Observed(project string, summary dispatch.IssueSummary) intake.IssueStatus 
 }
 
 func Reconcile(ctx context.Context, tx pgx.Tx, store record.Store, project string, summaries []dispatch.IssueSummary) error {
-	mirror := NewMirror(store, project)
-	for _, summary := range summaries {
-		if err := mirror.put(ctx, tx, readingOf(Observed(project, summary))); err != nil {
-			return fmt.Errorf("mirror the boot listing of %s: %w", summary.Key, err)
-		}
+	if err := store.PutDispatchIssues(ctx, tx, listingReadings(project, summaries)); err != nil {
+		return fmt.Errorf("mirror the Dispatch listing: %w", err)
 	}
 	return nil
+}
+
+func StageRecovery(ctx context.Context, tx pgx.Tx, store record.Store, generation int64, project string, summaries []dispatch.IssueSummary) error {
+	return store.StageDispatchRecovery(ctx, tx, generation, listingReadings(project, summaries))
+}
+
+func listingReadings(project string, summaries []dispatch.IssueSummary) []record.DispatchReading {
+	readings := make([]record.DispatchReading, 0, len(summaries))
+	for _, summary := range summaries {
+		readings = append(readings, readingOf(Observed(project, summary)))
+	}
+	return readings
 }

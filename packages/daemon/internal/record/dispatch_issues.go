@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type DispatchIssueRow struct {
@@ -46,12 +47,51 @@ type DispatchReading struct {
 }
 
 func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error {
+	args, err := dispatchIssueArgs(reading)
+	if err != nil || args == nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, putDispatchIssueSQL, args...)
+	if err != nil {
+		return fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return s.PutDispatchClaim(ctx, tx, reading.Key, reading.ClaimedBy, reading.ClaimSeq)
+}
+
+func (s *Postgres) PutDispatchIssues(ctx context.Context, tx pgx.Tx, readings []DispatchReading) error {
+	batch := &pgx.Batch{}
+	for _, reading := range readings {
+		args, err := dispatchIssueArgs(reading)
+		if err != nil {
+			return err
+		}
+		if args == nil {
+			continue
+		}
+		batch.Queue(putDispatchIssueSQL, args...).Exec(func(tag pgconn.CommandTag) error {
+			noteRowsWritten(ctx, tag)
+			return nil
+		})
+		if reading.ClaimSeq > 0 {
+			batch.Queue(putDispatchClaimSQL, reading.Key, reading.ClaimedBy, reading.ClaimSeq).Exec(func(tag pgconn.CommandTag) error {
+				noteRowsWritten(ctx, tag)
+				return nil
+			})
+		}
+	}
+	if batch.Len() == 0 {
+		return nil
+	}
+	return tx.SendBatch(ctx, batch).Close()
+}
+func dispatchIssueArgs(reading DispatchReading) ([]any, error) {
 	if !reading.Status.Carried && !reading.Parent.Carried && !reading.Blockers.Carried &&
 		!reading.Labels.Carried && !reading.Rank.Carried {
-		return fmt.Errorf("put the Dispatch copy of %s: the reading at %d carries no value", reading.Key, reading.Seq)
+		return nil, fmt.Errorf("put the Dispatch copy of %s: the reading at %d carries no value", reading.Key, reading.Seq)
 	}
 	if reading.Seq == 0 {
-		return nil
+		return nil, nil
 	}
 	status, rank := carriedOr(reading.Status, ""), carriedOr(reading.Rank, "")
 	blockers, labels := carriedOr(reading.Blockers, nil), carriedOr(reading.Labels, nil)
@@ -62,7 +102,16 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 		labels = []string{}
 	}
 	parent := ParentOf(carriedOr(reading.Parent, ""))
-	tag, err := tx.Exec(ctx, `insert into dispatch_issues as held (key, project, dispatch_seq,
+	return []any{reading.Key, reading.Project, reading.Seq,
+		status, reading.Status.Carried,
+		parent, reading.Parent.Carried,
+		blockers, reading.Blockers.Carried,
+		labels, reading.Labels.Carried,
+		rank, reading.Rank.Carried,
+		reading.Applied}, nil
+}
+
+const putDispatchIssueSQL = `insert into dispatch_issues as held (key, project, dispatch_seq,
 			status, status_seq, parent, parent_seq, blockers, blockers_seq, labels, labels_seq, rank, rank_seq, applied_seq)
 		values ($1, $2, $3::bigint,
 			$4, case when $5 then $3 else 0 end,
@@ -89,20 +138,7 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 			or ($9 and (held.blockers_seq = 0 or held.blockers_seq < $3))
 			or ($11 and (held.labels_seq = 0 or held.labels_seq < $3))
 			or ($13 and (held.rank_seq = 0 or held.rank_seq < $3))
-			or ($14 and held.applied_seq < $3)`,
-		reading.Key, reading.Project, reading.Seq,
-		status, reading.Status.Carried,
-		parent, reading.Parent.Carried,
-		blockers, reading.Blockers.Carried,
-		labels, reading.Labels.Carried,
-		rank, reading.Rank.Carried,
-		reading.Applied)
-	if err != nil {
-		return fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return s.PutDispatchClaim(ctx, tx, reading.Key, reading.ClaimedBy, reading.ClaimSeq)
-}
+			or ($14 and held.applied_seq < $3)`
 
 func carriedOr[T any](value Carried[T], none T) T {
 	if value.Carried {
@@ -139,16 +175,17 @@ func (s *Postgres) PutDispatchClaim(ctx context.Context, tx pgx.Tx, key, holder 
 	if seq <= 0 {
 		return nil
 	}
-	tag, err := tx.Exec(ctx, `insert into dispatch_claims (key, claimed_by, claim_seq) values ($1, $2, $3)
-		on conflict (key) do update set claimed_by = excluded.claimed_by, claim_seq = excluded.claim_seq
-		where dispatch_claims.claim_seq < excluded.claim_seq`,
-		key, holder, seq)
+	tag, err := tx.Exec(ctx, putDispatchClaimSQL, key, holder, seq)
 	if err != nil {
 		return fmt.Errorf("put the Dispatch claim of %s: %w", key, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil
 }
+
+const putDispatchClaimSQL = `insert into dispatch_claims (key, claimed_by, claim_seq) values ($1, $2, $3)
+		on conflict (key) do update set claimed_by = excluded.claimed_by, claim_seq = excluded.claim_seq
+		where dispatch_claims.claim_seq < excluded.claim_seq`
 
 func (s *Postgres) DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error) {
 	var seq int64
@@ -162,9 +199,30 @@ func (s *Postgres) DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key stri
 	return seq, nil
 }
 
+func (s *Postgres) DispatchIssuesApplied(ctx context.Context, tx pgx.Tx, keys []string) (map[string]int64, error) {
+	rows, err := tx.Query(ctx, `select key, applied_seq from dispatch_issues where key = any($1::text[])`, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	applied := make(map[string]int64, len(keys))
+	for _, key := range keys {
+		applied[key] = 0
+	}
+	for rows.Next() {
+		var key string
+		var seq int64
+		if err := rows.Scan(&key, &seq); err != nil {
+			return nil, err
+		}
+		applied[key] = seq
+	}
+	return applied, rows.Err()
+}
+
 func (s *Postgres) DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (string, error) {
 	var holder string
-	err := tx.QueryRow(ctx, `select claimed_by from dispatch_claims where key = $1`, key).Scan(&holder)
+	err := tx.QueryRow(ctx, `select claimed_by from dispatch_mirror_rows(array[$1::text])`, key).Scan(&holder)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -175,9 +233,9 @@ func (s *Postgres) DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (st
 }
 
 const dispatchIssueColumns = `select i.key, i.project, i.status, i.blockers, i.dispatch_seq,
-	coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank`
+	i.claimed_by, i.claim_seq, coalesce(i.parent, ''), i.labels, i.rank`
 
-const dispatchIssueFrom = ` from dispatch_issues i left join dispatch_claims c on c.key = i.key`
+const dispatchIssueFrom = ` from dispatch_mirror_rows(array(%s)) i`
 
 const dispatchIssueWithoutMerges = dispatchIssueColumns + `, null::jsonb, null::timestamptz, null::jsonb, 0::bigint` + dispatchIssueFrom
 
@@ -191,7 +249,10 @@ const dispatchIssueWithMerges = dispatchIssueColumns + `, m.evidence, m.read_at,
 		and (r.project is distinct from $2 or m.evidence->>'localGeneration' = r.generation::text)`
 
 func (s *Postgres) DispatchIssues(ctx context.Context, tx pgx.Tx, project string) ([]DispatchIssueRow, error) {
-	mirrored, err := queryDispatchIssues(ctx, tx, dispatchIssueWithoutMerges+` where i.project = $1 order by i.key`, project)
+	const keys = `select key from dispatch_issues where project = $1
+		union select key from published_dispatch_recovery_rows where project = $1`
+	query := fmt.Sprintf(dispatchIssueWithoutMerges, keys) + ` where i.project = $1 order by i.key`
+	mirrored, err := queryDispatchIssues(ctx, tx, query, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the Dispatch mirror of %s: %w", project, err)
 	}
@@ -202,16 +263,19 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	const selection = ` where i.key = any(array(
-		select unnest($1::text[])
-		union select unnest(judged.blockers) from dispatch_issues judged where judged.key = any($1)))
-		order by i.key`
-	mirrored, err := s.queryDispatchIssues(ctx, tx, keys, dispatchIssueWithoutMerges+selection, dispatchIssueWithMerges+selection)
+	const keysWithBlockers = `select unnest($1::text[])
+		union select unnest(judged.blockers) from dispatch_mirror_rows($1) judged`
+	const selection = ` where i.project is not null order by i.key`
+	mirrored, err := s.queryDispatchIssues(ctx, tx, keys, fmt.Sprintf(dispatchIssueWithoutMerges, keysWithBlockers)+selection,
+		fmt.Sprintf(dispatchIssueWithMerges, keysWithBlockers)+selection)
 	if err != nil {
 		return nil, fmt.Errorf("read the Dispatch mirror of %v: %w", keys, err)
 	}
 	return mirrored, nil
 }
+
+const dispatchKeysUnderParents = `select key from dispatch_issues where parent = any($1::text[])
+	union select key from published_dispatch_recovery_rows where parent = any($1::text[])`
 
 func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error) {
 	children := make(map[string][]DispatchIssueRow, len(parents))
@@ -219,7 +283,8 @@ func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []st
 		return children, nil
 	}
 	const selection = ` where i.parent = any($1) order by i.key`
-	mirrored, err := s.queryDispatchIssues(ctx, tx, parents, dispatchIssueWithoutMerges+selection, dispatchIssueWithMerges+selection)
+	mirrored, err := s.queryDispatchIssues(ctx, tx, parents, fmt.Sprintf(dispatchIssueWithoutMerges, dispatchKeysUnderParents)+selection,
+		fmt.Sprintf(dispatchIssueWithMerges, dispatchKeysUnderParents)+selection)
 	if err != nil {
 		return nil, fmt.Errorf("read the Dispatch children of %v: %w", parents, err)
 	}
@@ -229,9 +294,16 @@ func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []st
 	return children, nil
 }
 
+const hasDispatchChildrenSQL = `select exists (
+	select 1 from (
+		select key from dispatch_issues where parent = $1
+		union all select key from published_dispatch_recovery_rows where parent = $1
+	) candidates cross join lateral dispatch_mirror_rows(array[candidates.key]) i
+	where i.parent = $1)`
+
 func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent string) (bool, error) {
 	var has bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from dispatch_issues where parent = $1)`, parent).Scan(&has); err != nil {
+	if err := tx.QueryRow(ctx, hasDispatchChildrenSQL, parent).Scan(&has); err != nil {
 		return false, fmt.Errorf("read whether %s has a Dispatch child: %w", parent, err)
 	}
 	return has, nil

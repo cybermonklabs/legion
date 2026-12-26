@@ -282,7 +282,7 @@ func (s *Postgres) PutBlockerMergeReads(ctx context.Context, tx pgx.Tx, reads []
 	}
 	for _, read := range reads {
 		tag, err := tx.Exec(ctx, `insert into blocker_merge_reads as held (project, issue, dispatch_seq, read_at, evidence)
-			values ($1, $2, coalesce(nullif($3::bigint, 0), (select dispatch_seq from dispatch_issues where key = $2), 0), $4, $5)
+			values ($1, $2, coalesce(nullif($3::bigint, 0), (select dispatch_seq from dispatch_mirror_rows(array[$2::text])), 0), $4, $5)
 			on conflict (project, issue) do update set dispatch_seq = greatest(held.dispatch_seq, excluded.dispatch_seq),
 				read_at = excluded.read_at, evidence = excluded.evidence
 			where ($3 = 0 or held.dispatch_seq <= excluded.dispatch_seq) and held.read_at < excluded.read_at`,

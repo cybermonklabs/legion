@@ -1,0 +1,8 @@
+kind: Fixed
+body: |
+  Repository recovery stages Dispatch observations in bounded batches so interrupted
+  listings can resume. Blocker and admission decisions use the observations only
+  after the entire listing is ready.
+time: 2026-12-25T23:04:40Z
+custom:
+  Issue: INFRA-3570
