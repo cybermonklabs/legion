@@ -27,11 +27,12 @@ func TestTopologyAcquisitionDetachesFromOtherServerReconnect(t *testing.T) {
 	defer cancel()
 	start := time.Unix(0, 0).UTC()
 	clk := clocktest.New(start)
-	conn, err := awaitAdmission(ctx, clk, strings.Join([]string{first.URL(), second.URL()}, ","), "",
+	acquired, err := awaitAdmission(ctx, clk, strings.Join([]string{first.URL(), second.URL()}, ","), "",
 		func(context.Context, bool) (string, error) { return "", nil },
 		11*time.Second, start.Add(11*time.Second), io.Discard,
 		nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}), true)
 	require.NoError(t, err)
+	conn := acquired.conn
 	t.Cleanup(conn.Close)
 	connected := conn.ConnectedUrlRedacted()
 	clk.Advance(12 * time.Second)
@@ -89,14 +90,14 @@ func TestTopologyAcquisitionRejectsOtherServerReconnectAtSharedBound(t *testing.
 	}
 	returned := make(chan result, 1)
 	go func() {
-		conn, err := awaitAdmission(testwait.Context(t), clk, first.URL()+","+second.URL(), "",
+		acquired, err := awaitAdmission(testwait.Context(t), clk, first.URL()+","+second.URL(), "",
 			func(context.Context, bool) (string, error) { return "", nil },
 			11*time.Second, start.Add(11*time.Second), io.Discard, func(options *nats.Options) error {
 				options.NoRandomize = true
 				options.ConnectedCB = func(conn *nats.Conn) { connected <- conn }
 				return nil
 			}, true)
-		returned <- result{conn: conn, err: err}
+		returned <- result{conn: acquired.conn, err: err}
 	}()
 	pending := testwait.Receive(t, "the pending connection to hold an other-server reconnect", ready)
 	clk.Advance(11 * time.Second)
@@ -124,8 +125,10 @@ func TestTopologyRefusedGrantDisposesConnectionOutsideReturn(t *testing.T) {
 	relay := testnats.StartHandshakeHold(t, server)
 	conn := testnats.Connect(t, relay.URL())
 	ctx, cancel := context.WithCancelCause(testwait.Context(t))
-	wait := &grantWait{held: &attempt{conn: conn, work: ctx, cancel: cancel}}
 	release := relay.HoldWriteLock(t, conn)
+	owner := newAcquisition(ctx)
+	owner.finish(conn, nil)
+	wait := &grantWait{held: &attempt{conn: conn, owner: owner, work: ctx, cancel: cancel}}
 	returned := make(chan struct{})
 	go func() {
 		wait.close()

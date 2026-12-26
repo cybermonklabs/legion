@@ -2,7 +2,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "storesites",
-    srcs = ["storesites.go"],
+    srcs = [
+        "index.go",
+        "semantic.go",
+        "storesites.go",
+    ],
     embedsrcs = [
         "release-r.json",
         "sites.json",
@@ -16,6 +20,7 @@ go_test(
     size = "small",
     srcs = [
         "export_test.go",
+        "index_test.go",
         "storesites_test.go",
     ],
     # TestTheMethodTableNamesTheModulesNATSGoVersion reads nats.go's version from ../../go.mod.

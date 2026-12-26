@@ -313,6 +313,9 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 	}
 	ran := time.Now()
 	if r.build == storeaudit {
+		if _, err := attributionIndex(); err != nil {
+			t.Fatalf("storeaudit semantic index prerequisite: %v", err)
+		}
 		res.RecorderLimit = "A cancellation or close between RequestSent and nats.go's pre-publish check can leave one unsent candidate covering one request of the same run and subject. Three kinds of request that a server saw are dropped, so their run fails: one published after its call's start plus its wait, whose reply comes too late or never; one that opens while a close waits for the PONG of its last fence; and one still unanswered when a start fails at its first read of ENVOY_NOTIFICATIONS, whose connection closes with no fence. Write judgments use the untagged server evidence."
 	}
 	defer func() {

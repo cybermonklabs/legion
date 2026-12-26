@@ -14,6 +14,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/topology",
         "//packages/envoy/natscred",
@@ -32,6 +33,9 @@ go_test(
         "acquisition_dialer_test.go",
         "acquisition_file_darwin_test.go",
         "acquisition_file_linux_test.go",
+        "acquisition_lifetime_linux_test.go",
+        "acquisition_lifetime_test.go",
+        "acquisition_seed_lifetime_test.go",
         "acquisition_wait_test.go",
         "command_test.go",
         "export_test.go",

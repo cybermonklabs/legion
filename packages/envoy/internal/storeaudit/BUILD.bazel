@@ -1,5 +1,41 @@
-load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
+load(":index.bzl", "semantic_index")  # keep
 load(":targets.bzl", "TESTS")  # keep
+
+go_library(
+    name = "storeaudit",
+    srcs = ["attribution.go"],
+    importpath = "github.com/sjawhar/envoy/internal/storeaudit",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/storesites"],
+)
+
+# keep
+go_srcs(
+    name = "store_site_index_srcs",
+    deps = [
+        "//packages/envoy/cmd/dispatch:dispatch_audited",
+        "//packages/envoy/cmd/listener:listener_audited",
+        "//packages/envoy/cmd/store-site-index",
+    ],
+)
+
+# keep
+go_source_tree(
+    name = "store_site_index_sources",
+    srcs = [
+        ":store_site_index_srcs",
+        "//:go_work",
+    ],
+)
+
+# keep
+semantic_index(
+    name = "store_site_index",
+    emitter = "//packages/envoy/cmd/store-site-index",
+    sources = ":store_site_index_sources",
+)
 
 # The binaries the audit runs in place of the builds cmdtest would make with the host go: the two
 # programs as the image builds them, which it judges, and their storeaudit builds, which record
@@ -91,6 +127,8 @@ go_test(
     ],  # keep
     data = [
         "targets.bzl",
+        ":store_site_index",
+        "//:go_work",
         "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy:go_tree",
         "//packages/envoy/cmd/dispatch:dispatch_audited",
@@ -101,11 +139,15 @@ go_test(
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
     deadline = 60,  # keep
-    env = {"ENVOY_TEST_BINARIES": json.encode(_BINARIES)},  # keep
+    env = {
+        "ENVOY_STOREAUDIT_INDEX": "$(rlocationpath :store_site_index)",
+        "ENVOY_TEST_BINARIES": json.encode(_BINARIES),
+    },  # keep
     shared_inner = True,  # keep
     # The test starts Linux processes of nats-server on loopback, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
+        ":storeaudit",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",

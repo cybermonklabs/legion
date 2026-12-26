@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
@@ -192,7 +193,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	defer held.close()
-	differences, err := reconcile.Check(held.work, held.conn, topology.Declared())
+	differences, err := reconcile.Check(held.work, held, topology.Declared())
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
@@ -216,27 +217,39 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 // itself as the cause, and the request ends with its refusal rather than waiting for an answer.
 type attempt struct {
 	conn   *nats.Conn
+	owner  *acquisitionState
 	work   context.Context
 	cancel context.CancelCauseFunc
 }
 
 func admitted(ctx context.Context, c admissionClock, servers, seedFile string, readToken func(context.Context, bool) (string, error), wait time.Duration, end time.Time, stderr io.Writer, bounded bool) (*attempt, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	work, cancel := context.WithCancelCause(ctx)
 	handler := nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			cancel(err)
 		}
 	})
-	conn, err := awaitAdmission(work, c, servers, seedFile, readToken, wait, end, stderr, handler, bounded)
+	acquired, err := awaitAdmission(work, c, servers, seedFile, readToken, wait, end, stderr, handler, bounded)
 	if err != nil {
 		cancel(nil)
 		return nil, err
 	}
-	return &attempt{conn: conn, work: work, cancel: cancel}, nil
+	return &attempt{conn: acquired.conn, owner: acquired.owner, work: work, cancel: cancel}, nil
+}
+
+func (a *attempt) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	msg, _, err := bus.Bounded(ctx, nil, func() (*nats.Msg, error) {
+		return a.conn.RequestWithContext(ctx, subject, data)
+	})
+	return msg, err
 }
 
 func (a *attempt) close() {
 	a.cancel(nil)
+	a.owner.dispose()
 	disposeConnection(a.conn)
 }
 
@@ -244,7 +257,6 @@ func (a *attempt) close() {
 // Violation for Publish to "<subject>", or for Subscription to "<subject>".
 var violationSubject = regexp.MustCompile(`Permissions Violation for [^"]*"([^"]+)"`)
 
-// refused is the subject of the permissions violation that ended the attempt, if one did.
 func (a *attempt) refused() (string, bool) {
 	cause := context.Cause(a.work)
 	if !errors.Is(cause, nats.ErrPermissionViolation) {
@@ -294,7 +306,7 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 			}
 			g.held = held
 		}
-		changes, err := reconcile.Apply(g.held.work, g.held.conn, topology.Declared())
+		changes, err := reconcile.Apply(g.held.work, g.held, topology.Declared())
 		made = append(made, changes...)
 		subject, refused := g.held.refused()
 		if err == nil || !refused {
@@ -339,7 +351,7 @@ func connect(ctx context.Context, servers, seedFile string, readToken func(conte
 		nats.Timeout(connectTimeout), nats.MaxReconnects(0), handler,
 		nats.SetCustomDialer(&dialer), nats.SkipHostLookup()}
 	if seedFile != "" {
-		credential, err := acquisitionSeed(ctx, seedFile, bounded)
+		credential, err := acquisitionSeed(ctx, seedFile)
 		if err != nil {
 			if errors.As(err, new(*fs.PathError)) {
 				err = redact.File(err)
@@ -390,7 +402,10 @@ func (e *admissionWaitEnded) Error() string {
 
 func (e *admissionWaitEnded) Unwrap() error { return e.refusal }
 
-func awaitAdmission(ctx context.Context, c admissionClock, servers, seedFile string, readToken func(context.Context, bool) (string, error), wait time.Duration, end time.Time, stderr io.Writer, handler nats.Option, bounded bool) (*nats.Conn, error) {
+func awaitAdmission(ctx context.Context, c admissionClock, servers, seedFile string, readToken func(context.Context, bool) (string, error), wait time.Duration, end time.Time, stderr io.Writer, handler nats.Option, bounded bool) (acquiredConnection, error) {
+	if err := ctx.Err(); err != nil {
+		return acquiredConnection{}, err
+	}
 	ended := errAcquisitionBoundEnded
 	for {
 		acquire, release := ctx, context.CancelFunc(func() {})
@@ -408,10 +423,9 @@ func awaitAdmission(ctx context.Context, c admissionClock, servers, seedFile str
 		}
 		if err == nil && state.accept(c, end, bounded) {
 			release()
-			return conn, nil
+			return acquiredConnection{conn: conn, owner: state}, nil
 		}
-		state.abandon()
-		state.reads.Wait()
+		state.dispose()
 		timedOut := bounded && acquire.Err() != nil
 		release()
 		stopped := ctx.Err()
@@ -419,22 +433,22 @@ func awaitAdmission(ctx context.Context, c admissionClock, servers, seedFile str
 			stopped = ended
 		}
 		if stopped != nil {
-			return nil, stopped
+			return acquiredConnection{}, stopped
 		}
 		if !authorizationRefusal(err) {
-			return nil, err
+			return acquiredConnection{}, err
 		}
 		stderrf(stderr, "%s refused: %v\n", c.Now().Format(time.RFC3339Nano), err)
 		if wait == 0 {
-			return nil, err
+			return acquiredConnection{}, err
 		}
 		bounded, ended = true, &admissionWaitEnded{bound: wait, refusal: err}
 		expired, slept := pauseBeforeRetry(ctx, c, end)
 		if slept != nil {
-			return nil, slept
+			return acquiredConnection{}, slept
 		}
 		if expired {
-			return nil, ended
+			return acquiredConnection{}, ended
 		}
 	}
 }
