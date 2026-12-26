@@ -2,13 +2,18 @@
 
 The mapping of a public target to its inner Go binary, its variant and its Bun command is
 `bazel/casecap`'s; this module calls it rather than reading the graph a second way.
+
+A target whose runner enumerates no case of its own is read by the file Bazel runs for it: the
+one case of a report Bazel writes itself is named after that executable. A rule declares its
+executable in its implementation, so no loading-phase query holds it and the entry takes it from
+the configured graph, which `collect.sh` gathers.
 """
 
 from pathlib import Path
 
 from bazel_patterns import path_of
 from casecap import bun_timeouts
-from casecap.go_census import go_inputs, go_request
+from casecap.go_census import go_binaries, go_inputs, go_request
 from casecap.graph import route, runners_of
 
 CI_INNER = "ci-inner"
@@ -69,7 +74,40 @@ def bun_section(graph, label, files, root):
     }
 
 
-def entry(graph, label, architecture, files, root):
+def read_executables(path):
+    """The executable of each test target, as `collect.sh` gathers it from the configured graph:
+    one `<label>\\t<path in the runfiles tree>` a line. A row with no path names a target whose
+    executable that graph did not give, which is no executable found."""
+    rows = {}
+    with open(path) as handle:
+        for raw in handle:
+            line = raw.rstrip("\n")
+            if not line:
+                continue
+            label, tab, found = line.partition("\t")
+            if not label or not tab:
+                raise ValueError(f"{path}: a row is not <label>\\t<executable path>")
+            rows[label.removeprefix("@@").removeprefix("@")] = found
+    return rows
+
+
+def executable_of(label, executables, unknown):
+    """The path of the file Bazel runs for a target, which names the one case of a report Bazel
+    writes itself. None where nothing gathered it, which is named: the alternative is to take the
+    name from the run under test, which is the run the inventory judges."""
+    if executables is None:
+        unknown.append(f"{label}: nothing gathered the executables of the configured graph, so "
+                       "the case a report Bazel writes itself holds is derived from no rule")
+        return None
+    found = executables.get(label)
+    if not found:
+        unknown.append(f"{label}: the gathered executables name no file Bazel runs for it, so "
+                       "the case a report Bazel writes itself holds is derived from no rule")
+        return None
+    return found
+
+
+def entry(graph, label, architecture, files, root, executables=None):
     """One plan entry: the label, its runner and the sections that runner needs."""
     unknown = []
     found = {"label": label, "runner": "target", "unknown": unknown}
@@ -78,7 +116,13 @@ def entry(graph, label, architecture, files, root):
         runners = {kind for kind, _ in runners_of(graph, label, chain)}
     except (ValueError, KeyError) as error:
         unknown.append(f"{label}: cannot route the target: {error}")
+        found["executable"] = executable_of(label, executables, unknown)
         return found
+    if "go" in runners and not go_binaries(graph, chain):
+        # The case-cap tag says the target caps the Go cases it runs; the graph names no Go test
+        # binary in its chain, so it runs none and there is no list of Go tests to enumerate.
+        # What it does report comes from the runner it does have.
+        runners.discard("go")
     if runners == {"go", "bun"}:
         found["runner"] = "go+bun"
     elif runners:
@@ -98,19 +142,26 @@ def entry(graph, label, architecture, files, root):
             found["bun"] = bun_section(graph, label, files, root)
         except (ValueError, KeyError, IndexError) as error:
             unknown.append(f"{label}: cannot read its Bun command: {error}")
+    if found["runner"] == "target":
+        found["executable"] = executable_of(label, executables, unknown)
     return found
 
 
-def plan(graph, files, *, targets=(), architecture="amd64", root=Path(".")):
+def plan(graph, files, *, targets=(), architecture="amd64", root=Path("."), executables=None,
+         unread=()):
     """The plan: one entry for each public test target, the exclusions with their reasons, the
     public targets a `--target` selection left out, and what could not be read. A plan with no
     target is UNKNOWN.
 
     `restricted` is what the selection narrowed the plan by: without it a plan of one target and
     a plan of the whole repository read alike, and an inventory made from either would hold a run
-    to whatever its caller asked for. It is empty where nothing narrowed the plan."""
+    to whatever its caller asked for. It is empty where nothing narrowed the plan.
+
+    `executables` is the file Bazel runs for each test target, from the configured graph. It is
+    None where nothing gathered it, and then every target whose runner enumerates no case of its
+    own is UNKNOWN and named. `unread` is what the caller could not read."""
     public, excluded = public_tests(graph)
-    unknown = []
+    unknown = list(unread)
     restricted = []
     if targets:
         named = []
@@ -123,7 +174,7 @@ def plan(graph, files, *, targets=(), architecture="amd64", root=Path(".")):
                 named.append(label)
         restricted = sorted(set(public) - set(named))
         public = named
-    entries = [entry(graph, label, architecture, files, root) for label in public]
+    entries = [entry(graph, label, architecture, files, root, executables) for label in public]
     if not entries:
         unknown.append("the plan names no target: nothing was enumerated")
     return {
