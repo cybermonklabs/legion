@@ -635,3 +635,39 @@ func TestAPlanWriteStampsEveryPlanTaskSlot(t *testing.T) {
 		t.Fatalf("after the second plan write %s has %d of %d plan-task slots unstamped, want 0 of 4", blocker, unstamped, planTasks)
 	}
 }
+
+// A planned merge is delivered only by its own issue's protected finalization of that exact merge,
+// as the dependency reader takes it (workflowstore's protectedTaskFinalization): a finalization of
+// the same repository and number that another issue owns delivers nothing, and neither does this
+// issue's own finalization once the head's merge commit is not the one it finalized.
+func TestAFinalizationOwnedElsewhereDoesNotDeliverAPlannedMerge(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.issue.Key
+	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	reportTaskPull(t, rig, "work", uuid.NewString(), worker, 1)
+	other := newRule7Issue(t, rig, "The issue an attribution credits with pull request #1")
+	storeDeliveryHead(t, rig, other, 1, "main", "merged")
+	seedExec(t, rig.database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+	dependent := newDeliveryWaiter(t, rig, blocker)
+	var owners []string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(issue_key order by issue_key), '{}') from events
+		where type = 'pull_request.finalized' and payload @> '{"number": 1, "protected": true}'`).Scan(&owners); err != nil {
+		t.Fatalf("read the finalizations of %s#1: %v", protectedDeliveryRepo, err)
+	}
+	if len(owners) != 1 || owners[0] != other {
+		t.Fatalf("the protected finalizations of %s#1 are owned by %v, want %s alone", protectedDeliveryRepo, owners, other)
+	}
+	requireDeliveryCounts(t, rig.database, "with #1's protected finalization owned by "+other, blocker, 1, 0, 1)
+	requireListedEligibility(t, rig.handler, "with #1's protected finalization owned by "+other, dependent, false, []string{blocker})
+
+	storeDeliveryHead(t, rig, blocker, 1, "main", "merged")
+	requireDeliveryCounts(t, rig.database, "with #1 credited to "+blocker+" and finalized there", blocker, 1, 1, 0)
+	requireListedEligibility(t, rig.handler, "with "+blocker+"'s own protected finalization of #1", dependent, true, []string{})
+
+	seedExec(t, rig.database, "move #1's merge commit off the one finalized", `
+		update pull_request_heads set merge_commit_sha = $2 where repo = $1 and number = 1`,
+		protectedDeliveryRepo, strings.Repeat("e", 40))
+	requireDeliveryCounts(t, rig.database, "with #1's merge commit not the one finalized", blocker, 1, 0, 1)
+	requireListedEligibility(t, rig.handler, "with #1's merge commit not the one finalized", dependent, false, []string{blocker})
+}
