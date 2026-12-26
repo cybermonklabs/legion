@@ -1,0 +1,653 @@
+import type { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import type { Migration, RefreshStep } from "../../model";
+import type { StoreReader } from "../../sources/store";
+import { type Git, mirrorPath } from "../change-effect/mirror";
+
+/**
+ * The surface name of the production step. It is its own surface, so a refresh that cannot read
+ * the deploys, the mirror or the changed paths leaves the check-in's own tables as they are.
+ */
+export const deploysSurface = "overview-deploys";
+
+export const deploysMigrations: readonly Migration[] = [
+  {
+    id: "overview.deploys.001",
+    sql: `
+      CREATE TABLE overview_deploy_repo (
+        repo TEXT PRIMARY KEY, programs INTEGER NOT NULL, newest_deploy INTEGER NOT NULL,
+        folders INTEGER NOT NULL, reason TEXT
+      ) STRICT;
+      CREATE TABLE overview_deploy_program (
+        repo TEXT NOT NULL, program TEXT NOT NULL, commit_sha TEXT NOT NULL,
+        deployed_at INTEGER NOT NULL, folder TEXT, PRIMARY KEY (repo, program)
+      ) STRICT;
+      CREATE TABLE overview_deploy_merge (
+        repo TEXT NOT NULL, number INTEGER NOT NULL, commit_sha TEXT NOT NULL,
+        merged_at INTEGER NOT NULL, affected INTEGER, deployed INTEGER, reason TEXT,
+        PRIMARY KEY (repo, number)
+      ) STRICT;
+      CREATE TABLE overview_deploy_change (
+        repo TEXT NOT NULL, commit_sha TEXT NOT NULL, dirs TEXT NOT NULL,
+        PRIMARY KEY (repo, commit_sha)
+      ) STRICT;
+      CREATE TABLE overview_deploy_folder (
+        repo TEXT NOT NULL, commit_sha TEXT NOT NULL, folders TEXT NOT NULL,
+        PRIMARY KEY (repo, commit_sha)
+      ) STRICT;
+      CREATE TABLE overview_deploy_publication (
+        generation TEXT PRIMARY KEY NOT NULL, observed INTEGER NOT NULL, covers_from INTEGER NOT NULL
+      ) STRICT;
+    `,
+  },
+];
+
+/** Why one merge cannot be placed in the running builds. The reader shows these words. */
+export const notKnownReasons = {
+  noDeploys: "the repository has no deploy records",
+  noMirror: "the mirror holds no copy of the repository",
+  mirrorLacksMerge: "the mirror does not hold the merge commit",
+  mirrorLacksBuild: "the mirror does not hold the running build of a program",
+  noFolder: "a program of the repository is in no folder of it",
+  foldersUnread: "the program folders could not be read at the deploy commit",
+  outside: "a changed path lies outside every program folder",
+  pathsUnread: "the changed paths of the merge are not read yet",
+  uncovered: "the production data does not cover this merge",
+} as const;
+
+const observedParam = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
+
+/**
+ * The running build of each program. `project_deploys_public` repeats one deploy once per Dispatch
+ * project, so rows are never counted: each program keeps the commit of its newest current deploy.
+ */
+export const currentDeploysSql = `/* overview: current deploys */
+SELECT repo, program, argMax(commit_sha, (deployed_at, deploy_id)) AS commit,
+  toUnixTimestamp64Milli(max(deployed_at)) AS deployedAt
+FROM events.project_deploys_public
+WHERE current = 1 AND commit_sha != '' AND written_at < ${observedParam}
+GROUP BY repo, program`;
+
+/**
+ * The merge commit of each pull request merged in the window. The Pull requests surface keeps the
+ * head commit, not the merge commit, so the merge commit comes from the delivery that closed it.
+ */
+export const mergeCommitsSql = `/* overview: merge commits */
+SELECT lower(repository) AS repo, number,
+  argMax(JSONExtractString(payload, 'merge_commit_sha'), received_at) AS commit,
+  toUnixTimestamp64Milli(max(received_at)) AS receivedAt
+FROM events.github_deliveries_public
+WHERE kind = 'pr' AND action = 'closed' AND JSONExtractString(payload, 'merged') = 'true'
+  AND lower(repository) IN {repositories:Array(String)} AND number > 0
+  AND JSONExtractString(payload, 'merge_commit_sha') != ''
+  AND received_at >= fromUnixTimestamp64Milli({from:Int64}, 'UTC')
+  AND received_at < ${observedParam}
+GROUP BY repo, number`;
+
+const deployRow = z.object({
+  repo: z.string().min(1),
+  program: z.string().min(1),
+  commit: z.string().regex(/^[0-9a-f]{40}$/),
+  deployedAt: z.coerce.number().int(),
+});
+const mergeRow = z.object({
+  repo: z.string().min(1),
+  number: z.coerce.number().int().positive(),
+  commit: z.string().regex(/^[0-9a-f]{40}$/),
+  receivedAt: z.coerce.number().int(),
+});
+export type CurrentDeploy = z.infer<typeof deployRow>;
+export type MergeCommit = z.infer<typeof mergeRow>;
+
+/**
+ * What the rule needs from the repository itself, which a treeless mirror cannot answer: a
+ * merge's changed paths, and the folders that hold a Pulumi program at a deploy's commit.
+ * Each call may throw; the step records the failure as a reason and keeps its last answer.
+ */
+export interface RepositoryReader {
+  /** Every directory that holds a `Pulumi.yaml` at `commit`, deepest path first or any order. */
+  programFolders(
+    repository: string,
+    commit: string,
+    signal: AbortSignal
+  ): Promise<readonly string[]>;
+  /** The paths a merge commit changed against its first parent, or null when they are truncated. */
+  changedPaths(
+    repository: string,
+    commit: string,
+    signal: AbortSignal
+  ): Promise<readonly string[] | null>;
+}
+
+/** The directory of each changed path; a path at the root of the repository has `""`. */
+export function changedDirectories(paths: readonly string[]): string[] {
+  const dirs = new Set<string>();
+  for (const path of paths) {
+    const cut = path.lastIndexOf("/");
+    dirs.add(cut < 0 ? "" : path.slice(0, cut));
+  }
+  return [...dirs].sort();
+}
+
+/** Whether a changed directory is inside the program folder `folder`. */
+export function inFolder(dir: string, folder: string) {
+  return dir === folder || dir.startsWith(`${folder}/`);
+}
+
+/**
+ * The program a repository's folder stands for: the program whose name is the folder's path with
+ * `-` for `/`, which is the name the deploy records carry (`monitoring/grants` is
+ * `monitoring-grants`). A folder is a program's only when the store has that program.
+ */
+export function folderProgram(folder: string) {
+  return folder.replaceAll("/", "-");
+}
+
+type ProgramRow = CurrentDeploy & { folder: string | null };
+type RepoState = {
+  repo: string;
+  programs: ProgramRow[];
+  newestDeploy: number;
+  /** Whether the repository's programs are its folders; false when one deploy covers it whole. */
+  folders: boolean;
+  reason: string | null;
+};
+type MergeState = {
+  repo: string;
+  number: number;
+  commit: string;
+  mergedAt: number;
+  affected: number | null;
+  deployed: number | null;
+  reason: string | null;
+};
+
+async function collect<T>(rows: AsyncIterable<T>) {
+  const all: T[] = [];
+  for await (const row of rows) all.push(row);
+  return all;
+}
+
+
+
+/** Runs one git command in the mirror of `repository` and returns its output, or null on failure. */
+async function gitIn(
+  git: Git,
+  directory: string,
+  args: readonly string[],
+  signal: AbortSignal,
+  input?: string
+) {
+  signal.throwIfAborted();
+  const result = await git(["-C", directory, ...args], signal, input);
+  return result.code === 0 ? result.stdout : null;
+}
+
+/**
+ * The merge commits of `commits` that the running build `build` contains. One `git rev-list` of the
+ * build walks its whole ancestry once, which answers every merge at once and is the ancestry
+ * `git merge-base --is-ancestor` tests, without one process for each pair and without a date limit
+ * on the walk, which can prune a merge reachable only through older commits.
+ */
+export async function containedIn(
+  git: Git,
+  directory: string,
+  build: string,
+  signal: AbortSignal
+): Promise<Set<string> | null> {
+  const output = await gitIn(git, directory, ["rev-list", build], signal);
+  if (output === null) return null;
+  const reachable = new Set<string>();
+  for (const line of output.split("\n")) if (line.length === 40) reachable.add(line);
+  return reachable;
+}
+
+/** The commits of `commits` that the mirror holds. */
+async function heldCommits(
+  git: Git,
+  directory: string,
+  commits: readonly string[],
+  signal: AbortSignal
+) {
+  if (commits.length === 0) return new Set<string>();
+  const output = await gitIn(
+    git,
+    directory,
+    ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+    signal,
+    commits.map((commit) => `${commit}\n`).join("")
+  );
+  if (output === null) return null;
+  return new Set(
+    output
+      .split("\n")
+      .filter((line) => line.endsWith(" commit"))
+      .map((line) => line.slice(0, 40))
+  );
+}
+
+export type DeploysOptions = {
+  store: StoreReader;
+  git: Git;
+  /** The root of the Change effect mirrors. */
+  root: string;
+  repository: RepositoryReader;
+  /** The most changed-path reads of one refresh; the rest keep their reason until the next. */
+  pathReads?: number;
+  now?: () => number;
+};
+
+/** The most changed-path reads one refresh makes, so the step stays inside the surface budget. */
+export const defaultPathReads = 60;
+
+/**
+ * Prepares, at each refresh, which merged pull requests of the window the running builds contain.
+ *
+ * A merge affects the programs whose folder holds one of its changed paths; a repository whose
+ * programs are not folders has every merge affecting every program. A merge is in production for a
+ * program when the program's running build contains its merge commit. The step runs git on the
+ * Change effect mirror only here, never in a request, and keeps each merge's changed paths by
+ * commit, because the paths of a commit never change.
+ */
+export function deploysStep({
+  store,
+  git,
+  root,
+  repository,
+  pathReads = defaultPathReads,
+  now = Date.now,
+}: DeploysOptions): RefreshStep {
+  return {
+    surface: deploysSurface,
+    async prepare(cut, signal, { db }) {
+      const observedAt = cut.observedAt ?? cut.to;
+      const deploys = await collect(
+        store(currentDeploysSql, { observedAt }, (raw) => deployRow.parse(raw), signal, 30)
+      );
+      const repositories = [...new Set(deploys.map(({ repo }) => repo.toLowerCase()))].sort();
+      const merges =
+        repositories.length === 0
+          ? []
+          : await collect(
+              store(
+                mergeCommitsSql,
+                { repositories, from: cut.from, observedAt },
+                (raw) => mergeRow.parse(raw),
+                signal,
+                30
+              )
+            );
+      const known = keptPaths(db, repositories);
+      const kept = keptFolders(db, repositories);
+      const states = new Map<string, RepoState>();
+      const results: MergeState[] = [];
+      const fresh = new Map<string, string[]>();
+      const freshFolders = new Map<string, string[]>();
+      let budget = pathReads;
+      for (const repo of repositories) {
+        const rows = deploys.filter((row) => row.repo.toLowerCase() === repo);
+        const directory = mirrorPath(root, repo);
+        const mirrored = existsSync(join(directory, "HEAD"));
+        const state: RepoState = {
+          repo,
+          programs: rows.map((row) => ({ ...row, folder: null })),
+          newestDeploy: Math.max(...rows.map(({ deployedAt }) => deployedAt)),
+          folders: false,
+          reason: mirrored ? null : notKnownReasons.noMirror,
+        };
+        states.set(repo, state);
+        const mine = merges.filter((merge) => merge.repo === repo);
+        if (!mirrored) {
+          for (const merge of mine) results.push(notKnown(merge, state.reason ?? ""));
+          continue;
+        }
+        await placePrograms(state, repository, kept, freshFolders, signal);
+        const builds = [...new Set(state.programs.map(({ commit }) => commit))];
+        const reach = new Map<string, Set<string>>();
+        for (const build of builds) {
+          const reachable = await containedIn(git, directory, build, signal);
+          if (reachable === null) {
+            state.reason ??= notKnownReasons.mirrorLacksBuild;
+            continue;
+          }
+          reach.set(build, reachable);
+        }
+        const held = await heldCommits(
+          git,
+          directory,
+          mine.map(({ commit }) => commit),
+          signal
+        );
+        if (held === null) state.reason ??= notKnownReasons.noMirror;
+        for (const merge of mine) {
+          if (state.reason !== null) {
+            results.push(notKnown(merge, state.reason));
+            continue;
+          }
+          if (!held?.has(merge.commit)) {
+            results.push(notKnown(merge, notKnownReasons.mirrorLacksMerge));
+            continue;
+          }
+          let dirs = known.get(`${repo}\n${merge.commit}`) ?? fresh.get(merge.commit);
+          if (dirs === undefined && budget > 0) {
+            budget--;
+            try {
+              const paths = await repository.changedPaths(repo, merge.commit, signal);
+              if (paths !== null) {
+                dirs = changedDirectories(paths);
+                fresh.set(merge.commit, dirs);
+              }
+            } catch (cause) {
+              signal.throwIfAborted();
+              dirs = undefined;
+            }
+          }
+          results.push(place(state, merge, dirs ?? null, reach));
+        }
+      }
+      const coversFrom = cut.from;
+      const preparedAt = now();
+      return (db, generation) => {
+        db.run("DELETE FROM overview_deploy_repo");
+        db.run("DELETE FROM overview_deploy_program");
+        db.run("DELETE FROM overview_deploy_merge");
+        db.run("DELETE FROM overview_deploy_publication");
+        const writeRepo = db.query(
+          "INSERT INTO overview_deploy_repo (repo, programs, newest_deploy, folders, reason) VALUES (?,?,?,?,?)"
+        );
+        const writeProgram = db.query(
+          `INSERT INTO overview_deploy_program (repo, program, commit_sha, deployed_at, folder)
+           VALUES (?,?,?,?,?)`
+        );
+        for (const state of states.values()) {
+          writeRepo.run(
+            state.repo,
+            state.programs.length,
+            state.newestDeploy,
+            Number(state.folders),
+            state.reason
+          );
+          for (const program of state.programs)
+            writeProgram.run(
+              state.repo,
+              program.program,
+              program.commit,
+              program.deployedAt,
+              program.folder
+            );
+        }
+        const writeMerge = db.query(
+          `INSERT INTO overview_deploy_merge
+             (repo, number, commit_sha, merged_at, affected, deployed, reason)
+           VALUES (?,?,?,?,?,?,?)`
+        );
+        for (const row of results)
+          writeMerge.run(
+            row.repo,
+            row.number,
+            row.commit,
+            row.mergedAt,
+            row.affected,
+            row.deployed,
+            row.reason
+          );
+        const writeChange = db.query(
+          `INSERT INTO overview_deploy_change (repo, commit_sha, dirs) VALUES (?,?,?)
+           ON CONFLICT(repo, commit_sha) DO NOTHING`
+        );
+        for (const row of results) {
+          const dirs = fresh.get(row.commit);
+          if (dirs) writeChange.run(row.repo, row.commit, JSON.stringify(dirs));
+        }
+        db.run(
+          "DELETE FROM overview_deploy_change WHERE (repo, commit_sha) NOT IN (SELECT repo, commit_sha FROM overview_deploy_merge)"
+        );
+        const writeFolders = db.query(
+          `INSERT INTO overview_deploy_folder (repo, commit_sha, folders) VALUES (?,?,?)
+           ON CONFLICT(repo, commit_sha) DO UPDATE SET folders = excluded.folders`
+        );
+        for (const [key, folders] of freshFolders) {
+          const [repo = "", commit = ""] = key.split("\n");
+          writeFolders.run(repo, commit, JSON.stringify(folders));
+        }
+        db.run(
+          `DELETE FROM overview_deploy_folder WHERE (repo, commit_sha) NOT IN
+             (SELECT repo, commit_sha FROM overview_deploy_program)`
+        );
+        db.run("INSERT INTO overview_deploy_publication VALUES (?,?,?)", [
+          generation,
+          Math.min(observedAt, preparedAt),
+          coversFrom,
+        ]);
+        return undefined;
+      };
+    },
+  };
+}
+
+function notKnown(merge: MergeCommit, reason: string): MergeState {
+  return {
+    repo: merge.repo,
+    number: merge.number,
+    commit: merge.commit,
+    mergedAt: merge.receivedAt,
+    affected: null,
+    deployed: null,
+    reason,
+  };
+}
+
+/**
+ * The folder of each program of `state`, read from the repository at that program's own deploy
+ * commit. A repository none of whose programs is a folder is deployed whole, so every merge in it
+ * affects every program; one where a program has no folder cannot say which programs a merge
+ * affects at all.
+ */
+async function placePrograms(
+  state: RepoState,
+  repository: RepositoryReader,
+  kept: ReadonlyMap<string, string[]>,
+  fresh: Map<string, string[]>,
+  signal: AbortSignal
+): Promise<void> {
+  const folders = new Map<string, Set<string>>();
+  for (const program of state.programs) {
+    let held = folders.get(program.commit);
+    if (held === undefined) {
+      const saved = kept.get(`${state.repo}\n${program.commit}`);
+      if (saved) held = new Set(saved);
+      else {
+        try {
+          const read = await repository.programFolders(state.repo, program.commit, signal);
+          held = new Set(read);
+          fresh.set(`${state.repo}\n${program.commit}`, [...held]);
+        } catch {
+          signal.throwIfAborted();
+          state.reason ??= notKnownReasons.foldersUnread;
+          return;
+        }
+      }
+      folders.set(program.commit, held);
+    }
+    const folder = [...held].find((entry) => folderProgram(entry) === program.program);
+    program.folder = folder ?? null;
+  }
+  const placed = state.programs.filter(({ folder }) => folder !== null).length;
+  // Every program a folder is the folder rule; none a folder is a repository deployed whole.
+  // One of each cannot say which programs a merge affects, so nothing in it is known.
+  state.folders = placed > 0;
+  if (placed > 0 && placed < state.programs.length) state.reason ??= notKnownReasons.noFolder;
+}
+
+/** Which programs a merge affects, and how many of them run it. */
+function place(
+  state: RepoState,
+  merge: MergeCommit,
+  dirs: readonly string[] | null,
+  reach: ReadonlyMap<string, ReadonlySet<string>>
+): MergeState {
+  const row = notKnown(merge, "");
+  if (!state.folders) {
+    row.affected = state.programs.length;
+    row.deployed = state.programs.filter((program) =>
+      reach.get(program.commit)?.has(merge.commit)
+    ).length;
+    row.reason = null;
+    return row;
+  }
+  if (dirs === null) return notKnown(merge, notKnownReasons.pathsUnread);
+  const folders = state.programs.flatMap(({ folder }) => (folder === null ? [] : [folder]));
+  const outside = dirs.some((dir) => !folders.some((folder) => inFolder(dir, folder)));
+  if (outside) return notKnown(merge, notKnownReasons.outside);
+  const affected = state.programs.filter(
+    ({ folder }) => folder !== null && dirs.some((dir) => inFolder(dir, folder))
+  );
+  if (affected.length === 0) return notKnown(merge, notKnownReasons.outside);
+  row.affected = affected.length;
+  row.deployed = affected.filter((program) =>
+    reach.get(program.commit)?.has(merge.commit)
+  ).length;
+  row.reason = null;
+  return row;
+}
+
+/** The changed directories each merge commit of these repositories already has, by commit. */
+function keptPaths(db: Database, repositories: readonly string[]) {
+  const kept = new Map<string, string[]>();
+  if (repositories.length === 0) return kept;
+  const rows = db
+    .query<
+      { repo: string; commit_sha: string; dirs: string },
+      [string]
+    >("SELECT repo, commit_sha, dirs FROM overview_deploy_change WHERE repo IN (SELECT value FROM json_each(?))")
+    .all(JSON.stringify(repositories));
+  for (const row of rows) kept.set(`${row.repo}\n${row.commit_sha}`, JSON.parse(row.dirs));
+  return kept;
+}
+
+/** The program folders each deploy commit of these repositories already has, by commit. */
+function keptFolders(db: Database, repositories: readonly string[]) {
+  const kept = new Map<string, string[]>();
+  if (repositories.length === 0) return kept;
+  const rows = db
+    .query<
+      { repo: string; commit_sha: string; folders: string },
+      [string]
+    >("SELECT repo, commit_sha, folders FROM overview_deploy_folder WHERE repo IN (SELECT value FROM json_each(?))")
+    .all(JSON.stringify(repositories));
+  for (const row of rows) kept.set(`${row.repo}\n${row.commit_sha}`, JSON.parse(row.folders));
+  return kept;
+}
+
+/** How one merged pull request stands in the running builds of its repository's programs. */
+export type MergeProduction = {
+  /** The affected programs whose running build contains the merge; null when it is not known. */
+  deployed: number | null;
+  /** The programs the merge affects; null when it is not known. */
+  affected: number | null;
+  /** Why it is not known; null when it is known. */
+  reason: string | null;
+};
+
+/** The production state of the merges of one check-in. */
+export type Production = {
+  /** Each merge by `<repository>#<number>`, lower case. */
+  rows: Map<string, MergeProduction>;
+  counts: { inProduction: number; partly: number; waiting: number; notKnown: number };
+  /** Each reason some merge is not known, the commonest first, with how many merges have it. */
+  reasons: { reason: string; merges: number }[];
+  /** The repositories of these merges that have deploy records, by name. */
+  repositories: { repository: string; programs: number; newestDeployAt: number }[];
+  /** The newest deploy among those repositories' programs; null when none has one. */
+  newestDeployAt: number | null;
+  /** When the step read the deploys, and the window start its merges cover. */
+  readThrough: number;
+  coversFrom: number;
+};
+
+export type ProductionReader = typeof readProduction;
+
+/**
+ * How the merges of a check-in stand in the running builds, from the step's own tables; null when
+ * no refresh has prepared them. A merge the tables do not cover is not known, never waiting.
+ */
+export function readProduction(
+  db: Database,
+  merges: readonly { repository: string; number: number }[]
+): Production | null {
+  const publication = db
+    .query<{ observed: number; covers_from: number }, []>(
+      "SELECT observed, covers_from FROM overview_deploy_publication"
+    )
+    .get();
+  if (!publication) return null;
+  const repositories = db
+    .query<
+      { repo: string; programs: number; newest_deploy: number },
+      []
+    >("SELECT repo, programs, newest_deploy FROM overview_deploy_repo ORDER BY repo")
+    .all();
+  const known = new Map(repositories.map((row) => [row.repo, row]));
+  const placed = new Map(
+    db
+      .query<
+        { repo: string; number: number; affected: number | null; deployed: number | null; reason: string | null },
+        [string]
+      >(
+        `SELECT repo, number, affected, deployed, reason FROM overview_deploy_merge
+         WHERE (repo, number) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+           FROM json_each(?))`
+      )
+      .all(
+        JSON.stringify(merges.map(({ repository, number }) => [repository.toLowerCase(), number]))
+      )
+      .map((row) => [`${row.repo}#${row.number}`, row])
+  );
+  const rows = new Map<string, MergeProduction>();
+  const counts = { inProduction: 0, partly: 0, waiting: 0, notKnown: 0 };
+  const reasons = new Map<string, number>();
+  const used = new Set<string>();
+  for (const { repository, number } of merges) {
+    const repo = repository.toLowerCase();
+    const key = `${repo}#${number}`;
+    const row = placed.get(key);
+    const reason =
+      row?.reason ??
+      (row === undefined
+        ? known.has(repo)
+          ? notKnownReasons.uncovered
+          : notKnownReasons.noDeploys
+        : null);
+    const production: MergeProduction =
+      reason === null
+        ? { deployed: row?.deployed ?? null, affected: row?.affected ?? null, reason: null }
+        : { deployed: null, affected: null, reason };
+    rows.set(key, production);
+    used.add(repo);
+    if (production.reason !== null || production.affected === null) {
+      counts.notKnown++;
+      reasons.set(production.reason ?? "", (reasons.get(production.reason ?? "") ?? 0) + 1);
+    } else if (production.deployed === production.affected) counts.inProduction++;
+    else if ((production.deployed ?? 0) > 0) counts.partly++;
+    else counts.waiting++;
+  }
+  const shown = repositories.filter(({ repo }) => used.has(repo));
+  return {
+    rows,
+    counts,
+    reasons: [...reasons]
+      .map(([reason, merges]) => ({ reason, merges }))
+      .sort((a, b) => b.merges - a.merges || (a.reason < b.reason ? -1 : 1)),
+    repositories: shown.map((row) => ({
+      repository: row.repo,
+      programs: row.programs,
+      newestDeployAt: row.newest_deploy,
+    })),
+    newestDeployAt:
+      shown.length > 0 ? Math.max(...shown.map(({ newest_deploy }) => newest_deploy)) : null,
+    readThrough: publication.observed,
+    coversFrom: publication.covers_from,
+  };
+}
