@@ -15,6 +15,9 @@ dockerfile=packages/daemon/docker/worker.Dockerfile
 mkdir -p -- "${dockerfile%/*}"
 cp -- "$root/$dockerfile" "$dockerfile"
 cp -- "$root/.dockerignore" .dockerignore
+mkdir -p .github/workflows bazel/images
+cp -- "$root/.github/workflows/release.yaml" "$root/.github/workflows/release-ordered.yaml" .github/workflows/
+cp -- "$root/bazel/images/images.MODULE.bazel" "$root/bazel/images/worker_notice_sources.bzl" bazel/images/
 
 write() {
   mkdir -p -- "$(dirname -- "$1")"
@@ -95,15 +98,47 @@ write packages/proof-editor/proof-sdk-fixture.tgz updated
 commit 'change a wildcard source'
 expect true 'wildcard COPY' HEAD^ HEAD
 
-for entry in \
-  .github/actions/worker-notice-sources/action.yml \
-  bazel/images/worker_notice_sources.bzl \
-  .bazelversion \
-  scripts/daemon-contract-order.sh; do
-  write "$entry" updated
-  commit "change $entry"
-  expect true "external build input $entry" HEAD^ HEAD
-done
+replace() {
+  python3 - "$1" "$2" "$3" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+old, new = sys.argv[2:]
+text = path.read_text()
+assert text.count(old) == 1, (path, old)
+path.write_text(text.replace(old, new))
+PY
+}
+
+replace .github/workflows/release.yaml packages/envoy/docker/loadtest.Dockerfile packages/envoy/docker/loadtest-trial.Dockerfile
+commit 'change the Loadtest build recipe'
+expect false 'unrelated release workflow job' HEAD^ HEAD
+
+old_workflow=$(git rev-parse HEAD^:.github/workflows/release.yaml)
+git config uploadpack.allowFilter true
+git clone -q --filter=blob:none "file://$work/repo" "$work/partial"
+if GIT_NO_LAZY_FETCH=1 git -C "$work/partial" cat-file -e "$old_workflow" 2>/dev/null; then
+  echo 'Partial clone fixture unexpectedly fetched the predecessor workflow' >&2
+  exit 1
+fi
+(cd "$work/partial" && expect false 'unrelated workflow job in a partial checkout' HEAD^ HEAD)
+
+replace .github/workflows/release-ordered.yaml dev.legion.omp-version= dev.legion.omp-version-test=
+commit 'change a worker image label'
+expect true 'the worker recipe changes the image config' HEAD^ HEAD
+
+replace bazel/images/worker_notice_sources.bzl 3fd592a70bd1c1a83efd3f9191945e57243f26b34a241fe8d4182b5c04258a1b 7fd592a70bd1c1a83efd3f9191945e57243f26b34a241fe8d4182b5c04258a1b
+commit 'change the source checksum for the bundled notices'
+expect true 'changed worker notice source outside the Docker context' HEAD^ HEAD
+
+replace bazel/images/images.MODULE.bazel dockerfile\ =\ \"//packages/daemon:docker/worker.Dockerfile\" dockerfile\ =\ \"//packages/daemon:docker/worker-trial.Dockerfile\"
+commit 'change the worker notice source definition'
+expect true 'changed notice repository input' HEAD^ HEAD
+
+write MODULE.bazel.lock '{"fixture":"cached testing dependency"}'
+commit 'change shared Bazel test metadata'
+expect false 'unrelated Bazel setup state' HEAD^ HEAD
 
 cat >> "$dockerfile" <<'DOCKERFILE'
 COPY fixture/new-copy.txt /tmp/

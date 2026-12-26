@@ -27,6 +27,7 @@ case "$1 $2" in
   'api repos/example/project/git/refs')
     case $STATE in
       reserve-missing) tag=legion-v1.2.3 ;;
+      reserve-plugin) tag=pi-envoy-v1.2.3 ;;
       missing) tag=widget-v1.2.3 ;;
       provider-missing) tag=$PROVIDER ;;
       tag-race) echo 'gh: Reference already exists (HTTP 422)' >&2; exit 1 ;;
@@ -190,6 +191,10 @@ for state in reserve-missing reserve-same reserve-other; do
       [ ! -s "$work/calls" ] ;;
   esac
 done
+state=reserve-plugin
+: > "$work/calls"
+run release-create.sh --reserve pi-envoy-v1.2.3
+grep -Fx "api repos/example/project/git/refs --method POST -f ref=refs/tags/pi-envoy-v1.2.3 -f sha=$sha" "$work/calls"
 echo 'PASS: image version reservation creates only a missing Git tag and never moves it'
 printf '%s\n' 'PASS: publishing uses standard commands and only adds missing provider assets'
 
@@ -200,6 +205,7 @@ import hashlib
 import subprocess
 import json
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -304,11 +310,11 @@ def combined_publication():
     assert "worker_publish" not in jobs, "npm and the worker still wait on separate runners"
     publish = jobs["publish"]
     assert publish["uses"] == "./.github/workflows/worker-image.yaml"
-    assert set(publish["needs"]) == {
-        "source", "worker_image", "legion_build", "pi_envoy_build", "pi_legion_build", "claude_envoy_build",
-    }
     assert "!cancelled()" in publish["if"], "a failed build must not skip unrelated npm publications"
-    worker = yaml.safe_load((workflows / "worker-image.yaml").read_text())["jobs"]["publish"]
+    workflow = (workflows / "worker-image.yaml").read_text()
+    reads = set(re.findall(r"fromJSON\(inputs\.builds\)\.([a-z_]+)\.", workflow))
+    assert reads and reads <= set(publish["needs"]), reads
+    worker = yaml.safe_load(workflow)["jobs"]["publish"]
     assert worker["environment"]["name"] == "release"
     steps = worker["steps"]
     by_id = {step["id"]: step for step in steps if "id" in step}
@@ -323,6 +329,33 @@ def combined_publication():
         else:
             assert f"steps.{package}.outcome == 'success'" in claude_release["if"]
     worker_condition = by_id["worker_pair"]["if"]
+    root = work / "npm-fence"
+    scripts = root / ".github/scripts"
+    scripts.mkdir(parents=True)
+    journal = root / "writes"
+    for name, body in (
+        ("release-create.sh", '#!/bin/bash\nprintf "git %s\\n" "$*" >> "$WRITES"\n[[ $1 != --reserve || $RESERVE != refused ]]\n'),
+        ("release-publish-npm.sh", '#!/bin/bash\nprintf "npm %s\\n" "$*" >> "$WRITES"\n'),
+    ):
+        script = scripts / name
+        script.write_text(body)
+        script.chmod(0o755)
+    env = dict(os.environ, GITHUB_WORKSPACE=str(root), RUNNER_TEMP=str(root),
+               WRITES=str(journal), PI_ENVOY="1.2.3", PI_LEGION="1.2.3", CLAUDE="1.2.3")
+    for package in ("pi_envoy", "pi_legion", "claude_reservation"):
+        step = by_id[package]["run"]
+        journal.write_text("")
+        blocked = subprocess.run(["bash", "-e", "-c", step], env=env | {"RESERVE": "refused"})
+        assert blocked.returncode and "npm " not in journal.read_text(), (package, journal.read_text())
+        journal.write_text("")
+        subprocess.run(["bash", "-e", "-c", step], env=env | {"RESERVE": "accepted"}, check=True)
+        writes = journal.read_text().splitlines()
+        assert writes[0].startswith("git --reserve "), (package, writes)
+        if package.startswith("pi_"):
+            assert writes[1].startswith("npm "), (package, writes)
+        else:
+            for bundled in ("claude", "codex"):
+                assert "steps.claude_reservation.outcome == 'success'" in by_id[bundled]["if"]
     assert "steps.claude_names.outcome == 'success'" in worker_condition
     assert all(f"steps.{step}." not in worker_condition for step in ("claude", "codex", "claude_release"))
     for name in ("pi_envoy", "pi_legion"):
@@ -461,7 +494,7 @@ esac
 
 def writer_archive():
     """Each Listener arch builds merge-bot-check, and the legion-envoy release publishes and checksums its archive."""
-    job = yaml.safe_load((workflows / "release-ordered.yaml").read_text())["jobs"]["envoy_image_build"]
+    job = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]["envoy_image_build"]
     rows = job["strategy"]["matrix"]["include"]
     arches = sorted(row["arch"] for row in rows)
     assert arches == ["amd64", "arm64"], arches

@@ -28,7 +28,7 @@ reserve_tag() {
 
 if $reserve; then
   [ "$#" -eq 1 ]
-  [[ $tag =~ ^legion(-envoy)?-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  [[ $tag =~ ^(legion(-envoy)?|pi-envoy|pi-legion|claude-envoy)-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
   reserve_tag
   exit 0
 fi

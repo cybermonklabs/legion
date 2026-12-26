@@ -12,17 +12,19 @@ git fetch --quiet --tags origin refs/heads/main
 main=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
 git merge-base --is-ancestor "$GITHUB_SHA" "$main"
 
+prefix=${1:?release tag prefix}
+[[ $prefix =~ ^[a-z][a-z-]*-v$ ]]
+
 number='(0|[1-9][0-9]*)'
-version="^(legion|pi-envoy|pi-legion|claude-envoy|legion-envoy|envoy-infra)-v$number\\.$number\\.$number$"
+version="^$prefix$number\\.$number\\.$number$"
 tags=$(git for-each-ref --contains="$GITHUB_SHA" --merged="$main" \
-  --format='%(refname:lstrip=2)' refs/tags)
+  --format='%(refname:lstrip=2)' "refs/tags/$prefix*")
 while IFS= read -r tag; do
   [[ $tag =~ $version ]] || continue
   source=$(git rev-parse --verify "refs/tags/$tag^{commit}")
-  if [ "$source" != "$GITHUB_SHA" ]; then
-    printf 'Release source %s has been superseded by %s at %s.\n' "$GITHUB_SHA" "$tag" "$source" >&2
-    printf 'current=false\n'
-    exit 0
-  fi
+  [ "$source" != "$GITHUB_SHA" ] || continue
+  printf 'Release source %s has been superseded by %s at %s.\n' "$GITHUB_SHA" "$tag" "$source" >&2
+  printf 'current=false\n'
+  exit 0
 done <<< "$tags"
 printf 'current=true\n'

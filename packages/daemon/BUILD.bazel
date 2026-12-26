@@ -140,6 +140,7 @@ exports_files(
         "docker/worker.Dockerfile",
     ],
     visibility = [
+        "//:__pkg__",
         "//bazel/go:__pkg__",
         "//bazel/images:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",

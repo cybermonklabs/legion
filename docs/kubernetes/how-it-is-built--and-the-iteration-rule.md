@@ -1,10 +1,10 @@
 # How it is built — and the iteration rule
 
 `release.yaml` starts on pushes to `main`.
-It prepares the worker's version-independent layers in BuildKit before the release queue.
-Preparation can overlap across commits, and the queued build can run if preparation fails.
+It prepares the worker's version-independent layers in BuildKit before the worker release queue.
+Listener and NATS images build independently of that preparation, and the worker can build if preparation fails.
 The publishable build exports an image archive without registry credentials.
-Both worker build workflows stage third-party notice sources from Bazel's repository cache.
+The publishable worker build stages third-party notice sources from Bazel's repository cache.
 When a bundled tool changes its notice bytes, update the source digest in `bazel/images/worker_notice_sources.bzl`.
 The protected job in `worker-image.yaml` runs after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
 For a new worker image, it verifies the local archive's digest and attests that digest before tagging.
@@ -49,8 +49,8 @@ inside the namespace it runs as root, so it does not prove a launch as the built
 Pin deployments only to an attested digest from `main`.
 Read a failed build's log before you retry it.
 Retry only the newest push-triggered production release with `gh run rerun <run-id> --failed`.
-`release-ordered.yaml` serializes version assignment and publication.
-After acquiring the queue slot, it rejects sources outside `main` and sources older than a reserved release tag.
+`release-ordered.yaml` keeps a separate queue for version assignment, versioned artifacts and publication for each release family.
+After acquiring its queue slot, a release rejects sources outside `main` and sources older than a reserved tag in its own family.
 Each planner compares inputs with the last published release, so an admitted run includes changes from skipped or cancelled predecessors.
 
 The build has no prerequisites outside this repository.

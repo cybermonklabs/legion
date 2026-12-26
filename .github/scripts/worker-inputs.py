@@ -1,4 +1,5 @@
 import argparse
+import ast
 import json
 import os
 import posixpath
@@ -10,25 +11,29 @@ import sys
 DOCKERFILE = "packages/daemon/docker/worker.Dockerfile"
 IGNORE_FILES = (f"{DOCKERFILE}.dockerignore", ".dockerignore")
 OTHER_INPUTS = {
-    ".bazelrc",
     ".bazelversion",
-    ".github/actions/setup-bazel/",
     ".github/actions/worker-notice-sources/",
-    ".github/ci-tools.yaml",
-    ".github/scripts/ci-tools.sh",
-    ".github/workflows/release.yaml",
-    ".github/workflows/release-ordered.yaml",
     "packages/pi-envoy/.changes/unreleased/",
     "packages/pi-envoy/.changie.yaml",
     "packages/pi-legion/.changes/unreleased/",
     "packages/pi-legion/.changie.yaml",
-    "MODULE.bazel",
-    "MODULE.bazel.lock",
     "bazel/bun/repositories.bzl",
-    "bazel/images/BUILD.bazel",
-    "bazel/images/images.MODULE.bazel",
     "bazel/images/worker_notice_sources.bzl",
     "scripts/daemon-contract-order.sh",
+}
+WORKER_WORKFLOW_SECTIONS = {
+    ".github/workflows/release.yaml": {
+        "jobs": ("prepare_worker",),
+    },
+    ".github/workflows/release-ordered.yaml": {
+        "jobs": ("plan_legion", "worker_image"),
+        "env": ("LEGION_VERSION_ARGS", "PI_ENVOY_VERSION_ARGS", "PI_LEGION_VERSION_ARGS"),
+    },
+}
+NOTICE_RULES = {
+    "MODULE.bazel": "codegraph_cli_deps",
+    "bazel/images/BUILD.bazel": "worker_notice_sources",
+    "bazel/images/images.MODULE.bazel": "worker_notice_sources",
 }
 NON_CONTEXT_INSTRUCTIONS = {
     "ARG", "CMD", "ENTRYPOINT", "ENV", "EXPOSE", "HEALTHCHECK", "LABEL",
@@ -38,10 +43,10 @@ PATH = re.compile(r"[\w./*-]+", re.ASCII)
 HEREDOC = re.compile(r"[^<]*[ \t]<<(?P<quote>['\"]?)(?P<end>[a-zA-Z_][a-zA-Z0-9_]*)(?P=quote)")
 
 
-def git(*args):
+def git(*args, lazy_fetch=False):
     result = subprocess.run(
         ["git", "--no-replace-objects", *args],
-        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "0" if lazy_fetch else "1"},
         capture_output=True,
     )
     if result.returncode:
@@ -65,7 +70,7 @@ def read_blob(entries, path):
     mode, oid = entries[path]
     if mode not in {"100644", "100755"}:
         raise ValueError(f"{path} is not a regular file")
-    return git("cat-file", "blob", oid).decode("utf-8-sig")
+    return git("cat-file", "blob", oid, lazy_fetch=True).decode("utf-8-sig")
 
 
 def instructions(text):
@@ -237,6 +242,63 @@ def external_input(path):
         or any(f"{prefix}/" in OTHER_INPUTS for prefix in path_prefixes(path))
     )
 
+def sections(text, indent):
+    pattern = rf"^{' ' * indent}([A-Za-z0-9_-]+):(?=\s|$)"
+    matches = list(re.finditer(pattern, text, re.MULTILINE))
+    blocks = {}
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        name = match[1]
+        if name in blocks:
+            raise ValueError(f"duplicate workflow key {name!r}")
+        blocks[name] = text[match.start():end].rstrip()
+    return blocks
+
+
+def workflow_inputs(text, groups):
+    root = sections(text, 0)
+    blocks = []
+    for group, keys in groups.items():
+        if root[group].splitlines()[0] != f"{group}:":
+            raise ValueError(f"unsupported workflow block {group!r}")
+        children = sections(root[group], 2)
+        blocks.extend(children[key] for key in keys)
+    body = "\n".join(blocks)
+    anchors = set(re.findall(r"(?m)(?::|^ +-) +&([A-Za-z0-9_-]+)\b", body))
+    aliases = set(re.findall(r"(?m)(?::|^ +-) +\*([A-Za-z0-9_-]+)\b", body))
+    if aliases - anchors:
+        raise ValueError("worker recipe refers to an anchor outside its build blocks")
+    return body
+
+
+def notice_inputs(text, name):
+    matches = []
+    for statement in ast.parse(text).body:
+        if isinstance(statement, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == name for target in statement.targets
+        ):
+            matches.append(statement)
+        elif isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call) and any(
+            keyword.arg == "name" and isinstance(keyword.value, ast.Constant) and keyword.value.value == name
+            for keyword in statement.value.keywords
+        ):
+            matches.append(statement)
+    if not matches:
+        raise ValueError(f"could not find notice declaration {name!r}")
+    return [ast.dump(statement) for statement in matches]
+
+
+def configuration_changed(path, base, head):
+    if path not in base or path not in head:
+        return True
+    before = read_blob(base, path)
+    after = read_blob(head, path)
+    if path in WORKER_WORKFLOW_SECTIONS:
+        groups = WORKER_WORKFLOW_SECTIONS[path]
+        return workflow_inputs(before, groups) != workflow_inputs(after, groups)
+    name = NOTICE_RULES[path]
+    return notice_inputs(before, name) != notice_inputs(after, name)
+
 
 def changed(base_ref, head_ref):
     base, head = tree(base_ref), tree(head_ref)
@@ -254,6 +316,10 @@ def changed(base_ref, head_ref):
             continue
         if path == DOCKERFILE or path in IGNORE_FILES or external_input(path):
             return True
+        if path in WORKER_WORKFLOW_SECTIONS or path in NOTICE_RULES:
+            if configuration_changed(path, base, head):
+                return True
+            continue
         if (from_context(path) or source_prefixes.fullmatch(path)) and included(path, rules):
             return True
 
@@ -275,7 +341,7 @@ def main():
     except KeyError as exc:
         print(f"worker-inputs: missing build input {exc}", file=sys.stderr)
         return 1
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, SyntaxError) as exc:
         print(f"worker-inputs: {exc}", file=sys.stderr)
         return 1
     print(f"changed={'true' if result else 'false'}")

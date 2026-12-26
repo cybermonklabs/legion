@@ -86,6 +86,20 @@ while IFS= read -r -d '' path; do
   git show "HEAD:$path" > "$work/.changes/unreleased/${path##*/}"
 done < "$work/fragments"
 
+if $worker_inputs && [ ! -s "$work/fragments" ]; then
+  changed=changed=true
+  if [ -n "$base" ]; then
+    changed=$(python3 "$root/worker-inputs.py" "$base" HEAD) || changed=changed=true
+  fi
+  case "$changed" in
+    changed=false)
+      printf 'skip=true\nversion=\nprevious=%s\nnotes=false\n' "$previous"
+      exit 0 ;;
+    changed=true) ;;
+    *) printf 'Unknown worker input comparison result: %s\n' "$changed" >&2; exit 1 ;;
+  esac
+fi
+
 version=''
 if [ -s "$work/fragments" ] || [ "$#" -gt 0 ]; then
   if [ -s "$work/fragments" ]; then
@@ -103,15 +117,7 @@ if [ -s "$work/fragments" ] || [ "$#" -gt 0 ]; then
   fi
 fi
 if $worker_inputs && [ -z "$version" ]; then
-  changed=changed=true
-  if [ -n "$base" ]; then
-    changed=$(python3 "$root/worker-inputs.py" "$base" HEAD) || changed=changed=true
-  fi
-  case "$changed" in
-    changed=false) ;;
-    changed=true) version=${previous%.*}.$((${previous##*.} + 1)) ;;
-    *) printf 'Unknown worker input comparison result: %s\n' "$changed" >&2; exit 1 ;;
-  esac
+  version=${previous%.*}.$((${previous##*.} + 1))
 fi
 if [ -z "$version" ]; then
   printf 'skip=true\nversion=\nprevious=%s\nnotes=false\n' "$previous"

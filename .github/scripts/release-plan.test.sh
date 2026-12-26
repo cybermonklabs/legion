@@ -119,6 +119,13 @@ git commit -qm 'docs: update notes'
 result=$(worker_plan)
 grep -qx 'skip=true' <<< "$result"
 
+printf 'package test\n' > widget/widget_test.go
+git add widget/widget_test.go
+git commit -qm 'fix: correct the daemon test fixture'
+result=$(worker_plan)
+grep -qx 'skip=true' <<< "$result"
+echo 'PASS: an excluded daemon test does not release the worker, even in a fix commit'
+
 printf 'changed tool\n' > worker/tool
 git add worker/tool
 git commit -qm 'chore: install a different worker tool'
@@ -133,15 +140,31 @@ grep -qx 'previous=2.0.0' <<< "$result"
 git remote add origin "$work/repo"
 newer=$(git rev-parse main)
 source_is_current() {
-  GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_SHA="$1" \
-    bash "$root/release-current-source.sh"
+  env GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_SHA="$1" \
+    bash "$root/release-current-source.sh" legion-v
 }
 test "$(source_is_current "$tool_source")" = current=true
 test "$(source_is_current "$newer")" = current=true
 
+git tag legion-envoy-v7.0.1
+printf '%s\n' 'legion-envoy-v7.0.1 public' >> "$work/releases"
+test "$(source_is_current "$tool_source")" = current=true
+
+git tag pi-envoy-v2.0.1
+test "$(source_is_current "$tool_source")" = current=true
+test "$(GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_SHA="$tool_source" \
+  bash "$root/release-current-source.sh" pi-envoy-v)" = current=false
+echo 'PASS: a newer npm reservation fences its own package and leaves the worker eligible'
+
 git tag legion-v2.0.1
-printf '%s\n' 'legion-v2.0.0 public' 'legion-v2.0.1 public' > "$work/releases"
+test "$(source_is_current "$tool_source")" = current=false
+test "$(source_is_current "$newer")" = current=true
 git switch --detach --quiet "$tool_source"
+result=$(worker_plan)
+grep -qx 'version=2.0.2' <<< "$result"
+grep -qx 'previous=2.0.0' <<< "$result"
+echo 'PASS: a newer reservation fences older publication without counting as shipped inputs'
+printf '%s\n' 'legion-v2.0.0 public' 'legion-v2.0.1 public' > "$work/releases"
 result=$(worker_plan)
 grep -qx 'skip=true' <<< "$result"
 grep -qx 'previous=2.0.1' <<< "$result"

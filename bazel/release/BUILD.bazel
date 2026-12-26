@@ -6,7 +6,7 @@ tool_harness_test(
     name = "release_nats_hub_archive_test",
     size = "small",
     src = "release_nats_hub_archive_test.py",
-    data = ["//:.github/workflows/release-ordered.yaml"],
+    data = ["//:.github/workflows/release.yaml"],
     tools = [
         "jq",
         "pyyaml",

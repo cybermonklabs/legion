@@ -423,6 +423,10 @@ tool_harness_test(
     data = [
         ".dockerignore",
         ".github/scripts/worker-inputs.py",
+        ".github/workflows/release-ordered.yaml",
+        ".github/workflows/release.yaml",
+        "//bazel/images:images.MODULE.bazel",
+        "//bazel/images:worker_notice_sources.bzl",
         "//packages/daemon:docker/worker.Dockerfile",
     ],
     tags = ["block-network"],
@@ -440,6 +444,7 @@ tool_harness_test(
         ".github/scripts/release-create.sh",
         ".github/scripts/release-publish-npm.sh",
         ".github/scripts/release-push.sh",
+        ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/release-ordered.yaml",
