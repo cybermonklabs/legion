@@ -437,6 +437,26 @@ jobs:
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi
 
+      - name: Report the test keys of cistore_test
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          target=//packages/envoy/internal/cistore:cistore_test
+          if ! grep -qE "\"id\":\{\"testResult\":\{\"label\":\"$target(_shard_[0-9]+)?\"" "$BEP_DIR/bep.json" 2>/dev/null; then
+            echo "$target did not run in this job, so it has no test keys to report." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          query="$RUNNER_TEMP/testkeys-query.json"
+          bazel --noblock_for_lock query "kind('go_library|go_test', deps($target))" --output=streamed_jsonproto > "$query"
+          store="$RUNNER_TEMP/testkeys-store"
+          if [[ -f "$RUNNER_TEMP/bazel-remote.pid" ]]; then
+            store=http://127.0.0.1:9093
+          fi
+          bazel --noblock_for_lock run --config=ci //tools/testkeys -- ci -target "$target" -bep "$BEP_DIR/bep.json" \
+            -reports "$BEP_DIR" -bazel-query "$query" -commit "$TESTED_SHA" -store "$store"
+
       - name: Save Bazel repository cache on main
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
