@@ -23,6 +23,7 @@ func TestAdmissionGrantUsesObservedOrderRatherThanDisplayDates(t *testing.T) {
 		rankedFirst  string
 		uncommitted  bool
 		noRankRoute  bool
+		nullCreated  bool
 		checkNext    bool
 		want         string
 	}{
@@ -31,6 +32,8 @@ func TestAdmissionGrantUsesObservedOrderRatherThanDisplayDates(t *testing.T) {
 		{name: "creation decides without a rank decision", createdFirst: first, movedFirst: first, want: first},
 		{name: "reversing creation reverses the unranked grant", createdFirst: second, movedFirst: first, want: second},
 		{name: "an older Dispatch without a rank route still uses its observed creation order", createdFirst: second, movedFirst: first, noRankRoute: true, want: second},
+		{name: "no rank route with unknown creation times in issue key order", movedFirst: first, noRankRoute: true, nullCreated: true, want: first},
+		{name: "no rank route with unknown creation times ignores reversed movement order", movedFirst: second, noRankRoute: true, nullCreated: true, want: first},
 		{name: "an uncommitted rank cannot override creation", createdFirst: second, movedFirst: first, rankedFirst: first, uncommitted: true, want: second},
 		{name: "a committed rank overrides creation", createdFirst: first, movedFirst: first, rankedFirst: second, want: second},
 		{name: "the projected next recipient is the committed grant recipient", createdFirst: second, movedFirst: second, rankedFirst: first, checkNext: true, want: first},
@@ -48,9 +51,12 @@ func TestAdmissionGrantUsesObservedOrderRatherThanDisplayDates(t *testing.T) {
 				}
 				putIssue(t, pool, issue)
 				seedLifecycle(t, pool, key)
-				created := fixedNow.Add(-3 * time.Hour)
-				if key == tc.createdFirst {
-					created = created.Add(-time.Hour)
+				var created time.Time
+				if !tc.nullCreated {
+					created = fixedNow.Add(-3 * time.Hour)
+					if key == tc.createdFirst {
+						created = created.Add(-time.Hour)
+					}
 				}
 				applyUnsettled(t, pool, "dispatch", "observed-creation-"+key, intake.DispatchIssue{
 					Key: key, CreatedAt: created, Seq: 1, Type: "issue.updated", Status: "in_progress",
@@ -59,6 +65,20 @@ func TestAdmissionGrantUsesObservedOrderRatherThanDisplayDates(t *testing.T) {
 			}
 			var next string
 			inTx(t, pool, func(tx pgx.Tx) {
+				if tc.nullCreated {
+					copies, err := records.DispatchIssuesOf(ctx, tx, keys)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(copies) != len(keys) {
+						t.Fatalf("found %d Dispatch issue copies, want %d", len(copies), len(keys))
+					}
+					for _, copy := range copies {
+						if copy.CreatedAt != nil {
+							t.Fatalf("Dispatch issue %s has creation time %v, want NULL", copy.Key, copy.CreatedAt)
+						}
+					}
+				}
 				for _, key := range keys {
 					moved := fixedNow.Add(-time.Hour)
 					if key == tc.movedFirst {
