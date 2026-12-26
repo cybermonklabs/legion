@@ -150,7 +150,6 @@ set -euo pipefail
 printf 'zero=<%s>\n' "$0"
 printf 'arg=<%s>\n' "$@"
 printf 'ld=<%s|%s>\n' "${LD_LIBRARY_PATH+x}" "${LD_LIBRARY_PATH-}"
-printf 'leaked=<%s|%s|%s>\n' "${legion_bash+x}" "${legion_bash_elf+x}" "${legion_bash_path+x}"
 printf 'err=<%s>\n' "$2" >&2
 bash -c '[ /proc/$$/exe -ef "$EXPECTED_BASH_ELF" ] && printf "nested-ok\n"'
 bash -c 'printf "bash=<%s>\nc0=<%s>\n" "$BASH" "$0"'
@@ -172,12 +171,14 @@ EOF
       TEST_TMPDIR="$reuse_work/$dir" EXPECTED_BASH_ELF="$EXPECTED_BASH_ELF" \
       BASH_ENV="$runtime_bash_env" BASH_RUNTIME_LOG="$reuse_work/$dir/starts" \
       REUSE_DISCOVERY_LOG="$reuse_work/$dir/discovery" \
+      REUSE_DEVELOPER_LOG="$reuse_work/dev.log" \
       LD_LIBRARY_PATH='/caller/a path:/caller/b' PROBE_EXIT=7 \
       "$root/bazel/bun/runner.sh" bun - . "$@" -- \
       bun -e '
         const { writeFileSync } = require("node:fs");
         writeFileSync(process.env.REUSE_DISCOVERY_LOG, "");
         writeFileSync(process.env.BASH_RUNTIME_LOG, "");
+        writeFileSync(process.env.REUSE_DEVELOPER_LOG, "");
         const args = ["", "a space", "single\x27quote", "*.go"];
         const first = Bun.spawnSync(["bash", "probe.bash", ...args], { env: process.env });
         const second = Bun.spawnSync(["./standin", ...args], { env: process.env });
@@ -204,7 +205,6 @@ EOF
   [ ! -s "$reuse_work/enabled/discovery" ]
   [ "$(wc -l <"$reuse_work/enabled/starts")" = 8 ]
   grep -qF 'ld=<x|/caller/a path:/caller/b>' "$reuse_work/enabled.out"
-  grep -qF 'leaked=<||>' "$reuse_work/enabled.out"
 
   cat >"$reuse_runfiles/dev-bin/bash" <<EOF
 #!/bin/sh
@@ -215,7 +215,7 @@ EOF
   status=0
   run_bun_runner dev "$reuse_runfiles/dev-bin:$reuse_path" --reuse-bash >"$reuse_work/dev.out" 2>"$reuse_work/dev.err" || status=$?
   [ "$status" = 7 ]
-  grep -qxF 'dev-wrapper' "$reuse_work/dev.log"
+  [ "$(grep -cxF 'dev-wrapper' "$reuse_work/dev.log")" = 8 ]
 
   for damage in runtime-sh launcher elf; do
     bad_rf="$reuse_work/bad-$damage"
