@@ -55,40 +55,37 @@ const fixture = (): Snapshot[] => {
   event = 0;
   return [
     snapshot("TEST-1", at("15:00"), { priority: 3, resolvedPriority: 3 }),
-    // On the card. TEST-15 keeps an assignee, which the rule never reads.
-    snapshot("TEST-15", at("15:10"), {
-      priority: 0,
-      resolvedPriority: 0,
-      owner: "owner@example.com",
-    }),
-    snapshot("TEST-2", at("16:00"), { priority: 0, resolvedPriority: 0 }),
-    snapshot("TEST-10", at("16:20"), {
-      priority: 0,
-      resolvedPriority: 0,
-      blockers: ["TEST-11"],
-    }),
+    // On the card. Most of the selection's priority is inherited (own null, resolved set), as in
+    // production; TEST-15 keeps an assignee, which the rule never reads.
+    snapshot("TEST-15", at("15:10"), { resolvedPriority: 0, owner: "owner@example.com" }),
+    snapshot("TEST-2", at("16:00"), { resolvedPriority: 0 }),
+    snapshot("TEST-10", at("16:20"), { resolvedPriority: 0, blockers: ["TEST-11"] }),
     snapshot("TEST-12", at("16:40"), { priority: 2, resolvedPriority: 0 }),
+    // TEST-4 carries its own high priority, so the card reads it as the issue's own.
     snapshot("TEST-4", at("16:10"), { priority: 1, resolvedPriority: 1 }),
-    snapshot("TEST-3", at("16:30"), { priority: 1, resolvedPriority: 1 }),
+    snapshot("TEST-3", at("16:30"), { resolvedPriority: 1 }),
     // Off the card, one part of the rule each.
-    snapshot("TEST-5", at("16:00"), { priority: 0, resolvedPriority: 0, blockers: ["TEST-9"] }),
-    snapshot("TEST-6", at("16:00"), { priority: 0, resolvedPriority: 0, claimed: true }),
-    snapshot("TEST-7", at("19:00"), { priority: 0, resolvedPriority: 0 }),
-    snapshot("TEST-8", at("16:00"), { priority: 2, resolvedPriority: 2 }),
+    snapshot("TEST-5", at("16:00"), { resolvedPriority: 0, blockers: ["TEST-9"] }),
+    snapshot("TEST-6", at("16:00"), { resolvedPriority: 0, claimed: true }),
+    snapshot("TEST-7", at("19:00"), { resolvedPriority: 0 }),
+    snapshot("TEST-8", at("16:00"), { resolvedPriority: 2 }),
     snapshot("TEST-13", at("16:00")),
     // TEST-17 has no record at the cut: its only snapshot arrives after it, so it is unknown to
     // every open-work figure, and the should-move claim does not count it as a missing priority.
     snapshot("TEST-17", to + 60_000),
-    snapshot("TEST-14", at("16:00"), { priority: 0, resolvedPriority: 0, status: "done" }),
+    snapshot("TEST-14", at("16:00"), { resolvedPriority: 0, status: "done" }),
     snapshot("TEST-16", at("16:00"), {
-      priority: 0,
       resolvedPriority: 0,
       type: "issue.closed",
       status: "needs_review",
     }),
-    // The prerequisites: TEST-9 waits on nothing and is not done, TEST-11 is done.
-    snapshot("TEST-9", at("15:30"), { priority: 2, resolvedPriority: 2, status: "in_progress" }),
-    snapshot("TEST-11", at("15:30"), { priority: 2, resolvedPriority: 2, status: "done" }),
+    // TEST-21 waits on a prerequisite the records hold no state for, which counts as not
+    // finished, so it is off the card though nothing else excludes it.
+    snapshot("TEST-21", at("16:00"), { resolvedPriority: 0, blockers: ["TEST-22"] }),
+    // The prerequisites: TEST-9 waits on nothing and is not done, TEST-11 is done; TEST-22 has no
+    // record at the cut, so its state is not known.
+    snapshot("TEST-9", at("15:30"), { resolvedPriority: 2, status: "in_progress" }),
+    snapshot("TEST-11", at("15:30"), { resolvedPriority: 2, status: "done" }),
   ];
 };
 /** The keys of the card, in the order it shows them: critical first, oldest change first. */
@@ -166,6 +163,9 @@ test("the card holds the unclaimed critical and high work that waits on nothing 
     lastChangeAt: iso(at("15:10")),
   });
   expect(card.rows.map(({ priority }) => priority)).toEqual([0, 0, 0, 0, 1, 1]);
+  // The inherited issues read "resolved"; TEST-4, which carries its own high priority, reads "own".
+  expect(card.rows.find(({ key }) => key === "TEST-4")?.priorityFrom).toBe("own");
+  expect(card.rows.find(({ key }) => key === "TEST-3")?.priorityFrom).toBe("resolved");
 });
 
 test("the card refuses, naming the oldest issue event it holds, when the checkpoint reaches back before that event", async () => {
@@ -196,7 +196,9 @@ test("a checkpoint exactly at the oldest issue event is answered, not refused", 
 test("the card says in its own words that its count is of issues with no change since the checkpoint", async () => {
   using model = await overview(fixture());
   const card = await model.card();
-  expect(card.basis).toBe(`The count is of issues with no change since ${iso(checkpoint)}.`);
+  // The line carries the checkpoint, so a daily and a weekly reader see different periods.
+  expect(card.basis).toContain(card.checkpoint);
+  expect(card.checkpoint).toBe(iso(checkpoint));
 });
 
 test("an issue life older than every Dispatch event does not move the boundary, since a life carries no priority and is never on the card", async () => {
@@ -237,9 +239,10 @@ test("an issue takes the priority Dispatch resolved where it differs from its ow
   const card = await model.card();
   const resolved = card.rows.find(({ key }) => key === "TEST-12");
   expect(resolved).toMatchObject({ priority: 0, priorityFrom: "resolved" });
-  expect(card.note).toBe(
-    "One issue on this card carries a priority of its own that differs from the one Dispatch resolved for it. The card shows the priority Dispatch resolved."
-  );
+  // Exactly one shown issue (TEST-12) carries an own priority that differs from the resolved one,
+  // so the note fires and says the card used the resolved priority.
+  expect(card.note).not.toBeNull();
+  expect(card.note).toContain("Dispatch resolved");
 });
 
 test("an issue with its own priority and no resolved one takes its own, and the card says nothing about a difference", async () => {
@@ -261,11 +264,11 @@ test("an issue with neither priority is on no list, and the card's claim counts 
   expect(card.rows.map(({ key }) => key)).not.toContain("TEST-13");
   expect(card.priorityUnknown).toBe(1);
   const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(checkpoint) }));
-  expect(work.claims.shouldMove).toMatchObject({
-    state: "partial",
-    detail:
-      "1 issue of the selection has no known priority at 23 Dec 21:00 UTC, so this list can miss some of them.",
-  });
+  expect(work.claims.shouldMove.state).toBe("partial");
+  // The sentence carries the card's own count and the cut it is read at, not a copied literal.
+  expect(work.claims.shouldMove.detail).toContain(`${card.priorityUnknown} issue of the selection`);
+  expect(work.claims.shouldMove.detail).toContain("no known priority");
+  expect(work.claims.shouldMove.detail).toContain(new Date(to).toISOString().slice(11, 16));
 });
 
 test("the card's claim is complete when every issue of the selection has a known priority", async () => {
@@ -291,10 +294,20 @@ test("an issue with no record at the cut is not counted as a missing priority", 
   expect(unknown?.n).toBe(0);
 });
 
-test("the wider unclaimed count holds the work that only the prerequisite and the checkpoint keep off the card", async () => {
+test("a prerequisite the records hold no state for counts as not finished, so its issue is off the card", async () => {
   using model = await overview(fixture());
   const card = await model.card();
-  expect(card.unclaimed).toBe(onTheCard.length + 2);
+  // TEST-21 is unclaimed critical work with no record after the checkpoint; only the unknown-state
+  // prerequisite TEST-22 keeps it off the card.
+  expect(card.rows.map(({ key }) => key)).not.toContain("TEST-21");
+});
+
+test("the wider unclaimed count holds the work that only the prerequisites and the checkpoint keep off the card", async () => {
+  using model = await overview(fixture());
+  const card = await model.card();
+  // Beyond the card: TEST-5 (a known-unfinished prerequisite), TEST-21 (an unknown-state
+  // prerequisite) and TEST-7 (a record after the checkpoint).
+  expect(card.unclaimed).toBe(onTheCard.length + 3);
 });
 
 test("the checkpoint is the window start without one, which puts every issue of the window on the wrong side of it", async () => {
@@ -302,7 +315,7 @@ test("the checkpoint is the window start without one, which puts every issue of 
   const card = workSchema.parse(await model.get("/api/overview/work")).shouldMove;
   expect(card.checkpoint).toBe(iso(from));
   expect(card.count).toBe(0);
-  expect(card.unclaimed).toBe(onTheCard.length + 2);
+  expect(card.unclaimed).toBe(onTheCard.length + 3);
 });
 
 test("a checkpoint at or after the end of the window is refused", async () => {

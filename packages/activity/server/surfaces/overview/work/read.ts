@@ -516,7 +516,7 @@ const shouldMoveCte = `unfinished AS (
   )`;
 const shouldMoveOrder = "ORDER BY priority, lastChangeAt, key";
 const shouldMoveRows = `SELECT key, title, priority, lastChangeAt,
-    iif(resolved IS NULL, 'own', 'resolved') AS priorityFrom
+    iif(own IS NOT NULL AND own = priority, 'own', 'resolved') AS priorityFrom
   FROM card
   WHERE $afterKey IS NULL
     OR (priority, lastChangeAt, key) > ($afterPriority, $afterChangeAt, $afterKey)
