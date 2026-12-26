@@ -80,7 +80,6 @@
 ./packages/envoy/infra/core	tags:natslive
 ./packages/envoy/infra/eventstore	plain
 ./packages/envoy/infra/eventstore	tags:clickhouselive
-./packages/envoy/infra/fanoutcmd	plain
 ./packages/envoy/infra/frontdoor-tailscale/servetest	plain
 ./packages/envoy/infra/gcp	plain
 ./packages/envoy/infra/gcp	tags:natslive
@@ -174,7 +173,6 @@
 ./packages/envoy/internal/dispatch/agentstream	plain
 ./packages/envoy/internal/dispatch/api	plain
 ./packages/envoy/internal/dispatch/api	race
-./packages/envoy/internal/dispatch/api/answertreetest	plain
 ./packages/envoy/internal/dispatch/api/apicode	plain
 ./packages/envoy/internal/dispatch/architecture	plain
 ./packages/envoy/internal/dispatch/architecture/notes	plain
@@ -210,7 +208,6 @@
 ./packages/envoy/internal/dispatch/embed	plain
 ./packages/envoy/internal/dispatch/embedqueue	plain
 ./packages/envoy/internal/dispatch/envoy	plain
-./packages/envoy/internal/dispatch/evals/independent	plain
 ./packages/envoy/internal/dispatch/eventidtest	plain
 ./packages/envoy/internal/dispatch/events	plain
 ./packages/envoy/internal/dispatch/files	plain
@@ -300,7 +297,6 @@
 ./packages/envoy/internal/dispatch/tables	plain
 ./packages/envoy/internal/dispatch/telemetry	plain
 ./packages/envoy/internal/dispatch/telemetry/telemetrytest	plain
-./packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storestate	plain
 ./packages/envoy/internal/dispatch/text	plain
 ./packages/envoy/internal/dispatch/text/mentions	plain
 ./packages/envoy/internal/dispatch/text/nuljson	plain
@@ -316,7 +312,6 @@
 ./packages/envoy/internal/fileowner	plain
 ./packages/envoy/internal/fold	plain
 ./packages/envoy/internal/ghrename	plain
-./packages/envoy/internal/gitblob	plain
 ./packages/envoy/internal/githubappjwt	plain
 ./packages/envoy/internal/githubtest	plain
 ./packages/envoy/internal/googleidentity	plain
@@ -381,7 +376,6 @@
 ./packages/envoy/internal/pgmigrate/gitfs	plain
 ./packages/envoy/internal/principal	plain
 ./packages/envoy/internal/procgroup	plain
-./packages/envoy/internal/prtext	plain
 ./packages/envoy/internal/ratelimit	plain
 ./packages/envoy/internal/redact	plain
 ./packages/envoy/internal/roles	plain
@@ -401,7 +395,6 @@
 ./packages/envoy/internal/testpg/testdb	plain
 ./packages/envoy/internal/testport	plain
 ./packages/envoy/internal/testtmp	plain
-./packages/envoy/internal/testwait	plain
 ./packages/envoy/internal/textcheck	plain
 ./packages/envoy/internal/topology	plain
 ./packages/envoy/internal/verify	plain
@@ -440,6 +433,7 @@
 ./packages/envoy/programfile	plain
 ./packages/envoy/rolegeneration	race
 ./packages/envoy/roleholder	plain
+./packages/envoy/servicerelay	plain
 ./packages/envoy/startgate	plain
 ./packages/envoy/startgate	tags:natslive
 ./packages/envoy/steprecord	plain
@@ -449,4 +443,3 @@
 ./packages/envoy/tlsalert	plain
 ./packages/envoy/tlstimeout	plain
 ./packages/envoy/topology	plain
-./packages/envoy/topology	tags:natslive

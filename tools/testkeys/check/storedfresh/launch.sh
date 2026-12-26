@@ -53,11 +53,15 @@ reference)
 	work=${2:?$usage}
 	shift 2
 	(($#)) || { echo "FATAL: no commit given" >&2; exit 64; }
+	# gen-lists.sh writes one file per commit, named <commit>.labels.tsv, holding the targets that
+	# exist AT that commit. Every one is checked before any Job starts, so a missing list stops the
+	# call rather than leaving one commit's reference silently unmade.
 	for commit in "$@"; do
-		[ -s "$labels/$commit.tsv" ] || { echo "FATAL: no $labels/$commit.tsv" >&2; exit 70; }
+		[ -s "$labels/$commit.labels.tsv" ] ||
+			{ echo "FATAL: no $labels/$commit.labels.tsv" >&2; exit 70; }
 	done
 	for commit in "$@"; do
-		"$here/bazelref.sh" "$commit" "$labels/$commit.tsv" "$work" &
+		"$here/bazelref.sh" "$commit" "$labels/$commit.labels.tsv" "$work" &
 		pids+=($!)
 	done
 	wait_all "${pids[@]}"
