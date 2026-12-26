@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/prtext"
+	"github.com/sjawhar/envoy/prtext"
 )
 
 const noAttributionReason = "no source names an issue of the pull request's repository"
