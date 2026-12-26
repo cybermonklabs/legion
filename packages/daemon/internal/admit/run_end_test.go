@@ -92,7 +92,7 @@ func appliedFactKinds(t *testing.T) []string {
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
 			ReparentRead RestartPhase RetroBoundEnded RetroReport SessionLost
-			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews`,
+			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue GoalCheckDue WaitNews`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
 			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
@@ -374,6 +374,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	for _, kind := range kinds {
 		for _, tc := range moves[kind] {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
 				pool, admission, engine := seedFinishingTree(t)
 				tc.arrange(t, pool, admission, engine)
 				var before, kept, risen record.Issue
@@ -432,6 +433,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		}
 	}
 	t.Run("a way out neither the workflow nor admission knows", func(t *testing.T) {
+		t.Parallel()
 		pool, admission, engine := seedFinishingTree(t)
 		if _, err := applyRankedFact(t, context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
 			t.Fatalf("apply the unknown way out: %v", err)
@@ -468,6 +470,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.DefectReport{}, intake.DefectWithdrawal{},
 		intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},
 		intake.WaitDeclared{}, intake.WaitNews{Issue: planning, ID: "no-such-wait"}, intake.WaitDue{Issue: planning, ID: "no-such-wait"},
+		intake.GoalCheckDue{Issue: planning, Opening: "no-such-goal"},
 	} {
 		if name := factName(fact); name == kind {
 			return fact

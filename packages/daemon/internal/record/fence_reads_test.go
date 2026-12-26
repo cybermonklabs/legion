@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -78,6 +79,13 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record Postgres.AncestorsOf": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.AncestorsOf(ctx, tx, "TEST", []string{"TEST-1"})
+			return err
+		},
+		"record Postgres.WaitEndCauses": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.WaitEndCauses(ctx, tx, "TEST", []Run{{
+				Ref:   StepRef{task: TaskID{issue: "TEST-1", generation: 1, id: "default"}, kind: PlaceStep},
+				Claim: "legion-test-test-1-implementer", Role: "implementer",
+			}})
 			return err
 		},
 		"record Postgres.ArchitectStallsUntold": func(ctx context.Context, tx pgx.Tx) error {
@@ -144,6 +152,11 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, _, err := st.Pause(ctx, store.PauseRequest{Project: "TEST", By: store.PauseActor{Kind: store.PauseByOperator},
 				Reason: "the read fence's test", At: time.Now(),
 				StopRow: func(store.Pause, store.PauseStopClaim) (store.PauseRow, error) { return store.PauseRow{}, nil }})
+			return err
+		},
+		"store Store.ScanConversations": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := st.ScanConversations(ctx, []store.AgentConversation{{Session: "session-1", Project: "TEST", Issue: "TEST-1",
+				Role: "implementer", Token: "legion-test-test-1-implementer", Harness: runtime.BackendOmp, StartedAt: time.Now(), RecordedAt: time.Now()}})
 			return err
 		},
 		"record ReadLineFacts": func(ctx context.Context, tx pgx.Tx) error {
@@ -263,6 +276,7 @@ var silentRefusals = []string{
 	"record Postgres.PutStanding",
 	"record Postgres.PutStandingNotingGatewayClass",
 	"record Postgres.PutSubmittedReview",
+	"record Postgres.PutTaskSteps",
 	"record Postgres.QueueAdmissionBlock",
 	"record Postgres.RecordLiveStartFailure",
 	"record Postgres.RecordOwnWriteAsker",
@@ -280,6 +294,7 @@ var silentRefusals = []string{
 	"record Postgres.StartSubmittedReview",
 	"record Postgres.StopTask",
 	"record Postgres.TakeSignOff",
+	"record Postgres.TaskRan",
 	"record Postgres.WithdrawDefect",
 	"store PodRecords.ArmPodBackstop",
 	"store PodRecords.RecordVolumeNotice",
@@ -334,9 +349,11 @@ var silentEmpty = []string{
 	"record Postgres.Gates",
 	"record Postgres.IssuesByKey",
 	"record Postgres.IssuesOf",
+	"record Postgres.MarkEndedUnmerged",
 	"record Postgres.OpenRuns",
 	"record Postgres.PhaseEntries",
 	"record Postgres.PhasesOf",
+	"record Postgres.PlanVersionsInUse",
 	"record Postgres.PlansOf",
 	"record Postgres.ProjectionPullRequests",
 	"record Postgres.ProjectClaims",
@@ -424,6 +441,52 @@ func methodCalls(pkg string, receiver any) map[string]readCall {
 // state across the project under Exclusive().
 func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	t.Parallel()
+	const lanes = 4
+	var reads [lanes]map[string]bool
+	t.Run("calls", func(t *testing.T) {
+		for lane := range lanes {
+			t.Run(fmt.Sprintf("lane_%d", lane+1), func(t *testing.T) {
+				t.Parallel()
+				st, trace, calls := fenceReadCalls(t)
+				names := slices.Sorted(maps.Keys(calls))
+				reading := map[string]bool{}
+				for i := lane; i < len(names); i += lanes {
+					name := names[i]
+					reading[name] = checkFenceRead(t, st, trace, name, calls[name])
+				}
+				reads[lane] = reading
+			})
+		}
+	})
+	reading := map[string]bool{}
+	for _, results := range reads {
+		for name, fenced := range results {
+			if _, seen := reading[name]; seen {
+				t.Errorf("the sweep called %s in more than one lane", name)
+			}
+			reading[name] = fenced
+		}
+	}
+	count := len(reading)
+	if count < 400 {
+		t.Fatalf("the test called %d functions, fewer than the 400 record's Postgres and store's Store hold: it cannot see the reads", count)
+	}
+	for _, name := range listedFencedReads {
+		if !reading[name] {
+			t.Errorf("the trace saw %s read no tree state across the project under Exclusive(), and the plan names it as such a read: the check cannot see it", name)
+		}
+	}
+	fenced := 0
+	for _, read := range reading {
+		if read {
+			fenced++
+		}
+	}
+	t.Logf("called %d functions; %d of them read tree state across the project", count, fenced)
+}
+
+func fenceReadCalls(t *testing.T) (*store.Store, *sqlcheck.Tracer, map[string]readCall) {
+	t.Helper()
 	trace := &sqlcheck.Tracer{All: true}
 	dsn, err := url.Parse(testpg.Clone(t, "legion_record_test"))
 	if err != nil {
@@ -453,66 +516,59 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 		}
 	}
 	delete(calls, "store Store.BuildClaimIndexes")
-	if len(calls) < 400 {
-		t.Fatalf("the test found %d functions to call, fewer than the 400 record's Postgres and store's Store hold: it cannot see the reads", len(calls))
-	}
+	return st, trace, calls
+}
 
+func checkFenceRead(t *testing.T, st *store.Store, trace *sqlcheck.Tracer, name string, call readCall) bool {
+	t.Helper()
 	trees, exclusive := treelock.ForTrees("A"), treelock.Exclusive()
-	reading := map[string]bool{}
-	for _, name := range slices.Sorted(maps.Keys(calls)) {
-		call := calls[name]
-		mark := trace.Mark()
-		sent, err := readUnder(st, trace, &exclusive, call)
-		if errors.Is(err, treelock.ErrNeedsExclusive) {
-			t.Errorf("%s under Exclusive(): %v, want no refusal", name, err)
+	mark := trace.Mark()
+	sent, err := readUnder(st, trace, &exclusive, call)
+	if errors.Is(err, treelock.ErrNeedsExclusive) {
+		t.Errorf("%s under Exclusive(): %v, want no refusal", name, err)
+	}
+	refuses, empty := slices.Contains(silentRefusals, name), slices.Contains(silentEmpty, name)
+	switch {
+	case (refuses || empty) && sent != 0:
+		t.Errorf("%s sent %d statements under Exclusive(), and the silent tables say it sends none: remove its row", name, sent)
+	case refuses && err == nil:
+		t.Errorf("%s sent no statement and answered no error under Exclusive(): it belongs in silentEmpty, not silentRefusals", name)
+	case empty && err != nil:
+		t.Errorf("%s sent no statement and answered %v under Exclusive(): it belongs in silentRefusals, not silentEmpty", name, err)
+	case !refuses && !empty && sent == 0:
+		t.Errorf("%s sent no statement under Exclusive() (%v), so the test cannot see whether it reads tree state across the project: "+
+			"give it arguments that reach its SQL in argumentCalls, or name it in silentRefusals or silentEmpty", name, err)
+	}
+	var fenced bool
+	for _, read := range trace.Since(mark) {
+		if !read.Taken {
+			continue
 		}
-		refuses, empty := slices.Contains(silentRefusals, name), slices.Contains(silentEmpty, name)
-		switch {
-		case (refuses || empty) && sent != 0:
-			t.Errorf("%s sent %d statements under Exclusive(), and the silent tables say it sends none: remove its row", name, sent)
-		case refuses && err == nil:
-			t.Errorf("%s sent no statement and answered no error under Exclusive(): it belongs in silentEmpty, not silentRefusals", name)
-		case empty && err != nil:
-			t.Errorf("%s sent no statement and answered %v under Exclusive(): it belongs in silentRefusals, not silentEmpty", name, err)
-		case !refuses && !empty && sent == 0:
-			t.Errorf("%s sent no statement under Exclusive() (%v), so the test cannot see whether it reads tree state across the project: "+
-				"give it arguments that reach its SQL in argumentCalls, or name it in silentRefusals or silentEmpty", name, err)
+		if read.Err != nil {
+			t.Errorf("%s under Exclusive() sent a statement the trace cannot class: %s", name, read)
+			continue
 		}
-		for _, read := range trace.Since(mark) {
-			if !read.Taken {
-				continue
-			}
-			if read.Err != nil {
-				t.Errorf("%s under Exclusive() sent a statement the trace cannot class: %s", name, read)
-				continue
-			}
-			reading[name] = true
-		}
-		mark = trace.Mark()
-		_, err = readUnder(st, trace, &trees, call)
-		for _, read := range trace.Since(mark) {
-			if read.Refused {
-				t.Errorf("%s under ForTrees(A) sent a read of tree state across the project, or one the trace cannot class: %s. "+
-					"Its first statement must be `if err := treelock.ProjectRead(ctx); err != nil { return …, err }`", name, read)
-			}
-		}
-		if reading[name] && !errors.Is(err, treelock.ErrNeedsExclusive) {
-			t.Errorf("%s reads tree state across the project, and under ForTrees(A) answers %v, want %v", name, err, treelock.ErrNeedsExclusive)
-		}
-		if sent == 0 && errors.Is(err, treelock.ErrNeedsExclusive) {
-			t.Errorf("%s holds the read fence's guard (it answers %v under ForTrees(A)) and sent no statement under Exclusive(), so the test "+
-				"cannot see the read it guards: give it arguments that reach its SQL in argumentCalls", name, err)
-		}
-		if _, err := readUnder(st, trace, nil, call); errors.Is(err, treelock.ErrNeedsExclusive) {
-			t.Errorf("%s with nothing taken: %v, want no refusal", name, err)
+		fenced = true
+	}
+	mark = trace.Mark()
+	_, err = readUnder(st, trace, &trees, call)
+	for _, read := range trace.Since(mark) {
+		if read.Refused {
+			t.Errorf("%s under ForTrees(A) sent a read of tree state across the project, or one the trace cannot class: %s. "+
+				"Its first statement must be `if err := treelock.ProjectRead(ctx); err != nil { return …, err }`", name, read)
 		}
 	}
-	for _, name := range listedFencedReads {
-		if !reading[name] {
-			t.Errorf("the trace saw %s read no tree state across the project under Exclusive(), and the plan names it as such a read: the check cannot see it", name)
-		}
+	if fenced && !errors.Is(err, treelock.ErrNeedsExclusive) {
+		t.Errorf("%s reads tree state across the project, and under ForTrees(A) answers %v, want %v", name, err, treelock.ErrNeedsExclusive)
 	}
-	t.Logf("called %d functions; %d of them read tree state across the project", len(calls), len(reading))
+	if sent == 0 && errors.Is(err, treelock.ErrNeedsExclusive) {
+		t.Errorf("%s holds the read fence's guard (it answers %v under ForTrees(A)) and sent no statement under Exclusive(), so the test "+
+			"cannot see the read it guards: give it arguments that reach its SQL in argumentCalls", name, err)
+	}
+	if _, err := readUnder(st, trace, nil, call); errors.Is(err, treelock.ErrNeedsExclusive) {
+		t.Errorf("%s with nothing taken: %v, want no refusal", name, err)
+	}
+	return fenced
 }
 
 func readUnder(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, read readCall) (sent int, err error) {
