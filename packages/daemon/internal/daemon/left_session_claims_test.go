@@ -24,12 +24,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -294,7 +292,6 @@ type leftRig struct {
 	st        *store.Store
 	engine    *workflow.Engine
 	admission *admit.Admission
-	work      *workflowRuntime
 	sup       *supervisor
 	rt        *fake.Runtime
 	specs     *leftSpecs
@@ -312,30 +309,14 @@ type leftRig struct {
 
 func newLeftRig(t *testing.T) *leftRig {
 	t.Helper()
-	return newLeftRigWithIdleRelease(t, 0)
-}
-
-func newLeftRigWithIdleRelease(t *testing.T, idlePeriod time.Duration) *leftRig {
-	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	clock := &leftClock{}
-	st := outboxTreeStore(t, pool, leftRoot)
-	cfg := workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}
-	if idlePeriod > 0 {
-		var err error
-		cfg.Pods, err = st.PodRecordsOf(cfg.Project)
-		if err != nil {
-			t.Fatalf("open pod records: %v", err)
-		}
-	}
-	engine := workflow.New(records, cfg, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 4, "LEGION", quietLogger())
 	handlers := []intake.Handler{engine, admission}
-	if idlePeriod > 0 {
-		handlers = append(handlers, workflow.WaitReconciler{Engine: engine})
-	}
+	st := outboxTreeStore(t, pool, leftRoot)
 	st.PublishRoleHolders(nil)
 	st.ReleaseLeftSessionClaims(func(string) {})
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -343,14 +324,14 @@ func newLeftRigWithIdleRelease(t *testing.T, idlePeriod time.Duration) *leftRig 
 	sup.store = st
 	sup.deps.Store = keptClaimStore{Store: st}
 	sup.deps.Specs = specs
-	w := &workflowRuntime{pool: pool, records: records, engine: engine, handlers: handlers, log: quietLogger()}
+	w := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
 	sup.deps.StepStands = w.stepStands
 	sup.deps.RootHears = w.rootHears
 	sup.deps.RootTask = w.rootTask
 	sup.OnDurableState(w.claimDurableState)
 	logs := &logtest.Buffer{}
 	client := newLeftDispatch(t)
-	r := &leftRig{t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, work: w, admission: admission, sup: sup, rt: rt,
+	r := &leftRig{t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
 		specs: specs, clock: clock, dispatch: client, logs: logs, seq: 10,
 		ran: map[string]int64{}, suspended: map[int64]bool{}, conns: map[claim.Token]*leftConn{}}
 	client.running = r.runningRelease
@@ -361,7 +342,7 @@ func newLeftRigWithIdleRelease(t *testing.T, idlePeriod time.Duration) *leftRig 
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: workspaceDir, Bookmark: "legion/" + leftRoot}, nil
 		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
-	options := api.Options{
+	r.api = api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: sup, BootTokens: api.NewBootTokens(st), Project: "legion", DispatchProject: "LEGION",
 		OperatorToken: leftOperatorToken, Controller: st, Trees: st, Releaser: rt, Pool: pool, Record: records,
 		Handlers: handlers, Log: quietLogger(),
@@ -370,21 +351,7 @@ func newLeftRigWithIdleRelease(t *testing.T, idlePeriod time.Duration) *leftRig 
 			deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 			reports:    func() map[claim.Token]capabilities.Report { return nil }},
 		StateTransactions: pool,
-	}
-	if idlePeriod > 0 {
-		rt := &releaseRuntime{Runtime: rt, image: runtime.PodImageConfigured}
-		sup.deps.Runtime = rt
-		sup.deps.WaitHolds, sup.deps.WaitTaskCurrent = w.waitHolds, w.waitTaskCurrent
-		w.projectID, w.dispatchProject, w.now = "legion", cfg.Project, clock.Now
-		w.idleStore, w.idleRuntime, w.idlePeriod, w.outbox = st, rt, idlePeriod, r.runner
-		st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
-			return record.FillIdleClaims(ctx, records, tx, issue, generation, standing, claims)
-		})
-		r.runner.backstop, r.runner.idleReleases = time.Hour, true
-		options.Now = clock.Now
-		options.Grants, options.Completions = credential.New(clock.Now), completionRunner(pool, engine)
-	}
-	r.api = api.NewServer("127.0.0.1", 8437, options).Handler
+	}).Handler
 	return r
 }
 
@@ -598,7 +565,7 @@ func (r *leftRig) runStarts(issue string, role claim.Role) {
 func (r *leftRig) runSuspends(issue string) {
 	r.t.Helper()
 	for _, row := range r.outboxRows(`select id, kind, issue, payload from outbox
-		where issue = $1 and kind = 'supervise' and payload->>'op' = 'suspend' order by id`, issue) {
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session' order by id`, issue) {
 		if r.suspended[row.ID] {
 			continue
 		}
@@ -1327,9 +1294,9 @@ var leftPaths = []leftPath{
 	{"startFresh, for a session no store holds any more (SessionLossGone)", func(r *leftRig) (claim.Token, string) {
 		token := r.implementing("ses-gone")
 		r.dispatch.takes(leftRoot, "ses-gone")
-		r.operator(token, "suspend", nil, http.StatusOK, http.StatusAccepted)
+		r.must(token, supervise.RequestEnd{Claim: token})
 		r.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume ses-gone: %w", runtime.ErrSessionFileMissing)})
-		r.operator(token, "resume", nil, http.StatusOK, http.StatusAccepted)
+		r.must(token, supervise.RequestSpawn{Claim: token, Exempt: true})
 		return token, "ses-gone"
 	}},
 	{"startFresh, for a session the pod's launcher could not look up by its id (SessionLossNotResumedByID)", func(r *leftRig) (claim.Token, string) {
@@ -1378,15 +1345,8 @@ var leftPaths = []leftPath{
 		token := r.implementing("ses-asked")
 		r.dispatch.takes(leftRoot, "ses-asked")
 		r.operator(token, "stop", nil, http.StatusOK)
-		r.must(token, supervise.RequestAskedRetry{Claim: token, FreshSession: true, By: supervise.SuspendedByOperator})
+		r.must(token, supervise.RequestAskedRetry{Claim: token, FreshSession: true, By: supervise.AskedByOperator})
 		return token, "ses-asked"
-	}},
-	{"the table's forgetSession, from the operator's legion claims forget-session", func(r *leftRig) (claim.Token, string) {
-		token := r.implementing("ses-forgotten")
-		r.dispatch.takes(leftRoot, "ses-forgotten")
-		r.operator(token, "stop", nil, http.StatusOK)
-		r.operator(token, "forget-session", api.ForgetSessionRequest{Session: "ses-forgotten"}, http.StatusOK)
-		return token, "ses-forgotten"
 	}},
 	{"the table's forgetSession, from the operator's legion claims retry --fresh-session", func(r *leftRig) (claim.Token, string) {
 		token := r.implementing("ses-retried")

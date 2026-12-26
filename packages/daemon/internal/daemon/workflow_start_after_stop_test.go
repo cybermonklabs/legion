@@ -113,7 +113,6 @@ func startedAgainDaemonWithEvents(t *testing.T) (*store.Pool, config.Config, ove
 	cfg.ProductionCheckBound = 336 * time.Hour
 	o.githubAPI = startedAgainGitHub(t)
 	o.catchUpRetry = time.Millisecond
-	o.outboxSweep = time.Second
 	return pool, cfg, o, rt, events
 }
 
@@ -215,7 +214,7 @@ func startedAgain(t *testing.T, cfg config.Config, rt *fake.Runtime, kept superv
 	}
 	resumes := resumesOf(rt, token)
 	if len(resumes) != before+1 {
-		t.Fatalf("after %s %s was launched %d times of which %d were resumes, want its launch a resume: a retired claim is relaunched on the session it kept",
+		t.Fatalf("after %s %s was launched %d times of which %d were resumes, want its launch a resume: a stopped claim is relaunched on the session it kept",
 			start, token, before+1, len(resumes))
 	}
 	resume := resumes[before]
@@ -385,7 +384,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 						t.Fatalf("after the stop %s still holds %+v, want a confirmed task backed by Ran retired at the stop", tester, stoppedPending)
 					}
 				} else if stoppedPending == nil || !stoppedPending.ConfirmedAt.IsZero() || stoppedPending.Phase != phase.Testing {
-					t.Fatalf("after the stop %s holds %+v, want the doubtful testing task kept unconfirmed on the retired claim", tester, stoppedPending)
+					t.Fatalf("after the stop %s holds %+v, want the doubtful testing task kept unconfirmed on the stopped claim", tester, stoppedPending)
 				}
 
 				mergingPhase(t, pool, root)

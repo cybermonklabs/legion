@@ -332,7 +332,7 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, BootTokens: tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: st,
 		Log:  slog.New(slog.NewTextHandler(serverLog, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ReleaseRecords: st, ClaimActivity: st,
+		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ClaimActivity: st,
 		PluginRelaunchable: relaunchable,
 		ClaimReady:         func(c supervise.Claim) { *readied = append(*readied, c) },
 		PromptAgents:       testPromptAgents,
@@ -551,7 +551,7 @@ func (h *harness) makeStale(t *testing.T, token claim.Token, session, secret str
 	c.Session = session
 	c.CapabilityHash = secretHash(secret)
 	c.PluginContract = contract
-	if err := h.store.PutClaim(context.Background(), c); err != nil {
+	if _, err := h.store.PutClaim(context.Background(), c); err != nil {
 		t.Fatalf("seed a stale claim for %s: %v", token, err)
 	}
 	h.supervisor.restart(t, token)

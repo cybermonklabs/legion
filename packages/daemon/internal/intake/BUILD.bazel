@@ -250,6 +250,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/logtest",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/subjectforms",
         "//packages/envoy/testcheckout",

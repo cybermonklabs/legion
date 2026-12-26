@@ -418,16 +418,9 @@
 ["TestStartsAreIdempotentAndRefusedBeforeWriting"]	300
 ["TestStartsOf86And91RaiseNothingAndAThirdOf92RaisesARise"]	300
 ["TestTheAgeGuardReadsTheNewestTimeAnywhereInAnEntry"]	300
-["TestTheAllHeadReadCountsACommitTheClonesGitFilesHide"]	300
-["TestTheAllHeadReadCountsAnUndescribedGitOnlyCommitOnlyForItsChange"]	300
-["TestTheAllHeadReadCountsEveryStashNotOnlyTheNewest"]	300
-["TestTheAllHeadReadLeavesOutTheMergedHeadTheDaemonNames"]	300
-["TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNames"]	300
-["TestTheAllHeadReadRunsNoSignatureProgramTheClonesConfigurationNames"]	300
 ["TestTheAnchorOfAnEpisodeNoRiseRaisedIsTheLowestStartOfItsReportedSweeps"]	300
 ["TestTheCacheTrimmerRunsOnlyInTheContainersFirstProcess"]	300
 ["TestTheClockCheckKnowsAClockOfThisWatchmanFromAnEarlierOnes"]	300
-["TestTheContainedWorkspaceReadKeepsAnUnpublishedHead"]	300
 ["TestTheContainedWorkspaceReadLeavesOutTheMergedHeads"]	300
 ["TestTheContainersLogKeepsEveryLineWholeAcrossGenerations"]	300
 ["TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTheGrace"]	300
@@ -472,7 +465,6 @@
 ["TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp"]	300
 ["TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy"]	300
 ["TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink"]	300
-["TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo"]	300
 ["TestTheLauncherReadsTheWorkspaceItRunsIn"]	300
 ["TestTheLauncherServesTheTestDatabaseBeforeAnyRoleAndKeepsAsking"]	300
 ["TestTheLauncherTakesTheWorkspaceFromItsWorkingDirectory"]	300

@@ -175,6 +175,46 @@ overlay_shared_harness() {
   printf '%s  %s:%s\n' "$sha" "$label" "$file" >>"$record"
 }
 
+overlay_holds_harness() {
+  local checkout=$1 file=$2 record=$3 label=$4
+  local claims="$checkout/packages/daemon/internal/store/claims.go"
+  local declaration matches sha
+  cp "$root/$file" "$checkout/$file"
+  declaration=$(awk '
+    /^func \(s \*Store\) PutClaim\(/ { print; count++ }
+    END { if (count != 1) exit 1 }
+  ' "$claims") || {
+    echo "composed-workflows: $claims for $label must contain exactly one Store.PutClaim declaration" >&2
+    exit 1
+  }
+  case "$declaration" in
+    'func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {')
+      matches=$(awk -v call='if _, err := p.st.PutClaim(ctx, c); err != nil {' '
+        {
+          rest = $0
+          while ((at = index(rest, call)) != 0) {
+            count++
+            rest = substr(rest, at + length(call))
+          }
+        }
+        END { print count + 0 }
+      ' "$checkout/$file")
+      if [[ "$matches" != 1 ]]; then
+        echo "composed-workflows: $file for $label requires exactly one ignored-bool PutClaim call for its error-only Store.PutClaim; found $matches" >&2
+        exit 1
+      fi
+      sed -i 's/if _, err := p\.st\.PutClaim(ctx, c); err != nil {/if err := p.st.PutClaim(ctx, c); err != nil {/' "$checkout/$file"
+      ;;
+    'func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {') ;;
+    *)
+      echo "composed-workflows: $claims for $label has an unsupported Store.PutClaim declaration: $declaration" >&2
+      exit 1
+      ;;
+  esac
+  sha=$(sha256sum "$checkout/$file" | awk '{print $1}')
+  printf '%s  %s:%s\n' "$sha" "$label" "$file" >>"$record"
+}
+
 archive_holds_revision() {
   local revision=$1 output=$2 file expected actual embedded
   if [[ -z "$archives" ]]; then
@@ -350,7 +390,7 @@ if [[ -n "$holds_case" ]]; then
       cp "$root/$preplan_harness" "$archive/$preplan_harness"
       build_holds_driver "$archive" "$revision" "$scratch/$role/daemon.test" e2e,composed_v87_preplan_writer
     elif [[ "$role" == historical || "$role" == predecessor ]]; then
-      cp "$root/$holds_harness" "$archive/$holds_harness"
+      overlay_holds_harness "$archive" "$holds_harness" "$evidence/obsolete-holds-overlays.sha256" "$role"
       overlay_shared_harness "$archive" "$shared_harness" "$evidence/obsolete-holds-overlays.sha256" "$role"
       if [[ "$role" == historical ]]; then
         cp "$root/$review_harness" "$archive/$review_harness"
@@ -560,8 +600,8 @@ else
 fi
 if [[ -n "$writer" ]]; then
   holds_harness=packages/daemon/internal/daemon/composed_workflows_obsolete_holds_writer_live_test.go
-  cp "$root/$holds_harness" "$scratch/previous/$holds_harness"
   sha256sum "$root/$holds_harness" >"$evidence/writer-overlay.sha256"
+  overlay_holds_harness "$scratch/previous" "$holds_harness" "$evidence/writer-overlay.sha256" "$pinned"
   overlay_shared_harness "$scratch/previous" "$harness_file" "$evidence/writer-overlay.sha256" "$pinned"
   overlay_sha=$(sha256sum "$scratch/previous/$harness_file" | awk '{print $1}')
   capture_test=TestComposedWorkflowsCaptureObsoleteHolds

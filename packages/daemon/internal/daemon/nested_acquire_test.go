@@ -3,13 +3,10 @@ package daemon
 import (
 	"context"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -20,13 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const unfinishedResumesFailure = "read the unfinished resumes of"
-
-const strandedReadFailure = "read the issue record to report the claims nothing will wake"
-
 func TestTheStateRouteAnswersWhenThePoolHasOneConnection(t *testing.T) {
 	t.Parallel()
-	cfg := oneConnectionDaemonOfAReleasedPod(t)
+	cfg := oneConnectionDaemonOfASuspendedWorker(t)
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 10*time.Second, time.Second))
@@ -50,30 +43,7 @@ func TestTheStateRouteAnswersWhenThePoolHasOneConnection(t *testing.T) {
 	}
 }
 
-func TestTheBootReportAnswersWhenThePoolHasOneConnection(t *testing.T) {
-	t.Parallel()
-	cfg := oneConnectionDaemonOfAReleasedPod(t)
-	var logs logtest.Buffer
-	o := fakeRuntime(fake.NewRuntime(), &built{})
-	reported := strandedReportDone(&o)
-
-	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logs, nil)))
-
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, strandedReportTimeout+10*time.Second, time.Second))
-	defer cancel()
-	select {
-	case <-reported:
-	case <-ctx.Done():
-		t.Fatalf("the boot's stranded report did not finish on a pool of one connection: %v", ctx.Err())
-	}
-	for _, failure := range []string{unfinishedResumesFailure, strandedReadFailure} {
-		if strings.Contains(logs.String(), failure) {
-			t.Fatalf("the boot logged %q: %s", failure, logs.String())
-		}
-	}
-}
-
-func oneConnectionDaemonOfAReleasedPod(t *testing.T) config.Config {
+func oneConnectionDaemonOfASuspendedWorker(t *testing.T) config.Config {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	cfg := testConfig(t)
@@ -82,13 +52,8 @@ func oneConnectionDaemonOfAReleasedPod(t *testing.T) config.Config {
 	putPreviousRun(t, cfg, previousRun{
 		issues: []record.Issue{runningRoot(issue, phase.Implementing)},
 		slots:  []string{issue},
-		claims: []supervise.Claim{releaseHeld(previousClaim(t, cfg, issue, issue, claim.RoleImplementer, supervise.StateSuspended))},
+		claims: []supervise.Claim{previousClaim(t, cfg, issue, issue, claim.RoleImplementer, supervise.StateQueued)},
 	})
 	cfg.PostgresDSN = daemonDSN(t, pool, "legion-daemon-"+strings.ToLower(randomSuffix(t)))
 	return cfg
-}
-
-func releaseHeld(c supervise.Claim) supervise.Claim {
-	c.SuspendedBy = supervise.SuspendedByReleased
-	return c
 }

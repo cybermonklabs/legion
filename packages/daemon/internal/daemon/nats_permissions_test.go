@@ -82,7 +82,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		publishDaemonGrantFixture(t, js, grantDispatchFixture)
 		publishDaemonGrantFixture(t, js, "../intake/testdata/github/pr-opened.json")
 		publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-grant",
-			fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli()))
+			fmt.Sprintf(`{"kind":%q,"session":"session-grant","at":%d}`, intake.ListenerWakeAgent, time.Now().UnixMilli()))
 		for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
 			awaitWaiting(t, stream, name, 1)
 		}
@@ -219,7 +219,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		publishDaemonGrantFixture(t, js, grantDispatchFixture)
 		publishDaemonGrantFixture(t, js, "../intake/testdata/github/pr-opened.json")
 		publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-fresh-grant",
-			fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli()))
+			fmt.Sprintf(`{"kind":%q,"session":"session-fresh-grant","at":%d}`, intake.ListenerWakeAgent, time.Now().UnixMilli()))
 		for _, name := range currents {
 			awaitWaiting(t, stream, name, 1)
 		}

@@ -77,7 +77,11 @@ Preserve the run's bytes.
 Biome excludes this directory.
 Keep logs, dumps and installed source archives out of the repository.
 The shared harness, `composed_workflows_capture_test.go`, takes its fake GitHub from `packages/envoy/githubtest`; in an earlier tree that has no such package, the overlay imports it from the daemon's `internal/githubtest` instead, and stops if the rewrite leaves the `publicgithubtest` name or finds no `internal/githubtest` import.
+The holds writer overlay reads the destination tree's `Store.PutClaim` declaration.
+For an `error`-only result, it changes only `if _, err := p.st.PutClaim(ctx, c); err != nil {` to `if err := p.st.PutClaim(ctx, c); err != nil {`; a `(bool, error)` result leaves the copied writer byte-identical.
+An unknown or ambiguous declaration, or a required rewrite that does not match exactly one call, stops the run.
 Each copy's SHA-256 follows the checkout's: under the role's name in `obsolete-holds-overlays.sha256`, and under the producer's commit in `writer-overlay.sha256`.
+The holds writer's source and copied-file hashes share that record.
 Capture overlays never change a producer's production or generated source.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
 The `.go.in` source compiles only there: that release's `PlanDocument` client predates the checkout's `dispatchtest.Contract` constructor.

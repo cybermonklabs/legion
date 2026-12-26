@@ -227,7 +227,7 @@ func seedUnfinishedLaunches(t *testing.T, cfg config.Config, issues ...string) [
 		token := mint(issue, claim.RoleReviewer)
 		putClaim(t, cfg, supervise.Claim{
 			Token: token, Project: project, Tree: "LEGION-1", Issue: issue, Role: claim.RoleReviewer,
-			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+			Generation: 1, State: supervise.StateIdle, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 		})
 		writePrompt(t, cfg, token)
 		tokens[i] = token

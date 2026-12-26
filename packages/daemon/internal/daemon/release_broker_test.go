@@ -243,11 +243,11 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 		}
 	}
 	handle(
-		supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator},
-		supervise.RequestForgetSession{Claim: token, Session: releaseSession, By: supervise.SuspendedByOperator},
+		supervise.RequestEnd{Claim: token},
+		supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator},
 	)
 	if !slices.Contains(r.holds(), sessionHold) {
-		t.Fatalf("the claim holds %v after it forgot %s, want that session's id among them", r.holds(), releaseSession)
+		t.Fatalf("the claim holds %v after its fresh session left %s behind, want that session's id among them", r.holds(), releaseSession)
 	}
 	return r
 }

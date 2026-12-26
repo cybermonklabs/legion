@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
@@ -61,12 +60,8 @@ func firstMessagePauseRuntime(t *testing.T, r *rig) {
 		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
 		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
 		RepositoryCache: config.DefaultRepositoryCache(),
-		IdleRelease:     config.IdleReleaseConfig{IdleMinutes: pauseRigIdleMinutes, BackstopMinutes: pauseRigBackstopMinutes},
 	}}
 	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 8, 1
-	if setting, unavailable := pause.Unavailable(r.cfg); unavailable {
-		t.Fatalf("the proof's pause configuration is unavailable: %s", setting)
-	}
 }
 
 const firstMessageDispatchPrincipal = "system:serviceaccount:dispatch:first-message"

@@ -127,8 +127,12 @@ news_base() {
 }
 
 control_compat() {
-  local tree=$1 daemon_dir seam fn source file use
+  local tree=$1 daemon_dir seam fn source file use sha
   daemon_dir=$tree/packages/daemon/internal/daemon
+  for file in "$driver_file" "$steps_file" "$seed_file"; do
+    sha=$(sha256sum "$tree/$file") || fail "could not hash $tree/$file before adaptation"
+    note "original copied part-one file SHA-256: $sha"
+  done
   for seam in \
     "seedTransact approved-version-news-control-transact.go.txt approved_version_news_control_transact_live_test.go takes its transaction through" \
     "recordTaskAt approved-version-news-control-task.go.txt approved_version_news_control_task_live_test.go calls" \
@@ -140,12 +144,42 @@ control_compat() {
     if grep -q -E "^func $fn\\(" "$daemon_dir"/*.go 2>/dev/null; then
       note "the base's package daemon defines $fn, so the control writes no file for it"
     else
+      sha=$(sha256sum "$root/scripts/e2e/lib/$source") || fail "could not hash $source"
+      note "original control template SHA-256: $sha"
       cp "$root/scripts/e2e/lib/$source" "$daemon_dir/$file" || fail "could not write $daemon_dir/$file"
+      sha=$(sha256sum "$daemon_dir/$file") || fail "could not hash $daemon_dir/$file"
+      note "copied control file SHA-256: $sha"
       note "wrote $daemon_dir/$file: the base's package daemon defines no $fn, which part one's driver $use"
     fi
   done
   local phase_dir=$tree/packages/daemon/internal/phase workflow_dir=$tree/packages/daemon/internal/workflow
   local api_dir=$tree/packages/daemon/internal/api
+  local operator_claim operator_view record_dir=$tree/packages/daemon/internal/record
+  operator_claim=$(sed -n '/^type OperatorClaim struct {$/,/^}/p' "$api_dir"/*.go) ||
+    fail "could not read the base's api.OperatorClaim declaration"
+  operator_view=$(sed -n '/^func operatorView(/,/^}/p' "$api_dir"/*.go) ||
+    fail "could not read the base's api.operatorView"
+  grep -q -E '^[[:space:]]+State[[:space:]]+string[[:space:]]' <<<"$operator_claim" ||
+    fail "the base's api.OperatorClaim has no recognized State string field"
+  if grep -q -E '^[[:space:]]+InTurn[[:space:]]' <<<"$operator_claim"; then
+    if ! grep -q -E '^[[:space:]]+InTurn[[:space:]]+bool[[:space:]]' <<<"$operator_claim" ||
+      ! grep -q -E '^[[:space:]]+State:[[:space:]]+string\(ClaimWordOf\(c\.State\)\),[[:space:]]*$' <<<"$operator_view" ||
+      ! grep -q -E '^[[:space:]]+InTurn:[[:space:]]+InTurn\(c\.State\),[[:space:]]*$' <<<"$operator_view"; then
+      fail "the base's api.OperatorClaim and operatorView do not use the recognized claim word and InTurn representation"
+    fi
+  else
+    grep -q -E '^[[:space:]]+State:[[:space:]]+string\(c\.State\),[[:space:]]*$' <<<"$operator_view" ||
+      fail "the base's api.OperatorClaim has no InTurn field, but operatorView does not serve the raw claim state"
+    control_adapt "$tree" claim "the base's api.OperatorClaim serves the raw claim state without InTurn" \
+      '\bclaimHeldIn\(' 'versionNewsClaimHeldIn(' \
+      '\bserved\.InTurn\b' 'versionNewsInTurn(served)'
+  fi
+  if grep -q -E '^var DesignSteps = \[\]DesignStep\{' "$record_dir"/*.go; then
+    control_adapt "$tree" - "the base's record.DesignSteps is an ordered slice, not an accessor" \
+      '\brecord\.DesignSteps\(\)' 'record.DesignSteps'
+  elif ! grep -q -E '^func DesignSteps\(\) \[\]DesignStep \{' "$record_dir"/*.go; then
+    fail "the base's record.DesignSteps is neither the recognized slice nor the accessor"
+  fi
   grep -q -E '^[[:space:]]*Verifying[[:space:]]+Phase[[:space:]]*=' "$phase_dir"/*.go 2>/dev/null ||
     control_adapt "$tree" verifying "the base lacks phase.Verifying" 'phase\.Verifying\b' 'versionNewsVerifying'
   grep -q -E '^func \(e \*Engine\) PromotedScope\(' "$workflow_dir"/*.go 2>/dev/null ||
@@ -180,14 +214,23 @@ control_compat() {
     control_adapt "$tree" - "the base lacks testpg.OpenStore: its store opens through store.Open" \
       'testpg\.OpenStore\(' 'store.Open(' \
       '^[[:space:]]*"github\.com/sjawhar/legion/daemon/internal/testpg"$' ''
+  for file in "$driver_file" "$steps_file" "$seed_file"; do
+    sha=$(sha256sum "$tree/$file") || fail "could not hash $tree/$file after adaptation"
+    note "adapted copied part-one file SHA-256: $sha"
+  done
 }
 
 control_adapt() {
-  local tree=$1 seam=$2 why=$3 from to file found
+  local tree=$1 seam=$2 why=$3 from to file found source sha
   shift 3
   if [ "$seam" != - ]; then
     file=$tree/packages/daemon/internal/daemon/approved_version_news_control_${seam}_live_test.go
-    cp "$root/scripts/e2e/lib/approved-version-news-control-$seam.go.txt" "$file" || fail "could not write $file"
+    source=$root/scripts/e2e/lib/approved-version-news-control-$seam.go.txt
+    sha=$(sha256sum "$source") || fail "could not hash $source"
+    note "original control template SHA-256: $sha"
+    cp "$source" "$file" || fail "could not write $file"
+    sha=$(sha256sum "$file") || fail "could not hash $file"
+    note "copied control file SHA-256: $sha"
     note "wrote $file, since $why"
   fi
   while [ $# -ge 2 ]; do

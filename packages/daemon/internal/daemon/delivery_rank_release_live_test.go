@@ -131,12 +131,16 @@ func (p *deliveryRankProof) mixed() {
 	a.newWinner(high)
 	a.wait("base OMP stand-in registered and readied "+high.Key+"'s architect", func(s api.State) bool {
 		architect := s.Issues[high.Key].Architect
-		return architect != nil && architect.Session != "" && supervise.SaidReady(supervise.ClaimState(architect.State))
+		return architect != nil && architect.Session != "" && baseSaidReady(architect.State)
 	})
 	a.stored("base daemon's later state message", func(b rankStoredBlock) bool {
 		return b.Admission != nil && slices.Equal(b.Admission.Active, []string{high.Key}) && len(b.Admission.Rank) == 0
 	})
 	b.line()
+}
+
+func baseSaidReady(state string) bool {
+	return state == string(api.ClaimRunning) || supervise.SaidReady(supervise.ClaimState(state))
 }
 
 func rankDecode(p *deliveryRankProof, body json.RawMessage) api.AdmissionRankView {

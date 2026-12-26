@@ -291,9 +291,17 @@ func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *te
 		{"a microVM pod", true, "workspace-read: runs only under the launcher"},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			argv, err := launcher.WorkspaceReadArgv(cover, mode.microVM, "/legion/workspaces/acme/widgets/acme-4", "ACME-4", 2*time.Minute, true, mergedHeads)
+			argv, err := launcher.WorkspaceReadArgv(cover, mode.microVM, "/legion/workspaces/acme/widgets/acme-4", "ACME-4", 2*time.Minute, mergedHeads)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.WorkspaceReadSubcommand {
+				t.Fatalf("the launcher runs its workspace read as %q, want this binary's launcher %s", argv, launcher.WorkspaceReadSubcommand)
+			}
+			for _, head := range mergedHeads {
+				if !slices.Contains(argv, head) {
+					t.Fatalf("the launcher runs its workspace read as %q, which names no merged head %s", argv, head)
+				}
 			}
 			for _, tc := range []struct {
 				name, says string

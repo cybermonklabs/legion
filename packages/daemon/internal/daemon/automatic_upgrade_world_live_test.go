@@ -593,3 +593,13 @@ func upgradeHostIP(t *testing.T) string {
 	}
 	return host
 }
+
+type answerStatus struct {
+	http.ResponseWriter
+	status int
+}
+
+func (a *answerStatus) WriteHeader(code int) {
+	a.status = code
+	a.ResponseWriter.WriteHeader(code)
+}

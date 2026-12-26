@@ -1,0 +1,19 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+func versionNewsClaimHeldIn(served api.OperatorClaim, want supervise.ClaimState, stored func() supervise.ClaimState) bool {
+	if served.State != string(want) {
+		return false
+	}
+	return stored == nil || stored() == want
+}
+
+func versionNewsInTurn(served api.OperatorClaim) bool {
+	return served.State == string(supervise.StateWorking)
+}

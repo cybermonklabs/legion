@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 	"github.com/sjawhar/envoy/testnkeys"
 
@@ -28,6 +29,29 @@ import (
 )
 
 const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
+
+var daemonGrantCalls = []daemonGrantCall{
+	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "OpenConsumers and DispatchTarget (js.Stream)",
+		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag and DispatchPosition (GetMsg)",
+		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>", "stream.Consumer at the reopen, Lag, DispatchPosition",
+		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>", "CreateConsumer, UpdateConsumer",
+		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>", "Consume",
+		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "$JS.ACK.ENVOY_NOTIFICATIONS.>", "Ack, NakWithDelay, InProgress",
+		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "notifications.envoy.github_rate.>", "the github_rate pass's stored publish (internal/daemon's rateEvents, githubrateevents.JetStreamPublish)",
+		"internal/daemon's TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant"},
+	{"subscribe", "notifications.envoy.exceptions.notifications.role.>", "subscribeNoticeExceptions",
+		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
+	{"subscribe", "_INBOX.>", "every JetStream API reply",
+		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+}
+
+type daemonGrantCall struct{ direction, subject, call, test string }
 
 func readDaemonGrantToken(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
 	parts := strings.Split(raw, ".")
@@ -83,6 +107,27 @@ func daemonGrantRefusals(logs *logtest.Buffer, hub *testnatscallout.Hub, project
 
 //nolint:paralleltest // its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
+	grant := natsgrant.Daemon()
+	for _, entry := range []struct {
+		direction string
+		subjects  []string
+	}{{"publish", grant.Publish}, {"subscribe", grant.Subscribe}} {
+		for _, subject := range entry.subjects {
+			if !slices.ContainsFunc(daemonGrantCalls, func(row daemonGrantCall) bool {
+				return row.direction == entry.direction && row.subject == subject
+			}) {
+				t.Errorf("natsgrant.Daemon() grants the %s of %s, which daemonGrantCalls does not map: name the call that needs it and the test that makes that call through the auth service",
+					entry.direction, subject)
+			}
+		}
+	}
+	for _, denied := range slices.Concat(grant.PublishDeny, grant.SubscribeDeny) {
+		t.Errorf("natsgrant.Daemon() denies %s, which daemonGrantCalls does not map: a deny is a call the daemon must not make, which no test here holds", denied)
+	}
+	for _, row := range daemonGrantCalls {
+		t.Logf("the grant's %s of %s: %s, made through the auth service by %s", row.direction, row.subject, row.call, row.test)
+	}
+
 	ctx := context.Background()
 	hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, readDaemonGrantToken)
 	admin, err := jetstream.New(hub.Admin(t))
@@ -133,7 +178,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	dispatchSent := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	githubSent := publish(t, admin, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 	wakeSent := publish(t, admin, legionWakeSubject, envelopeJSON(t, "listener-wake-grant", "envoy",
-		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli())))
+		fmt.Sprintf(`{"kind":%q,"session":"session-grant","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
 	for _, name := range names {
 		awaitWaiting(t, stream, name, 1)
 	}

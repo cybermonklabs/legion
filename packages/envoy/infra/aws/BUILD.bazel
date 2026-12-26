@@ -138,6 +138,7 @@ go_test(
         "//packages/envoy/logtest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testexec",
+        "//packages/envoy/testport",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/secretsmanager",
         "@com_github_pulumi_pulumi_command_sdk//go/command",

@@ -228,7 +228,7 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherLeakCheckManifest(t *t
 		t.Fatal(err)
 	}
 	want := "sandbox runtime: " + loc.Sandbox.Name + " runs leak check manifest " + testLeakCheck.ManifestSHA256 +
-		", the configured manifest is " + moved.ManifestSHA256 + "; its agents keep the held check, and the pod keeps it until its idle release, unless the floor rises above the pod's contract"
+		", the configured manifest is " + moved.ManifestSHA256 + "; its agents keep the held check, and the pod keeps it until it is next made, unless the floor rises above the pod's contract"
 	if got := strings.Count(logs.String(), want); got != 1 {
 		t.Fatalf("the boot reconciliation logged %q matching leak-check warning(s), want one in %q", want, logs.String())
 	}

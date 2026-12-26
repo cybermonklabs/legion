@@ -40,16 +40,14 @@ import (
 )
 
 const (
-	pauseRigIdleMinutes     = 10
-	pauseRigBackstopMinutes = 120
-	pauseRigTick            = 100 * time.Millisecond
-	pauseRigPodUpdateGrace  = 15 * time.Minute
-	pauseRigOutboxSweep     = time.Second
+	pauseRigTick           = 100 * time.Millisecond
+	pauseRigPodUpdateGrace = 15 * time.Minute
+	pauseRigOutboxSweep    = time.Second
 )
 
 const (
 	pausePausedLine   = "pause: the project is paused"
-	pauseStoppedLine  = supervise.PauseRoleStoppedMessage
+	pauseStoppedLine  = "outbox pause stop ended its stop row"
 	pauseReleasedLine = pause.HeldRowReleasedMessage
 )
 
@@ -57,6 +55,7 @@ const pauseRigReason = "the model provider is refusing every request"
 
 type rigTrace struct {
 	mu     sync.Mutex
+	now    func() time.Time
 	ticks  []time.Time
 	lanes  map[record.LaneKey]*lanePasses
 	unread string
@@ -74,7 +73,7 @@ type tracedQuery struct {
 
 var (
 	traceKinds          = regexp.MustCompile(`kind = any\(\$(\d+)::text\[\]\)`)
-	traceDueBackstops   = tracedQuery{"not fired and due_at <= $", []*regexp.Regexp{regexp.MustCompile(`due_at <= \$(\d+)`)}}
+	tracePodPass        = tracedQuery{"where i.project = $1 and i.key <> i.tree", nil}
 	traceDueRowsOfIssue = tracedQuery{"(select * from outbox where issue = $", []*regexp.Regexp{regexp.MustCompile(`\(select \* from outbox where issue = \$(\d+)::text`), traceKinds}}
 	traceNextDue        = tracedQuery{"select min(next_at) from outbox", []*regexp.Regexp{regexp.MustCompile(`where issue = \$(\d+)`), traceKinds}}
 )
@@ -99,17 +98,8 @@ func (tr *rigTrace) read(data pgx.TraceQueryStartData) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	switch {
-	case strings.Contains(data.SQL, traceDueBackstops.marker):
-		args, ok := traceDueBackstops.args(data)
-		var at time.Time
-		if ok {
-			at, ok = args[0].(time.Time)
-		}
-		if !ok {
-			tr.unreadLocked(data.SQL)
-			return
-		}
-		tr.ticks = append(tr.ticks, at)
+	case strings.Contains(data.SQL, tracePodPass.marker):
+		tr.ticks = append(tr.ticks, tr.now())
 	case strings.Contains(data.SQL, traceDueRowsOfIssue.marker):
 		if passes := tr.laneLocked(traceDueRowsOfIssue, data); passes != nil {
 			passes.listed++
@@ -213,13 +203,47 @@ type pauseRuntime struct {
 	runs      []waveLaunch
 	sandboxes map[string]bool
 	deleted   []string
+	stopGates map[claim.Token]*stopGate
+}
+
+type stopGate struct {
+	entered, release chan struct{}
+	once             sync.Once
 }
 
 func newPauseRuntime(clock *waveClock) *pauseRuntime {
-	rt := &pauseRuntime{Runtime: fake.NewRuntime(), clock: clock, sandboxes: map[string]bool{}}
+	rt := &pauseRuntime{Runtime: fake.NewRuntime(), clock: clock, sandboxes: map[string]bool{},
+		stopGates: map[claim.Token]*stopGate{}}
 	rt.InPod = true
 	rt.Now = clock.Now
 	return rt
+}
+
+func (r *pauseRuntime) gateStop(t *testing.T, token claim.Token) (entered <-chan struct{}, release func()) {
+	t.Helper()
+	gate := &stopGate{entered: make(chan struct{}), release: make(chan struct{})}
+	r.mu.Lock()
+	r.stopGates[token] = gate
+	r.mu.Unlock()
+	release = func() { gate.once.Do(func() { close(gate.release) }) }
+	t.Cleanup(release)
+	return gate.entered, release
+}
+
+func (r *pauseRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
+	r.mu.Lock()
+	gate := r.stopGates[loc.Claim]
+	delete(r.stopGates, loc.Claim)
+	r.mu.Unlock()
+	if gate != nil {
+		close(gate.entered)
+		select {
+		case <-gate.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return r.Runtime.Stop(ctx, loc)
 }
 
 func (r *pauseRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -264,41 +288,23 @@ func (r *pauseRuntime) holdPod(issue string) {
 	r.sandboxes[issue] = true
 }
 
-func (r *pauseRuntime) IssuePodImage(string) runtime.PodImage { return runtime.PodImageConfigured }
-
 func (r *pauseRuntime) IssueSandbox(issue string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return "sandbox-" + strings.ToLower(issue), r.sandboxes[issue]
 }
 
-func (r *pauseRuntime) ReleaseIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
-	return r.teardown(ctx, issue, authorize, writing)
-}
-
 func (r *pauseRuntime) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
 	_ ...func(context.Context, runtime.ActRead) error) error {
-	_, err := r.teardown(ctx, issue, authorize, nil)
-	return err
-}
-
-func (r *pauseRuntime) teardown(ctx context.Context, issue string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
 	act, err := authorize(ctx)
 	if err != nil || !act {
-		return false, err
-	}
-	if writing != nil {
-		if err := writing(ctx); err != nil {
-			return false, err
-		}
+		return err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.deleted = append(r.deleted, issue)
 	r.sandboxes[issue] = false
-	return true, nil
+	return nil
 }
 
 func (r *pauseRuntime) podReads() (deleted, read []string) {
@@ -315,7 +321,7 @@ func (r *pauseRuntime) podReads() (deleted, read []string) {
 
 func (r *pauseRuntime) suspendedOf(token claim.Token) int {
 	count := 0
-	for _, call := range r.CallsOf("Suspend") {
+	for _, call := range r.CallsOf("Stop") {
 		if call.Locator.Claim == token {
 			count++
 		}
@@ -440,7 +446,6 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
 		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
 		RepositoryCache: config.DefaultRepositoryCache(),
-		IdleRelease:     config.IdleReleaseConfig{IdleMinutes: pauseRigIdleMinutes, BackstopMinutes: pauseRigBackstopMinutes},
 	}}
 	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 8, 1
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
@@ -526,10 +531,10 @@ func (r *pauseDaemonRig) running(issue string, role claim.Role, state supervise.
 		BootTokenHash: supervise.HashBootToken(pauseRigBootToken(token))}
 }
 
-func (r *pauseDaemonRig) released(issue string, role claim.Role) supervise.Claim {
+func (r *pauseDaemonRig) stopped(issue string, role claim.Role) supervise.Claim {
 	token := r.token(issue, role)
 	return supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role, Generation: 1,
-		ServingGeneration: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+		ServingGeneration: 1, State: supervise.StateQueued,
 		Session: "ses-" + string(token), SessionFile: "/sessions/" + string(token) + ".jsonl", PluginContract: api.DaemonAPIVersion()}
 }
 
@@ -562,20 +567,11 @@ func (r *pauseDaemonRig) seed(root record.Issue, claims ...supervise.Claim) {
 	r.rt.holdPod(root.Key)
 }
 
-func (r *pauseDaemonRig) reportListener() {
-	r.t.Helper()
-	if _, err := r.pool.Exec(r.ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
-		on conflict (project) do update set ready_at = excluded.ready_at`, r.project, r.clock.Now().UTC()); err != nil {
-		r.t.Fatalf("stamp the listener's report: %v", err)
-	}
-}
-
 func (r *pauseDaemonRig) boot() {
 	r.t.Helper()
 	r.mu.Lock()
 	r.sup, r.apply = nil, nil
 	r.mu.Unlock()
-	r.reportListener()
 	logger := slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.d = startDaemonLogging(r.t, r.cfg, r.o, logger)
 	r.eventually("run to hand the rig its supervisor", func() bool {
@@ -586,7 +582,7 @@ func (r *pauseDaemonRig) boot() {
 }
 
 func (r *pauseDaemonRig) traced() *rigTrace {
-	trace := &rigTrace{}
+	trace := &rigTrace{now: r.clock.Now}
 	r.o.storeTracer = rigTracer{trace: trace, also: r.o.storeTracer}
 	return trace
 }
@@ -606,7 +602,7 @@ func (r *pauseDaemonRig) restart() []supervise.Claim {
 func (r *pauseDaemonRig) tail(n int) string {
 	var lines []string
 	for line := range strings.Lines(r.logs.String()) {
-		if strings.Contains(line, `"msg":"idle release:`) || strings.Contains(line, `"msg":"unowned release:`) {
+		if strings.Contains(line, `"msg":"left pod close:`) {
 			continue
 		}
 		lines = append(lines, strings.TrimRight(line, "\n"))
@@ -713,28 +709,12 @@ func (r *pauseDaemonRig) resumeProject() api.ProjectResumeResponse {
 func (r *pauseDaemonRig) advanceTicked(trace *rigTrace, d time.Duration) {
 	r.t.Helper()
 	r.clock.advance(d)
-	r.reportListener()
-	since, moved := r.mark(), r.clock.Now()
-	r.eventually("two passes of the idle release at the clock's new moment", func() bool {
-		seen := map[string]int{}
-		for _, msg := range []string{"idle release: the pod is kept", "unowned release: the pod is kept",
-			"unowned release: decided every pod of the project no claim owns"} {
-			for _, line := range r.linesAfter(since, msg) {
-				key := msg + " " + fmt.Sprint(line["issue"])
-				seen[key]++
-				if seen[key] == 3 {
-					return true
-				}
-			}
-		}
-		return false
-	})
-	r.awaitWakeTick(trace, moved)
+	r.awaitPodPass(trace, r.clock.Now())
 }
 
-func (r *pauseDaemonRig) awaitWakeTick(trace *rigTrace, at time.Time) {
+func (r *pauseDaemonRig) awaitPodPass(trace *rigTrace, at time.Time) {
 	r.t.Helper()
-	r.eventually("a whole wake tick at "+at.UTC().Format(time.RFC3339Nano)+" or later", func() bool {
+	r.eventually("a whole pod pass at "+at.UTC().Format(time.RFC3339Nano)+" or later", func() bool {
 		trace.readable(r.t)
 		return trace.tickedSince(at) >= 2
 	})
@@ -911,15 +891,6 @@ func (r *pauseDaemonRig) state() api.State {
 	return r.d.state()
 }
 
-func (r *pauseDaemonRig) strandedClaims() []api.StrandedClaim {
-	r.t.Helper()
-	stranded, err := readStranded(r.ctx, r.st, ProjectRecords(r.cfg.Project), r.cfg.Project, r.project, r.cfg.Gates.Steps(), r.clock.Now)
-	if err != nil {
-		r.t.Fatalf("read the claims nothing will wake: %v", err)
-	}
-	return api.StrandedClaimsOf(stranded)
-}
-
 func (r *pauseDaemonRig) count(sql string, args ...any) int {
 	r.t.Helper()
 	var n int
@@ -1003,26 +974,12 @@ func (r *pauseDaemonRig) makeDue(kind record.OutboxKind, issues ...string) int {
 	return int(moved.RowsAffected())
 }
 
-func (r *pauseDaemonRig) heldByPause(id int64) int64 {
-	r.t.Helper()
-	var pause int64
-	if err := r.pool.QueryRow(r.ctx, `select coalesce((select coalesce(held_by_pause, 0) from outbox where id = $1), -1)`, id).Scan(&pause); err != nil {
-		r.t.Fatalf("read the pause outbox row %d is marked with: %v", id, err)
-	}
-	return pause
-}
-
 func (r *pauseDaemonRig) later() time.Time {
 	now, wall := r.clock.Now().UTC(), time.Now().UTC()
 	if wall.After(now) {
 		return wall
 	}
 	return now
-}
-
-func (r *pauseDaemonRig) openPodHold(issue string) bool {
-	r.t.Helper()
-	return r.count(`select count(*) from project_pause_pod_holds where issue = $1 and ended_at is null`, issue) > 0
 }
 
 func (r *pauseDaemonRig) startRows(issue string, role claim.Role) []string {
@@ -1055,12 +1012,4 @@ func heldIn(held []api.PauseHeldView, kind string, issue string) []api.PauseHeld
 		}
 	}
 	return of
-}
-
-func strandedRoles(state api.State) []string {
-	roles := make([]string, 0, len(state.StrandedClaims))
-	for _, c := range state.StrandedClaims {
-		roles = append(roles, c.Issue+" "+string(c.Role))
-	}
-	return roles
 }
