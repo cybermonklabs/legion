@@ -380,13 +380,25 @@ func (r *ncwRig) phases(key string) []record.PhaseRow {
 
 func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrite(t *testing.T) {
 	t.Parallel()
+	stoppedRoot := func(r *ncwRig) int64 {
+		r.rootOnChange()
+		apply(r.t, r.pool, r.admission, "root-backlog", mnwMove(ncwRoot, "", "backlog", 2, "person"), r.admission.engine)
+		if rows := r.nextChangeRows(ncwRoot); rows != 0 {
+			r.t.Fatalf("%s holds %d next change todo rows after its stop, want none", ncwRoot, rows)
+		}
+		if got := issue(r.t, r.pool, ncwRoot); got.StoppedBy != ncwRoot {
+			r.t.Fatalf("%s after the person's backlog is stopped by %q, want its own key", ncwRoot, got.StoppedBy)
+		}
+		return r.lastRow()
+	}
 	for _, tc := range []struct {
-		name  string
-		key   string
-		setup func(r *ncwRig) int64
-		move  func(r *ncwRig)
-		want  changeMoveOutcome
-		kept  bool
+		name       string
+		key        string
+		setup      func(r *ncwRig) int64
+		move       func(r *ncwRig)
+		want       changeMoveOutcome
+		kept       bool
+		refusedSeq int64
 	}{
 		{name: "person-todo", key: ncwChild, setup: promotedChild,
 			move: func(r *ncwRig) { r.apply("dispatch", childTodo(4, false)) }, kept: true},
@@ -423,21 +435,17 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 			handover := mnwMove(ncwChild, ncwRoot, "todo", 10, "")
 			handover.DaemonActor = true
 			apply(r.t, r.pool, r.admission, "child-handed-over", handover, r.admission.engine)
-		}, want: stoppedHandOver(ncwChild, 10, suspendsOf(ncwChild, 2)...)},
-		{name: "person-handover", key: ncwRoot, setup: func(r *ncwRig) int64 {
-			r.rootOnChange()
-			apply(r.t, r.pool, r.admission, "root-backlog", mnwMove(ncwRoot, "", "backlog", 2, "person"), r.admission.engine)
-			if rows := r.nextChangeRows(ncwRoot); rows != 0 {
-				r.t.Fatalf("%s holds %d next change todo rows after its park, want none: the park drops its status writes", ncwRoot, rows)
-			}
-			return r.lastRow()
-		}, move: func(r *ncwRig) {
-			// R36: a stopped root resumes only on its own person-authored move to todo. Every
-			// assertion below is the one this case always made; the move's authorship is what
-			// changes, and the architect's notice names the person it now carries. The
-			// daemon-authored move this case used to drive is the refusal row beneath.
-			apply(r.t, r.pool, r.admission, "root-handed-over", mnwMove(ncwRoot, "", "todo", 3, "person"), r.admission.engine)
+		}, refusedSeq: 10},
+		{name: "person-handover", key: ncwRoot, setup: stoppedRoot, move: func(r *ncwRig) {
+			move := mnwMove(ncwRoot, "", "todo", 3, "person")
+			move.StatusChanged = true
+			apply(r.t, r.pool, r.admission, "root-handed-over", move, r.admission.engine)
 		}, want: requestedChange(ncwRoot, "a-person ", 3, 2)},
+		{name: "daemon-todo-of-stopped-root", key: ncwRoot, setup: stoppedRoot, move: func(r *ncwRig) {
+			move := mnwMove(ncwRoot, "", "todo", 3, "")
+			move.DaemonActor, move.StatusChanged = true, true
+			apply(r.t, r.pool, r.admission, "root-daemon-todo", move, r.admission.engine)
+		}, refusedSeq: 3},
 	} {
 		for _, identity := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/%s", tc.name, map[bool]string{false: "no identity", true: "an open identity"}[identity]), func(t *testing.T) {
@@ -448,18 +456,39 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 				if tc.kept {
 					want = keptChange(tc.key, r.outcome(tc.key, mark), 4)
 				}
+				var priorSlots []record.Slot
+				var stopBy string
+				if tc.refusedSeq != 0 {
+					want = r.outcome(tc.key, mark)
+					want.shown, want.seq = "todo", tc.refusedSeq
+					priorSlots = slots(t, r.pool)
+					stopBy = issue(t, r.pool, tc.key).StoppedBy
+				}
 
 				tc.move(r)
 
 				if got := r.outcome(tc.key, mark); !reflect.DeepEqual(got, want) {
 					t.Fatalf("%s after the move = %+v\nwant %+v", tc.key, got, want)
 				}
-				if tc.kept {
+				if tc.kept || tc.refusedSeq != 0 {
 					if after := r.standing(tc.key); !reflect.DeepEqual(after, standing) {
 						t.Fatalf("%s after the move = %+v, want it on its change as it stood, %+v", tc.key, after, standing)
 					}
 					if after := r.phases(tc.key); !reflect.DeepEqual(after, phases) {
 						t.Fatalf("the phase rows of %s after the move = %+v, want them as they stood, %+v", tc.key, after, phases)
+					}
+				}
+				if tc.refusedSeq != 0 {
+					if got := issue(t, r.pool, tc.key); stopBy == "" || got.StoppedBy != stopBy {
+						t.Fatalf("%s after a daemon todo is stopped by %q, want the original stop %q", tc.key, got.StoppedBy, stopBy)
+					}
+					if after := slots(t, r.pool); !reflect.DeepEqual(after, priorSlots) {
+						t.Fatalf("a daemon todo changed slots from %+v to %+v", priorSlots, after)
+					}
+					var starts int
+					if err := r.pool.QueryRow(t.Context(), `select count(*) from outbox where id > $1 and issue = $2
+						and kind = 'supervise' and payload->>'op' = 'start'`, mark, tc.key).Scan(&starts); err != nil || starts != 0 {
+						t.Fatalf("%s after a refused daemon todo queued %d starts (%v), want none", tc.key, starts, err)
 					}
 				}
 				if identity && r.matchedAt(r.write) != 0 {
@@ -521,18 +550,6 @@ func (r *ncwRig) noHandOver() {
 	if got := issue(r.t, r.pool, ncwChild); got.StoppedBy != ncwRoot {
 		r.t.Fatalf("%s is stopped by %q, want %s's stop holding it", ncwChild, got.StoppedBy, ncwRoot)
 	}
-}
-
-// stoppedHandOver is the outcome of the daemon's own todo of a member a person's stop holds. The
-// member takes a tree of its own and opens its change, and that is all: it is not readmitted, it
-// takes no slot and no agent is launched, because R36 gives that to its own person-authored move.
-func stoppedHandOver(key string, seq int64, suspended ...string) changeMoveOutcome {
-	reason := fmt.Sprintf("- 2 (request) person set %s to todo (issue.updated, Dispatch sequence %d)", key, seq)
-	return changeMoveOutcome{generation: 3, nextChange: 3, changes: 2, phase: phase.Admitted, status: "todo", shown: "todo", seq: seq,
-		tree: key, readmitted: "0@0", queued: append(suspended,
-			noticeRow(key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect, Reason: reason}),
-			key+" design_gates_publish",
-		)}
 }
 
 func (r *ncwRig) reconcile(listed ...intake.DispatchIssue) {

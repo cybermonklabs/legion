@@ -64,6 +64,7 @@ type Store interface {
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
 	MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) (int64, error)
+	ClaimStopSeen(ctx context.Context, tx pgx.Tx, issue, by string, seq int64, at time.Time) (bool, error)
 
 	ClearStopped(ctx context.Context, tx pgx.Tx, key string) error
 

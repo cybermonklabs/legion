@@ -59,7 +59,7 @@ func (w *nextChangeWrite) send(ctx context.Context, row record.OutboxRow, payloa
 	}
 	w.id = &attempt
 	var sent bool
-	err := w.r.ownWrite(ctx, row, read, payload.Status, markedUnlanded, func() error {
+	err := w.r.ownWrite(ctx, row, read, payload.Status, "", markedUnlanded, func(record.OwnWriteAsker) error {
 		sent = true
 		_, err := w.r.dispatch.SetStatusMarked(ctx, read, payload.Status, attempt.WriteID, attempt.KeyRound)
 		return err

@@ -8,6 +8,7 @@ import (
 	gotoken "go/token"
 	"go/types"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -268,7 +269,14 @@ var closeDoorSites = map[string]string{
 	"workflowcore.Save: WriteIssue":                             "clear an owed merger completion without completing a task",
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
 
-	"leaveHolding: leave(status)":                               "b: the leave a caller takes when it names whether its mover holds what the leave reaches: the Dispatch move of dispatchIssue, the label removal of labelRemoved, and the ancestor's stop of stopReached",
+	"dispatchIssue: leave(fact.Status)":                         "b: the status writer and close wait authorized the leave",
+	"labelRemoved: leave(labelRemovedLeave)":                    "b: an authorized writer removed the label",
+	"leaveHolding: leave(status)":                               "b: a leave that does not impose a stop",
+	"leaveHolding: stopLeaving(status)":                         "b: a leave that imposes a stop",
+	"stopReached: stopLeaving(status)":                          "b: a stop supplied by another project",
+	"stopLeaving: ApplyStop":                                    "b: apply a stop before leaving its issue",
+	"stopLeaving: leave(status)":                                "b: leave the issue that the stop named",
+	"verificationPark: ApplyStop":                               "b: keep the parked issue's phase while stopping what runs below it",
 	"leaveSteps: endTaskWithLeave":                              "b: end a child's task",
 	"beginLinger: endTaskWithLeave":                             "b: end the root's task",
 	"leaveUnderOperator: endTaskWithLeave":                      "b: leave a root of the operator's tree",
@@ -278,8 +286,11 @@ var closeDoorSites = map[string]string{
 	"endTasks: OwnState = record.IssueStateNone":                "b: clear each task scope's own state before its move recomputes it",
 	`closeRoot: leave("done")`:                                  "b: a root close is refused after the merge",
 	"leaveStoppedMember: endTaskWithLeave":                      "b: end the task of a member its root's stop reaches",
-	"stopBeneath: endTaskWithLeave":                             "b: end the task of a member a stop reaches beneath the stopped issue",
-	"stopTreesBeneath: leave(status)":                           "b: leave each tree of its own that runs beneath the stopped issue",
+	"stopMembers: leaveStoppedMember":                           "b: end the run of a reached member",
+	"ApplyStop: stopMembers(root, members)":                     "b: stop members in the named issue's own tree",
+	"ApplyStop: stopMembers(tree.root, tree.members)":           "b: stop members of a separate tree",
+	"ApplyStop: stopMembers(tree.root, []record.Issue{…})":      "b: release a separate root with no new leave",
+	"ApplyStop: leave(status)":                                  "b: leave a separate tree reached by the stop",
 	"LeaveUnslotted: leave(root.Status)":                        "n: cannot leave an unslotted root in verifying",
 	"endChange: endTasks(phase.Verifying, record.DoneStatus)":   "n: put the issue back in verifying",
 	"finishAttested: moveTask(phase.Done, record.TaskDone)":     "n: mark a task done at the merge gate, never close from verifying",
@@ -343,18 +354,26 @@ func (e *Engine) plantedClose(ctx context.Context, tx pgx.Tx, s TaskScope) error
 	})
 	t.Run("control: a second holding leave cannot reuse the existing classification", func(t *testing.T) {
 		t.Parallel()
-		planted := doneSites(t, map[string]string{"linger.go": `package workflow
-func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, holds bool) error {
-	if bypass {
-		return e.leaveCutting(ctx, tx, issue, status, by, true, holds)
+		const file = "engine_dispatch.go"
+		actual, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const before = "if left, err := e.labelRemoved"
+		const bypass = `if bypass {
+		return intake.Result{}, e.leaveHolding(ctx, tx, *issue, fact.Status, movedBy(fact), true)
 	}
-	return e.leaveCutting(ctx, tx, issue, status, by, true, holds)
-}`})
+	`
+		if !strings.Contains(string(actual), before) {
+			t.Fatalf("cannot plant an unchecked leave in %s: missing %q", file, before)
+		}
+		planted := doneSites(t, map[string]string{file: strings.Replace(string(actual), before, bypass+before, 1)})
 		unclassified, _ := classifySites(planted)
-		want := []string{"leaveHolding: leave(status)"}
+		want := []string{"dispatchIssue: leave(fact.Status)"}
 		if !slices.Equal(unclassified, want) {
 			t.Fatalf("unclassified writes of the planted duplicate = %q, want %q", unclassified, want)
 		}
+		t.Logf("planted bypass rejected: %q", unclassified)
 	})
 	t.Run("control: a second task state write in the core adapter is named", func(t *testing.T) {
 		t.Parallel()
@@ -454,11 +473,15 @@ func doneSite(node ast.Node, coreWriter bool) string {
 			}
 		case "endTasks":
 			return fmt.Sprintf("endTasks(%s, %s)", arg(n, 3), arg(n, 4))
-		case "leave", "leaveCutting":
+		case "leave", "leaveHolding", "leaveCutting":
 			if x, ok := sel.X.(*ast.Ident); ok && x.Name == "e" {
 				return fmt.Sprintf("leave(%s)", arg(n, 3))
 			}
-		case "endTaskWithLeave", "judgeCloseNoting", "closeOnChecks", "closeLingeringMember":
+		case "stopLeaving":
+			return fmt.Sprintf("stopLeaving(%s)", arg(n, 3))
+		case "stopMembers":
+			return fmt.Sprintf("stopMembers(%s, %s)", arg(n, 2), arg(n, 3))
+		case "ApplyStop", "leaveStoppedMember", "endTaskWithLeave", "judgeCloseNoting", "closeOnChecks", "closeLingeringMember":
 			return sel.Sel.Name
 		}
 	case *ast.AssignStmt:

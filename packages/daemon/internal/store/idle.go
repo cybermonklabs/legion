@@ -64,16 +64,16 @@ func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOf
 		outOfWorkflow), nil
 }
 
-func IssuePhaseAndStatusForShare(ctx context.Context, tx pgx.Tx, issue string) (phase.Phase, string, bool, error) {
-	var at, status string
-	err := tx.QueryRow(ctx, `select phase, status from issues where key = $1 for share`, issue).Scan(&at, &status)
+func IssueStartStandingForShare(ctx context.Context, tx pgx.Tx, issue string) (at phase.Phase, status string, stopped, found bool, err error) {
+	var phaseName string
+	err = tx.QueryRow(ctx, `select phase, status, stopped_by <> '' from issues where key = $1 for share`, issue).Scan(&phaseName, &status, &stopped)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", false, nil
+		return "", "", false, false, nil
 	}
 	if err != nil {
-		return "", "", false, fmt.Errorf("read the phase and status of %s under a share lock: %w", issue, err)
+		return "", "", false, false, fmt.Errorf("read the standing of %s under a share lock: %w", issue, err)
 	}
-	return phase.Phase(at), status, true, nil
+	return phase.Phase(phaseName), status, stopped, true, nil
 }
 
 type IdleReleaseRow struct {

@@ -108,6 +108,8 @@ go_library(
         "status_write_ids.go",
         "step_agent.go",
         "step_starts.go",
+        "stop.go",
+        "stop_seen.go",
         "store.go",
         "store_assignments.go",
         "store_claim_readers.go",

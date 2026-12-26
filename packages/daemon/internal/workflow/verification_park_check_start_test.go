@@ -47,6 +47,49 @@ func (r *waitRig) parkedWithAWake() record.ProductionCheck {
 	return check
 }
 
+func TestAnAncestorStopHoldsAnOpenProductionCheck(t *testing.T) {
+	t.Parallel()
+	t.Run("an actorless park keeps the checker", func(t *testing.T) {
+		rig := parkedCheckRig(t)
+		before := rig.rows(waitChild, "issue_suspend")
+		rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: waitRoot, Rank: "U"})
+		if got := rig.rows(waitChild, "issue_suspend"); got != before {
+			t.Fatalf("child suspends after an actorless park = %d, want %d while the child has an open checker", got, before)
+		}
+	})
+	for _, bound := range []bool{false, true} {
+		name := "ordinary wake"
+		if bound {
+			name = "final bound"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := parkedCheckRig(t)
+			wake := rig.now.Add(time.Hour)
+			rig.report(waitChild, 1, "pending", parkedPending, &wake)
+			rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog",
+				Title: waitRoot, Rank: "U", PersonActor: "smoke", StatusChanged: true})
+			if got := rig.issue(waitChild); got.StoppedBy != waitRoot || got.Phase != phase.Done {
+				t.Fatalf("ancestor stop left %s at %s, stopped by %q; want done, stopped by %s", got.Key, got.Phase, got.StoppedBy, waitRoot)
+			}
+			check := rig.check(waitChild)
+			if !check.Open() || check.LookOpen || check.WakeAt == nil {
+				t.Fatalf("check after the stop = %+v, want an open check waiting for another look", check)
+			}
+			starts := len(rig.lookStarts(waitChild))
+			if bound {
+				rig.now = check.BoundAt.Add(time.Second)
+				rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
+			} else {
+				rig.now = *check.WakeAt
+				rig.fact(intake.CheckWakeDue{Issue: waitChild, Look: check.Looks, OpenedAt: check.OpenedAt, WakeAt: *check.WakeAt})
+			}
+			if got := len(rig.lookStarts(waitChild)); got != starts {
+				t.Fatalf("checker starts after stopped child's %s = %d, want %d", name, got, starts)
+			}
+		})
+	}
+}
+
 func (r *waitRig) startsNoLookWhileParked(what, rearm string, happen func()) {
 	r.t.Helper()
 	before := r.check(waitChild)

@@ -1094,6 +1094,11 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if stored.Outdates(record.ReadSeq, summary.Seq) {
 		return nil
 	}
+	// A listing has no author or status-change event. Do not let its snapshot consume the
+	// sequence of a stopped issue's eventual authorized move.
+	if stored.StoppedBy != "" && !record.OutOfWorkflow(summary.Status) {
+		return nil
+	}
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
 		return err
 	}
@@ -1172,6 +1177,10 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq,
 	}
+	if stored.StoppedBy != "" && !record.OutOfWorkflow(observation.Status) {
+		o.Status = stored.Status
+		return a.recordObservation(ctx, tx, stored, o)
+	}
 	if observation.DaemonActor && observation.HandedOver && observation.Status == "todo" {
 		if handover, err := a.store.Handover(ctx, tx, stored.Key); err != nil || handover == nil {
 			if err != nil {
@@ -1209,7 +1218,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 
 func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.Handover) error {
 	stored, err := a.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || stored == nil {
+	if err != nil || stored == nil || stored.StoppedBy != "" {
 		return err
 	}
 	handover, err := a.store.Handover(ctx, tx, fact.Issue)

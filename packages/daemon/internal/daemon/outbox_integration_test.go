@@ -654,6 +654,80 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 	}
 }
 
+type approvalStatusDispatch struct {
+	outboxDispatch
+}
+
+func (d *approvalStatusDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, key string) (dispatch.Issue, error) {
+	if key == "" {
+		return dispatch.Issue{}, errors.New("the approval write has no request key")
+	}
+	_, err := d.SetStatusAt(ctx, issue, status)
+	return d.issue, err
+}
+
+func TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo(t *testing.T) {
+	t.Parallel()
+	const key, spec, person = "LEGION-208", "the-spec", "smoke"
+	for _, tc := range []struct {
+		name, reviewed string
+		moved, want    bool
+	}{
+		{name: "the root's primary spec", reviewed: spec, want: true},
+		{name: "another document", reviewed: "some-notes"},
+		{name: "a status change after approval", reviewed: spec, moved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+			putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing,
+				Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+			applyFact(t, pool, "dispatch", "backlog", intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "backlog",
+				Title: key, Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true, PersonActor: person, StatusChanged: true}, engine)
+			if got := readIssue(t, pool, key); got.StoppedBy != key {
+				t.Fatalf("the person stopped %s but its record names %q", key, got.StoppedBy)
+			}
+			approval := issueEvent(key, 3, "artifact.approved", dispatch.Actor{Kind: "user", ID: person},
+				map[string]any{"artifact_id": tc.reviewed, "version": 1, "kind": "person"})
+			board := &approvalStatusDispatch{outboxDispatch: outboxDispatch{
+				issue: dispatch.Issue{Key: key, Title: key, Status: "backlog", Rank: "A",
+					HandedOver: true, Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: spec, LastSeq: 3},
+				eventLog: []json.RawMessage{approval}, statusApplied: true,
+			}}
+			if tc.moved {
+				board.issue.LastSeq = 5
+				for i, status := range []string{"icebox", "backlog"} {
+					board.eventLog = append(board.eventLog, issueEvent(key, int64(4+i), "issue.updated", dispatch.Actor{Kind: "user", ID: person},
+						map[string]any{"key": key, "status": status, "changed": []string{"status"}}))
+				}
+			}
+			write := record.PersonHandoverStatusWrite("todo", "backlog")
+			write.ObservedSeq = 3
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, log: quietLogger()}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			var wantWrites []string
+			if tc.want {
+				wantWrites = []string{"todo"}
+			}
+			if !slices.Equal(board.statuses, wantWrites) {
+				t.Fatalf("writes after %s = %v, want %v", tc.name, board.statuses, wantWrites)
+			}
+			if tc.want {
+				applyFact(t, pool, "dispatch", "todo", intake.DispatchIssue{Key: key, Seq: board.issue.LastSeq, Type: "issue.updated", Status: board.issue.Status,
+					Title: key, Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true, DaemonActor: true, StatusChanged: true}, engine)
+			}
+			if got := readIssue(t, pool, key); (got.StoppedBy == "") != tc.want {
+				t.Fatalf("stop after %s is %q, want it cleared: %t", tc.name, got.StoppedBy, tc.want)
+			}
+		})
+	}
+}
+
 func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

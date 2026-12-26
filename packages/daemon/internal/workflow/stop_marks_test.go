@@ -7,48 +7,94 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ApplyStop is the entry every stop takes, and the controller's park is the caller that does not
-// leave: the parked issue keeps its own phase and status, while what runs beneath it is reached
-// and marked. Carried from the dropped TestTheControllersBacklogOfAVerifyingIssueStopsItAndThe
-// IssuesBeneathIt, which the rebuild did not bring across.
 func TestTheParksStopReachesBeneathWithoutLeavingTheIssuesOwnRun(t *testing.T) {
 	t.Parallel()
-	const root, child, ownTree = "LEGION-208", "LEGION-209", "LEGION-300"
-	pool := migratedPool(t)
-	engine := readsAfter(3 * time.Minute)
-	liveRootOf(t, pool, root, 0)
+	const root, child, ownTree = waitRoot, waitChild, "LEGION-300"
+	const nested, ownMember, lingering, lingeringMember = "LEGION-301", "LEGION-302", "LEGION-400", "LEGION-401"
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "in_progress")
+	pool := rig.pool
 	for _, seeded := range []struct{ key, tree, parent, rank string }{
 		{child, root, root, "V"},
 		{ownTree, ownTree, child, "W"},
+		{nested, nested, ownTree, "X"},
+		{ownMember, ownTree, ownTree, "Y"},
+		{lingering, lingering, nested, "Z"},
+		{lingeringMember, lingering, lingering, "a"},
 	} {
 		parent := seeded.parent
 		seedAt(t, pool, record.Issue{Key: seeded.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: seeded.tree, Parent: &parent, Project: "LEGION", Title: seeded.key, Phase: phase.Implementing, Generation: 1,
 			Status: "in_progress", Rank: seeded.rank, LastDispatchSeq: 1}, phase.Implementing)
-		seedWorkingClaim(t, pool, seeded.key, seeded.tree)
 	}
 
-	before := issueRecord(t, pool, root)
-	onStored(t, pool, engine, root, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		return engine.ApplyStop(ctx, tx, issue, record.StopInput{Issue: issue.Key, By: "a person", Cause: record.StopBacklog})
-	})
+	rig.fact(intake.DispatchIssue{Key: lingering, Seq: 2, Type: "issue.closed", Status: "done",
+		Title: lingering, Parent: nested, Rank: "Z", PersonActor: "smoke", StatusChanged: true})
+	if got := issueRecord(t, pool, lingering); !got.Lingers() {
+		t.Fatalf("%s does not linger after its done close", lingering)
+	}
+	if got := issueRecord(t, pool, lingeringMember); got.Phase != phase.Implementing {
+		t.Fatalf("done close left %s at %s, want it still implementing", lingeringMember, got.Phase)
+	}
 
-	if got := issueRecord(t, pool, root); got.Phase != before.Phase || got.Status != before.Status {
-		t.Errorf("the stopped %s stands at %s with status %q, want %s and %q kept: the stop entry does not leave the run",
-			root, got.Phase, got.Status, before.Phase, before.Status)
+	rig.mergeRoot()
+	rig.read(root, answerOf(root, nil, noResult("c-root", waitRootMerge)))
+	if before := issueRecord(t, pool, root); before.Phase != phase.Verifying {
+		t.Fatalf("merge left %s in %s, want verifying", root, before.Phase)
 	}
-	if got := issueRecord(t, pool, root); got.StoppedBy != "a person" {
-		t.Errorf("%s is stopped by %q, want \"a person\": the entry marks the issue its caller names", root, got.StoppedBy)
+	rig.fact(intake.DispatchIssue{Key: root, Seq: 2, Type: "issue.updated", Status: "backlog",
+		Title: root, Rank: "U", DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2})
+
+	if got := issueRecord(t, pool, root); got.Phase != phase.Verifying || got.Status != "backlog" {
+		t.Errorf("controller's park left %s at %s/%s, want verifying/backlog", root, got.Phase, got.Status)
 	}
-	if got := issueRecord(t, pool, ownTree); got.StoppedBy != root {
-		t.Errorf("%s, a tree of its own beneath %s, is stopped by %q, want %s", ownTree, root, got.StoppedBy, root)
+	for _, key := range []string{root, child, ownTree, nested, ownMember, lingeringMember} {
+		got := issueRecord(t, pool, key)
+		if got.StoppedBy != root || key != root && got.Phase != phase.Done {
+			t.Errorf("after parking %s, %s is at %s, stopped by %q; want stop by %s and only its own verifying phase kept",
+				root, key, got.Phase, got.StoppedBy, root)
+		}
 	}
-	if got := superviseRowsOf(t, pool, root, "end_session"); len(got) == 0 {
-		t.Errorf("the stop of %s released no agent of its own, want its claims ended", root)
+}
+
+func TestAVerifyingRootResumesOnlyOnItsOwnPersonTodo(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "in_progress")
+	rig.mergeRoot()
+	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-root", waitRootMerge)))
+	move := func(status string, seq int64, person string, changed bool) {
+		fact := intake.DispatchIssue{Key: waitRoot, Status: status, Seq: seq, Type: "issue.updated",
+			Title: waitRoot, Rank: "U", PersonActor: person, StatusChanged: changed}
+		if person == "" {
+			fact.DaemonActor, fact.Requester, fact.StatusMoveSeq = true, claim.RoleController, seq
+		}
+		rig.fact(fact)
+	}
+	move("backlog", 2, "", true)
+	for _, tc := range []struct {
+		status, person string
+		changed        bool
+	}{
+		{status: "todo", changed: true},
+		{status: "todo", person: "smoke"},
+		{status: "in_progress", person: "smoke", changed: true},
+	} {
+		move(tc.status, rig.issue(waitRoot).LastDispatchSeq+1, tc.person, tc.changed)
+		if got := rig.issue(waitRoot); got.StoppedBy != waitRoot || got.Status != "backlog" {
+			t.Errorf("%s from %q (status changed: %t) left %s at %s, stopped by %q; want backlog, stopped by itself",
+				tc.status, tc.person, tc.changed, got.Key, got.Status, got.StoppedBy)
+		}
+	}
+	move("todo", rig.issue(waitRoot).LastDispatchSeq+1, "smoke", true)
+	if got := rig.issue(waitRoot); got.StoppedBy != "" || got.Phase != phase.Verifying || got.Status != "testing" {
+		t.Fatalf("person todo left %s at %s/%s, stopped by %q; want verifying/testing with no stop", got.Key, got.Phase, got.Status, got.StoppedBy)
 	}
 }
 

@@ -84,17 +84,21 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || left {
 		return intake.Result{}, err
 	}
-	if resumed, err := e.resumeStopped(ctx, tx, *issue, fact); err != nil {
+	resumed, err := e.resumeStopped(ctx, tx, *issue, fact)
+	if err != nil {
 		return intake.Result{}, err
-	} else if resumed {
+	}
+	if resumed {
 		issue.StoppedBy = ""
+	} else if issue.StoppedBy != "" && fact.Status != "" && !record.OutOfWorkflow(fact.Status) {
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
 		fact.Status != issue.DispatchStatus && !fact.DaemonActor
-	if fact.Status == issue.Status && !closedAgain {
+	if !resumed && fact.Status == issue.Status && !closedAgain {
 		return intake.Result{}, nil
 	}
-	if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) {
+	if !resumed && fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if closeRootWriteAhead(issue, fact) && !controllerStatusWrite(fact) {
@@ -188,7 +192,7 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 // authority that moves a child. Clearing the mark is all this does: the status the move carries is
 // written by the caller that owns that write, so no second writer of issue status appears here.
 func (e *Engine) resumeStopped(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if issue.StoppedBy == "" || fact.Status != "todo" {
+	if issue.StoppedBy == "" || fact.Status != "todo" || !fact.StatusChanged && !statusMoved(&issue, fact) {
 		return false, nil
 	}
 	if fact.PersonActor == "" && (claim.IsTreeRoot(issue.Key, issue.Tree) || !controllerStatusWrite(fact)) {
@@ -279,12 +283,7 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
-		// The park takes the same stop as every other, rather than ending the claims itself: it
-		// releases the processes, and it marks the issue, so a later stop of an issue above this
-		// one finds it already marked and does not reach its checker a second time. What stays the
-		// park's own is above: the queued status writes are dropped, the flow run ends with the
-		// park status, and the status is kept, so the issue still reads as parked, not as left.
-		return true, e.ApplyStop(ctx, tx, issue, record.StopInput{Issue: issue.Key, By: movedBy(fact), Cause: record.StopBacklog})
+		return true, e.ApplyStop(ctx, tx, issue, record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopBacklog})
 	case resumesPark(issue, fact):
 		if fact.Status == "todo" {
 			issue.Status = PhaseStatus(phase.Verifying)

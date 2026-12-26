@@ -1212,19 +1212,23 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 
 var errOwnWriteFenced = errors.New("another status write held the reading, and was fenced")
 
-func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispatch.Issue, status string, unlanded func(error) bool, write func() error) error {
+func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispatch.Issue, status, person string, unlanded func(error) bool, write func(record.OwnWriteAsker) error) error {
+	asker := record.OwnWriteAsker{Issue: row.Issue, ReadingSeq: read.LastSeq, Status: status, Operation: fmt.Sprintf("legion:outbox:%d", row.ID)}
 	if read.LastSeq < 1 {
-		return write()
+		return write(asker)
+	}
+	if person != "" {
+		asker.Requester, asker.Person = record.RequesterPerson, person
 	}
 	err := intake.WriteOwnStatus(ctx, r.pool, r.records, intake.OwnWrite{
-		Asker:            record.OwnWriteAsker{Issue: row.Issue, ReadingSeq: read.LastSeq, Status: status, Operation: fmt.Sprintf("legion:outbox:%d", row.ID)},
+		Asker:            asker,
 		RetakesSameWrite: true,
 		DropFailed: func(_ record.OwnWriteAsker, err error) {
 			r.log.Warn("outbox could not drop the row of a status write Dispatch refused; the issue's next event past its reading takes it",
 				"row", row.ID, "issue", row.Issue, "sequence", read.LastSeq, "error", err)
 		},
-		Send: func(_ record.OwnWriteAsker, recorded bool) (bool, error) {
-			err := write()
+		Send: func(held record.OwnWriteAsker, recorded bool) (bool, error) {
+			err := write(held)
 			return err != nil && recorded && unlanded(err), err
 		},
 	})
@@ -1242,9 +1246,30 @@ func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispat
 }
 
 func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
-	err := r.ownWrite(ctx, row, read, payload.Status, dispatch.Unlanded, func() error {
-		_, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
-		return err
+	person := ""
+	if payload.Kind == record.PersonHandoverStatusRow && payload.ObservedSeq > 0 {
+		var err error
+		person, err = r.handoverApprover(ctx, row, payload.ObservedSeq, read)
+		if err != nil {
+			return false, err
+		}
+		if person == "" {
+			r.log.Info("outbox: the approval no longer authorizes the handover", "row", row.ID, "issue", row.Issue, "approval", payload.ObservedSeq)
+			return false, nil
+		}
+	}
+	err := r.ownWrite(ctx, row, read, payload.Status, person, dispatch.Unlanded, func(asker record.OwnWriteAsker) error {
+		if person == "" {
+			_, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
+			return err
+		}
+		written, err := r.dispatch.SetStatusAtKeyed(ctx, read, payload.Status, asker.Operation)
+		if err != nil {
+			return err
+		}
+		return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.LandOwnWriteAsker(ctx, tx, asker, written.LastSeq)
+		})
 	})
 	if err == nil {
 		return false, nil
@@ -1258,6 +1283,32 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 		return false, fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
 	}
 	return true, nil
+}
+
+func (r *outbox) handoverApprover(ctx context.Context, row record.OutboxRow, seq int64, read dispatch.Issue) (string, error) {
+	if seq > read.LastSeq {
+		return "", fmt.Errorf("read %s at sequence %d before applying its approval at %d", row.Issue, read.LastSeq, seq)
+	}
+	events, err := r.dispatch.EventsAfter(ctx, row.Issue, seq-1)
+	if err != nil {
+		return "", fmt.Errorf("read the approval of %s at sequence %d: %w", row.Issue, seq, err)
+	}
+	if len(events) == 0 || read.PrimaryArtifactID == "" {
+		return "", nil
+	}
+	fact, _, err := intake.DecodeDispatchEvent(r.dispatchProject, row.Issue, events[0])
+	if err != nil {
+		return "", err
+	}
+	approval, ok := fact.(intake.DispatchArtifact)
+	if !ok || approval.Mark.Seq != seq || approval.ArtifactID != read.PrimaryArtifactID || !approval.PersonApproval() {
+		return "", nil
+	}
+	change, err := intake.NewestStatusChange(events[1:], read.LastSeq)
+	if err != nil || change != nil {
+		return "", err
+	}
+	return approval.Actor.ID, nil
 }
 
 type statusRowRule interface {
@@ -1472,7 +1523,7 @@ func (handOverRule) firstAttempt(ctx context.Context, r *outbox, row record.Outb
 	if issue.Status == payload.Status && issue.HandedOver {
 		return false, r.consumeHandover(ctx, row, payload, issue)
 	}
-	if err := r.ownWrite(ctx, row, issue, payload.Status, dispatch.Unlanded, func() error { return r.dispatch.HandOver(ctx, issue, payload.Status) }); err != nil {
+	if err := r.ownWrite(ctx, row, issue, payload.Status, "", dispatch.Unlanded, func(record.OwnWriteAsker) error { return r.dispatch.HandOver(ctx, issue, payload.Status) }); err != nil {
 		return false, fmt.Errorf("hand Dispatch issue %s to Legion as %s: %w", row.Issue, payload.Status, err)
 	}
 	return false, r.consumeHandover(ctx, row, payload, issue)
@@ -2956,9 +3007,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
-		if checkerStart(payload) && record.VerificationParked(issue) {
-			r.log.Info("outbox checker start of an issue parked in verifying; finished without acting", "row", row.ID,
-				"issue", issue.Key, "status", issue.Status, "role", payload.Role, "look", payload.CheckLook)
+		if checkerStart(payload) && (issue.StoppedBy != "" || record.VerificationParked(issue)) {
+			r.log.Info("outbox checker start of a stopped or parked issue; finished without acting", "row", row.ID,
+				"issue", issue.Key, "status", issue.Status, "stopped_by", issue.StoppedBy, "role", payload.Role, "look", payload.CheckLook)
 			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
 		if workflowStart(payload) {
@@ -3293,7 +3344,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "turn-start", turned, "check-turn-start", *fence)
 			return nil
 		}
-		if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason, CutsTurn: payload.CutsTurn}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason, CutsTurn: payload.CutsTurn, Release: payload.Release}); err != nil {
 			if errors.Is(err, supervise.ErrInTurn) {
 				return wait.Routine(fmt.Errorf("end claim %s: %w", token, err))
 			}
@@ -3376,8 +3427,8 @@ func (r *outbox) leftWithUnstartedClaims(ctx context.Context, issue string, chec
 	var stands bool
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if checker {
-			at, status, found, err := store.IssuePhaseAndStatusForShare(ctx, tx, issue)
-			stands = found && !record.VerificationParked(record.Issue{Phase: at, Status: status})
+			at, status, stopped, found, err := store.IssueStartStandingForShare(ctx, tx, issue)
+			stands = found && !stopped && !record.VerificationParked(record.Issue{Phase: at, Status: status})
 			return err
 		}
 		var err error
@@ -3411,7 +3462,7 @@ func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
 		if tree == issue.Tree {
 			continue
 		}
-		still, stopped, err := r.stopCarried(ctx, machine, issue)
+		still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{})
 		if err != nil {
 			return err
 		}
@@ -3432,14 +3483,17 @@ func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
 	return nil
 }
 
-func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, issue record.Issue) (still string, stopped bool, err error) {
+func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, issue record.Issue, request supervise.RequestEnd) (still string, stopped bool, err error) {
 	held := machine.Claim()
 	token := held.Token
 	if held.Tree == issue.Tree || held.RunsNothing() {
 		return "", false, nil
 	}
-	held, err = endClaim(ctx, machine, supervise.RequestEnd{Claim: token,
-		Reason: fmt.Sprintf("%s moved from tree %s to tree %s", issue.Key, held.Tree, issue.Tree)})
+	request.Claim = token
+	if request.Reason == "" {
+		request.Reason = fmt.Sprintf("%s moved from tree %s to tree %s", issue.Key, held.Tree, issue.Tree)
+	}
+	held, err = endClaim(ctx, machine, request)
 	if err != nil {
 		return "", false, err
 	}
@@ -3465,7 +3519,8 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
 	if machine.View().Claim.Tree != payload.Tree {
 		return nil
 	}
-	still, stopped, err := r.stopCarried(ctx, machine, issue)
+	still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{Reason: payload.Reason,
+		CutsTurn: payload.CutsTurn, Release: payload.Release})
 	if err != nil {
 		return err
 	}

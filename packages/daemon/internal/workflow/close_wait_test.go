@@ -91,6 +91,23 @@ func (r *waitRig) mergeRoot() {
 	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber, MergeSHA: waitRootMerge, HeadSHA: headOne, MergedAt: waitMergedAt})
 }
 
+func TestTheCloseJudgeWaitsForAnOpenChildAfterItsOwnStop(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	rig.seedChild(waitChild, phase.Implementing, "in_progress")
+	rig.mergeRoot()
+	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: "backlog",
+		Title: waitChild, Parent: waitRoot, Rank: "V", PersonActor: "smoke", StatusChanged: true})
+	if got := rig.issue(waitChild); got.StoppedBy != waitChild || got.Phase != phase.Done {
+		t.Fatalf("the person's backlog left %s at %s, stopped by %q; want done, stopped by itself", got.Key, got.Phase, got.StoppedBy)
+	}
+	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "backlog"}}, passing("c-after", waitRootMerge)))
+	if got := rig.issue(waitRoot); got.Phase != phase.Verifying {
+		t.Fatalf("passing checks closed %s at %s with stopped child %s still on the backlog; want verifying", waitRoot, got.Phase, waitChild)
+	}
+}
+
 func (r *waitRig) mergeChild() {
 	r.t.Helper()
 	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitChildMerge, HeadSHA: headTwo, MergedAt: waitMergedAt})

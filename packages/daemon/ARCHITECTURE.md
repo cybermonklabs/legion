@@ -82,7 +82,9 @@ A fact passes through one pipeline:
   An architect moves phases through its operations, among them `sign_off`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
 - The daemon sets back a session's Dispatch status write on a running root, and a tree session's write on its issue apart from an owning architect's narrow exceptions on a child (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
-  A controller may park merged verification and resume it without dropping checks.
+  A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
+  A stopped root needs a person's own `todo` or one the daemon writes for a person's approval of its primary spec.
+  Verification parks with no stop recorded still resume on an in-workflow status.
   Neither a session nor a controller can close it with a status write.
   A person's manual close does not record a check pass.
 

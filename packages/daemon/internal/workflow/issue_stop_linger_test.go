@@ -292,3 +292,27 @@ func TestARootReleasedForWantOfASlotStopsNoMember(t *testing.T) {
 		}
 	}
 }
+
+func TestANonRootStopHoldsAnOpenMemberWaitingAtDone(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox", "triage"} {
+		t.Run(status, func(t *testing.T) {
+			rig := newStopRig(t, phase.Implementing, "todo", false)
+			onStored(t, rig.pool, rig.engine, stopGrandchild, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+				return rig.engine.leave(ctx, tx, issue, "backlog", "Legion's admission")
+			})
+			if got := issueRecord(t, rig.pool, stopGrandchild); got.Phase != phase.Done || got.Status != "todo" || got.StoppedBy != "" {
+				t.Fatalf("the internal park left %s at %s/%s, stopped by %q; want done/todo with no stop", got.Key, got.Phase, got.Status, got.StoppedBy)
+			}
+			rig.move("child-stop", stopChild, status, stopRoot, false, 2)
+			rig.move("root-done", stopRoot, record.DoneStatus, "", true, 2)
+			rig.apply("expire", intake.LingerExpired{Issue: stopRoot, Generation: 7})
+			rig.wantNoHandOver(stopGrandchild, "its parent's stop holds it until its own todo move")
+			for _, key := range []string{stopChild, stopGrandchild} {
+				if got := issueRecord(t, rig.pool, key); got.StoppedBy != stopChild {
+					t.Errorf("%s stopped by %q, want %s", key, got.StoppedBy, stopChild)
+				}
+			}
+		})
+	}
+}

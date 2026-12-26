@@ -330,7 +330,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		"TaskStopped": {{name: "the owner stops the task of a child in planning", arrange: none,
 			fact: intake.TaskStopped{Issue: planning, Task: "default", By: ownersArchitect(t, finishedRoot), Generation: 1}, leaves: planning}},
 		"StopReached": {{name: "a stop of an issue above it in another project reaches a child in its step", arrange: none,
-			fact: intake.StopReached{Issue: planning, By: "OTHER-1", Cause: record.StopAncestor}, leaves: planning}},
+			fact: intake.StopReached{Issue: planning, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 1}, leaves: planning}},
 		"PullRequestMerged": {{name: "a member's merge lands while its tree lingers", arrange: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 			seedAwaitingPullRequest(t, pool)
 			parked(t, pool, admission, engine)

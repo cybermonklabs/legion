@@ -104,7 +104,7 @@ func (e *Engine) openChildren(ctx context.Context, tx pgx.Tx, children []dispatc
 			}
 			recorded = read
 		}
-		if !record.ChildOpen(record.DispatchIssueRow{Key: child.Key, Status: child.Status}, recorded) {
+		if !record.ChildOpenForClose(record.DispatchIssueRow{Key: child.Key, Status: child.Status}, recorded) {
 			continue
 		}
 		if beneath && record.InWorkflow(member) {

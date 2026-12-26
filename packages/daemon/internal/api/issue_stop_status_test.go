@@ -3,11 +3,11 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func TestTheControllerCannotResumeAStoppedLegionRoot(t *testing.T) {
@@ -26,12 +26,15 @@ func TestTheControllerCannotResumeAStoppedLegionRoot(t *testing.T) {
 			t.Parallel()
 			h, _, statuses := statusHarness(t)
 			if tc.stopped {
-				h.recordIssue(record.Issue{Key: statusRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: statusRoot,
-					Project: testDispatchProject, Title: statusRoot, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog",
-					Rank: "A", HandedOver: true, LastDispatchSeq: 3})
-				shown := statuses.issues[statusRoot]
-				shown.Status = "backlog"
-				statuses.issues[statusRoot] = shown
+				parked := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{
+					GrantID: controllerGrant(t, h).GrantID, Issue: statusRoot, Status: "backlog", ExpectedSequence: 3,
+				}, nil)
+				if parked.Code != http.StatusOK {
+					t.Fatalf("operator backlog of %s = %d %s, want 200", statusRoot, parked.Code, parked.Body)
+				}
+				if got := recordedChild(t, h, statusRoot); got.StoppedBy != statusRoot {
+					t.Fatalf("%s is stopped by %q after the operator's backlog, want itself", statusRoot, got.StoppedBy)
+				}
 			}
 			grant := controllerGrant(t, h).GrantID
 			if !tc.operator {
@@ -41,18 +44,50 @@ func TestTheControllerCannotResumeAStoppedLegionRoot(t *testing.T) {
 				decodeInto(t, recorder, &minted)
 				grant = minted.GrantID
 			}
-			recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant, Issue: statusRoot, Status: "todo", ExpectedSequence: 3}, nil)
+			writes := len(statuses.writes)
+			recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{
+				GrantID: grant, Issue: statusRoot, Status: "todo", ExpectedSequence: statuses.issues[statusRoot].LastSeq,
+			}, nil)
 			if tc.taken {
-				if recorder.Code != http.StatusOK || len(statuses.writes) != 1 {
+				if recorder.Code != http.StatusOK || len(statuses.writes) != writes+1 {
 					t.Fatalf("set_status todo = %d %s with writes %#v, want 200 and one write", recorder.Code, recorder.Body, statuses.writes)
 				}
 				return
 			}
 			refused(t, recorder, http.StatusConflict, "ROOT_STOPPED")
-			if len(statuses.writes) != 0 {
-				t.Fatalf("the refused set_status wrote %#v in Dispatch, want nothing", statuses.writes)
+			if len(statuses.writes) != writes {
+				t.Fatalf("the refused set_status wrote %#v in Dispatch, want nothing", statuses.writes[writes:])
 			}
 		})
+	}
+}
+
+func TestTheControllerCannotResumeAVerifyingRootItParked(t *testing.T) {
+	t.Parallel()
+	h, handlers, statuses := statusHarness(t)
+	merger := newLiveClaim(t, h, statusRoot, claim.RoleMerger)
+	mergedWithItsMergerAtWork(t, h, handlers, merger.token)
+	shown := statuses.issues[statusRoot]
+	shown.Status = "testing"
+	statuses.issues[statusRoot] = shown
+	controller := h.registeredController(h.mintedSecret(), "ses_controller")
+	set := func(status string, seq int64) *httptest.ResponseRecorder {
+		t.Helper()
+		var grant GrantResponse
+		decodeInto(t, h.controllerSessionGrant("ses_controller", controller.Secret), &grant)
+		return h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID,
+			Issue: statusRoot, Status: status, ExpectedSequence: seq}, nil)
+	}
+	parked := set("backlog", shown.LastSeq)
+	if got := recordedChild(t, h, statusRoot); parked.Code != http.StatusOK || got.Status != "backlog" || got.Phase != phase.Verifying {
+		t.Fatalf("controller backlog = %d %s, root at %s/%s; want 200 and verifying/backlog", parked.Code, parked.Body, got.Phase, got.Status)
+	}
+	writes := len(statuses.writes)
+	resumed := set("todo", statuses.issues[statusRoot].LastSeq)
+	refused(t, resumed, http.StatusConflict, "ROOT_STOPPED")
+	if got := recordedChild(t, h, statusRoot); len(statuses.writes) != writes || got.Status != "backlog" || got.StoppedBy != statusRoot {
+		t.Fatalf("controller todo left the root at %s, stopped by %q, after %d writes; want backlog, stopped by %s and no new writes",
+			got.Status, got.StoppedBy, len(statuses.writes), statusRoot)
 	}
 }
 

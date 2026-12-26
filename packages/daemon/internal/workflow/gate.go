@@ -578,7 +578,12 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		if err != nil || pending {
 			return intake.Result{}, err
 		}
-		if err := e.enqueue(ctx, tx, fact.Key, record.PersonHandoverStatusWrite("todo", fact.Issue.Status)); err != nil {
+		write := record.PersonHandoverStatusWrite("todo", fact.Issue.Status)
+		if handover.root != nil && handover.root.StoppedBy != "" {
+			// The dispatch writer checks this event before attributing the todo to its approver.
+			write.ObservedSeq = fact.Mark.Seq
+		}
+		if err := e.enqueue(ctx, tx, fact.Key, write); err != nil {
 			return intake.Result{}, err
 		}
 		e.logOnCommit(ctx, "admission: queued a person's handover", "issue", fact.Key, "source", "approval")

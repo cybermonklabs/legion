@@ -1198,6 +1198,9 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 		return !slices.Contains(s.Admission.Active, recorded.Key)
 	})
 	r.cleaned(recorded.Key)
+	if got := r.record(recorded.Key); got.StoppedBy != recorded.Key {
+		t.Fatalf("%s after its person's backlog is stopped by %q, want its own key", recorded.Key, got.StoppedBy)
+	}
 	t.Logf("%s ran, registered its gate at version 1, and was parked by the person at Dispatch's sequence %d; its tree's cleanup is confirmed", recorded.Key, parkedRecorded.LastSeq)
 
 	running := r.create(asSession, "Flagship tree occupies everything", labelled)
@@ -1283,6 +1286,9 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 		t.Fatalf("the person approved %s's spec at version %d; want %d, the revised version", recorded.Key, review.Version, revised)
 	}
 	r.queuedByThePerson(recorded.Key, "approval", 1)
+	if got := r.record(recorded.Key); got.StoppedBy != "" {
+		t.Fatalf("%s after the daemon wrote the primary approval's todo is stopped by %q, want the stop cleared", recorded.Key, got.StoppedBy)
+	}
 	if after := r.designApprovedNotices(recorded.Key); after != noticesBefore {
 		t.Fatalf("the daemon queued %d design-approved notices on %s for the approval that queued its todo; want none: a recorded parked root's own gate only records the approval",
 			after-noticesBefore, recorded.Key)

@@ -253,3 +253,29 @@ func TestTheRootRequiredRefusalNamesTheStatusWrite(t *testing.T) {
 		})
 	}
 }
+
+func TestAnArchitectCannotRerunAChildAfterItsOwnPersonStop(t *testing.T) {
+	t.Parallel()
+	h, handlers, statuses := statusHarness(t)
+	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+	shown := statuses.issues[statusChild]
+	shown.Status, shown.LastSeq = "backlog", shown.LastSeq+1
+	statuses.issues[statusChild] = shown
+	fact := statusEcho(shown.LastSeq, shown.Status)
+	fact.DaemonActor, fact.ClaimKnown, fact.PersonActor = false, false, "smoke"
+	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "dispatch", "person-stop-child", fact, handlers...); err != nil {
+		t.Fatal(err)
+	}
+	settleOwedPasses(t, h.store.Pool(), handlers...)
+	before := recordedChild(t, h, statusChild)
+	if before.Phase != phase.Done || before.Status != "backlog" {
+		t.Fatalf("the person's backlog left %s at %s/%s, want done/backlog", statusChild, before.Phase, before.Status)
+	}
+	req := map[string]any{"grantId": architect.grant(t), "issue": statusChild}
+	res := h.request(http.MethodPost, "/legion/v1/children/rerun", req, nil)
+	after := recordedChild(t, h, statusChild)
+	if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "CHILD_STOPPED") || len(statuses.writes) != 0 || after.Phase != phase.Done {
+		t.Fatalf("rerun after person backlog: HTTP %d %s, %d Dispatch writes, phase %s -> %s, stopped_by=%q; want 409 CHILD_STOPPED, zero writes, and no re-entry",
+			res.Code, res.Body, len(statuses.writes), before.Phase, after.Phase, before.StoppedBy)
+	}
+}

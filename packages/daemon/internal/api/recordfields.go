@@ -59,7 +59,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the claimed issue record serves the derived completionRetroReport descriptor instead of the raw retro run number"},
 	{Field: "LastStartRow", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "StoppedStartRow", Column: ColumnWithheld,
-		Reason: "the outbox row of the stop that released this claim's session, 0 for a claim no stop released: a launch held by a project pause or a pod park is refused while the claim's last start row is at or below it, so work a stop ended does not run after the issue's own resume"},
+		Reason: "reserved for the outbox row of the stop that released this claim's session; launch decisions do not read this field"},
 	{Field: "Start", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "DeliveredRows", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "Locator", Column: ColumnAgents, Keys: []string{"locator"},
@@ -295,7 +295,7 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "MergeReadWaits", Column: ColumnWithheld,
 		Reason: "read beside the record from the issue's standing merge_read row, it keeps a closed root out of the waiting line while its request for new work waits for its merge read: a reader sees that request as the issue at done with the status todo, and the controller is told merge-unread where the read finds nothing"},
 	{Field: "StoppedBy", Column: ColumnWithheld,
-		Reason: "the key of the issue whose stop, a person's backlog, icebox or triage or the removal of its legion label, left this open issue beneath it, until a person's or the controller's move of this issue's own status: it keeps the issue out of its tree's return, out of a done root's hand-over, out of the waiting line as a queued root and out of its parent's children-first wait, and a reader sees the issue at done with the Dispatch status it kept"},
+		Reason: "the issue key of the stop that holds this issue out of its tree's return, linger hand-over, queued-root admission and its parent's children-first wait. A stopped root needs its own person todo or a todo from approval of its primary spec. A stopped member may also resume on its project's controller's todo"},
 }
 
 var AssignmentRecordFields = []RecordFieldDecision{

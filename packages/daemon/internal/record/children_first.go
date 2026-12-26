@@ -91,14 +91,17 @@ func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 }
 
 func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
+	return (recorded == nil || recorded.StoppedBy == "") && ChildOpenForClose(child, recorded)
+}
+
+func ChildOpenForClose(child DispatchIssueRow, recorded *Issue) bool {
 	switch child.Status {
 	case "done", "icebox":
 		return false
 	}
-	// A child a stop holds is not open: its parent would otherwise wait children-first on work the
-	// stop ended, and nothing would start that work again until the child's own move.
+	// A stop holds work without closing the issue.
 	if recorded != nil && recorded.StoppedBy != "" {
-		return false
+		return true
 	}
 	if recorded != nil && recorded.Phase == phase.Verifying {
 		return false

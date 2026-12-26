@@ -68,7 +68,7 @@ func (r *ownerRig) personMove(key, status string, labelled bool) {
 	seq := recorded.LastDispatchSeq + 1
 	r.applyEvent(fmt.Sprintf("%s-%d-%s-labelled-%t", key, seq, status, labelled), intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo,
 		Seq: seq, Type: "issue.updated", Status: status, Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent),
-		HandedOver: labelled, PersonActor: "smoke"})
+		HandedOver: labelled, PersonActor: "smoke", StatusChanged: status != recorded.DispatchStatus})
 }
 
 type stopEnd struct {
@@ -168,6 +168,13 @@ func TestAStopHoldsAQueuedRootBeneathItUntilItsOwnMove(t *testing.T) {
 		t.Fatalf("%s after its linger ended has stopped_by %q, status %s and a slot %t; want it held by the stop of %s, "+
 			"with no slot and no status write, until a move of its own status", queued, got.StoppedBy, got.Status, slotted(), ownerRoot)
 	}
+	current := issue(t, rig.pool, queued)
+	rig.applyEvent("retitled-while-stopped", intake.DispatchIssue{Key: queued, ResolvedRepo: current.Repo, Seq: current.LastDispatchSeq + 1,
+		Type: "issue.updated", Status: "todo", Title: "Retitled without moving status", Rank: current.Rank, Parent: ownerChild,
+		HandedOver: true, PersonActor: "smoke"})
+	if got := issue(t, rig.pool, queued); got.StoppedBy != ownerRoot || slotted() {
+		t.Fatalf("a title-only edit of %s left stopped_by=%q and slot=%t; want it held by %s with no slot", queued, got.StoppedBy, slotted(), ownerRoot)
+	}
 	rig.personMove(queued, "backlog", true)
 	rig.personMove(queued, "todo", true)
 	if got := issue(t, rig.pool, queued); got.StoppedBy != "" || got.Status != "in_progress" || !slotted() {
@@ -187,7 +194,7 @@ func (r *ownerRig) moveBy(key, status string, labelled bool, by string) {
 	}
 	switch by {
 	case "person":
-		fact.PersonActor = "smoke"
+		fact.PersonActor, fact.StatusChanged = "smoke", status != recorded.DispatchStatus
 	case "controller":
 		fact.DaemonActor, fact.StatusMoveSeq, fact.Requester = true, seq, claim.RoleController
 	case "agent session":
@@ -208,12 +215,21 @@ func TestARootsResumeStartsNoDescendantAndAChildsOwnTodoResumesIt(t *testing.T) 
 		t.Fatalf("%s after the person's todo stands at %s, generation %d, linger %v; want it re-admitted at generation 2", ownerRoot, root.Phase, root.Generation, root.LingerUntil)
 	}
 	for _, key := range []string{ownerChild, ownerGrandchild, ownerSibling, ownerNephew} {
-		if got := issue(t, rig.pool, key); got.Phase != phase.Done {
-			t.Errorf("%s after its root's resume stands at %s, want it still stopped: a parent's resume resumes no descendant", key, got.Phase)
+		if got := issue(t, rig.pool, key); got.Phase != phase.Done || got.StoppedBy != ownerRoot {
+			t.Errorf("%s after its root's resume stands at %s, stopped by %q; want done, stopped by %s", key, got.Phase, got.StoppedBy, ownerRoot)
 		}
 		if starts := startsOf(t, rig.pool, key); len(starts) != 0 {
 			t.Errorf("the starts of %s after its root's resume = %+v, want none", key, starts)
 		}
+	}
+	rig.personMove(ownerChild, "backlog", false)
+	rig.personMove(ownerChild, "in_progress", false)
+	if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done || got.StoppedBy != ownerRoot || got.DispatchStatus != "in_progress" {
+		t.Fatalf("%s after a person's display move: %s/%s, stopped by %q; want a stopped run with Dispatch showing in_progress",
+			ownerChild, got.Phase, got.DispatchStatus, got.StoppedBy)
+	}
+	if starts := startsOf(t, rig.pool, ownerChild); len(starts) != 0 {
+		t.Fatalf("%s queued starts after the display move: %+v", ownerChild, starts)
 	}
 	before := issue(t, rig.pool, ownerChild)
 	rig.personMove(ownerChild, "todo", false)
@@ -323,7 +339,7 @@ func TestAMemberANonRootStopLeftAtAdmittedIsNotReenteredWhenItsDoneRootRunsAgain
 	}
 }
 
-func TestAPersonsApprovalOfAStoppedRootsSpecResumesTheRootAndNoMember(t *testing.T) {
+func TestAStoppedRootNeedsAnAuthorizedTodoEvenAfterSpecApproval(t *testing.T) {
 	t.Parallel()
 	rig := seedStopTree(t, nil)
 	rig.personMove(ownerRoot, "backlog", true)
@@ -336,27 +352,37 @@ func TestAPersonsApprovalOfAStoppedRootsSpecResumesTheRootAndNoMember(t *testing
 	before := issue(t, rig.pool, ownerRoot)
 	view := &dispatch.Issue{Key: ownerRoot, Project: testProject, Title: before.Title, Status: "backlog", Labels: []string{dispatch.LegionLabel},
 		HandedOver: true, PrimaryArtifactID: "artifact-root"}
+	approval := record.EventMark{Seq: before.LastDispatchSeq + 1, At: fixedNow}
 	applyFact(t, rig.pool, rig.admission, "approved", intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
-		Version: 3, Mark: record.EventMark{Seq: before.LastDispatchSeq + 1, At: fixedNow}, Actor: alice, Issue: view})
+		Version: 3, Mark: approval, Actor: alice, Issue: view})
+	wantWrite := record.PersonHandoverStatusWrite("todo", "backlog")
+	wantWrite.ObservedSeq = approval.Seq
 	var handover bool
 	for _, row := range effects(t, rig.pool) {
 		if write, ok := row.payload.(record.StatusWrite); ok && row.issue == ownerRoot {
-			handover = handover || reflect.DeepEqual(write, record.PersonHandoverStatusWrite("todo", "backlog"))
+			handover = handover || reflect.DeepEqual(write, wantWrite)
 		}
 	}
 	if !handover {
-		t.Fatalf("a person's approval of the stopped %s's spec queued no move to todo, want the daemon to carry out the person's resume", ownerRoot)
+		t.Fatalf("approval of %s's primary spec queued no todo naming its event sequence %d", ownerRoot, approval.Seq)
 	}
-	rig.applyEvent("handover-echo", intake.DispatchIssue{Key: ownerRoot, ResolvedRepo: before.Repo, Seq: before.LastDispatchSeq + 2, Type: "issue.updated",
-		Status: "todo", Title: before.Title, Rank: before.Rank, HandedOver: true, DaemonActor: true})
+	rig.applyEvent("unowned-todo", intake.DispatchIssue{Key: ownerRoot, ResolvedRepo: before.Repo, Seq: before.LastDispatchSeq + 2, Type: "issue.updated",
+		Status: "todo", Title: before.Title, Rank: before.Rank, HandedOver: true, DaemonActor: true, StatusChanged: true})
 	settleOwedPasses(t, rig.pool, rig.admission)
-	if root := issue(t, rig.pool, ownerRoot); root.Lingers() || root.Generation != before.Generation+1 {
-		t.Fatalf("%s after the daemon's todo of the person's approval stands at %s, generation %d, linger %v; want it resumed at generation %d",
-			ownerRoot, root.Phase, root.Generation, root.LingerUntil, before.Generation+1)
+	if root := issue(t, rig.pool, ownerRoot); !root.Lingers() || root.Generation != before.Generation || root.StoppedBy != ownerRoot {
+		t.Fatalf("%s after a daemon todo stands at %s, generation %d, linger %v, stopped by %q; want the same stopped run",
+			ownerRoot, root.Phase, root.Generation, root.LingerUntil, root.StoppedBy)
+	}
+	rig.personMove(ownerRoot, "backlog", true)
+	rig.personMove(ownerRoot, "todo", true)
+	settleOwedPasses(t, rig.pool, rig.admission)
+	if root := issue(t, rig.pool, ownerRoot); root.Lingers() || root.Generation != before.Generation+1 || root.StoppedBy != "" {
+		t.Fatalf("%s after its person's todo stands at %s, generation %d, stopped by %q; want a new run with no stop",
+			ownerRoot, root.Phase, root.Generation, root.StoppedBy)
 	}
 	for _, key := range []string{ownerChild, ownerGrandchild, ownerSibling, ownerNephew} {
-		if got := issue(t, rig.pool, key); got.Phase != phase.Done {
-			t.Errorf("%s after its root's resume on the person's approval stands at %s, want it still stopped", key, got.Phase)
+		if got := issue(t, rig.pool, key); got.Phase != phase.Done || got.StoppedBy != ownerRoot {
+			t.Errorf("%s after its root's resume stands at %s, stopped by %q; want it still held by %s", key, got.Phase, got.StoppedBy, ownerRoot)
 		}
 	}
 }
