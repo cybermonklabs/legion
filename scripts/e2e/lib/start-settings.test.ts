@@ -660,15 +660,15 @@ function readTexts(word: ShellNode, quoted: boolean): readonly (readonly Token[]
   if (!holdsEquals(word)) return [tokens(word, quoted)];
   let made: Token[][] = [[]];
   for (const token of tokens(word, quoted)) {
-    let options: (readonly Token[])[] = [[token]];
     const alternate =
       "expansion" in token ? child(child(token.expansion, "Exp"), "Word") : undefined;
-    if (alternate !== undefined) {
-      const inner = texts(alternate, token.quoted);
-      if (inner === undefined) return undefined;
-      options = [[token], ...inner];
+    if (alternate === undefined) {
+      for (const text of made) text.push(token);
+      continue;
     }
-    made = made.flatMap((before) => options.map((option) => [...before, ...option]));
+    const inner = texts(alternate, token.quoted);
+    if (inner === undefined) return undefined;
+    made = made.flatMap((before) => [[token], ...inner].map((option) => [...before, ...option]));
     if (made.length > mostTexts) return undefined;
   }
   const expanded: Token[][] = [];
@@ -1306,6 +1306,8 @@ function operandsOf(
   return { targets: [...targets, ...words.slice(at)], callback };
 }
 
+const wordsOfPipe = once((pipe) => wordsOf({ Stmts: [pipe] } as ShellNode));
+
 /** What feeds a command's standard input that the reader sees: its own redirects and those of
  *  each statement that encloses it (a here-string, a heredoc, a file or a process substitution),
  *  the words of the commands on the left of each pipe that it stands on the right of, and, in a
@@ -1332,8 +1334,7 @@ function inputOf(
   for (const { redirects, pipe } of input) {
     if (redirects !== undefined) redirected(redirects);
     if (pipe !== undefined)
-      for (const word of wordsOf({ Stmts: [pipe] } as ShellNode))
-        absorb(taint, taintOfWord(reading, unit, word, scope));
+      for (const word of wordsOfPipe(pipe)) absorb(taint, taintOfWord(reading, unit, word, scope));
   }
   if (scope.startsWith("function ")) absorb(taint, taintOf(reading, `stdin ${scope}`));
   return taint;
@@ -1949,22 +1950,29 @@ function readWrites(units: readonly Unit[]): Reading {
       if (literal !== undefined) reading.mentioned.add(literal);
     }
   }
+  // The nodes that `writes` or a `-c` string acts on, in the order of the walk.
+  const writers: { unit: Unit; node: ShellNode; scope: string; input: readonly Input[] }[] = [];
+  const writing = new Set(["CallExpr", "DeclClause", "WordIter", "ParamExp", "CoprocClause"]);
+  for (const unit of units)
+    commandsOf(unit, (node, scope, input) => {
+      if (writing.has(String(node.Type)) || "Cmd" in node)
+        writers.push({ unit, node, scope, input });
+    });
   for (let round = 0; ; round++) {
     if (round === 32) throw new Error("the start reader's writes did not settle in 32 rounds");
     let changed = false;
-    for (const unit of units)
-      commandsOf(unit, (node, scope, input) => {
-        if (writes(reading, unit, node, scope, input)) changed = true;
-        // A `-c` string's arguments are the words after its text.
-        for (const string of stringsOf(node)) {
-          if (!string.own) continue;
-          const taint = clean();
-          for (const word of string.args.slice(1))
-            absorb(taint, taintOfWord(reading, unit, word, scope));
-          const key = `string ${unit.file}:${unit.line + lineOf(string.text) - 1}`;
-          if (absorb(taintOf(reading, key), taint)) changed = true;
-        }
-      });
+    for (const { unit, node, scope, input } of writers) {
+      if (writes(reading, unit, node, scope, input)) changed = true;
+      // A `-c` string's arguments are the words after its text.
+      for (const string of stringsOf(node)) {
+        if (!string.own) continue;
+        const taint = clean();
+        for (const word of string.args.slice(1))
+          absorb(taint, taintOfWord(reading, unit, word, scope));
+        const key = `string ${unit.file}:${unit.line + lineOf(string.text) - 1}`;
+        if (absorb(taintOf(reading, key), taint)) changed = true;
+      }
+    }
     if (!changed) return reading;
   }
 }
