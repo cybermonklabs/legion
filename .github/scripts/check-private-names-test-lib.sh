@@ -325,12 +325,22 @@ cat > "$work/bin/gh" <<'GH'
 #!/usr/bin/env bash
 dir=$PR_TEXT_TEST_DIR
 if [ "$1 $2" = "api graphql" ]; then
-  # gh-read.sh calls once more after a wait, so the script sends the request as a file; `-` (one
-  # stdin, read once) is answered too, so a script from before that reads the same rows.
   [ "$3" = --input ] && [ $# -eq 4 ] || { echo "graphql read not sent as --input <file>: $*" >&2; exit 3; }
-  if [ "$4" = - ]; then request=$(cat); else request=$(cat "$4"); fi
-  operation=$(jq -r '.operationName' <<< "$request")
-  variables=$(jq -c '.variables' <<< "$request")
+  if [ "$4" = - ]; then request=$(cat); else request=$(< "$4"); fi
+  mapfile -t request_fields < <(
+    jq -rc --slurpfile event "$dir/event.json" '
+      .operationName,
+      (.variables | tojson),
+      (.variables.commits | tostring),
+      (.variables | ([.owner, .repo] == ["example", "repo"])
+        and (((.number // "") | tostring) == "7")),
+      ((.variables.head | tostring) == ($event[0].pull_request.head.sha | tostring)),
+      ([.query | capture("reviewThreads\\((.|\\n)*?comments\\(first: (?<n>[0-9]+)\\)")][0].n // "100")
+    ' <<< "$request"
+  )
+  operation=${request_fields[0]} variables=${request_fields[1]}
+  commits=${request_fields[2]} valid_pr=${request_fields[3]}
+  event_head=${request_fields[4]} thread_first=${request_fields[5]}
   printf 'graphql %s %s\n' "$operation" "$variables" >> "$dir/calls"
   if [ -e "$dir/graphql-fails" ] && [ "$(grep -c '^graphql ' "$dir/calls")" -eq "$(< "$dir/graphql-fails")" ]; then
     echo '{"data": null, "errors": [{"message": "Something went wrong while executing your query."}]}'
@@ -348,36 +358,34 @@ if [ "$1 $2" = "api graphql" ]; then
       exit 1
     fi
   fi
-  number=$(jq -r '.number // empty' <<< "$variables")
-  if [ -e "$dir/compare-not-found" ] && [ "$operation" = PrText ] && [ "$(jq -r '.commits' <<< "$variables")" = true ]; then
+  if [ -e "$dir/compare-not-found" ] && [ "$operation" = PrText ] && [ "$commits" = true ]; then
     echo '{"data": {"repository": {"pullRequest": {"baseRef": {"compare": null}}}}, "errors": [{"type": "NOT_FOUND", "path": ["repository", "pullRequest", "baseRef", "compare"], "message": "Could not resolve to a commit."}]}'
     echo 'gh: Could not resolve to a commit.' >&2
     exit 1
   fi
-  if [ "$operation" = PrText ] &&
-    { [ "$(jq -c '[.owner, .repo]' <<< "$variables")" != '["example","repo"]' ] || [ "$number" != 7 ]; }; then
+  if [ "$operation" = PrText ] && [ "$valid_pr" != true ]; then
     echo '{"data": {"repository": null}, "errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest."}]}'
     echo 'gh: Could not resolve to a PullRequest.' >&2
     exit 1
   fi
   # The fixtures go to jq as files: a list of 1000 commits is longer than one argument may be.
-  answer_dir=$(mktemp -d)
-  trap 'rm -rf "$answer_dir"' EXIT
-  # pages <list>: the pages a case wrote for that list, <list>.1, <list>.2, …, as one JSON list.
   pages() {
     local n=1
-    while [ -e "$dir/$1.$n" ]; do cat "$dir/$1.$n"; n=$((n + 1)); done | jq -s '.'
+    while [ -e "$dir/$1.$n" ]; do cat "$dir/$1.$n"; n=$((n + 1)); done
   }
-  for list in comments reviews review-comments; do pages "$list" > "$answer_dir/$list"; done
-  cuts='{}'
+  cuts='{'
+  separator=
   for list in commits comments reviews threads thread; do
     if [ -e "$dir/cut.$list" ]; then
-      cuts=$(jq -c --arg list "$list" --argjson n "$(< "$dir/cut.$list")" '.[$list] = $n' <<< "$cuts")
+      cuts+="$separator\"$list\":$(< "$dir/cut.$list")"
+      separator=,
     fi
   done
+  cuts+='}'
   # The lists whose totals this answer counts one short (miscount.<list>), by the answers that
   # carry each so far, this one included: the call is logged above before it is answered.
-  miscounts='{}'
+  miscounts='{'
+  separator=
   for list in comments reviews threads thread; do
     [ -e "$dir/miscount.$list" ] || continue
     if [ "$list" = thread ]; then
@@ -387,9 +395,11 @@ if [ "$1 $2" = "api graphql" ]; then
       answers=$(grep -c "^graphql PrText .*\"$list\":true" "$dir/calls")
     fi
     if [ "$answers" -le "$(< "$dir/miscount.$list")" ]; then
-      miscounts=$(jq -c --arg list "$list" '.[$list] = true' <<< "$miscounts")
+      miscounts+="$separator\"$list\":true"
+      separator=,
     fi
   done
+  miscounts+='}'
   # Whether this answer gives each review thread's comments as null (null.thread), counted by the
   # answers that carry them as miscount.thread counts them.
   null_thread=false
@@ -397,25 +407,22 @@ if [ "$1 $2" = "api graphql" ]; then
     -e '^graphql ThreadComments ' "$dir/calls")" -eq "$(< "$dir/null.thread")" ]; then
     null_thread=true
   fi
-  if [ "$(jq -r '.head' <<< "$variables")" = "$(jq -r '.pull_request.head.sha' "$dir/event.json")" ]; then
-    jq -s '.' "$dir/compare" > "$answer_dir/compare"
+  if [ "$event_head" = true ]; then
+    compare="$dir/compare"
   else
-    jq -s '[{total_commits: (.[0] | length), commits: .[0]}]' "$dir/pr-commits" > "$answer_dir/compare"
+    compare="$dir/pr-commits"
   fi
-  # The size of a review thread's first page of comments is the one PrText asks for, kept for the
-  # ThreadComments reads that follow it.
   if [ "$operation" = PrText ]; then
-    jq -r '[.query | capture("reviewThreads\\((.|\\n)*?comments\\(first: (?<n>[0-9]+)\\)")][0].n // "100"' \
-      <<< "$request" > "$dir/thread-first"
+    printf '%s\n' "$thread_first" > "$dir/thread-first"
   fi
-  jq -n --argjson v "$variables" --arg operation "$operation" --slurpfile pull "$dir/pull" \
-    --arg q "$(jq -r '.query' <<< "$request")" \
-    --slurpfile compare "$answer_dir/compare" \
-    --slurpfile comments "$answer_dir/comments" --slurpfile reviews "$answer_dir/reviews" \
-    --slurpfile threads "$answer_dir/review-comments" --argjson cut "$cuts" \
+  first=100
+  if [ -e "$dir/thread-first" ]; then first=$(< "$dir/thread-first"); fi
+  jq --slurpfile pull "$dir/pull" --slurpfile compare "$compare" \
+    --argjson event_head "$event_head" \
+    --slurpfile comments <(pages comments) --slurpfile reviews <(pages reviews) \
+    --slurpfile threads <(pages review-comments) --argjson cut "$cuts" \
     --argjson miscount "$miscounts" \
-    --argjson null_thread "$null_thread" \
-    --argjson first "$(cat "$dir/thread-first" 2> /dev/null || echo 100)" \
+    --argjson null_thread "$null_thread" --argjson first "$first" \
     --argjson base_gone "$([ -e "$dir/base-gone" ] && echo true || echo false)" '
     def item: {fullDatabaseId: (.id | if type == "number" then tostring else . end), body,
       authorAssociation: .author_association,
@@ -437,8 +444,9 @@ if [ "$1 $2" = "api graphql" ]; then
     # asks for on its first page ($first), then 100 a page.
     def thread_pages: [.[0:$first]] + [range($first; length; 100) as $i | .[$i:$i + 100]];
     def thread_comments: if type == "array" then . else [.] end;
-    $compare[0] as $compare | $comments[0] as $comments
-    | $reviews[0] as $reviews | $threads[0] as $threads
+    .operationName as $operation | .variables as $v | .query as $q
+    | (if $event_head then $compare else
+        [{total_commits: ($compare[0] | length), commits: $compare[0]}] end) as $compare
     | ($threads | to_entries | map((.key + 1) as $n | .value
       | if type == "array" then
           [to_entries[] | .key as $i | .value | thread_comments as $all
@@ -476,7 +484,7 @@ if [ "$1 $2" = "api graphql" ]; then
                 total($threads) | miscounted("threads"); .)}
               else {} end)
           )}}}
-      end'
+      end' <<< "$request"
   exit
 fi
 printf '%s\n' "$*" >> "$dir/calls"
@@ -505,15 +513,15 @@ pr_commit() {
 # now, with the placeholder head event-head-sha until pr_push names a commit, and no list, cut or
 # failure a case wrote before.
 write_pr_event() {
-  local title=$1 body=$2 branch=${3:-fix/keep-the-order}
+  local title=$1 body=$2 branch=${3:-fix/keep-the-order} payload
   printf '%s' "$body" > "$work/pr-body"
-  jq -n --arg title "$title" --arg branch "$branch" --rawfile body "$work/pr-body" \
+  payload=$(jq -nc --arg title "$title" --arg branch "$branch" --rawfile body "$work/pr-body" \
     '{pull_request: {number: 7, title: $title, commits: 1,
                       head: {ref: $branch, sha: "event-head-sha"}, base: {sha: "base-sha"},
                       body: (if $body == "" then null else $body end),
-                      updated_at: "2026-12-18T09:30:00Z"}}' \
-    > "$work/event.json"
-  jq '.pull_request' "$work/event.json" > "$work/pull"
+                      updated_at: "2026-12-18T09:30:00Z"}} | ., .pull_request')
+  printf '%s\n' "${payload%%$'\n'*}" > "$work/event.json"
+  printf '%s\n' "${payload#*$'\n'}" > "$work/pull"
   rm -f "$work"/comments.* "$work"/reviews.* "$work"/review-comments.* \
     "$work"/cut.* "$work/base-gone" "$work/compare" "$work/pr-commits" \
     "$work/compare-not-found" "$work/graphql-fails" "$work/graphql-rate-limited" \
@@ -523,8 +531,8 @@ write_pr_text() {
   local commit
   write_pr_event "$1" "$2" "${4:-fix/keep-the-order}"
   commit=$(pr_commit "$3" "${5:-}" "${6:-}")
-  jq -nc --argjson commit "$commit" '{total_commits: 1, commits: [$commit]}' > "$work/compare"
-  jq -nc --argjson commit "$commit" '[$commit]' > "$work/pr-commits"
+  printf '{"total_commits":1,"commits":[%s]}\n' "$commit" > "$work/compare"
+  printf '[%s]\n' "$commit" > "$work/pr-commits"
 }
 # The script's git runs under no configuration of this machine (a URL rewrite, a signing
 # setting), as on a runner.
