@@ -4,6 +4,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -480,6 +481,8 @@ export function IssueTree({
     { readonly row: HTMLElement; readonly signal: AbortSignal } | undefined
   >(undefined);
   const targetId = target?.id;
+  const [drawing, setDrawing] = useState(0);
+  const drawnBefore = useRef(false);
   useEffect(() => {
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
@@ -513,6 +516,7 @@ export function IssueTree({
     };
   }, [
     addressActs,
+    drawing,
     focusReveal,
     landingKey,
     landingReport,
@@ -533,6 +537,25 @@ export function IssueTree({
     question?: string;
     row?: HTMLElement;
   }>({ done: false });
+  // The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides
+  // this page instead of taking it away, and draws it again where the reader comes back to it.
+  // The browser drops the focus of the row the hidden page had placed, so the page places it
+  // once for each drawing rather than once for the tree: its opening, and the landing of a node
+  // the address names, both begin again, and the reader's acts before they left end only what
+  // they were in. React makes the layout effects again as it draws the page, which is how the
+  // page knows it is drawn again.
+  useLayoutEffect(() => {
+    if (!drawnBefore.current) {
+      drawnBefore.current = true;
+      return;
+    }
+    const held = opening.current;
+    if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
+    opening.current = { done: false };
+    taken.current?.acts.abort();
+    taken.current = undefined;
+    setDrawing((count) => count + 1);
+  }, []);
   useEffect(() => {
     const settle = abortOnReaderAct(() => {
       opening.current.done = true;
@@ -540,7 +563,7 @@ export function IssueTree({
       setUnplaced(undefined);
     });
     return () => settle.abort();
-  }, []);
+  }, [drawing]);
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;
@@ -580,9 +603,14 @@ export function IssueTree({
       held.row = retry;
       held.landing = {
         from: document.activeElement,
-        signal: landOnRow(retry, onScreenHold, () => {
-          held.done = true;
-        }).signal,
+        signal: landOnRow(
+          retry,
+          onScreenHold,
+          () => {
+            held.done = true;
+          },
+          addressActs?.current?.signal
+        ).signal,
       };
       return;
     }
@@ -623,7 +651,11 @@ export function IssueTree({
       if (questionRow.contains(active)) return;
       if (landingWaits && questionRow === held.row) return;
       held.row = questionRow;
-      held.landing = { from: active, signal: landOnRow(questionRow, onScreenHold).signal };
+      held.landing = {
+        from: active,
+        signal: landOnRow(questionRow, onScreenHold, undefined, addressActs?.current?.signal)
+          .signal,
+      };
       return;
     }
     const first = rows.find(
@@ -643,9 +675,16 @@ export function IssueTree({
     if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
     held.next = undefined;
     if (row === held.row) return;
+    const following = addressActs?.current?.signal;
     const frame = requestAnimationFrame(() => {
       held.next = undefined;
       if (held.done || !row.isConnected) return;
+      // A control that took the focus and let it go leaves the page's focus on nobody, which
+      // reads as free; the following's own watch is what says the reader has been somewhere.
+      if (following?.aborted === true) {
+        held.done = true;
+        return;
+      }
       if (!openingMayFocus(body.current, held.row)) {
         held.done = true;
         return;
@@ -657,7 +696,18 @@ export function IssueTree({
       openingRow.current = undefined;
     });
     held.next = { frame, row };
-  }, [addressActs, goToNode, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo]);
+  }, [
+    addressActs,
+    drawing,
+    goToNode,
+    readsSettled,
+    retryLine,
+    root,
+    rootRow,
+    rows,
+    targetId,
+    unfoldTo,
+  ]);
 
   const presses = useRef(0);
   useEffect(() => {
