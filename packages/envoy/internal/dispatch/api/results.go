@@ -724,7 +724,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	} else {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
-				return issueCheckResults{}, reader, err
+				return issueCheckResults{}, nil, err
 			}
 		}
 	}
