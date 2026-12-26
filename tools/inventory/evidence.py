@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ElementTree
 MANGLE = re.compile(r"[^A-Za-z0-9._-]")
 ENV_TOKEN = re.compile(r"[A-Z][A-Z0-9_]+")
 CASE_FAIL = ("failure", "error")
+ROLES = ("reference", "under-test", "decision", "control")
 
 
 class Incomplete(Exception):
@@ -261,10 +262,26 @@ def report_paths(root, label):
     return found
 
 
-def observe(bep_path, testlogs, run_id=None, bun_directories=None):
+def _claimed_by(attempts, relative):
+    """The test actions of the build event file whose `test.xml` is this report, matched by the
+    path the run wrote it to: a report of one attempt is evidence of that attempt alone."""
+    suffix = f"/{relative}"
+    return [row for row in attempts if (row.get("xml_uri") or "").endswith(suffix)]
+
+
+def _identity(row):
+    return {"run": row["run"], "shard": row["shard"], "attempt": row["attempt"]}
+
+
+def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
+            configuration=None, role=None):
     """The observations of one run: for each test target the build event file names, its overall
     status, whether its result was a cache hit, how many runs it had and the result of each test
-    the reports of that target hold.
+    the reports of that target hold, each with the test action that reported it.
+
+    A result names the attempt it came from so that a comparison can tell a retry from a second
+    report of one attempt. The run names the commit it tested, the configuration it ran in and
+    its role, which a later reader cannot derive: reference, under-test, decision or control.
 
     `bun_directories` binds a label to the directory its Bun runner runs in, as the plan gives
     it. A Bun report of a label it does not name is UNKNOWN, naming the label: the identity of a
@@ -280,17 +297,41 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None):
     unknown = []
     if not labels:
         unknown.append(f"{bep_path}: the build event file names no test action")
+    if role not in ROLES:
+        unknown.append(f"{bep_path}: the run names the role {role!r}, which is none of "
+                       f"{', '.join(ROLES)}")
+    if not configuration:
+        unknown.append(f"{bep_path}: the run names no configuration it ran in")
+    if commit and bep["commit"] and commit != bep["commit"]:
+        unknown.append(f"{bep_path}: the run was given the commit {commit} and its events name "
+                       f"{bep['commit']}")
+    named = commit or bep["commit"]
+    if not named:
+        unknown.append(f"{bep_path}: neither the run nor its events name a commit")
     for label in labels:
         attempts = by_label.get(label, [])
         cached = any(attempt["cached"] for attempt in attempts)
         runs = len({attempt["run"] for attempt in attempts}) or 1
         status = bep["summaries"].get(label) or (attempts[0]["status"] if attempts else "NO_STATUS")
         found = report_paths(testlogs, label)
+        if not attempts:
+            unknown.append(f"{label}: the build event file names no test action of it, so no "
+                           "result of it names its attempt")
         tests = []
         for report_path in found:
+            relative = report_path.name
+            try:
+                relative = str(report_path.relative_to(testlogs))
+            except ValueError:
+                pass
+            claimed = _claimed_by(attempts, relative)
+            identity = _identity(claimed[0]) if len(claimed) == 1 else None
+            if identity is None and attempts:
+                unknown.append(f"{label}: {len(claimed)} test actions of the build event file "
+                               f"claim the report {relative}, so its attempt is unnamed")
             try:
                 for name, result in read_report(report_path, directories.get(label)):
-                    tests.append({"name": name, "result": result})
+                    tests.append({"name": name, "result": result, "attempt": identity})
             except Incomplete as error:
                 unknown.append(f"{label}: {error}")
         if not found:
@@ -305,7 +346,9 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None):
     return {
         "schema": "legion.inventory.observations.v1",
         "run": run,
-        "commit": bep["commit"],
+        "commit": named,
+        "configuration": configuration,
+        "role": role,
         "targets": targets,
         "unknown": sorted(unknown),
     }

@@ -10,8 +10,8 @@ _MODULES = [
     "plan",
 ]
 
+# build_test runs the pinned TypeScript syntax tree reader, so it is a tool_harness_test below.
 _TEST_MODULES = [
-    "build",
     "cli",
     "compare",
     "evidence",
@@ -27,6 +27,18 @@ _CASECAP = [
     "//bazel/casecap:graph.py",
     "//bazel/casecap:stale.py",
 ]
+
+_DATA = _SOURCES + _CASECAP + [
+    "collect.test.sh",
+    "//bazel/casecap/census",
+    "//packages/envoy/scripts:reads_inventory",
+    "//tools/inventory/cases:census_testdata",
+]
+
+_ENV = {
+    "LEGION_INVENTORY_CENSUS": "$(rootpath //bazel/casecap/census)",
+    "PYTHONPATH": "../bazel",
+}
 
 exports_files(
     [
@@ -45,17 +57,32 @@ exports_files(
             "tools",
             "inventory." + module + "_test",
         ],
-        data = _SOURCES + [module + "_test.py"] + _CASECAP + [
-                   "collect.test.sh",
-                   "//packages/envoy/scripts:reads_inventory",
-                   "//bazel/casecap/census",
-                   "//tools/inventory/cases:census_testdata",
-               ],
-        env = {"PYTHONPATH": "../bazel",
-               "LEGION_INVENTORY_CENSUS": "$(rootpath //bazel/casecap/census)"},
+        data = _DATA + [module + "_test.py"],
+        env = _ENV,
     )
     for module in _TEST_MODULES
 ]
+
+# Its Bun fixture is held to the parser that wrote it, which reads the sources of
+# //packages/contracts:bun_test with the pinned TypeScript syntax tree reader, under node.
+tool_harness_test(
+    name = "build_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "tools",
+        "inventory.build_test",
+    ],
+    data = _DATA + [
+        "build_test.py",
+        "//bazel/bun:typescript",
+        "//bazel/casecap:bun-timeout-ast.cjs",
+        "//packages/contracts:src/dispatch-api-sessions.test.ts",
+        "//packages/contracts:src/sha256.test.ts",
+    ],
+    env = _ENV | {"BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "$(rlocationpath //bazel/bun:typescript)"},
+    tools = ["node"],
+)
 
 tool_harness_test(
     name = "collect_test",

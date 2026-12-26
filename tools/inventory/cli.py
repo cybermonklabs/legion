@@ -88,7 +88,9 @@ def run_build(args):
 def run_observe(args):
     plan_doc = json.loads(pathlib.Path(args.plan).read_text())
     document = evidence.observe(pathlib.Path(args.bep), _directory(args.testlogs), args.run_id,
-                                bun_directories=plan.bun_directories(plan_doc))
+                                bun_directories=plan.bun_directories(plan_doc),
+                                commit=args.commit, configuration=args.configuration,
+                                role=args.role)
     write_json(args.out, document)
     if document["targets"] and not document["unknown"]:
         return 0
@@ -99,9 +101,9 @@ def run_observe(args):
 def run_compare(args):
     inventory = json.loads(pathlib.Path(args.inventory).read_text())
     observations = [json.loads(pathlib.Path(path).read_text()) for path in args.observed]
-    reference = json.loads(pathlib.Path(args.reference).read_text()) if args.reference else None
+    references = [json.loads(pathlib.Path(path).read_text()) for path in args.reference or ()]
     document = compare.compare(inventory, observations,
-                               require_uncached=not args.allow_cached, reference=reference)
+                               require_uncached=not args.allow_cached, references=references)
     if args.out:
         write_json(args.out, document)
     _say(compare.report(document))
@@ -141,6 +143,13 @@ def parser():
     watch.add_argument("--bep", required=True)
     watch.add_argument("--testlogs", required=True)
     watch.add_argument("--plan", required=True)
+    watch.add_argument("--commit", required=True,
+                       help="the commit the run tested, which its events need not carry")
+    watch.add_argument("--configuration", required=True,
+                       help="the configuration the run ran in, such as its Bazel configuration "
+                            "and the arguments it gave the tests")
+    watch.add_argument("--role", required=True, choices=evidence.ROLES,
+                       help="what this run is in the check that reads it")
     watch.add_argument("--run-id")
     watch.add_argument("--out", required=True)
     watch.set_defaults(handler=run_observe)
@@ -150,9 +159,10 @@ def parser():
     judge.add_argument("--observed", action="append", required=True)
     judge.add_argument("--allow-cached", action="store_true",
                        help="judge a result a cache served as a run of the test")
-    judge.add_argument("--reference",
-                       help="the observations of the unchanged uncached run the inventory was "
-                            "derived from; every test it ended must be in the inventory")
+    judge.add_argument("--reference", action="append",
+                       help="the observations of an unchanged uncached run the inventory was "
+                            "derived from; every test it ended must be in the inventory, and "
+                            "where two are given a name only one of them ended is a disagreement")
     judge.add_argument("--out")
     judge.set_defaults(handler=run_compare)
     return top

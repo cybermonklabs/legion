@@ -111,6 +111,63 @@ func TestTagExclusion(t *testing.T) {
 	}
 }
 
+func TestLocalEnvBinding(t *testing.T) {
+	file := "testdata/binding/a_test.go"
+	ln := lineFinder(t, file)
+	p := &program{cache: map[string]entry{}, matched: map[string]bool{}}
+	got := p.answerFor(request{Label: "//binding:binding_test", Files: []string{file}, Arch: "amd64"})
+
+	skip := func(test, message, expression string, environment, expressions []string) skipRow {
+		return skipRow{
+			Test: test, Name: test, File: file, Line: ln(`t.Skip("`+message+`")`, 0),
+			Expression: expression, Environment: environment, EnvironmentExpressions: expressions,
+		}
+	}
+	none := []string{}
+	want := []skipRow{
+		skip("TestShort", "short", `databaseURL == ""`, []string{"DISPATCH_BENCH_DATABASE_URL"}, none),
+		skip("TestVar", "var", `value == ""`, []string{"VAR"}, none),
+		skip("TestLookup", "lookup", "!ok", []string{"LOOKUP"}, none),
+		{Test: "TestWrapped", Name: "TestWrapped", File: file, Line: ln(`value := strings.TrimSpace`, 0),
+			Expression: `strings.TrimSpace(os.Getenv("WRAPPED"))`, Environment: []string{"WRAPPED"},
+			EnvironmentExpressions: none, Helper: "strings.TrimSpace"},
+		skip("TestWrapped", "wrapped", `value == ""`, []string{"WRAPPED"}, none),
+		skip("TestConstName", "const name", `value == ""`, []string{"FROM_CONST"}, none),
+		skip("TestComputedName", "computed name", `value == ""`, none, []string{"plain()"}),
+		skip("TestPair", "pair", `second == ""`, []string{"SECOND"}, none),
+		skip("TestIfInit", "if init", `value == ""`, []string{"IF_INIT"}, none),
+		skip("TestSwitchInit", "switch init", `value == ""`, []string{"SWITCH_INIT"}, none),
+		skip("TestAppended", "appended", `value == ""`, []string{"APPENDED"}, none),
+		{Test: "TestSubtest", Name: "TestSubtest/inner", File: file, Line: ln(`t.Skip("subtest")`, 0),
+			Expression: `value == ""`, Environment: []string{"SUBTEST"}, EnvironmentExpressions: none},
+		{Test: "TestHelperCall", Name: "TestHelperCall", File: file, Line: ln(`benchtime.Timing(t`, 0),
+			Expression: `benchtime.Timing(t, value, os.Getenv("HELPER_CALL"))`, Environment: []string{"HELPER_CALL"},
+			EnvironmentExpressions: none, Helper: "benchtime.Timing"},
+		skip("TestNoRead", "no read", `value == ""`, none, none),
+		skip("TestReassigned", "reassigned", `value == ""`, none, none),
+		skip("TestReassignedInBranch", "reassigned in a branch", `value == ""`, none, none),
+		skip("TestDerived", "derived", `rows == 0`, none, none),
+		skip("TestFunctionValue", "function value", `read("WRONG") == ""`, none, none),
+		skip("TestOtherFunction", "other function, its own name", `local == ""`, none, none),
+		skip("TestOtherFunction", "other function, its parameter", `value == ""`, none, none),
+		skip("TestField", "field", `c.value == "" || c == (config{value: ""})`, none, none),
+		skip("TestShadowedInCondition", "shadowed in the condition",
+			`slices.ContainsFunc(nil, func(value string) bool { return value == "" })`, none, none),
+		skip("TestShadowedByParameter", "shadowed by a parameter", `value == ""`, none, none),
+		skip("TestShadowedByRange", "shadowed by a range", `value == ""`, none, none),
+		skip("TestShadowedByLoop", "shadowed by a loop", `value == ""`, none, none),
+		skip("TestShadowedByConst", "shadowed by a constant", `value == ""`, none, none),
+		skip("TestShadowedByTypeSwitch", "shadowed by a type switch", `value == ""`, none, none),
+		skip("TestShadowedByReceive", "shadowed by a receive", `value == ""`, none, none),
+	}
+	if !reflect.DeepEqual(got.Skips, want) {
+		t.Fatalf("Skips mismatch:\n got %#v\nwant %#v", got.Skips, want)
+	}
+	if len(got.Unknown) != 0 {
+		t.Fatalf("Unknown = %v, want none", got.Unknown)
+	}
+}
+
 func TestNoMatch(t *testing.T) {
 	p := &program{cache: map[string]entry{}, matched: map[string]bool{}}
 	got := p.answerFor(request{Label: "//tagged:only_excluded", Files: []string{"testdata/tagged/excluded_test.go"}, Arch: "amd64"})

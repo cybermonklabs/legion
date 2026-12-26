@@ -311,6 +311,15 @@ exports_files(
 
 # keep
 exports_files(
+    [
+        "src/dispatch-api-sessions.test.ts",
+        "src/sha256.test.ts",
+    ],
+    visibility = ["//tools/inventory:__pkg__"],
+)
+
+# keep
+exports_files(
     ["fixtures/approval-readers/daemon-approval-reads.json"],
     visibility = ["//packages/daemon/internal/dispatch:__pkg__"],
 )

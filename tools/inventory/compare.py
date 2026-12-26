@@ -3,16 +3,28 @@
 Each observation file is judged on its own against the inventory, so two runs that agree with each
 other but both lack an expected test are incomplete, never a pass. A report of the selector or of
 the runner does not show that a test ran: only a result for the test itself does.
+
+The reference runs hold the inventory to a run that executed the tests. A reference is itself
+judged before it is believed: one that enumerated nothing, that came from a cache, that names an
+unread item, that is of another commit, that left tests out by name, or that is the very run under
+test, holds the inventory to nothing. Where two references are given, a name one ended and the
+other did not is a disagreement, and the comparison says so rather than falling back to a count.
 """
+
+from inventory.evidence import ROLES
 
 SCHEMA = "legion.inventory.verdict.v1"
 FAIL_KINDS = {"double-result", "undeclared-skip"}
 INCOMPLETE_KINDS = {
     "inventory-unknown", "inventory-empty", "inventory-trimmed", "target-not-observed",
-    "test-not-observed", "unexpected-test", "observation-unknown", "cached-result",
-    "reference-missing", "reference-empty",
+    "test-not-observed", "unexpected-test", "cached-result",
+    "observation-unknown", "observation-commit", "observation-configuration", "observation-role",
+    "reference-missing", "reference-empty", "reference-cached", "reference-unknown",
+    "reference-commit", "reference-configuration", "reference-role", "reference-filtered",
+    "reference-is-observed", "reference-repeated", "reference-disagrees",
 }
 TERMINAL = {"pass", "fail"}
+BY_NAME = ("-test.run", "-test.skip", "--test_filter")
 EXIT = {"pass": 0, "fail": 1, "incomplete": 2}
 
 
@@ -25,112 +37,244 @@ def _finding(findings, kind, detail, *, run=None, label=None):
     findings.append({"kind": kind, "run": run, "label": label, "detail": detail})
 
 
-def _against_reference(findings, inventory_targets, reference):
+def _attempt(row):
+    """The test action a result came from: its run, its shard and its attempt. A row that names
+    none is one unnamed action, so two such rows of a name are a double result."""
+    held = row.get("attempt") or {}
+    return tuple(int(held.get(part, 0) or 0) for part in ("run", "shard", "attempt"))
+
+
+def _name_attempt(key):
+    return "run {0} shard {1} attempt {2}".format(*key)
+
+
+def _settle(actions):
+    """The one result of a test, or the reason its results are refused.
+
+    Two results from one test action are a double result, and so are two shards of one run
+    reporting the same test, which no shard mapping allows. Attempts of one shard are the
+    retries of that action, of which the last stands.
+    """
+    for key, results in sorted(actions.items()):
+        if len(results) > 1:
+            return None, (f"reported {len(results)} times by {_name_attempt(key)} "
+                          f"with the results {sorted(results)}")
+    runs = {}
+    for (run, shard, attempt), results in actions.items():
+        runs.setdefault(run, {}).setdefault(shard, {})[attempt] = results[0]
+    for run, shards in sorted(runs.items()):
+        if len(shards) > 1:
+            return None, f"reported by the shards {sorted(shards)} of run {run}, which share no test"
+    settled = {run: attempts[max(attempts)]
+               for run, shards in runs.items() for attempts in shards.values()}
+    results = set(settled.values())
+    if len(results) > 1:
+        return None, f"the runs {sorted(settled)} report the results {sorted(results)}"
+    return results.pop(), None
+
+
+def _observed(target):
+    """Each test the run reported for one target, by name, with the results of each test action
+    that reported it."""
+    found = {}
+    for row in target.get("tests", []):
+        found.setdefault(row["name"], {}).setdefault(_attempt(row), []).append(row["result"])
+    return found
+
+
+def _ended(document):
+    """The names each target of a run ended in a pass or a failure."""
+    return {target["label"]: {row["name"] for row in target.get("tests", ())
+                              if row.get("result") in TERMINAL}
+            for target in document.get("targets", ())}
+
+
+def _document_problems(findings, document, kind, commit, *, role=None):
+    """What a run's observations do not say about themselves: its commit, the configuration it
+    ran in, its role, and each item it could not read. An observation that names no commit or
+    another commit than the inventory judges a different tree."""
+    run = document.get("run")
+    for line in document.get("unknown", []):
+        _finding(findings, f"{kind}-unknown", line, run=run)
+    found = document.get("commit")
+    if not found:
+        _finding(findings, f"{kind}-commit", "the run names no commit", run=run)
+    elif commit and found != commit:
+        _finding(findings, f"{kind}-commit",
+                 f"the run is of {found} and the inventory of {commit}", run=run)
+    configuration = document.get("configuration")
+    if not configuration:
+        _finding(findings, f"{kind}-configuration",
+                 "the run names no configuration, so no reader can tell which one it judges",
+                 run=run)
+    found_role = document.get("role")
+    if found_role not in ROLES:
+        _finding(findings, f"{kind}-role",
+                 f"the run names the role {found_role!r}, which is none of {', '.join(ROLES)}",
+                 run=run)
+    elif role is not None and found_role != role:
+        _finding(findings, f"{kind}-role",
+                 f"the run names the role {found_role!r} and is used as the {role}", run=run)
+
+
+def _reference_problems(findings, reference, commit, observed_runs):
+    """Whether a reference run can hold the inventory to anything at all."""
+    run = reference.get("run")
+    _document_problems(findings, reference, "reference", commit, role="reference")
+    ended = _ended(reference)
+    if not any(names for names in ended.values()):
+        _finding(findings, "reference-empty",
+                 "the reference run ended no test, so it holds the inventory to nothing", run=run)
+    for target in reference.get("targets", ()):
+        if target.get("cached"):
+            _finding(findings, "reference-cached",
+                     "the reference result came from a cache, so no run of it is evidence",
+                     run=run, label=target["label"])
+    configuration = reference.get("configuration") or ""
+    named = [word for word in BY_NAME if word in configuration]
+    if named:
+        _finding(findings, "reference-filtered",
+                 f"the reference ran with {', '.join(named)}, so tests were left out of it by name",
+                 run=run)
+    if run in observed_runs:
+        _finding(findings, "reference-is-observed",
+                 "the reference is the run under test, so it holds that run to its own names",
+                 run=run)
+
+
+def _against_reference(findings, expected, reference):
     """Every name the reference run ended in a pass or a failure must be in the inventory: an
     inventory is only as good as the run it was derived from, and a name taken out of it by hand
     would otherwise agree with a run that never executed the test."""
-    expected = {target["label"]: {test["name"] for test in target.get("tests", ())}
-                for target in inventory_targets}
-    for target in reference.get("targets", ()):
-        label = target["label"]
-        ended = {row["name"] for row in target.get("tests", ()) if row.get("result") in TERMINAL}
+    run = reference.get("run")
+    for label, ended in sorted(_ended(reference).items()):
         if label not in expected:
             if ended:
                 _finding(findings, "inventory-trimmed",
-                         f"the reference run ended {len(ended)} tests of it and the inventory names it not",
-                         run=reference.get("run"), label=label)
+                         f"the reference run ended {len(ended)} tests of it and the inventory "
+                         "names it not", run=run, label=label)
             continue
         for name in sorted(ended - expected[label]):
             _finding(findings, "inventory-trimmed",
                      f"{name}: the reference run ended it and the inventory does not expect it",
-                     run=reference.get("run"), label=label)
+                     run=run, label=label)
 
 
-def compare(inventory, observations, *, require_uncached=False, reference=None):
+def _reference_agreement(findings, references):
+    """Where two reference runs ended different names of a target, the comparison says so: a run
+    that executed another subtest would read as complete against a count."""
+    runs = [reference.get("run") for reference in references]
+    for first, run in enumerate(runs):
+        if run in runs[:first]:
+            _finding(findings, "reference-repeated",
+                     "two references name the same run, so one of them is a second reading of "
+                     "the other", run=run)
+    ended = [_ended(reference) for reference in references]
+    labels = sorted({label for document in ended for label in document})
+    for label in labels:
+        names = sorted({name for document in ended for name in document.get(label, ())})
+        for name in names:
+            held = [run for run, document in zip(runs, ended) if name in document.get(label, ())]
+            if len(held) == len(runs):
+                continue
+            without = [run for run in runs if run not in held]
+            _finding(findings, "reference-disagrees",
+                     f"{name}: the reference runs {', '.join(sorted(held))} ended it and "
+                     f"{', '.join(sorted(without))} did not",
+                     label=label)
+
+
+def compare(inventory, observations, *, require_uncached=False, references=()):
     """The verdict: fail where any finding forces fail, else incomplete where any forces it, else
     pass. Pass needs at least one observation file and one target compared."""
     findings = []
-    counts = {"targets": 0, "tests": 0, "ran": 0, "skipped": 0, "failed": 0}
+    counts = {"targets": 0, "unknown": 0, "tests": 0, "ran": 0, "skipped": 0, "failed": 0}
     inventory_targets = inventory.get("targets", [])
+    commit = inventory.get("commit")
+    references = list(references)
 
     if not inventory_targets:
         _finding(findings, "inventory-empty", "the inventory names no target")
     if inventory.get("status") != "complete":
         _finding(findings, "inventory-unknown", "the inventory is not complete")
-    comparable = []
+    if not commit:
+        _finding(findings, "inventory-unknown", "the inventory names no commit")
+
+    compared = []
     for target in inventory_targets:
         label = target["label"]
-        if target.get("status", "complete") != "complete":
-            _finding(findings, "inventory-unknown", "the target is UNKNOWN", label=label)
-            continue
         if not target.get("tests"):
             _finding(findings, "inventory-empty", "the target names no expected test", label=label)
             continue
-        comparable.append(target)
+        whole = target.get("status", "complete") == "complete"
+        if not whole:
+            _finding(findings, "inventory-unknown",
+                     f"the target is UNKNOWN: its {len(target['tests'])} enumerated tests are "
+                     "compared and what it could not read stays named", label=label)
+        compared.append((target, whole))
 
-    if reference is None:
+    observed_runs = {observation.get("run") for observation in observations}
+    if not references:
         _finding(findings, "reference-missing",
                  "no reference run was given, so a name taken out of the inventory by hand "
                  "would agree with a run that never executed the test")
-    elif not any(row.get("result") in TERMINAL
-                 for target in reference.get("targets", ()) for row in target.get("tests", ())):
-        _finding(findings, "reference-empty",
-                 "the reference run ended no test, so it holds the inventory to nothing",
-                 run=reference.get("run"))
-    else:
-        _against_reference(findings, inventory_targets, reference)
+    for reference in references:
+        _reference_problems(findings, reference, commit, observed_runs)
+    if len(references) > 1:
+        _reference_agreement(findings, references)
+    expected = {target["label"]: {test["name"] for test in target.get("tests", ())}
+                for target, whole in compared if whole}
+    for reference in references:
+        _against_reference(findings, expected, reference)
 
     if not observations:
         _finding(findings, "observation-unknown", "no observation file was given")
 
     for observation in observations:
         run = observation.get("run")
-        for line in observation.get("unknown", []):
-            _finding(findings, "observation-unknown", line, run=run)
+        _document_problems(findings, observation, "observation", commit)
         observed_targets = {entry["label"]: entry for entry in observation.get("targets", [])}
-        for target in comparable:
+        for target, whole in compared:
             label = target["label"]
-            expected = target["tests"]
+            tests = target["tests"]
             seen = observed_targets.get(label)
             if seen is None:
                 _finding(findings, "target-not-observed",
-                         f"the inventory expects {len(expected)} tests of it and the run reports none",
+                         f"the inventory expects {len(tests)} tests of it and the run reports none",
                          run=run, label=label)
                 continue
-            counts["targets"] += 1
+            counts["targets" if whole else "unknown"] += 1
             if require_uncached and seen.get("cached"):
                 _finding(findings, "cached-result", "the result came from a cache",
                          run=run, label=label)
-            observed = {}
-            for row in seen.get("tests", []):
-                observed.setdefault(row["name"], set()).add(row["result"])
-            expected_names = {test["name"] for test in expected}
-            for test in expected:
+            observed = _observed(seen)
+            expected_names = {test["name"] for test in tests}
+            for test in tests:
                 name = test["name"]
                 counts["tests"] += 1
-                results = observed.get(name)
-                if results is None:
+                actions = observed.get(name)
+                if actions is None:
                     _finding(findings, "test-not-observed",
                              f"{name}: expected but the run reports no result", run=run, label=label)
                     continue
-                if len(results) > 1:
-                    _finding(findings, "double-result",
-                             f"{name}: reported with the results {sorted(results)}",
-                             run=run, label=label)
+                result, refused = _settle(actions)
+                if refused is not None:
+                    _finding(findings, "double-result", f"{name}: {refused}", run=run, label=label)
                     continue
-                result = next(iter(results))
                 if result == "skip":
                     if "conditional" in test:
                         counts["skipped"] += 1
                     else:
                         _finding(findings, "undeclared-skip",
-                                 f"{name}: reported skipped and the inventory gives it no conditional entry",
-                                 run=run, label=label)
+                                 f"{name}: reported skipped and the inventory gives it no "
+                                 "conditional entry", run=run, label=label)
                 elif result == "fail":
                     counts["failed"] += 1
                     counts["ran"] += 1
                 else:
                     counts["ran"] += 1
+            if not whole:
+                continue
             for name in observed:
                 if name not in expected_names:
                     _finding(findings, "unexpected-test",
@@ -148,7 +292,8 @@ def compare(inventory, observations, *, require_uncached=False, reference=None):
                                        finding["label"] or "", finding["detail"]))
     return {
         "schema": SCHEMA,
-        "reference": (reference or {}).get("run"),
+        "commit": commit,
+        "references": [reference.get("run") for reference in references],
         "verdict": verdict,
         "findings": findings,
         "summary": counts,
@@ -156,13 +301,16 @@ def compare(inventory, observations, *, require_uncached=False, reference=None):
 
 
 def report(document):
-    """The lines the command prints: the counts and every finding, each item named."""
+    """The lines the command prints: the references it was held to, the counts and every finding,
+    each item named."""
     counts = document["summary"]
+    references = document["references"]
     lines = [
         f"verdict: {document['verdict']}",
-        f"compared {counts['targets']} targets and {counts['tests']} tests: "
-        f"{counts['ran']} ran, {counts['skipped']} skipped with a configuration, "
-        f"{counts['failed']} failed",
+        "references: " + (", ".join(str(run) for run in references) if references else "none"),
+        f"compared {counts['targets']} complete targets and {counts['unknown']} UNKNOWN ones, "
+        f"{counts['tests']} tests: {counts['ran']} ran, "
+        f"{counts['skipped']} skipped with a configuration, {counts['failed']} failed",
     ]
     for finding in document["findings"]:
         where = finding["label"] or finding["run"] or ""

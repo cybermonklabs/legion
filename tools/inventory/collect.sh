@@ -4,6 +4,7 @@ set -euo pipefail
 usage() {
   cat >&2 <<'TXT'
 usage: tools/inventory/collect.sh --out <directory> [--test-arg <arg>]... [--run-id <name>]
+                                  [--role reference|under-test|decision|control]
                                   [--rules <saved query answer>] <public test label>...
 TXT
   exit 64
@@ -12,6 +13,7 @@ TXT
 out=''
 rules=''
 run_id=''
+role=under-test
 test_args=()
 labels=()
 # The one-word `--flag=value` forms are needed after `--script`: the build Job runner consumes the
@@ -21,10 +23,12 @@ while (( $# > 0 )); do
     --out) [[ $# -ge 2 && -n $2 ]] || usage; out=$2; shift 2 ;;
     --rules) [[ $# -ge 2 && -n $2 ]] || usage; rules=$2; shift 2 ;;
     --run-id) [[ $# -ge 2 && -n $2 ]] || usage; run_id=$2; shift 2 ;;
+    --role) [[ $# -ge 2 && -n $2 ]] || usage; role=$2; shift 2 ;;
     --test-arg) [[ $# -ge 2 ]] || usage; test_args+=("$2"); shift 2 ;;
     --out=?*) out=${1#*=}; shift ;;
     --rules=?*) rules=${1#*=}; shift ;;
     --run-id=?*) run_id=${1#*=}; shift ;;
+    --role=?*) role=${1#*=}; shift ;;
     --test-arg=*) test_args+=("${1#*=}"); shift ;;
     --) shift; labels+=("$@"); break ;;
     -*) usage ;;
@@ -33,6 +37,10 @@ while (( $# > 0 )); do
 done
 [[ -n $out ]] || usage
 (( ${#labels[@]} > 0 )) || usage
+case $role in
+  reference | under-test | decision | control) ;;
+  *) echo "collect.sh: --role takes reference, under-test, decision or control, not $role" >&2; exit 64 ;;
+esac
 
 named=()
 for label in "${labels[@]}"; do
@@ -457,7 +465,20 @@ build_args=(
 build_status=0
 python3 tools/inventory/cli.py "${build_args[@]}" || build_status=$?
 
-observe_args=(observe --plan "$plan" --bep "$bep" --testlogs "$out/testlogs" --out "$out/observations.json")
+configuration="bazel test --config=ci --nocache_test_results"
+for argument in "${test_args[@]}"; do
+  configuration+=" --test_arg=$argument"
+done
+observe_args=(
+  observe
+  --plan "$plan"
+  --bep "$bep"
+  --testlogs "$out/testlogs"
+  --commit "$commit"
+  --configuration "$configuration"
+  --role "$role"
+  --out "$out/observations.json"
+)
 [[ -z $run_id ]] || observe_args+=(--run-id "$run_id")
 observe_status=0
 python3 tools/inventory/cli.py "${observe_args[@]}" || observe_status=$?

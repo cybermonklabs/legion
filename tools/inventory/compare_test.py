@@ -6,6 +6,7 @@ import unittest
 from inventory import compare
 
 ADDS = '["b/x.test.ts","adds"]'
+CONFIGURATION = "bazel test --config=ci --nocache_test_results"
 
 
 def inventory(conditional=False):
@@ -29,38 +30,48 @@ def inventory(conditional=False):
     }
 
 
+def attempt(run=1, shard=1, number=1):
+    return {"run": run, "shard": shard, "attempt": number}
+
+
 def target(label, tests, cached=False):
     return {"label": label, "status": "PASSED", "cached": cached, "runs": 1,
-            "tests": [{"name": name, "result": result} for name, result in tests]}
+            "tests": [{"name": name, "result": result, "attempt": attempt()}
+                      for name, result in tests]}
 
 
-def observations(targets, run="inv-1", unknown=()):
-    return {"schema": "legion.inventory.observations.v1", "run": run, "commit": "c0ffee",
+def observations(targets, run="inv-1", unknown=(), commit="c0ffee", role="under-test",
+                 configuration=CONFIGURATION):
+    return {"schema": "legion.inventory.observations.v1", "run": run, "commit": commit,
+            "configuration": configuration, "role": role,
             "targets": targets, "unknown": list(unknown)}
 
 
-def full():
+def full(run="inv-1", **named):
     return observations([
         target("//p:api_test_shard_7", [("TestC", "pass"), ("TestC/sub1", "pass")]),
         target("//p:api_part_test", [("TestD", "pass")]),
         target("//b:bun_test", [(ADDS, "pass")]),
-    ])
+    ], run=run, **named)
 
 
-def reference(run="reference-run"):
-    """The unchanged uncached run the fixture inventory is derived from."""
-    document = full()
-    document["run"] = run
-    return document
+def reference(run="reference-run", **named):
+    """A separate unchanged uncached run the inventory was derived from."""
+    named.setdefault("role", "reference")
+    return full(run=run, **named)
 
 
 def kinds(document):
     return {finding["kind"] for finding in document["findings"]}
 
 
+def named(document, kind):
+    return [finding for finding in document["findings"] if finding["kind"] == kind]
+
+
 class PositiveControlTests(unittest.TestCase):
     def test_full_observations_pass(self):
-        document = compare.compare(inventory(), [full()], reference=reference())
+        document = compare.compare(inventory(), [full()], references=[reference()])
         self.assertEqual(document["verdict"], "pass")
         self.assertEqual(compare.code(document["verdict"]), 0)
         self.assertEqual(document["findings"], [])
@@ -71,10 +82,10 @@ class OmittedShardTests(unittest.TestCase):
         observed = full()
         observed["targets"] = [entry for entry in observed["targets"]
                                if entry["label"] != "//p:api_test_shard_7"]
-        document = compare.compare(inventory(), [observed])
+        document = compare.compare(inventory(), [observed], references=[reference()])
         self.assertEqual(document["verdict"], "incomplete")
         self.assertEqual(compare.code(document["verdict"]), 2)
-        finding, = [f for f in document["findings"] if f["kind"] == "target-not-observed"]
+        finding, = named(document, "target-not-observed")
         self.assertEqual(finding["label"], "//p:api_test_shard_7")
 
 
@@ -83,9 +94,9 @@ class OmittedPartTests(unittest.TestCase):
         observed = full()
         observed["targets"] = [entry for entry in observed["targets"]
                                if entry["label"] != "//p:api_part_test"]
-        document = compare.compare(inventory(), [observed])
+        document = compare.compare(inventory(), [observed], references=[reference()])
         self.assertEqual(document["verdict"], "incomplete")
-        finding, = [f for f in document["findings"] if f["kind"] == "target-not-observed"]
+        finding, = named(document, "target-not-observed")
         self.assertEqual(finding["label"], "//p:api_part_test")
 
 
@@ -98,10 +109,10 @@ class FilteredOutOfBothRunsTests(unittest.TestCase):
         ], run="run-a")
         second = copy.deepcopy(first)
         second["run"] = "run-b"
-        document = compare.compare(inventory(), [first, second])
+        document = compare.compare(inventory(), [first, second], references=[reference()])
         self.assertEqual(document["verdict"], "incomplete")
         self.assertEqual(compare.code(document["verdict"]), 2)
-        missing = [f for f in document["findings"] if f["kind"] == "test-not-observed"]
+        missing = named(document, "test-not-observed")
         self.assertEqual({f["detail"].split(":")[0] for f in missing}, {"TestC/sub1"})
         self.assertEqual({f["run"] for f in missing}, {"run-a", "run-b"})
 
@@ -119,19 +130,21 @@ class RuntimeNamedSubtestTests(unittest.TestCase):
 
     def test_a_run_that_withholds_it_entirely_does_not_pass(self):
         withheld = full()
-        document = compare.compare(self.reference(), [withheld])
+        document = compare.compare(self.reference(), [withheld], references=[reference()])
         self.assertEqual(document["verdict"], "incomplete")
         self.assertEqual(compare.code(document["verdict"]), 2)
-        missing, = [f for f in document["findings"] if f["kind"] == "test-not-observed"]
+        missing, = named(document, "test-not-observed")
         self.assertTrue(missing["detail"].startswith("TestC/case_7f3a"))
         self.assertEqual(missing["label"], "//p:api_test_shard_7")
 
     def test_the_reference_run_that_reports_it_passes(self):
         observed = full()
-        observed["targets"][0]["tests"].append({"name": "TestC/case_7f3a", "result": "pass"})
-        ref = full()
-        ref["targets"][0]["tests"].append({"name": "TestC/case_7f3a", "result": "pass"})
-        document = compare.compare(self.reference(), [observed], reference=ref)
+        observed["targets"][0]["tests"].append(
+            {"name": "TestC/case_7f3a", "result": "pass", "attempt": attempt()})
+        held = reference()
+        held["targets"][0]["tests"].append(
+            {"name": "TestC/case_7f3a", "result": "pass", "attempt": attempt()})
+        document = compare.compare(self.reference(), [observed], references=[held])
         self.assertEqual(document["verdict"], "pass")
 
 
@@ -142,13 +155,13 @@ class UnexpectedTestTests(unittest.TestCase):
 
     def test_a_test_the_inventory_does_not_expect_is_incomplete(self):
         observed = full()
-        observed["targets"][1]["tests"].append({"name": "TestGhost", "result": "pass"})
-        document = compare.compare(inventory(), [observed])
+        observed["targets"][1]["tests"].append(
+            {"name": "TestGhost", "result": "pass", "attempt": attempt()})
+        document = compare.compare(inventory(), [observed], references=[reference()])
         self.assertEqual(document["verdict"], "incomplete")
         self.assertEqual(compare.code(document["verdict"]), 2)
-        self.assertIn("unexpected-test", kinds(document))
-        named, = [f for f in document["findings"] if f["kind"] == "unexpected-test"]
-        self.assertTrue(named["detail"].startswith("TestGhost"))
+        finding, = named(document, "unexpected-test")
+        self.assertTrue(finding["detail"].startswith("TestGhost"))
 
 
 class SubstitutedChildTests(unittest.TestCase):
@@ -159,13 +172,11 @@ class SubstitutedChildTests(unittest.TestCase):
         observed = full()
         tests = observed["targets"][0]["tests"]
         tests[:] = [row for row in tests if row["name"] != "TestC/sub1"]
-        tests.append({"name": "TestC/sub_other", "result": "pass"})
-        document = compare.compare(inventory(), [observed])
+        tests.append({"name": "TestC/sub_other", "result": "pass", "attempt": attempt()})
+        document = compare.compare(inventory(), [observed], references=[reference()])
         self.assertNotEqual(document["verdict"], "pass")
-        missing = [f for f in document["findings"] if f["kind"] == "test-not-observed"]
-        extra = [f for f in document["findings"] if f["kind"] == "unexpected-test"]
-        self.assertTrue(any("TestC/sub1" in f["detail"] for f in missing))
-        self.assertTrue(any("TestC/sub_other" in f["detail"] for f in extra))
+        self.assertTrue(any("TestC/sub1" in f["detail"] for f in named(document, "test-not-observed")))
+        self.assertTrue(any("TestC/sub_other" in f["detail"] for f in named(document, "unexpected-test")))
 
 
 class TrimmedInventoryTests(unittest.TestCase):
@@ -173,13 +184,6 @@ class TrimmedInventoryTests(unittest.TestCase):
     the reference run it was derived from, so the comparison checks it against that run: a name
     the reference ended in a pass or a failure and the inventory does not expect is a trimmed
     list, which would otherwise agree with a run that never executed the test."""
-
-    def reference_run(self):
-        return observations([
-            target("//p:api_test_shard_7", [("TestC", "pass"), ("TestC/sub1", "pass")]),
-            target("//p:api_part_test", [("TestD", "pass")]),
-            target("//b:bun_test", [(ADDS, "pass")]),
-        ], run="reference")
 
     def trimmed(self):
         document = inventory()
@@ -195,15 +199,14 @@ class TrimmedInventoryTests(unittest.TestCase):
         ], run="run-without-it")
 
     def test_a_trimmed_inventory_agreeing_with_the_run_is_caught_by_the_reference(self):
-        document = compare.compare(self.trimmed(), [self.without_it()],
-                                   reference=self.reference_run())
+        document = compare.compare(self.trimmed(), [self.without_it()], references=[reference()])
         self.assertEqual(document["verdict"], "incomplete")
         self.assertEqual(compare.code(document["verdict"]), 2)
-        named, = [f for f in document["findings"] if f["kind"] == "inventory-trimmed"]
-        self.assertIn("TestC/sub1", named["detail"])
+        finding, = named(document, "inventory-trimmed")
+        self.assertIn("TestC/sub1", finding["detail"])
 
     def test_the_whole_inventory_against_its_reference_passes(self):
-        document = compare.compare(inventory(), [full()], reference=self.reference_run())
+        document = compare.compare(inventory(), [full()], references=[reference()])
         self.assertEqual(document["verdict"], "pass")
 
     def test_a_reference_naming_a_target_the_inventory_lacks_is_caught(self):
@@ -213,62 +216,267 @@ class TrimmedInventoryTests(unittest.TestCase):
             target("//p:api_test_shard_7", [("TestC", "pass"), ("TestC/sub1", "pass")]),
             target("//p:api_part_test", [("TestD", "pass")]),
         ], run="run")
-        verdict = compare.compare(document, [observed], reference=self.reference_run())
+        verdict = compare.compare(document, [observed], references=[reference()])
         self.assertEqual(verdict["verdict"], "incomplete")
-        self.assertTrue(any(f["kind"] == "inventory-trimmed" and "//b:bun_test" in (f["label"] or "")
-                            for f in verdict["findings"]))
+        self.assertTrue(any("//b:bun_test" in (f["label"] or "")
+                            for f in named(verdict, "inventory-trimmed")))
 
 
 class ReferenceRequiredTests(unittest.TestCase):
     """Without the run the inventory was derived from, a trimmed list is invisible, so a
     comparison that was given no reference says so and does not pass."""
 
-    def reference(self, run="the-reference-run"):
-        return observations([
-            target("//p:api_test_shard_7", [("TestC", "pass"), ("TestC/sub1", "pass")]),
-            target("//p:api_part_test", [("TestD", "pass")]),
-            target("//b:bun_test", [(ADDS, "pass")]),
-        ], run=run)
-
     def test_no_reference_is_incomplete_and_named(self):
         document = compare.compare(inventory(), [full()])
         self.assertEqual(document["verdict"], "incomplete")
         self.assertEqual(compare.code(document["verdict"]), 2)
-        named, = [f for f in document["findings"] if f["kind"] == "reference-missing"]
-        self.assertIn("reference", named["detail"])
+        finding, = named(document, "reference-missing")
+        self.assertIn("reference", finding["detail"])
 
-    def test_the_verdict_names_the_reference_run(self):
-        document = compare.compare(inventory(), [full()], reference=self.reference())
+    def test_the_verdict_names_each_reference_run(self):
+        document = compare.compare(inventory(), [full()],
+                                   references=[reference("first"), reference("second")])
         self.assertEqual(document["verdict"], "pass")
-        self.assertEqual(document["reference"], "the-reference-run")
+        self.assertEqual(document["references"], ["first", "second"])
 
     def test_a_reference_that_enumerated_nothing_is_incomplete(self):
-        document = compare.compare(inventory(), [full()], reference=observations([], run="empty"))
+        document = compare.compare(inventory(), [full()],
+                                   references=[observations([], run="empty", role="reference")])
         self.assertEqual(document["verdict"], "incomplete")
-        self.assertTrue(any(f["kind"] == "reference-empty" for f in document["findings"]))
+        self.assertIn("reference-empty", kinds(document))
+
+
+class ReferenceQualityTests(unittest.TestCase):
+    """A reference is judged before it is believed. Each case below removes one property of a
+    reference that otherwise passes, so the acceptance beside each refusal is the positive
+    control of this class."""
+
+    def test_a_reference_with_no_target_holds_the_inventory_to_nothing(self):
+        held = reference()
+        held["targets"] = []
+        document = compare.compare(inventory(), [full()], references=[held])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("reference-empty", kinds(document))
+
+    def test_a_reference_that_ended_no_test_is_incomplete(self):
+        held = reference()
+        for entry in held["targets"]:
+            for row in entry["tests"]:
+                row["result"] = "skip"
+        document = compare.compare(inventory(conditional=True), [full()], references=[held])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("reference-empty", kinds(document))
+
+    def test_a_cached_reference_is_no_baseline(self):
+        held = reference()
+        held["targets"][0]["cached"] = True
+        document = compare.compare(inventory(), [full()], references=[held])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "reference-cached")
+        self.assertEqual(finding["label"], "//p:api_test_shard_7")
+
+    def test_a_reference_that_names_an_unread_item_is_incomplete(self):
+        held = reference()
+        held["unknown"] = ["//p:api_test_shard_7: no report under testlogs"]
+        document = compare.compare(inventory(), [full()], references=[held])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("reference-unknown", kinds(document))
+
+    def test_a_reference_of_another_commit_is_incomplete(self):
+        document = compare.compare(inventory(), [full()],
+                                   references=[reference(commit="deadbeefdeadbeef")])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "reference-commit")
+        self.assertIn("deadbeefdeadbeef", finding["detail"])
+
+    def test_a_reference_that_names_no_commit_is_incomplete(self):
+        document = compare.compare(inventory(), [full()], references=[reference(commit=None)])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("reference-commit", kinds(document))
+
+    def test_a_reference_that_left_tests_out_by_name_is_incomplete(self):
+        held = reference(configuration=CONFIGURATION + " --test_arg=-test.skip=^TestC$/^sub1$")
+        document = compare.compare(inventory(), [full()], references=[held])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "reference-filtered")
+        self.assertIn("-test.skip", finding["detail"])
+
+    def test_a_reference_that_names_no_configuration_is_incomplete(self):
+        document = compare.compare(inventory(), [full()], references=[reference(configuration=None)])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("reference-configuration", kinds(document))
+
+    def test_a_run_that_does_not_name_itself_a_reference_is_incomplete(self):
+        document = compare.compare(inventory(), [full()],
+                                   references=[reference(role="under-test")])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("reference-role", kinds(document))
+
+    def test_the_run_under_test_is_no_reference_of_itself(self):
+        document = compare.compare(inventory(), [full(run="one-run")],
+                                   references=[reference(run="one-run")])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "reference-is-observed")
+        self.assertEqual(finding["run"], "one-run")
+
+
+class TwoReferencesTests(unittest.TestCase):
+    """Where a parent's names differ between two reference runs, the check says so and the run is
+    incomplete; it does not fall back to a count."""
+
+    def with_child(self, run, child):
+        document = reference(run)
+        document["targets"][0]["tests"].append(
+            {"name": child, "result": "pass", "attempt": attempt()})
+        return document
+
+    def expecting(self, *children):
+        document = inventory()
+        for child in children:
+            document["targets"][0]["tests"].append(
+                {"name": child, "kind": "sub", "evidence": ["run"]})
+        return document
+
+    def test_two_references_that_end_the_same_names_pass(self):
+        first = self.with_child("ref-a", "TestC/case_1")
+        second = self.with_child("ref-b", "TestC/case_1")
+        observed = full()
+        observed["targets"][0]["tests"].append(
+            {"name": "TestC/case_1", "result": "pass", "attempt": attempt()})
+        document = compare.compare(self.expecting("TestC/case_1"), [observed],
+                                   references=[first, second])
+        self.assertEqual(document["verdict"], "pass")
+
+    def test_two_references_whose_parents_name_different_children_are_incomplete(self):
+        first = self.with_child("ref-a", "TestC/case_1")
+        second = self.with_child("ref-b", "TestC/case_2")
+        observed = full()
+        for child in ("TestC/case_1", "TestC/case_2"):
+            observed["targets"][0]["tests"].append(
+                {"name": child, "result": "pass", "attempt": attempt()})
+        document = compare.compare(self.expecting("TestC/case_1", "TestC/case_2"), [observed],
+                                   references=[first, second])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual(compare.code(document["verdict"]), 2)
+        disagreed = named(document, "reference-disagrees")
+        self.assertEqual({f["detail"].split(":")[0] for f in disagreed},
+                         {"TestC/case_1", "TestC/case_2"})
+        self.assertEqual({f["label"] for f in disagreed}, {"//p:api_test_shard_7"})
+        self.assertTrue(all("ref-a" in f["detail"] and "ref-b" in f["detail"] for f in disagreed))
+
+    def test_the_same_run_given_twice_is_one_reference_read_twice(self):
+        document = compare.compare(inventory(), [full()],
+                                   references=[reference("ref-a"), reference("ref-a")])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("reference-repeated", kinds(document))
 
 
 class DoubleResultTests(unittest.TestCase):
+    """A result that is double or contradictory for one attempt is refused. Two attempts of one
+    shard are the retries of that test action, of which the last stands."""
+
     def test_one_test_reported_twice_with_different_results_fails(self):
         observed = full()
-        observed["targets"][1]["tests"].append({"name": "TestD", "result": "fail"})
-        document = compare.compare(inventory(), [observed])
+        observed["targets"][1]["tests"].append(
+            {"name": "TestD", "result": "fail", "attempt": attempt()})
+        document = compare.compare(inventory(), [observed], references=[reference()])
         self.assertEqual(document["verdict"], "fail")
         self.assertIn("double-result", kinds(document))
+
+    def test_one_test_reported_twice_with_the_same_result_fails(self):
+        observed = full()
+        observed["targets"][1]["tests"].append(
+            {"name": "TestD", "result": "pass", "attempt": attempt()})
+        document = compare.compare(inventory(), [observed], references=[reference()])
+        self.assertEqual(document["verdict"], "fail")
+        self.assertEqual(compare.code(document["verdict"]), 1)
+        finding, = named(document, "double-result")
+        self.assertIn("run 1 shard 1 attempt 1", finding["detail"])
+
+    def test_a_retry_of_one_test_action_is_the_last_attempt(self):
+        observed = full()
+        tests = observed["targets"][1]["tests"]
+        tests[:] = [{"name": "TestD", "result": "fail", "attempt": attempt(number=1)},
+                    {"name": "TestD", "result": "pass", "attempt": attempt(number=2)}]
+        document = compare.compare(inventory(), [observed], references=[reference()])
+        self.assertEqual(document["verdict"], "pass")
+        self.assertEqual(document["summary"]["failed"], 0)
+
+    def test_two_shards_of_one_run_reporting_one_test_fail(self):
+        observed = full()
+        tests = observed["targets"][0]["tests"]
+        tests.append({"name": "TestC", "result": "pass", "attempt": attempt(shard=2)})
+        document = compare.compare(inventory(), [observed], references=[reference()])
+        self.assertEqual(document["verdict"], "fail")
+        finding, = named(document, "double-result")
+        self.assertIn("shards", finding["detail"])
+
+    def test_results_that_name_no_attempt_are_one_action(self):
+        observed = full()
+        observed["targets"][1]["tests"] = [{"name": "TestD", "result": "pass"},
+                                           {"name": "TestD", "result": "pass"}]
+        document = compare.compare(inventory(), [observed], references=[reference()])
+        self.assertEqual(document["verdict"], "fail")
+        self.assertIn("double-result", kinds(document))
+
+
+class ObservationIdentityTests(unittest.TestCase):
+    """Each observation names the commit, the configuration and the role of its run. The positive
+    control of each case is the same comparison with that one property restored."""
+
+    def test_a_run_of_another_commit_does_not_pass(self):
+        document = compare.compare(inventory(), [full(commit="deadbeefdeadbeef")],
+                                   references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual(compare.code(document["verdict"]), 2)
+        finding, = named(document, "observation-commit")
+        self.assertIn("deadbeefdeadbeef", finding["detail"])
+
+    def test_a_run_that_names_no_commit_does_not_pass(self):
+        document = compare.compare(inventory(), [full(commit=None)], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("observation-commit", kinds(document))
+
+    def test_an_inventory_that_names_no_commit_does_not_pass(self):
+        document = inventory()
+        document["commit"] = None
+        verdict = compare.compare(document, [full(commit=None)], references=[reference(commit=None)])
+        self.assertEqual(verdict["verdict"], "incomplete")
+        self.assertTrue(any("names no commit" in f["detail"]
+                            for f in named(verdict, "inventory-unknown")))
+
+    def test_a_run_that_names_no_configuration_does_not_pass(self):
+        document = compare.compare(inventory(), [full(configuration=None)],
+                                   references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("observation-configuration", kinds(document))
+
+    def test_a_run_whose_role_is_no_role_does_not_pass(self):
+        document = compare.compare(inventory(), [full(role="whatever")], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "observation-role")
+        self.assertIn("whatever", finding["detail"])
+
+    def test_a_control_run_is_judged_as_one(self):
+        document = compare.compare(inventory(), [full(role="control")], references=[reference()])
+        self.assertEqual(document["verdict"], "pass")
 
 
 class UndeclaredSkipTests(unittest.TestCase):
     def test_a_skip_with_no_conditional_fails(self):
         observed = full()
-        observed["targets"][0]["tests"][0] = {"name": "TestC", "result": "skip"}
-        document = compare.compare(inventory(), [observed])
+        observed["targets"][0]["tests"][0] = {"name": "TestC", "result": "skip",
+                                              "attempt": attempt()}
+        document = compare.compare(inventory(), [observed], references=[reference()])
         self.assertEqual(document["verdict"], "fail")
         self.assertIn("undeclared-skip", kinds(document))
 
     def test_a_skip_with_a_conditional_passes_and_is_reported(self):
         observed = full()
-        observed["targets"][0]["tests"][0] = {"name": "TestC", "result": "skip"}
-        document = compare.compare(inventory(conditional=True), [observed], reference=reference())
+        observed["targets"][0]["tests"][0] = {"name": "TestC", "result": "skip",
+                                              "attempt": attempt()}
+        document = compare.compare(inventory(conditional=True), [observed],
+                                   references=[reference()])
         self.assertEqual(document["verdict"], "pass")
         self.assertEqual(document["summary"]["skipped"], 1)
 
@@ -277,14 +485,15 @@ class CachedResultTests(unittest.TestCase):
     def test_a_cached_result_is_incomplete_when_freshness_is_required(self):
         observed = full()
         observed["targets"][0]["cached"] = True
-        document = compare.compare(inventory(), [observed], require_uncached=True)
+        document = compare.compare(inventory(), [observed], require_uncached=True,
+                                   references=[reference()])
         self.assertEqual(document["verdict"], "incomplete")
         self.assertIn("cached-result", kinds(document))
 
-    def test_a_cached_result_passes_when_freshness_is_not_required(self):
+    def test_a_cached_result_passes_when_cache_is_allowed(self):
         observed = full()
         observed["targets"][0]["cached"] = True
-        document = compare.compare(inventory(), [observed], reference=reference())
+        document = compare.compare(inventory(), [observed], references=[reference()])
         self.assertEqual(document["verdict"], "pass")
 
 
@@ -292,28 +501,75 @@ class UnknownInventoryTests(unittest.TestCase):
     def test_an_unknown_inventory_is_incomplete(self):
         broken = inventory()
         broken["status"] = "unknown"
-        document = compare.compare(broken, [full()])
+        document = compare.compare(broken, [full()], references=[reference()])
         self.assertEqual(document["verdict"], "incomplete")
         self.assertIn("inventory-unknown", kinds(document))
 
     def test_a_target_with_no_test_is_incomplete(self):
         broken = inventory()
-        broken["targets"][1]["tests"] = []
-        document = compare.compare(broken, [full()])
+        broken["targets"][0]["tests"] = []
+        document = compare.compare(broken, [full()], references=[reference()])
         self.assertEqual(document["verdict"], "incomplete")
         self.assertIn("inventory-empty", kinds(document))
 
-    def test_no_observation_file_is_incomplete(self):
-        document = compare.compare(inventory(), [])
+    def test_an_inventory_with_no_target_is_incomplete(self):
+        document = compare.compare({"schema": "legion.inventory.v1", "commit": "c0ffee",
+                                    "status": "unknown", "targets": [], "unknown": []},
+                                   [full()], references=[reference()])
         self.assertEqual(document["verdict"], "incomplete")
-        self.assertIn("observation-unknown", kinds(document))
+        self.assertIn("inventory-empty", kinds(document))
 
-    def test_an_observation_that_read_nothing_is_incomplete(self):
+
+class UnknownTargetTests(unittest.TestCase):
+    """A target the inventory could not read whole is never complete, and the cases it did
+    enumerate are still compared: ignorance about one file of a target does not excuse the run
+    from the thousands of cases the target did enumerate."""
+
+    def partly(self):
+        document = inventory()
+        document["status"] = "unknown"
+        bun = document["targets"][2]
+        bun["status"] = "unknown"
+        bun["unknown"] = ["//b:bun_test: b/y.test.ts: the source was not read"]
+        return document
+
+    def test_the_enumerated_cases_of_an_unknown_target_are_compared(self):
         observed = full()
-        observed["unknown"] = ["//p:api_test_shard_7: its BEP names no test action"]
-        document = compare.compare(inventory(), [observed])
+        observed["targets"][2]["tests"] = []
+        document = compare.compare(self.partly(), [observed], references=[reference()])
         self.assertEqual(document["verdict"], "incomplete")
-        self.assertIn("observation-unknown", kinds(document))
+        finding, = named(document, "test-not-observed")
+        self.assertEqual(finding["label"], "//b:bun_test")
+        self.assertIn(ADDS, finding["detail"])
+        self.assertEqual(document["summary"]["unknown"], 1)
+        self.assertEqual(document["summary"]["targets"], 2)
+
+    def test_an_unknown_target_never_reads_as_complete(self):
+        document = compare.compare(self.partly(), [full()], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual(compare.code(document["verdict"]), 2)
+        self.assertTrue(any(f["label"] == "//b:bun_test"
+                            for f in named(document, "inventory-unknown")))
+
+    def test_a_failing_case_of_an_unknown_target_still_fails(self):
+        observed = full()
+        observed["targets"][2]["tests"] = [{"name": ADDS, "result": "skip", "attempt": attempt()}]
+        document = compare.compare(self.partly(), [observed], references=[reference()])
+        self.assertEqual(document["verdict"], "fail")
+        self.assertIn("undeclared-skip", kinds(document))
+
+
+class ReportTests(unittest.TestCase):
+    def test_the_report_names_the_references_and_the_counts(self):
+        document = compare.compare(inventory(), [full()], references=[reference("ref-a")])
+        lines = compare.report(document)
+        self.assertEqual(lines[0], "verdict: pass")
+        self.assertEqual(lines[1], "references: ref-a")
+        self.assertIn("4 tests", lines[2])
+
+    def test_a_comparison_with_no_reference_says_so(self):
+        lines = compare.report(compare.compare(inventory(), [full()]))
+        self.assertEqual(lines[1], "references: none")
 
 
 if __name__ == "__main__":

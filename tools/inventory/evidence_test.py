@@ -161,12 +161,14 @@ def metadata(commit):
     return {"id": {"buildMetadata": {}}, "buildMetadata": {"metadata": {"COMMIT_SHA": commit}}}
 
 
-def result(label, *, locally=False, remotely=False, status="PASSED"):
+def result(label, *, locally=False, remotely=False, status="PASSED", shard=1, attempt=1,
+           uri="file:///dev/null"):
     return {
-        "id": {"testResult": {"label": label, "run": "1", "shard": "1", "attempt": "1"}},
+        "id": {"testResult": {"label": label, "run": "1", "shard": str(shard),
+                              "attempt": str(attempt)}},
         "testResult": {"status": status, "cachedLocally": locally,
                        "executionInfo": {"cachedRemotely": remotely},
-                       "testActionOutput": [{"name": "test.xml", "uri": "file:///dev/null"}]},
+                       "testActionOutput": [{"name": "test.xml", "uri": uri}]},
     }
 
 
@@ -179,11 +181,12 @@ def events(path, *given):
     return path
 
 
-def staged(root, label, text):
+def staged(root, label, text, where="test.xml"):
     package, name = label[2:].split(":")
-    directory = root / package / name
-    directory.mkdir(parents=True)
-    (directory / "test.xml").write_text(text)
+    directory = (root / package / name / where).parent
+    directory.mkdir(parents=True, exist_ok=True)
+    (root / package / name / where).write_text(text)
+    return f"file:///execroot/bazel-out/k8-fastbuild/testlogs/{package}/{name}/{where}"
 
 
 def one_target_inventory(label, name):
@@ -191,6 +194,9 @@ def one_target_inventory(label, name):
             "unknown": [], "targets": [
                 {"label": label, "runner": "go", "status": "complete", "unknown": [],
                  "tests": [{"name": name, "kind": "top", "evidence": ["run"]}]}]}
+
+
+CONFIGURATION = "bazel test --config=ci --nocache_test_results"
 
 
 class BuildEventTests(unittest.TestCase):
@@ -214,63 +220,149 @@ class ObserveTests(unittest.TestCase):
         testlogs.mkdir()
         return events(root / "bep.json", started(), *given), testlogs
 
+    def observe(self, path, testlogs, **named):
+        """The run as the collector observes it: its commit, its configuration and its role."""
+        named.setdefault("commit", "c0ffee")
+        named.setdefault("configuration", CONFIGURATION)
+        named.setdefault("role", "under-test")
+        return evidence.observe(path, testlogs, **named)
+
+    def separate_reference(self, document):
+        """The same observations read as a second, separate reference run."""
+        held = json.loads(json.dumps(document))
+        held["run"] = f"{document['run']}-reference"
+        held["role"] = "reference"
+        return held
+
     def test_a_cache_hit_reaches_the_comparison_as_a_cached_result(self):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp, result("//p:t", locally=True), summary("//p:t"))
-            staged(testlogs, "//p:t", ONE_CASE)
-            document = evidence.observe(path, testlogs)
+            uri = staged(testlogs, "//p:t", ONE_CASE)
+            path = events(path, started(), result("//p:t", locally=True, uri=uri),
+                          summary("//p:t"))
+            document = self.observe(path, testlogs)
         target, = document["targets"]
         self.assertTrue(target["cached"])
         self.assertEqual(document["unknown"], [])
         inventory = one_target_inventory("//p:t", "TestA")
+        reference = self.separate_reference(document)
+        reference["targets"][0]["cached"] = False
         verdict = compare.compare(inventory, [document], require_uncached=True,
-                                  reference=document)
+                                  references=[reference])
         self.assertEqual(verdict["verdict"], "incomplete")
         self.assertIn("cached-result", {finding["kind"] for finding in verdict["findings"]})
         allowed = compare.compare(inventory, [document], require_uncached=False,
-                                  reference=document)
+                                  references=[reference])
         self.assertEqual(allowed["verdict"], "pass")
 
     def test_a_fresh_run_reaches_the_comparison_as_a_pass(self):
         with TemporaryDirectory() as temp:
-            path, testlogs = self.scene(temp, result("//p:t"), summary("//p:t"))
-            staged(testlogs, "//p:t", ONE_CASE)
-            document = evidence.observe(path, testlogs)
+            path, testlogs = self.scene(temp)
+            uri = staged(testlogs, "//p:t", ONE_CASE)
+            path = events(path, started(), result("//p:t", uri=uri), summary("//p:t"))
+            document = self.observe(path, testlogs)
         self.assertFalse(document["targets"][0]["cached"])
         verdict = compare.compare(one_target_inventory("//p:t", "TestA"), [document],
-                                  require_uncached=True, reference=document)
+                                  require_uncached=True,
+                                  references=[self.separate_reference(document)])
         self.assertEqual(verdict["verdict"], "pass")
+
+    def test_each_result_names_the_test_action_that_reported_it(self):
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            uri = staged(testlogs, "//p:t", ONE_CASE, where="shard_2_of_4/test.xml")
+            path = events(path, started(), result("//p:t", shard=2, attempt=3, uri=uri),
+                          summary("//p:t"))
+            document = self.observe(path, testlogs)
+        self.assertEqual(document["unknown"], [])
+        row, = document["targets"][0]["tests"]
+        self.assertEqual(row["attempt"], {"run": 1, "shard": 2, "attempt": 3})
+
+    def test_a_report_no_test_action_claims_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            staged(testlogs, "//p:t", ONE_CASE)
+            path = events(path, started(),
+                          result("//p:t", uri="file:///elsewhere/other/test.xml"),
+                          summary("//p:t"))
+            document = self.observe(path, testlogs)
+        row, = document["targets"][0]["tests"]
+        self.assertIsNone(row["attempt"])
+        self.assertTrue(any("attempt is unnamed" in line for line in document["unknown"]))
+
+    def test_the_run_names_its_commit_its_configuration_and_its_role(self):
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            uri = staged(testlogs, "//p:t", ONE_CASE)
+            path = events(path, started(), result("//p:t", uri=uri), summary("//p:t"))
+            document = self.observe(path, testlogs, commit="abc123", role="reference")
+        self.assertEqual(document["commit"], "abc123")
+        self.assertEqual(document["configuration"], CONFIGURATION)
+        self.assertEqual(document["role"], "reference")
+        self.assertEqual(document["unknown"], [])
+
+    def test_a_run_that_names_no_role_or_configuration_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            uri = staged(testlogs, "//p:t", ONE_CASE)
+            path = events(path, started(), result("//p:t", uri=uri), summary("//p:t"))
+            document = evidence.observe(path, testlogs, commit="abc123")
+        self.assertTrue(any("role" in line for line in document["unknown"]))
+        self.assertTrue(any("configuration" in line for line in document["unknown"]))
+
+    def test_a_commit_the_events_contradict_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            uri = staged(testlogs, "//p:t", ONE_CASE)
+            path = events(path, started(), metadata("eventcommit"), result("//p:t", uri=uri),
+                          summary("//p:t"))
+            document = self.observe(path, testlogs, commit="askedcommit")
+        self.assertTrue(any("eventcommit" in line and "askedcommit" in line
+                            for line in document["unknown"]))
+
+    def test_a_run_that_names_no_commit_at_all_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            uri = staged(testlogs, "//p:t", ONE_CASE)
+            path = events(path, started(), result("//p:t", uri=uri), summary("//p:t"))
+            document = self.observe(path, testlogs, commit=None)
+        self.assertIsNone(document["commit"])
+        self.assertTrue(any("name a commit" in line for line in document["unknown"]))
 
     def test_a_build_event_file_naming_no_test_action_is_unknown(self):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp)
-            document = evidence.observe(path, testlogs)
+            document = self.observe(path, testlogs)
         self.assertEqual(document["targets"], [])
         self.assertTrue(any("names no test action" in line for line in document["unknown"]))
 
     def test_a_target_whose_report_is_absent_is_unknown(self):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp, result("//p:t"), summary("//p:t"))
-            document = evidence.observe(path, testlogs)
+            document = self.observe(path, testlogs)
         self.assertEqual(document["targets"][0]["tests"], [])
         self.assertTrue(any("//p:t" in line and "no report" in line
                             for line in document["unknown"]))
 
     def test_a_bun_report_is_read_in_the_targets_own_directory(self):
         with TemporaryDirectory() as temp:
-            path, testlogs = self.scene(temp, result("//c:bun_test"), summary("//c:bun_test"))
-            staged(testlogs, "//c:bun_test", BUN_TARGET_REPORT)
-            document = evidence.observe(path, testlogs,
-                                        bun_directories={"//c:bun_test": "packages/contracts"})
+            path, testlogs = self.scene(temp)
+            uri = staged(testlogs, "//c:bun_test", BUN_TARGET_REPORT)
+            path = events(path, started(), result("//c:bun_test", uri=uri),
+                          summary("//c:bun_test"))
+            document = self.observe(path, testlogs,
+                                    bun_directories={"//c:bun_test": "packages/contracts"})
         self.assertEqual(document["unknown"], [])
         self.assertEqual([row["name"] for row in document["targets"][0]["tests"]],
                          ['["packages/contracts/x.test.ts","adds"]'])
 
     def test_a_bun_report_whose_directory_is_unknown_names_the_target(self):
         with TemporaryDirectory() as temp:
-            path, testlogs = self.scene(temp, result("//c:bun_test"), summary("//c:bun_test"))
-            staged(testlogs, "//c:bun_test", BUN_TARGET_REPORT)
-            document = evidence.observe(path, testlogs, bun_directories={})
+            path, testlogs = self.scene(temp)
+            uri = staged(testlogs, "//c:bun_test", BUN_TARGET_REPORT)
+            path = events(path, started(), result("//c:bun_test", uri=uri),
+                          summary("//c:bun_test"))
+            document = self.observe(path, testlogs, bun_directories={})
         self.assertEqual(document["targets"][0]["tests"], [])
         self.assertTrue(any("//c:bun_test" in line and "directory" in line
                             for line in document["unknown"]))

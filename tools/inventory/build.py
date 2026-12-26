@@ -201,6 +201,12 @@ def _hand_cases(label, hand):
     return {row["case"] for row in hand if row["target"] == label}
 
 
+def _bun_file_prefix(path):
+    """The start of every case identity of a Bun file: the compact JSON array of its path, left
+    open for the describes and the case name that follow it."""
+    return evidence.bun_case_id([path])[:-1] + ","
+
+
 def _read_optional(directory, name):
     if directory is None:
         return None
@@ -211,6 +217,34 @@ def _read_optional(directory, name):
         return evidence.read_list(path)
     except evidence.Incomplete:
         return None
+
+
+def _routes(label, what, binary, runner, unknown):
+    """The names a target declares, read by both routes, and the record of which route they came
+    from.
+
+    `binary` is what the unchanged test binary itself listed, which the collector ran; `runner` is
+    what the run left behind, written by the runner under test. A route is absent where it gave no
+    readable list. The record names the route the names were taken from, whether the other route
+    held the same names, and the routes that were absent, so a reader of an entry can tell which
+    route it rests on. The inventory judges a run without trusting the runner, so the two
+    disagreeing is a finding.
+    """
+    record = {
+        "route": "binary" if binary is not None else "runner" if runner is not None else None,
+        "confirmed": False,
+        "absent": [name for name, names in (("binary", binary), ("runner", runner))
+                   if names is None],
+    }
+    if binary is not None and runner is not None:
+        if set(binary) == set(runner):
+            record["confirmed"] = True
+        else:
+            unknown.append(
+                f"{label}: the two routes to its {what} disagree "
+                f"(only in the binary's own listing: {sorted(set(binary) - set(runner))}; "
+                f"only in the lists the run left: {sorted(set(runner) - set(binary))})")
+    return (binary if binary is not None else runner), record
 
 
 def _go_target(target, *, root, census_names, cases, bun_rows, lists_dir, shard_lists_dir,
@@ -228,6 +262,7 @@ def _go_target(target, *, root, census_names, cases, bun_rows, lists_dir, shard_
         "tests": [],
         "absent": [],
         "computed": [],
+        "routes": {},
         "unknown": unknown,
     }
     if variant is None or binary is None:
@@ -235,9 +270,10 @@ def _go_target(target, *, root, census_names, cases, bun_rows, lists_dir, shard_
         out["status"] = target_status(out["tests"], unknown)
         return out
 
-    declared = _read_optional(lists_dir, f"{mangled}.txt")
-    if declared is None:
-        declared = _read_optional(run_lists_dir, f"{mangled}.txt")
+    declared, out["routes"]["declared"] = _routes(
+        label, "declared tests",
+        _read_optional(lists_dir, f"{mangled}.txt"),
+        _read_optional(run_lists_dir, f"{mangled}.txt"), unknown)
     if declared is None:
         unknown.append(f"{label}: no -test.list of {binary} was given")
 
@@ -245,11 +281,12 @@ def _go_target(target, *, root, census_names, cases, bun_rows, lists_dir, shard_
     skip = _split_top(variant.get("Skip", ""), True)
     filtered = [name for name in (declared or []) if selects(name, run, skip)]
 
-    membership = _read_optional(shard_lists_dir, f"{mangled}.txt")
-    if membership is None:
-        membership = _read_optional(run_lists_dir, f"{mangled}.shard.txt")
     shard_set = None
     if variant.get("Shards", 1) > 1:
+        membership, out["routes"]["shard"] = _routes(
+            label, "shard membership",
+            _read_optional(shard_lists_dir, f"{mangled}.txt"),
+            _read_optional(run_lists_dir, f"{mangled}.shard.txt"), unknown)
         positional = shard_positional(declared or [], variant["Shards"], variant["Shard"])
         if membership is not None:
             if set(membership) != set(positional):
@@ -399,13 +436,17 @@ def _bun_target(target, *, bun_rows, testlogs_dir, skips, skips_path, hand):
     static = set()
     for path in section["files"]:
         row = bun_rows.get(path)
-        if row is None:
+        if row is None or "staticRows" not in row:
+            unknown.append(f"{label}: {path}: no scan of the source, so it names no case")
             continue
-        if row.get("staticRows") is None:
-            out["computed"].append({"site": path, "test": None,
-                                    "expression": "a computed Bun test name", "listed": bool(hand_cases)})
-            if not hand_cases:
-                unknown.append(f"{label}: {path} registers a computed Bun test name the hand list does not name")
+        if row["staticRows"] is None:
+            prefix = _bun_file_prefix(path)
+            out["computed"].append({
+                "site": path,
+                "test": None,
+                "expression": "a computed Bun test name",
+                "listed": any(case.startswith(prefix) for case in hand_cases),
+            })
             continue
         for parts in row["staticRows"]:
             static.add(evidence.bun_case_id(parts))

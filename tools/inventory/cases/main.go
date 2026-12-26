@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -104,6 +105,13 @@ type binding struct {
 	nameable bool
 }
 
+// envRead is what a local variable holds: the literal environment variable names its value was
+// read from, and the source text of each read whose name did not resolve to a literal.
+type envRead struct {
+	names []string
+	exprs []string
+}
+
 type scan struct {
 	consts  map[declKey]string
 	helpers map[declKey]helper
@@ -117,6 +125,7 @@ type scan struct {
 type walkCtx struct {
 	file     *parsedFile
 	bindings map[string]binding
+	envs     map[string]envRead
 	current  binding
 	inLoop   bool
 	cond     ast.Expr
@@ -256,6 +265,14 @@ func copySet(m map[declKey]bool) map[declKey]bool {
 
 func copyBindings(m map[string]binding) map[string]binding {
 	n := make(map[string]binding, len(m)+1)
+	for k, v := range m {
+		n[k] = v
+	}
+	return n
+}
+
+func copyEnvReads(m map[string]envRead) map[string]envRead {
+	n := make(map[string]envRead, len(m)+1)
 	for k, v := range m {
 		n[k] = v
 	}
@@ -434,6 +451,138 @@ func (sc *scan) envNames(node ast.Node, pf *parsedFile) ([]string, []string) {
 	return names, exprs
 }
 
+// condEnv is envNames of a skip's condition, with the reads of each local variable it names.
+func (sc *scan) condEnv(cond ast.Expr, ctx walkCtx) ([]string, []string) {
+	names, exprs := sc.envNames(cond, ctx.file)
+	var visit func(ast.Node) bool
+	visit = func(n ast.Node) bool {
+		switch v := n.(type) {
+		case *ast.SelectorExpr:
+			ast.Inspect(v.X, visit)
+			return false
+		case *ast.KeyValueExpr:
+			// Without types, a key can be the name of a struct field.
+			ast.Inspect(v.Value, visit)
+			return false
+		case *ast.FuncLit:
+			// A parameter or a local variable of the literal can shadow a bound name.
+			return false
+		case *ast.Ident:
+			read := ctx.envs[v.Name]
+			names, exprs = union(names, read.names), union(exprs, read.exprs)
+		}
+		return true
+	}
+	ast.Inspect(cond, visit)
+	return names, exprs
+}
+
+func union(into, from []string) []string {
+	for _, value := range from {
+		if !slices.Contains(into, value) {
+			into = append(into, value)
+		}
+	}
+	return into
+}
+
+// bindEnv is ctx after stmt, where each local variable stmt sets holds the environment reads of
+// its own right-hand side. A read does not pass on through a second variable: without types, a
+// trimmed copy of a value looks the same as a row count from the database the value names. An
+// assignment nested in stmt may not run, so its target then holds no known read.
+func (sc *scan) bindEnv(stmt ast.Stmt, ctx walkCtx) walkCtx {
+	if stmt == nil {
+		return ctx
+	}
+	before := ctx.envs
+	if len(before) > 0 {
+		ast.Inspect(stmt, func(n ast.Node) bool {
+			if a, ok := n.(*ast.AssignStmt); ok && a.Tok != token.DEFINE {
+				for _, target := range a.Lhs {
+					ctx = ctx.holding(target, envRead{})
+				}
+			}
+			return true
+		})
+	}
+	switch s := stmt.(type) {
+	case *ast.AssignStmt:
+		for i, target := range s.Lhs {
+			read := sc.valueEnv(s.Rhs, i, ctx.file)
+			if id, ok := target.(*ast.Ident); ok && s.Tok != token.ASSIGN && s.Tok != token.DEFINE {
+				was := before[id.Name]
+				read = envRead{names: union(read.names, was.names), exprs: union(read.exprs, was.exprs)}
+			}
+			ctx = ctx.holding(target, read)
+		}
+	case *ast.DeclStmt:
+		gen, ok := s.Decl.(*ast.GenDecl)
+		if !ok {
+			return ctx
+		}
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range vs.Names {
+				ctx = ctx.holding(name, sc.valueEnv(vs.Values, i, ctx.file))
+			}
+		}
+	}
+	return ctx
+}
+
+// valueEnv is the environment reads of the value that sets the i-th variable of a statement. A
+// function literal reads nothing until it is called.
+func (sc *scan) valueEnv(values []ast.Expr, i int, pf *parsedFile) envRead {
+	if len(values) == 1 {
+		i = 0
+	}
+	if i >= len(values) {
+		return envRead{}
+	}
+	if _, literal := values[i].(*ast.FuncLit); literal {
+		return envRead{}
+	}
+	names, exprs := sc.envNames(values[i], pf)
+	return envRead{names: names, exprs: exprs}
+}
+
+// holding is ctx where the variable target names holds read, or nothing where read is empty.
+func (ctx walkCtx) holding(target ast.Expr, read envRead) walkCtx {
+	id, ok := target.(*ast.Ident)
+	if !ok {
+		return ctx
+	}
+	empty := len(read.names) == 0 && len(read.exprs) == 0
+	if _, bound := ctx.envs[id.Name]; empty && !bound {
+		return ctx
+	}
+	ctx.envs = copyEnvReads(ctx.envs)
+	if empty {
+		delete(ctx.envs, id.Name)
+	} else {
+		ctx.envs[id.Name] = read
+	}
+	return ctx
+}
+
+// entering is ctx inside a function literal, whose parameters and results shadow outer variables.
+func (ctx walkCtx) entering(ft *ast.FuncType) walkCtx {
+	for _, list := range []*ast.FieldList{ft.Params, ft.Results} {
+		if list == nil {
+			continue
+		}
+		for _, field := range list.List {
+			for _, name := range field.Names {
+				ctx = ctx.holding(name, envRead{})
+			}
+		}
+	}
+	return ctx
+}
+
 func (sc *scan) runBody(call *ast.CallExpr, pf *parsedFile) (*ast.FuncType, *ast.BlockStmt, *parsedFile) {
 	for _, a := range call.Args[1:] {
 		switch arg := a.(type) {
@@ -459,7 +608,9 @@ func (sc *scan) descend(call *ast.CallExpr, child binding, ctx walkCtx) {
 	if file != nil {
 		next.file = file
 		next.visited = copySet(ctx.visited)
+		next.envs = nil
 	}
+	next = next.entering(ftype)
 	if name, has := next.file.tParam(ftype); has && name != "" {
 		next.bindings = copyBindings(ctx.bindings)
 		next.bindings[name] = child
@@ -513,7 +664,7 @@ func (sc *scan) handleSkip(call *ast.CallExpr, receiver binding, ctx walkCtx) {
 	env, exprs := []string{}, []string{}
 	if ctx.cond != nil {
 		expr = render(ctx.file.fset, ctx.cond)
-		env, exprs = sc.envNames(ctx.cond, ctx.file)
+		env, exprs = sc.condEnv(ctx.cond, ctx)
 	}
 	sc.addSkip(skipRow{
 		Test:                   ctx.test,
@@ -562,6 +713,7 @@ func (sc *scan) callHelper(call *ast.CallExpr, ctx walkCtx) bool {
 	next.file = h.file
 	next.current = passed
 	next.cond = nil
+	next.envs = nil
 	next.visited = copySet(ctx.visited)
 	next.visited[key] = true
 	next.bindings = copyBindings(ctx.bindings)
@@ -597,6 +749,7 @@ func (sc *scan) walkExpr(expr ast.Expr, ctx walkCtx) {
 				delete(next.bindings, name)
 			}
 		}
+		next = next.entering(e.Type)
 		sc.walkStmts(e.Body.List, next)
 	case *ast.ParenExpr:
 		sc.walkExpr(e.X, ctx)
@@ -626,6 +779,7 @@ func (sc *scan) walkExpr(expr ast.Expr, ctx walkCtx) {
 func (sc *scan) walkStmts(stmts []ast.Stmt, ctx walkCtx) {
 	for _, s := range stmts {
 		sc.walkStmt(s, ctx)
+		ctx = sc.bindEnv(s, ctx)
 	}
 }
 
@@ -638,6 +792,7 @@ func (sc *scan) walkStmt(stmt ast.Stmt, ctx walkCtx) {
 	case *ast.IfStmt:
 		if s.Init != nil {
 			sc.walkStmt(s.Init, ctx)
+			ctx = sc.bindEnv(s.Init, ctx)
 		}
 		sc.walkExpr(s.Cond, ctx)
 		body := ctx
@@ -649,6 +804,7 @@ func (sc *scan) walkStmt(stmt ast.Stmt, ctx walkCtx) {
 	case *ast.ForStmt:
 		if s.Init != nil {
 			sc.walkStmt(s.Init, ctx)
+			ctx = sc.bindEnv(s.Init, ctx)
 		}
 		if s.Cond != nil {
 			sc.walkExpr(s.Cond, ctx)
@@ -661,7 +817,7 @@ func (sc *scan) walkStmt(stmt ast.Stmt, ctx walkCtx) {
 		sc.walkStmts(s.Body.List, body)
 	case *ast.RangeStmt:
 		sc.walkExpr(s.X, ctx)
-		body := ctx
+		body := ctx.holding(s.Key, envRead{}).holding(s.Value, envRead{})
 		body.inLoop = true
 		sc.walkStmts(s.Body.List, body)
 	case *ast.AssignStmt:
@@ -695,13 +851,14 @@ func (sc *scan) walkStmt(stmt ast.Stmt, ctx walkCtx) {
 	case *ast.SwitchStmt:
 		if s.Init != nil {
 			sc.walkStmt(s.Init, ctx)
+			ctx = sc.bindEnv(s.Init, ctx)
 		}
 		if s.Tag != nil {
 			sc.walkExpr(s.Tag, ctx)
 		}
 		sc.walkStmts(s.Body.List, ctx)
 	case *ast.TypeSwitchStmt:
-		sc.walkStmts(s.Body.List, ctx)
+		sc.walkStmts(s.Body.List, sc.bindEnv(s.Assign, sc.bindEnv(s.Init, ctx)))
 	case *ast.SelectStmt:
 		sc.walkStmts(s.Body.List, ctx)
 	case *ast.CaseClause:
@@ -710,7 +867,7 @@ func (sc *scan) walkStmt(stmt ast.Stmt, ctx walkCtx) {
 		}
 		sc.walkStmts(s.Body, ctx)
 	case *ast.CommClause:
-		sc.walkStmts(s.Body, ctx)
+		sc.walkStmts(s.Body, sc.bindEnv(s.Comm, ctx))
 	}
 }
 

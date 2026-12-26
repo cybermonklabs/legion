@@ -37,26 +37,37 @@ It needs everything `collect.sh` gathers: the lists the test binaries declare, t
 
 ### `observe`
 
-The build event file and the reports of a run give what that run did: for each target, whether its result came from a cache, and the result of each test the binary itself reported.
+The build event file and the reports of a run give what that run did: for each target, whether its result came from a cache, and the result of each test the binary itself reported, each with the test action that reported it.
 
 ```
-python3 tools/inventory/cli.py observe --bep out/bep.json --testlogs out/testlogs --run-id nightly-2026-12-26 --out out/observations.json
+python3 tools/inventory/cli.py observe --bep out/bep.json --testlogs out/testlogs --plan out/plan.json --commit "$(git rev-parse HEAD)" --configuration "bazel test --config=ci --nocache_test_results" --role under-test --run-id nightly-2026-12-26 --out out/observations.json
 ```
 
 It needs the build event file of the run and the reports the run wrote.
 A report of the test selector or of the runner is not evidence that a test ran: the events of the test binary are.
+
+Each run also names what no later reader can derive from its files: the commit it tested, the configuration it ran in, and its role, which is `reference`, `under-test`, `decision` or `control`.
+A run whose events name another commit than `--commit`, or that names none of these, is UNKNOWN.
+Each result names the attempt that produced it, read from the test action whose `test.xml` the report is, so a retry of one test action is told from two reports of one attempt.
 
 ### `compare`
 
 The inventory and one or more observation files give the verdict.
 
 ```
-python3 tools/inventory/cli.py compare --inventory out/inventory.json out/observations.json out/second-run/observations.json
+python3 tools/inventory/cli.py compare --inventory out/inventory.json --reference out/reference-a/observations.json --reference out/reference-b/observations.json --observed out/observations.json
 ```
 
 It judges each observation file against the inventory, so two runs that agree with each other and both lack an expected test are incomplete, not a pass.
 A skipped test whose inventory entry says in which configuration it really runs is reported as a skip with that configuration.
 A skipped test that nothing declares is a fail: a later isolation check must never read such a skip as a pass.
+A test reported twice by one test action, or by two shards of one run, is a fail, whether or not the two results agree; the attempts of one shard are its retries, of which the last stands.
+An observation of another commit than the inventory, or one that names no commit, no configuration or no role, is incomplete.
+
+`--reference` names the unchanged uncached runs the inventory was derived from, and takes more than one.
+Every name a reference ended in a pass or a failure must be in the inventory, so a name taken out of it by hand is caught by the run that executed the test.
+A reference is judged before it is believed: one that enumerated nothing, that came from a cache, that names an unread item, that is of another commit, that ran with `-test.run`, `-test.skip` or `--test_filter`, that does not call itself a reference, or that is the very run under test holds the inventory to nothing, and the comparison says which.
+Where two references are given, a name one ended and the other did not is a disagreement: the comparison names it and is incomplete, rather than falling back to a count.
 
 ## What UNKNOWN means
 
@@ -66,12 +77,14 @@ UNKNOWN is not a pass.
 A check that enumerated nothing has not passed, and an empty answer that reads as a clean one is the failure this tool exists to prevent.
 Every UNKNOWN names the item it is about, so a reader can see what was not read rather than what was not found.
 
+A target the inventory could not read whole is UNKNOWN, and the tests it did enumerate are still compared: ignorance about one file of a target does not excuse the run from the cases that target enumerated, and the verdict is incomplete either way.
+
 ## Gathering the evidence of a run
 
 `collect.sh` gathers everything the inventory needs from one uncached run, at the repository root.
 
 ```
-tools/inventory/collect.sh --out <directory> [--test-arg <arg>]... [--run-id <name>] [--rules <saved query answer>] <public test label>...
+tools/inventory/collect.sh --out <directory> [--test-arg <arg>]... [--run-id <name>] [--role reference|under-test|decision|control] [--rules <saved query answer>] <public test label>...
 ```
 
 It writes the rule graph, the plan, the build event file and the whole output of the run, the reports, the lists each test binary declares (by its own `-test.list`, and again as the shard the wrapper runs), the lists the run itself left in its undeclared outputs, the static census of the sources, the Bun rows, the inventory and the observations, with `unknown.txt` naming every item it could not read and `labels.tsv` mapping each mangled file name back to its label.

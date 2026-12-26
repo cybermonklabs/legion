@@ -40,21 +40,31 @@ def rule(name, kind, *, srcs=(), tags=()):
         "ruleInput": list(srcs), "ruleOutput": []}})
 
 
-def bep_events(label, *, cached=False):
+def bep_events(label, *, cached=False, uri=None):
+    package, name = label[2:].split(":")
     return [
         {"id": {"started": {}}, "started": {"uuid": "inv-1"}},
         {"id": {"testResult": {"label": label, "run": 1, "shard": 1, "attempt": 1}},
          "testResult": {"status": "PASSED", "cachedLocally": cached,
-                        "testActionOutput": [{"name": "test.xml", "uri": "file:///dev/null"}]}},
+                        "testActionOutput": [
+                            {"name": "test.xml",
+                             "uri": uri or f"file:///out/testlogs/{package}/{name}/test.xml"}]}},
         {"id": {"testSummary": {"label": label}}, "testSummary": {"overallStatus": "PASSED"}},
     ]
 
 
-def observations(label, tests, *, cached=False, run="inv-1"):
-    return {"schema": "legion.inventory.observations.v1", "run": run, "commit": "c0ffee",
+CONFIGURATION = "bazel test --config=ci --nocache_test_results"
+
+
+def observations(label, tests, *, cached=False, run="inv-1", role="under-test",
+                 commit="c0ffee", configuration=CONFIGURATION):
+    return {"schema": "legion.inventory.observations.v1", "run": run, "commit": commit,
+            "configuration": configuration, "role": role,
             "unknown": [], "targets": [
                 {"label": label, "status": "PASSED", "cached": cached, "runs": 1,
-                 "tests": [{"name": name, "result": result} for name, result in tests]}]}
+                 "tests": [{"name": name, "result": result,
+                            "attempt": {"run": 1, "shard": 1, "attempt": 1}}
+                           for name, result in tests]}]}
 
 
 class Scene:
@@ -89,22 +99,28 @@ class Scene:
                          "--lists", self.path("lists"), "--testlogs", self.path("testlogs"),
                          "--out", self.path("inventory.json"), *extra])
 
-    def observe(self, *extra):
-        return cli.main(["observe", "--bep", self.path("bep.json"),
-                         "--testlogs", self.path("testlogs"), "--plan", self.path("plan.json"),
-                         "--out", self.path("observations.json"), *extra])
+    def observe(self, *extra, commit="c0ffee", configuration=CONFIGURATION, role="under-test"):
+        words = ["observe", "--bep", self.path("bep.json"),
+                 "--testlogs", self.path("testlogs"), "--plan", self.path("plan.json"),
+                 "--out", self.path("observations.json")]
+        for flag, value in (("--commit", commit), ("--configuration", configuration),
+                            ("--role", role)):
+            if value is not None:
+                words += [flag, value]
+        return cli.main([*words, *extra])
 
-    def compare(self, inventory, observed, *extra, reference=None):
-        """The reference defaults to the first run given: these fixtures describe one unchanged
-        run, and a comparison with no reference is refused."""
+    def compare(self, inventory, observed, *extra, references=None):
+        """The references default to one separate unchanged run: these fixtures describe one
+        target, and a comparison with no reference is refused."""
         self.write("inventory.json", json.dumps(inventory))
         paths = []
         for number, document in enumerate(observed, 1):
             paths += ["--observed", self.write(f"observed-{number}.json", json.dumps(document))]
-        if reference is None and observed:
-            reference = observations(LABEL, [("TestA", "pass")])
-        if reference is not None:
-            paths += ["--reference", self.write("reference.json", json.dumps(reference))]
+        if references is None and observed:
+            references = [observations(LABEL, [("TestA", "pass")], run="reference-run",
+                                       role="reference")]
+        for number, document in enumerate(references or (), 1):
+            paths += ["--reference", self.write(f"reference-{number}.json", json.dumps(document))]
         return cli.main(["compare", "--inventory", self.path("inventory.json"), *paths, *extra])
 
 
@@ -257,6 +273,44 @@ class CompareTests(unittest.TestCase):
             cached = [observations(LABEL, [("TestA", "pass")], cached=True)]
             self.assertEqual(scene.compare(INVENTORY, cached), 2)
             self.assertEqual(scene.compare(INVENTORY, cached, "--allow-cached"), 0)
+
+    def test_two_reference_runs_are_both_read_and_named(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            first = observations(LABEL, [("TestA", "pass")], run="ref-a", role="reference")
+            second = observations(LABEL, [("TestA", "pass")], run="ref-b", role="reference")
+            code = scene.compare(INVENTORY, [observations(LABEL, [("TestA", "pass")])],
+                                 "--out", scene.path("verdict.json"),
+                                 references=[first, second])
+            document = scene.read("verdict.json")
+        self.assertEqual(code, 0)
+        self.assertEqual(document["references"], ["ref-a", "ref-b"])
+
+    def test_two_reference_runs_that_disagree_are_incomplete(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            first = observations(LABEL, [("TestA", "pass")], run="ref-a", role="reference")
+            second = observations(LABEL, [], run="ref-b", role="reference")
+            code = scene.compare(INVENTORY, [observations(LABEL, [("TestA", "pass")])],
+                                 references=[first, second])
+        self.assertEqual(code, 2)
+
+    def test_a_comparison_with_no_reference_is_incomplete(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            code = scene.compare(INVENTORY, [observations(LABEL, [("TestA", "pass")])],
+                                 references=[])
+        self.assertEqual(code, 2)
+
+
+class RoleTests(unittest.TestCase):
+    def test_the_command_takes_only_the_four_roles(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            with self.assertRaises(SystemExit):
+                scene.observe(role="whatever")
+            self.assertEqual(scene.observe(role="reference"), 0)
+            self.assertEqual(scene.read("observations.json")["role"], "reference")
 
 
 class StubAgreementTests(unittest.TestCase):

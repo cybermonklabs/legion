@@ -225,7 +225,7 @@ def main():
     # so a caller that stops passing one fails here as it does against the real command.
     required = {"plan": ["out", "rules"],
                 "build": ["cases", "census", "out", "plan", "root"],
-                "observe": ["bep", "out", "plan", "testlogs"],
+                "observe": ["bep", "commit", "configuration", "out", "plan", "role", "testlogs"],
                 "compare": ["inventory", "observed"]}
     missing = [f"--{f}" for f in required.get(command, []) if f not in flags]
     if missing:
@@ -244,7 +244,10 @@ def main():
     if command == "observe":
         save(flags["out"][0], {"schema": "legion.inventory.observations.v1",
                                "run": (flags.get("run-id") or ["stub-invocation"])[0],
-                               "commit": None, "targets": [], "unknown": []})
+                               "commit": flags["commit"][0] or None,
+                               "configuration": flags["configuration"][0],
+                               "role": flags["role"][0],
+                               "targets": [], "unknown": []})
         return 0
     raise SystemExit(f"stub cli.py: unexpected command {command}")
 
@@ -330,6 +333,14 @@ check "complete: the observations read the build event file" \
   "$(contains "$cli_log" "observe .*--bep $out/bep.json")"
 check "complete: the run identifier reaches the observations" "$(contains "$cli_log" '--run-id fixture-run')"
 
+read_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$1" "$2"; }
+check "complete: the observations name the role of the run" \
+  "$(is "$(read_field "$out/observations.json" role)" under-test)"
+check "complete: the observations name the configuration the run ran in" \
+  "$(contains "$(read_field "$out/observations.json" configuration)" '--config=ci.*--nocache_test_results.*--test_arg=-test.v')"
+check "complete: the observations name the commit of the tree" \
+  "$(is "$(read_field "$out/observations.json" commit)" "$(git -C "$root" rev-parse HEAD)")"
+
 summary=$(cat "$work/complete.log")
 check "complete: the summary counts the tests of each label" \
   "$(contains "$summary" '//demo:alpha_test.*2')"
@@ -374,5 +385,26 @@ check "one-word flags: --test-arg reaches the run" \
   "$(contains "$(cat "$STUB_BAZEL_LOG")" '--test_arg=-test.v')"
 check "one-word flags: the run identifier reaches the observations" \
   "$(contains "$(cat "$STUB_CLI_LOG")" '--run-id fixture-run')"
+check "one-word flags: the role reaches the observations" \
+  "$(is "$(read_field "$work/out-equals/observations.json" role)" under-test)"
+
+rm -rf "$work/out-reference" "$STUB_TESTLOGS" "$STUB_BAZEL_LOG" "$STUB_INNER_LOG" "$STUB_CLI_LOG"
+reference_status=0
+STUB_FAULT=complete PATH=$stubs:$PATH \
+  "$root/tools/inventory/collect.sh" "--out=$work/out-reference" "--rules=$root/rules.jsonl" \
+  --role=reference --run-id=reference-run //demo:alpha_test //demo:beta_test \
+  > "$work/reference.log" 2>&1 || reference_status=$?
+check "role: a reference run exits 0" "$(is "$reference_status" 0)"
+[ "$reference_status" = 0 ] || cat "$work/reference.log" >&2
+check "role: the reference run records its role" \
+  "$(is "$(read_field "$work/out-reference/observations.json" role)" reference)"
+
+role_status=0
+STUB_FAULT=complete PATH=$stubs:$PATH \
+  "$root/tools/inventory/collect.sh" "--out=$work/out-bad-role" "--rules=$root/rules.jsonl" \
+  --role=whatever //demo:alpha_test > "$work/bad-role.log" 2>&1 || role_status=$?
+check "role: a role that is no role is refused" "$(is "$role_status" 64)"
+check "role: the refusal names the roles it takes" \
+  "$(contains "$(cat "$work/bad-role.log")" 'reference, under-test, decision or control')"
 
 summary collect.test.sh

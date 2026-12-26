@@ -6,6 +6,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from xml.sax.saxutils import quoteattr
 
 from inventory import build, evidence
 
@@ -41,6 +42,50 @@ BUN_SKIPPED_XML = """<?xml version="1.0"?>
   </testsuite>
 </testsuites>
 """
+
+
+def bun_xml(cases):
+    """A Bun JUnit report, as the runner writes one: a suite for each file, and each case naming
+    the file it is in, relative to the runner's own directory."""
+    suites = ""
+    for file, names in cases:
+        body = "".join(f"<testcase name={quoteattr(name)} file={quoteattr(file)} line=\"4\""
+                       " time=\"0.1\"/>" for name in names)
+        suites += f"<testsuite name={quoteattr(file)}>{body}</testsuite>"
+    return f'<?xml version="1.0"?><testsuites name="bun test">{suites}</testsuites>'
+
+
+CONTRACTS = "//packages/contracts:bun_test"
+CONTRACTS_DIRECTORY = "packages/contracts"
+COMPUTED_SOURCE = "packages/contracts/src/dispatch-api-sessions.test.ts"
+STATIC_SOURCE = "packages/contracts/src/sha256.test.ts"
+STATIC_CASE_NAME = "digests every length as node:crypto's SHA-256 does"
+COMPUTED_CASE_NAMES = ("HTTP Stop no-answer response: cause is not text",
+                       "HTTP Stop no-answer response: no responder")
+
+# `casecap.bun_timeouts.parse_sources` wrote these rows; `BunRowsContractTests` holds them to it.
+CONTRACTS_BUN_ROWS = {
+    COMPUTED_SOURCE: {
+        "calls": [{
+            "id": [COMPUTED_SOURCE, "`HTTP Stop no-answer response: ${name}`"],
+            "key": '["`HTTP Stop no-answer response: ${name}`",1]',
+            "kind": "row", "line": 7, "literal": None, "map": None, "preloadMode": None,
+            "raw": None, "resolved": None, "table": False,
+        }],
+        "problems": [],
+        "staticRows": None,
+    },
+    STATIC_SOURCE: {
+        "calls": [{
+            "id": [STATIC_SOURCE, STATIC_CASE_NAME],
+            "key": '["digests every length as node:crypto\'s SHA-256 does",1]',
+            "kind": "row", "line": 5, "literal": None, "map": None, "preloadMode": None,
+            "raw": None, "resolved": None, "table": False,
+        }],
+        "problems": [],
+        "staticRows": [[STATIC_SOURCE, STATIC_CASE_NAME]],
+    },
+}
 
 BINARY = "//p:api_inner"
 DECLARED = ["TestA", "TestB", "TestC", "TestD"]
@@ -111,6 +156,12 @@ class Scene:
 
     def shard_of(self, label, names):
         write(self.shard_lists / f"{evidence.mangle(label)}.txt", "\n".join(names) + "\n")
+
+    def run_list_of(self, label, names):
+        write(self.run_lists / f"{evidence.mangle(label)}.txt", "\n".join(names) + "\n")
+
+    def run_shard_of(self, label, names):
+        write(self.run_lists / f"{evidence.mangle(label)}.shard.txt", "\n".join(names) + "\n")
 
     def report(self, label, xml):
         package, name = label[2:].split(":")
@@ -421,6 +472,146 @@ class ShardMembershipTests(unittest.TestCase):
         self.assertEqual(target["status"], "complete")
 
 
+class DeclaredRouteTests(unittest.TestCase):
+    """A target's declared names reach the inventory by two routes: the unchanged binary's own
+    `-test.list`, which the collector runs, and the list the run left, which the runner under
+    test writes. The entry says which route its names came from, and the two disagreeing is a
+    finding about the runner."""
+
+    def plan_doc(self):
+        return {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
+                             "variant": variant(), "unknown": []}]}
+
+    def build_with(self, scene, reported):
+        scene.report("//p:api_test", go_xml([(name, "pass") for name in reported]))
+        return scene.build(self.plan_doc(), census=[census_answer("//p:api_test", reported)],
+                           cases=[cases_answer("//p:api_test")])
+
+    def test_two_routes_that_agree_record_the_binary_route_and_its_confirmation(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.list_of("//p:api_test", DECLARED)
+            scene.run_list_of("//p:api_test", DECLARED)
+            document = self.build_with(scene, DECLARED)
+        target = targets_by_label(document)["//p:api_test"]
+        self.assertEqual(target["unknown"], [])
+        self.assertEqual(target["status"], "complete")
+        self.assertEqual(target["routes"],
+                         {"declared": {"route": "binary", "confirmed": True, "absent": []}})
+
+    def test_two_routes_that_disagree_are_unknown_and_name_both_sides(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.list_of("//p:api_test", DECLARED)
+            scene.run_list_of("//p:api_test", ["TestA", "TestB", "TestC", "TestE"])
+            document = self.build_with(scene, DECLARED)
+        target = targets_by_label(document)["//p:api_test"]
+        self.assertEqual(target["status"], "unknown")
+        self.assertEqual(target["routes"]["declared"],
+                         {"route": "binary", "confirmed": False, "absent": []})
+        line, = [line for line in target["unknown"] if "two routes" in line]
+        self.assertEqual(
+            line,
+            "//p:api_test: the two routes to its declared tests disagree "
+            "(only in the binary's own listing: ['TestD']; "
+            "only in the lists the run left: ['TestE'])")
+
+    def test_the_binary_route_alone_is_recorded_with_the_other_absent(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.list_of("//p:api_test", DECLARED)
+            document = self.build_with(scene, DECLARED)
+        target = targets_by_label(document)["//p:api_test"]
+        self.assertEqual(target["status"], "complete", target["unknown"])
+        self.assertEqual(target["routes"]["declared"],
+                         {"route": "binary", "confirmed": False, "absent": ["runner"]})
+        self.assertEqual([test["name"] for test in target["tests"]], DECLARED)
+
+    def test_the_runner_route_alone_is_recorded_and_names_the_tests(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.run_list_of("//p:api_test", ["TestA", "TestC"])
+            document = self.build_with(scene, ["TestA", "TestC"])
+        target = targets_by_label(document)["//p:api_test"]
+        self.assertEqual(target["status"], "complete", target["unknown"])
+        self.assertEqual(target["routes"]["declared"],
+                         {"route": "runner", "confirmed": False, "absent": ["binary"]})
+        self.assertEqual([test["name"] for test in target["tests"]], ["TestA", "TestC"])
+
+    def test_a_target_with_no_shards_records_no_shard_pair(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.list_of("//p:api_test", DECLARED)
+            document = self.build_with(scene, DECLARED)
+        self.assertEqual(list(targets_by_label(document)["//p:api_test"]["routes"]), ["declared"])
+
+
+class ShardRouteTests(unittest.TestCase):
+    """The shard membership has the same two routes: the binary run as that shard, and the shard
+    list the run left."""
+
+    MEMBERS = ["TestA", "TestC"]
+
+    def plan_doc(self):
+        return {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
+                             "variant": variant(Shard=0, Shards=2), "unknown": []}]}
+
+    def build_with(self, scene):
+        scene.list_of("//p:api_test", DECLARED)
+        scene.report("//p:api_test", go_xml([(name, "pass") for name in self.MEMBERS]))
+        return scene.build(self.plan_doc(), census=[census_answer("//p:api_test", self.MEMBERS)],
+                           cases=[cases_answer("//p:api_test")])
+
+    def test_two_routes_that_agree_record_the_binary_route_and_its_confirmation(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.shard_of("//p:api_test", self.MEMBERS)
+            scene.run_shard_of("//p:api_test", self.MEMBERS)
+            document = self.build_with(scene)
+        target = targets_by_label(document)["//p:api_test"]
+        self.assertEqual(target["unknown"], [])
+        self.assertEqual(target["status"], "complete")
+        self.assertEqual(target["routes"]["shard"],
+                         {"route": "binary", "confirmed": True, "absent": []})
+
+    def test_two_routes_that_disagree_are_unknown_and_name_both_sides(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.shard_of("//p:api_test", self.MEMBERS)
+            scene.run_shard_of("//p:api_test", ["TestA", "TestB"])
+            document = self.build_with(scene)
+        target = targets_by_label(document)["//p:api_test"]
+        self.assertEqual(target["status"], "unknown")
+        self.assertEqual(target["routes"]["shard"],
+                         {"route": "binary", "confirmed": False, "absent": []})
+        line, = [line for line in target["unknown"] if "two routes" in line]
+        self.assertEqual(
+            line,
+            "//p:api_test: the two routes to its shard membership disagree "
+            "(only in the binary's own listing: ['TestC']; "
+            "only in the lists the run left: ['TestB'])")
+
+    def test_the_runner_route_alone_is_the_measured_membership(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.run_shard_of("//p:api_test", self.MEMBERS)
+            document = self.build_with(scene)
+        target = targets_by_label(document)["//p:api_test"]
+        self.assertEqual(target["status"], "complete", target["unknown"])
+        self.assertEqual(target["routes"]["shard"],
+                         {"route": "runner", "confirmed": False, "absent": ["binary"]})
+
+    def test_neither_route_leaves_the_membership_to_the_positional_reading(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            document = self.build_with(scene)
+        target = targets_by_label(document)["//p:api_test"]
+        self.assertEqual(target["status"], "unknown")
+        self.assertEqual(target["routes"]["shard"],
+                         {"route": None, "confirmed": False, "absent": ["binary", "runner"]})
+        self.assertTrue(any("positional" in line for line in target["unknown"]))
+
+
 class DeclaredPackageTests(unittest.TestCase):
     """A declared row belongs to its own Go package: the row's import path, less the module
     prefix, must be the target's Bazel package."""
@@ -575,6 +766,100 @@ class BunConditionalTests(unittest.TestCase):
         condition = tests_by_name(target)['["b/x.test.ts","adds"]']["conditional"]
         self.assertEqual(condition["configuration"], ["CONTRACTS_SERVER"])
         self.assertIn("declared:s.sh:7", condition["evidence"])
+
+
+class BunComputedNameTests(unittest.TestCase):
+    """A Bun file whose test name the code computes is the ignorance `_go_target` records as a
+    `computed` row: the file is named with its site, and the cases the run enumerated stay
+    comparable. `CONTRACTS_BUN_ROWS` is the parser's own answer for these two sources, one of
+    each class, so the two classes here are the ones the real target holds."""
+
+    def plan_doc(self, files):
+        return {"targets": [{"label": CONTRACTS, "runner": "bun", "unknown": [],
+                             "bun": {"directory": CONTRACTS_DIRECTORY, "files": list(files)}}]}
+
+    def run_cases(self):
+        return [(COMPUTED_SOURCE.removeprefix(CONTRACTS_DIRECTORY + "/"), COMPUTED_CASE_NAMES),
+                (STATIC_SOURCE.removeprefix(CONTRACTS_DIRECTORY + "/"), [STATIC_CASE_NAME])]
+
+    def build_with(self, *, rows=None, hand=()):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.report(CONTRACTS, bun_xml(self.run_cases()))
+            document = scene.build(
+                self.plan_doc([COMPUTED_SOURCE, STATIC_SOURCE]), census=[], cases=[],
+                bun_rows=CONTRACTS_BUN_ROWS if rows is None else rows, hand=hand)
+        return targets_by_label(document)[CONTRACTS]
+
+    def test_the_file_is_a_computed_row_and_the_target_stays_complete(self):
+        target = self.build_with()
+        self.assertEqual(target["unknown"], [])
+        self.assertEqual(target["status"], "complete")
+        self.assertEqual(target["computed"], [{"site": COMPUTED_SOURCE, "test": None,
+                                               "expression": "a computed Bun test name",
+                                               "listed": False}])
+
+    def test_the_cases_the_run_enumerated_stay_comparable(self):
+        target = self.build_with()
+        computed = evidence.bun_case_id([COMPUTED_SOURCE, COMPUTED_CASE_NAMES[0]])
+        static = evidence.bun_case_id([STATIC_SOURCE, STATIC_CASE_NAME])
+        self.assertEqual(tests_by_name(target)[computed]["evidence"], ["run"])
+        self.assertEqual(tests_by_name(target)[static]["evidence"], ["run", "source"])
+        self.assertEqual(len(target["tests"]), len(COMPUTED_CASE_NAMES) + 1)
+
+    def test_a_hand_row_of_that_file_marks_its_computed_row_listed(self):
+        case = evidence.bun_case_id([COMPUTED_SOURCE, COMPUTED_CASE_NAMES[0]])
+        target = self.build_with(hand=[{"target": CONTRACTS, "case": case,
+                                        "reason": "the name holds the responder"}])
+        self.assertEqual([row["listed"] for row in target["computed"]], [True])
+        self.assertEqual(tests_by_name(target)[case]["evidence"], ["run", "hand"])
+
+    def test_a_hand_row_of_another_file_leaves_the_computed_row_unlisted(self):
+        case = evidence.bun_case_id([STATIC_SOURCE, STATIC_CASE_NAME])
+        target = self.build_with(hand=[{"target": CONTRACTS, "case": case,
+                                        "reason": "a row of the file that needs none"}])
+        self.assertEqual([row["listed"] for row in target["computed"]], [False])
+
+    def test_a_file_the_scan_gave_no_row_for_is_unknown(self):
+        """A source that was never read is not the same ignorance as a computed name: nothing
+        says what that file registers, so the target is UNKNOWN and the file is named."""
+        target = self.build_with(rows={STATIC_SOURCE: CONTRACTS_BUN_ROWS[STATIC_SOURCE]})
+        self.assertEqual(target["status"], "unknown")
+        self.assertEqual(target["unknown"],
+                         [f"{CONTRACTS}: {COMPUTED_SOURCE}: no scan of the source, "
+                          "so it names no case"])
+        self.assertEqual(target["computed"], [])
+
+
+class BunRowsContractTests(unittest.TestCase):
+    """`build` reads the rows `casecap.bun_timeouts.parse_sources` writes, and the fixture above
+    is that parser's own answer for two sources of `//packages/contracts:bun_test`. This case
+    runs the parser again and holds the fixture to it, since a hand-written shape cannot witness
+    a contract between two components.
+
+    The parser needs the repository's pinned TypeScript compiler. Bazel names it in
+    `BUN_TIMEOUT_TYPESCRIPT_RUNFILE`, as it does for casecap's own test; outside Bazel
+    `BUN_TIMEOUT_TYPESCRIPT` or the checkout's `node_modules` gives it. Only a checkout with no
+    compiler skips the case."""
+
+    REPO = Path(__file__).resolve().parents[2]
+
+    def compiler(self):
+        if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ:
+            return Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
+        if "BUN_TIMEOUT_TYPESCRIPT" in os.environ:
+            return Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
+        local = self.REPO / "node_modules/typescript/lib/typescript.js"
+        return local if local.is_file() else None
+
+    def test_the_fixture_is_the_answer_the_parser_writes(self):
+        compiler = self.compiler()
+        if compiler is None:
+            self.skipTest("no TypeScript compiler: BUN_TIMEOUT_TYPESCRIPT names none and the "
+                          "checkout holds no node_modules/typescript/lib/typescript.js")
+        sources = {path: [path, (self.REPO / path).read_text()] for path in CONTRACTS_BUN_ROWS}
+        from casecap import bun_timeouts
+        self.assertEqual(bun_timeouts.parse_sources(sources, compiler), CONTRACTS_BUN_ROWS)
 
 
 class HarnessTargetTests(unittest.TestCase):
