@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Agent stream event messages can carry recorded Oh My Pi background job metadata alongside their
+  existing sender and text. Readers can show the original event when the metadata is absent.
+time: 2026-12-26T02:21:12Z
+custom:
+  Issue: INFRA-9221

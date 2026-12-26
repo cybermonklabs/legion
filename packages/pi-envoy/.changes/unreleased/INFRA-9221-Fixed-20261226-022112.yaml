@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch shows compact Oh My Pi background job results with the recorded status, tool, job ID,
+  and duration. Expand a result to read the original notice and its command preview and output.
+time: 2026-12-26T02:21:12Z
+custom:
+  Issue: INFRA-9221
