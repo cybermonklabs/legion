@@ -183,6 +183,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/message_delivery.go":                      {"lockDeliveredMessage", "lockWithdrawnMessages"},
 	"internal/dispatch/api/opening_pull_request.go":                  {"lockExternalIssueCreation"},
 	"internal/dispatch/api/own_dismiss.go":                           {"ownAgentReplyLockRoot", "queueOwnAgentReplyRootLock"},
+	"internal/dispatch/api/project_proven_sessions.go":               {"lockProvenSessions", "lockProvenSessionsShared"},
 	"internal/dispatch/api/relay_comment_intent.go":                  {"lockCommentAttemptTx"},
 	"internal/dispatch/api/relay_message_intent.go":                  {"lockMessageAttemptTx"},
 	"internal/dispatch/api/reply_blocks.go":                          {"queueReplyParentMessageLock"},
