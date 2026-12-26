@@ -1,3 +1,5 @@
+import { holdOpeningShell, noteOpening } from "../../lib/opening-diagnostic";
+
 export function closestMatching(node: Element | null, selector: string): HTMLElement | null {
   return node?.closest<HTMLElement>(selector) ?? null;
 }
@@ -15,10 +17,14 @@ let focusingPageMain: HTMLElement | null = null;
 
 export function focusPageMain(main: HTMLElement | null): void {
   if (main === null) return;
+  noteOpening("shell-main-request", { main });
+  if (holdOpeningShell(() => focusPageMain(main))) return;
   const previous = focusingPageMain;
   focusingPageMain = main;
+  noteOpening("shell-main-grant", { main });
   try {
     main.focus();
+    noteOpening("shell-main-focused", { main });
   } finally {
     focusingPageMain = previous;
   }

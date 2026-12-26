@@ -13,6 +13,12 @@ import { useNavigate } from "react-router-dom";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
+import {
+  holdOpeningCheckpoint,
+  noteOpening,
+  openingIdentity,
+  runOpeningFrame,
+} from "../../lib/opening-diagnostic";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
@@ -535,22 +541,51 @@ export function IssueTree({
   }>({ done: false });
   useEffect(() => {
     const settle = abortOnReaderAct(() => {
+      noteOpening("opening-reader-act", { addressKey, grant: openingIdentity(opening.current) });
       opening.current.done = true;
       holdOnFocus.current = undefined;
       setUnplaced(undefined);
     });
-    return () => settle.abort();
+    return () => {
+      noteOpening("opening-unmount", { addressKey, grant: openingIdentity(opening.current) });
+      settle.abort();
+    };
   }, []);
   useEffect(() => {
     const held = opening.current;
+    noteOpening("opening-effect", {
+      addressKey,
+      done: held.done,
+      failedReads: failedReads.map((read) => read.key),
+      grant: openingIdentity(held),
+      readsSettled,
+      rootId: root.id,
+      rootRow,
+      rows: rows.flatMap((row) => (row.kind === "node" ? [row.node.id] : [])),
+      signal: openingIdentity(addressActs?.current?.signal),
+      signalAborted: addressActs?.current?.signal.aborted,
+      targetId,
+      tree: body.current,
+    });
     if (held.done) return;
     if (!rootRow || targetId !== undefined) {
+      noteOpening("opening-cancel-target", { addressKey, grant: openingIdentity(held), rootRow, targetId });
       held.done = true;
       return;
     }
     if (!readsSettled) return;
+    const continueOpening = () => {
+    noteOpening("opening-checkpoint-release", {
+      addressKey,
+      done: held.done,
+      grant: openingIdentity(held),
+      readsSettled,
+      signalAborted: addressActs?.current?.signal.aborted,
+    });
+    if (held.done) return;
     if (held.failed === undefined && addressActs?.current?.signal.aborted === true) {
       held.done = true;
+      noteOpening("opening-cancel-following", { addressKey, grant: openingIdentity(held) });
       return;
     }
     let waiting: { readonly id: string | undefined } | undefined;
@@ -574,6 +609,7 @@ export function IssueTree({
     if (retry !== undefined) {
       if (held.landing?.signal.aborted === false && held.row === retry) return;
       if (!openingMayFocus(body.current, held.row)) {
+        noteOpening("opening-cancel-retry-focus", { addressKey, grant: openingIdentity(held), retry });
         held.done = true;
         return;
       }
@@ -600,6 +636,7 @@ export function IssueTree({
         held.row?.contains(active) === true
       : openingMayFocus(body.current, held.row);
     if (!mayFocus) {
+      noteOpening("opening-cancel-effect-focus", { addressKey, grant: openingIdentity(held), previousRow: held.row });
       held.done = true;
       return;
     }
@@ -643,20 +680,25 @@ export function IssueTree({
     if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
     held.next = undefined;
     if (row === held.row) return;
-    const frame = requestAnimationFrame(() => {
+    noteOpening("tree-frame-schedule", { addressKey, grant: openingIdentity(held), row });
+    const frame = requestAnimationFrame(() => runOpeningFrame(() => {
       held.next = undefined;
       if (held.done || !row.isConnected) return;
       if (!openingMayFocus(body.current, held.row)) {
         held.done = true;
+        noteOpening("opening-cancel-frame-focus", { addressKey, grant: openingIdentity(held), row });
         return;
       }
       held.row = row;
       held.placed = placed;
       openingRow.current = key;
       row.focus({ preventScroll: true });
+      noteOpening("tree-frame-focused", { addressKey, grant: openingIdentity(held), row });
       openingRow.current = undefined;
-    });
+    }));
     held.next = { frame, row };
+    };
+    if (!holdOpeningCheckpoint(continueOpening)) continueOpening();
   }, [addressActs, goToNode, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo]);
 
   const presses = useRef(0);

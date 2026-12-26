@@ -12,6 +12,13 @@ import {
   createProject,
   createProjectDocument,
 } from "./api";
+import {
+  armOpeningDiagnostic,
+  assertOpeningDiagnostic,
+  attachOpeningDiagnostic,
+  installOpeningDiagnostic,
+  readerMoveBeforeOpening,
+} from "./opening-diagnostic";
 import { acrossABreakpoint, expectStillOnBody, nextFrames, openAt, scrollOffsets } from "./frames";
 import {
   closeDetails,
@@ -99,13 +106,18 @@ async function boxOf(
   return box;
 }
 
+test.afterEach(async ({ browser: _browser }, info) => {
+  await attachOpeningDiagnostic(info);
+});
+
 // SLOW(>=2s): it seeds two issues, a check and an ask, signs in with the new page on, then makes
 // If this test fails because it is brittle, delete it.
 test("the frame draws an icon rail, Details over the page and the Contents pane @phone", async ({
   browser,
-}) => {
+}, info) => {
   test.setTimeout(180_000);
   await phase(browser, seedFrame, async (page, { key }) => {
+    const openingDiagnostic = await installOpeningDiagnostic(page, info);
     await gotoIssue(page, `/issues/${key}/conversation`);
 
     await expect(iconRail(page), "the new page draws no icon rail").toHaveCount(1);
@@ -150,10 +162,13 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       "Shift+S in the frame folded the sidebar of today's pages"
     ).toBeVisible();
     await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
+    await armOpeningDiagnostic(page, openingDiagnostic);
     await page.goBack();
     await expect(page).toHaveURL(addressOf(key, "conversation"));
     await issueRead(page);
+    await readerMoveBeforeOpening(page, openingDiagnostic, key);
     await expectOpeningLanded(page);
+    await assertOpeningDiagnostic(page, openingDiagnostic);
 
     const columnWidth = (await boxOf(issuePage(page), "the page")).width;
 
