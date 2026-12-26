@@ -1515,7 +1515,7 @@ test("the margin beside the conversation reads no asks or threads of its own", a
       anchor: anchorOn(artifact.id),
       approval,
       created_at: at,
-      question_tree: { children: [], kind: "root" },
+      question_tree: { children: [], type: "root" },
     }),
     thread: { answers: [], edits: [], followers: [], replies: [] },
   };
