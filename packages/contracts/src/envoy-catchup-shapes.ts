@@ -301,9 +301,6 @@ function answer(verb: string, result: CatchupFieldType, challenge = false): Catc
   };
 }
 
-/** The authority a context id hashes beside its session, as a registration and a context record
- *  carry it: the token answer's scope, read_only, projects, owner and binding generation. The
- *  hashed text writes an absent owner as `""`. */
 const authorityFields: readonly CatchupField[] = [
   {
     name: "scope",

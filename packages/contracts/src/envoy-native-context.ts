@@ -37,7 +37,6 @@ export function contextId(sid: string, authority: EnvoyContextAuthority): string
     .map((project) => ({ project, bytes: textBytes(project) }))
     .sort((left, right) => compareBytes(left.bytes, right.bytes))
     .map(({ project }) => project);
-  // Each member is read by name: a spread copies own properties only, and leaves out a getter's.
   return sha256Hex(
     contextText(sid, {
       scope: authority.scope,

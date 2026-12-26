@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # gazelle:build_tags hubruletest
@@ -407,10 +407,21 @@ go_test(
     ],
 )
 
+_HEAD_CYCLES = "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt"
+
+_COLLECTION_CYCLES = "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations"
+
 # keep
 go_tagged_test(
     name = "catchup_natslive_sharded_test",
     of = "catchup_test",
+    args = [
+        "-test.skip",
+        anchored([
+            _HEAD_CYCLES,
+            _COLLECTION_CYCLES,
+        ]),
+    ],
     data = [
         "//packages/contracts:fixtures/envoy-native/scope-permits.json",
         "//packages/contracts:fixtures/envoy-native/transfer.json",
@@ -440,7 +451,7 @@ go_tagged_test(
         "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
     },
     images = ["//bazel/images:ci_nats_2_15_4_alpine"],
-    shards = 679,
+    shards = 690,
     tag = "natslive",
     tags = [
         "requires-docker",
@@ -449,9 +460,49 @@ go_tagged_test(
 )
 
 # keep
+go_test_part(
+    name = "catchup_natslive_head_cycles_test",
+    size = "small",
+    of = "catchup_natslive_sharded_test",
+    args = [
+        "-test.run",
+        anchored([_HEAD_CYCLES]),
+    ],
+    deadline = 60,
+    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
+    shared = True,
+    tags = [
+        "cpu:2",
+        "requires-docker",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "catchup_natslive_collection_cycles_test",
+    size = "small",
+    of = "catchup_natslive_sharded_test",
+    args = [
+        "-test.run",
+        anchored([_COLLECTION_CYCLES]),
+    ],
+    deadline = 60,
+    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
+    shared = True,
+    tags = [
+        "cpu:4",
+        "requires-docker",
+    ],
+)
+
+# keep
 test_suite(
     name = "catchup_natslive_test",
-    tests = [":catchup_natslive_sharded_test"] + [":catchup_natslive_sharded_test_shard_%d" % n for n in range(2, 680)],
+    tests = [
+        ":catchup_natslive_collection_cycles_test",
+        ":catchup_natslive_head_cycles_test",
+        ":catchup_natslive_sharded_test",
+    ] + [":catchup_natslive_sharded_test_shard_%d" % n for n in range(2, 691)],
 )
 
 # keep

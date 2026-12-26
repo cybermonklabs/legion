@@ -8,6 +8,9 @@ body: |-
   connections, including overwritten and refused writes, and establish their held-write,
   position-reader and skipped-history preconditions before injecting faults.
   Confirmation fixtures apply the observed copy before aging its read or trying a store.
+  Catch-up's natslive suite runs in 690 shards, and its two thousand-cycle cases run as targets
+  that book the CPU they use; every case keeps its 60-second deadline. The collection case's
+  replica connects to the NATS servers with no test proxy, whose traffic that case never reads.
 time: 2026-12-26T17:34:00Z
 custom:
   Issue: INFRA-9513

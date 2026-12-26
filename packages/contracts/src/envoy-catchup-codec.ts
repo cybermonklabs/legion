@@ -1969,8 +1969,6 @@ export function decodeCatchupAuthorityParts(
   const [domain, named, scope, readOnly, projects, owner, generation] = members;
   if (domain !== ENVOY_CONTEXT_DOMAIN) fail(what, `not under ${ENVOY_CONTEXT_DOMAIN}`);
   if (named !== sid) fail(what, "the authority of another session");
-  // The owner takes its own rule, not a registration's: a registration leaves out an owner it has
-  // none of, where the hashed text writes "". contextText refuses any other owner.
   if (typeof owner !== "string") fail(what, "owner is not text");
   const authority: EnvoyContextAuthority = {
     scope: decodeValue(`${what} scope`, registrationField("scope"), scope) as string,

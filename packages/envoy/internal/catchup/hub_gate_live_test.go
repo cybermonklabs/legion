@@ -322,28 +322,54 @@ func servesWhereTheSharedCheckPasses(t *testing.T, part, parts int) {
 // build, an unlisted build of its version, the minimum, a later release and a refused version, the
 // replica serves where v45's table says, which the shared check itself answers, and in each case
 // its log names each connection's build and the verdict, and envoy_catchup_start_waiting is 0.
-// The table's rows are dealt by their index into four parts, each a test on a rig of its own; this
+// The table's rows are dealt by their index into twelve parts, each a test on a rig of its own; this
 // is the first.
-func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4(t *testing.T) {
-	servesWhereTheSharedCheckPasses(t, 1, 4)
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of12(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 1, 12)
 }
 
-// The second of the four parts of the table of
-// TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4.
-func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart2Of4(t *testing.T) {
-	servesWhereTheSharedCheckPasses(t, 2, 4)
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart2Of12(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 2, 12)
 }
 
-// The third of the four parts of the table of
-// TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4.
-func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart3Of4(t *testing.T) {
-	servesWhereTheSharedCheckPasses(t, 3, 4)
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart3Of12(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 3, 12)
 }
 
-// The fourth of the four parts of the table of
-// TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4.
-func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart4Of4(t *testing.T) {
-	servesWhereTheSharedCheckPasses(t, 4, 4)
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart4Of12(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 4, 12)
+}
+
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart5Of12(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 5, 12)
+}
+
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart6Of12(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 6, 12)
+}
+
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart7Of12(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 7, 12)
+}
+
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart8Of12(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 8, 12)
+}
+
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart9Of12(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 9, 12)
+}
+
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart10Of12(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 10, 12)
+}
+
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart11Of12(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 11, 12)
+}
+
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart12Of12(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 12, 12)
 }
 
 // heldRule is a rule under which the hub check applies to catch-up: a hold that names catch-up and

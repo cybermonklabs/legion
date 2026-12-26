@@ -1279,7 +1279,7 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 	)
 	r := newRig(t, rigConfig{sessions: []string{secondSession}, storeRoom: 112 << 20})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now})
+	a := r.start("a", 0, replicaConfig{now: clock.now, direct: true})
 	clients := make([]*contextClient, 0, 8)
 	for _, sid := range []string{rigSession, secondSession} {
 		for index := range contextsPerSession {

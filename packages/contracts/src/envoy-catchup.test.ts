@@ -1478,8 +1478,6 @@ test("the largest predecessor progress encodes in CATCHUP_PREDECESSOR_PROGRESS_M
   ).toThrow();
 });
 
-// An authority's wire form leaves out an owner of "" and keeps the rest; a registration built from
-// it encodes, decodes and gives back the same authority, with an owner and with none.
 test("an authority turns to its wire form and back through a registration", () => {
   const none: EnvoyContextAuthority = {
     scope: "projects",

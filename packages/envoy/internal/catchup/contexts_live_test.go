@@ -55,8 +55,6 @@ func (r *rig) contextClient(member int, sid, scope string, projects ...string) *
 	return r.contextClientOf(member, sid, native.NewContextAuthority(scope, false, projects, "", 0))
 }
 
-// contextClientOf connects to member the context of session sid whose token answer gave authority
-// a, whose context id is its hash (native.ContextID).
 func (r *rig) contextClientOf(member int, sid string, a native.ContextAuthority) *contextClient {
 	r.t.Helper()
 	ctx, err := native.ContextID(sid, a)
@@ -502,9 +500,6 @@ func (c *contextClient) noRecords(what string) {
 	}
 }
 
-// storedAuthority is the authority session sid's context ctx's authority parts hold: each
-// <ckey>.authority.<n> its committed head counts, read by key at the leader of the bucket's stream
-// and decoded against ctx, as fan-out reads them.
 func storedAuthority(t *testing.T, r *rig, sid, ctx string) native.ContextAuthority {
 	t.Helper()
 	head := r.writer.Head(sid, ctx)
@@ -531,8 +526,6 @@ func storedAuthority(t *testing.T, r *rig, sid, ctx string) native.ContextAuthor
 	return authority
 }
 
-// noAuthorityParts fails t when the bucket's stream holds a message, a marker included, on any
-// authority key of c's context, <ckey>.authority.<n>.
 func noAuthorityParts(t *testing.T, r *rig, c *contextClient, what string) {
 	t.Helper()
 	first, err := native.ContextAuthorityKeySubject(c.sid, c.ctx, 0)
@@ -1085,8 +1078,6 @@ func TestASuppliedAuthorityThatDoesNotHashToCtxIsRefused(t *testing.T) {
 	c.registered(alphaTopic)
 }
 
-// ownedAuthority is the authority of a session whose token answer names owner legion-infra and
-// binding generation 3, of the scope and project contextOf's first context names.
 func ownedAuthority() native.ContextAuthority {
 	return native.NewContextAuthority("person", false, []string{catchuptest.CopyProject}, "legion-infra", 3)
 }
@@ -1694,8 +1685,13 @@ func (h *resolutionHold) classified(_ context.Context, sid, cid string, _ uint64
 	}
 }
 
-// during arms h for c on proxy, sends, and then sends on what h held back.
+// during arms h for c on proxy, sends, and then sends on what h held back. It fails the test where
+// proxy is nil: h would hold nothing back, and the send would pass as one under the hold.
 func (h *resolutionHold) during(proxy *testnats.Proxy, c *contextClient, send func() (*native.ContextCommitAnswer, *native.ContextRefusal)) (*native.ContextCommitAnswer, *native.ContextRefusal) {
+	c.t.Helper()
+	if proxy == nil {
+		c.t.Fatal("a resolution hold needs its replica's pinned proxy")
+	}
 	h.mu.Lock()
 	h.proxy, h.sid, h.cid = proxy, c.sid, c.ctx
 	h.mu.Unlock()

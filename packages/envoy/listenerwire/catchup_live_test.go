@@ -2634,7 +2634,6 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 		t.Errorf("the largest w index value encodes to %d bytes, %v; want at most CatchupPatternIndexMaxBytes = %d", len(value), err, listenerwire.CatchupPatternIndexMaxBytes)
 	}
 
-	// An authority with an owner and a generation whose text spans two full parts and a third.
 	const sid = "ses_a"
 	authority := native.NewContextAuthority(strings.Repeat("s", 2*listenerwire.CatchupAuthorityPartMaxBytes+1000), false, []string{"INFRA", "LEGION"}, "legion-infra", 3)
 	ctx, err := native.ContextID(sid, authority)

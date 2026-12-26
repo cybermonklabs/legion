@@ -1721,8 +1721,6 @@ func DecodeCatchupAuthorityParts(sid, ctx string, parts [][]byte) (native.Contex
 			return native.ContextAuthority{}, err
 		}
 	}
-	// The owner takes its own rule, not a registration's: a registration leaves out an owner it has
-	// none of, where the hashed text writes "". ContextText refuses any other owner.
 	owner, ok := catchupString(members[5])
 	if !ok {
 		return native.ContextAuthority{}, catchupFail(what, "owner is not text")
