@@ -16,40 +16,42 @@ const observed = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
 const upper = "fromUnixTimestamp64Milli({to:Int64}, 'UTC')";
 const lower = "fromUnixTimestamp64Milli({from:Int64}, 'UTC')";
 const onHost = "host = {host:String}";
-const sessionMetadata = latestVisibleSessions(
-  ["parent_session", "role", "started_at", "ended_at"],
-  `${onHost} AND (session_id = {session:String} OR session_id IN (SELECT session_id FROM links)
-    OR (started_at < ${upper} AND (ended_at IS NULL OR ended_at >= ${lower})))`,
+const transcriptChildren = latestVisibleSessions(
+  ["parent_session", "role", "started_at"],
+  `${onHost} AND session_id IN
+    (SELECT session_id FROM transcripts.sessions WHERE ${onHost} AND parent_session = {session:String})`,
   onHost
 );
 
-export const skillTreeQuery = `WITH RECURSIVE links AS (
-  SELECT session_id, nullIf(parent_session, '') AS parent_session,
-    nullIf(role, '') AS role, nullIf(toString(worker_role), '') AS worker_role,
-    toNullable(depth) AS issue_depth
+function childrenList(source: string) {
+  return `SELECT session_id AS sessionId, role, count() OVER () AS total
+  FROM (${source})
+  WHERE empty({child:String}) OR session_id = {child:String}
+  ORDER BY sessionId LIMIT {limit:UInt32} OFFSET {offset:UInt32}`;
+}
+
+const skillSubagentsQuery = childrenList(`
+  SELECT session_id, nullIf(role, '') AS role
   FROM events.issue_sessions FINAL
-  WHERE issue_key = {issue:String} AND host = {host:String} AND is_deleted = 0
-    AND version < toUInt64({observedAt:Int64}) * 1000
-), on_host AS (
-  SELECT s.session_id AS session_id, coalesce(nullIf(s.parent_session, ''), l.parent_session) AS parent_session,
-    coalesce(nullIf(s.role, ''), l.role) AS role, l.worker_role AS worker_role,
-    l.issue_depth AS issue_depth,
-    toUInt8(ifNull(s.ended_at >= ${lower}, true)) AS in_window
-  FROM (${sessionMetadata}) AS s
-  LEFT JOIN links AS l ON s.session_id = l.session_id
-  WHERE s.started_at IS NULL OR s.started_at < ${upper}
-), tree AS (
-  SELECT session_id, parent_session, role, worker_role, issue_depth, in_window, [session_id] AS trail
-  FROM on_host WHERE session_id = {session:String}
-  UNION ALL
-  SELECT child.session_id, child.parent_session, child.role, child.worker_role, child.issue_depth, child.in_window,
-    arrayPushBack(tree.trail, child.session_id)
-  FROM on_host AS child INNER JOIN tree ON child.parent_session = tree.session_id
-  WHERE NOT has(tree.trail, child.session_id)
-)
-SELECT session_id AS sessionId, parent_session AS parentSession, role,
-  worker_role AS workerRole, issue_depth AS depth, in_window AS inWindow FROM tree
-ORDER BY trail`;
+  WHERE issue_key = {issue:String} AND ${onHost} AND parent_session = {session:String}
+    AND NOT is_deleted AND version < toUInt64({observedAt:Int64}) * 1000
+    AND (started_at IS NULL OR started_at < ${upper})`);
+
+const transcriptSubagentsQuery = childrenList(`
+  SELECT session_id, nullIf(role, '') AS role
+  FROM (${transcriptChildren}) WHERE parent_session = {session:String}
+    AND (started_at IS NULL OR started_at < ${upper})`);
+
+export function readSkillSubagents(
+  store: StoreReader,
+  params: Omit<SkillSelection, "selectedRole"> & { child: string; limit: number; offset: number },
+  signal: AbortSignal
+) {
+  const sql = params.issue ? skillSubagentsQuery : transcriptSubagentsQuery;
+  return Array.fromAsync(
+    readSkillRows(store, sql, params, subagentRow.parse, signal, "subagent metadata")
+  );
+}
 
 const visitSessions = latestVisibleSessions(
   ["started_at", "ended_at"],
@@ -124,13 +126,16 @@ async function* readSkillRows<T>(
   }
 }
 
-const sessionScope = "host = {host:String} AND session_id IN {sessions:Array(String)}";
-function skillEvidenceQuery(beforeWindow: boolean) {
+const sessionScope = "host = {host:String} AND session_id = {session:String}";
+type SkillPeriod = "all" | "window" | "before";
+
+function skillEvidenceQuery(period: SkillPeriod) {
+  const beforeWindow = period === "before";
   const timeScope = beforeWindow
     ? `started_at < ${lower}`
-    : `started_at >= ${lower} AND started_at < ${upper}`;
+    : `${period === "window" ? `started_at >= ${lower} AND ` : ""}started_at < ${upper}`;
   const callScope = `${sessionScope} AND ${timeScope}`;
-  const receiptScope = beforeWindow ? "" : `AND (m.ts IS NULL OR m.ts >= ${lower})`;
+  const receiptScope = period === "window" ? `AND (m.ts IS NULL OR m.ts >= ${lower})` : "";
   // Both periods resolve revisions and result lines with exactly the same rules.
   return `WITH
   loads AS (SELECT batch, loaded_at FROM transcripts.loads FINAL WHERE host = {host:String}),
@@ -142,10 +147,11 @@ function skillEvidenceQuery(beforeWindow: boolean) {
     GROUP BY host, session_id, raw_file
   ),
   current_calls AS (
-    SELECT session_id, batch FROM transcripts.calls WHERE ${callScope}
+    SELECT session_id, batch, started_at FROM transcripts.calls WHERE ${callScope}
   ),
   call_counts AS (
-    SELECT session_id, countIf(batch IN (SELECT batch FROM committed)) AS callsObserved,
+    SELECT session_id, countIf(batch IN (SELECT batch FROM committed)
+      ${period === "all" ? `AND started_at >= ${lower}` : ""}) AS callsObserved,
       toUInt8(countIf(batch NOT IN (SELECT batch FROM committed)) > 0) AS appended
     FROM current_calls ${beforeWindow ? "WHERE batch NOT IN (SELECT batch FROM committed)" : ""}
     GROUP BY session_id
@@ -169,7 +175,7 @@ function skillEvidenceQuery(beforeWindow: boolean) {
     WHERE (c.session_id, c.host, c.call_id) IN (SELECT session_id, host, call_id FROM candidate_keys)
       AND c.batch IN (SELECT batch FROM committed) AND c.batch >= ifNull(reset_batch, 0)
     GROUP BY c.session_id, c.call_id
-    HAVING ${beforeWindow ? `at < ${lower}` : `at >= ${lower} AND at < ${upper}`}
+    HAVING ${beforeWindow ? `at < ${lower}` : `${period === "window" ? `at >= ${lower} AND ` : ""}at < ${upper}`}
   ),
   result_lines AS (
     SELECT m.session_id AS session_id, assumeNotNull(m.tool_call_id) AS call_id,
@@ -189,7 +195,7 @@ function skillEvidenceQuery(beforeWindow: boolean) {
       ), m.batch) AS receipt
     FROM transcripts.messages AS m
     LEFT ANY JOIN file_resets USING (host, session_id, raw_file)
-    WHERE m.host = {host:String} AND m.session_id IN {sessions:Array(String)}
+    WHERE m.host = {host:String} AND m.session_id = {session:String}
       AND m.kind = 'tool_result' ${receiptScope}
       AND (m.session_id, m.host, m.tool_call_id) IN (SELECT session_id, host, call_id FROM candidate_keys)
       AND m.batch IN (SELECT batch FROM committed) AND m.batch >= ifNull(reset_batch, 0)
@@ -214,7 +220,7 @@ function skillEvidenceQuery(beforeWindow: boolean) {
     GROUP BY session_id
   )
 SELECT if(empty(counts.session_id), reads.session_id, counts.session_id) AS sessionId,
-  greatest(counts.callsObserved, length(reads.candidates)) AS callsObserved,
+  greatest(counts.callsObserved, length(${period === "all" ? `arrayFilter(c -> c.2 >= {from:Int64}, reads.candidates)` : "reads.candidates"})) AS callsObserved,
   reads.candidates AS candidates, toUInt8(0) AS changed,
   CAST(NULL AS Nullable(String)) AS payload, counts.appended AS appended
 FROM call_counts AS counts FULL JOIN read_candidates AS reads ON counts.session_id = reads.session_id
@@ -226,7 +232,7 @@ UNION ALL
 SELECT session_id, toUInt64(0), [], toUInt8(0), toNullable(payload), toUInt8(0)
 FROM transcripts.system_prompts AS p FINAL
 LEFT ANY JOIN file_resets USING (host, session_id, raw_file)
-WHERE p.host = {host:String} AND p.session_id IN {sessions:Array(String)} AND p.ts < ${upper}
+WHERE p.host = {host:String} AND p.session_id = {session:String} AND p.ts < ${upper}
   AND p.kind = 'system-prompt' AND p.block_index >= 0 AND position(p.payload, '<skills>') > 0
   AND p.batch IN (SELECT batch FROM committed) AND p.batch >= ifNull(reset_batch, 0)
 GROUP BY session_id, payload
@@ -236,16 +242,17 @@ UNION ALL
 SELECT session_id, toUInt64(0), [], toUInt8(1), NULL, toUInt8(0)
 FROM (
   SELECT session_id FROM transcripts.resets FINAL
-    WHERE host = {host:String} AND session_id IN {sessions:Array(String)}
+    WHERE host = {host:String} AND session_id = {session:String}
       AND ifNull(scope, '') != 'usage' AND batch NOT IN (SELECT batch FROM committed)
   UNION DISTINCT
   SELECT session_id FROM events.session_invalidations
-    WHERE host = {host:String} AND session_id IN {sessions:Array(String)} AND at >= ${observed}
+    WHERE host = {host:String} AND session_id = {session:String} AND at >= ${observed}
 )`;
 }
 
-export const skillCallsQuery = skillEvidenceQuery(false);
-export const skillPriorCallsQuery = skillEvidenceQuery(true);
+export const skillCallsQuery = skillEvidenceQuery("window");
+export const skillPriorCallsQuery = skillEvidenceQuery("before");
+export const skillHistoryCallsQuery = skillEvidenceQuery("all");
 
 const text = z.string().nullable();
 const int = z
@@ -257,14 +264,7 @@ const int = z
       .transform(Number),
   ])
   .pipe(z.int());
-const treeRow = z.object({
-  sessionId: z.string().min(1),
-  parentSession: text,
-  role: text,
-  workerRole: text,
-  depth: z.int().nonnegative().nullable(),
-  inWindow: z.union([z.literal(0), z.literal(1)]),
-});
+const subagentRow = z.object({ sessionId: z.string().min(1), role: text, total: int });
 const callGroup = z.object({
   sessionId: z.string(),
   callsObserved: int,
@@ -300,62 +300,48 @@ type SkillSelection = {
   selectedRole?: string | null;
 };
 
-type SkillSections = Pick<SessionSkills, "treeObserved" | "sessions">;
+type SkillSections = Pick<SessionSkills, "sessions">;
 
 /** Keep each read in the host-qualified session that made it. */
 export async function readSessionSkills(
   store: StoreReader,
   selection: SkillSelection,
   signal: AbortSignal,
-  period: "window" | "before" = "window"
+  period: SkillPeriod = "all"
 ): Promise<SkillSections> {
   const { selectedRole, ...cut } = selection;
-  const tree = await Array.fromAsync(
-    readSkillRows(store, skillTreeQuery, cut, treeRow.parse, signal, "session tree")
-  );
-  const treeObserved = tree.length > 0;
-  const root = tree.find((row) => row.sessionId === selection.session);
-  if (root && selectedRole) root.workerRole = selectedRole;
-  if (!treeObserved)
-    tree.push({
-      sessionId: selection.session,
-      parentSession: null,
-      role: null,
-      workerRole: selectedRole ?? null,
-      depth: null,
-      inWindow: 0,
-    });
-  const groups = new Map<
-    string,
-    Pick<SkillSections["sessions"][number], "callsObserved" | "reads">
-  >();
-  const offered = new Map<string, Set<string>>();
-  const changed = new Set<string>();
-  const appended = new Set<string>();
-  const sessions = tree.filter(
-    ({ sessionId, inWindow }) => sessionId === selection.session || inWindow
-  );
-  const params = { ...cut, sessions: sessions.map(({ sessionId }) => sessionId) };
+  let calls: Pick<SkillSections["sessions"][number], "callsObserved" | "reads" | "earlierReads"> = {
+    callsObserved: 0,
+    earlierReads: period === "all" ? [] : null,
+    reads: [],
+  };
+  let offered: Set<string> | null = null;
+  let changed = false;
+  let appended = false;
   for await (const group of readSkillRows(
     store,
-    period === "before" ? skillPriorCallsQuery : skillCallsQuery,
-    params,
+    period === "all"
+      ? skillHistoryCallsQuery
+      : period === "before"
+        ? skillPriorCallsQuery
+        : skillCallsQuery,
+    cut,
     callGroup.parse,
     signal,
     period === "before" ? "earlier calls" : "calls and offers"
   )) {
-    if (group.appended) appended.add(group.sessionId);
+    if (group.sessionId !== cut.session) throw new Error("Unexpected session in skill evidence");
+    if (group.appended) appended = true;
     if (group.appended && group.callsObserved === 0 && group.candidates.length === 0) continue;
     if (group.changed) {
-      changed.add(group.sessionId);
+      changed = true;
       continue;
     }
     if (group.payload !== null) {
       const names = parseSkillOffers(group.payload);
       if (names === null) continue;
-      const prior = offered.get(group.sessionId) ?? new Set<string>();
-      for (const name of names) prior.add(name);
-      offered.set(group.sessionId, prior);
+      offered ??= new Set<string>();
+      for (const name of names) offered.add(name);
       continue;
     }
     const reads = group.candidates
@@ -395,36 +381,38 @@ export async function readSessionSkills(
             at: iso(at),
           }))
       );
-    if (period === "before") {
-      const latest = new Map<string, (typeof reads)[number]>();
-      for (const read of reads) {
-        if (latest.get(read.name)?.state !== "loaded" || read.state === "loaded") {
-          latest.set(read.name, read);
-        }
+    const earlier = new Map<string, (typeof reads)[number]>();
+    const within: typeof reads = [];
+    const start = iso(cut.from);
+    for (const read of reads) {
+      if (read.at >= start) {
+        within.push(read);
+      } else if (earlier.get(read.name)?.state !== "loaded" || read.state === "loaded") {
+        earlier.set(read.name, read);
       }
-      groups.set(group.sessionId, {
-        callsObserved: group.callsObserved,
-        reads: [...latest.values()],
-      });
-      continue;
     }
-    groups.set(group.sessionId, { callsObserved: group.callsObserved, reads });
+    calls = {
+      callsObserved: group.callsObserved,
+      reads: period === "before" ? [...earlier.values()] : within,
+      earlierReads: period === "all" ? [...earlier.values()] : null,
+    };
   }
   return {
-    treeObserved,
-    sessions: sessions.flatMap(({ inWindow: _inWindow, ...row }) => {
-      const calls = groups.get(row.sessionId);
-      if (changed.has(row.sessionId))
-        return [{ ...row, callsObserved: null, reads: [], offered: null }];
-      const names = offered.get(row.sessionId);
-      return [
-        {
-          ...row,
-          ...(calls ?? { callsObserved: 0, reads: [] }),
-          offered: names === undefined ? null : [...names].sort(),
-          ...(appended.has(row.sessionId) ? { appended: true } : {}),
-        },
-      ];
-    }),
+    sessions: [
+      {
+        sessionId: cut.session,
+        parentSession: null,
+        role: null,
+        workerRole: selectedRole ?? null,
+        depth: null,
+        ...(changed
+          ? { callsObserved: null, reads: [], earlierReads: null, offered: null }
+          : {
+              ...calls,
+              offered: offered ? [...offered].sort() : null,
+              ...(appended ? { appended: true } : {}),
+            }),
+      },
+    ],
   };
 }

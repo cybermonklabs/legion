@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { parseSkillLoads } from "../skill-loads";
 import {
   skillCallsQuery,
+  skillHistoryCallsQuery,
   skillPriorCallsQuery,
   workflowSkillSessionsQuery,
 } from "../surfaces/timeline/skills";
@@ -177,7 +178,8 @@ export function fixtureQuery(
   const resetFixture =
     (sql === queries.recoverableWork || sql === queries.recoverableWorkProofs) &&
     params.some(([name, value]) => name === "hosts" && value === recoveryHostsParam);
-  const skillFixture = sql === skillCallsQuery || sql === skillPriorCallsQuery;
+  const skillFixture =
+    sql === skillCallsQuery || sql === skillPriorCallsQuery || sql === skillHistoryCallsQuery;
   if (skillFixture) {
     sql = sql.replace(
       "FROM transcripts.system_prompts AS p FINAL",
@@ -579,7 +581,7 @@ if (import.meta.main) {
       skillCallsQuery,
       [
         ["host", h],
-        ["sessions", `['${s}']`],
+        ["session", s],
         ["from", String(sqlCut.from)],
         ["to", String(sqlCut.to)],
         ["observedAt", String(sqlCut.observedAt)],
@@ -692,7 +694,7 @@ if (import.meta.main) {
         query,
         [
           ["host", h],
-          ["sessions", `['${s}']`],
+          ["session", s],
           ["from", String(at)],
           ["to", String(at + 120_000)],
           ["observedAt", String(sqlCut.observedAt)],

@@ -43,12 +43,19 @@ const sessionSkillReadsSchema = z.strictObject({
   callsObserved: z.int().nonnegative().nullable(),
   appended: z.literal(true).optional(),
   reads: z.array(skillReadSchema),
+  earlierReads: z.array(skillReadSchema).nullable(),
 });
 
 export const sessionSkillsSchema = z.strictObject({
   receipt: receiptSchema,
-  treeObserved: z.boolean(),
-  sessions: z.array(sessionSkillReadsSchema),
+  sessions: z.tuple([sessionSkillReadsSchema]),
+});
+
+export const skillSubagentsSchema = z.strictObject({
+  receipt: receiptSchema,
+  subagents: z.array(z.strictObject({ sessionId: z.string(), role: z.string().nullable() })),
+  total: z.int().nonnegative(),
+  next: z.int().nonnegative().nullable(),
 });
 
 export const workflowSkillSessionSchema = z.strictObject({

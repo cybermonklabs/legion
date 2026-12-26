@@ -1,15 +1,11 @@
 # Skill evidence in the Timeline
 
-The Skills tab reads the selected session and its descendants on the same host.
-A read remains attached to the session that made it.
-The tree uses the `parent_session` field exposed by `transcripts.sessions_latest`.
-For the selected generation, it reads the latest retained committed revision of that field, with an issue link as a secondary source.
-The selected session stays visible. Descendants that overlap the selected window can appear below it.
+The Skills tab reads evidence for the selected session and host.
+The subagent list shows direct children by role and session ID, with up to 20 per page.
+Opening a child reads that session's evidence.
+Child links come from the issue session map or, for experiments, the retained transcript metadata.
 An append preserves confirmed reads at the selected generation and leaves unmatched offers unknown. A later reset or invalidation leaves the affected transcript unknown.
-The Timeline's selected session supplies its worker role when available, even if the transcript tree is missing.
-Issue depth zero identifies a worker's own session and greater depth identifies a subagent.
-The timeline describes these sessions in the selected time window.
-An absent role stays unknown.
+The Timeline's selected session supplies its worker role when available. An absent role stays unknown.
 
 The issue inspector's **Workflow skills** tab finds sessions named in the issue's workflow visits.
 It resolves hosts from committed transcripts and shows sessions missing from the issue session map.
@@ -79,7 +75,7 @@ A digest, a prose tag mention, malformed JSON or a missing, nested or malformed 
 The tab lists the union of observed offers in committed captures before the end of the selected window.
 The tab lists earlier reads separately and uses them with the in-window reads to check offers from the start of the session through the end of the window.
 Both checks exclude calls started at or after the end of the window and apply transcript resets and the selected generation's commit cutoff. An earlier attempt whose result arrived at or after the window end stays Unknown.
-If the earlier lookup fails, the tab keeps the in-window reads and leaves unmatched offers unknown.
+The evidence request reads both periods together. If the store cannot complete that read, the tab requests the in-window reads and leaves unmatched offers unknown.
 The captured inventory shows which guides were listed, including when the list was empty.
 A guide absent from a captured inventory has no recorded offer.
 When a guide has no matching read, missing offer evidence or a missing successful comparison read leaves its read status unknown.

@@ -171,7 +171,7 @@ test("Ask about this session opens the experiment selection with a host-qualifie
   ]);
 });
 
-test("distinguishes listed, empty and missing offer inventories without hiding confirmed reads", () => {
+test("the Skills tab shows one session and opens a subagent separately", () => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const { host, sessionId } = session;
   const params = { issue: issue.key, host, session: sessionId, generation: receipt.generation };
@@ -186,80 +186,56 @@ test("distinguishes listed, empty and missing offer inventories without hiding c
   };
   const data: SessionSkills = {
     receipt,
-    treeObserved: true,
     sessions: [
       {
         sessionId,
         parentSession: null,
-        role: role.role,
+        role: null,
         workerRole: role.role,
-        depth: 0,
-        callsObserved: 1,
-        reads: [],
-        offered: ["explicitly-offered-guide", "earlier-guide", "unverified-earlier-guide"],
-      },
-      {
-        sessionId: "known-empty",
-        parentSession: sessionId,
-        role: "subagent",
-        workerRole: role.role,
-        depth: 1,
+        depth: null,
         callsObserved: 1,
         reads: [read],
-        offered: [],
-      },
-      {
-        sessionId: "missing-inventory",
-        parentSession: sessionId,
-        role: "subagent",
-        workerRole: role.role,
-        depth: 1,
-        callsObserved: 1,
-        reads: [
+        offered: ["explicitly-offered-guide", "earlier-guide", "unverified-earlier-guide"],
+        earlierReads: [
+          { ...read, id: "prior-load", at: "2024-12-31T22:10:00.000Z", name: "earlier-guide" },
           {
             ...read,
-            name: "directly-read-guide",
-            file: "skills/directly-read-guide/SKILL.md",
-            method: "file-path",
+            id: "prior-partial",
+            at: "2024-12-31T22:11:00.000Z",
+            name: "unverified-earlier-guide",
+            state: "unknown",
+            reason: "partial-read",
           },
         ],
-        offered: null,
-      },
-      {
-        sessionId: "unchecked-history",
-        parentSession: sessionId,
-        role: "subagent",
-        workerRole: role.role,
-        depth: 1,
-        callsObserved: 1,
-        reads: [read],
-        offered: ["unchecked-offer"],
       },
     ],
   };
   client.setQueryData(["/api/timeline/skills", selection, params], data);
-  client.setQueryData(["/api/timeline/skills", selection, { ...params, period: "before" }], {
-    ...data,
-    sessions: data.sessions.map((row) => ({
-      ...row,
-      callsObserved: row.sessionId === "unchecked-history" ? null : row.callsObserved,
-      offered: null,
-      reads:
-        row.sessionId === sessionId
-          ? [
-              { ...read, id: "prior-load", at: "2024-12-31T22:10:00.000Z", name: "earlier-guide" },
-              {
-                ...read,
-                id: "prior-partial",
-                at: "2024-12-31T22:11:00.000Z",
-                name: "unverified-earlier-guide",
-                state: "unknown",
-                reason: "partial-read",
-              },
-            ]
-          : [],
-    })),
+  client.setQueryData(["/api/timeline/skill-subagents", selection, { ...params, offset: "0" }], {
+    receipt,
+    subagents: [{ sessionId: "child", role: "reviewer" }],
+    total: 21,
+    next: 20,
+  });
+  const child = { ...params, session: "child", parent: sessionId };
+  client.setQueryData(["/api/timeline/skills", selection, child], {
+    receipt,
+    sessions: [
+      {
+        ...data.sessions[0],
+        sessionId: "child",
+        offered: ["unchecked-offer"],
+        reads: [{ ...read, name: "child-guide" }],
+        earlierReads: null,
+      },
+    ],
   } satisfies SessionSkills);
+  client.setQueryData(["/api/timeline/skill-subagents", selection, { ...child, offset: "0" }], {
+    receipt,
+    subagents: [],
+    total: 0,
+    next: null,
+  });
   render(
     <QueryClientProvider client={client}>
       <SkillsPanel
@@ -286,14 +262,16 @@ test("distinguishes listed, empty and missing offer inventories without hiding c
   expect(prior?.textContent).toContain("earlier-guide");
   expect(prior?.querySelector("time")?.dateTime).toBe("2024-12-31T22:10:00.000Z");
   expect(prior?.textContent).toContain("The tool returned selected lines.");
+  expect(page.getByRole("heading", { name: "Subagents (21)" })).toBeDefined();
+  expect(page.getByRole("button", { name: "Next subagents" })).toBeDefined();
+  expect(page.queryByText("skill://child-guide")).toBeNull();
+  fireEvent.click(page.getByRole("button", { name: "reviewer · child" }));
+  expect(page.getByText("skill://child-guide")).toBeDefined();
+  expect(page.queryByText("skill://comparison-guide")).toBeNull();
   expect(page.getByText("Earlier reads could not be checked.")).toBeDefined();
   expect(
     page.getByText("Unknown · earlier reads unverified (1)").parentElement?.textContent
   ).toContain("unchecked-offer");
-  expect(page.getByText("The captured inventory listed no skills.")).toBeDefined();
-  expect(
-    page.getByText("Unknown which skills were offered. No usable skill list was captured.")
-  ).toBeDefined();
-  expect(page.getByText("skills/directly-read-guide/SKILL.md")).toBeDefined();
-  expect(page.getAllByText("Loaded")).toHaveLength(4);
+  fireEvent.click(page.getByRole("button", { name: "Back to parent session" }));
+  expect(page.getByText("skill://comparison-guide")).toBeDefined();
 });

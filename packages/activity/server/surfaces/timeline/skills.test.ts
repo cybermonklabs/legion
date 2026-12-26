@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { StoreReader } from "../../sources/store";
 import { StoreResponseError } from "../../sources/store";
-import { readSessionSkills, skillCallsQuery, skillTreeQuery } from "./skills";
+import { readSessionSkills, skillHistoryCallsQuery } from "./skills";
 
 const start = Date.parse("2025-01-01T00:00:00Z");
 const target = {
@@ -15,56 +15,33 @@ const target = {
 
 // The store double stops at the SQL boundary. The reader still decodes, parses and attributes the returned rows.
 const store: StoreReader = async function* (sql, params, decode) {
-  if (sql === skillTreeQuery) {
-    expect(params).toEqual(target);
-    yield decode({
-      sessionId: "worker",
-      parentSession: null,
-      role: "implementer",
-      workerRole: "implementer",
-      depth: 0,
-      inWindow: 1,
-    });
-    yield decode({
-      sessionId: "child",
-      parentSession: "worker",
-      role: "docs",
-      workerRole: "implementer",
-      depth: 1,
-      inWindow: 1,
-    });
-    yield decode({
-      sessionId: "historical-child",
-      parentSession: "worker",
-      role: null,
-      workerRole: null,
-      depth: null,
-      inWindow: 0,
-    });
+  if (sql !== skillHistoryCallsQuery) {
+    yield decode({ sessionId: "worker", parentSession: null });
+    yield decode({ sessionId: "child", parentSession: "worker" });
     return;
   }
-  expect(sql).toBe(skillCallsQuery);
-  expect(params.sessions).toEqual(["worker", "child"]);
-  yield decode({
-    sessionId: "child",
-    callsObserved: "1",
-    changed: 0,
-    payload: null,
-    candidates: [
-      [
-        "child-call",
-        start + 2,
-        "exec_command",
-        "cat skills/example/SKILL.md",
-        null,
-        null,
-        null,
-        true,
-        null,
-        null,
+  expect(params).toEqual(target);
+  if (Array.isArray(params.sessions) && params.sessions.includes("child"))
+    yield decode({
+      sessionId: "child",
+      callsObserved: "1",
+      changed: 0,
+      payload: null,
+      candidates: [
+        [
+          "child-call",
+          start + 2,
+          "exec_command",
+          "cat skills/example/SKILL.md",
+          null,
+          null,
+          null,
+          true,
+          null,
+          null,
+        ],
       ],
-    ],
-  });
+    });
   yield decode({
     sessionId: "worker",
     callsObserved: "2",
@@ -94,19 +71,38 @@ const store: StoreReader = async function* (sql, params, decode) {
   });
 };
 
-test("keeps read outcomes, captured offers and roles on the sessions that supplied them", async () => {
-  const result = await readSessionSkills(store, target, new AbortController().signal);
+test("opening the worker loads one session even when subagent metadata exists", async () => {
+  const requested: string[] = [];
+  const traced: StoreReader = async function* (sql, params, decode, signal) {
+    if (sql === skillHistoryCallsQuery) {
+      requested.push(
+        ...(Array.isArray(params.sessions) ? params.sessions.map(String) : [String(params.session)])
+      );
+    }
+    yield* store(sql, params, decode, signal);
+  };
+  const result = await readSessionSkills(traced, target, new AbortController().signal);
+  expect(requested).toEqual(["worker"]);
+  expect(result.sessions.map(({ sessionId }) => sessionId)).toEqual(["worker"]);
+});
+
+test("keeps in-window results and earlier results separate for the selected session", async () => {
+  const result = await readSessionSkills(
+    store,
+    { ...target, selectedRole: "implementer" },
+    new AbortController().signal
+  );
   expect(result).toEqual({
-    treeObserved: true,
     sessions: [
       {
         sessionId: "worker",
         parentSession: null,
-        role: "implementer",
+        role: null,
         workerRole: "implementer",
-        depth: 0,
+        depth: null,
         callsObserved: 2,
         offered: ["example", "other"],
+        earlierReads: [],
         reads: [
           {
             id: "worker-call:0",
@@ -119,36 +115,16 @@ test("keeps read outcomes, captured offers and roles on the sessions that suppli
           },
         ],
       },
-      {
-        sessionId: "child",
-        parentSession: "worker",
-        role: "docs",
-        workerRole: "implementer",
-        depth: 1,
-        callsObserved: 1,
-        offered: null,
-        reads: [
-          {
-            id: "child-call:0",
-            at: "2025-01-01T00:00:00.002Z",
-            name: "example",
-            file: "skills/example/SKILL.md",
-            method: "bundled-shell",
-            state: "unknown",
-            reason: "completion-missing",
-          },
-        ],
-      },
     ],
   });
 });
 
-test("keeps confirmed worker reads when a subagent changes after the cut", async () => {
+test("a reset after the cutoff clears skill evidence for the selected session", async () => {
   const changedChild: StoreReader = async function* (sql, params, decode, signal) {
     yield* store(sql, params, decode, signal);
-    if (sql === skillCallsQuery) {
+    if (sql === skillHistoryCallsQuery) {
       yield decode({
-        sessionId: "child",
+        sessionId: "worker",
         changed: 1,
         callsObserved: 0,
         candidates: [],
@@ -157,18 +133,18 @@ test("keeps confirmed worker reads when a subagent changes after the cut", async
     }
   };
   const { sessions } = await readSessionSkills(changedChild, target, new AbortController().signal);
-  expect(sessions.find(({ sessionId }) => sessionId === "worker")?.reads[0]?.state).toBe("loaded");
-  expect(sessions.find(({ sessionId }) => sessionId === "child")).toMatchObject({
+  expect(sessions[0]).toMatchObject({
     callsObserved: null,
     reads: [],
     offered: null,
+    earlierReads: null,
   });
 });
 
 test("a transcript append preserves committed reads and marks the coverage partial", async () => {
   const appended: StoreReader = async function* (sql, params, decode, signal) {
     yield* store(sql, params, decode, signal);
-    if (sql === skillCallsQuery) {
+    if (sql === skillHistoryCallsQuery) {
       yield decode({
         sessionId: "worker",
         changed: 0,
@@ -187,9 +163,9 @@ test("a transcript append preserves committed reads and marks the coverage parti
   });
 });
 
-test("a missing transcript tree retains the Timeline's selected role", async () => {
+test("the evidence uses the role supplied by Timeline selection", async () => {
   const noTree: StoreReader = async function* (sql, _params, decode) {
-    if (sql === skillCallsQuery) {
+    if (sql === skillHistoryCallsQuery) {
       yield decode({
         sessionId: "worker",
         callsObserved: 1,
@@ -217,11 +193,7 @@ test("ClickHouse timeout leaves a specific recoverable error for the tab", async
 });
 
 test("a tool result after the window end cannot prove a load inside it", async () => {
-  const late: StoreReader = async function* (sql, params, decode, signal) {
-    if (sql === skillTreeQuery) {
-      yield* store(sql, params, decode, signal);
-      return;
-    }
+  const late: StoreReader = async function* (_sql, _params, decode) {
     yield decode({
       sessionId: "worker",
       callsObserved: 1,

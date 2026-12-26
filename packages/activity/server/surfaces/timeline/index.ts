@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { experimentIdSchema, issueKeySchema, pageSize } from "../../../shared/contract";
-import { sessionSkillsSchema, workflowSkillSessionsSchema } from "../../../shared/skills";
+import {
+  sessionSkillsSchema,
+  skillSubagentsSchema,
+  workflowSkillSessionsSchema,
+} from "../../../shared/skills";
 import {
   laneMarks,
   markersSchema,
@@ -18,7 +22,7 @@ import { iso, type SelectionRead, staleGeneration, withSelection } from "../../s
 import { TranscriptObservationError } from "../../sources";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { TimelineRead } from "./read";
-import { readSessionSkills, readWorkflowSkillSessions } from "./skills";
+import { readSessionSkills, readSkillSubagents, readWorkflowSkillSessions } from "./skills";
 import { timelineSurface } from "./storage";
 
 export { migrations, refresh } from "./storage";
@@ -90,23 +94,32 @@ function checkSession(
   return read.coverage({ issue, host, sessionId: session });
 }
 
-function skillsRoute(model: SurfaceDependencies["model"], store: SurfaceDependencies["store"]) {
-  return defineRoute({
-    path: "/api/timeline/skills",
+function skillsRoute(
+  model: SurfaceDependencies["model"],
+  store: SurfaceDependencies["store"],
+  subagents = false
+) {
+  return defineRoute<unknown>({
+    path: subagents ? "/api/timeline/skill-subagents" : "/api/timeline/skills",
     experiments: true,
     readsStore: true,
-    schema: sessionSkillsSchema,
-    summary: "Read observed skill loads for a scoped session and its subagents.",
+    schema: subagents ? skillSubagentsSchema : sessionSkillsSchema,
+    summary: subagents
+      ? "List the selected session's subagents."
+      : "Read skill evidence for one session.",
     parameters: [
       ...sessionParameters,
+      { name: "parent", description: "The parent of a subagent opened from a Skills list." },
+      ...(subagents ? [{ name: "offset", description: "First subagent to return." }] : []),
       {
         name: "period",
-        description: "Use before to read evidence from before the selected window.",
+        description: "Use window or before to limit the selected session’s evidence to one period.",
       },
     ],
     async handle(context) {
       const target = sessionTarget(context);
-      const period = param(context.url, "period", z.literal("before"), false);
+      const period = param(context.url, "period", z.enum(["window", "before"]), false);
+      const parent = param(context.url, "parent", identifier, false);
       const isIssue = context.selection.scope.kind !== "experiments";
       const { from, to, observedAt, receipt, mapped, selectedRole } = withSelection(
         model,
@@ -119,9 +132,9 @@ function skillsRoute(model: SurfaceDependencies["model"], store: SurfaceDependen
           try {
             selectedRole = read.checkSession(target.issue, target.host, target.session);
           } catch (error) {
-            if (!isIssue || !(error instanceof HttpError) || error.code !== "session_not_in_scope")
-              throw error;
+            if (!(error instanceof HttpError) || error.code !== "session_not_in_scope") throw error;
             mapped = false;
+            if (parent) read.checkSession(target.issue, target.host, parent);
           }
           return {
             from: selection.from,
@@ -146,18 +159,48 @@ function skillsRoute(model: SurfaceDependencies["model"], store: SurfaceDependen
         session: target.session,
         issue: isIssue ? target.issue : "",
       };
-      const [visit] = mapped ? [] : await readWorkflowSkillSessions(store, cut, 1, context.signal);
-      if (!mapped && !visit)
+      const [child] =
+        !mapped && parent && parent !== target.session
+          ? await readSkillSubagents(
+              store,
+              { ...cut, session: parent, child: target.session, limit: 1, offset: 0 },
+              context.signal
+            )
+          : [];
+      const [visit] =
+        !mapped && !child && isIssue && !parent
+          ? await readWorkflowSkillSessions(store, cut, 1, context.signal)
+          : [];
+      if (!mapped && !child && !visit)
         throw new HttpError(
           404,
           "session_not_in_scope",
           "The session is not in this row and window."
         );
+      if (subagents) {
+        const offset = Number(
+          param(context.url, "offset", z.string().regex(/^[0-9]{1,6}$/), false) ?? 0
+        );
+        const limit = 20;
+        const rows = await readSkillSubagents(
+          store,
+          { ...cut, child: "", offset, limit },
+          context.signal
+        );
+        if (model.current()?.id !== receipt.generation) throw staleGeneration();
+        const total = rows[0]?.total ?? offset;
+        return {
+          receipt,
+          subagents: rows.map(({ sessionId, role }) => ({ sessionId, role })),
+          total,
+          next: offset + rows.length < total ? offset + rows.length : null,
+        };
+      }
       const result = await readSessionSkills(
         store,
-        { ...cut, selectedRole: selectedRole ?? visit?.role ?? null },
+        { ...cut, selectedRole: child?.role ?? selectedRole ?? visit?.role ?? null },
         context.signal,
-        period === "before" ? "before" : "window"
+        period === "before" ? "before" : period === "window" ? "window" : "all"
       );
       if (model.current()?.id !== receipt.generation) throw staleGeneration();
       return { receipt, ...result };
@@ -510,6 +553,12 @@ export function routes({
         };
       },
     }),
-    ...(store ? [skillsRoute(model, store), workflowSkillsRoute(model, store)] : []),
+    ...(store
+      ? [
+          skillsRoute(model, store),
+          skillsRoute(model, store, true),
+          workflowSkillsRoute(model, store),
+        ]
+      : []),
   ];
 }
