@@ -275,7 +275,10 @@ func materializeCheckout(ctx context.Context, run Runner, workspace Workspace, b
 	if release != nil {
 		release()
 	}
-	return err
+	if err != nil {
+		return fmt.Errorf("check out workspace %s: %w", workspace.Dir, err)
+	}
+	return nil
 }
 
 func clearStaleAside(dir string, steps Steps) error {

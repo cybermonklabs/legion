@@ -64,12 +64,12 @@ func RecordCreated(dir string, at time.Time) error {
 
 func writeWorkspaceRecord(jj *os.File, name, content string) error {
 	dir := int(jj.Fd())
-	mode, err := rolefile.ModeAt(dir, name)
+	existing, err := rolefile.OpenRegular(dir, name, filepath.Join(jj.Name(), name), unix.O_RDONLY, 0)
+	if err == nil {
+		err = existing.Close()
+	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
-	}
-	if err == nil && !mode.IsRegular() {
-		return fmt.Errorf("%s is not a regular file", filepath.Join(jj.Name(), name))
 	}
 	tmp := "." + name + "-" + rand.Text()
 	file, err := rolefile.OpenRegular(dir, tmp, filepath.Join(jj.Name(), tmp), unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0o644)
