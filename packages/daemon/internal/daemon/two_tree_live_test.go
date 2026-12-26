@@ -679,7 +679,7 @@ func daemonMessages(t *testing.T, logs, msg string) []map[string]any {
 
 func twoTreeClaimEvidence(c api.OperatorClaim) map[string]any {
 	return map[string]any{"token": c.Token, "tree": c.Tree, "issue": c.Issue, "role": c.Role,
-		"generation": c.Generation, "state": c.State, "session": c.Session, "sessionFile": c.SessionFile,
+		"generation": c.Generation, "state": c.State, "inTurn": c.InTurn, "session": c.Session, "sessionFile": c.SessionFile,
 		"pluginContract": c.PluginContract, "locator": c.Locator, "updateRound": c.UpdateRound,
 		"processGone": c.ProcessGone}
 }
@@ -858,7 +858,7 @@ func (r *lateCompletionLive) observeTwoTreeRuntimeBuild() {
 		return slices.ContainsFunc(h.daemon.claims(), func(c api.OperatorClaim) bool {
 			return c.Token == token && c.Session != "" && c.Locator != nil && c.Locator.Tmux != nil &&
 				c.PluginContract == h.helper.Contract &&
-				(c.State == string(supervise.StateIdle) || c.State == string(supervise.StateReady))
+				(twoTreeClaimHeldIn(c, supervise.StateIdle) || twoTreeClaimHeldIn(c, supervise.StateReady))
 		})
 	})
 	before := h.pane(token)

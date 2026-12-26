@@ -91,7 +91,7 @@ func (r *conflictMergerLive) seed() {
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}
-	r.admitReleased(r.token(claim.RoleReviewer), r.key, claim.RoleReviewer, "ses_reviewer")
+	r.admitSuspended(r.token(claim.RoleReviewer), r.key, claim.RoleReviewer, "ses_reviewer")
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleReviewer} {
 		writePrompt(t, r.cfg, r.token(role))
 	}
@@ -237,9 +237,10 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 	t := r.t
 	r.published(r.key)
 	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
-	implementer := r.d.claim(r.imp.token)
-	if implementer.State != string(supervise.StateIdle) {
-		t.Fatalf("the implementer's claim is %s before the settlement, want idle: a released claim would end a message to it unpublished, and the read would see nothing either way", implementer.State)
+	implementer, stored := r.d.claim(r.imp.token), storedClaimState(t, r.st.Pool(), r.imp.token)
+	if !claimHeldIn(implementer, supervise.StateIdle, func() supervise.ClaimState { return stored }) {
+		t.Fatalf("the implementer's claim is %s (inTurn %t), %s in the store, before the settlement, want idle: a suspended claim would end a message to it unpublished, and the read would see nothing either way",
+			implementer.State, implementer.InTurn, stored)
 	}
 	r.note("read back: the implementer's claim is %s, so a message the daemon addressed to it would be published", implementer.State)
 	r.publishSettlementOf(r.number, mergerMergeHead, 1, nil, []string{conflictRequiredCheck})

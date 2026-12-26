@@ -17,7 +17,7 @@ func TestViewAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 	h := newBareHarness(t)
 	gated := &gatedResume{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -60,7 +60,7 @@ func TestHoldsItsSessionAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 	h := newBareHarness(t)
 	gated := &gatedResume{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -108,8 +108,8 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 		stop     func(h *harness)
 		stopping bool
 	}{
-		{name: "the operator's suspension", reach: StateIdle, stopping: true,
-			stop: func(h *harness) { _ = h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}) }},
+		{name: "the daemon's suspension", reach: StateIdle, stopping: true,
+			stop: func(h *harness) { _ = h.m.Handle(h.ctx, RequestEnd{Claim: testToken}) }},
 		{name: "the registration deadline's retirement and relaunch", reach: StateLaunching,
 			stop: func(h *harness) { h.clock.Advance(deadline) }},
 	} {
@@ -117,7 +117,7 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 			h := newBareHarness(t)
 			gated := &gatedRuntime{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 			h.deps.Runtime = gated
-			if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 				t.Fatal(err)
 			}
 			h.start(queuedClaim())
@@ -152,7 +152,7 @@ func TestATurnsStartIsPublishedAsItIsWrittenWithTheTaskItCarries(t *testing.T) {
 	reached := make(chan string, 2)
 	held := &stepHeldStore{memStore: h.store, reached: reached, release: make(chan struct{})}
 	h.deps.Store = held
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -212,7 +212,7 @@ func (s *stepHeldStore) PutClaimStep(ctx context.Context, token claim.Token, ste
 func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -220,7 +220,7 @@ func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testin
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 
 	h.m.mu.Lock()
-	h.m.claim.Locator, h.m.claim.SuspendedBy, h.m.claim.DeathCharged = nil, SuspendedByOperator, true
+	h.m.claim.Locator, h.m.claim.DeathCharged = nil, true
 	err := h.m.putClaimAndPending(h.ctx)
 	published := h.m.Published()
 	h.m.mu.Unlock()
@@ -232,7 +232,6 @@ func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testin
 		what             string
 		published, store bool
 	}{
-		{"a suspension source", published.SuspendedBy != "", stored.SuspendedBy != ""},
 		{"a death charged", published.DeathCharged, stored.DeathCharged},
 	} {
 		if held.store {

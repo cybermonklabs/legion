@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -75,8 +74,8 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	case <-time.After(stepRecordsWait):
 		t.Fatalf("the tester was sent nothing within %s of its ready while the implementer's turn was open, want its start task at once", stepRecordsWait)
 	}
-	if state := r.d.claim(implementer.token).State; state != string(supervise.StateWorking) {
-		t.Fatalf("the implementer is %s once the tester's start task went, want its turn still open", state)
+	if held := r.d.claim(implementer.token); held.State != string(api.ClaimRunning) || !held.InTurn {
+		t.Fatalf("the implementer is %s (inTurn %t) once the tester's start task went, want it running with its turn still open", held.State, held.InTurn)
 	}
 	guidance := stepGuidanceAfterMarker(t, claim.RoleTester, phase.Testing, 7)
 	holdsTextThen(t, "sent tester", prompt.Message, two, storedLine+guidance, one)

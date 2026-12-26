@@ -78,11 +78,11 @@ func relaunchConflictRecipient(t *testing.T, machine *supervise.Machine) {
 	t.Helper()
 	ctx := t.Context()
 	previous := machine.Claim()
-	if err := machine.Handle(ctx, supervise.RequestStop{Claim: previous.Token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestStop{Claim: previous.Token, By: supervise.AskedByOperator}); err != nil {
 		t.Fatalf("stop the previous launch: %v", err)
 	}
 	testwait.Returns(t, "the previous launch to stop", machine.Wait)
-	if err := machine.Handle(ctx, supervise.RequestAskedRetry{Claim: previous.Token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestAskedRetry{Claim: previous.Token, By: supervise.AskedByOperator}); err != nil {
 		t.Fatalf("retry the conflict notice recipient: %v", err)
 	}
 	testwait.Returns(t, "the recipient to begin its new launch", machine.Wait)
