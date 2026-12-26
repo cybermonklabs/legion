@@ -288,7 +288,7 @@ test("a refused reread stops and releases cached media @firefox @webkit", async 
   });
   await withAlice(browser, async (page) => {
     const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/1`;
-    let refused = false;
+    let refusalStatus: number | undefined;
     let reads = 0;
     await page.addInitScript(() => {
       const revoked: string[] = [];
@@ -301,11 +301,11 @@ test("a refused reread stops and releases cached media @firefox @webkit", async 
     });
     await page.route(`**${path}`, async (route) => {
       reads += 1;
-      if (refused) {
+      if (refusalStatus !== undefined) {
         await route.fulfill({
-          status: 403,
+          status: refusalStatus,
           contentType: "application/json",
-          body: JSON.stringify({ code: "FORBIDDEN" }),
+          body: JSON.stringify({ code: refusalStatus === 404 ? "NOT_FOUND" : "FORBIDDEN" }),
         });
       } else {
         await route.continue();
@@ -315,32 +315,34 @@ test("a refused reread stops and releases cached media @firefox @webkit", async 
     await page.goto(filePage(issue.key, file.artifact.slug));
     const view = page.getByRole("region", { name: "long.wav version 1" });
     const audio = view.locator("audio");
-    await expect(audio).toHaveAttribute("data-file-view-drawn", "");
-    await audio.evaluate(async (element: HTMLAudioElement) => {
-      element.muted = true;
-      await element.play();
-    });
-    const url = await audio.getAttribute("src");
-    refused = true;
-    const refusal = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === path && response.status() === 403
-    );
-    await focusAfterStale(page);
-    await refusal;
-    await expect(view.getByText(readFailed(403), { exact: true })).toBeVisible();
-    await expect(view.locator("audio")).toHaveCount(0);
-    await expect
-      .poll(() => page.evaluate(() => Reflect.get(window, "revokedMediaUrls") as string[]))
-      .toContain(url);
-    refused = false;
-    const recovery = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === path && response.status() === 200
-    );
-    await focusAfterStale(page);
-    await recovery;
-    await expectQueriesSettled(page, traffic, async () => {
-      await expect(view.locator("audio")).toHaveAttribute("data-file-view-drawn", "");
-    });
-    expect(reads).toBeGreaterThanOrEqual(3);
+    for (const status of [403, 404]) {
+      await expect(audio).toHaveAttribute("data-file-view-drawn", "");
+      await audio.evaluate(async (element: HTMLAudioElement) => {
+        element.muted = true;
+        await element.play();
+      });
+      const url = await audio.getAttribute("src");
+      refusalStatus = status;
+      const refusal = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === path && response.status() === status
+      );
+      await focusAfterStale(page);
+      await refusal;
+      await expect(view.getByText(readFailed(status), { exact: true })).toBeVisible();
+      await expect(view.locator("audio")).toHaveCount(0);
+      await expect
+        .poll(() => page.evaluate(() => Reflect.get(window, "revokedMediaUrls") as string[]))
+        .toContain(url);
+      refusalStatus = undefined;
+      const recovery = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === path && response.status() === 200
+      );
+      await focusAfterStale(page);
+      await recovery;
+      await expectQueriesSettled(page, traffic, async () => {
+        await expect(view.locator("audio")).toHaveAttribute("data-file-view-drawn", "");
+      });
+    }
+    expect(reads).toBeGreaterThanOrEqual(5);
   });
 });
