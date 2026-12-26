@@ -148,6 +148,9 @@ body: |-
 
   Search fixtures load their three vector-index definitions once per test binary while preserving
   migration order and refusing unreadable source inputs.
+
+  Search-at-a-cut proofs run each reader in an independent serial case, retaining counted cold
+  fixture construction, cumulative replay, and all visibility, walk, page, and read-cost checks.
 time: 2026-12-23T19:12:28Z
 custom:
     Issue: INFRA-9586

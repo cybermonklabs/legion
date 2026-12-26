@@ -298,45 +298,85 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 //
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
-	holdCutScenario(t, false, 0, "")
+	holdCutScenario(t, false, 0, "", false)
+}
+
+//nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChangesForAFewItems(t *testing.T) {
+	holdCutScenario(t, false, 0, "", true)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
-	holdCutScenario(t, false, 20, "")
+	holdCutScenario(t, false, 20, "", false)
+}
+
+//nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChangesForAFewItems(t *testing.T) {
+	holdCutScenario(t, false, 20, "", true)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges(t *testing.T) {
-	holdCutScenario(t, false, 2, "")
+	holdCutScenario(t, false, 2, "", false)
+}
+
+//nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChangesForAFewItems(t *testing.T) {
+	holdCutScenario(t, false, 2, "", true)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *testing.T) {
-	holdCutScenario(t, true, 0, "")
+	holdCutScenario(t, true, 0, "", false)
+}
+
+//nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapForAFewItems(t *testing.T) {
+	holdCutScenario(t, true, 0, "", true)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges(t *testing.T) {
-	holdCutScenario(t, true, 20, "crowd_retained")
+	holdCutScenario(t, true, 20, "crowd_retained", false)
+}
+
+//nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChangesForAFewItems(t *testing.T) {
+	holdCutScenario(t, true, 20, "crowd_retained", true)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChangesAndTheCrowdChanges(t *testing.T) {
-	holdCutScenario(t, true, 20, "crowd_changed")
+	holdCutScenario(t, true, 20, "crowd_changed", false)
+}
+
+//nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChangesAndTheCrowdChangesForAFewItems(t *testing.T) {
+	holdCutScenario(t, true, 20, "crowd_changed", true)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges(t *testing.T) {
-	holdCutScenario(t, true, 2, "crowd_retained")
+	holdCutScenario(t, true, 2, "crowd_retained", false)
+}
+
+//nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChangesForAFewItems(t *testing.T) {
+	holdCutScenario(t, true, 2, "crowd_retained", true)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChangesAndTheCrowdChanges(t *testing.T) {
-	holdCutScenario(t, true, 2, "crowd_changed")
+	holdCutScenario(t, true, 2, "crowd_changed", false)
 }
 
-func holdCutScenario(t *testing.T, crossing bool, every int, crowd string) {
+//nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChangesAndTheCrowdChangesForAFewItems(t *testing.T) {
+	holdCutScenario(t, true, 2, "crowd_changed", true)
+}
+
+func holdCutScenario(t *testing.T, crossing bool, every int, crowd string, few bool) {
 	t.Helper()
 	scenario := cutScenarioName(crossing)
 	if crowd != "" {
@@ -344,11 +384,10 @@ func holdCutScenario(t *testing.T, crossing bool, every int, crowd string) {
 	}
 	t.Run(scenario, func(t *testing.T) {
 		rawByProject := make(map[string]map[string]map[string]int, 2)
-		for _, c := range cutReadsCasesOf(every) {
-			t.Run(c.name(), func(t *testing.T) {
-				holdCutCase(t, crossing, c, crowd, rawByProject)
-			})
-		}
+		c := cutReadsCase{every: every, few: few}
+		t.Run(c.name(), func(t *testing.T) {
+			holdCutCase(t, crossing, c, crowd, rawByProject)
+		})
 	})
 }
 
