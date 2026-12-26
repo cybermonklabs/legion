@@ -14,7 +14,44 @@ import (
 // Tables reads and fills this module's two tables: activity_overview_issue, one row of the
 // derived state of each issue, and activity_overview_pass, the one row that says what the last
 // pass read and through when. No request writes either; the woken loop in worker.go does.
-type Tables struct{ Pool *store.Pool }
+type Tables struct {
+	Pool *store.Pool
+	// read is the connection the table reads run on. It is nil outside a snapshot, where each
+	// read takes its own connection, and the snapshot's transaction inside one.
+	read store.Queryer
+}
+
+// queryer is what this surface's reads run on: the snapshot's transaction where one is open, and
+// the pool otherwise.
+func (t *Tables) queryer() store.Queryer {
+	if t.read != nil {
+		return t.read
+	}
+	return t.Pool
+}
+
+// Snapshot runs fn over one repeatable-read view of this module's tables, so the pass metadata a
+// figure claims from and the rows it counts are the same pass. Without it a worker's commit
+// between two statements mixes a pass's metadata with the next pass's rows, and the answer's
+// claim describes neither.
+//
+// It is read-only and deferrable, so it takes no snapshot the writer must wait behind, and it
+// covers this module's own tables alone: the pull request reads are live by design and say so.
+func (t *Tables) Snapshot(ctx context.Context, fn func(*Tables) error) error {
+	tx, err := t.Pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:       pgx.RepeatableRead,
+		AccessMode:     pgx.ReadOnly,
+		DeferrableMode: pgx.Deferrable,
+	})
+	if err != nil {
+		return fmt.Errorf("open the overview's read snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := fn(&Tables{Pool: t.Pool, read: tx}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
 
 // passTimeout bounds one read of the tables, so a request never waits on a lock longer than a
 // route's own deadline allows.
@@ -36,7 +73,7 @@ func (t *Tables) LastPass(ctx context.Context) (Source, error) {
 	var observed time.Time
 	var completeFrom *time.Time
 	var reason *string
-	err := t.Pool.QueryRow(ctx,
+	err := t.queryer().QueryRow(ctx,
 		`select observed_at, complete_from, failed_reason from activity_overview_pass`).
 		Scan(&observed, &completeFrom, &reason)
 	switch {
@@ -66,7 +103,7 @@ type counts struct {
 // last attempt failed where one did.
 func (t *Tables) missingPass(ctx context.Context) (Source, error) {
 	var reason string
-	err := t.Pool.QueryRow(ctx, `select reason from activity_overview_attempt`).Scan(&reason)
+	err := t.queryer().QueryRow(ctx, `select reason from activity_overview_attempt`).Scan(&reason)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Source{Missing: true, Reason: noPass}, nil
@@ -82,7 +119,7 @@ func (t *Tables) Counts(ctx context.Context, selection Selection) (counts, error
 	defer cancel()
 	all, sees := selection.sees()
 	var read counts
-	err := t.Pool.QueryRow(ctx, `select count(*),
+	err := t.queryer().QueryRow(ctx, `select count(*),
 			count(*) filter (where state = 'open'), count(*) filter (where state = 'done'),
 			count(*) filter (where state = 'closed_other'), count(*) filter (where state = 'unknown'),
 			count(*) filter (where blocked)

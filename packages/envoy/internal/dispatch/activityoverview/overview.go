@@ -288,6 +288,14 @@ const (
 	// evidence is configured: the figure is unknown, which an answered empty list is not.
 	completionsAbsent = "no source in Dispatch yet: what reached done in the period is read from the " +
 		"status-change events, and no reader of them is configured here"
+	// cutBeforeThePass is why the figures of the derived rows cannot answer a cut earlier than
+	// the pass that filled them. The rows carry one state for each issue, the state the last
+	// pass read, and no history: there is nothing in them to answer "as the project stood at
+	// noon" with. Answering the present under an earlier asOf would be the worse fault - a
+	// reader would take current data for the state at their cut and could not tell - so the
+	// figures of those rows read unknown and say this, and asOf reports the pass's own time.
+	cutBeforeThePass = "this cut is before the pass that filled these rows, and the rows carry one state for " +
+		"each issue rather than a history, so they cannot say how the project stood then"
 	shouldMoveAbsent = "not built in this branch: the card counts the unclaimed issues of resolved priority 0 " +
 		"or 1 that nothing has moved since the checkpoint, and the Overview's derived rows carry neither an " +
 		"issue's resolved priority, nor its live claims, nor when it last changed"
@@ -296,29 +304,88 @@ const (
 // Read answers one Overview. It reads the derived tables once, so every figure of one answer
 // reads one pass.
 func (r *Reader) Read(ctx context.Context, selection Selection) (Overview, error) {
-	pass, err := r.Tables.LastPass(ctx)
+	var answer Overview
+	// One snapshot over this module's tables, so the pass a figure claims from and the rows it
+	// counts are the same pass: a worker commit between two statements would otherwise mix a
+	// pass's metadata with the next pass's rows, and the claim would describe neither.
+	err := r.Tables.Snapshot(ctx, func(tables *Tables) error {
+		pass, err := tables.LastPass(ctx)
+		if err != nil {
+			return fmt.Errorf("read the overview's last pass: %w", err)
+		}
+		counts, err := tables.Counts(ctx, selection)
+		if err != nil {
+			return fmt.Errorf("read the overview's issue counts: %w", err)
+		}
+		within := *r
+		within.Tables = tables
+		// The readers that hold a Tables of their own read the snapshot's too, or two figures of
+		// one answer would come from two views of the same rows.
+		if moves, ok := r.Moves.(*ShouldMoveReader); ok && moves != nil {
+			within.Moves = &ShouldMoveReader{Tables: tables}
+		}
+		if done, ok := r.Completions.(*Finished); ok && done != nil {
+			within.Completions = &Finished{Tables: tables}
+		}
+		if open, ok := r.Open.(*Open); ok && open != nil {
+			shared := *open
+			shared.Tables = tables
+			within.Open = &shared
+		}
+		if merges, ok := r.Merges.(*Merges); ok && merges != nil {
+			shared := *merges
+			shared.Tables = tables
+			within.Merges = &shared
+		}
+		answer = within.assemble(ctx, selection, pass, counts)
+		return nil
+	})
 	if err != nil {
-		return Overview{}, fmt.Errorf("read the overview's last pass: %w", err)
+		return Overview{}, err
 	}
-	counts, err := r.Tables.Counts(ctx, selection)
-	if err != nil {
-		return Overview{}, fmt.Errorf("read the overview's issue counts: %w", err)
-	}
-	return r.assemble(ctx, selection, pass, counts), nil
+	return answer, nil
 }
 
 // assemble is the whole answer from one pass and its counts: every claim, every card and the
 // lists. It holds the rules, so a test of a rule runs this and not a copy of it.
 func (r *Reader) assemble(ctx context.Context, selection Selection, pass Source, counts counts) Overview {
 	issueData := gap(pass, "The issue data", time.Time{}, selection.To)
-	answer := Overview{Checkpoint: selection.Checkpoint, AsOf: selection.To}
+	// The age of the rows is stated, never assumed. A pass publishes when it commits, and a
+	// running pass holds the next wake, so there is no deadline by which a change has reached
+	// these rows - and where passes keep failing there is none at all. So a figure whose rows
+	// are older than the cut is partial and names the moment they are from, rather than reading
+	// complete on the strength of the loop having succeeded recently.
+	if !pass.Missing && pass.Observed.Before(selection.To) {
+		age := fmt.Sprintf("The issue data is what the pass of %s read; a change since then reaches these rows "+
+			"when the next pass commits, and no deadline makes that sooner.", moment(pass.Observed))
+		if issueData == "" {
+			issueData = age
+		} else {
+			issueData += " " + age
+		}
+	}
+	// asOf is the moment the answer is true through, never the moment the caller asked for: a
+	// cut earlier than the pass is answered by no row of these tables, so the answer says when
+	// its data is from and the figures of those rows read unknown.
+	asOf := selection.To
+	if !pass.Missing && pass.Observed.After(asOf) {
+		asOf = pass.Observed
+	}
+	answer := Overview{Checkpoint: selection.Checkpoint, AsOf: asOf}
+	if !pass.Missing && selection.To.Before(pass.Observed) {
+		pass = Source{Missing: true, Reason: cutBeforeThePass}
+		issueData = gap(pass, "The issue data", time.Time{}, selection.To)
+		counts.Total, counts.Open, counts.Done, counts.ClosedOther, counts.Unknown, counts.Blocked = 0, 0, 0, 0, 0, 0
+	}
 	answer.Claims.Counts = figure("Dispatch issues", selection.To, []Source{pass},
 		missing(pass, issueData), []string{issueData})
 	answer.Claims.Finished = answer.Claims.Counts
 	if !pass.Missing {
 		answer.OpenWork = &OpenWork{Open: counts.Open, Blocked: counts.Blocked}
-		answer.Done = &Done{Finished: counts.Done}
 	}
+	// The Done card's finished half is the period's completions, read from the status-change
+	// evidence, never the count of issues that are done now: that answers done at all.
+	r.readFinished(ctx, selection, pass, &answer)
 	r.readShouldMove(ctx, selection, pass, &answer)
 	r.readPulls(ctx, selection, pass, &answer)
 	r.readHours(ctx, selection, &answer)
@@ -372,8 +439,8 @@ func (r *Reader) readPulls(ctx context.Context, selection Selection, pass Source
 		}
 		total := len(rows)
 		answer.Rows, answer.RowsTotal = &rows, &total
-		done := make([]DoneIssue, 0, len(rows))
-		answer.DoneByIssue = &done
+		// The Done list belongs to the completion evidence, which readFinished has already
+		// answered: a merge read that wrote an empty list here hid what reached done.
 	}
 	r.readOpen(ctx, selection, pass, answer)
 }

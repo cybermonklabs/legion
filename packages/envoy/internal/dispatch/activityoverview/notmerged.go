@@ -166,7 +166,7 @@ func (t *Tables) blockedIssues(ctx context.Context, selection Selection) (map[st
 	ctx, cancel := context.WithTimeout(ctx, passTimeout)
 	defer cancel()
 	all, sees := selection.sees()
-	rows, err := t.Pool.Query(ctx, `select issue_key from activity_overview_issue
+	rows, err := t.queryer().Query(ctx, `select issue_key from activity_overview_issue
 		where project_key = $1 and filed_at < $2 and blocked
 			-- the caller's access, inside the selection
 			and ($3::boolean or project_key = any($4::text[]))`,

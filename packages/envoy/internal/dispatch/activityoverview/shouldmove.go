@@ -45,7 +45,7 @@ func (s *ShouldMoveReader) read(ctx context.Context, selection Selection) (shoul
 	defer cancel()
 	all, sees := selection.sees()
 	var oldest *time.Time
-	if err := s.Tables.Pool.QueryRow(ctx,
+	if err := s.Tables.queryer().QueryRow(ctx,
 		`select min(changed_at_source) from activity_overview_issue where project_key = $1
 			-- the caller's access, inside the selection and before min() aggregates
 			and ($2::boolean or project_key = any($3::text[]))`,
@@ -61,7 +61,7 @@ func (s *ShouldMoveReader) read(ctx context.Context, selection Selection) (shoul
 		return shouldMove{refusal: retentionRefusal(*oldest)}, nil
 	}
 	var card ShouldMove
-	err := s.Tables.Pool.QueryRow(ctx, `select
+	err := s.Tables.queryer().QueryRow(ctx, `select
 			count(*) filter (where changed_at_source <= $3), count(*)
 		from activity_overview_issue
 		where project_key = $1 and filed_at < $2 and state = 'open' and not blocked and not claimed

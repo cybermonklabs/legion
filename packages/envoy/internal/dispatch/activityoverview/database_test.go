@@ -3,6 +3,7 @@ package activityoverview
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -358,5 +359,134 @@ func TestFinishedReadsTheCompletionEvidenceNotTheDoneCount(t *testing.T) {
 	}
 	if count != 0 || len(rows) != 0 {
 		t.Errorf("finished = %d over %d rows for a caller who does not read the project, want none", count, len(rows))
+	}
+}
+
+// TestTheAnswerTakesItsDoneCountFromTheEvidence reads the whole answer, not a reader of it: a
+// repair that is not reached by the read path repairs nothing, and a test of the reader alone
+// cannot tell the two apart. An earlier form of assemble kept counts.Done here while the
+// evidence reader stood beside it, unused.
+func TestTheAnswerTakesItsDoneCountFromTheEvidence(t *testing.T) {
+	seed := openSeeded(t)
+	ctx := context.Background()
+	project := seed.project(t, "ANS")
+	now := time.Now().UTC()
+	inPeriod := seed.issue(t, project, "ANS-1", "done")
+	seed.issue(t, project, "ANS-2", "done")
+	seed.issue(t, project, "ANS-3", "open")
+	seed.moved(t, inPeriod, "done", now.Add(-time.Hour), 1)
+	if _, err := seed.tables.fill(ctx, now); err != nil {
+		t.Fatalf("fill: %v", err)
+	}
+	reader := &Reader{
+		Tables:      seed.tables,
+		Completions: &Finished{Tables: seed.tables},
+		Merges:      stubMerges{},
+	}
+	selection := Selection{Project: project, Checkpoint: now.Add(-2 * time.Hour),
+		To: now.Add(time.Minute), Reads: Access{All: true}}
+	answer, err := reader.Read(ctx, selection)
+	if err != nil {
+		t.Fatalf("read the overview: %v", err)
+	}
+	if answer.Done == nil {
+		t.Fatal("done = none, want the card its evidence answered")
+	}
+	// Two issues are done now; one reached done in the period. The answer must carry the one.
+	if answer.Done.Finished != 1 {
+		t.Errorf("done.finished = %d, want the one issue that reached done in the period; the done-now count is two",
+			answer.Done.Finished)
+	}
+	if answer.DoneByIssue == nil || len(*answer.DoneByIssue) != 1 {
+		t.Errorf("doneByIssue = %v, want the one row of the period", answer.DoneByIssue)
+	}
+}
+
+// stubMerges answers no merges, so the Done card's merge half is answered and the card stands.
+type stubMerges struct{}
+
+func (stubMerges) Merged(context.Context, Selection) (int, []IssueRow, error) { return 0, nil, nil }
+func (stubMerges) MergedGap() string                                          { return "" }
+
+// TestACutBeforeThePassIsNotAnsweredWithPresentData is finding 4's limit, executed. The rows
+// carry one state for each issue, the state the last pass read, and no history, so a cut before
+// that pass cannot be answered from them. Answering the present under the earlier asOf would let
+// a reader take current data for the state at their cut, so the figures read unknown and asOf
+// reports when the data is from.
+func TestACutBeforeThePassIsNotAnsweredWithPresentData(t *testing.T) {
+	seed := openSeeded(t)
+	ctx := context.Background()
+	project := seed.project(t, "CUT")
+	seed.issue(t, project, "CUT-1", "open")
+	seed.issue(t, project, "CUT-2", "open")
+	passAt := time.Now().UTC()
+	if _, err := seed.tables.fill(ctx, passAt); err != nil {
+		t.Fatalf("fill: %v", err)
+	}
+	reader := &Reader{Tables: seed.tables}
+	earlier := passAt.Add(-6 * time.Hour)
+	answer, err := reader.Read(ctx, Selection{Project: project, Checkpoint: earlier.Add(-time.Hour),
+		To: earlier, Reads: Access{All: true}})
+	if err != nil {
+		t.Fatalf("read at an earlier cut: %v", err)
+	}
+	if answer.OpenWork != nil {
+		t.Errorf("openWork = %+v at a cut before the pass: present data answered as the state at that cut", answer.OpenWork)
+	}
+	if answer.Claims.Counts.State != Unknown {
+		t.Errorf("claims.counts = %q at a cut before the pass, want unknown", answer.Claims.Counts.State)
+	}
+	if answer.AsOf.Before(passAt.Add(-time.Second)) {
+		t.Errorf("asOf = %v, before the pass at %v: the answer must not claim to be true at a moment its data is not from",
+			answer.AsOf, passAt)
+	}
+	// The control: a cut after the pass is answered, so the test above is not passing because
+	// the read is broken.
+	current, err := reader.Read(ctx, Selection{Project: project, Checkpoint: passAt.Add(-time.Hour),
+		To: passAt.Add(time.Minute), Reads: Access{All: true}})
+	if err != nil {
+		t.Fatalf("read at a cut after the pass: %v", err)
+	}
+	if current.OpenWork == nil || current.OpenWork.Open != 2 {
+		t.Fatalf("openWork = %+v at a cut after the pass, want the two open issues", current.OpenWork)
+	}
+}
+
+// TestAFigureStatesTheAgeOfItsRowsRatherThanAssumingFreshness holds the page's time claims to
+// what is true when the loop is not succeeding. A pass publishes when it commits, a running pass
+// holds the next wake, and where passes keep failing there is no deadline at all, so a figure
+// whose rows are older than the cut is partial and names the moment they are from.
+func TestAFigureStatesTheAgeOfItsRowsRatherThanAssumingFreshness(t *testing.T) {
+	seed := openSeeded(t)
+	ctx := context.Background()
+	project := seed.project(t, "AGE")
+	seed.issue(t, project, "AGE-1", "open")
+	passAt := time.Now().UTC().Add(-90 * time.Minute)
+	if _, err := seed.tables.fill(ctx, passAt); err != nil {
+		t.Fatalf("fill: %v", err)
+	}
+	reader := &Reader{Tables: seed.tables}
+	now := time.Now().UTC()
+	answer, err := reader.Read(ctx, Selection{Project: project, Checkpoint: now.Add(-24 * time.Hour),
+		To: now, Reads: Access{All: true}})
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	claim := answer.Claims.Counts
+	if claim.State != Partial {
+		t.Errorf("claims.counts = %q over rows 90 minutes old, want partial: complete would claim the loop had just succeeded",
+			claim.State)
+	}
+	if claim.Detail == nil || !strings.Contains(*claim.Detail, "no deadline") {
+		t.Errorf("detail = %v, want it to say that no deadline makes the next pass sooner", claim.Detail)
+	}
+	// The figure still carries its numbers: a stated age is not a silence.
+	if answer.OpenWork == nil || answer.OpenWork.Open != 1 {
+		t.Errorf("openWork = %+v, want the issue the pass read", answer.OpenWork)
+	}
+	// And the time it is read through is the pass's own, not the cut it was asked for.
+	if claim.Through == nil || claim.Through.After(passAt.Add(time.Second)) {
+		t.Errorf("through = %v, want the pass at %v: a figure must not claim to be read through a later moment",
+			claim.Through, passAt)
 	}
 }

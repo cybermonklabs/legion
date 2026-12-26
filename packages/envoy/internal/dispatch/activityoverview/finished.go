@@ -46,7 +46,7 @@ func (f *Finished) InPeriod(ctx context.Context, selection Selection) (int, []Do
 	ctx, cancel := context.WithTimeout(ctx, passTimeout)
 	defer cancel()
 	all, sees := selection.sees()
-	rows, err := f.Tables.Pool.Query(ctx, finishedInPeriod,
+	rows, err := f.Tables.queryer().Query(ctx, finishedInPeriod,
 		selection.Project, selection.Checkpoint, selection.To, doneStatuses, all, sees)
 	if err != nil {
 		return 0, nil, fmt.Errorf("read what reached done since the checkpoint: %w", err)

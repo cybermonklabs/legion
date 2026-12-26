@@ -231,7 +231,10 @@ func TestTheRowsAndTheDoneListTellNoneExistFromNotRead(t *testing.T) {
 // credit at merge is not read here, and a reader must be able to tell that from a figure that
 // has nothing to state.
 func TestTheMergeFigureStatesItsCreditGapAndNeverReadsComplete(t *testing.T) {
-	gapped := readWith(t, &Reader{Merges: stubPulls{merged: 4, gap: creditMovedGap}}, current())
+	// The Done card carries one payload for two halves, so its finished half is answered here
+	// too: this test is about the merge figure's gap, not about a card with a half missing.
+	gapped := readWith(t, &Reader{Merges: stubPulls{merged: 4, gap: creditMovedGap},
+		Completions: stubFinished{}}, current())
 	if gapped.Claims.Merged.State != Partial {
 		t.Fatalf("claims.merged = %q, want partial: its source cannot answer the credit at merge",
 			gapped.Claims.Merged.State)
@@ -244,7 +247,7 @@ func TestTheMergeFigureStatesItsCreditGapAndNeverReadsComplete(t *testing.T) {
 		t.Errorf("done = %+v, want the merge count beside the gap: a stated limit is not a silence", gapped.Done)
 	}
 	// A source with nothing to state reads complete, so the gap means something.
-	clean := readWith(t, &Reader{Merges: stubPulls{merged: 4}}, current())
+	clean := readWith(t, &Reader{Merges: stubPulls{merged: 4}, Completions: stubFinished{}}, current())
 	if clean.Claims.Merged.State != Complete {
 		t.Errorf("claims.merged = %q with no gap, want complete", clean.Claims.Merged.State)
 	}
@@ -298,6 +301,14 @@ func TestAnUnreadableReasonNamesWhatIsNotReadRatherThanGuessing(t *testing.T) {
 }
 
 // stubMoves answers the Should move card a test gives it.
+// stubFinished answers a period with no completions, so the Done card's finished half is
+// answered and the card stands.
+type stubFinished struct{}
+
+func (stubFinished) InPeriod(context.Context, Selection) (int, []DoneIssue, error) {
+	return 0, []DoneIssue{}, nil
+}
+
 type stubMoves struct {
 	card    *ShouldMove
 	gap     string
