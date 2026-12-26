@@ -347,6 +347,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "shfmt",
+    repository = "shfmt",
+    target = "shfmt",
+)
+
+linux_tool(
     name = "sqruff",
     repository = "sqruff",
     target = "sqruff",
