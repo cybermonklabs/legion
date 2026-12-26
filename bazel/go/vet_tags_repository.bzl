@@ -106,11 +106,11 @@ def _go_release(ctx):
     """The Go minor release go.work pins, so the matrix reads a `go1.<n>` constraint as the
     toolchain does: true for this release and older, false for a newer one."""
     for line in ctx.read(Label("//:go.work")).splitlines():
-        words = line.split()
+        words = [word for word in line.split(" ") if word]
         if len(words) == 2 and words[0] == "go" and words[1].startswith("1."):
-            minor = words[1].split(".")[1]
-            if minor.isdigit():
-                return int(minor)
+            parts = words[1].split(".")
+            if len(parts) >= 2 and parts[1].isdigit():
+                return int(parts[1])
     fail("//:go.work names no `go 1.<n>` release for the build-tag matrix")
 
 def _vet_tags_repository_impl(ctx):
