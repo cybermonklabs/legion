@@ -122,6 +122,67 @@ func TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree(t *testing
 	}
 }
 
+func TestResultRecordedAfterAnOwnerLockWaitHasTheLaterTime(t *testing.T) {
+	t.Parallel()
+	reads := &heldResultStatements{
+		stop: t.Context().Done(), held: make(chan struct{}), release: make(chan struct{}, resolutionAttempts),
+	}
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: reads})
+	issue := createInteractionIssue(t, handler, "RESL", "A result that waits to write", "A spec\n")
+	path := "/api/v1/issues/" + issue.Key
+	uploadDocument(t, handler, path, "verification.md", ":::check{#k1 when=\"after_merge\"}\nThe gateway returns the expected response.\n:::\n")
+
+	request := newDispatchRequest(t, http.MethodPost, path+"/results", resultBody("k1", "pass", headCommit, nil), "alice").
+		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
+	recording := startResultRequest(handler, request)
+	testwait.Receive(t, "the passing request to begin its transaction and reach the owner lock", reads.held)
+
+	failed := recordResult(t, handler, issue.Key, resultBody("k1", "fail", headCommit, map[string]any{"failed": 1}))
+	if failed.Code != http.StatusCreated {
+		t.Fatalf("record the failure before the waiting pass: %d %s", failed.Code, failed.Body.String())
+	}
+	reads.release <- struct{}{}
+	passed := testwait.Receive(t, "the passing result to record after the failure", recording)
+	if passed.Code != http.StatusCreated {
+		t.Fatalf("record the waiting pass: %d %s", passed.Code, passed.Body.String())
+	}
+	failure := decodeBody[recordedResult](t, failed).Result
+	recovery := decodeBody[recordedResult](t, passed).Result
+	var failedAt, passedAt time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select first.recorded_at, later.recorded_at
+		from check_results first, check_results later where first.id = $1 and later.id = $2`,
+		failure.ID, recovery.ID).Scan(&failedAt, &passedAt); err != nil {
+		t.Fatal(err)
+	}
+	if !passedAt.After(failedAt) {
+		t.Fatalf("the pass was inserted after the failure, but its insertion time %s does not follow %s", passedAt, failedAt)
+	}
+}
+
+func TestResultAndItsRecordedEventEnterHistoryTogether(t *testing.T) {
+	t.Parallel()
+	rig := newBranchNewestRig(t)
+	id := rig.record(t, "c9", "tester", "fail", branchNewestC)
+
+	var eventTime time.Time
+	err := rig.rig.database.Pool.QueryRow(t.Context(), `
+		select created_at from events where issue_key = $1 and type = 'result.recorded' and payload->>'result_id' = $2`,
+		rig.issue, id).Scan(&eventTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = settledResultsCut(t, rig.rig.database, rig.rig.served)
+	response := dispatchRequest(t, rig.rig.handler, http.MethodGet,
+		withAsOfValue(t, "/api/v1/issues/"+rig.issue+"/results", eventTime.UTC().Format(time.RFC3339Nano)), nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read results at the event's timestamp: status=%d body=%s", response.Code, response.Body.String())
+	}
+	results := checkOf(t, decodeBody[issueResults](t, response), "c9").Results
+	if len(results) != 1 || results[0].ID != id || !results[0].CreatedAt.Equal(eventTime) {
+		t.Fatalf("result.recorded exists at %s, but the same historical cut returns %+v, want result %s at that time", eventTime, results, id)
+	}
+}
+
 func TestAPinnedResultCannotMoveToNewWordsDuringAWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("first attempt", func(t *testing.T) { checkPinAcrossResultWrite(t, false, false) })
