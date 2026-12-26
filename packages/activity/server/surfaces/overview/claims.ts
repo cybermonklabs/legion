@@ -39,8 +39,10 @@ export interface OverviewSources {
   /** S5: the pull requests of the selection that changed after their rows were read, once the
    * Pulls reader has answered. Their rows are those of the last read. */
   pullsBehind?: { count: number; since: string } | null;
-  /** S4: the issues of the selection whose priority is not known at the cut, once the
-   * should-move reader has answered. They can belong on that card and are not on it. */
+  /** S4: the issues of the selection that have a record at the cut whose priority that record
+   * does not carry, once the should-move reader has answered. They can belong on that card and
+   * are not on it. An issue with no record at the cut is unknown to every open-work figure, which
+   * the counts already state, so it is not one of these. */
   priorityUnknown?: number;
 }
 
