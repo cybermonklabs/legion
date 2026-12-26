@@ -83,8 +83,8 @@ func TestClaimStatusLockOrderUpgradesAndRollsBackWithoutChangingClaims(t *testin
 
 	apply := func(want int) {
 		t.Helper()
-		if count, err := st.Migrate(ctx); err != nil || count != want {
-			t.Fatalf("Store.Migrate applied %d migrations, want %d: %v", count, want, err)
+		if count := migrateThrough(t, st, version); count != want {
+			t.Fatalf("migrating through %d applied %d migrations, want %d", version, count, want)
 		}
 	}
 	apply(1)
