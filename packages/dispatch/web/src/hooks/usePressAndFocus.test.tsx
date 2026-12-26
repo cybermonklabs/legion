@@ -201,6 +201,32 @@ test("an unarmed control: a second press on the label of Show more while the rea
   }
 });
 
+test("a focusable dialog is not the press's control: a nonfocusing activation followed by internal Tab leaves the press", async () => {
+  const user = userEvent.setup();
+  const next = Promise.withResolvers<void>();
+  const view = render(<List armed dialog read={() => next.promise} />);
+  try {
+    const dialog = screen.getByRole("dialog", { name: "Details" });
+    dialog.setAttribute("tabindex", "-1");
+    const more = screen.getByRole("button", { name: "Show more" });
+    act(() => {
+      dialog.focus();
+      more.click();
+    });
+    expect(dialog).toHaveFocus();
+    await user.tab();
+    const elsewhere = screen.getByRole("link", { name: "Elsewhere" });
+    expect(elsewhere).toHaveFocus();
+
+    await act(async () => next.resolve());
+    expect(screen.getByRole("button", { name: "Row 0" })).toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(elsewhere).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 for (const settles of ["success", "failure"] as const) {
   test(`a held control in a dialog: Shift+Tab and immediate return before a microtask ${settles} never hands focus from its removed control`, async () => {
     const user = userEvent.setup({ delay: null });
