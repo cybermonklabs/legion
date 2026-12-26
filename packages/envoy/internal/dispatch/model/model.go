@@ -2485,9 +2485,8 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID strin
 // the answer names nobody.
 type AskAnsweredEventPayload struct {
 	AskEventPayload
-	PreviousAnswer  *AskAnswer `json:"previous_answer,omitempty"`
-	NamedTargets    []string   `json:"named_targets,omitempty"`
-	CarriedApproval bool       `json:"carried_approval,omitempty"`
+	PreviousAnswer *AskAnswer `json:"previous_answer,omitempty"`
+	NamedTargets   []string   `json:"named_targets,omitempty"`
 }
 
 // IssueEventPayload is the wire payload of every `issue.*` event: the issue's own fields, flat,

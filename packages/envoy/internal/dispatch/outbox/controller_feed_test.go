@@ -74,7 +74,8 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 		{"subscription change", "subscription.removed", person, true, map[string]any{"session_id": feedHolder}, 0},
 		{"followed answer", "ask.answered", person, true, map[string]any{"id": followedAsk}, 0},
 		{"restored answer", "ask.answered", person, false, map[string]any{"id": controllerAsk, "restored": true}, 0},
-		{"carried approval", "ask.answered", person, false, map[string]any{"id": controllerAsk, "carried_approval": true}, 0},
+		{"carried approval", "ask.answered", person, true, map[string]any{"id": controllerAsk, "kind": "approval", "answer": map[string]any{"text": "A carried review"}}, 0},
+		{"a later genuine approval", "ask.answered", person, true, map[string]any{"id": controllerAsk, "kind": "approval", "answer": map[string]any{"text": "A carried review"}}, 1},
 		{"real answer", "ask.answered", person, true, map[string]any{"id": controllerAsk}, 1},
 		{"agent ask reply", "comment.created", agent, false, map[string]any{"ask_id": controllerAsk}, 1},
 		{"agent named answer", "ask.answered", agent, false, map[string]any{"id": followedAsk, "named_targets": []string{"role:" + feedRole}}, 1},
@@ -87,9 +88,21 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 		{"claim change", "issue.released", person, false, map[string]any{"previous_claim": map[string]any{"actor": controller}}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			event := appendEvent(t, rig.database, rig.broker, model.Event{
+			answer := model.Event{
 				IssueKey: new(issue), Type: tc.kind, Actor: tc.actor, Notify: tc.notify, Payload: tc.payload,
-			})
+			}
+			var event model.Event
+			if tc.name == "carried approval" {
+				event = appendEvents(t, rig.database, rig.broker, answer, model.Event{
+					IssueKey: new(issue), Type: "artifact.approved", Actor: person,
+					Payload: model.ArtifactReviewEventPayload{
+						ArtifactID: doc, AskID: &controllerAsk, Actor: person, Version: 2,
+						CarriesVersion: new(1), Reason: new("A carried review"),
+					},
+				})[0]
+			} else {
+				event = appendEvent(t, rig.database, rig.broker, answer)
+			}
 			outbox.scan(t.Context(), unfenced{})
 			if publishedAt(t, rig.database, event.ID) == nil {
 				attempts, failure, _ := eventState(t, rig.database, event.ID)

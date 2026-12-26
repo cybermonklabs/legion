@@ -81,7 +81,7 @@ func (r *controllerInboundRig) keepAddressedContact() {
 		{"listener-publish", func(t *testing.T, marker string) {
 			r.sendInboundAgentMessage(t, architect, "/v1/messages/publish", "topic", roleTopic, marker)
 		}},
-		{"agent-task", func(t *testing.T, marker string) {
+		{"operator-task", func(t *testing.T, marker string) {
 			if out, err := r.legionClaimsTry("deliver", "--claim", string(r.controller), "--task", marker); err != nil {
 				t.Fatalf("deliver the addressed task: %v\n%s", err, out)
 			}
@@ -106,6 +106,25 @@ func (r *controllerInboundRig) keepAddressedContact() {
 			t.Fatal("silence requires both settled copy probes and a subsequent direct message that starts a turn")
 		}
 		r.checkDispatchCopySilence(t, observer, session, probes)
+	})
+	t.Run("controller-search-intake", func(t *testing.T) {
+		const path = "/api/v2/settings/new-issue"
+		const label = "from-the-bar"
+		for _, tc := range []struct{ configured, usable string }{
+			{architect, architect},
+			{session, ""},
+		} {
+			r.person.request(t, http.MethodPut, path, map[string]string{
+				"label": label, "session": tc.configured,
+			}, http.StatusOK, nil)
+			var settings struct{ Label, Session string }
+			r.person.request(t, http.MethodGet, "/api/v1/settings/new-issue", nil, http.StatusOK, &settings)
+			if settings.Label != label || settings.Session != tc.usable {
+				t.Errorf("search intake configured for %q reads %+v, want label %q and session %q",
+					tc.configured, settings, label, tc.usable)
+			}
+		}
+		r.person.request(t, http.MethodDelete, path, nil, http.StatusNoContent, nil)
 	})
 	r.step("keep-copies-are-not-repeated", func() {
 		deadline := time.Now().Add(6 * time.Second)

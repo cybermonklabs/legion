@@ -28,6 +28,7 @@ import (
 type lookup interface {
 	followers(askID string) ([]string, error)
 	askAuthor(askID string) string
+	carriedApprovalAnswer(eventID int64) bool
 	answeredCommentAuthor(commentID string) (string, error)
 	rootComment(commentID string) (threadRoot, error)
 	messageAuthor(messageID string) (model.Actor, bool, error)
@@ -61,6 +62,7 @@ type lookup interface {
 type wanted struct {
 	asks, comments, messages, documents, threads, issues, mentions, editMentions, leaves map[string]struct{}
 	events                                                                               map[int64]struct{}
+	approvalAnswers                                                                      []int64
 	architects                                                                           map[string]struct{}
 	answeredComments, messageRoots, copyRoles                                            map[string]struct{}
 	copyPolicy                                                                           bool
@@ -82,6 +84,11 @@ func (w *wanted) followers(askID string) ([]string, error) {
 }
 
 func (w *wanted) askAuthor(string) string { return "" }
+
+func (w *wanted) carriedApprovalAnswer(eventID int64) bool {
+	w.approvalAnswers = append(w.approvalAnswers, eventID)
+	return false
+}
 
 func (w *wanted) answeredCommentAuthor(commentID string) (string, error) {
 	if w.answeredComments == nil {
@@ -186,6 +193,7 @@ type lookups struct {
 	mentions                                        map[string]mentionDeliveries
 	leaves                                          map[string][]string
 	eventIntents                                    map[int64][]eventIntent
+	carriedAnswers                                  map[int64]struct{}
 	askAuthors, answeredAuthors, messageRootAuthors map[string]string
 	controllerRecipients
 	// editOnly names each comment only an edit asked for (wanted.editMentions): its reading is
@@ -204,6 +212,11 @@ func (l *lookups) followers(askID string) ([]string, error) {
 
 func (l *lookups) askAuthor(askID string) string {
 	return l.askAuthors[canonicalID(askID)]
+}
+
+func (l *lookups) carriedApprovalAnswer(eventID int64) bool {
+	_, carried := l.carriedAnswers[eventID]
+	return carried
 }
 
 func (l *lookups) answeredCommentAuthor(commentID string) (string, error) {
@@ -352,6 +365,9 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	if err := loadFollowers(ctx, db, asks, found); err != nil {
 		return nil, err
 	}
+	if err := loadCarriedApprovalAnswers(ctx, db, want.approvalAnswers, found); err != nil {
+		return nil, err
+	}
 	if err := loadRootComments(ctx, db, comments, found); err != nil {
 		return nil, err
 	}
@@ -378,6 +394,37 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 		return nil, err
 	}
 	return found, nil
+}
+
+func loadCarriedApprovalAnswers(ctx context.Context, db store.Queryer, ids []int64, found *lookups) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := db.Query(ctx, `
+		select answer.id
+		from events answer
+		where answer.id = any($1::bigint[]) and exists (
+			select 1 from events review
+			where review.created_at = answer.created_at and review.id > answer.id
+			  and review.type = 'artifact.approved' and review.payload->>'carries_version' is not null
+			  and review.payload->>'ask_id' = answer.payload->>'id'
+			  and review.actor = answer.actor
+			  and review.payload->>'reason' is not distinct from answer.payload #>> '{answer,text}'
+		)
+	`, ids)
+	if err != nil {
+		return fmt.Errorf("read carried approval answers: %w", err)
+	}
+	defer rows.Close()
+	found.carriedAnswers = make(map[int64]struct{})
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		found.carriedAnswers[id] = struct{}{}
+	}
+	return rows.Err()
 }
 
 // mergedIDs is the ids of both lists, sorted and each once, as validIDs answers each: the one

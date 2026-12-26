@@ -1742,7 +1742,7 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 		if err != nil {
 			return err
 		}
-	case newAskAnswer(event):
+	case newAskAnswer(event) && (payloadString(event.Payload, "kind") != "approval" || !look.carriedApprovalAnswer(event.ID)):
 		author = look.askAuthor(askID)
 	}
 	for _, follower := range followers {
@@ -1763,8 +1763,7 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 }
 
 func newAskAnswer(event model.Event) bool {
-	return event.Type == "ask.answered" && !payloadBool(event.Payload, "restored") &&
-		!payloadBool(event.Payload, "carried_approval")
+	return event.Type == "ask.answered" && !payloadBool(event.Payload, "restored")
 }
 
 // addAnswerParties delivers an answer to each agent and each role its text names, as the answer

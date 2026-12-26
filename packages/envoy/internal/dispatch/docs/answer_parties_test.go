@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -29,7 +31,7 @@ func answeredEvents(t *testing.T, database *store.Store, askID string) []answere
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select coalesce((payload->>'restored')::boolean, false),
-		       coalesce((payload->>'carried_approval')::boolean, false),
+		       payload ? 'carried_approval',
 		       coalesce(payload->'answer'->>'text', ''), payload->'named_targets'
 		from events where type = 'ask.answered' and payload->>'id' = $1 order by id
 	`, askID)
@@ -161,7 +163,8 @@ func TestACarriedApprovalTellsNoNamedParty(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# Spec\n\nShip it.\n")
-	askID := openStoredApprovalAsk(t, database, artifactID, 1)
+	_ = moveStoredApprovalAsk(t, database, artifactID, 2, "# Spec\n\nShip it.\n")
+	askID := openStoredApprovalAsk(t, database, artifactID, 2)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -169,12 +172,12 @@ func TestACarriedApprovalTellsNoNamedParty(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	queued, ledger := queueWrites(ctx, tx)
-	open, err := OpenApprovalAsk(queued, tx, artifactID)
-	if err != nil || open == nil || open.ID != askID {
-		t.Fatalf("read the open request = %+v, %v; want ask %s", open, err, askID)
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	allow := func(context.Context, pgx.Tx, *model.AskApproval, model.AskApprovalDocument) (bool, error) {
+		return false, nil
 	}
-	if err := answerApprovalAsk(queued, tx, events.NewBroker(), artifactID, open, model.Actor{Kind: "user", ID: "alice"},
-		namedPartiesText, "", testOrigins, func(model.Event) {}); err != nil {
+	if err := writeCarriedReview(queued, nil, tx, events.NewBroker(), allow, artifactID, 2,
+		model.ArtifactReview{Actor: actor}, namedPartiesText, 1, testOrigins, func(model.Event) {}); err != nil {
 		t.Fatalf("carry the approval: %v", err)
 	}
 	if err := ledger.runQueue(ctx, nil); err != nil {
@@ -184,7 +187,17 @@ func TestACarriedApprovalTellsNoNamedParty(t *testing.T) {
 		t.Fatalf("commit the carry: %v", err)
 	}
 	found := answeredEvents(t, database, askID)
-	if len(found) != 1 || !found[0].carried || found[0].restored || !strings.Contains(found[0].text, "dispatch://agent/session-planner") || found[0].present {
-		t.Fatalf("the carry's ask.answered events = %+v, want one marked as carried whose text names the planner without recording a recipient", found)
+	if len(found) != 1 || found[0].carried || found[0].restored || !strings.Contains(found[0].text, "dispatch://agent/session-planner") || found[0].present {
+		t.Fatalf("the carry's ask.answered events = %+v, want one whose text names the planner without recording a party or adding an answer marker", found)
+	}
+	var carries int
+	if err := database.Pool.QueryRow(ctx, `
+		select (review.payload->>'carries_version')::int
+		from events answer join events review
+		  on review.created_at = answer.created_at and review.id > answer.id
+		where answer.type = 'ask.answered' and answer.payload->>'id' = $1
+		  and review.type = 'artifact.approved' and review.payload->>'ask_id' = $1
+	`, askID).Scan(&carries); err != nil || carries != 1 {
+		t.Fatalf("the carry's review records source version %d, error %v; want version 1", carries, err)
 	}
 }

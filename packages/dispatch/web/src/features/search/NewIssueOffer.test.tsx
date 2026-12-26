@@ -64,6 +64,7 @@ interface Stubs {
   readonly createIssue: Mock<typeof api.createIssue>;
   readonly createMessage: Mock<typeof api.createMessage>;
   readonly patchIssue: Mock<typeof api.patchIssue>;
+  readonly newIssueSettings: Mock<typeof api.getNewIssueSettings>;
   readonly queryClient: QueryClient;
   readonly restore: () => void;
   readonly search: Mock<typeof api.search>;
@@ -93,6 +94,7 @@ function openBar(settings: { label: string; session: string }): Stubs {
   return {
     createIssue,
     createMessage,
+    newIssueSettings,
     patchIssue,
     queryClient,
     restore: () => {
@@ -176,6 +178,24 @@ test("accepting writes the words as the issue's first criterion, labels it, rout
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-7")
     );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("does not route or send using a session from an earlier settings response", async () => {
+  const user = userEvent.setup();
+  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+  try {
+    const offer = await offerFor(user);
+    bar.newIssueSettings.mockResolvedValue({ label: "from-the-bar", session: "" });
+    await user.click(offer);
+
+    await screen.findByText(/No conversation was started/i);
+    expect(bar.createIssue).toHaveBeenCalledTimes(1);
+    expect(bar.uploadArtifact).toHaveBeenCalledTimes(1);
+    expect(bar.patchIssue).not.toHaveBeenCalled();
+    expect(bar.createMessage).not.toHaveBeenCalled();
   } finally {
     bar.restore();
   }

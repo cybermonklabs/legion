@@ -2,9 +2,11 @@
 
 This proof sends eight inputs to the controller of a scratch Legion project.
 
-- An agent sends a session message and a role message through the listener, delivers a task, mentions the controller in Dispatch, and replies to its Dispatch thread.
+- An agent sends a session message and a role message through the listener, mentions the controller in Dispatch, and replies to its Dispatch thread.
+  The daemon operator sends a task; this does not test task delivery under an agent's identity.
 
 - A person sends a direct Dispatch message, mentions the controller role in a comment, and replies to its Dispatch thread.
+  The search capture settings keep an ordinary configured session and omit the controller's session.
 
 The test asserts one transcript input per send, with a model reply on that input's branch.
 It also checks that an invalid direct-message mode returns HTTP 400 and does not reach the session.

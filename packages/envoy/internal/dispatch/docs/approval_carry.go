@@ -504,7 +504,6 @@ func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, ar
 			Type: "ask.answered", Actor: actor,
 			Payload: model.AskAnsweredEventPayload{
 				AskEventPayload: model.NewAskEventPayload(answered, changes, refs.AskScopeOf(answered, spec)),
-				CarriedApproval: true,
 			},
 		}, events.ThreadLoginsOf(ask.ID), sink); err != nil {
 			return fmt.Errorf("append approval ask answer: %w", err)
