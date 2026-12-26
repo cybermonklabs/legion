@@ -441,14 +441,20 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	requireAuthFailure(t, noFallback, "anonymous-no-fallback-probe", "websocket", err, "anonymous WSS without a top-level fallback")
 }
 
+type websocketDialAttempt struct {
+	address   string
+	reconnect bool
+}
+
 type fixedNameDialer struct {
-	ctx      context.Context
-	address  string
-	attempts *testwait.Stream[string]
+	ctx            context.Context
+	address        string
+	reconnectPhase *atomic.Bool
+	attempts       *testwait.Stream[websocketDialAttempt]
 }
 
 func (d fixedNameDialer) Dial(network, address string) (net.Conn, error) {
-	d.attempts.Add(address)
+	d.attempts.Add(websocketDialAttempt{address: address, reconnect: d.reconnectPhase.Load()})
 	if address != "nats.internal.example:443" {
 		return nil, fmt.Errorf("unexpected WSS dial destination %q", address)
 	}
@@ -576,7 +582,25 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	address, target := websocketTCPRoute(t, firstURL.Host)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	t.Cleanup(cancel)
-	dialer := fixedNameDialer{ctx: ctx, address: address, attempts: &testwait.Stream[string]{}}
+	reconnectPhase := &atomic.Bool{}
+	dialer := fixedNameDialer{ctx: ctx, address: address, reconnectPhase: reconnectPhase, attempts: &testwait.Stream[websocketDialAttempt]{}}
+	var retryErrors struct {
+		sync.Mutex
+		errors []error
+	}
+	recordRetryError := func(err error) {
+		retryErrors.Lock()
+		retryErrors.errors = append(retryErrors.errors, err)
+		retryErrors.Unlock()
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			retryErrors.Lock()
+			errors := retryErrors.errors
+			retryErrors.Unlock()
+			t.Logf("WSS asynchronous retry errors: %v", errors)
+		}
+	})
 	reconnected := make(chan struct{})
 	reconnect := sync.OnceFunc(func() { close(reconnected) })
 	conn, err := natsgo.Connect("wss://nats.internal.example:443/", natsgo.Secure(tlsConfig),
@@ -586,19 +610,27 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 			p, err := cipherclient.ConnectionProof(key, token, string(nonce))
 			return []byte(p), err
 		}), natsgo.Token(token), natsgo.ReconnectWait(50*time.Millisecond), natsgo.MaxReconnects(-1),
+		natsgo.IgnoreAuthErrorAbort(), natsgo.RetryOnFailedConnect(true),
+		natsgo.ReconnectErrHandler(func(_ *natsgo.Conn, err error) { recordRetryError(err) }),
+		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { recordRetryError(err) }),
 		natsgo.ReconnectHandler(func(*natsgo.Conn) { reconnect() }))
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cancel()
 		conn.Close()
 	})
+	testwait.Until(t, "the WSS client's initial connected state", func() (string, bool) {
+		status := conn.Status()
+		return fmt.Sprintf("status=%s, error=%v", status, conn.LastError()), status == natsgo.CONNECTED
+	})
 	require.Equal(t, first.ID(), conn.ConnectedServerId())
-	require.Equal(t, "nats.internal.example:443", testwait.Next(t, "the initial WSS dial destination", dialer.attempts, func(string) bool { return true }))
+	require.Equal(t, "nats.internal.example:443", testwait.Next(t, "the initial WSS dial destination", dialer.attempts, func(websocketDialAttempt) bool { return true }).address)
+	reconnectPhase.Store(true)
 	target.Store(secondURL.Host)
 	first.Shutdown()
 	first.WaitForShutdown()
 	testwait.Receive(t, "the WSS client to reconnect after the first backend stopped", reconnected)
 	require.Equal(t, second.ID(), conn.ConnectedServerId())
-	require.Equal(t, "nats.internal.example:443", testwait.Next(t, "the WSS reconnect dial destination", dialer.attempts, func(string) bool { return true }))
+	require.Equal(t, "nats.internal.example:443", testwait.Next(t, "the WSS reconnect dial destination", dialer.attempts, func(attempt websocketDialAttempt) bool { return attempt.reconnect }).address)
 	require.NoError(t, conn.FlushTimeout(testwait.UntilGiveUp(t)))
 }
