@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -702,15 +703,9 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 	}
 }
 
-// joinedWayBack runs the ways back of the two migrations whose rows this fixture holds, on the store
-// the boot just upgraded, and then migrates it forward again. It is the rollback of these two
-// migrations, not a return to legion-v34.1.0: the store also carries 20261224034600, 20261224053600
-// and 20261224055525, whose ways back it does not run, and none of the three touches the tables it
-// reads.
 func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key string, queuedBeforeBoot map[string]string) {
 	t.Helper()
 	pool := st.Pool()
-	simple := pgx.QueryExecModeSimpleProtocol
 	kept := func() []string {
 		t.Helper()
 		return textRows(t, pool, `select concat_ws(' ', (select count(*) from task_branch_rows_removed where issue = $1),
@@ -720,39 +715,128 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 	if got := kept(); !slices.Equal(got, []string{"1 1 0"}) {
 		t.Fatalf("after the boot the kept branch rows, the kept writer rows and the queued ones of %s = %q, want \"1 1 0\"", key, got)
 	}
+	archives := func() []string {
+		t.Helper()
+		return textRows(t, pool, `select whole from (
+			select id, to_jsonb(o)::text as whole from daemon_task_writes_removed o where issue = $1
+			union all select id, to_jsonb(o)::text from task_branch_rows_removed o where issue = $1) saved order by id`, key)
+	}
+	saved := archives()
+	if want := slices.Sorted(maps.Values(queuedBeforeBoot)); !slices.Equal(slices.Sorted(slices.Values(saved)), want) {
+		t.Fatalf("the archives hold %q, want the whole rows queued before the boot, %q", saved, want)
+	}
+	const fences = `select concat_ws('|', c.relname, t.tgname, t.tgtype::int, p.proname,
+		t.tgnargs, encode(t.tgargs, 'hex'), t.tgenabled)
+		from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_proc p on p.oid = t.tgfoid
+		where not t.tgisinternal and c.relnamespace = current_schema()::regnamespace
+		and c.relname in ('daemon_task_writes_removed', 'task_branch_rows_removed') order by c.relname, t.tgname`
+	wantFences := []string{
+		"daemon_task_writes_removed|daemon_task_writes_removed_tree_fence|29|legion_tree_fence|1|6578636c757369766500|O",
+		"daemon_task_writes_removed|daemon_task_writes_removed_truncate_fence|34|legion_tree_fence|0||O",
+		"task_branch_rows_removed|task_branch_rows_removed_tree_fence|29|legion_tree_fence|1|6578636c757369766500|O",
+		"task_branch_rows_removed|task_branch_rows_removed_truncate_fence|34|legion_tree_fence|0||O",
+	}
+	if got := textRows(t, pool, fences); !slices.Equal(got, wantFences) {
+		t.Fatalf("after the boot the archive fences = %q, want %q", got, wantFences)
+	}
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	forward := []migrations.Migration{}
-	for _, suffix := range []string{"_daemon_task_writes_removed.up.sql", "_task_preparation_removed.up.sql"} {
+	selected := map[string]migrations.Migration{}
+	for _, suffix := range []string{"_daemon_task_writes_removed.up.sql", "_task_preparation_removed.up.sql", "_removed_task_rows_fences.up.sql"} {
 		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) })
 		if at < 0 {
 			t.Fatalf("no embedded migration ends %s", suffix)
 		}
-		forward = append(forward, all[at])
+		selected[suffix] = all[at]
 	}
-	for _, suffix := range []string{"_task_preparation_removed.up.sql", "_daemon_task_writes_removed.up.sql"} {
-		block := wayBackOf(t, suffix)
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, block, simple)
-			return err
-		}); err != nil {
-			t.Fatalf("run the way back of the migration ending %s: %v", suffix, err)
+	oldest := selected["_daemon_task_writes_removed.up.sql"].Version
+	fenceVersion := selected["_removed_task_rows_fences.up.sql"].Version
+	order := textRows(t, pool, `select version::text from schema_version where version >= $1::bigint
+		order by applied_at desc, version desc`, oldest)
+	preparationVersion := selected["_task_preparation_removed.up.sql"].Version
+	fenceIndex := slices.Index(order, strconv.Itoa(fenceVersion))
+	preparationIndex := slices.Index(order, strconv.Itoa(preparationVersion))
+	writesIndex := slices.Index(order, strconv.Itoa(oldest))
+	if fenceIndex < 0 || preparationIndex < 0 || writesIndex < 0 || fenceIndex > preparationIndex || preparationIndex > writesIndex {
+		t.Fatalf("recorded rollback chain = %q, want the archive fence before preparation removal before task-write removal", order)
+	}
+	beforeVersions := textRows(t, pool, `select version::text from schema_version order by version`)
+	byVersion := map[int]migrations.Migration{}
+	for _, migration := range all {
+		byVersion[migration.Version] = migration
+	}
+	conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("open the rollback connection: %v", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	fenceRemoved := false
+	for _, text := range order {
+		version, err := strconv.Atoi(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		migration, found := byVersion[version]
+		if !found {
+			t.Fatalf("recorded version %d has no embedded migration", version)
+		}
+		if version == preparationVersion || version == oldest {
+			if !fenceRemoved {
+				t.Fatal("an archive owner would run its way back before the archive fence")
+			}
+			if got := textRows(t, pool, `select count(*)::text from information_schema.columns
+				where table_schema = current_schema() and table_name = 'outbox' and column_name = 'write_mark'`); !slices.Equal(got, []string{"1"}) {
+				t.Fatalf("before restoring archived rows outbox.write_mark = %q, want its column restored by the newer way back", got)
+			}
+		}
+		block, err := migrations.WayBack(version)
+		if errors.Is(err, migrations.ErrNoWayBack) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read the way back of %s: %v", migration.Name, err)
+		}
+		if _, err := conn.Exec(ctx, strings.ReplaceAll(block, "<PROJECT>", strings.Split(key, "-")[0])); err != nil {
+			t.Fatalf("run the newest-first way back of %s: %v", migration.Name, err)
+		}
+		if version == fenceVersion {
+			fenceRemoved = true
+			if got := archives(); !slices.Equal(got, saved) {
+				t.Fatalf("the archive fence's way back changed %q, want the whole saved rows %q", got, saved)
+			}
+			if got := textRows(t, pool, fences); len(got) != 0 {
+				t.Fatalf("the archive fence's way back left %q, want no archive trigger", got)
+			}
 		}
 	}
 	for id, whole := range queuedBeforeBoot {
-		if got := textRows(t, pool, `select o::text from outbox o where id = $1::bigint`, id); !slices.Equal(got, []string{whole}) {
+		if got := textRows(t, pool, `select to_jsonb(o)::text from outbox o where id = $1::bigint`, id); !slices.Equal(got, []string{whole}) {
 			t.Fatalf("the way back restored the queued row %s as %q, want the row the fixture queued, %q", id, got, whole)
 		}
 	}
-	for _, migration := range forward {
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, migration.SQL, simple)
-			return err
-		}); err != nil {
-			t.Fatalf("migrate %s forward again: %v", migration.Name, err)
+	afterVersions := textRows(t, pool, `select version::text from schema_version order by version`)
+	for _, migration := range selected {
+		if slices.Contains(afterVersions, strconv.Itoa(migration.Version)) {
+			t.Fatalf("the way back left selected migration %s recorded", migration.Name)
 		}
+	}
+	wantApplied := len(beforeVersions) - len(afterVersions)
+	if applied, err := st.Migrate(ctx); err != nil || applied != wantApplied {
+		t.Fatalf("the real roll forward applied %d migrations, error %v; want the %d removed versions", applied, err, wantApplied)
+	}
+	if applied, err := st.Migrate(ctx); err != nil || applied != 0 {
+		t.Fatalf("the second roll forward applied %d migrations, error %v; want zero", applied, err)
+	}
+	if got := textRows(t, pool, `select version::text from schema_version order by version`); !slices.Equal(got, beforeVersions) {
+		t.Fatalf("the roll forward recorded %q, want the original versions %q", got, beforeVersions)
+	}
+	if got := archives(); !slices.Equal(got, saved) {
+		t.Fatalf("the roll forward kept %q, want the whole saved rows %q", got, saved)
+	}
+	if got := textRows(t, pool, fences); !slices.Equal(got, wantFences) {
+		t.Fatalf("the roll forward restored archive fences %q, want %q", got, wantFences)
 	}
 	if got := kept(); !slices.Equal(got, []string{"1 1 0"}) {
 		t.Fatalf("after the way back and the second forward run the kept branch rows, the kept writer rows and the queued ones of %s = %q, want \"1 1 0\"", key, got)
@@ -898,7 +982,34 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}); err != nil {
 		t.Fatalf("seed task d of %s waiting for its join as legion-v34.1.0 left it: %v", key, err)
 	}
-	seedWorkflowTreeIn(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	legacyPlanRows := func() []string {
+		t.Helper()
+		return textRows(t, pool, `select kind || ':' || whole from (
+			select 'version' as kind, to_jsonb(p)::text as whole from issue_plans p where issue = $1
+			union all select 'task', to_jsonb(p)::text from plan_tasks p where issue = $1
+			union all select 'step', to_jsonb(p)::text from plan_steps p where issue = $1) planned order by kind, whole`, key)
+	}
+	beforeTree := legacyPlanRows()
+	wantPlanRows := 6
+	if c.chain {
+		wantPlanRows = 7
+	}
+	if len(beforeTree) != wantPlanRows {
+		t.Fatalf("the historical plan holds %d rows, want %d version, task and step rows", len(beforeTree), wantPlanRows)
+	}
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		issue := startedAgainIssue(cfg, key, key, phase.Reviewing)
+		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Reviewing}); err != nil {
+			return err
+		}
+		if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()}); err != nil {
+			return err
+		}
+		return openTreeTx(ctx, tx, cfg.Project, key)
+	})
+	if got := legacyPlanRows(); !slices.Equal(got, beforeTree) {
+		t.Fatalf("seeding the historical tree changed the plan rows to %q, want %q", got, beforeTree)
+	}
 	if got := textRows(t, pool, `select version || ' ' || source from issue_plans where issue = $1 order by version`, key); !slices.Equal(got, []string{"1 owner"}) {
 		t.Fatalf("the plan versions of %s = %q, want only the architect's version 1", key, got)
 	}
@@ -915,13 +1026,13 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}
 	if github != nil {
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			stored, err := records.Plan(ctx, tx, key, 1)
-			if err != nil {
+			if _, err := tx.Exec(ctx, `insert into plan_branches (issue, generation, branch, one_task)
+				values ($1, 1, $2, false)`, key, taskBranch); err != nil {
 				return err
 			}
-			d, _ := stored.TaskOf("d")
-			branch, err := records.AssignTaskBranch(ctx, tx, d.ID)
-			if err != nil {
+			var branch string
+			if err := tx.QueryRow(ctx, `update plan_tasks set branch = $2
+				where issue = $1 and generation = 1 and task = 'd' returning branch`, key, taskBranch).Scan(&branch); err != nil {
 				return err
 			}
 			if branch != taskBranch {
@@ -946,9 +1057,16 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		}
 	}
 	recordOutboxWrites(t, pool)
+	var seededVersions []string
+	for _, migration := range all[:cut+1] {
+		seededVersions = append(seededVersions, strconv.Itoa(migration.Version))
+	}
+	if got := textRows(t, pool, `select version::text from schema_version order by version`); !slices.Equal(got, seededVersions) {
+		t.Fatalf("before the first boot the historical store records %q, want only legion-v34.1.0's migrations %q", got, seededVersions)
+	}
 	queuedBeforeBoot := map[string]string{}
 	if c.rollback {
-		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, o::text) from outbox o where issue = $1 order by id`, key) {
+		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, to_jsonb(o)::text) from outbox o where issue = $1 order by id`, key) {
 			id, whole, _ := strings.Cut(row, " ")
 			queuedBeforeBoot[id] = whole
 		}
