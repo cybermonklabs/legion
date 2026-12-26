@@ -11,20 +11,20 @@ import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
-from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
 
-from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT
+from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import (ItemReads, SetArtifacts, read_seeded_items, read_versioned_set, reference_tree,
                               require_issue, write_artifact)
 from quality_gate import RUN_LABEL as _RUN_LABEL
 from quality_gate import compare as compare_gate
 from quality_gate import (
-    aimed_classes, build_record, case_wordings, check_step_name, gate_history, leave_out_queries, print_aims,
-    print_comparison, print_leave_out, save_record, start_check,
+    DEFAULT_LEAVE_OUT_CASES, aimed_classes, build_record, cases_references, check_step_name, gate_history,
+    gate_scoring_set, print_aims, print_comparison, print_leave_out, resolve_leave_out, save_record,
+    select_run_queries, start_check,
 )
 from quality_judge import (
     JudgingResult, JudgingSetup, KeptJudgments, add_judge_arguments, check_judging, grade_runs, is_set_judge,
@@ -622,73 +622,10 @@ def _upload_gate_runs(args, whole, steps, whole_paths, step_paths):
             write_artifact(args.set_issue, name, path, quiet=True)
 
 
-_CASES_REFERENCE = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+)/([^/@\s]+)@([1-9][0-9]*)")
-_DEFAULT_LEAVE_OUT_CASES = "INFRA-8556/ruling-search-cases.json@1"
-_RULING_CASE_WORDINGS = 104
-
-
-def _cases_references(values):
-    """Parse each --leave-out-cases value before anything is read."""
-    references = []
-    for row, value in enumerate(values, 1):
-        match = _CASES_REFERENCE.fullmatch(value)
-        if not match:
-            problem = "expected ISSUE/FILE@VERSION"
-            raise with_diagnostics(ScoreRefused(f"--leave-out-cases: {problem}, got {value!r}"),
-                                   Diagnostic("--leave-out-cases", problem, row=row))
-        references.append((value, match[1], match[2], int(match[3])))
-    return references
-
-
-@contextmanager
-def _source_read(source, problem, *, blind_gate):
-    """Name a broken source without repeating its rows in blind gate diagnostics."""
-    try:
-        yield
-    except (SetRefused, DispatchRefused, DispatchUnanswered) as error:
-        if not blind_gate:
-            raise
-        status = getattr(error, "status", None)
-        if type(status) is int and 100 <= status <= 599:
-            raise with_diagnostics(SetRefused(f"{source}: {problem} (HTTP {status})"),
-                                   Diagnostic(source, problem, http_status=status)) from None
-        reason = "missing or invalid" if isinstance(error, SetRefused) else "no response"
-        raise with_diagnostics(SetRefused(f"{source}: {problem} ({reason})"),
-                               Diagnostic(source, f"{problem} ({reason})")) from None
-
-
-def _leave_out(versions, artifacts, client, references, *, defaults, blind_gate):
-    """Read each (label, [(id, text), ...]) that a measurement scored, for leave_out_queries."""
-    sources = []
-    for version in versions:
-        label = f"set-v{version}.jsonl.gz" if blind_gate else f"{artifacts.issue}/set-v{version}.jsonl.gz"
-        with _source_read(label, "required frozen set", blind_gate=blind_gate):
-            prior = artifacts.read(version)
-        if defaults and not prior.meta.get("frozen_at"):
-            raise with_diagnostics(SetRefused(f"{label}: expected a frozen set"),
-                                   Diagnostic(label, "expected a frozen set"))
-        display = message("set version {}", version) if blind_gate else f"set version {version}"
-        sources.append((display, [(query.id, query.text) for query in prior.queries]))
-    for number, (label, issue, name, version) in enumerate(references, 1):
-        source = f"leave-out cases file {number}" if blind_gate and label != _DEFAULT_LEAVE_OUT_CASES else label
-        with _source_read(source, "required cases file", blind_gate=blind_gate):
-            cases = SetArtifacts(issue, client=client)
-            if name not in cases.files:
-                raise SetRefused(f"{issue}: no {name} file")
-            data = cases.read_file(cases.files[name], version)
-        expected = _RULING_CASE_WORDINGS if blind_gate and label == _DEFAULT_LEAVE_OUT_CASES else None
-        if blind_gate:
-            source_label = (phrase("INFRA-8556/ruling-search-cases.json@1") if label == _DEFAULT_LEAVE_OUT_CASES
-                            else message("leave-out {}", position("cases file", number)))
-        else:
-            source_label = source
-        sources.append((source_label, case_wordings(data, source, expected_wordings=expected)))
-    return sources
-
 def _gate_options(args):
     """Preserve validation order and look up the split policy for unsafe option errors."""
     try:
-        return _cases_references(args.leave_out_cases), _gate_groups(args)
+        return cases_references(args.leave_out_cases), _gate_groups(args)
     except (RunRefused, ScoreRefused) as error:
         if getattr(error, "safe_diagnostics", ()):
             args.blind_gate = True
@@ -712,16 +649,8 @@ def _gate(args):
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     query_set, artifacts = _scoring_set(args, client)
     blind_gate = args.blind_gate
-    versions = args.leave_out_set_version
-    if query_set.version in versions:
-        raise ScoreRefused(f"--leave-out-set-version {query_set.version}: that is the set version the gate scores, "
-                           "so it would leave out every query")
-    defaults = blind_gate and not (versions or references)
-    if defaults:
-        versions = (2,)
-        references = _cases_references([_DEFAULT_LEAVE_OUT_CASES])
-    sources = _leave_out(versions, artifacts, client, references, defaults=defaults, blind_gate=blind_gate)
-    left_out, leave_out_numbers = leave_out_queries(query_set, sources)
+    left_out, leave_out_numbers = resolve_leave_out(query_set, artifacts, args.leave_out_set_version, references)
+    scoring_set = gate_scoring_set(query_set, left_out)
     if blind_gate:
         token(args.issue.upper(), "change issue", "issue")
         if args.dry_run:
@@ -735,7 +664,6 @@ def _gate(args):
                   and is_set_judge(args.set_issue, meta, model, None)
                   and args.judge_prompt in (None, set_prompt) and set_prompt not in artifacts.documents)
     grading_artifacts = None if promptless else artifacts
-    judging = _judging_for(args, query_set, artifacts, promptless=promptless)
     require_issue(client, args.issue)
     if args.dry_run:
         require_issue(client, args.record_issue)
@@ -744,7 +672,7 @@ def _gate(args):
     first, count = gate_history(change_artifacts)
     first = first or named
     aimed = named if args.dry_run else first
-    runs, groups = {}, []
+    runs, scoring_runs, groups = {}, {}, []
 
     def read_pair(mode, pair, label):
         group, sides = {}, {}
@@ -756,19 +684,28 @@ def _gate(args):
                     raise RunRefused(f"{label} {side}: set version {run.header['set_version']} "
                                      f"does not match frozen version {query_set.version}")
                 runs[key] = run
-            group[key] = runs[key]
+                scoring_runs[key] = select_run_queries(scoring_set, run)
+            group[key] = scoring_runs[key]
             sides[side] = runs[key]
         groups.append(group)
         return sides
 
     whole = {mode: read_pair(mode, pair, "whole change") for mode, pair in whole_paths.items()}
+    if blind_gate:
+        for mode, pair in whole.items():
+            saved_commit = pair["change"].header.get("commit")
+            if not isinstance(saved_commit, str) or saved_commit.lower() != args.commit.lower():
+                source = f"whole change {mode}"
+                reason = "saved change commit must match --commit"
+                raise with_diagnostics(RunRefused(reason), Diagnostic(source, reason))
     steps = {name: {mode: read_pair(mode, pair, f"step {index if blind_gate else name}")
                     for mode, pair in modes.items()}
              for index, (name, modes) in enumerate(step_paths.items(), 1)}
     named_runs = {f"{mode} run {path}": run for (mode, path), run in runs.items()}
     validate_run_queries(query_set, named_runs, blind_gate=blind_gate)
-    inputs = _scoring_inputs(args, query_set, grading_artifacts, client, judging)
-    scoring = _prepare_scoring(args, query_set, inputs, named_runs, groups)
+    judging = _judging_for(args, scoring_set, artifacts, promptless=promptless)
+    inputs = _scoring_inputs(args, scoring_set, grading_artifacts, client, judging)
+    scoring = _prepare_scoring(args, scoring_set, inputs, scoring_runs, groups)
     judged = scoring.judged
 
     missing = set()
@@ -788,11 +725,11 @@ def _gate(args):
     if missing:
         raise UngradedItems(missing, held_out_ids={query.id for query in query_set.queries if query.held_out})
     record = build_record(dry_run=args.dry_run, commit=args.commit, named=named, first=first, count=count,
-                          query_set=query_set, judged=judged, seed=args.seed, modes=modes, steps=step_numbers,
+                          query_set=scoring_set, judged=judged, seed=args.seed, modes=modes, steps=step_numbers,
                           leave_out=leave_out_numbers)
     _upload_gate_runs(args, whole, steps, whole_paths, step_paths)
     save_record(target, record, protected=blind_gate)
-    scoring.print_judging(query_set, args.seed)
+    scoring.print_judging(scoring_set, args.seed)
     print_aims(first, record["gate_runs"])
     if named != first:
         names = join(choice(name, CLASSES) for name in named) if named else phrase("none")
@@ -917,7 +854,7 @@ def main(argv=None):
                            "with neither leave-out flag, set version 2 is required")
     gate.add_argument("--leave-out-cases", action="append", default=[], metavar="ISSUE/FILE@VERSION",
                       help="leave out each scored wording of this cases file. From set version 3, with neither "
-                           f"leave-out flag, {_DEFAULT_LEAVE_OUT_CASES} is required")
+                           f"leave-out flag, {DEFAULT_LEAVE_OUT_CASES} is required")
     add_judge_arguments(gate)
 
     check = commands.add_parser("gate-check", private_errors=True, help="read the kept classes and count without scoring")

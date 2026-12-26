@@ -23,7 +23,7 @@ from quality_judge import Judge, JudgePrompt, model_family
 from quality_run import read_saved_run, write_saved_run
 from quality_score_test import STAMP, answer, request
 from quality_set import REFERENCE_SET_ISSUE, read_set
-from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person
+from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person, sourced
 
 SET_MODEL = "claude-opus-5-5"
 OTHER_MODEL = "openai/gpt-6.2-sol"
@@ -781,6 +781,28 @@ class JudgeTest(unittest.TestCase):
         self.assertIn("2 judge calls; 0 unjudged pairs", out)
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(self.calls[0], self.calls[1])
+
+
+class JudgmentReportTest(unittest.TestCase):
+    def test_v3_report_attributes_each_tuning_failure_to_its_judge(self):
+        query_set = read_set(data(sourced(agent("A003")), sourced(person("P003")), meta=header(3)), ISSUE)
+        models = (SET_MODEL, "kimi-k3.1-pro")
+        refused = {(model, "A003", ITEM): "synthetic private refusal" for model in models}
+        refused[SET_MODEL, "P003", ITEM] = "synthetic held-out reason"
+        unjudged = {(model, "A003", EXTRA_A): "synthetic private unjudged reason" for model in models}
+        result = quality_judge.JudgingResult(f"{SET_MODEL}@6288ad93f06f", {}, 0, unjudged, refused,
+                                             models[-1], quality_judge.kappa_text({}, {}))
+        with redirect_stdout(output := io.StringIO()):
+            result.report(query_set)
+        report = output.getvalue()
+        self.assertIn("refused pairs, tuning: 2", report)
+        self.assertIn("refused pairs, held-out: 1", report)
+        self.assertIn("unjudged pairs, tuning: 2", report)
+        self.assertCountEqual([line.strip() for line in report.splitlines() if "tuning pair " in line], [
+            f"refused tuning pair A003|{ITEM} ({model})" for model in models
+        ] + [f"unjudged tuning pair A003|{EXTRA_A} ({model})" for model in models])
+        self.assertNotIn("P003", report)
+        self.assertNotIn("synthetic", report)
 
 
 class KeptJudgmentsTest(unittest.TestCase):

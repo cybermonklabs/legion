@@ -177,23 +177,29 @@ class LeaveOutGateTest(unittest.TestCase):
 
         self.enterContext(patch("quality_gate.write_artifact", side_effect=write_artifact))
         self.enterContext(patch("score_set.write_artifact", side_effect=write_artifact))
+        self.enterContext(patch("quality_judge.write_artifact", side_effect=write_artifact))
         self.saved_runs(2)
 
-    def saved_runs(self, version):
+    def saved_runs(self, version, *, commit=COMMIT):
         self.run_options = []
         self.paths = {}
         for mode, suffix in zip(MODES, ("full", "keywords"), strict=True):
             for side in ("main", "change"):
                 path = self.root / f"{side}-{suffix}.jsonl.gz"
-                write_saved_run(path, {"label": f"{side}-{suffix}", "mode": mode, "set_version": version},
-                                [answer(qid, ITEM) for qid in self.ids])
+                self.write_run(path, mode, version, side, [answer(qid, ITEM) for qid in self.ids], commit=commit)
                 self.paths[side, mode] = path
                 self.run_options.extend((f"--{side}-{suffix}", str(path)))
 
-    def gate(self, *extras, status=0, commit=COMMIT):
+    def write_run(self, path, mode, version, side, lines, *, commit=COMMIT):
+        write_saved_run(path, {"label": f"{side}-{mode}", "mode": mode, "set_version": version,
+                               "commit": commit if side == "change" else "c" * 40}, lines)
+
+    def gate(self, *extras, status=0, commit=COMMIT, no_judge=True):
         args = ["gate", "--issue", CHANGE, "--commit", commit, "--set-issue", ISSUE,
                 "--cache", str(self.root / "cache"), "--model-under-test", "none",
-                "--no-judge", "--aim", "short", *self.run_options, *extras]
+                "--aim", "short", *self.run_options, *extras]
+        if no_judge:
+            args.append("--no-judge")
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             result = main(args)
@@ -265,6 +271,56 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertEqual(err, "")
         self.assert_default_sources(out, excluded)
 
+    def test_v3_gate_skips_missing_grades_and_metrics_for_excluded_queries(self):
+        by_id, by_wording = self.version_three()
+        extra = "issue:ACME-900"
+        path = self.paths["change", "full"]
+        self.write_run(path, "full", 3, "change", [
+            answer(qid, ITEM, extra, requests=[request() | {"degraded": "meaning_timeout"}])
+            if qid in (by_id, by_wording, self.tuning[0]) else answer(qid, ITEM) for qid in self.ids
+        ])
+        out, err = self.gate()
+        self.assertEqual(err, "")
+        self.assert_default_sources(out, (by_id, by_wording))
+        numbers = json.loads(self.records[CHANGE, GATE_RECORD][-1])["numbers"]["modes"]["full"]
+        self.assertEqual(numbers["degraded"], {"main": 0, "change": 0})
+        self.assertEqual(numbers["agreement"]["change"], {"opened": [99, 99], "named": [1, 1]})
+        [payload] = self.records[ISSUE, f"answers-gate-{CHANGE.lower()}-change-full.jsonl.gz"]
+        _, *answers = map(json.loads, gzip.decompress(payload).splitlines())
+        [excluded] = [row for row in answers if row["id"] == by_id]
+        self.assertEqual(excluded["results"], answer(by_id, ITEM, extra)["results"])
+
+    def test_v3_gate_sends_only_retained_candidates_to_the_judges(self):
+        excluded, _ = self.version_three()
+        kept = self.tuning[-1]
+        index = f"/api/v1/issues/{ISSUE}/artifacts"
+        self.client.routes[index].extend([
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
+            {"kind": "file", "slug": "judge2-sample-v3-jsonl", "name": "judge2-sample-v3.jsonl",
+             "versions": [{"number": 1}]},
+        ])
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        self.client.routes[f"{index}/judge2-sample-v3-jsonl/versions/1"] = b"".join(
+            json.dumps({"pair": f"{qid}|{ITEM}", "model": OTHER_MODEL, "score": 3}).encode() + b"\n"
+            for qid in (excluded, kept))
+        extra = {excluded: "issue:ACME-900", kept: "issue:ACME-901"}
+        for qid, key in extra.items():
+            self.client.routes[f"/api/v1/issues/{key.split(':', 1)[1]}"] = {
+                "status": "todo", "title": f"Synthetic item {qid}"}
+        self.write_run(self.paths["change", "full"], "full", 3, "change", [
+            answer(qid, ITEM, extra[qid]) if qid in extra else answer(qid, ITEM) for qid in self.ids
+        ])
+        gateway_token = self.root / "gateway-token"
+        gateway_token.write_text("fixture-token", encoding="utf-8")
+        with patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade:
+            out, err = self.gate("--gateway-url", "http://127.0.0.1:1",
+                                 "--gateway-token-file", str(gateway_token), no_judge=False)
+        self.assertEqual(err, "")
+        self.assertEqual(grade.call_count, 1, "only the retained novel item should reach the fake gateway")
+        self.assertIn("ACME-901", grade.call_args.args[1])
+        self.assertIn("over 1 pairs", out)
+        self.assertNotIn("/api/v1/issues/ACME-900", self.client.reads)
+
     def test_v3_gate_refuses_when_exclusions_remove_the_only_held_out_person(self):
         self.version_three()
         self.client.routes[RULING_FILE] = json.dumps(pinned_cases("where is my parcel?")).encode()
@@ -278,8 +334,8 @@ class LeaveOutGateTest(unittest.TestCase):
         qid = self.held[-1]
         for side in ("main", "change"):
             no_hit = answer(qid) if side == "main" else answer(qid, requests=[request(status=503)])
-            write_saved_run(self.paths[side, "full"], {"mode": "full", "set_version": 3},
-                            [no_hit if value == qid else answer(value, ITEM) for value in self.ids])
+            self.write_run(self.paths[side, "full"], "full", 3, side,
+                           [no_hit if value == qid else answer(value, ITEM) for value in self.ids])
         out, err = self.gate(status=1)
         self.assertEqual(err, "")
         record = json.loads(self.records[CHANGE, GATE_RECORD][-1])
@@ -297,8 +353,8 @@ class LeaveOutGateTest(unittest.TestCase):
         self.version_three()
         qid = self.held[-1]
         for mode in MODES:
-            write_saved_run(self.paths["main", mode], {"mode": mode, "set_version": 3},
-                            [answer(value) if value == qid else answer(value, ITEM) for value in self.ids])
+            self.write_run(self.paths["main", mode], mode, 3, "main",
+                           [answer(value) if value == qid else answer(value, ITEM) for value in self.ids])
         out, err = self.gate()
         self.assertEqual(err, "")
         record = json.loads(self.records[CHANGE, GATE_RECORD][-1])
@@ -460,6 +516,23 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertEqual(self.records, {})
         self.assert_hidden([hidden], out, err)
 
+    def test_v3_gate_refuses_missing_or_mismatched_change_commit_in_either_mode(self):
+        self.version_three()
+        for mode in MODES:
+            path = self.paths["change", mode]
+            for saved_commit in (None, CHANGED_COMMIT):
+                with self.subTest(mode=mode, saved_commit=saved_commit):
+                    meta = {"mode": mode, "set_version": 3}
+                    if saved_commit is not None:
+                        meta["commit"] = saved_commit
+                    write_saved_run(path, meta, [answer(qid, ITEM) for qid in self.ids])
+                    out, err = self.gate(status=1)
+                    self.assertIn(f"whole change {mode}", err)
+                    self.assertIn("--commit", err)
+                    self.assert_hidden([CHANGED_COMMIT, str(path)], out, err)
+                    self.assertEqual(self.records, {})
+            self.write_run(path, mode, 3, "change", [answer(qid, ITEM) for qid in self.ids])
+
     def test_v3_gate_rejects_unknown_second_judge_argument_and_sample(self):
         self.version_three()
         prefix = f"/api/v1/issues/{ISSUE}/artifacts"
@@ -503,7 +576,7 @@ class LeaveOutGateTest(unittest.TestCase):
                       if not held_out(value := f"synthetic private query ID {index}"))
         self.tuning[-1] = self.ids[-1] = hidden
         self.version_three()
-        write_saved_run(self.paths["change", "full"], {"mode": "full", "set_version": 3}, [
+        self.write_run(self.paths["change", "full"], "full", 3, "change", [
             answer(qid, requests=[request(status=503)]) if qid == hidden else answer(qid, ITEM)
             for qid in self.ids
         ])
@@ -522,6 +595,7 @@ class LeaveOutGateTest(unittest.TestCase):
 
     def test_v3_gate_keeps_successful_caller_labels_out_of_reports_and_artifacts(self):
         self.version_three()
+        self.saved_runs(3, commit=CHANGED_COMMIT)
         hidden_case, hidden_step = "synthetic-cases-label", "synthetic-step-label"
         self.client.routes[RULING_INDEX].append(
             {"kind": "file", "slug": "custom-cases-json", "name": f"{hidden_case}.json",
@@ -712,7 +786,7 @@ class LeaveOutGateTest(unittest.TestCase):
         held = person("P003")
         extra = "issue:ACME-900"
         path = self.paths["main", "full"]
-        write_saved_run(path, {"mode": "full", "set_version": 3}, [
+        self.write_run(path, "full", 3, "main", [
             answer(qid, ITEM, extra) if qid == tuning else answer(qid, ITEM) for qid in self.ids])
         judgments = self.root / "judgments.jsonl"
         row = {"query": tuning, "item": extra, "grade": None, category: f"{held['id']} {held['text']}",
@@ -722,7 +796,7 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertEqual(err, "")
         self.assertIn(f"0 judge calls; {unjudged} unjudged pairs; {refused} refused pairs", out)
         self.assertIn(f"{category} pairs, tuning: 1", out)
-        self.assertIn(f"{category} tuning pair {tuning}|{extra}", out)
+        self.assertIn(f"{category} tuning pair {tuning}|{extra} ({row['model']})", out)
         self.assertTrue(self.records)
         statistics = json.loads(self.records[CHANGE, GATE_RECORD][-1])["numbers"]["judge_stats"]
         self.assertEqual((statistics["calls"], statistics["unjudged"], statistics["refused"]), (0, unjudged, refused))

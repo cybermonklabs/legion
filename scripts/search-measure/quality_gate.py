@@ -6,16 +6,17 @@ import re
 import tempfile
 import unicodedata
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from dispatch_read import ReadOnlyDispatch, SEARCH_USER_AGENT
+from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import SetArtifacts, write_artifact
-from quality_output import PublicOutput, choice, commit as public_commit, fields, join, message, phrase, token
+from quality_output import PublicOutput, choice, commit as public_commit, fields, join, message, phrase, position, token
 from quality_run import MODES, RunRefused
 from quality_score import (Estimate, ScoreRefused, group_failure_counts, paired_differences, print_run_details,
                            public_failed_counts, query_half_summary, score_runs, tuning_ids_text)
-from quality_set import CLASSES, Diagnostic, diagnostic_id, select_half, with_diagnostics
+from quality_set import CLASSES, Diagnostic, SetRefused, diagnostic_id, select_half, with_diagnostics
 
 GATE_RECORD = "search-gate-record.json"
 DRY_RECORD = "search-gate-dry-run.json"
@@ -28,6 +29,9 @@ _SIDES = ("main", "change")
 _READINGS = ("failed_as_misses", "failed_left_out")
 _VERDICTS = ("pass", "fail")
 _PARTS = ("a", "b", "c")
+_CASES_REFERENCE = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+)/([^/@\s]+)@([1-9][0-9]*)")
+DEFAULT_LEAVE_OUT_CASES = "INFRA-8556/ruling-search-cases.json@1"
+_RULING_CASE_WORDINGS = 104
 
 
 def check_step_name(name):
@@ -112,13 +116,63 @@ def case_wordings(data, label, *, expected_wordings=None):
     return wordings
 
 
-def require_held_out_people(query_set, *, left_out=frozenset()):
-    """A v3 or later gate must score at least one held-out query from part b or c."""
-    if query_set.version >= 3 and not any(
-        query.held_out and query.part in ("b", "c") and query.id not in left_out for query in query_set.queries
-    ):
-        reason = f"set version {query_set.version} requires a held-out query from people to score"
-        raise with_diagnostics(ScoreRefused(reason), Diagnostic("gate", reason))
+def cases_references(values):
+    """Parse each --leave-out-cases value before anything is read."""
+    references = []
+    for row, value in enumerate(values, 1):
+        match = _CASES_REFERENCE.fullmatch(value)
+        if not match:
+            problem = "expected ISSUE/FILE@VERSION"
+            raise with_diagnostics(ScoreRefused(f"--leave-out-cases: {problem}, got {value!r}"),
+                                   Diagnostic("--leave-out-cases", problem, row=row))
+        references.append((value, match[1], match[2], int(match[3])))
+    return references
+
+
+@contextmanager
+def _source_read(source, problem, *, blind_gate):
+    """Name a broken source without repeating its rows in blind gate diagnostics."""
+    try:
+        yield
+    except (SetRefused, DispatchRefused, DispatchUnanswered) as error:
+        if not blind_gate:
+            raise
+        status = getattr(error, "status", None)
+        if type(status) is int and 100 <= status <= 599:
+            raise with_diagnostics(SetRefused(f"{source}: {problem} (HTTP {status})"),
+                                   Diagnostic(source, problem, http_status=status)) from None
+        reason = "missing or invalid" if isinstance(error, SetRefused) else "no response"
+        raise with_diagnostics(SetRefused(f"{source}: {problem} ({reason})"),
+                               Diagnostic(source, f"{problem} ({reason})")) from None
+
+
+def _leave_out(versions, artifacts, references, *, defaults, blind_gate):
+    """Read each (label, [(id, text), ...]) that a measurement scored, for leave_out_queries."""
+    sources = []
+    for version in versions:
+        label = f"set-v{version}.jsonl.gz" if blind_gate else f"{artifacts.issue}/set-v{version}.jsonl.gz"
+        with _source_read(label, "required frozen set", blind_gate=blind_gate):
+            prior = artifacts.read(version)
+        if defaults and not prior.meta.get("frozen_at"):
+            raise with_diagnostics(SetRefused(f"{label}: expected a frozen set"),
+                                   Diagnostic(label, "expected a frozen set"))
+        display = message("set version {}", version) if blind_gate else f"set version {version}"
+        sources.append((display, [(query.id, query.text) for query in prior.queries]))
+    for number, (label, issue, name, version) in enumerate(references, 1):
+        source = f"leave-out cases file {number}" if blind_gate and label != DEFAULT_LEAVE_OUT_CASES else label
+        with _source_read(source, "required cases file", blind_gate=blind_gate):
+            cases = SetArtifacts(issue, client=artifacts.client)
+            if name not in cases.files:
+                raise SetRefused(f"{issue}: no {name} file")
+            data = cases.read_file(cases.files[name], version)
+        expected = _RULING_CASE_WORDINGS if blind_gate and label == DEFAULT_LEAVE_OUT_CASES else None
+        if blind_gate:
+            source_label = (phrase("INFRA-8556/ruling-search-cases.json@1") if label == DEFAULT_LEAVE_OUT_CASES
+                            else message("leave-out {}", position("cases file", number)))
+        else:
+            source_label = source
+        sources.append((source_label, case_wordings(data, source, expected_wordings=expected)))
+    return sources
 
 
 def leave_out_queries(query_set, sources):
@@ -145,13 +199,44 @@ def leave_out_queries(query_set, sources):
     if sources and not scored:
         reason = f"the leave-out list leaves no held-out query of set version {query_set.version} to score"
         raise with_diagnostics(ScoreRefused(f"{reason}; nothing was written"), Diagnostic("gate", reason))
-    require_held_out_people(query_set, left_out=left_out)
+    if query_set.version >= 3 and not any(query.part in ("b", "c") for query in scored):
+        reason = f"set version {query_set.version} requires a held-out query from people to score"
+        raise with_diagnostics(ScoreRefused(reason), Diagnostic("gate", reason))
     scored_ids = sorted(query.id for query in scored)
     return left_out, {
         "sources": labels, "left_out": len(left_out),
         "scored": {"count": len(scored_ids), "by_part": dict(sorted(Counter(query.part for query in scored).items())),
                    "sha256": hashlib.sha256("\n".join(scored_ids).encode()).hexdigest()},
     }
+
+
+def resolve_leave_out(query_set, artifacts, versions=(), references=()):
+    """Read the gate's exclusion sources and check that the resulting set can be scored."""
+    if query_set.version in versions:
+        raise ScoreRefused(f"--leave-out-set-version {query_set.version}: that is the set version the gate scores, "
+                           "so it would leave out every query")
+    blind_gate = query_set.version >= 3
+    defaults = blind_gate and not (versions or references)
+    if defaults:
+        versions = (2,)
+        references = cases_references([DEFAULT_LEAVE_OUT_CASES])
+    sources = _leave_out(versions, artifacts, references, defaults=defaults, blind_gate=blind_gate)
+    return leave_out_queries(query_set, sources)
+
+
+def gate_scoring_set(query_set, left_out):
+    """Select v3 and later scoring rows without changing the frozen input or the saved rankings."""
+    if query_set.version < 3 or not left_out:
+        return query_set
+    return replace(query_set, queries=[query for query in query_set.queries if query.id not in left_out],
+                   excluded_query_ids=query_set.excluded_query_ids | left_out)
+
+
+def select_run_queries(query_set, run):
+    """Keep the full saved run separate from its scoring view."""
+    if not query_set.excluded_query_ids:
+        return run
+    return replace(run, lines=[line for line in run.lines if query_set.keeps_query(line["id"])])
 
 
 def gate_history(artifacts):
@@ -347,6 +432,10 @@ def compare(query_set, runs, judge_id, grades, aimed, *, left_out=frozenset(), *
     A query whose id is in left_out (leave_out_queries) counts nowhere: not in a paired
     difference, a class size, a failed-query count or a lost first hit.
     """
+    if query_set.version >= 3 and left_out:
+        query_set = gate_scoring_set(query_set, left_out)
+        runs = {label: select_run_queries(query_set, run) for label, run in runs.items()}
+        left_out = frozenset()
     sides = score_runs(query_set, runs, judge_id, grades, **options)
     main, change = sides["main"], sides["change"]
     kept = replace(query_set, queries=[query for query in query_set.queries if query.id not in left_out])

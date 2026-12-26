@@ -139,6 +139,7 @@ _DIAGNOSTIC_SOURCES = frozenset((
 ))
 _DIAGNOSTIC_SOURCE_SHAPE = re.compile(
     r"(?:whole change|step [1-9][0-9]*) (?:main|change)|build [1-9][0-9]* (?:full|keywords_only) search|"
+    r"whole change (?:full|keywords_only)|"
     r"leave-out cases file [1-9][0-9]*|set-v[1-9][0-9]*\.jsonl\.gz"
 )
 _DIAGNOSTIC_PROBLEMS = frozenset("""
@@ -208,6 +209,7 @@ required cases file
 required frozen set
 reserved step name
 results without a 200 answer
+saved change commit must match --commit
 specify --model-under-test at least once. Use --model-under-test none if testing no model.
 step name is not filename-safe
 supply a saved run for each required mode

@@ -557,14 +557,14 @@ class JudgingResult:
             tuning = {query.id for query in query_set.queries if not query.held_out}
             for category, rows in reasons.items():
                 label = choice(category, ("unjudged", "refused"), "judgment result")
-                pairs = [(qid, key) for _, qid, key in rows if qid in tuning]
+                pairs = [(qid, key, judge) for judge, qid, key in rows if qid in tuning]
                 if query_set.half == "all":
                     out.line(message("  {} pairs, held-out: {}", label, len(rows) - len(pairs)))
                 out.line(message("  {} pairs, tuning: {}", label, len(pairs)))
-                for qid, key in sorted(set(pairs)):
-                    out.line(message("  {} tuning pair {}|{}", label,
+                for qid, key, judge in sorted(pairs):
+                    out.line(message("  {} tuning pair {}|{} ({})", label,
                                      diagnostic_id(qid, blind_gate=True, query_ids=tuning),
-                                     diagnostic_item_key(key)))
+                                     diagnostic_item_key(key), public_model(judge)))
             out.line(message("second judge {}: {}", public_model(self.second_model, "--second-judge"), self.agreement))
             return
         print(f"Judge {self.judge_id}: {self.calls} judge calls; "
@@ -604,11 +604,11 @@ def prepare_judgments(setup, extra):
 
 
 def _selected_pairs(query_set, pairs):
-    """Leave a half selection's other queries out of a working map of (query, item) pairs.
+    """Keep only the selected queries in a working map of (query, item) pairs.
 
     Published judgments stay whole: _grade still writes back every row it read.
     """
-    if query_set is None or query_set.half == "all":
+    if query_set is None or (query_set.half == "all" and not query_set.excluded_query_ids):
         return pairs
     query_ids = {query.id for query in query_set.queries}
     return {pair: value for pair, value in pairs.items() if pair[0] in query_ids}

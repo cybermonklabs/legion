@@ -37,7 +37,7 @@ from copy_run_job import (FILE_PART, ITEM_KINDS, PUBLIC_STEPS, QUALITY_SETTINGS,
 from copy_token import DEFAULT_PERIOD
 from dispatch_read import SEARCH_QUALITY_VERSION, DispatchRefused, ReadOnlyDispatch
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, require_issue, write_artifact
-from quality_gate import aimed_classes, check_step_name, require_held_out_people, start_check
+from quality_gate import aimed_classes, check_step_name, gate_scoring_set, resolve_leave_out, start_check
 from quality_output import PublicOutput, choice, commit, fields, fingerprint, join, message, model
 from quality_output import phrase, position, token
 from quality_score import TOP, ScoreRefused
@@ -927,8 +927,10 @@ def select_set(spec, builds, main_commit, read_dispatch):
     try:
         models_under_test = quality_judge.parse_models_under_test(spec["models_under_test"])
         judges = {field: spec[field] for field in GATE_JUDGES if field in spec}
+        scoring_set = query_set
         if blind_gate:
-            require_held_out_people(query_set)
+            left_out, _ = resolve_leave_out(query_set, artifacts)
+            scoring_set = gate_scoring_set(query_set, left_out)
             # INFRA-5540 RE7 chooses a judge from another family than the declared reranker.
             has_claude = any(quality_judge.model_family(model) == "anthropic" for model in models_under_test)
             expected = (GATE_JUDGES | {"judge_model": "openai/gpt-6.2-sol"}) if has_claude else GATE_JUDGES
@@ -937,7 +939,7 @@ def select_set(spec, builds, main_commit, read_dispatch):
                 reason = f"set version {query_set.version} requires explicit {models}"
                 raise with_diagnostics(ScoreRefused(reason), Diagnostic("judge preflight", reason))
         quality_judge.check_judging(
-            query_set, artifacts, models_under_test=models_under_test,
+            scoring_set, artifacts, models_under_test=models_under_test,
             blind_gate=blind_gate, **judges)
     except Exception as exc:
         if not blind_gate and not isinstance(exc, (ScoreRefused, SetRefused, quality_run.RunRefused, DispatchRefused)):

@@ -274,6 +274,7 @@ Each measure line gives the failed-query count for its group.
 For version 3 or later, `production` and `outcome` report held-out failures and retries by count. Older reports include individual failures.
 If `--no-judge` refuses a run for missing grades, `Ungraded items` gives the total number of missing pairs.
 `score` and `gate`, including a dry run, list only tuning pairs and give a count for any held-out pairs.
+Version 3 and later name the judge on each tuning pair it refused or left unjudged.
 `production` and `outcome` list all ungraded pairs.
 
 For each compared mode, the gate reads the verdict once with failed queries scored as misses.
@@ -284,15 +285,20 @@ The class minimum is 20 scored held-out agent queries (the held-out queries of t
 The report and record show both the class size and the number of scored pairs.
 The gate leaves out a query whose id or folded text matches a query in a source set or a scored wording in a source cases file.
 From set version 3, the default sources are frozen set version 2 and `INFRA-8556/ruling-search-cases.json@1`.
-The gate stops before grading or saving results if a required source is missing or the pinned cases fail schema validation or contain a count other than 104 scored wordings.
+The copy runner checks both sources and the surviving held-out queries before starting the comparison Job.
+The scorer checks the sources again before preparing candidates and refuses a missing source or a pinned cases file with invalid rows or a count other than 104 scored wordings.
 Supply either repeatable option, `--leave-out-set-version N` or `--leave-out-cases ISSUE/FILE@VERSION`, to use only the sources named by the options.
 Versions 1 and 2 use an empty list unless the caller names a source.
 The cases reader skips controls and numbers each scored case's wordings `<case id>.1`, `.2`, and so on.
 Folding is Unicode NFKC, then case folding, then removing every character of the Unicode categories P (punctuation) and S (symbols, such as a backtick, `$`, `+` or `|`), then making each run of white space one space, with none at either end.
 It computes the list when it runs; the set's rows carry no mark.
 A left-out query counts in no paired difference, class size, failed-query count or lost first hit.
+From set version 3, excluded queries also contribute no candidate pairs, judge calls, fallback counts or agreement totals.
+The ranked answer artifacts retain the full saved runs.
 Before it judges, uploads or writes anything, the gate refuses `--leave-out-set-version` of the version it scores, and a list that leaves no held-out query to score.
 From set version 3, at least one held-out query from part (b) or (c) must remain after exclusions.
+For those sets, the gate and dry run require every whole-change run header to carry the same commit SHA as `--commit`.
+Set the header when capturing change answers with `score_set.py run --commit`.
 The gate prints, and the record keeps under `numbers.leave_out`, the sources, the number of queries left out, and the scored held-out queries: their number in each part and a sha256, both read before any nDCG or failed-query filter.
 Reports and saved gate records label custom cases files and comparison steps by their position in the input.
 The sha256 is of the scored held-out ids sorted by code point and joined by a line feed, with no line feed after the last, encoded as UTF-8.

@@ -41,6 +41,8 @@ PLACEMENT = "43af488104861324adfd669a95f5cdaab64901e0"
 PLACEMENT_PARENT = "3b8d7cee3d2815d40826a34af33478fb8368651c"
 PLACEMENT_JUDGES = {"judge_model": "claude-opus-5-5", "second_judge": "kimi-k3.1-pro"}
 WORKLOADS = "workloads.kueue.x-k8s.io"
+RULING_INDEX = "/api/v1/issues/INFRA-8556/artifacts"
+RULING_PIN = f"{RULING_INDEX}/ruling-search-cases-json/versions/1"
 
 
 def build(name="local", commit="head", rows=DEV, **settings):
@@ -86,11 +88,19 @@ def reference_set():
 
 
 def reference_set_v3(*people):
-    client = reference_set()
+    client = Dispatch(quality_set_test.data(
+        *(quality_set_test.agent(f"PRE{i:03d}", text=f"old shipment {i}", context=quality_set_test.context())
+          for i in range(300)), meta=quality_set_test.header(2)))
+    set_ruling_cases(client)
     rows = [quality_set_test.agent(f"A{i:03d}") for i in range(300)] + list(people)
     client.files["set-v3.jsonl.gz"] = ("set-v3-jsonl-gz", quality_set_test.data(
         *(quality_set_test.sourced(row) for row in rows), meta=quality_set_test.header(3)))
     return client
+
+
+def set_ruling_cases(client, wording="unmatched parcel"):
+    client.ruling_cases = {"cases": [{"id": "C1", "queries": [{"q": wording}] +
+                                     [{"q": f"synthetic unmatched wording {n}"} for n in range(103)]}]}
 
 
 class Runner:
@@ -254,6 +264,7 @@ class Runner:
 class Dispatch:
     def __init__(self, queries=None, rates=True):
         self.calls = []
+        self.ruling_cases = None
         self.files = {"copy-run-times.json": ("copy-run-times-json", b'{"version":1,"restore_seconds":500}')}
         self.documents = {"judge-prompt.md": PROMPT} if queries is not None else {}
         if queries is not None:
@@ -263,6 +274,9 @@ class Dispatch:
 
     def get(self, path):
         self.calls.append(path)
+        if path == RULING_INDEX:
+            return [{"name": "ruling-search-cases.json", "slug": "ruling-search-cases-json", "kind": "file",
+                     "versions": [{"number": 1}]}]
         if path == "/api/v1/search/coverage":
             return {"total": {"items": 40}}
         if path.startswith("/api/v1/artifacts/") and path.endswith("/text"):
@@ -284,6 +298,10 @@ class Dispatch:
 
     def get_bytes(self, path):
         self.calls.append(path)
+        if path == RULING_PIN:
+            if self.ruling_cases is None:
+                raise DispatchRefused(404, "synthetic missing ruling file")
+            return json.dumps(self.ruling_cases).encode()
         for slug, data in self.files.values():
             if path.endswith(f"/{slug}/versions/3"):
                 return data
@@ -1322,6 +1340,30 @@ class RefusalTest(CommandTest):
             self.assertEqual(self.invoke(request | PLACEMENT_JUDGES, client=client), 0, self.error)
         self.assertEqual(len(self.runner.scores), 1)
 
+    def test_v3_copy_preflight_checks_people_after_exclusions(self):
+        person = quality_set_test.person("P003")
+        client = reference_set_v3(person)
+        set_ruling_cases(client, person["text"])
+        request = spec(builds=[build("main", "main"), build("change")],
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE},
+                       **PLACEMENT_JUDGES)
+        with patch("copy_run.start_check"):
+            self.refused(request, "requires a held-out query from people", client=client)
+        self.assertIn(RULING_PIN, client.calls)
+        self.assertFalse(self.runner.scores)
+        self.assertFalse(self.uploads)
+
+    def test_v3_copy_preflight_refuses_a_missing_pin_before_starting_a_job(self):
+        client = reference_set_v3(quality_set_test.person("P003"))
+        client.ruling_cases = None
+        request = spec(builds=[build("main", "main"), build("change")],
+                       dry_run={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE},
+                       **PLACEMENT_JUDGES)
+        self.refused(request, "INFRA-8556/ruling-search-cases.json@1", client=client)
+        self.assertIn(RULING_PIN, client.calls)
+        self.assertFalse(self.runner.scores)
+        self.assertFalse(self.uploads)
+
     def test_gate_refuses_a_v1_header_on_the_v2_artifact_before_reporting_rows(self):
         qid = "P003"
         self.assertTrue(quality_set_test.held_out(qid))
@@ -1336,7 +1378,7 @@ class RefusalTest(CommandTest):
         self.assertFalse(self.runner.scores)
 
     def test_v3_gate_preflight_hides_ids_from_invalid_sets_and_filters(self):
-        client = reference_set()
+        client = reference_set_v3()
         qid = next(f"H{i:03d}" for i in range(100) if quality_set_test.held_out(f"H{i:03d}"))
         valid_rows = [quality_set_test.sourced(quality_set_test.agent(f"A{i:03d}")) for i in range(299)]
         valid_rows.append(quality_set_test.sourced(quality_set_test.person("P003")))
@@ -1604,12 +1646,18 @@ class ScoringJoinTest(CommandTest):
         with patch("copy_run.start_check"):
             status = self.invoke(request, "--title", title, client=reference_set_v3(quality_set_test.person("P003")))
         self.assertEqual(status, 0, (self.out, self.error))
+        annotation = self.profile["session_title_annotation"]
+        manifest = self.runner.manifests[-1]
+        self.assertEqual(manifest["metadata"]["annotations"][annotation], title)
+        self.assertEqual(manifest["spec"]["template"]["metadata"]["annotations"][annotation], title)
         self.assert_private_text_absent(hidden, setting, diagnostic, title, "synthetic-private-step")
         plan = copy_run.decode_run_plan(container(self.runner.manifests[-1])["args"][0])
         self.assertEqual([(row["name"], row["slot"], row["commit"]) for row in plan["builds"]],
                          [("build 2", 2, MAIN), ("build 1", 1, HEAD), ("build 3", 3, HEAD)])
         receipt_name = f"copy-run-{plan['run_id']}.json"
         [receipt] = [json.loads(data) for _, name, data in self.uploads if name == receipt_name]
+        self.assertNotIn("annotations", receipt["manifest"]["metadata"])
+        self.assertNotIn(annotation, receipt["manifest"]["spec"]["template"]["metadata"]["annotations"])
         self.assertEqual(list(receipt["builds"]), ["build 1", "build 2", "build 3"])
         self.assertEqual([row["name"] for row in receipt["estimate"]["builds"]], ["build 1", "build 2", "build 3"])
         self.assertEqual(receipt["gate"], {"issue": "ACME-9", "aim": ["short"], "main": "build 2",
