@@ -56,7 +56,7 @@ func (e *Engine) releaseStoppedRoot(ctx context.Context, tx pgx.Tx, issue record
 		lost, missing := s.walk.lostFrom(1, e.cfg.Deployment)
 		switch {
 		case missing:
-			err = e.keepLostStop(ctx, tx, s, lost, fact)
+			err = e.keepLostStop(ctx, tx, s, lost)
 		case !s.walk.Place.Started():
 			err = e.waitForFirstStep(ctx, tx, s, reason)
 		default:

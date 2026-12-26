@@ -35,6 +35,9 @@ type StoredWait struct {
 	Ended                  *WaitChangeEnd    `json:"ended,omitempty"`
 	Withdrawn              []WaitWithdrawal  `json:"withdrawn,omitempty"`
 	Closed                 *time.Time        `json:"closed,omitempty"`
+	ClosedInLinger         *time.Time        `json:"closedInLinger,omitempty"`
+	ClosedAtSeq            int64             `json:"closedAtSeq,omitempty"`
+	PersonMovedAtSeq       int64             `json:"personMovedAtSeq,omitempty"`
 	Failed                 *WaitFailed       `json:"failed,omitempty"`
 	VerificationArtifactID string            `json:"verificationArtifactId,omitempty"`
 }

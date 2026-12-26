@@ -162,9 +162,9 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		if released.Phase != phase.Planning || released.Hold != nil || released.Generation != 2 || released.DispatchStatus != "todo" || released.LastDispatchSeq != 4 {
 			t.Fatalf("the carried child after a person's todo = %#v, want its task started again at planning at generation 2, Dispatch shown at todo, sequence 4", released)
 		}
-		wantWrites := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", ""), record.OrdinaryStatusWrite("in_progress", "todo", "")}
+		wantWrites := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}
 		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, wantWrites) {
-			t.Fatalf("status writes of %s after the restart = %+v, want %+v: the restart writes the status of the phase it ends in", child, writes, wantWrites)
+			t.Fatalf("status writes of %s after the restart = %+v, want %+v: the restart writes the status of the phase it ends in, in place of the promotion's queued row", child, writes, wantWrites)
 		}
 		if starts := workerStartsOf(t, pool, child); len(starts) != 1 || starts[0].Role != claim.RolePlanner || starts[0].Phase != phase.Planning {
 			t.Fatalf("phase worker starts of %s after the restart = %+v, want one planner start of planning", child, starts)

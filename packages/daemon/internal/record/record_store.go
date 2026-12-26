@@ -362,7 +362,7 @@ type Store interface {
 	CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64) ([]Defect, error)
 	MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
 
-	CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) ([]int64, []Defect, error)
+	CloseDefectsAtClose(ctx context.Context, tx pgx.Tx, issue, person, reason string, at time.Time) ([]int64, []Defect, error)
 
 	PutCheckRead(ctx context.Context, tx pgx.Tx, read CheckRead) (bool, error)
 	NewestCheckRead(ctx context.Context, tx pgx.Tx, issue string) (*CheckRead, error)
@@ -701,17 +701,6 @@ type Store interface {
 
 	DeleteHandoverAt(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64) error
 
-	PutStatusWriteAttempt(ctx context.Context, tx pgx.Tx, id StatusWriteID, leaseToken string) (bool, error)
-	StatusWriteOfRow(ctx context.Context, tx pgx.Tx, row int64) (*StatusWriteID, error)
-	StatusWriteByID(ctx context.Context, tx pgx.Tx, writeID string) (*StatusWriteID, error)
-
-	MatchStatusWrite(ctx context.Context, tx pgx.Tx, writeID string, seq int64) error
-
-	BumpStatusWriteKey(ctx context.Context, tx pgx.Tx, row int64, leaseToken string) (bool, error)
-
-	OpenStatusWrites(ctx context.Context, tx pgx.Tx, issue string, seq int64) (bool, error)
-
-	SweepStatusWrites(ctx context.Context, tx pgx.Tx, project string) (int64, error)
 	ReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) (*ReleaseRetry, error)
 	PutReleaseRetry(ctx context.Context, tx pgx.Tx, retry ReleaseRetry) error
 	DeleteReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) error
@@ -725,8 +714,8 @@ type Store interface {
 	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
 
 	DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error
-
-	DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error
+	DropStatusWritesBesideClose(ctx context.Context, tx pgx.Tx, issue string) error
+	DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue string, kinds ...StatusRowKind) error
 
 	DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error)
 

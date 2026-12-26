@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
@@ -34,24 +33,15 @@ import (
 
 const writeRoot, writeChild, writeTodo = "CAPTURE-870", "CAPTURE-871", "CAPTURE-880"
 
-type writeIdentity int
-
-const (
-	noIdentity writeIdentity = iota
-	openIdentity
-	matchedIdentity
-	openLaterIdentity
-)
-
-func writeEvent(seq int64, by, status, writeID string) json.RawMessage {
-	return childEvent(seq, by, status, writeID, "status")
+func writeEvent(seq int64, by, status string) json.RawMessage {
+	return childEvent(seq, by, status, "status")
 }
 
 func editEvent(seq int64, by, status string) json.RawMessage {
-	return childEvent(seq, by, status, "", "title")
+	return childEvent(seq, by, status, "title")
 }
 
-func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage {
+func childEvent(seq int64, by, status, changed string) json.RawMessage {
 	actor := map[string]string{"kind": "user", "id": "a-person"}
 	switch by {
 	case "daemon":
@@ -64,9 +54,6 @@ func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage 
 	payload := map[string]any{"key": writeChild, "status": status, "title": writeChild, "external_links": []any{}}
 	if changed != "" {
 		payload["changed"] = []string{changed}
-	}
-	if writeID != "" {
-		payload["write_id"] = writeID
 	}
 	raw, err := json.Marshal(map[string]any{"id": seq, "issue_key": writeChild, "seq": seq, "type": "issue.updated", "actor": actor, "notify": true,
 		"payload": payload})
@@ -81,12 +68,12 @@ func commentEvent(seq int64) json.RawMessage {
 		seq, writeChild, seq))
 }
 
-func writeBoard(t *testing.T, identity writeIdentity, writeID, status string, seq int64, log []json.RawMessage, readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
+func writeBoard(t *testing.T, status string, seq int64, log []json.RawMessage, readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
 	t.Helper()
-	return writeBoardOn(t, record.NewStore(), identity, writeID, status, seq, log, readErr)
+	return writeBoardOn(t, record.NewStore(), status, seq, log, readErr)
 }
 
-func writeBoardOn(t *testing.T, records record.Store, identity writeIdentity, writeID, status string, seq int64, log []json.RawMessage,
+func writeBoardOn(t *testing.T, records record.Store, status string, seq int64, log []json.RawMessage,
 	readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -100,31 +87,12 @@ func writeBoardOn(t *testing.T, records record.Store, identity writeIdentity, wr
 	child := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Planning,
 		Generation: 2, NextChange: 2, NextChanges: 1, Status: "in_progress", DispatchStatus: "testing", Rank: "B", LastDispatchSeq: 1,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
-	if identity == matchedIdentity {
-		child.DispatchStatus, child.LastDispatchSeq = "todo", 2
-	}
 	putOutboxIssue(t, pool, records, child)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: writeRoot, Index: 0, AdmittedAt: catchUpClock()}); err != nil {
 			return err
 		}
-		if err := openTreeTx(ctx, tx, "CAPTURE", writeRoot); err != nil {
-			return err
-		}
-		if identity == noIdentity {
-			return nil
-		}
-		var matched *int64
-		if identity == matchedIdentity {
-			matched = new(int64(2))
-		}
-		read := int64(1)
-		if identity == openLaterIdentity {
-			read = 3
-		}
-		_, err := tx.Exec(ctx, `insert into status_write_ids (write_id, issue, outbox_row, read_seq, matched_seq) values ($1, $2, 900001, $3, $4)`,
-			writeID, writeChild, read, matched)
-		return err
+		return openTreeTx(ctx, tx, "CAPTURE", writeRoot)
 	})
 	client := &eventLogDispatch{logs: map[string][]json.RawMessage{writeChild: log}, logErrs: map[string]error{writeChild: readErr}}
 	under := writeRoot
@@ -153,148 +121,29 @@ func closedWriteChild() record.Issue {
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
-func parkedWriteChild() record.Issue {
-	parent := writeRoot
-	return record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
-		Generation: 2, NextChange: 2, NextChanges: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "B", LastDispatchSeq: 2,
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
-}
-
-func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
-	t.Helper()
-	var matched int64
-	err := pool.QueryRow(context.Background(), `select coalesce(matched_seq, 0) from status_write_ids where write_id = $1`, writeID).Scan(&matched)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return -1
-	}
-	if err != nil {
-		t.Fatalf("read the identity %s: %v", writeID, err)
-	}
-	return matched
-}
-
-func writeReasserts(t *testing.T, pool *store.Pool) []record.StatusWrite {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
-		writeChild, string(record.OutboxKindDispatchStatus), string(record.ReassertStatusRow))
-	if err != nil {
-		t.Fatalf("read the re-assert rows of %s: %v", writeChild, err)
-	}
-	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	if err != nil {
-		t.Fatalf("read the re-assert rows of %s: %v", writeChild, err)
-	}
-	writes := make([]record.StatusWrite, 0, len(payloads))
-	for _, payload := range payloads {
-		var write record.StatusWrite
-		if err := json.Unmarshal(payload, &write); err != nil {
-			t.Fatalf("decode a re-assert row of %s from %s: %v", writeChild, payload, err)
-		}
-		writes = append(writes, write)
-	}
-	return writes
-}
-
-func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
+func TestABootListingThatCannotReadAChildsEventLogLeavesItOutOrFails(t *testing.T) {
 	t.Parallel()
-	write := uuid.NewString()
-	kept := func(seq int64) func(*testing.T, *record.Issue) {
-		return func(t *testing.T, got *record.Issue) {
-			t.Helper()
-			if got.Generation != 2 || got.NextChange != 2 || got.Phase != phase.Planning || got.Status != "in_progress" || got.DispatchStatus != "todo" ||
-				got.LastDispatchSeq != seq {
-				t.Fatalf("%s after the listing = generation %d, change %d, %s with %s, Dispatch's %s at %d; want its change 2 in planning with in_progress, Dispatch's todo at %d",
-					writeChild, got.Generation, got.NextChange, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq, seq)
-			}
-		}
-	}
-	guarded := func(seq int64) func(*testing.T, *record.Issue) {
-		return func(t *testing.T, got *record.Issue) {
-			t.Helper()
-			kept(seq)(t, got)
-			if got.ReadmittedGeneration != 0 || got.ReadmittedSeq != 0 {
-				t.Fatalf("%s after the listing is readmitted at generation %d, sequence %d; want no re-admission: the guard keeps its change 2",
-					writeChild, got.ReadmittedGeneration, got.ReadmittedSeq)
-			}
-		}
-	}
-	keptParked := func(seq int64) func(*testing.T, *record.Issue) {
-		return func(t *testing.T, got *record.Issue) {
-			t.Helper()
-			if got.Generation != 2 || got.NextChange != 2 || got.Phase != phase.Done || got.Status != "backlog" || got.DispatchStatus != "todo" ||
-				got.LastDispatchSeq != seq {
-				t.Fatalf("%s after the listing = generation %d, change %d, %s with %s, Dispatch's %s at %d; want its change 2 at done with backlog, Dispatch's todo at %d",
-					writeChild, got.Generation, got.NextChange, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq, seq)
-			}
-		}
-	}
-	reentered := func(t *testing.T, got *record.Issue) {
-		t.Helper()
-		if got.Generation != 3 || got.NextChange != 0 || got.ReadmittedSeq == 0 {
-			t.Fatalf("%s after the listing = generation %d, change %d, readmitted at %d; want main's re-entry at generation 3, readmitted", writeChild,
-				got.Generation, got.NextChange, got.ReadmittedSeq)
-		}
-	}
-	untouched := func(t *testing.T, got *record.Issue) {
-		t.Helper()
-		if got.Generation != 2 || got.NextChange != 2 || got.Phase != phase.Planning || got.Status != "in_progress" || got.DispatchStatus != "testing" ||
-			got.LastDispatchSeq != 1 {
-			t.Fatalf("%s after the listing = generation %d, change %d, %s with %s, Dispatch's %s at %d; want it as it stood: no move and no sequence advance",
-				writeChild, got.Generation, got.NextChange, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq)
-		}
-	}
 	for _, tc := range []struct {
-		name       string
-		identity   writeIdentity
-		status     string
-		seq        int64
-		log        []json.RawMessage
-		readErr    error
-		reads      int
-		matched    int64
-		child      func(*testing.T, *record.Issue)
-		leftOut    *unreadableLog
-		fails      string
-		reasserted int64
-		parked     bool
+		name    string
+		log     []json.RawMessage
+		readErr error
+		leftOut *unreadableLog
+		fails   string
 	}{
-		{name: "the marked write is the newest status change", identity: openIdentity, status: "todo", seq: 3,
-			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
-		{name: "a person's later todo is the newest status change", identity: openIdentity, status: "todo", seq: 4,
-			log:   []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "daemon", "in_progress", ""), writeEvent(4, "person", "todo", "")},
-			reads: 1, matched: 0, child: guarded(4), reasserted: 4},
-		{name: "a person's backlog after the listing", identity: openIdentity, status: "todo", seq: 2,
-			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "person", "backlog", "")}, reads: 1, matched: 2, child: kept(2)},
-		{name: "the promotion's in_progress after the listing", identity: openIdentity, status: "todo", seq: 2,
-			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "daemon", "in_progress", "")}, reads: 1, matched: 2, child: kept(2)},
-		{name: "the status source is read without an identity", identity: noIdentity, status: "todo", seq: 2,
-			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write)}, reads: 1, matched: -1, child: guarded(2), reasserted: 2},
-		{name: "the status source is read with a matched identity", identity: matchedIdentity, status: "todo", seq: 3,
-			log: []json.RawMessage{commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
-		{name: "a parked child's log is not read without an identity", identity: noIdentity, parked: true, status: "todo", seq: 3,
-			log: []json.RawMessage{writeEvent(3, "person", "todo", "")}, reads: 0, matched: -1, child: reentered},
-		{name: "a parked child's log is read with an open identity", identity: openLaterIdentity, parked: true, status: "todo", seq: 5,
-			log:   []json.RawMessage{writeEvent(3, "person", "testing", ""), writeEvent(4, "daemon", "todo", write), commentEvent(5)},
-			reads: 1, matched: 4, child: keptParked(5)},
-		{name: "a page the client cannot read", identity: openIdentity, status: "todo", seq: 3,
+		{name: "a page the client cannot read",
 			readErr: &dispatch.EventLogError{Event: 2, Seq: 3, Err: errors.New("page issue events for " + writeChild + ": non-ascending sequence 3 after 3")},
-			reads:   1, matched: 0, child: untouched, leftOut: &unreadableLog{event: 2, seq: 3, cause: "non-ascending sequence 3 after 3"}},
-		{name: "a log that does not decode", identity: openIdentity, status: "todo", seq: 3,
-			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), json.RawMessage(fmt.Sprintf(
+			leftOut: &unreadableLog{event: 2, seq: 3, cause: "non-ascending sequence 3 after 3"}},
+		{name: "a log that does not decode",
+			log: []json.RawMessage{writeEvent(2, "daemon", "todo"), json.RawMessage(fmt.Sprintf(
 				`{"id":3,"issue_key":%q,"seq":3,"type":"issue.updated","actor":{"kind":"user","id":"a-person"},"notify":true,"payload":"todo"}`, writeChild))},
-			reads: 1, matched: 0, child: untouched, leftOut: &unreadableLog{event: 2, seq: 3, cause: "decode Dispatch event 2 of 2"}},
-		{name: "a refused read fails the listing", identity: openIdentity, status: "todo", seq: 3,
-			readErr: &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_QUERY", Message: "invalid query"},
-			reads:   1, matched: 0, child: untouched, fails: "invalid query"},
-		{name: "a read with no answer fails the listing", identity: openIdentity, status: "todo", seq: 3,
-			readErr: &dispatch.TransientError{Err: errors.New("dial tcp 127.0.0.1:1: connect: connection refused")},
-			reads:   1, matched: 0, child: untouched, fails: "connection refused"},
+			leftOut: &unreadableLog{event: 2, seq: 3, cause: "decode Dispatch event 2 of 2"}},
+		{name: "a refused read fails the listing",
+			readErr: &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_QUERY", Message: "invalid query"}, fails: "invalid query"},
+		{name: "a read with no answer fails the listing",
+			readErr: &dispatch.TransientError{Err: errors.New("dial tcp 127.0.0.1:1: connect: connection refused")}, fails: "connection refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, client, logs := writeBoard(t, tc.identity, write, tc.status, tc.seq, tc.log, tc.readErr)
-			if tc.parked {
-				putOutboxIssue(t, w.pool, w.records, parkedWriteChild())
-			}
+			w, client, logs := writeBoard(t, "todo", 3, tc.log, tc.readErr)
 
 			err := w.reconcile(context.Background())
 
@@ -308,26 +157,20 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 			} else if err != nil {
 				t.Fatalf("reconcile: %v", err)
 			}
-			if got := client.logReads[writeChild]; got != tc.reads {
-				t.Fatalf("the event log of %s was read %d times, want %d", writeChild, got, tc.reads)
+			if got := client.logReads[writeChild]; got != 1 {
+				t.Fatalf("the event log of %s was read %d times, want once", writeChild, got)
 			}
 			if len(client.logReads) > 1 || client.logReads[writeRoot] != 0 || client.logReads[writeTodo] != 0 {
 				t.Fatalf("the boot read the event logs %v, want %s's alone", client.logReads, writeChild)
 			}
-			if got := writeMatchedAt(t, w.pool, write); got != tc.matched {
-				t.Fatalf("the identity %s is matched at %d after the listing, want %d", write, got, tc.matched)
-			}
-			child := readIssue(t, w.pool, writeChild)
-			if child == nil {
+			got := readIssue(t, w.pool, writeChild)
+			if got == nil {
 				t.Fatalf("%s has no record after the listing", writeChild)
 			}
-			tc.child(t, child)
-			if tc.reasserted != 0 {
-				want := record.ReassertStatusWrite("in_progress", "todo", tc.reasserted)
-				if got := writeReasserts(t, w.pool); len(got) != 1 || got[0] != want {
-					t.Fatalf("the re-assert rows of %s after the listing = %+v, want the guard's one write of in_progress back over the todo, %+v",
-						writeChild, got, want)
-				}
+			if got.Generation != 2 || got.NextChange != 2 || got.Phase != phase.Planning || got.Status != "in_progress" || got.DispatchStatus != "testing" ||
+				got.LastDispatchSeq != 1 {
+				t.Fatalf("%s after the listing = generation %d, change %d, %s with %s, Dispatch's %s at %d; want it as it stood: no move and no sequence advance",
+					writeChild, got.Generation, got.NextChange, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq)
 			}
 			lines := loggedMessages(t, logs.String(), leftOutLine)
 			if tc.leftOut == nil {
@@ -382,42 +225,42 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 		child    func(*testing.T, *record.Issue)
 	}{
 		{name: "the daemon's own testing is the newest status change", status: "testing", seq: 2,
-			log: []json.RawMessage{writeEvent(2, "daemon", "testing", "")}, reads: 1, child: kept(2, "testing")},
+			log: []json.RawMessage{writeEvent(2, "daemon", "testing")}, reads: 1, child: kept(2, "testing")},
 		{name: "a person's in_progress after the daemon's testing is the newest", status: "in_progress", seq: 3,
-			log: []json.RawMessage{writeEvent(2, "daemon", "testing", ""), writeEvent(3, "person", "in_progress", "")}, reads: 1, child: applied(3, "in_progress")},
+			log: []json.RawMessage{writeEvent(2, "daemon", "testing"), writeEvent(3, "person", "in_progress")}, reads: 1, child: applied(3, "in_progress")},
 		{name: "a person's in_progress after the listing", status: "testing", seq: 2,
-			log: []json.RawMessage{writeEvent(2, "daemon", "testing", ""), writeEvent(3, "person", "in_progress", "")}, reads: 1, child: kept(2, "testing")},
+			log: []json.RawMessage{writeEvent(2, "daemon", "testing"), writeEvent(3, "person", "in_progress")}, reads: 1, child: kept(2, "testing")},
 		{name: "the daemon's testing after a person's listed in_progress", status: "in_progress", seq: 2,
-			log: []json.RawMessage{writeEvent(2, "person", "in_progress", ""), writeEvent(3, "daemon", "testing", "")}, reads: 1, child: applied(2, "in_progress")},
+			log: []json.RawMessage{writeEvent(2, "person", "in_progress"), writeEvent(3, "daemon", "testing")}, reads: 1, child: applied(2, "in_progress")},
 		{name: "the daemon's testing after a listed comment", status: "testing", seq: 2,
-			log: []json.RawMessage{commentEvent(2), writeEvent(3, "daemon", "testing", "")}, reads: 1, child: applied(2, "testing")},
+			log: []json.RawMessage{commentEvent(2), writeEvent(3, "daemon", "testing")}, reads: 1, child: applied(2, "testing")},
 		{name: "a person's comment and title edit after the daemon's testing", status: "testing", seq: 4,
-			log: []json.RawMessage{writeEvent(2, "daemon", "testing", ""), commentEvent(3), editEvent(4, "person", "testing")}, reads: 1, child: kept(4, "testing")},
+			log: []json.RawMessage{writeEvent(2, "daemon", "testing"), commentEvent(3), editEvent(4, "person", "testing")}, reads: 1, child: kept(4, "testing")},
 		{name: "the daemon's title edit after a person's testing", status: "testing", seq: 3,
-			log: []json.RawMessage{writeEvent(2, "person", "testing", ""), editEvent(3, "daemon", "testing")}, reads: 1, child: applied(3, "testing")},
+			log: []json.RawMessage{writeEvent(2, "person", "testing"), editEvent(3, "daemon", "testing")}, reads: 1, child: applied(3, "testing")},
 		{name: "a person's round trip to the already observed testing", status: "testing", seq: 4, observed: "testing", after: 2,
-			log: []json.RawMessage{writeEvent(3, "person", "in_progress", ""), writeEvent(4, "person", "testing", "")}, reads: 1, child: applied(4, "testing")},
+			log: []json.RawMessage{writeEvent(3, "person", "in_progress"), writeEvent(4, "person", "testing")}, reads: 1, child: applied(4, "testing")},
 		{name: "a daemon edit after a person's round trip", status: "testing", seq: 5, observed: "testing", after: 2,
-			log:   []json.RawMessage{writeEvent(3, "person", "in_progress", ""), writeEvent(4, "person", "testing", ""), editEvent(5, "daemon", "testing")},
+			log:   []json.RawMessage{writeEvent(3, "person", "in_progress"), writeEvent(4, "person", "testing"), editEvent(5, "daemon", "testing")},
 			reads: 1, child: applied(5, "testing")},
 		{name: "a person's title edit at the already observed testing", status: "testing", seq: 3, observed: "testing", after: 2,
 			log: []json.RawMessage{editEvent(3, "person", "testing")}, reads: 1, child: kept(3, "testing")},
 		{name: "a person's same-status write at the already observed testing", status: "testing", seq: 3, observed: "testing", after: 2,
-			log: []json.RawMessage{childEvent(3, "person", "testing", "", "")}, reads: 1, child: kept(3, "testing")},
+			log: []json.RawMessage{childEvent(3, "person", "testing", "")}, reads: 1, child: kept(3, "testing")},
 		{name: "a person's comment at the already observed testing", status: "testing", seq: 3, observed: "testing", after: 2,
 			log: []json.RawMessage{commentEvent(3)}, reads: 1, child: kept(3, "testing")},
 		{name: "a person's round trip beyond a listed edit", status: "testing", seq: 3, observed: "testing", after: 2,
-			log:   []json.RawMessage{editEvent(3, "person", "testing"), writeEvent(4, "person", "in_progress", ""), writeEvent(5, "person", "testing", "")},
+			log:   []json.RawMessage{editEvent(3, "person", "testing"), writeEvent(4, "person", "in_progress"), writeEvent(5, "person", "testing")},
 			reads: 1, child: kept(3, "testing")},
 		{name: "another session's round trip to the already observed testing", status: "testing", seq: 4, observed: "testing", after: 2,
-			log: []json.RawMessage{writeEvent(3, "session", "in_progress", ""), writeEvent(4, "session", "testing", "")}, reads: 1, child: kept(4, "testing")},
+			log: []json.RawMessage{writeEvent(3, "session", "in_progress"), writeEvent(4, "session", "testing")}, reads: 1, child: kept(4, "testing")},
 		{name: "the daemon's round trip to the already observed testing", status: "testing", seq: 4, observed: "testing", after: 2,
-			log: []json.RawMessage{writeEvent(3, "daemon", "in_progress", ""), writeEvent(4, "daemon", "testing", "")}, reads: 1, child: kept(4, "testing")},
+			log: []json.RawMessage{writeEvent(3, "daemon", "in_progress"), writeEvent(4, "daemon", "testing")}, reads: 1, child: kept(4, "testing")},
 		{name: "a listing of done: no read", status: record.DoneStatus, seq: 2,
-			log: []json.RawMessage{writeEvent(2, "daemon", record.DoneStatus, "")}, reads: 0, child: kept(2, record.DoneStatus)},
+			log: []json.RawMessage{writeEvent(2, "daemon", record.DoneStatus)}, reads: 0, child: kept(2, record.DoneStatus)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, client, logs := writeBoard(t, noIdentity, uuid.NewString(), tc.status, tc.seq, tc.log, nil)
+			w, client, logs := writeBoard(t, tc.status, tc.seq, tc.log, nil)
 			closed := closedWriteChild()
 			if tc.after > 0 {
 				closed.DispatchStatus, closed.LastDispatchSeq = tc.observed, tc.after
@@ -455,7 +298,7 @@ func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
 		{name: "a session's todo", by: "session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, client, _ := writeBoard(t, noIdentity, "", "todo", 2, []json.RawMessage{writeEvent(2, tc.by, "todo", "")}, nil)
+			w, client, _ := writeBoard(t, "todo", 2, []json.RawMessage{writeEvent(2, tc.by, "todo")}, nil)
 			putOutboxIssue(t, w.pool, w.records, closedWriteChild())
 
 			if err := w.reconcile(context.Background()); err != nil {
@@ -490,7 +333,7 @@ func TestABootListingsPersonsBacklogConfirmsNeverMergedWork(t *testing.T) {
 		{name: "a session's backlog", by: "session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, client, _ := writeBoard(t, noIdentity, "", "backlog", 2, []json.RawMessage{writeEvent(2, tc.by, "backlog", "")}, nil)
+			w, client, _ := writeBoard(t, "backlog", 2, []json.RawMessage{writeEvent(2, tc.by, "backlog")}, nil)
 			putOutboxIssue(t, w.pool, w.records, closedWriteChild())
 
 			if err := w.reconcile(context.Background()); err != nil {
@@ -522,7 +365,7 @@ func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
 		{name: "the asker's icebox, then done", by: "person", withdrawn: record.DefectClosedByPerson, icebox: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, client, _ := writeBoard(t, noIdentity, "", "todo", 2, []json.RawMessage{writeEvent(2, "person", "todo", "")}, nil)
+			w, client, _ := writeBoard(t, "todo", 2, []json.RawMessage{writeEvent(2, "person", "todo")}, nil)
 			putOutboxIssue(t, w.pool, w.records, closedWriteChild())
 			if err := w.reconcile(context.Background()); err != nil {
 				t.Fatalf("reconcile the listing's todo: %v", err)
@@ -542,14 +385,14 @@ func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
 			listings, seq := 2, int64(3)
 			if tc.icebox {
 				client.listed[1].Status, client.listed[1].LastSeq = "icebox", seq
-				client.logs[writeChild] = []json.RawMessage{writeEvent(seq, "person", "icebox", "")}
+				client.logs[writeChild] = []json.RawMessage{writeEvent(seq, "person", "icebox")}
 				if err := w.reconcile(context.Background()); err != nil {
 					t.Fatalf("reconcile the listing's icebox: %v", err)
 				}
 				listings, seq = 3, seq+1
 			}
 			client.listed[1].Status, client.listed[1].LastSeq = record.DoneStatus, seq
-			client.logs[writeChild] = []json.RawMessage{writeEvent(seq, tc.by, record.DoneStatus, "")}
+			client.logs[writeChild] = []json.RawMessage{writeEvent(seq, tc.by, record.DoneStatus)}
 			if err := w.reconcile(context.Background()); err != nil {
 				t.Fatalf("reconcile the listing's done: %v", err)
 			}
@@ -597,7 +440,7 @@ func (s *personsMoveReads) OpenPersonRequests(ctx context.Context, tx pgx.Tx, ke
 func TestABootListingReadsWhoseMoveDecidesOnceForTheListing(t *testing.T) {
 	t.Parallel()
 	reads := &personsMoveReads{Store: record.NewStore()}
-	w, client, _ := writeBoardOn(t, reads, noIdentity, "", record.DoneStatus, 2, []json.RawMessage{commentEvent(2)}, nil)
+	w, client, _ := writeBoardOn(t, reads, record.DoneStatus, 2, []json.RawMessage{commentEvent(2)}, nil)
 	others := []string{"CAPTURE-872", "CAPTURE-873"}
 	for _, key := range append([]string{writeChild}, others...) {
 		closed := closedWriteChild()
@@ -637,7 +480,7 @@ func TestABootListingReadsWhoseMoveDecidesOnceForTheListing(t *testing.T) {
 
 func TestABootListingEditDoesNotReuseAPersonsAlreadyAppliedStatusChange(t *testing.T) {
 	t.Parallel()
-	w, _, _ := writeBoard(t, noIdentity, "", "testing", 3, nil, nil)
+	w, _, _ := writeBoard(t, "testing", 3, nil, nil)
 	closed := closedWriteChild()
 	closed.DispatchStatus, closed.LastDispatchSeq = "testing", 2
 	putOutboxIssue(t, w.pool, w.records, closed)
@@ -712,24 +555,8 @@ func retried(t *testing.T, w *workflowRuntime) {
 	}
 }
 
-func rootLogEvent(seq int64, writeID string) json.RawMessage {
-	if writeID == "" {
-		return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":%d,"type":"message.created","actor":{"kind":"user","id":"a-person"},"notify":true,"payload":{"body":"a note"}}`,
-			seq, writeRoot, seq))
-	}
-	raw, err := json.Marshal(map[string]any{"id": seq, "issue_key": writeRoot, "seq": seq, "type": "issue.updated", "notify": true,
-		"actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(writeRoot)},
-		"payload": map[string]any{"key": writeRoot, "status": "todo", "title": writeRoot, "rank": "A", "labels": []string{dispatch.LegionLabel},
-			"resolved_repo": "acme/widgets", "external_links": []any{}, "changed": []string{"status"}, "write_id": writeID}})
-	if err != nil {
-		panic(err)
-	}
-	return raw
-}
-
 func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *testing.T) {
 	t.Parallel()
-	write := uuid.NewString()
 	internal := &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}
 	untouched := func(t *testing.T, w *workflowRuntime, key string, at phase.Phase, status string) {
 		t.Helper()
@@ -742,7 +569,7 @@ func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *test
 	}
 
 	t.Run("a 5xx on the child's log", func(t *testing.T) {
-		w, client, logs := writeBoard(t, openIdentity, write, "todo", 3, []json.RawMessage{writeEvent(2, "daemon", "todo", write), commentEvent(3)},
+		w, client, logs := writeBoard(t, "todo", 3, []json.RawMessage{writeEvent(2, "daemon", "todo"), commentEvent(3)},
 			&dispatch.Error{Status: http.StatusServiceUnavailable, Code: "DATABASE_UNAVAILABLE", Message: "database unavailable"})
 		if err := w.reconcile(context.Background()); err != nil {
 			t.Fatalf("reconcile with a 5xx on the child's log = %v, want the boot to end", err)
@@ -751,9 +578,6 @@ func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *test
 			t.Fatalf("%s has no record after the listing left %s out, want the listing to go on and record it", writeTodo, writeChild)
 		}
 		untouched(t, w, writeChild, phase.Planning, "in_progress")
-		if got := writeMatchedAt(t, w.pool, write); got != 0 {
-			t.Fatalf("the identity %s is matched at %d after the boot, want it open", write, got)
-		}
 		if lines := loggedMessages(t, logs.String(), serverErrorLine); len(lines) != 1 || lines[0]["level"] != "ERROR" ||
 			lines[0]["issue"] != writeChild || lines[0]["status"] != float64(http.StatusServiceUnavailable) || lines[0]["code"] != "DATABASE_UNAVAILABLE" {
 			t.Fatalf("the lines leaving an issue out on a 5xx = %v, want one ERROR line naming %s, 503 and DATABASE_UNAVAILABLE:\n%s", lines, writeChild,
@@ -767,17 +591,14 @@ func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *test
 			got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 {
 			t.Fatalf("%s after the retry = %+v, want its change 2 in planning with in_progress, Dispatch's todo at 3", writeChild, got)
 		}
-		if got := writeMatchedAt(t, w.pool, write); got != 2 {
-			t.Fatalf("the identity %s is matched at %d after the retry, want the marked write's 2", write, got)
-		}
 		if got := client.logReads[writeChild]; got != 2 {
 			t.Fatalf("the event log of %s was read %d times, want twice: the boot's and the retry's", writeChild, got)
 		}
 	})
 
 	t.Run("a 5xx on every log read that clears after the boot", func(t *testing.T) {
-		w, client, _ := writeBoard(t, openIdentity, write, "todo", 4,
-			[]json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "daemon", "in_progress", ""), writeEvent(4, "person", "todo", "")}, nil)
+		w, client, _ := writeBoard(t, "todo", 4,
+			[]json.RawMessage{writeEvent(2, "daemon", "todo"), writeEvent(3, "daemon", "in_progress"), writeEvent(4, "person", "todo")}, nil)
 		reads := &retryDispatch{eventLogDispatch: client, fail: internal}
 		w.dispatch = reads
 		if err := w.reconcile(context.Background()); err != nil {
@@ -793,63 +614,10 @@ func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *test
 			t.Fatalf("%s after the retry = %+v, want the person's todo at 4 applied down main's path, where the guard keeps its change 2 in planning "+
 				"with in_progress, Dispatch's todo at 4, not readmitted", writeChild, got)
 		}
-		if got, want := writeReasserts(t, w.pool), record.ReassertStatusWrite("in_progress", "todo", 4); len(got) != 1 || got[0] != want {
-			t.Fatalf("the re-assert rows of %s after the retry = %+v, want the guard's one write of in_progress back over the todo at 4, %+v",
-				writeChild, got, want)
-		}
-		if got := writeMatchedAt(t, w.pool, write); got != 0 {
-			t.Fatalf("the identity %s is matched at %d after the retry, want it open: the todo is the person's", write, got)
-		}
-	})
-
-	t.Run("the write's own event applies while the retry reads the log", func(t *testing.T) {
-		w, client, _ := writeBoard(t, noIdentity, write, "in_progress", 1, nil, nil)
-		putOutboxIssue(t, w.pool, w.records, record.Issue{Key: writeRoot, Tree: writeRoot, Project: "CAPTURE", Title: writeRoot, Phase: phase.Verifying,
-			Generation: 2, NextChanges: 1, Status: "testing", DispatchStatus: "testing", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
-			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-		rootWrite := uuid.NewString()
-		if _, err := w.pool.Exec(context.Background(), `insert into status_write_ids (write_id, issue, outbox_row, read_seq) values ($1, $2, 900002, 1)`,
-			rootWrite, writeRoot); err != nil {
-			t.Fatalf("keep the identity of %s's change's todo write: %v", writeRoot, err)
-		}
-		marked := rootLogEvent(20, rootWrite)
-		client.logs[writeRoot] = []json.RawMessage{marked, rootLogEvent(30, "")}
-		client.listed[0] = dispatch.IssueSummary{Key: writeRoot, ResolvedRepo: "acme/widgets", Title: writeRoot, Status: "todo", Rank: "A", HandedOver: true,
-			LastSeq: 30}
-		reads := &retryDispatch{eventLogDispatch: client, fail: internal}
-		w.dispatch = reads
-		if err := w.reconcile(context.Background()); err != nil {
-			t.Fatalf("reconcile with a 5xx on every log read = %v, want the boot to end", err)
-		}
-		untouched(t, w, writeRoot, phase.Verifying, "testing")
-		event, _, err := intake.DecodeDispatchEvent("CAPTURE", writeRoot, marked)
-		if err != nil {
-			t.Fatalf("decode the marked write's event: %v", err)
-		}
-		reads.fail = nil
-		reads.onRead = func(key string) {
-			if key != writeRoot {
-				return
-			}
-			reads.onRead = nil
-			if _, err := intake.ApplyFact(context.Background(), w.pool, "dispatch", "root-marked-20", event, w.handlers...); err != nil {
-				t.Errorf("apply the marked write's event while the retry reads the log: %v", err)
-			}
-		}
-
-		retried(t, w)
-
-		if got := readIssue(t, w.pool, writeRoot); got.Phase != phase.Verifying || got.Status != "testing" || got.DispatchStatus != "todo" ||
-			got.LastDispatchSeq != 30 {
-			t.Fatalf("%s after the retry = %+v, want it in verifying with testing, Dispatch's todo recorded at 30", writeRoot, got)
-		}
-		if got := writeMatchedAt(t, w.pool, rootWrite); got != 20 {
-			t.Fatalf("the identity %s is matched at %d after the retry, want the write's own 20", rootWrite, got)
-		}
 	})
 
 	t.Run("a 5xx on a closed child's log", func(t *testing.T) {
-		w, client, logs := writeBoard(t, noIdentity, write, "testing", 2, []json.RawMessage{writeEvent(2, "daemon", "testing", "")},
+		w, client, logs := writeBoard(t, "testing", 2, []json.RawMessage{writeEvent(2, "daemon", "testing")},
 			&dispatch.Error{Status: http.StatusServiceUnavailable, Code: "DATABASE_UNAVAILABLE", Message: "database unavailable"})
 		putOutboxIssue(t, w.pool, w.records, closedWriteChild())
 		if err := w.reconcile(context.Background()); err != nil {
@@ -901,7 +669,7 @@ func TestARetryListingEditDoesNotReplayAPersonsAppliedMove(t *testing.T) {
 	away := liveChildStatusEvent(3, "person", "in_progress", "status")
 	back := liveChildStatusEvent(4, "person", "testing", "status")
 	edit := liveChildStatusEvent(5, "person", "testing", "title")
-	w, client, _ := writeBoard(t, noIdentity, "", "testing", 5, []json.RawMessage{away, back, edit}, nil)
+	w, client, _ := writeBoard(t, "testing", 5, []json.RawMessage{away, back, edit}, nil)
 	closed := closedWriteChild()
 	closed.DispatchStatus, closed.LastDispatchSeq = "testing", 2
 	putOutboxIssue(t, w.pool, w.records, closed)
@@ -953,7 +721,7 @@ func TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary(t *testing.T) 
 	t.Parallel()
 
 	t.Run("daemon testing on page 2 keeps committed done", func(t *testing.T) {
-		w, _, _ := writeBoard(t, noIdentity, "", "testing", 203, nil, nil)
+		w, _, _ := writeBoard(t, "testing", 203, nil, nil)
 		putOutboxIssue(t, w.pool, w.records, closedWriteChild())
 		board := newLiveDispatch(t, "CAPTURE")
 		board.show(writeRoot, "in_progress")
@@ -977,7 +745,7 @@ func TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary(t *testing.T) 
 	})
 
 	t.Run("person round trip across page boundary applies testing", func(t *testing.T) {
-		w, _, _ := writeBoard(t, noIdentity, "", "testing", 204, nil, nil)
+		w, _, _ := writeBoard(t, "testing", 204, nil, nil)
 		closed := closedWriteChild()
 		closed.DispatchStatus, closed.LastDispatchSeq = "testing", 2
 		putOutboxIssue(t, w.pool, w.records, closed)

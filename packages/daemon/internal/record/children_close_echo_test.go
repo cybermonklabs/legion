@@ -2,6 +2,7 @@ package record
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
@@ -149,6 +150,52 @@ func TestAnUnrecordedChildStillHoldsItsParentBeforeRelease(t *testing.T) {
 			want := status != "done" && status != "icebox"
 			if got := ChildOpen(row, nil); got != want {
 				t.Fatalf("ChildOpen(%+v, nil) = %t, want %t", row, got, want)
+			}
+		})
+	}
+}
+
+// A checks close no longer commits done: the daemon asks Dispatch to close the child and leaves
+// its status at the phase it ended in until Dispatch's close arrives. A child that ended there has
+// finished, so it holds its parent no longer; one that has not, still does.
+func TestAChildClosedOnItsChecksHoldsItsParentNoLongerBeforeDispatchsClose(t *testing.T) {
+	t.Parallel()
+	const parent, child = "LEGION-780", "LEGION-781"
+	closedAt := time.Date(2026, 12, 25, 19, 59, 43, 0, time.UTC)
+	for _, tc := range []struct {
+		name, phaseName, status, dispatch string
+		closedOnChecks                    bool
+		row                               string
+		seq                               int64
+		open                              bool
+	}{
+		{name: "closed on its checks, its testing kept", phaseName: "done", status: "testing", dispatch: "testing",
+			closedOnChecks: true, row: "testing", seq: 40},
+		{name: "closed on its checks, Dispatch newer at testing", phaseName: "done", status: "testing", dispatch: "testing",
+			closedOnChecks: true, row: "testing", seq: 42},
+		{name: "closed on its checks, its retro kept", phaseName: "done", status: "retro", dispatch: "retro",
+			closedOnChecks: true, row: "retro", seq: 42},
+		{name: "done with no close of its own, a person's todo", phaseName: "done", status: "testing", dispatch: "testing",
+			row: "todo", seq: 42, open: true},
+		{name: "done with no close of its own, still testing", phaseName: "done", status: "testing", dispatch: "testing",
+			row: "testing", seq: 42, open: true},
+		{name: "verifying, its checks still to come", phaseName: "verifying", status: "testing", dispatch: "testing",
+			row: "testing", seq: 42},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorded := Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Phase(tc.phaseName),
+				Status: tc.status, DispatchStatus: tc.dispatch, LastDispatchSeq: 40}
+			if tc.closedOnChecks {
+				recorded.ClosedOnChecksAt = &closedAt
+			}
+			row := DispatchIssueRow{Key: child, Parent: parent, Status: tc.row, Seq: tc.seq}
+			if got := ChildOpen(row, &recorded); got != tc.open {
+				t.Errorf("ChildOpen(%+v, %+v) = %t, want %t", row, recorded, got, tc.open)
+			}
+			pass := &passChain{issues: []Issue{{Key: parent, Tree: parent, Phase: phase.Implementing, Status: "in_progress"}}}
+			waits := childWaits(pass, map[string][]DispatchIssueRow{parent: {row}}, map[string]Issue{child: recorded}, nil)
+			if _, held := waits[parent]; held != tc.open {
+				t.Errorf("childWaits = %+v, want %s held %t", waits, parent, tc.open)
 			}
 		})
 	}

@@ -1097,6 +1097,7 @@ func TestATodoStartsNoRoleWhoseModelTheDeploymentLost(t *testing.T) {
 				t.Fatalf("%s before the todo stands in %s with hold %+v, want held for its stopped task", root.Key, held.Phase, held.Hold)
 			}
 			told := len(noticesOf(t, pool, root.Key, "task-stopped"))
+			writes, messages := len(statusWrites(t, pool, root.Key)), len(messageBodies(t, pool))
 
 			if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
 				t.Fatalf("the todo was refused: %+v", result.Refusal)
@@ -1121,8 +1122,11 @@ func TestATodoStartsNoRoleWhoseModelTheDeploymentLost(t *testing.T) {
 			if len(stopped) != told+1 || stopped[told].Role != "checker" || stopped[told].Reason != said {
 				t.Fatalf("the task-stopped notices = %+v, want one more after the todo, the checker's, with %q", stopped, said)
 			}
-			if writes := statusWrites(t, pool, root.Key); len(writes) == 0 || writes[len(writes)-1] != record.OrdinaryStatusWrite(held.Status, "todo", said) {
-				t.Fatalf("the status writes are %+v, want the last to write %q back over the todo with the stop's reason", writes, held.Status)
+			if got := statusWrites(t, pool, root.Key)[writes:]; len(got) != 0 {
+				t.Fatalf("the todo queued the status writes %+v, want none: Dispatch's todo stands", got)
+			}
+			if bodies := messageBodies(t, pool); len(bodies) != messages+1 || bodies[len(bodies)-1] != said {
+				t.Fatalf("the messages after the todo = %q, want one more, the stop's reason %q", bodies, said)
 			}
 		})
 	}
@@ -1454,7 +1458,9 @@ func TestAClosedIssueReachesItsPlanRolesClaim(t *testing.T) {
 		pool := migratedPool(t)
 		engine := closingTree(t, pool, "")
 		applyRefusingNothing(t, pool, engine, merged)
-		readPassing(t, applyFacts(t, pool, engine), "LEGION-209")
+		apply := applyFacts(t, pool, engine)
+		readPassing(t, apply, "LEGION-209")
+		closeAskedThenClosed(t, pool, apply, "LEGION-209")
 		wantEachRole(t, superviseRequests(t, pool, "issue_close"), "LEGION-209", "")
 	})
 	t.Run("a merged child with a production check", func(t *testing.T) {
@@ -1500,7 +1506,9 @@ func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
 	})
 
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-	readPassing(t, applyFacts(t, pool, engine), "LEGION-209")
+	apply := applyFacts(t, pool, engine)
+	readPassing(t, apply, "LEGION-209")
+	closeAskedThenClosed(t, pool, apply, "LEGION-209")
 
 	if closed := superviseRequests(t, pool, "issue_close"); closed["LEGION-209/checker"] != 1 {
 		t.Fatalf("issue_close rows %v, want one for the checker, whose task the plan in force no longer holds", closed)
@@ -1518,6 +1526,7 @@ func TestALingersEndClosesAPlanRolesClaim(t *testing.T) {
 		Clock: func() time.Time { return stepClock }}, nil, testCore)
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
 		passingRead(root.Key, root.Generation))
+	closeAskedThenClosed(t, pool, applyFacts(t, pool, engine), root.Key)
 
 	applyRefusingNothing(t, pool, engine, intake.LingerExpired{Issue: root.Key, Generation: root.Generation})
 

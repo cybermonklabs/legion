@@ -137,41 +137,6 @@ func TestANextChangesStatusReachesDispatchWhenTheEchoOfTheDaemonsTestingArrivesA
 	}
 }
 
-func TestTheEchoOfAnUnsettledAcceptancesSetBack(t *testing.T) {
-	t.Parallel()
-	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}
-	r := newOwnerMoveRig(t)
-	r.movesTo(phase.Testing, "testing")
-	read := r.dispatch.append(daemon, "testing").seq
-	r.catchUp()
-	r.movesTo(phase.Accepting, "needs_review")
-	r.dispatch.append(daemon, "retro")
-	r.queuesSetBack("testing", "retro", read)
-	r.writesStatuses()
-	setBack := r.dispatch.last()
-	if setBack.status != "testing" || setBack.actor != daemon {
-		t.Fatalf("the set-back left Dispatch at %+v, want the daemon's testing; its log is %+v", setBack, r.dispatch.log)
-	}
-	r.catchUp()
-	if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Phase != phase.Accepting || child.Status != "needs_review" ||
-		child.DispatchStatus != "testing" || child.LastDispatchSeq != setBack.seq {
-		t.Fatalf("after the set-back's echo the child's record = phase %s, status %s, Dispatch status %s at sequence %d, want accepting at needs_review with Dispatch's testing at %d",
-			child.Phase, child.Status, child.DispatchStatus, child.LastDispatchSeq, setBack.seq)
-	}
-	if _, err := intake.ApplyFact(context.Background(), r.pool, "controller", "tick", intake.ControllerTick{}, r.engine, r.admission); err != nil {
-		t.Fatalf("apply the controller's tick: %v", err)
-	}
-	settleOwedPasses(t, r.pool, r.engine, r.admission)
-	r.writesStatuses()
-	r.catchUp()
-	if shown := r.dispatch.last(); shown.status != "needs_review" || shown.actor != daemon {
-		t.Fatalf("after a tick Dispatch shows %+v, want the daemon's needs_review of the accepting phase; its log is %+v", shown, r.dispatch.log)
-	}
-	if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Status != "needs_review" || child.DispatchStatus != "needs_review" {
-		t.Fatalf("after a tick the child's record = status %s, Dispatch status %s, want needs_review for both", child.Status, child.DispatchStatus)
-	}
-}
-
 func (r *ownerMoveRig) startsFirstPhase() {
 	r.t.Helper()
 	ctx := r.engine.OpenFact(context.Background())
@@ -201,20 +166,6 @@ func (r *ownerMoveRig) movesTo(at phase.Phase, status string) {
 		return err
 	}); err != nil {
 		r.t.Fatalf("move the child to %s: %v", at, err)
-	}
-}
-
-func (r *ownerMoveRig) queuesSetBack(status, observed string, read int64) {
-	r.t.Helper()
-	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		row, err := record.NewOutboxRow(ownerMoveChild, record.ReassertStatusWrite(status, observed, read), time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		_, err = r.records.EnqueueID(ctx, tx, row)
-		return err
-	}); err != nil {
-		r.t.Fatalf("queue the set-back of the child's %s: %v", observed, err)
 	}
 }
 

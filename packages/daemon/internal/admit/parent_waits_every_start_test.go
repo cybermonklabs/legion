@@ -304,7 +304,7 @@ func pwConflicting(t *testing.T, pool *pgxpool.Pool) {
 }
 
 func pwInProgressOver(status string) []record.StatusWrite {
-	if status == "in_progress" {
+	if status != "todo" {
 		return nil
 	}
 	return []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", status, "")}

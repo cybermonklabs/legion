@@ -54,7 +54,7 @@ func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t
 	records := record.NewStore()
 	seedPlanningRoot(t, pool, records, issue)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	bootQueuesTheWrite(t, pool, issue, engine)
+	queueTheStartWrite(t, pool, issue)
 
 	client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
 		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
@@ -102,7 +102,7 @@ func TestAStatusWriteLandsOnScratchDispatchWithNoDetailRead(t *testing.T) {
 	records := record.NewStore()
 	seedPlanningRoot(t, pool, records, issue)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	bootQueuesTheWrite(t, pool, issue, engine)
+	queueTheStartWrite(t, pool, issue)
 
 	base := &http.Transport{}
 	t.Cleanup(base.CloseIdleConnections)
@@ -133,7 +133,7 @@ func TestABootStatusWriteDoesNotLandOverACloseScratchDispatchTookAfterItsRead(t 
 	records := record.NewStore()
 	seedPlanningRoot(t, pool, records, issue)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	bootQueuesTheWrite(t, pool, issue, engine)
+	queueTheStartWrite(t, pool, issue)
 
 	client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
 		setDispatchStatus(t, baseURL, issue, "done")
@@ -165,7 +165,7 @@ func TestABootStatusWriteDoesNotLandOverAPersonsMoveWithinTheWorkflow(t *testing
 	records := record.NewStore()
 	seedPlanningRoot(t, pool, records, issue)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	bootQueuesTheWrite(t, pool, issue, engine)
+	queueTheStartWrite(t, pool, issue)
 
 	client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
 		setDispatchStatus(t, baseURL, issue, "needs_review")
@@ -208,19 +208,9 @@ func seedPlanningRoot(t *testing.T, pool *store.Pool, records record.Store, key 
 	}
 }
 
-func bootQueuesTheWrite(t *testing.T, pool *store.Pool, issue string, engine *workflow.Engine) {
+func queueTheStartWrite(t *testing.T, pool *store.Pool, issue string) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), pool, "daemon", "boot", intake.DaemonBooted{}, engine); err != nil {
-		t.Fatalf("apply the boot: %v", err)
-	}
-	var kind, status, observed string
-	if err := pool.QueryRow(context.Background(),
-		"select kind, payload->>'status', payload->>'observedStatus' from outbox where issue = $1", issue).Scan(&kind, &status, &observed); err != nil {
-		t.Fatalf("read the row the boot queued: %v", err)
-	}
-	if kind != string(record.OutboxKindDispatchStatus) || status != "in_progress" || observed != "todo" {
-		t.Fatalf("the boot queued a %s row writing %q over %q, want a status write of in_progress over todo", kind, status, observed)
-	}
+	enqueueOutbox(t, pool, record.NewStore(), mustOutboxRow(t, issue, record.OrdinaryStatusWrite("in_progress", "todo", ""), time.Now()))
 }
 
 func dispatchStatusOf(t *testing.T, baseURL, token, key string) string {

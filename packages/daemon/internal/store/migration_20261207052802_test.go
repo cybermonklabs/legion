@@ -42,9 +42,7 @@ func TestTheStatusWriteIDsMigrationAndItsWayBack(t *testing.T) {
 	if tableExists(t, store, "status_write_ids") {
 		t.Fatalf("status_write_ids stands before migration %d, want the table that migration creates", statusWriteIDsVersion)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the identities of a next change's writes: %v", err)
-	}
+	migrateThrough(t, store, statusWriteIDsVersion)
 
 	for column, want := range map[string]string{
 		"write_id":    "uuid nullable=NO default=",
@@ -165,7 +163,7 @@ func TestTheStatusWriteIDsMigrationAndItsWayBack(t *testing.T) {
 		}
 	}
 
-	if applied, err := store.Migrate(ctx); err != nil || applied != 0 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want none, since the way back leaves the migration recorded", applied, err)
+	if applied := migrateThrough(t, store, statusWriteIDsVersion); applied != 0 {
+		t.Fatalf("the roll forward applied %d migrations; want none, since the way back leaves the migration recorded", applied)
 	}
 }

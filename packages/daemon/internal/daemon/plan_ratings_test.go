@@ -260,6 +260,7 @@ func (r *stepRecordsRig) waitPlans(what string, want []ratedWant) {
 
 func (r *stepRecordsRig) waitClosed() {
 	r.t.Helper()
+	r.closeAsAPerson(r.key)
 	r.waitPlansRead("the close of "+r.key, func(read projectPlansRead) error {
 		if slices.ContainsFunc(read.Issues, func(listed finishedIssueRead) bool { return listed.Issue == r.key }) {
 			return nil

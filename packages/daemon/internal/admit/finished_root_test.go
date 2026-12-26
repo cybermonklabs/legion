@@ -118,6 +118,8 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 		t.Fatalf("read %s's checks = %+v, %v", finishedRoot, result.Refusal, err)
 	}
 	settleOwedPasses(t, pool, admission)
+	applyDispatchClose(t, pool, admission, engine, finishedRoot)
+	settleOwedPasses(t, pool, admission)
 	if got := issue(t, pool, finishedRoot); got.Phase != phase.Done || !got.Lingers() {
 		t.Fatalf("the root at the read after its last child left = %#v, want it done and lingering", got)
 	}
@@ -688,14 +690,10 @@ func TestAStaleHandoverEventAfterTheRootReopensKeepsTheChild(t *testing.T) {
 			t.Fatalf("stale hand-over fence = %#v, %v, want none", handover, err)
 		}
 	})
-	var reasserted int
 	for _, effect := range effects(t, pool) {
-		if write, ok := effect.payload.(record.StatusWrite); ok && effect.issue == child && write.Status == "in_progress" && write.ObservedStatus == "todo" {
-			reasserted++
+		if write, ok := effect.payload.(record.StatusWrite); ok && effect.issue == child {
+			t.Fatalf("status write %+v queued for the child after the stale hand-over, want none: Dispatch's status stands", write)
 		}
-	}
-	if reasserted != 1 {
-		t.Fatalf("reasserted child writes = %d, want one", reasserted)
 	}
 }
 
