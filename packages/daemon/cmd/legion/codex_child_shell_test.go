@@ -320,7 +320,8 @@ func codexFixtureCall(body fixtureModelRequest, id, toolName, symbol string, arg
 		}
 		return item
 	}
-	if tool, namespace, ok := body.tool("exec"); ok && tool.Type == "custom" && body.codeModeDeclares(tool.Description, symbol) {
+	// Code Mode can invoke deferred MCP tools absent from the exec description.
+	if tool, namespace, ok := body.tool("exec"); ok && tool.Type == "custom" {
 		item := map[string]any{"type": "custom_tool_call", "id": "ctc_" + id, "call_id": id, "name": "exec", "input": "text(await tools." + symbol + "(" + string(encoded) + "));"}
 		if namespace != "" {
 			item["namespace"] = namespace
