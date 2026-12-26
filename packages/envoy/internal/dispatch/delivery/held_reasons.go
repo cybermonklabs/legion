@@ -27,6 +27,12 @@ const (
 	// HeldByChangesRequested is a reviewer's requested change that no later review of theirs took
 	// back. A dismissal cancels only the review of the reviewer it names, which is why the
 	// decision is read per reviewer and not per pull request.
+	//
+	// A read that takes any dismissal for the whole pull request passes every fixture holding
+	// ONE reviewer, which is most fixtures: the fault appears only when one reviewer dismisses
+	// while another's change request stands. Both this rule and the head rule above were real
+	// defects in a reader of GitHub's own records before they were found again here, so a reader
+	// of these rows anywhere meets them.
 	HeldByChangesRequested HeldReason = "changes_requested"
 	// HeldOutOfQueue is a pull request a merge queue removed, as pull_request_closes recorded it.
 	HeldOutOfQueue HeldReason = "out_of_queue"
