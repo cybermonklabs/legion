@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -368,7 +369,31 @@ func ValidGroupOwner(owner string) bool {
 }
 
 type OwnerProblem struct {
-	Name, Reason string
+	Name, Reason, Value string
+}
+
+func (p OwnerProblem) DiagnosticName() string {
+	const limit = 160
+	if len(p.Name) > limit {
+		return fmt.Sprintf("<omitted %d bytes>", len(p.Name))
+	}
+	for _, r := range p.Name {
+		if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || strings.ContainsRune("_.:/-", r)) {
+			quoted := strconv.QuoteToASCII(p.Name)
+			if len(quoted) > limit {
+				return fmt.Sprintf("<omitted %d bytes>", len(p.Name))
+			}
+			return quoted
+		}
+	}
+	if p.Name == "" {
+		return `""`
+	}
+	return p.Name
+}
+
+func CanonicalConversionOwner(owner string) string {
+	return strings.ToLower(strings.TrimSpace(owner))
 }
 
 func ConversionOwnerProblem(owner string) string {
@@ -384,25 +409,54 @@ func ConversionOwnerProblem(owner string) string {
 	}
 }
 
-// GitHubAppOwnerProblems reads the captured metadata because the legacy evaluator omits some
-// unowned Apps from Secrets. Conversion must not silently omit them.
-func (s *Set) GitHubAppOwnerProblems(prefix string) []OwnerProblem {
-	var problems []OwnerProblem
-	for id, observed := range s.observed {
-		slug, withinPrefix := strings.CutPrefix(id, prefix)
-		if !withinPrefix || !ActsAsGitHubApp(TypeFromTags(observed.Tags)) {
-			continue
-		}
-		if reason := ConversionOwnerProblem(observed.Tags[TagOwner]); reason != "" {
-			name, ok := NameOfSlug(slug)
-			if !ok {
-				name = id
+// GitHubAppConversionSources must be called on the raw set, before applying profiles.
+// An App omitted by the legacy evaluator still needs an owner, but no use permit.
+func (s *Set) GitHubAppConversionSources(prefix string, applied *Set) (map[string]Secret, map[string]string) {
+	sources := make(map[string]Secret)
+	unserved := make(map[string]string)
+	var servedByApplied map[string]bool
+	if applied != nil {
+		servedByApplied = make(map[string]bool)
+		for name, entry := range applied.Secrets {
+			if !ActsAsGitHubApp(entry.Type()) {
+				continue
 			}
-			problems = append(problems, OwnerProblem{Name: name, Reason: reason})
+			// A login alias leaves its source served by its own name, with no profile.
+			if entry.Profile == nil {
+				servedByApplied[name] = true
+			} else {
+				servedByApplied[entry.Profile.Source] = true
+			}
 		}
 	}
-	slices.SortFunc(problems, func(a, b OwnerProblem) int { return cmp.Compare(a.Name, b.Name) })
-	return problems
+	for id, observed := range s.observed {
+		slug, withinPrefix := strings.CutPrefix(id, prefix)
+		kind := TypeFromTags(observed.Tags)
+		if !withinPrefix || !ActsAsGitHubApp(kind) {
+			continue
+		}
+		name, ok := NameOfSlug(slug)
+		if !ok {
+			name = id
+		}
+		if entry, served := s.Secrets[name]; served && entry.Type() == kind {
+			sources[name] = entry
+			if applied != nil && !servedByApplied[name] {
+				unserved[name] = cmp.Or(applied.Refused[id].Reason, applied.profileRefused[name].Reason, ReasonGitHubAppByName)
+			}
+			continue
+		}
+		sources[name] = Secret{
+			Name: name, Source: TypeSource(kind, observed.Source),
+			Owner: observed.Tags[TagOwner], Tier: observed.Tags[TagTier],
+		}
+		if _, pending := s.Pending[id]; pending {
+			unserved[name] = ReasonPendingValue
+		} else {
+			unserved[name] = cmp.Or(s.Refused[id].Reason, "not served by legacy policy")
+		}
+	}
+	return sources, unserved
 }
 
 // Loader reads the policy from the secret store: every secret whose name starts with the
@@ -412,6 +466,11 @@ type Loader struct {
 	// Revisions binds publication to the database head before the first load: the broker's
 	// store (internal/cipher/store). Nil is reserved for parser/policy-only fixtures.
 	Revisions Revisions
+	// Activation is how this process takes part in activating a higher profile generation, which a
+	// roll of profiles or configuration starts: the broker's own (cmd/cipherd), beside Revisions.
+	// Nil takes no part: it announces nothing, and a first load whose commit waits
+	// (policyrev.ErrActivationWaiting) fails NewCurrent.
+	Activation Activation
 	// Configuration is the policy configuration the loader runs with, and the one whose digest
 	// the head certifies (Configuration.Descriptor, which NewCurrentOn hashes); the loader holds
 	// no other copy of it. It reads five of its members:
@@ -455,9 +514,10 @@ type Loader struct {
 	// all the same. In production: NewStoreReads on the registry the metrics port serves. A nil
 	// counter counts nothing, which is every Loader a test builds that is not about the count.
 	StoreReads *metrics.Counter
-	// Groups is the broker's group reader (groups.Reader): Current stamps it on every set it
-	// makes live (Set.Groups), so each decision asks it who is a member of a group. A nil
-	// directory admits nobody to any group.
+	// Groups is the broker's group reader (groups.Reader): the load stamps it on every set it
+	// returns and Current re-stamps it on every set it makes live (Set.Groups), so each decision
+	// asks it who is a member of a group, and the gate asks the same reader on both sides of its
+	// comparison. A nil directory admits nobody to any group.
 	Groups record.Directory
 	// Rosters are groups no secret need name that every full load names to Groups beside the
 	// policy's own: the roster groups of BROKER_PERSON_ROSTER_GROUPS
@@ -527,7 +587,19 @@ func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 	if err != nil {
 		return nil, listAnswer{}, err
 	}
-	answered := listAnswer{held: held}
+	set, err := l.loadListed(ctx, listings, now)
+	if err != nil {
+		return nil, listAnswer{}, err
+	}
+	return set, listAnswer{held: held}, nil
+}
+
+// LoadListed applies legacy policy to metadata without asking the store for a listing.
+func (l Loader) LoadListed(ctx context.Context, listings []secretstore.Listing) (*Set, error) {
+	return l.loadListed(ctx, listings, l.clock())
+}
+
+func (l Loader) loadListed(ctx context.Context, listings []secretstore.Listing, now time.Time) (*Set, error) {
 	served, refused, pending, versions := map[string]Secret{}, map[string]Refusal{}, map[string]Pending{}, map[string]string{}
 	observed := make(map[string]*sourceMetadata, len(listings))
 	for _, ls := range listings {
@@ -542,7 +614,7 @@ func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 		observed[ls.ID] = observation
 		secret, reason, detail, err := l.secret(ctx, slug, ls, now)
 		if err != nil {
-			return nil, listAnswer{}, err
+			return nil, err
 		}
 		switch reason {
 		case "":
@@ -558,7 +630,7 @@ func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 			versions[secret.Name] = ls.Version
 		}
 	}
-	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed}), answered, nil
+	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed, groups: l.Groups}), nil
 }
 
 // refusalOf is the Refusal of the secret ls lists for reason, with detail: its owner tag as the
@@ -811,37 +883,58 @@ func nameKindFault(s Secret) (reason, detail string) {
 // and whose store tags are tags, as far as Cipher's proxy and the name rules read it, read as the
 // policy load reads it under p (Loader.storedSecret, Loader.secret), through the load's own
 // readers, in the load's order: its name against the access words' shape (wordNameFault); its
-// owner tag, where it has one, as the load classifies it (ownershipOf), held to its name's
-// namespace under p's (namespaceFault); its max-grant, default-grant and type tags, the type with
+// owner tag as the load reads it (ownerTag), so a secret with no owner tag is refused
+// ReasonOwnerTagMissing as the load refuses it, and an owner is held to its name's namespace under
+// p's (namespaceFault); its max-grant, default-grant and type tags, the type with
 // the old kind tag beside it, frozen into its Source (grantAndType); and its proxy-narrowed and
 // proxy tags against p's kinds (proxyTags), which give it its kind, its way and its fingerprint,
 // and hold its name to that kind (nameKindFault). It answers the reason and detail the load
 // refuses the secret for by one of those, and "" for none. It reads no other tag, so a secret it
-// answers no reason for may still be refused for its tier or the rest, and one with no owner tag,
-// which the load refuses for it and this does not report, takes no namespace rule; and it writes
-// no line where the load writes LegacyTypeTagMessage. The check lists no registered service, so an
-// owner of no other form is read as a service, which is no person. storeSource is not "": a typed
-// secret's Source holds it after its type, and Secret.Type reads none from a Source with no store
-// source. `envoy-broker profiles check` reads a store's names and tags through it, so a source it
-// holds a profile to (ProxyFaults, NamespaceFault) is the Secret the load would hold it to.
+// answers no reason for may still be refused for its tier or the rest; and it writes no line where
+// the load writes LegacyTypeTagMessage. The check lists no registered service, so an owner of no
+// other form is read as a service, which is no person, and is refused for none. storeSource is not
+// "": a typed secret's Source holds it after its type, and Secret.Type reads none from a Source
+// with no store source. `envoy-broker profiles check` reads a store's names and tags through it,
+// so a source it holds a profile to (ProxyFaults, NamespaceFault) is the Secret the load would hold
+// it to.
 func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string) (Secret, string, string) {
 	if fault := wordNameFault(name); fault.Reason != "" {
 		return Secret{}, fault.Reason, fault.Detail
 	}
 	s := Secret{Name: name, Source: storeSource}
-	if owner, tagged := tags[TagOwner]; tagged {
-		s.Owner, s.ownership = owner, ownershipOf(owner)
-		if reason, detail := namespaceFault(name, s.Owner, s.ownership, p.namespaces); reason != "" {
-			return Secret{}, reason, detail
-		}
+	var reason, detail string
+	if s.Owner, s.ownership, reason, detail = ownerTag(name, tags, nil, p.namespaces); reason != "" {
+		return Secret{}, reason, detail
 	}
-	if _, reason := grantAndType(&s, tags, func() string { return TypeFromTags(tags) }); reason != "" {
+	if _, reason = grantAndType(&s, tags, func() string { return TypeFromTags(tags) }); reason != "" {
 		return Secret{}, reason, ""
 	}
-	if reason, detail := proxyTags(p, &s, tags); reason != "" {
+	if reason, detail = proxyTags(p, &s, tags); reason != "" {
 		return Secret{}, reason, detail
 	}
 	return s, "", ""
+}
+
+// ownerTag reads the owner tag of the secret name from tags, in the order the policy load refuses
+// a secret for it, and is the one reader of that tag: the load's (Loader.storedSecret) and
+// SecretOfTags'. It answers the owner, the kind of owner it names (ownershipOf), and the reason
+// and detail of the first refusal, "" for none: no owner tag (ReasonOwnerTagMissing), so no
+// reader takes an absent tag for the zero kind of owner, which is a person's; an owner of no
+// other form whom registered does not name (ReasonOwnerTagMalformed), where registered is not nil,
+// as the load's is (Configuration.RegisteredServices); and the namespace rule (namespaceFault)
+// under namespaces.
+func ownerTag(name string, tags map[string]string, registered func(string) bool, namespaces []string) (owner string, ownership ownerKind, reason, detail string) {
+	owner, tagged := tags[TagOwner]
+	if !tagged {
+		return "", ownership, ReasonOwnerTagMissing, ""
+	}
+	if ownership = ownershipOf(owner); ownership == ownerService && registered != nil && !registered(owner) {
+		return "", ownership, ReasonOwnerTagMalformed, ""
+	}
+	if reason, detail = namespaceFault(name, owner, ownership, namespaces); reason != "" {
+		return "", ownership, reason, detail
+	}
+	return owner, ownership, "", ""
 }
 
 // grantAndType reads a secret's max-grant (ParseMaxGrant), default-grant and type tags from tags
@@ -936,16 +1029,12 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 		return Secret{}, fault.Reason, fault.Detail, nil
 	}
 	s := Secret{Name: name, Source: ls.Source}
-	var ok bool
-	if s.Owner, ok = ls.Tags[TagOwner]; !ok {
-		return Secret{}, ReasonOwnerTagMissing, "", nil
-	}
-	if s.ownership = ownershipOf(s.Owner); s.ownership == ownerService && !slices.Contains(l.Configuration.RegisteredServices, s.Owner) {
-		return Secret{}, ReasonOwnerTagMalformed, "", nil
-	}
-	if reason, detail := namespaceFault(name, s.Owner, s.ownership, l.Profiles.namespaces); reason != "" {
+	registered := func(owner string) bool { return slices.Contains(l.Configuration.RegisteredServices, owner) }
+	var reason, detail string
+	if s.Owner, s.ownership, reason, detail = ownerTag(name, ls.Tags, registered, l.Profiles.namespaces); reason != "" {
 		return Secret{}, reason, detail, nil
 	}
+	var ok bool
 	if s.Tier, ok = ls.Tags[TagTier]; !ok {
 		return Secret{}, ReasonTierTagMissing, "", nil
 	}

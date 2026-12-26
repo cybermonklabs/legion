@@ -9,31 +9,14 @@ import (
 	"time"
 )
 
-// These tests run an issue pod's guard through serveMemoryGuard's roles-dir form and the real
-// podClassifier. At the guard's mark, the warm-up and every process under it end before any
-// command of a role. No role's manager queues a report of a warm-up process's end, whatever rule
-// ended it, while a command's report is queued as before. The tests inspect actual signals and
-// manager queues, not log text.
-//
-// The fake pod's limit is guardLimit, 4 GiB: at an issue pod's defaults the band starts at 2662.4
-// MiB, the mark is 3072 MiB, the urgent share 3584 MiB and the floor 409.6 MiB. The guard reads at
-// each interval of its defaults, 100 ms apart on the rig's clock, so two readings in the band make
-// each process they both read old to the stay at the reading after them.
-
-// warmUpAgentExe is the agent's executable in these tests' pods, which each role's generation
-// names (child.agent), so the classifier marks the agent as Oh My Pi.
 const warmUpAgentExe = "/usr/local/bin/omp"
 
-// warmUpRole is one role's generation in a fake issue pod: its role-init, the first process of a
-// PID namespace of the role's own, the role's shim and its agent.
 type warmUpRole struct {
 	role              string
 	ns                string
 	init, shim, agent int
 }
 
-// write adds r's role-init and shim, which run exe, the launcher's executable, and its agent,
-// which holds agentAnon, to pod, under the launcher.
 func (r warmUpRole) write(pod *guardPod, exe string, agentAnon uint64) {
 	pod.t.Helper()
 	pod.add(
@@ -43,29 +26,20 @@ func (r warmUpRole) write(pod *guardPod, exe string, agentAnon uint64) {
 	)
 }
 
-// warmUp is r's CodeGraph warm-up, pid, a direct child of r's shim that holds anon: the image's
-// node on codegraph.js, as the `codegraph` script runs it once it has exec'd.
 func (r warmUpRole) warmUp(pid int, anon uint64) guardProcess {
 	const node = "/opt/codegraph/node"
 	return guardProcess{pid: pid, ppid: r.shim, exe: node, ns: r.ns, anon: anon,
 		args: []string{node, "--liftoff-only", "--disable-warning=ExperimentalWarning", "/opt/codegraph/lib/dist/bin/codegraph.js", "index"}}
 }
 
-// git is a git that ppid, a process of r's, started, pid, holding anon: what a warm-up runs.
 func (r warmUpRole) git(pid, ppid int, anon uint64) guardProcess {
 	return guardProcess{pid: pid, ppid: ppid, exe: "/usr/bin/git", args: []string{"git", "ls-files", "-z"}, ns: r.ns, anon: anon}
 }
 
-// command is a command r's agent started, pid, holding anon: a `dispatch` call, which runs bun.
 func (r warmUpRole) command(pid int, anon uint64) guardProcess {
 	return guardProcess{pid: pid, ppid: r.agent, exe: "/usr/local/bin/bun", args: []string{"bun", "/opt/legion/dispatch.js", "read"}, ns: r.ns, anon: anon}
 }
 
-// serveIssuePodGuard runs pod's memory guard as an issue pod's launcher runs it, the container's
-// first process (serveMemoryGuard with a roles directory, whose guard classifies by podClassifier
-// and reports to each role's manager), with a manager for each of roles whose generation is that
-// role's role-init, until the test's end. It returns once the guard's first reading, at the reading
-// the pod holds now, is done, with the rig and the managers in the order of roles.
 func serveIssuePodGuard(t *testing.T, pod *guardPod, roles ...warmUpRole) (*guardRig, []*manager) {
 	t.Helper()
 	rig := useGuardPod(t, pod, nil)
@@ -76,12 +50,12 @@ func serveIssuePodGuard(t *testing.T, pod *guardPod, roles ...warmUpRole) (*guar
 		managers[i] = &manager{role: r.role, log: log, stderr: own, child: &child{pid: r.init, agent: warmUpAgentExe}}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := serveMemoryGuard(ctx, Config{RolesDir: t.TempDir()}, managers, &pidGuard{})
+	done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir()}), managers, &pidGuard{})
 	t.Cleanup(func() {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(cleanupBeforeDeadline(t)):
+		case <-time.After(cleanupBound(t)):
 			t.Error("the memory guard did not return after its context ended")
 		}
 	})
@@ -89,16 +63,12 @@ func serveIssuePodGuard(t *testing.T, pod *guardPod, roles ...warmUpRole) (*guar
 	return rig, managers
 }
 
-// readAt has the guard take its next reading, at reading, and returns once it and all it led to,
-// each kill and each report among them, are done.
 func readAt(rig *guardRig, reading uint64) {
 	rig.t.Helper()
 	rig.pod.setAnon(reading)
 	rig.tick()
 }
 
-// queuedReports are the pids of the reports each of managers holds for its connection, oldest
-// first, by role; a role that holds none is not named.
 func queuedReports(managers []*manager) map[string][]int {
 	queued := map[string][]int{}
 	for _, m := range managers {
@@ -109,8 +79,6 @@ func queuedReports(managers []*manager) map[string][]int {
 	return queued
 }
 
-// requireNoReportOf fails t unless no manager of managers holds a report of any of pids, the
-// processes of a warm-up set, naming every report each holds.
 func requireNoReportOf(t *testing.T, managers []*manager, pids ...int) {
 	t.Helper()
 	queued := queuedReports(managers)
@@ -124,8 +92,6 @@ func requireNoReportOf(t *testing.T, managers []*manager, pids ...int) {
 	}
 }
 
-// requireKills fails t unless rig's guard has signalled exactly want, in order, at the point of
-// the test that what names.
 func requireKills(t *testing.T, rig *guardRig, what string, want ...int) {
 	t.Helper()
 	if got := rig.signal.kills(); !slices.Equal(got, want) {
@@ -133,13 +99,8 @@ func requireKills(t *testing.T, rig *guardRig, what string, want ...int) {
 	}
 }
 
-// A steady warm-up must end before short commands that start as the reading reaches the mark.
-// Two band readings make the warm-up old to the stay. A command starts before the band's last
-// reading and two more start after it. At the mark, below the urgent share, the warm-up and its
-// git must receive the first two signals in that reading.
 func TestIssuePodMemoryGuardEndsTheCodeGraphWarmUpBeforeNewCommands(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	exe := launcherExe(t)
 	architect := warmUpRole{role: "architect", ns: testerNamespace, init: 1000, shim: 1001, agent: 1002}
 	const warmUp, warmUpGit = 1003, 1004
@@ -173,15 +134,10 @@ func TestIssuePodMemoryGuardEndsTheCodeGraphWarmUpBeforeNewCommands(t *testing.T
 	requireKills(t, rig, "once the warm-up's end has taken the pod below the band,", warmUp, warmUpGit)
 }
 
-// No role's manager queues a report of the end of a process of a CodeGraph warm-up set, whatever
-// rule ended it, so the daemon tells no role of an end it did not cause; the guard still signals
-// each one, and a command's end beside it is reported as before.
 func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	exe := launcherExe(t)
 
-	// The guard must signal the warm-up and its git in the same reading.
 	t.Run("warm-up", func(t *testing.T) {
 		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1100, shim: 1101, agent: 1102}
 		const warmUp, warmUpGit = 1103, 1104
@@ -200,10 +156,6 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 		requireKills(t, rig, "at the reading at the mark,", warmUp, warmUpGit)
 	})
 
-	// Two roles' warm-ups, each a set that holds the floor, the reviewer's git growing at each
-	// reading, and a reading at the urgent share: the guard ends the tester's set, the larger, and
-	// at the same reading the urgent rule ends the reviewer's git, which grew over the window. No
-	// manager holds a report of any process of either set.
 	t.Run("urgent second set", func(t *testing.T) {
 		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1200, shim: 1201, agent: 1202}
 		reviewer := warmUpRole{role: "reviewer", ns: reviewerNamespace, init: 1210, shim: 1211, agent: 1212}
@@ -224,8 +176,6 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 		requireNoReportOf(t, managers, testerWarmUp, testerGit, reviewerWarmUp, reviewerGit)
 	})
 
-	// A warm-up alone, 300 MiB, a set under the floor, beside a command of 200 MiB: today's order
-	// ends the largest, the warm-up, and no manager holds its report.
 	t.Run("below-floor ordinary selection", func(t *testing.T) {
 		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1300, shim: 1301, agent: 1302}
 		const warmUp, command = 1303, 1310
@@ -241,9 +191,6 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 		requireNoReportOf(t, managers, warmUp)
 	})
 
-	// A warm-up that holds the floor beside a command of the agent's that grows at each reading,
-	// and a reading at the urgent share: the guard ends the warm-up, and at the same reading the
-	// urgent rule ends the command. The tester's manager holds the command's report alone.
 	t.Run("unmarked command beside", func(t *testing.T) {
 		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1400, shim: 1401, agent: 1402}
 		const warmUp, command = 1403, 1410
@@ -263,13 +210,6 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 		}
 	})
 
-	// A mark that outlives its warm-up: a warm-up whose set holds less than
-	// the floor grows, its git is flat, and a command of the agent's grows more. At a reading at the
-	// urgent share the guard ends the command first and the warm-up beside it by the urgent rule;
-	// the git, which outlives it, is then the role-init's child, which the classifier no longer
-	// places under a warm-up, and at the next reading, fallen and at the mark, today's order ends it
-	// as the largest. The tester's manager holds the command's report alone: none of the warm-up's
-	// and none of its git's.
 	t.Run("outlives its warm-up", func(t *testing.T) {
 		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1500, shim: 1501, agent: 1502}
 		const warmUp, warmUpGit, grower, command = 1503, 1504, 1510, 1511

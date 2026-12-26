@@ -16,7 +16,7 @@ func TestStrictPolicyValidation(t *testing.T) {
 	}
 	for _, text := range []string{
 		`forbid(principal, action == Action::"use", resource in Credential::"APP") unless {context.decision == "person"};`,
-		`@maxGrant("3600s") permit(principal, action == Action::"use", resource) when {context.lifetime <= duration("3600s")};`,
+		`@maxGrant("3600s") permit(principal, action == Action::"use", resource) when {!context.session && context.lifetime <= duration("3600s")};`,
 	} {
 		if _, err := ParsePolicy("valid", text); err != nil {
 			t.Errorf("rejected %s: %v", text, err)
@@ -51,7 +51,7 @@ func TestEmptySetRefused(t *testing.T) {
 
 func TestIDsOfProductionNames(t *testing.T) {
 	const text = `permit(principal, action == Action::"use", resource);`
-	for _, id := range []string{"converted/LEGION_IMPLEMENT_APP/use/LEGION_IMPLEMENT_APP", "converted/GITHUB_APP_SJAWHAR/app-field", "converted/github.legion/select/github.legion.read"} {
+	for _, id := range []string{"converted/LEGION_IMPLEMENT_APP/use/LEGION_IMPLEMENT_APP", "converted/GITHUB_APP_SJAWHAR/app-field", "converted/github.legion/use/github.legion.read/1"} {
 		if _, err := ParsePolicy(id, text); err != nil {
 			t.Errorf("rejected %q: %v", id, err)
 		}
@@ -75,13 +75,14 @@ func TestAnnotationConditions(t *testing.T) {
 		{``, `context.decision == "judge" && context.lifetime <= duration("60s")`, false},
 		{`@judgeSeconds("59")`, `context.decision == "judge" && context.lifetime <= duration("60s")`, false},
 		{`@judgeSeconds("901")`, `context.decision == "judge" && context.lifetime <= duration("901s")`, false},
-		{`@maxGrant("60s")`, `context.lifetime <= duration("60s")`, true},
+		{`@judgeSeconds("60")`, `context.decision == "judge" && context.lifetime <= duration("60s") && context.lifetime <= duration("60s")`, false},
+		{`@maxGrant("60s")`, `context.lifetime <= duration("60s")`, false},
+		{`@maxGrant("60s")`, `!context.session && context.lifetime <= duration("60s")`, true},
+		{``, `!context.session && context.lifetime <= duration("60s")`, false},
+		{`@judgeSeconds("90") @maxGrant("60s")`, `context.decision == "judge" && context.lifetime <= duration("90s") && (!context.session && context.lifetime <= duration("60s"))`, true},
 		{``, `context.lifetime <= duration("60s")`, false},
 		{`@maxGrant("60s")`, `context.lifetime <= duration("30s") || context.decision == "person"`, false},
-		{`@githubPermissions("contents:read,pull_requests:write") @note("Read and update pulls")`, `true`, true},
-		{`@githubPermissions("pull_requests:write,contents:read")`, `true`, false},
-		{`@githubPermissions("not_a_permission:read")`, `true`, false},
-		{`@githubPermissions("contents:delete")`, `true`, false},
+		{`@note("Read and update pulls")`, `true`, true},
 		{`@extra("x")`, `true`, false},
 	} {
 		text := tc.annotations + ` permit(principal, action == Action::"use", resource) when {` + tc.condition + `};`
@@ -92,5 +93,11 @@ func TestAnnotationConditions(t *testing.T) {
 		if err := CheckAnnotations(p); (err == nil) != tc.valid {
 			t.Errorf("CheckAnnotations(%s) = %v; valid=%v", text, err, tc.valid)
 		}
+	}
+}
+
+func TestResourceScopeRejectsEntitySets(t *testing.T) {
+	if _, err := ParsePolicy("test", `forbid(principal, action == Action::"use", resource in [Credential::"github.a"]);`); err == nil {
+		t.Fatal("accepted an entity set in a Cedar resource scope")
 	}
 }

@@ -212,21 +212,25 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   releases the broker's own projected token instead and is `--tier human` alone,
   `google-service-account` for one Google service account the
   broker mints an access token as, whose stored value names that account:
-  `{"service_account": "<id>@<project>.iam.gserviceaccount.com"}`, and `anthropic-federation` for
+  `{"service_account": "<id>@<project>.iam.gserviceaccount.com"}`, `anthropic-federation` for
   an Anthropic access token the broker gets by federation as one Google service account, whose
   stored value names the Anthropic organization's ids and that account:
   `{"organization_id": "<uuid>", "federation_rule_id": "fdrl_…", "service_account_id": "svac_…", "service_account": "<id>@<project>.iam.gserviceaccount.com"}`,
   with `"workspace_id": "wrkspc_…"` where the federation rule is enabled for more than one
-  workspace ([Concepts](/legion/broker/concepts/#requests-and-grants)). When you delete an
+  workspace ([Concepts](/legion/broker/concepts/#requests-and-grants)), and `userdata` for a
+  person's own prefix of a Cloud Storage bucket, whose stored value names the account, the bucket
+  and the domain of its people:
+  `{"service_account": "<id>@<project>.iam.gserviceaccount.com", "bucket": "<bucket>", "domain": "<domain>"}`
+  ([Concepts](/legion/broker/concepts/#a-persons-user-data)). When you delete an
   `azure-login` secret, also delete the federated credential that trusts its subject,
   `system:serviceaccount:cipher-azure:<NAME>`, unless you mean to make a secret of that name again:
   a secret made later with that name mints the same subject, so it signs in wherever that subject
   is still trusted. An `anthropic-federation`
   secret is `--tier human` alone, a person approves every release of it (the model judge decides
   none, whatever the profiles file says), and its federation rule's `token_lifetime_seconds` must be
-  3600 or less, or the broker refuses its tokens. A `google-service-account` and an
-  `anthropic-federation` secret are an administrator's to write and to set a new value for, not a
-  self-service step, even for the person who owns one: which account the broker
+  3600 or less, or the broker refuses its tokens. A `google-service-account`, an
+  `anthropic-federation` and a `userdata` secret are an administrator's to write and to set a new
+  value for, not a self-service step, even for the person who owns one: which account the broker
   mints for is the deployment's choice, bound to the secret's name in
   `BROKER_SERVICE_ACCOUNT_SECRETS`, and a secret the deployment has bound to nothing releases no
   token at all, however good its value. Ask whoever runs your deployment to create it and bind it.
@@ -256,7 +260,9 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   `--owner group:<address> --requesters group:<address>`. With `--tier human` it may name
   registered services beside that owner, so a service's pod can ask and the owner approves each
   request; with `--tier agent` it may not, and neither may a secret the deployment binds to a
-  `dev-<name>` account, whose token is that one person's own. A comma, an email with a
+  `dev-<name>` account, whose token is that one person's own. A `userdata` secret names a list,
+  people and groups alone, since each person who asks gets their own prefix and a service's pod
+  acts for no person. A comma, an email with a
   capital letter, a `group:` entry whose address is no lowercase email, and a list that names
   nobody are refused
   before anything is written. Whether an entry naming a service is one your deployment registers
@@ -326,7 +332,7 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   last of the two tags, and `show` prints `rollback_guard: yes` and the list without it
   ([Rolling back past the project tags](/legion/broker/operate/#rolling-back-past-the-project-tags)).
 - **`--project-channels slack`** is optional, and `slack` is its one value. It marks a Slack bot
-  token, such as `LEGION_SLACK_BOT_TOKEN`, whose use a private project's owner limits. A session or
+  token, such as the one a deployment names for its posts, whose use a private project's owner limits. A session or
   pod whose credential names a private Dispatch project spends such a secret only through the
   airlock ([The airlock](/legion/broker/concepts/#the-airlock)), and only to post with
   `POST /api/chat.postMessage`, carrying `channel`, `thread_ts` and `text`, to a channel id the

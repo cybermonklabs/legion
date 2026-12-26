@@ -18,7 +18,10 @@ import (
 // The envelope and the types of its object properties are listenerwire's
 // (listenerwire/envelope_generated.go), named here as well.
 type Envelope = listenerwire.Envelope
+type EnvelopeFormat = listenerwire.EnvelopeFormat
+type UnsupportedEnvelopeFormatError = listenerwire.UnsupportedEnvelopeFormatError
 type EnvelopeSender = listenerwire.EnvelopeSender
+type EnvelopeGithubBodyOmitted = listenerwire.EnvelopeGithubBodyOmitted
 
 func ValidateWire(raw []byte) error {
 	var fields map[string]json.RawMessage
@@ -114,6 +117,9 @@ const IssueClaimUnresponsiveGrace = 1200000 * time.Millisecond
 // naming its event. Generated from MINTED_DEDUPE_KEY_PATTERN in packages/contracts, which the
 // hosts' dedupe reads too, so the stream and the hosts answer one question the same way.
 const MintedDedupeKeyPattern = "^(?:envoy\\.role\\.forward\\.)?(?:publish|agent\\.[^.]+)\\.(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+
+// GithubPushForcedField is the optional force flag in the GitHub push payload.
+const GithubPushForcedField = "forced"
 
 // ReceiptTimeoutCause is what a delivery attempt records when the listener never answered its
 // send. Generated from RECEIPT_TIMEOUT_CAUSE in packages/contracts so the string Dispatch writes
@@ -290,7 +296,7 @@ const GoingEventError = "error"
 // Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
 // model service answered that agentloop did not or could not wait out, left the call no time.
 // Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
-// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN and GOING_ERROR_SERVER_BUSY in
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_SERVER_BUSY and GOING_ERROR_SERVER_RESTARTED in
 // packages/contracts so the code the server writes and the wording the page keys on it cannot
 // drift apart.
 const GoingErrorAnswerDidNotArrive = "ANSWER_DID_NOT_ARRIVE"
@@ -298,6 +304,7 @@ const GoingErrorNoModelConfigured = "NO_MODEL_CONFIGURED"
 const GoingErrorAnswerFailed = "ANSWER_FAILED"
 const GoingErrorAnswerWithdrawn = "ANSWER_WITHDRAWN"
 const GoingErrorServerBusy = "SERVER_BUSY"
+const GoingErrorServerRestarted = "SERVER_RESTARTED"
 
 // GoingAnswerWordMax is the most words an answer carries, past which the stream cuts it and says
 // so. Generated from GOING_ANSWER_WORD_MAX in packages/contracts so the server's cut and the
@@ -330,7 +337,7 @@ const GoingWordsMax = 2000
 // none does: the run waits on the pacer, a read runs out of time, or the window is spent before
 // the next model call. Generated from GOING_RUN_MS in packages/contracts so the server's window
 // and the page's account of it cannot drift apart.
-const GoingRunWindow = 30000 * time.Millisecond
+const GoingRunWindow = 1200000 * time.Millisecond
 
 // GoingRequestTTL is how long a run is readable, from its POST, by its going_requests row's
 // created_at: then the sweep states the run's node gone and removes its rows, and the node, its
@@ -363,6 +370,8 @@ const MaxIssueAdvances = 20
 // issue tools' bounds are one number each.
 const MaxIssueLabels = 20
 const IssueLabelMax = 40
+
+const PushDeviceLabelMaxRunes = 64
 
 // MaxIssueComponents bounds the ids of a components input of mode explicit before deduplication.
 // Generated from MAX_ISSUE_COMPONENTS in packages/contracts so the server's refusal and the issue
@@ -420,6 +429,9 @@ const PostHistoryPageLimit = 200
 // PATCH /api/v1/issues/{key} accept. Generated from ISSUE_TITLE_MAX in packages/contracts so the
 // server's refusal and the dashboard's title fields cannot drift apart.
 const IssueTitleMax = 1000
+
+// ResultCarryReasonMax is the maximum number of Unicode characters in the reason for carrying a pass.
+const ResultCarryReasonMax = 300
 
 // PriorityIDMax is the longest priority id, in characters, that POST /api/v1/priorities writes:
 // the bound of an id the caller names and the length the id it derives from a title is cut to.
@@ -484,8 +496,10 @@ var DispatchEventTypes = []string{
 	"comment.edited",
 	"comment.reopened",
 	"comment.resolved",
+	"controller.feed",
 	"decision.kept",
 	"deploy.recorded",
+	"deploy.written",
 	"document.retired",
 	"github_repository.invalidated",
 	"handoff.recorded",
@@ -498,6 +512,8 @@ var DispatchEventTypes = []string{
 	"issue.released",
 	"issue.role_holders_changed",
 	"issue.updated",
+	"merge_bot.group_recorded",
+	"merge_window.stack_lending_changed",
 	"message.accepted",
 	"message.answered",
 	"message.created",
@@ -505,6 +521,7 @@ var DispatchEventTypes = []string{
 	"message.delivery",
 	"message.edited",
 	"message.withdrawn",
+	"plan.recorded",
 	"priority.updated",
 	"project.access_changed",
 	"project.controller_changed",
@@ -518,6 +535,7 @@ var DispatchEventTypes = []string{
 	"settings.project_default_assignee.updated",
 	"settings.repo_project.updated",
 	"settings.spec_source.updated",
+	"step.recorded",
 	"subscription.remove_requested",
 	"subscription.removed",
 	"suggestion.accepted",
@@ -527,6 +545,29 @@ var DispatchEventTypes = []string{
 	"user_agent_state.updated",
 	"user_state.updated",
 	"user_thread_state.updated",
+}
+
+// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
+// search keeps versions of: an issue's title or primary document, or the body of a comment, a
+// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
+// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
+// types and for no other.
+var DispatchTextEventTypes = []string{
+	"artifact.version",
+	"ask.answered",
+	"ask.edited",
+	"ask.opened",
+	"comment.answered",
+	"comment.created",
+	"comment.deleted",
+	"comment.edited",
+	"issue.closed",
+	"issue.created",
+	"issue.updated",
+	"message.answered",
+	"message.created",
+	"message.deleted",
+	"message.edited",
 }
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
@@ -547,6 +588,7 @@ var CheckCICasesNotEnded = []string{
 	"github_unreadable",
 	"read_failed",
 	"not_started",
+	"ambiguous",
 }
 
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the
@@ -556,6 +598,13 @@ var CheckCICasesNotEnded = []string{
 var DispatchSignInScopes = []string{
 	"person",
 	"p0",
+	"issue-create",
+}
+
+// DispatchExplicitOnlyScopes are granted only when the mint explicitly names them.
+var DispatchExplicitOnlyScopes = []string{
+	"p0",
+	"settings",
 	"issue-create",
 }
 
@@ -636,6 +685,14 @@ const (
 	StepOtherIssueCode = "STEP_OTHER_ISSUE"
 )
 
+const (
+	AssigneeAcceptanceTask       = "assignee-acceptance"
+	AssigneeAcceptancePlace      = 1
+	AssigneeAcceptanceKind       = "step"
+	AssigneeAcceptanceRole       = "acceptance"
+	AssigneeAcceptanceGeneration = 1
+)
+
 // The states of a step of an issue's plan in the steps read beside the results of a run that
 // ended: not started before any run of it, and running while its newest run has no end.
 // Generated from PLANNED_STEP_STATES in packages/contracts: Dispatch's steps read writes them.
@@ -702,13 +759,15 @@ const DocumentSchemaCloseCode = 4409
 const DocumentSchemaCloseReason = "DOC_SCHEMA"
 const DocumentRebuiltCloseReason = "the document was rebuilt after this page loaded it"
 
-// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket that is not
-// of the document its page read: the page carries a lower count of deletes than the document's
-// own, so it read the document before a delete that has committed since, or the room it joined is
-// stale, loaded before such a delete or holding an update the gate refused. The server sends them
-// in place of any sync when the socket's admission finds the count lower, and on a socket that
-// has joined a room when its token arrives. The page stops the provider, drops its copy of the
-// document and reads it again. Generated from DOCUMENT_DELETED_CLOSE_CODE and
+// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket of a page with
+// the document-delete capability that is not of the document its page read: the page carries a
+// lower count of deletes than the document's own, or none at a count above 0, so it read the
+// document before a delete that has committed since, or the room it joined is stale, loaded before
+// such a delete or holding an update the gate refused. The server sends them in place of any sync
+// when the socket's admission finds the count lower, before any answer to the socket's token when
+// the count has moved since its admission, and where a delete closes the socket's room; an earlier
+// page is sent DocumentAdmissionRevokedCloseCode there instead. The page stops the provider, drops
+// its copy of the document and reads it again. Generated from DOCUMENT_DELETED_CLOSE_CODE and
 // DOCUMENT_DELETED_CLOSE_REASON in packages/contracts so the server's close and the dashboard's
 // reading of it cannot drift apart.
 const DocumentDeletedCloseCode = 4410
@@ -766,8 +825,11 @@ const DocumentNewerContentCloseReason = "DOC_NEWER_CONTENT"
 
 // DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close an open writable
 // document socket whose page the live server processes no longer admit, once the message in flight
-// on it is out, and an open document socket whose upgrade's Identity-Aware Proxy assertion has
-// expired. The Hocuspocus provider reconnects on the code, and the reconnect is admitted again.
+// on it is out, an open document socket whose upgrade's Identity-Aware Proxy assertion has
+// expired, every document socket of a room whose store failed, or did not hold within the
+// delivery limit, an edit the socket was to receive, and an earlier page's socket whose document
+// was deleted since its admission. The Hocuspocus provider reconnects on the code, and the
+// reconnect is admitted again and reads the document the store holds.
 // Generated from DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE and DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON
 // in packages/contracts so the server's close and the dashboard's reading of it cannot drift
 // apart.
@@ -799,6 +861,20 @@ const DashboardEntryChunkPattern = "^\\/assets\\/index-[^/]+\\.js$"
 const DispatchWebBuildHeader = "Dispatch-Web-Build"
 const LiveSocketWebBuildParam = "web_build"
 
+// DispatchWebCapabilitiesHeader is the request header a page names what its code can do in on
+// every request, and WebCapabilitiesParam the query parameter its document socket names it in:
+// tokens separated by commas, each trimmed of spaces and matched exactly, every value counted. A
+// page that names its build and not WebCapabilityDocumentDelete is an earlier page
+// (internal/dispatch/webcaps). Generated from DISPATCH_WEB_CAPABILITIES_HEADER,
+// WEB_CAPABILITIES_PARAM and WEB_CAPABILITY_DOCUMENT_DELETE in packages/contracts so the server
+// and the pages name them once.
+const DispatchWebCapabilitiesHeader = "Dispatch-Web-Capabilities"
+const WebCapabilitiesParam = "web_capabilities"
+const WebCapabilityDocumentDelete = "document-delete"
+
+// WebCapabilitySendAtCommit opts a direct browser Send in to the pending attempt at commit.
+const WebCapabilitySendAtCommit = "send-at-commit"
+
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.
 const DispatchTimingHeader = "Dispatch-Timing"
@@ -809,7 +885,7 @@ func AllowsDispatchTiming(method, route string) bool {
 	switch method {
 	case "GET":
 		switch route {
-		case "/api/v1/asks/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
+		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
 			return true
 		}
 	case "POST":
@@ -1050,9 +1126,9 @@ const DispatchReadOnlyToken = "READ_ONLY_TOKEN"
 // DispatchApproveOnlyToken is the code of the 403 for a request by an approve-only token - the
 // token the secrets broker mints for a person's approve grant and spends through Cipher's proxy -
 // to a route outside the approve list and the caller-introspection routes, or for its answer
-// of an ask that is not an approval request: nothing ran and nothing was recorded. Generated
-// from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the server's refusal and every
-// client's reading of it cannot drift apart.
+// of an ask that is not an approval request: nothing ran, and the request wrote only the record
+// of the token's use. Generated from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the
+// server's refusal and every client's reading of it cannot drift apart.
 const DispatchApproveOnlyToken = "APPROVE_ONLY_TOKEN"
 
 // DispatchDelegationOnlyToken is the code of a 403 when a delegated session token requests an
@@ -1061,11 +1137,11 @@ const DispatchApproveOnlyToken = "APPROVE_ONLY_TOKEN"
 const DispatchDelegationOnlyToken = "DELEGATION_ONLY_TOKEN"
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except
-// GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route that answers
-// as_of answers as of the cut, the two identity reads name the cut, and caller-introspection
-// routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route answers as_of.
-// The refused route ran nothing rather than answer with the present.
+// carries a cut (as_of) to GET /ws/live, to GET /ws/doc/{room} or to a read that holds no past
+// answer, except GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route
+// that answers as_of answers as of the cut, the two identity reads name the cut, and
+// caller-introspection routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route
+// answers as_of. The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = "AS_OF_TOKEN_NOT_SERVED"
@@ -1098,6 +1174,18 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 	return "notifications.dispatch.issue." + issueKey + "." + typ
 }
 
+// DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
+// under the issue's project and then its key
+// (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
+// no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's
+// durable filter takes. It takes any type, since this package cannot import model: the outbox's
+// envelope (internal/dispatch/outbox) refuses a record row of a type outside
+// model.RecordEventTypes. Generated from dispatchRecordSubject in packages/contracts, so the two
+// languages write one name.
+func DispatchRecordSubject(project, issueKey, typ string) string {
+	return "notifications.dispatch.record." + project + "." + issueKey + "." + typ
+}
+
 func RoleSubject(project, role string) string {
 	return "notifications.role." + project + "." + role
 }
@@ -1117,6 +1205,22 @@ const LegionStateSuffix = ".state"
 
 func LegionStateSubject(token string) string {
 	return "notifications.legion." + token + ".state"
+}
+
+const LegionWorkerSuffix = ".worker"
+
+func LegionWorkerSubject(token string) string {
+	return "notifications.legion." + token + ".worker"
+}
+
+// MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose
+// project token is token: started, finished or unavailable, as
+// notifications.legion.<token>.mergebot.run.<event>. The runner publishes the family, and
+// the merge bot reads it on its durable of the notification stream; "*" in both places names the
+// whole family, as a grant writes it. Generated from mergeBotRunSubject in packages/contracts, so
+// the runner's publish and the bot's filter name one family.
+func MergeBotRunSubject(token, event string) string {
+	return "notifications.legion." + token + ".mergebot.run." + event
 }
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one

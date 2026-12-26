@@ -9,57 +9,23 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
 
-func TestPermitsOnlyRetainsForbidDiagnostics(t *testing.T) {
-	c := compiledFor(t, appRows(
-		permit("candidate", `permit(principal, action == Action::"use", resource);`),
-		forbid("auto-floor", `forbid(principal, action == Action::"use", resource) unless { context.decision == "judge" || context.decision == "person" };`),
-		forbid("judge-floor", `forbid(principal, action == Action::"use", resource) when { context.decision == "judge" };`),
-	))
-	r := Request{Action: policy.ActionUse, Name: "github.a", Requester: policy.Requester{Holder: "account:example"}, JudgeAsked: true}
-	full := c.Authorize(r)
-	if full.Kind != "person" || !slices.Equal(full.Forbids, []string{"auto-floor", "judge-floor"}) {
-		t.Fatalf("full evaluation: %+v", full)
-	}
-	permits := c.PermitsOnly().Authorize(r)
-	if permits.Kind != "automatic" || !slices.Equal(permits.Policies, []string{"candidate"}) || !slices.Equal(permits.Forbids, []string{"auto-floor"}) {
-		t.Fatalf("candidate evaluation: %+v", permits)
-	}
-	r.Decision = "judge"
-	permits = c.PermitsOnly().Authorize(r)
-	if permits.Kind != "judge" || !slices.Equal(permits.Forbids, []string{"judge-floor"}) {
-		t.Fatalf("exact judge evaluation: %+v", permits)
-	}
-	r.Decision = "automatic"
-	full = c.Authorize(r)
-	if full.Kind != "" || !slices.Equal(full.Forbids, []string{"auto-floor"}) {
-		t.Fatalf("exact automatic evaluation: %+v", full)
-	}
-}
-
-func TestSnapshotEnumeratesOnlyMatchingGitHubAppCredentials(t *testing.T) {
+func TestSnapshotWithholdsEveryNameOfTheCredential(t *testing.T) {
 	rows := appRows()
-	rows.Credentials[1].Attributes.Kind = "other"
-	rows.Credentials = append(rows.Credentials,
-		policyrev.CredentialRow{Name: "github.other", Attributes: policyrev.CredentialAttributes{Kind: "github-app", Accounts: []string{"other"}, AppID: "33"}},
-		policyrev.CredentialRow{Name: "github.installations", Attributes: policyrev.CredentialAttributes{Kind: "github-installations", Accounts: []string{"acme"}, AppID: "99"}},
-	)
+	rows.Profiles = append(rows.Profiles, policyrev.ProfileRow{Name: "CI_WRITE", Credential: "github.a"})
 	s, err := NewSnapshot(12, rows)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var found []string
-	for name, id := range s.GitHubCredentials("acme") {
-		found = append(found, name+":"+id)
-	}
-	if !slices.Equal(found, []string{"github.a:123"}) {
-		t.Fatalf("acme's App credentials = %v", found)
-	}
-	found = nil
-	for name, _ := range s.GitHubCredentials("") {
-		found = append(found, name)
-	}
-	if !slices.Equal(found, []string{"github.a", "github.other"}) {
-		t.Fatalf("all App credentials = %v", found)
+	for _, withheld := range []string{"github.a", "github.a.read", "CI_WRITE"} {
+		requester := policy.Requester{Withheld: []string{withheld}}
+		for _, name := range []string{"github.a", "github.a.read", "CI_WRITE"} {
+			if !s.Withholds(requester, name) {
+				t.Errorf("withholding %s did not cover %s", withheld, name)
+			}
+		}
+		if s.Withholds(requester, "github.b") {
+			t.Errorf("withholding %s covered an unrelated credential", withheld)
+		}
 	}
 }
 
@@ -69,29 +35,17 @@ func TestApplicablePolicyErrorNeverPermits(t *testing.T) {
 		forbid("fault", `forbid(principal, action == Action::"use", resource) when { context.lifetime < duration("1s") && (9223372036854775807 + 1) == 0 };`),
 	))
 	r := Request{Action: policy.ActionUse, Name: "github.a", Requester: policy.Requester{Holder: "account:example"}}
-	for _, engine := range []*Compiled{c, c.PermitsOnly()} {
-		a := engine.Authorize(r)
-		if a.Kind != "" || !slices.Equal(a.Errors, []string{"fault"}) {
-			t.Fatalf("invalid evaluation: %+v", a)
-		}
-		r.Lifetime.Seconds = 1
-		checkAnswer(t, engine, r, "automatic", "would-allow")
-		r.Lifetime.Seconds = 0
+	a := c.Authorize(r)
+	if a.Kind != "" || !slices.Equal(a.Errors, []string{"fault"}) {
+		t.Fatalf("invalid evaluation: %+v", a)
 	}
-}
-
-func TestPrincipalPartsDropsTargetButNotPrincipal(t *testing.T) {
-	c := compiledFor(t, appRows(permit("narrowed", `permit(principal,action == Action::"use",resource == Credential::"github.a") when { principal == Person::"bob@example.com" && context.decision == "automatic" && context.target has repository && context.target.repository in GitHubAccount::"acme" };`)))
-	r := Request{Action: policy.ActionUse, Name: "github.a", Requester: policy.Requester{Person: true, Operator: "bob@example.com"}}
-	checkAnswer(t, c, r, "")
-	checkAnswer(t, c.PrincipalParts(), r, "automatic", "narrowed")
-	r.Requester.Operator = "other@example.com"
-	checkAnswer(t, c.PrincipalParts(), r, "")
+	r.Lifetime.Seconds = 1
+	checkAnswer(t, c, r, "automatic", "would-allow")
 }
 
 func TestSnapshotOwnsRowsAndBounds(t *testing.T) {
 	rows := appRows(
-		permit("specific-cap", `@maxGrant("60s") permit(principal, action == Action::"use", resource == Profile::"github.a.read") when {context.decision == "automatic" && context.lifetime <= duration("60s")};`),
+		permit("specific-cap", `@maxGrant("60s") permit(principal, action == Action::"use", resource == Profile::"github.a.read") when {context.decision == "automatic" && (!context.session && context.lifetime <= duration("60s"))};`),
 		permit("inherited-judge", `@judgeSeconds("90") @maxGrant("60s") permit(principal, action == Action::"use", resource in Credential::"github.a") when { context.decision == "judge" && context.lifetime <= duration("90s") && (!context.session && context.lifetime <= duration("60s")) };`),
 	)
 	s, err := NewSnapshot(12, rows)
@@ -131,19 +85,6 @@ func TestSnapshotOwnsRowsAndBounds(t *testing.T) {
 	s3, err := NewSnapshot(13, reordered)
 	if err != nil || s3.Digest() == before {
 		t.Fatalf("digest did not change with changed App: %v, %v", s3, err)
-	}
-}
-
-func TestGitHubPermissionsOfDecidingPolicy(t *testing.T) {
-	c := compiledFor(t, appRows(permit("graphql", `@githubPermissions("contents:read,pull_requests:write") permit(principal,action == Action::"use",resource) when { context.target has graphqlType && context.target.graphqlType == "query" };`)))
-	r := Request{Action: policy.ActionUse, Name: "github.a", Requester: policy.Requester{Holder: "account:example"}, Target: Target{GraphQLType: "query"}}
-	checkAnswer(t, c, r, "automatic", "graphql")
-	a := c.Authorize(r)
-	if p, ok := c.GitHubPermissions(a.Policies[0]); !ok || p != "contents:read,pull_requests:write" {
-		t.Fatalf("permissions = %q,%v", p, ok)
-	}
-	if p, ok := c.GitHubPermissions("other"); ok || p != "" {
-		t.Fatalf("permissions for unknown policy = %q,%v", p, ok)
 	}
 }
 

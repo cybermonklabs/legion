@@ -43,13 +43,32 @@ func NewPgPeopleStore(pool *store.Pool, keys auth.SigningKeys, revoker RefreshTo
 	return &PgPeopleStore{pool: pool, seal: newRefreshTokenSeal(keys), revoker: revoker}
 }
 
+const lastRequestIsStale = `(last_request_at is null or last_request_at < now() - interval '1 hour')`
+
 // Record notes that email has signed in, keeping any membership it already holds. Its error does
 // not name email: a header identity (identity.HeaderIdentity) passes the request's own header
 // value here, and the error reaches the operator's log through writeHandlerError, which writes no
 // value a request's header carries (CodeQL go/clear-text-logging).
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
-	if _, err := s.pool.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email); err != nil {
+	if _, err := s.pool.Exec(ctx, `
+		with stale as (
+			update people set last_request_at = now() where email = $1 and `+lastRequestIsStale+`
+			returning 1
+		)
+		insert into people (email, last_request_at)
+		select $1, now() where not exists (select 1 from stale)
+		on conflict (email) do nothing
+	`, email); err != nil {
 		return fmt.Errorf("record the person a request names: %w", err)
+	}
+	return nil
+}
+
+// RecordRequest only updates the existing person: sign-in records the person before issuing a cookie.
+func (s *PgPeopleStore) RecordRequest(ctx context.Context, email string) error {
+	if _, err := s.pool.Exec(ctx, `
+		update people set last_request_at = now() where email = $1 and `+lastRequestIsStale, email); err != nil {
+		return fmt.Errorf("record the last authenticated request: %w", err)
 	}
 	return nil
 }
@@ -218,10 +237,15 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 // (RetirePlainRefreshTokens), and the person's next sign-in replaces whatever the row holds. The
 // subject is read whatever the refresh token holds.
 func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
+	return s.MembershipOn(ctx, s.pool, email)
+}
+
+// MembershipOn reads the same confirmation on the caller's connection.
+func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email string) (auth.PersonMembership, bool, error) {
 	var sealed *string
 	var age *time.Duration
 	membership := auth.PersonMembership{}
-	err := s.pool.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject)
+	err := q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil
 	}
@@ -273,11 +297,15 @@ func (s *PgPeopleStore) End(ctx context.Context, email string) error {
 
 // RetirePlainRefreshTokens retires every refresh token people holds in plain text (retire): one
 // stored before Dispatch sealed them, or by a task of that earlier release since, during a roll or
-// after a rollback. Dispatch runs it at every boot. It returns how many the pool revoked and how
-// many it did not, each of those logged at ERROR naming the person and left in its row for the next
-// boot; once ctx is done, each token not yet revoked fails at once. The error is the database's,
-// and stops the sweep.
-func (s *PgPeopleStore) RetirePlainRefreshTokens(ctx context.Context) (retired, failed int, err error) {
+// after a rollback. It returns how many the pool revoked and how many it did not. It logs each
+// failure at ERROR naming the person, and leaves the token for another pass. Once ctx is done,
+// each token not yet revoked fails at once. A database error stops the sweep.
+//
+// A retirement ends the person's sign-in where an earlier release confirmed it within the hour,
+// since it forgets the confirmation with the token, so forget, unless nil, is called with each
+// retired login once its write has committed, or failed after the pool revoked the token: the
+// caller drops what it keeps of that sign-in (identity.Cache.ForgetLogin).
+func (s *PgPeopleStore) RetirePlainRefreshTokens(ctx context.Context, forget func(login string)) (retired, failed int, err error) {
 	rows, err := s.pool.Query(ctx, `select email, refresh_token from people where refresh_token is not null and refresh_token not like '`+sealedRefreshTokenPrefix+`%' order by email`)
 	if err != nil {
 		return 0, 0, fmt.Errorf("read the refresh tokens stored in plain text: %w", err)
@@ -296,9 +324,16 @@ func (s *PgPeopleStore) RetirePlainRefreshTokens(ctx context.Context) (retired, 
 			slog.Error("dispatch: the sign-in pool did not revoke a refresh token stored in plain text", "email", p.email, "error", err)
 			failed++
 		case err != nil:
+			// The pool revoked the token, and the write that forgets it failed but may have landed.
+			if forget != nil {
+				forget(p.email)
+			}
 			return retired, failed, err
 		default:
 			retired++
+			if forget != nil {
+				forget(p.email)
+			}
 		}
 	}
 	return retired, failed, nil

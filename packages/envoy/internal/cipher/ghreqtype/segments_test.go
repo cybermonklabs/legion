@@ -36,10 +36,6 @@ func assertSegmentMatch(t *testing.T, suffix, template string) {
 	if want := "/repos/{owner}/{repo}/" + template; !ok || got.Template != want {
 		t.Fatalf("MatchSegments = %v, %v; want %s", got, ok, want)
 	}
-	permissions, ok := OfSegments("GET", segments)
-	if !ok || !slices.Equal(permissions, got.RequestType) {
-		t.Fatalf("OfSegments = %v, %v; want %v", permissions, ok, got.RequestType)
-	}
 }
 
 func TestSlashOnlyInSlashHoldingParameters(t *testing.T) {
@@ -95,21 +91,30 @@ func TestSegmentsKeepNonDotParameters(t *testing.T) {
 }
 
 func TestSlashHoldingListFromTable(t *testing.T) {
-	var seen = make(map[string]bool)
-	for _, endpoint := range Endpoints() {
-		template := strings.Split(endpoint.Template[1:], "/")
-		r := compile(endpoint)
-		for i, slot := range template {
-			name := strings.TrimSuffix(strings.TrimPrefix(slot, "{"), "}")
-			want := strings.HasPrefix(slot, "{") && slices.Contains([]string{"ref", "branch", "basehead", "tag", "path", "dir", "environment_name"}, name)
-			if want {
-				seen[name] = true
-			}
-			if r.segments[i].slash != want {
-				t.Fatalf("%s: slash for %s = %v, want %v", endpoint.Template, slot, r.segments[i].slash, want)
-			}
-			if i == len(template)-1 && r.tail != (want && name != "environment_name") {
-				t.Fatalf("%s: incorrect tail recognition", endpoint.Template)
+	seen := make(map[string]bool)
+	for _, routes := range upstream.byMethod {
+		for _, route := range routes {
+			endpoint := route.endpoint
+			template := strings.Split(endpoint.Template[1:], "/")
+			for i, part := range template {
+				name, param := strings.CutPrefix(part, "{")
+				if !param {
+					continue
+				}
+				name = strings.TrimSuffix(name, "}")
+				want := slices.Contains([]string{"ref", "branch", "basehead", "tag", "path", "dir", "environment_name"}, name)
+				if want {
+					seen[name] = true
+				}
+				sample := sampleSegments(endpoint.Template)
+				sample[i] = "feature/topic"
+				got, ok := MatchSegments(endpoint.Method, sample)
+				if (ok && got.Template == endpoint.Template) != want {
+					t.Errorf("%s: slash for %s matched %q, want own template: %t", endpoint.Template, part, got.Template, want)
+				}
+				if i == len(template)-1 && route.tail != (want && name != "environment_name") {
+					t.Errorf("%s: incorrect tail recognition", endpoint.Template)
+				}
 			}
 		}
 	}

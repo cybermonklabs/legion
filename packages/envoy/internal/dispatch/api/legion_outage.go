@@ -39,18 +39,6 @@ func (s *server) replayOutage(w http.ResponseWriter, _ *http.Request, point outa
 	WriteJSON(w, http.StatusOK, point.Answer)
 }
 
-// callerIsProjectDaemon is isIssueDaemon's proven branch, scoped to one project: the caller's broker
-// credential proves session legion-daemon:<key>, names project key, holds legion-status and holds
-// no person scope. Generic issue-create permission is not consulted and is unchanged.
-func (s *server) callerIsProjectDaemon(r *http.Request, key string) bool {
-	caller, _, err := s.optionalActor(r)
-	if err != nil || caller.Credential.Holds(model.ScopePerson) || !credentialProvesSession(caller) {
-		return false
-	}
-	named, ok := s.callerProject(r)
-	return caller.ID == legionDaemonSessionOf(key) && ok && named == key && caller.Credential.Holds(model.ScopeLegionStatus)
-}
-
 func (s *server) postLegionOutage(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[legionOutageInput](r)
 	writer, err := s.requestWriter(r, nil)
@@ -59,14 +47,19 @@ func (s *server) postLegionOutage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project := r.PathValue("key")
-	// A public project of another passes the project check, which narrows private projects
-	// alone; it is refused exactly as a key of no project is (outsideProjectScopeError), so the
-	// answer says nothing of which keys exist (routeRow.ProjectScopedCallers).
+	provenDaemon := writer.provesProjectDaemon(project)
+	if input.Action == "join" && !provenDaemon {
+		// The outage grant belongs to the proven daemon, not to this caller.
+		if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer, project, false, false); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if covers, scoped := s.callerProject(r); scoped && covers != project {
 		s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 		return
 	}
-	if !s.callerIsProjectDaemon(r, project) {
+	if !provenDaemon {
 		writeError(w, r, apicode.RoleHolderForbidden, "only the proven daemon of this project can write its outage")
 		return
 	}
@@ -154,8 +147,6 @@ func queueOutageEffect(b *store.WriteBatch, project string, input legionOutageIn
 	b.Queue("insert outage effect", `insert into core_outage_effects (project,item,effect,operation,kind,subject,episode,last_error) values ($1,$2,$3,$4,$5,$6,$7,$8)`, project, input.Item, input.Effect, input.Action, input.Kind, input.Subject, input.Episode, input.LastError)
 }
 
-// readOutageEffect checks the complete request, not only the identity: an effect key may not
-// acknowledge a different obligation or error, even if a caller uses a different HTTP request key.
 func readOutageEffect(ctx context.Context, tx pgx.Tx, project string, input legionOutageInput) (bool, error) {
 	var same bool
 	err := tx.QueryRow(ctx, `select operation = $4 and kind = $5 and subject = $6 and episode = $7 and last_error = $8 from core_outage_effects where project = $1 and item = $2 and effect = $3`, project, input.Item, input.Effect, input.Action, input.Kind, input.Subject, input.Episode, input.LastError).Scan(&same)
@@ -212,10 +203,6 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 	}
 	_, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	// A join can come after its item ended: the daemon queues joins under other issues than the
-	// end's, and its rows of different issues run as they come due. The join is applied with no
-	// comment, since the issue it would go on is closed, and its effect is recorded, so it answers
-	// ended as a repeat of an earlier join does. A refusal here would be sent again for ever.
 	var event *model.Event
 	if !ended {
 		if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {

@@ -7,11 +7,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/buildjob"
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/report"
@@ -27,23 +25,20 @@ type search struct {
 	args                                 []string
 	workers                              int
 	faultModule                          *faultModule
-	// backed, on a simulation that TLC follows, says whether a simulated trace decides a property.
-	backed func(manifest.Property) bool
-	// decided, where set, hears each property's final row as the stage decides it, or nil where
-	// the stage settled it without a row of its own.
-	decided func(name string, row *report.Row)
+	backed                               func(manifest.Property) bool
+	decided                              func(name string, row *report.Row)
+	inductive                            []manifest.Property
 }
 
 func (s *session) apalacheVersion(ctx context.Context) (string, error) {
+	if err := interruptErr(ctx); err != nil {
+		return "", err
+	}
 	if s.apalache == "" {
-		out := s.Capture(ctx, checker.Command{Args: []string{"bash", "-c", `source "$1"; ci_tools_field apalache version`, "ci-tools", filepath.Join(s.Root, ".github/scripts/ci-tools.sh")}, Dir: s.Root, Env: s.env})
-		if out.Problem != "" {
-			return "", fmt.Errorf("%s", out.Problem)
+		s.apalache = s.env["APALACHE_VERSION"]
+		if s.apalache == "" {
+			return "", fmt.Errorf("Apalache version is unset: run the Bazel formal-model target with the declared tools")
 		}
-		if out.Incomplete() || out.Code != 0 || strings.TrimSpace(out.Text) == "" {
-			return "", fmt.Errorf("cannot read apalache.version from %s", manifest.ToolRows)
-		}
-		s.apalache = strings.TrimSpace(out.Text)
 	}
 	return s.apalache, nil
 }
@@ -62,21 +57,22 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 		q.args = []string{s.env["QUINT"], "run", "--backend=rust", "--n-threads=1", "--max-samples=" + b.Samples.String(), "--max-steps=" + b.Steps.String()}
 		return q, nil
 	}
-	apalache, err := s.apalacheVersion(ctx)
-	if err != nil {
-		return nil, err
+	q.backend = fmt.Sprintf("TLC (quint %s)", s.env["QUINT_VERSION"])
+	if s.java {
+		apalache, err := s.apalacheVersion(ctx)
+		if err != nil {
+			return nil, err
+		}
+		q.backend = fmt.Sprintf("TLC (Apalache %s, quint %s)", apalache, s.env["QUINT_VERSION"])
 	}
 	if b.Workers == "" {
 		b.Workers = "1"
 	}
-	// Workers is a validated positive integer. Atoi saturates on overflow,
-	// which still limits the checker pool to one worker.
 	q.workers, _ = strconv.Atoi(b.Workers.String())
 	if b.Heap == "" {
 		b.Heap = "1G"
 	}
 	q.bounds = b
-	q.backend = fmt.Sprintf("TLC (Apalache %s, quint %s)", apalache, s.env["QUINT_VERSION"])
 	q.limits = fmt.Sprintf("workers=%s heap=%s", b.Workers, b.Heap)
 	return q, nil
 }
@@ -84,7 +80,6 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 func (q *search) tlc() bool         { return q.stage == "exhaustive" }
 func (q *search) unavailable() bool { return q.tlc() && !q.java }
 
-// timeout is the bound of one run: the bound it names for itself, else its kind's.
 func (q *search) timeout(kind, own string) string {
 	if own != "" {
 		return own
@@ -103,10 +98,6 @@ func (q *search) row(prop, kind, own string, v verdict.Verdict) report.Row {
 	return report.Row{Model: q.model.ID, Property: prop, Stage: q.stage, Verdict: v, Backend: q.backend, Bounds: limits + " main=" + q.file + " module=" + q.module}
 }
 
-// capture runs one check: `quint run` in the simulate stage, and TLC on the entry's one
-// transpiled TLA+ file in the exhaustive stage. An exhaustive check's timeout bounds its TLC run.
-// The transpile the entry's checks share has transpileBound, a bound of its own, so which check
-// reaches it first decides nothing; its time is charged to the check that ran it.
 func (q *search) capture(ctx context.Context, cwd, file, module string, c check, timeout string, shared time.Duration) (checker.Output, string) {
 	if ctx.Err() != nil {
 		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}, ""
@@ -118,7 +109,7 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 			return checker.Output{Code: -1, Problem: limitDetail(ctx, manifest.OneLine(err.Error())), Elapsed: transpile.Elapsed}, ""
 		}
 		out := q.runTLC(ctx, m, module, c.tlc, parseBound(timeout))
-		out.Elapsed = checker.Elapsed(transpile, out) // The check that transpiled the entry also ran that command.
+		out.Elapsed = checker.Elapsed(transpile, out)
 		return out, ""
 	}
 	seed := q.simulationSeed(q.bounds.Seed)
@@ -140,13 +131,10 @@ func (q *search) run(ctx context.Context, tree string, c check, kind, own string
 }
 
 func parseBound(timeout string) time.Duration {
-	bound, _ := time.ParseDuration(timeout) // The manifest validates every bound it holds.
+	bound, _ := time.ParseDuration(timeout)
 	return bound
 }
 
-// transpileBound is the bound of one entry's transpile: the `transpile` bound of the stage, which
-// defaults to the stage's timeout. It belongs to the entry, not to the check that happens to run
-// it, so the order the checks reach it in decides none of their verdicts.
 func (q *search) transpileBound() time.Duration { return parseBound(q.timeout("transpile", "")) }
 
 func (q *search) forProperty(p manifest.Property) *search {
@@ -192,7 +180,7 @@ func (q *search) javaRequired() verdict.Verdict {
 	if selection.HasFamilyAt(q.model, q.options.Depth) {
 		return familyJavaRequired()
 	}
-	return verdict.Verdict{Status: verdict.NotRun, Detail: buildjob.Instructions(q.model.ID, q.options.Depth)}
+	return verdict.Verdict{Status: verdict.NotRun, Detail: "TLC needs the Bazel Java tools; run the model's Bazel test (see tests/models/README.md)"}
 }
 
 func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind string, f manifest.Fault, deferAbsence bool) report.Row {
@@ -232,23 +220,16 @@ func groupedFlags(flags []string, props []manifest.Property) []string {
 	return flags
 }
 
-// searchStages are the simulate and exhaustive stages of a Quint model on one scratch tree. They
-// run side by side; an exhaustive check waits for simulation only where a simulated trace in the
-// same entry can decide it, and then only for its own property's simulated row.
 type searchStages struct {
 	model    selection.Model
 	props    []manifest.Property
 	sim, tlc *search
+	ind      *inductive
 	tree     string
 	backed   func(manifest.Property) bool
-	// Each property's unpatched rows as each stage decides them, which a planted fault and the
-	// exhaustive checks that a simulated trace can settle read.
-	base *baselines
+	base     *baselines
 }
 
-// baselines are each searched property's unpatched rows, published by each stage as soon as it
-// decides them, so that a planted fault can start once the rows its verdict reads are known
-// rather than once every check of both stages has ended. A stage that ends publishes the rest.
 type baselines struct {
 	mu     sync.Mutex
 	rows   map[[2]string]report.Row
@@ -259,14 +240,13 @@ type baselines struct {
 func newBaselines(props []manifest.Property) *baselines {
 	b := &baselines{rows: map[[2]string]report.Row{}, done: map[[2]string]chan struct{}{}, closed: map[[2]string]bool{}}
 	for _, p := range props {
-		for _, stage := range []string{"simulate", "exhaustive"} {
+		for _, stage := range []string{"inductive", "simulate", "exhaustive"} {
 			b.done[[2]string{stage, p.Name}] = make(chan struct{})
 		}
 	}
 	return b
 }
 
-// decide publishes a property's final row in a stage, or that the stage records none for it.
 func (b *baselines) decide(stage, name string, row *report.Row) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -280,7 +260,6 @@ func (b *baselines) decide(stage, name string, row *report.Row) {
 	}
 }
 
-// finish publishes every property the stage has not decided: it ended without a row for them.
 func (b *baselines) finish(stage string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -298,9 +277,10 @@ func (b *baselines) row(stage, name string) report.Row {
 	return b.rows[[2]string{stage, name}]
 }
 
-// decided is closed once each stage that checks p has decided it. A simulated row that settles
-// the exhaustive check decides the exhaustive side too, as TLC then runs no check of p.
 func (st *searchStages) decided(p manifest.Property) <-chan struct{} {
+	if p.Stage == "inductive" {
+		return st.base.done[[2]string{"inductive", p.Name}]
+	}
 	all := make(chan struct{})
 	go func() {
 		defer close(all)
@@ -317,9 +297,6 @@ func (st *searchStages) decided(p manifest.Property) <-chan struct{} {
 	return all
 }
 
-// quintSearch prepares the stages, or returns nil when the run selects no property of the model.
-// Where it selects properties but no stage searches them, the stages run no check and need no
-// scratch tree, but they still report each selected property and route each selected fault.
 func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest.Depth) (*searchStages, error) {
 	var props []manifest.Property
 	for _, p := range m.Properties {
@@ -347,12 +324,19 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 			return nil, err
 		}
 	}
-	backed := func(p manifest.Property) bool { return manifest.SimulationBacked(m.Quint, d, m.Stages, p) }
+	ind, err := s.newInductive(ctx, m, d, props)
+	if err != nil {
+		return nil, err
+	}
+	backed := func(p manifest.Property) bool {
+		return p.Stage == "inductive" || manifest.SimulationBacked(m.Quint, d, m.Stages, p)
+	}
 	if sim != nil {
 		sim.backed = backed
+		sim.inductive = slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool { return !p.ChecksStage("inductive") })
 	}
-	st := &searchStages{model: m, props: props, sim: sim, tlc: tlc, backed: backed, base: newBaselines(props)}
-	if sim == nil && tlc == nil {
+	st := &searchStages{model: m, props: props, sim: sim, tlc: tlc, ind: ind, backed: backed, base: newBaselines(props)}
+	if sim == nil && tlc == nil && ind == nil {
 		return st, nil
 	}
 	if st.tree, err = s.quintTree(ctx, m.Model, treeOptions{}); err != nil {
@@ -361,24 +345,18 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	return st, nil
 }
 
-// simulationDecides reports a check that a passing simulation may decide, so TLC waits for it.
 func (st *searchStages) simulationDecides(p manifest.Property) bool {
 	return st.sim != nil && st.backed(p) && p.Stage == "" && p.Kind != "hold"
 }
 
-// settledInSimulation reports a check that its property's simulated row settles: a simulated pass
-// that needs no exhaustive result. It reads the row the simulate stage published, so it is called
-// once that row is published.
 func (st *searchStages) settledInSimulation(p manifest.Property) bool {
 	return st.simulationDecides(p) && passedInSimulation(st.base.row("simulate", p.Name))
 }
 
-// passedInSimulation reports a simulated row that ends its property: a pass TLC need not confirm.
 func passedInSimulation(row report.Row) bool {
 	return row.Verdict.Status == verdict.Pass && !row.AwaitingTLC
 }
 
-// on returns a copy of a stage's search that records into session c.
 func on(q *search, c *session) *search {
 	if q == nil {
 		return nil
@@ -407,7 +385,6 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 			if err := interruptErr(ctx); err != nil {
 				return err
 			}
-			// A property bound to a stage the run's --stage leaves out is not part of the run.
 			if p.Temporal && (p.Stage == "" || slices.Contains(st.model.Stages, p.Stage)) {
 				v := verdict.Verdict{Status: verdict.NotRun, Detail: "temporal properties require exhaustive"}
 				if detail := limitDetail(ctx, ""); detail != "" {
@@ -431,31 +408,42 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 	return interruptErr(ctx)
 }
 
-// faults gives each planted fault of the searched properties that the fault module does not decide
-// its task, and when the rows it reads are decided: its property's at each stage that checks it. A
-// task reads those rows when it starts.
-// A check a passing simulation decided reads the simulated row in place of TLC's, as TLC ran none.
 func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-chan struct{}) {
 	for _, f := range st.model.Faults {
 		i := slices.IndexFunc(st.props, func(p manifest.Property) bool { return p.Name == f.Violates })
-		if i < 0 || st.sim != nil && st.sim.faultModule.decides(f) {
+		if i < 0 || f.InTest() || st.sim != nil && st.sim.faultModule.decides(f) {
 			continue
 		}
 		p := st.props[i]
-		if stage := cmp.Or(f.Stage, p.Stage); stage != "" && !slices.Contains(st.model.Stages, stage) {
+		inductive := p.Stage == "inductive"
+		stage := cmp.Or(f.Stage, p.Stage)
+		if inductive {
+			stage = f.Stage
+		}
+		if stage != "" && !slices.Contains(st.model.Stages, stage) || inductive && st.ind == nil {
+			continue
+		}
+		simulates := st.sim != nil && manifest.SimulatesFault(p, f)
+		searches := st.tlc != nil && manifest.SearchesFault(p, f, "exhaustive")
+		if inductive && !simulates && !searches && st.ind.checks(f) {
 			continue
 		}
 		ready[f.Name] = st.decided(p)
 		tasks[f.Name] = func(ctx context.Context) []faultCheck {
 			simulated, exhaustive := st.base.row("simulate", p.Name), st.base.row("exhaustive", p.Name)
-			if st.tlc != nil && p.ChecksStage("exhaustive") && st.settledInSimulation(p) {
+			switch {
+			case inductive:
+				<-st.base.done[[2]string{"inductive", p.Name}]
+				simulated = st.base.row("inductive", p.Name)
+				exhaustive = simulated
+			case st.tlc != nil && p.ChecksStage("exhaustive") && st.settledInSimulation(p):
 				exhaustive = simulated
 			}
 			var eligible []faultSearch
-			if st.sim != nil && manifest.SimulatesFault(p, f) {
+			if simulates {
 				eligible = append(eligible, faultSearch{st.sim.forProperty(p), simulated.Verdict})
 			}
-			if st.tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {
+			if searches {
 				eligible = append(eligible, faultSearch{st.tlc.forProperty(p), exhaustive.Verdict})
 			}
 			return s.quintFault(ctx, st.model.Model, p, f, eligible, st.backed(p))

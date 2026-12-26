@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_test(
     name = "cedarconvert_test",
+    size = "small",  # keep
     srcs = [
         "convert_test.go",
         "request_machine_test.go",
@@ -17,7 +18,6 @@ go_test(
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
         "//packages/envoy/internal/cipher/policyrev",
-        "//packages/envoy/internal/cipher/proxyrules",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/cipher/secretstore/memory",
@@ -43,8 +43,6 @@ go_library(
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policyrev",
-        "//packages/envoy/internal/cipher/proxyrules",
         "//packages/envoy/internal/cipher/record",
-        "//packages/envoy/internal/cipher/secrets",
     ],
 )

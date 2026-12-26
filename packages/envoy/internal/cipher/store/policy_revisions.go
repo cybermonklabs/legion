@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,45 +14,26 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
 
-// PolicyQueryer permits the same head read on a pool, a read-only transaction, or a transaction
-// that already holds the head lock. A caller adds no lock unless its own operation requires one.
 type PolicyQueryer interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-// PolicyHead is ReadPolicyHead on the store's pool: the head read of policy.Revisions.
 func (s *Store) PolicyHead(ctx context.Context) (policyrev.Head, error) {
 	return ReadPolicyHead(ctx, s.Pool)
 }
 
-// PolicyIdentity is ReadPolicyIdentity on the store's pool: the identity read of
-// policy.Revisions.
 func (s *Store) PolicyIdentity(ctx context.Context) (policyrev.Head, error) {
 	return ReadPolicyIdentity(ctx, s.Pool)
 }
 
-// ReadPolicyHead reads the head and its stored identity in one statement. A database whose first
-// complete load has not committed answers Revision zero, not an invented identity.
 func ReadPolicyHead(ctx context.Context, q PolicyQueryer) (policyrev.Head, error) {
 	return readPolicyHead(ctx, q, true)
 }
 
-// ReadPolicyIdentity is ReadPolicyHead without the stored snapshot: the identity and the
-// validation pair alone, for a reader that compares the head rather than rebuilds it (the
-// broker_policy_age_seconds scrape).
 func ReadPolicyIdentity(ctx context.Context, q PolicyQueryer) (policyrev.Head, error) {
 	return readPolicyHead(ctx, q, false)
 }
 
-// SharePolicyHead takes the head row for share in q's transaction and then reads its identity
-// (ReadPolicyIdentity): the head read of every fenced transaction (requests' fence). The share
-// lock lets fenced operations run beside each other and makes CommitPolicyRevision, which locks
-// the row for update, wait until each of them has committed or rolled back; it holds until q's
-// transaction ends. The lock is a statement of its own, as CommitPolicyRevision's is: under READ
-// COMMITTED a statement that waited on the lock reads the locked row again once the commit it
-// waited for lands, and nothing else it read, so a lock taken in the statement that also joins the
-// revision row would answer the new revision beside the old revision's row, which the join drops,
-// and so with no identity.
 func SharePolicyHead(ctx context.Context, q PolicyQueryer) (policyrev.Head, error) {
 	if err := q.QueryRow(ctx, `select 1 from policy_head where singleton for share`).Scan(new(int)); err != nil {
 		return policyrev.Head{}, err
@@ -59,8 +41,6 @@ func SharePolicyHead(ctx context.Context, q PolicyQueryer) (policyrev.Head, erro
 	return ReadPolicyIdentity(ctx, q)
 }
 
-// readPolicyHead is the one statement the head reads make: the identity, the validation pair and,
-// with snapshot, the stored snapshot.
 func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool) (policyrev.Head, error) {
 	var h policyrev.Head
 	var revision, validated *int64
@@ -90,17 +70,7 @@ func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool) (policy
 	return h, nil
 }
 
-// CommitPolicyRevision serializes complete observed snapshots, not provider writes: the commit of
-// policy.Revisions. It locks the singleton even for the first revision, checks immutable
-// activation identity and Base, inserts any new revision and its per-name policy.changed rows,
-// and stamps only this full load's own observation. Any error rolls back all of them. Equal
-// identity creates neither revision nor row. It runs at READ COMMITTED whatever the pool's
-// default: a commit whose lock waited behind another commit reads the head that commit left and
-// answers policyrev.ErrHeadMoved, or commits over it, where REPEATABLE READ would fail the lock
-// with SQLSTATE 40001.
 func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Candidate) (policyrev.Head, error) {
-	// PostgreSQL stores timestamptz at microsecond precision. Return the same observation the
-	// head reader will see, including in the adoption identity emitted immediately after commit.
 	candidate.Started = candidate.Started.UTC().Truncate(time.Microsecond)
 	var committed policyrev.Head
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
@@ -125,6 +95,16 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 		}
 		if candidate.Base != head.Revision {
 			return policyrev.ErrHeadMoved
+		}
+		if head.Revision != 0 && candidate.ProfileGeneration > head.ProfileGeneration {
+			waiting, err := activationWaiting(ctx, tx, candidate)
+			if err != nil {
+				return err
+			}
+			if len(waiting) != 0 {
+				return fmt.Errorf("%w: generation %d over the head's %d waits at %s, which has no live process ready to serve its snapshot",
+					policyrev.ErrActivationWaiting, candidate.ProfileGeneration, head.ProfileGeneration, strings.Join(waiting, ", "))
+			}
 		}
 		if candidate.Conversion != nil {
 			if head.Revision != 0 && candidate.ProfileGeneration <= head.ProfileGeneration {
@@ -189,6 +169,128 @@ func insertPolicyRevision(ctx context.Context, tx pgx.Tx, head *policyrev.Head, 
 	head.SnapshotDigest, head.ProfileGeneration, head.ProfileFileDigest = candidate.SnapshotDigest, candidate.ProfileGeneration, candidate.ProfileFileDigest
 	head.ConfigurationDigest, head.DescriptorVersion, head.Snapshot = candidate.ConfigurationDigest, candidate.DescriptorVersion, candidate.Snapshot
 	return nil
+}
+
+type PolicyReplica struct {
+	Process             string
+	Serves              string
+	ProfileGeneration   int64
+	ProfileFileDigest   string
+	ConfigurationDigest string
+	SnapshotDigest      string
+	Serving             bool
+	LiveFor             time.Duration
+}
+
+func (s *Store) BeatPolicyReplica(ctx context.Context, r PolicyReplica) error {
+	_, err := s.Pool.Exec(ctx, `with address as (
+			insert into policy_addresses (serves, registered_at) values ($2, clock_timestamp())
+			on conflict (serves) do nothing),
+		beat as (
+			insert into policy_replicas (process, serves, profile_generation, profile_file_digest, configuration_digest, snapshot_digest, serving, seen_at, live_for)
+			values ($1, $2, $3, $4, $5, $6, $7, clock_timestamp(), $8::interval)
+			on conflict (process) do update set
+				snapshot_digest = excluded.snapshot_digest,
+				serving = excluded.serving,
+				seen_at = greatest(policy_replicas.seen_at, excluded.seen_at),
+				live_for = excluded.live_for)
+		delete from policy_replicas where process <> $1 and seen_at + live_for < clock_timestamp() - interval '1 hour'`,
+		r.Process, r.Serves, r.ProfileGeneration, r.ProfileFileDigest, r.ConfigurationDigest, r.SnapshotDigest, r.Serving, r.LiveFor)
+	return err
+}
+
+func (s *Store) ServingSuccessor(ctx context.Context, serves string, head policyrev.Head) (bool, error) {
+	var found bool
+	err := s.Pool.QueryRow(ctx, `select exists (select from policy_replicas
+		where serves = $1 and serving and profile_generation = $2 and profile_file_digest = $3 and configuration_digest = $4
+			and seen_at + live_for >= clock_timestamp())`,
+		serves, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest).Scan(&found)
+	return found, err
+}
+
+func (s *Store) EndPolicyReplica(ctx context.Context, process string) error {
+	return s.underSharedHead(ctx, `delete from policy_replicas where process = $1`, process)
+}
+
+func (s *Store) WithdrawPolicyCandidacy(ctx context.Context, process string) error {
+	return s.underSharedHead(ctx, `update policy_replicas set snapshot_digest = '' where process = $1`, process)
+}
+
+func (s *Store) underSharedHead(ctx context.Context, statement string, args ...any) error {
+	return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select from policy_head where singleton for share`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, statement, args...)
+		return err
+	})
+}
+
+type PolicyAddress struct {
+	Serves    string
+	Processes []PolicyReplica
+}
+
+func (s *Store) PolicyAddresses(ctx context.Context) ([]PolicyAddress, error) {
+	rows, err := s.Pool.Query(ctx, `select a.serves, r.process, r.profile_generation, r.profile_file_digest, r.configuration_digest, r.snapshot_digest, r.serving
+		from policy_addresses a
+		left join policy_replicas r on r.serves = a.serves and r.seen_at + r.live_for >= clock_timestamp()
+		order by a.serves, r.profile_generation, r.process`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var addresses []PolicyAddress
+	for rows.Next() {
+		var serves string
+		var process, file, configuration, snapshot *string
+		var generation *int64
+		var serving *bool
+		if err := rows.Scan(&serves, &process, &generation, &file, &configuration, &snapshot, &serving); err != nil {
+			return nil, err
+		}
+		if len(addresses) == 0 || addresses[len(addresses)-1].Serves != serves {
+			addresses = append(addresses, PolicyAddress{Serves: serves})
+		}
+		if process != nil {
+			last := &addresses[len(addresses)-1]
+			last.Processes = append(last.Processes, PolicyReplica{Process: *process, Serves: serves, ProfileGeneration: *generation,
+				ProfileFileDigest: *file, ConfigurationDigest: *configuration, SnapshotDigest: *snapshot, Serving: *serving})
+		}
+	}
+	return addresses, rows.Err()
+}
+
+func (s *Store) RetirePolicyAddress(ctx context.Context, serves string, force bool) (retired bool, live int, err error) {
+	err = s.Pool.QueryRow(ctx, `with alive as (
+			select count(*) as n from policy_replicas where serves = $1 and seen_at + live_for >= clock_timestamp()),
+		retired as (
+			delete from policy_addresses where serves = $1 and ($2 or (select n from alive) = 0) returning serves)
+		select exists (select from retired), (select n from alive)`, serves, force).Scan(&retired, &live)
+	return retired, live, err
+}
+
+func (s *Store) ActivationWaiting(ctx context.Context, candidate policyrev.Candidate) ([]string, error) {
+	head, err := ReadPolicyIdentity(ctx, s.Pool)
+	if err != nil {
+		return nil, err
+	}
+	if head.Revision == 0 || head.ProfileGeneration >= candidate.ProfileGeneration {
+		return nil, nil
+	}
+	return activationWaiting(ctx, s.Pool, candidate)
+}
+
+func activationWaiting(ctx context.Context, q PolicyQueryer, candidate policyrev.Candidate) ([]string, error) {
+	var waiting []string
+	err := q.QueryRow(ctx, `select coalesce(array_agg(a.serves order by a.serves), '{}')
+		from policy_addresses a
+		where not exists (select from policy_replicas r
+			where r.serves = a.serves and r.profile_generation = $1
+				and r.profile_file_digest = $2 and r.configuration_digest = $3 and r.snapshot_digest = $4
+				and r.seen_at + r.live_for >= clock_timestamp())`,
+		candidate.ProfileGeneration, candidate.ProfileFileDigest, candidate.ConfigurationDigest, candidate.SnapshotDigest).Scan(&waiting)
+	return waiting, err
 }
 
 type policyFieldChange struct {

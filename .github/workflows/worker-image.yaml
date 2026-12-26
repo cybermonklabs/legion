@@ -1,278 +1,294 @@
-name: Worker Image
-# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
-# (docs/deployment.md); a run of any other start keeps GitHub's own title. A dispatch with
-# `publish: false` is titled `Worker Image probe`, which dispatch-worker-image.sh reads to leave it
-# out.
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
-run-name: ${{ inputs.publish == false && format('{0} probe{1}', github.workflow, inputs.request_id && format(' · {0}', inputs.request_id) || '') || (inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '') }}
-
+name: Publish Legion packages and worker
+# agent-infra's daemon-release-read.sh pins the worker signer to this workflow filename.
 on:
-  # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
   workflow_call:
     inputs:
-      publish:
-        description: Push the image and permit its digest record and attestation
-        type: boolean
-        required: false
-        default: true
-      legion_version:
-        description: The legion version this run's release decided (legion_build's version), which becomes the image's org.opencontainers.image.version label on main; empty when legion releases nothing
+      builds:
+        required: true
         type: string
-        required: false
-        default: ""
-      pi_legion_version:
-        description: Resolved @sjawhar/pi-legion version for this build (empty when neither published nor known)
-        type: string
-        required: false
-        default: ""
-      pi_envoy_version:
-        description: Resolved @sjawhar/pi-envoy version for this build (empty when neither published nor known)
-        type: string
-        required: false
-        default: ""
-      skip_attest:
-        description: Attest nothing in this call (release.yaml's build-only call, and its attest-only call when the plugin pair did not publish or the build call kept an image)
-        type: boolean
-        required: false
-        default: false
-      attest_digest:
-        description: Attest only this digest the caller built and pushed earlier in the same run; the build job skips
-        type: string
-        required: false
-        default: ""
-      image:
-        description: The image repository an attest-only call attests under, which the caller read from the `image` output of its earlier build call; empty in every other call, where the build job derives it for itself
-        type: string
-        required: false
-        default: ""
-    outputs:
-      ref:
-        description: The pushed or kept image, pinned by digest (the `image` output below, then @sha256:…)
-        value: ${{ jobs.build.outputs.ref }}
-      image:
-        description: The pushed or kept image's repository, which the build job derives from $GITHUB_REPOSITORY with .github/scripts/repo-paths.sh
-        value: ${{ jobs.build.outputs.image }}
-      digest:
-        description: The pushed or kept image's digest (sha256:…)
-        value: ${{ jobs.build.outputs.digest }}
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
-      kept:
-        description: Whether this call kept an existing image instead of building and pushing it
-        value: ${{ jobs.build.outputs.kept }}
-  # Post-merge only: GitHub dispatches a workflow only once it exists on the default branch.
-  workflow_dispatch:
-    inputs:
-      publish:
-        description: Push the image and permit its digest record and attestation
-        type: boolean
-        required: false
-        default: true
-      pi_legion_version:
-        description: Optional resolved @sjawhar/pi-legion version to link into the smoke-tested binary and to set as /opt/legion/pi-legion's manifest version in the image; a dispatch whose commit's sha- tag already names an image keeps that image and links nothing it passed
-        type: string
-        required: false
-        default: ""
-      pi_envoy_version:
-        description: Optional resolved @sjawhar/pi-envoy version to link into the smoke-tested binary and to set as /opt/legion/pi-envoy's manifest version in the image; a dispatch whose commit's sha- tag already names an image keeps that image and links nothing it passed
-        type: string
-        required: false
-        default: ""
-      request_id:
-        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
-        type: string
-        required: false
-        default: ""
+    secrets:
+      PRIVATE_NAME_TERMS:
+        required: true
 
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-declares-these-permissions
-permissions:
-  contents: read
-  packages: write # ghcr.io push
-  attestations: read # the release build's kept step reads the tagged image's attestations
+permissions: {}
 
 jobs:
-  build:
-    # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
-    if: ${{ inputs.attest_digest == '' }}
+  publish:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
-    concurrency:
-      group: ${{ inputs.publish && format('worker-image-{0}', github.sha) || format('worker-image-probe-{0}', github.run_id) }}
-      cancel-in-progress: false
+    timeout-minutes: 15
+    environment:
+      name: release
+      deployment: false
+    cache-mode: none
+    permissions:
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
     env:
-      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
-      BUILT_SHA: ${{ github.sha }}
-    outputs:
-      ref: ${{ steps.record.outputs.ref }}
-      image: ${{ steps.record.outputs.image }}
-      digest: ${{ steps.record.outputs.digest }}
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
-      kept: ${{ steps.kept.outputs.kept }}
+      PI_ENVOY: ${{ fromJSON(inputs.builds).pi_envoy_build.outputs.version }}
+      PI_LEGION: ${{ fromJSON(inputs.builds).pi_legion_build.outputs.version }}
+      CLAUDE: ${{ fromJSON(inputs.builds).claude_envoy_build.outputs.version }}
+      LEGION: ${{ fromJSON(inputs.builds).legion_build.outputs.version }}
+      WORKER_IMAGE: ${{ fromJSON(inputs.builds).worker_image.outputs.image }}
+      WORKER_DIGEST: ${{ fromJSON(inputs.builds).worker_image.outputs.digest }}
+      ACCEPTED_PI_ENVOY: ${{ fromJSON(inputs.builds).pi_envoy_build.outputs.resolved_version }}
+      ACCEPTED_PI_LEGION: ${{ fromJSON(inputs.builds).pi_legion_build.outputs.resolved_version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check the caller
+        run: |
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.BUILT_SHA }}
-          # This job never pushes with git.
+          ref: ${{ github.sha }}
           persist-credentials: false
-
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-derives-the-image-repository
-      - name: Derive the image repository
-        # The id is BUILD_PLUMBING_STEPS's key in
-        # .github/scripts/check-image-trigger-paths.sh, which pins this step as the image
-        # build's own plumbing.
-        id: image
+          sparse-checkout: .github
+      - id: npm
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: env.PI_ENVOY != '' || env.PI_LEGION != '' || env.CLAUDE != ''
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - id: pi_envoy_package
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).pi_envoy_build.result == 'success' && env.PI_ENVOY != '' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pi-envoy-tarball
+          path: ${{ runner.temp }}/packages/pi-envoy-tarball
+      - id: pi_legion_package
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).pi_legion_build.result == 'success' && env.PI_LEGION != '' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pi-legion-tarball
+          path: ${{ runner.temp }}/packages/pi-legion-tarball
+      - id: claude_package
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).claude_envoy_build.result == 'success' && env.CLAUDE != '' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: claude-envoy-tarball
+          path: ${{ runner.temp }}/packages/claude-envoy-tarball
+      - id: codex_package
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).claude_envoy_build.result == 'success' && env.CLAUDE != '' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: codex-envoy-tarball
+          path: ${{ runner.temp }}/packages/codex-envoy-tarball
+      - id: download_pi_envoy_notes
+        if: ${{ !cancelled() && steps.pi_envoy_package.outcome == 'success' && fromJSON(inputs.builds).pi_envoy_build.outputs.notes == 'true' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pi-envoy-notes
+          path: ${{ runner.temp }}/notes/pi-envoy-notes
+      - id: download_pi_legion_notes
+        if: ${{ !cancelled() && steps.pi_legion_package.outcome == 'success' && fromJSON(inputs.builds).pi_legion_build.outputs.notes == 'true' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pi-legion-notes
+          path: ${{ runner.temp }}/notes/pi-legion-notes
+      - id: download_claude_notes
+        if: >-
+          !cancelled() && (steps.claude_package.outcome == 'success' || steps.codex_package.outcome == 'success') &&
+          fromJSON(inputs.builds).claude_envoy_build.outputs.notes == 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: claude-envoy-notes
+          path: ${{ runner.temp }}/notes/claude-envoy-notes
+      - name: Publish Pi Envoy
+        id: pi_envoy
+        if: >-
+          !cancelled() && steps.npm.outcome == 'success' && steps.pi_envoy_package.outcome == 'success' &&
+          (fromJSON(inputs.builds).pi_envoy_build.outputs.notes != 'true' || steps.download_pi_envoy_notes.outcome == 'success')
+        env: &release_token
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # Assigned first, never `echo "IMAGE=$(…)"`: a command substitution inside echo's
-          # arguments cannot fail the step, since echo exits 0 whatever the substitution did, so
-          # a refusal from the script would write an empty IMAGE and the job would go on until
-          # some later step failed on an empty image name, far from the cause.
-          image=$(.github/scripts/repo-paths.sh worker_image)
-          echo "IMAGE=$image" >> "$GITHUB_ENV"
-
-      # The sha- tag alone: release.yaml's worker_image_release adds the legion version tag to this
-      # image's digest once publish has released that version, so a version tag still means
-      # "released". The version label names the legion version legion_build decided (legion_version,
-      # on main only; sha-<short> otherwise), so a released image carries it as before: a deployment
-      # that builds its own image FROM this one reads that label as the Legion release it carries.
-      # release_version is that version where the label carries it, on a release build, and empty
-      # on every other run; the kept step reads it.
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
-      - name: Compute tags
-        id: meta
+          mkdir -p "$RUNNER_TEMP/notes/pi-envoy-notes"
+          notes="$RUNNER_TEMP/notes/pi-envoy-notes/release-notes.md"
+          touch "$notes"
+          "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-envoy "$PI_ENVOY" "$RUNNER_TEMP"/packages/pi-envoy-tarball/*.tgz
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "pi-envoy-v$PI_ENVOY" "$notes" "$RUNNER_TEMP"/packages/pi-envoy-tarball/*.tgz
+      - id: pi_legion_names
+        if: ${{ !cancelled() && steps.pi_legion_package.outcome == 'success' }}
+        uses: ./.github/actions/private-names-packed-plugin
+        with:
+          package: pi-legion
+          directory: ${{ runner.temp }}/packages/pi-legion-tarball
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - id: pi_legion_notes
+        if: ${{ !cancelled() && steps.download_pi_legion_notes.outcome == 'success' }}
+        uses: ./.github/actions/private-names-release-notes
+        with:
+          artifact: pi-legion-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - name: Publish Pi Legion
+        id: pi_legion
+        if: >-
+          !cancelled() && steps.npm.outcome == 'success' && steps.pi_legion_names.outcome == 'success' &&
+          (fromJSON(inputs.builds).pi_legion_build.outputs.notes != 'true' || steps.pi_legion_notes.outcome == 'success')
+        env: *release_token
+        run: |
+          mkdir -p "$RUNNER_TEMP/notes/pi-legion-notes"
+          notes="$RUNNER_TEMP/notes/pi-legion-notes/release-notes.md"
+          touch "$notes"
+          "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-legion "$PI_LEGION" "$RUNNER_TEMP"/packages/pi-legion-tarball/*.tgz
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "pi-legion-v$PI_LEGION" "$notes" "$RUNNER_TEMP"/packages/pi-legion-tarball/*.tgz
+      - id: claude_names
+        if: ${{ !cancelled() && steps.claude_package.outcome == 'success' }}
+        uses: ./.github/actions/private-names-packed-plugin
+        with:
+          directory: ${{ runner.temp }}/packages/claude-envoy-tarball
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - id: codex_names
+        if: ${{ !cancelled() && steps.codex_package.outcome == 'success' }}
+        uses: ./.github/actions/private-names-packed-plugin
+        with:
+          package: codex-envoy
+          directory: ${{ runner.temp }}/packages/codex-envoy-tarball
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - id: claude_notes
+        if: ${{ !cancelled() && steps.download_claude_notes.outcome == 'success' }}
+        uses: ./.github/actions/private-names-release-notes
+        with:
+          artifact: claude-envoy-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - name: Publish Claude Envoy to npm
+        id: claude
+        if: >-
+          !cancelled() && steps.npm.outcome == 'success' && steps.claude_names.outcome == 'success' &&
+          (fromJSON(inputs.builds).claude_envoy_build.outputs.notes != 'true' || steps.claude_notes.outcome == 'success')
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/claude-envoy "$CLAUDE" "$RUNNER_TEMP"/packages/claude-envoy-tarball/*.tgz'
+      - name: Publish Codex Envoy to npm
+        id: codex
+        if: >-
+          !cancelled() && steps.npm.outcome == 'success' && steps.codex_names.outcome == 'success' &&
+          (fromJSON(inputs.builds).claude_envoy_build.outputs.notes != 'true' || steps.claude_notes.outcome == 'success')
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-envoy "$CLAUDE" "$RUNNER_TEMP"/packages/codex-envoy-tarball/*.tgz'
+      - name: Publish the Claude and Codex Envoy release
+        if: >-
+          !cancelled() && steps.claude.outcome == 'success' && steps.codex.outcome == 'success'
+        env: *release_token
+        run: |
+          mkdir -p "$RUNNER_TEMP/notes/claude-envoy-notes"
+          notes="$RUNNER_TEMP/notes/claude-envoy-notes/release-notes.md"
+          touch "$notes"
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "claude-envoy-v$CLAUDE" "$notes" "$RUNNER_TEMP"/packages/claude-envoy-tarball/*.tgz
+      - name: Match worker plugin versions to the release
+        id: worker_pair
+        if: >-
+          !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).worker_image.result == 'success' &&
+          fromJSON(inputs.builds).pi_envoy_build.result == 'success' && fromJSON(inputs.builds).pi_legion_build.result == 'success' &&
+          (env.PI_ENVOY == '' || steps.pi_envoy.outcome == 'success') &&
+          (env.PI_LEGION == '' || steps.pi_legion.outcome == 'success') &&
+          (env.CLAUDE == '' || steps.claude_names.outcome == 'success')
         env:
-          LEGION_VERSION: ${{ inputs.legion_version }}
+          WORKER_PI_ENVOY: ${{ fromJSON(inputs.builds).worker_image.outputs.pi_envoy_version }}
+          WORKER_PI_LEGION: ${{ fromJSON(inputs.builds).worker_image.outputs.pi_legion_version }}
         run: |
-          short="${BUILT_SHA::12}"
-          version_label="sha-$short"
-          release_version=""
-          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$LEGION_VERSION" ]; then
-            version_label="$LEGION_VERSION"
-            release_version="$LEGION_VERSION"
-          fi
-          {
-            echo "built_sha=$BUILT_SHA"
-            echo "version_label=$version_label"
-            echo "release_version=$release_version"
-            echo "tags=${IMAGE}:sha-${short}"
-          } >> "$GITHUB_OUTPUT"
-
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-contract-order-step-keeps-its-pre-cutover-branch
-      - name: Read the contract entries' merge order
-        id: contract_order
-        run: |
-          if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then
-            echo "stamp=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main
-          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")
-          if [ -z "$stamp" ]; then
-            echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"
+          if [[ -z $ACCEPTED_PI_ENVOY || -z $ACCEPTED_PI_LEGION ||
+            $WORKER_PI_ENVOY != "$ACCEPTED_PI_ENVOY" || $WORKER_PI_LEGION != "$ACCEPTED_PI_LEGION" ]]; then
+            printf '::error::worker_image linked Pi Envoy %s and Pi Legion %s; accepted Pi Envoy %s and Pi Legion %s. Not releasing the worker.\n' \
+              "${WORKER_PI_ENVOY:-none}" "${WORKER_PI_LEGION:-none}" "${ACCEPTED_PI_ENVOY:-none}" "${ACCEPTED_PI_LEGION:-none}" >&2
             exit 1
           fi
-          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
-          cleanup: false
-          # provenance-add-gha (true by default on the docker-container driver) stages
-          # $GITHUB_EVENT_PATH's full JSON into any provenance predicate a build below computes —
-          # the mechanism behind the job-log leak the env block below already guards against.
-          # provenance: false keeps this build's own attestation empty, but not that; false here
-          # too is what actually stops the event payload reaching a predicate at all. image= is the
-          # driver's own default BuildKit image: ghcr.io/cybermonklabs/legion/ci, the copy of
-          # moby/buildkit:buildx-stable-1 (.github/ci-images.yaml).
-          driver-opts: |
-            provenance-add-gha=false
-            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - id: worker_registry
+        if: ${{ !cancelled() && steps.worker_pair.outcome == 'success' }}
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
-      - name: Keep the image the commit's tag already names
-        id: kept
-        if: inputs.publish
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.meta.outputs.tags }}
-          RELEASE_VERSION: ${{ steps.meta.outputs.release_version }}
-        run: .github/scripts/worker-image-keep-tag.sh
-
-      - name: Build and push
-        id: build
-        # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
-        if: steps.kept.outputs.digest == ''
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          # why: .github/ci-notes/ci-job-worker-image.md#why-build-metadata-omits-the-event-payload
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: "false"
-        with:
-          context: .
-          file: packages/daemon/docker/worker.Dockerfile
-          # The OMP fork release ships linux-x64 (and darwin-arm64) only.
-          platforms: linux/amd64
-          provenance: false
-          push: ${{ inputs.publish }}
-          # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
-          cache-from: type=gha,scope=worker-image
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          # org.opencontainers.image.source is the Dockerfile's LABEL (the in-repo convention).
-          labels: |
-            org.opencontainers.image.revision=${{ steps.meta.outputs.built_sha }}
-            org.opencontainers.image.version=${{ steps.meta.outputs.version_label }}
-          # The Go `legion` links the built commit (`legion version` names it) and its contract
-          # entries' merge order; the build refuses without either.
-          build-args: |
-            LEGION_REVISION=${{ steps.meta.outputs.built_sha }}
-            LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
-            PI_LEGION_VERSION=${{ inputs.pi_legion_version }}
-            PI_ENVOY_VERSION=${{ inputs.pi_envoy_version }}
-
-      - name: Record digest
-        id: record
-        if: inputs.publish
-        env:
-          DIGEST: ${{ steps.kept.outputs.digest || steps.build.outputs.digest }}
-          TAG: ${{ steps.meta.outputs.tags }}
+          password: ${{ github.token }}
+      - name: Read the worker commit tag
+        id: held
+        if: ${{ !cancelled() && steps.worker_registry.outcome == 'success' }}
+        env: *release_token
         run: |
-          test -n "$DIGEST"
-          REF="${IMAGE}@${DIGEST}"
-          {
-            echo "image=$IMAGE"
-            echo "digest=$DIGEST"
-            echo "ref=$REF"
-          } >> "$GITHUB_OUTPUT"
-          {
-            echo "### Worker image"
-            echo
-            echo "\`$REF\`"
-            echo
-            echo "Tag: \`$TAG\`"
-            echo
-            echo "Pin \`runtime.kubernetes.image\` to the digest reference above; the daemon refuses a tag."
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-has-a-github-attestation
-  attest:
-    needs: build
-    if: ${{ !cancelled() && inputs.publish && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:
-    # write stores the attestation with GitHub.
-    permissions:
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+          held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$WORKER_IMAGE:sha-${GITHUB_SHA::12}" worker-image.yaml "$WORKER_DIGEST")
+          if [ -n "$held" ]; then
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+          fi
+      - id: worker_archive
+        if: ${{ !cancelled() && steps.held.outcome == 'success' && steps.held.outputs.present != 'true' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          subject-name: ${{ inputs.image || needs.build.outputs.image }}
-          subject-digest: ${{ inputs.attest_digest || needs.build.outputs.digest }}
+          name: worker-oci
+          path: ${{ runner.temp }}
+      - name: Push the built worker image by digest
+        id: worker_push
+        if: ${{ !cancelled() && steps.worker_archive.outcome == 'success' }}
+        run: skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/worker.oci.tar" "docker://$WORKER_IMAGE@$WORKER_DIGEST"
+      - id: worker_attest
+        if: ${{ !cancelled() && steps.worker_push.outcome == 'success' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.WORKER_IMAGE }}
+          subject-digest: ${{ env.WORKER_DIGEST }}
+      - name: Publish the attested worker commit tag
+        id: worker
+        if: >-
+          !cancelled() && steps.held.outcome == 'success' &&
+          (steps.held.outputs.present == 'true' || steps.worker_attest.outcome == 'success')
+        env:
+          PRESENT: ${{ steps.held.outputs.present }}
+        run: |
+          if [ "$PRESENT" != true ]; then
+            docker buildx imagetools create --prefer-index=false --tag "$WORKER_IMAGE:sha-${GITHUB_SHA::12}" "$WORKER_IMAGE@$WORKER_DIGEST"
+          fi
+      - name: Match Legion plugin versions to the release
+        id: legion_pair
+        if: ${{ !cancelled() && steps.worker.outcome == 'success' && fromJSON(inputs.builds).legion_build.result == 'success' && env.LEGION != '' }}
+        env:
+          LEGION_PI_ENVOY: ${{ fromJSON(inputs.builds).legion_build.outputs.pi_envoy_version }}
+          LEGION_PI_LEGION: ${{ fromJSON(inputs.builds).legion_build.outputs.pi_legion_version }}
+        run: |
+          if [[ $LEGION_PI_ENVOY != "$ACCEPTED_PI_ENVOY" || $LEGION_PI_LEGION != "$ACCEPTED_PI_LEGION" ]]; then
+            printf '::error::legion_build linked Pi Envoy %s and Pi Legion %s; accepted Pi Envoy %s and Pi Legion %s. Not releasing Legion.\n' \
+              "${LEGION_PI_ENVOY:-none}" "${LEGION_PI_LEGION:-none}" "$ACCEPTED_PI_ENVOY" "$ACCEPTED_PI_LEGION" >&2
+            exit 1
+          fi
+      - id: download_legion_notes
+        if: ${{ !cancelled() && steps.legion_pair.outcome == 'success' && fromJSON(inputs.builds).legion_build.outputs.notes == 'true' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: legion-notes
+          path: ${{ runner.temp }}/notes/legion-notes
+      - id: legion_notes
+        if: ${{ !cancelled() && steps.download_legion_notes.outcome == 'success' }}
+        uses: ./.github/actions/private-names-release-notes
+        with:
+          artifact: legion-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - id: legion_assets
+        if: >-
+          !cancelled() && steps.legion_pair.outcome == 'success' &&
+          (fromJSON(inputs.builds).legion_build.outputs.notes != 'true' || steps.legion_notes.outcome == 'success')
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: legion-assets
+          path: assets
+      - name: Tag the verified worker image with the Legion version
+        id: worker_version
+        if: ${{ !cancelled() && steps.legion_assets.outcome == 'success' }}
+        env: *release_token
+        run: |
+          held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$WORKER_IMAGE:$LEGION" worker-image.yaml "$WORKER_DIGEST")
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "legion-v$LEGION"
+          if [ -z "$held" ]; then
+            docker buildx imagetools create --prefer-index=false --tag "$WORKER_IMAGE:$LEGION" "$WORKER_IMAGE@$WORKER_DIGEST"
+          fi
+      - id: legion_attest
+        if: ${{ !cancelled() && steps.worker_version.outcome == 'success' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: assets/*.tar.gz
+      - name: Publish Legion
+        if: ${{ !cancelled() && steps.legion_attest.outcome == 'success' }}
+        env: *release_token
+        run: |
+          (cd assets && sha256sum -- *.tar.gz > SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/notes/legion-notes"
+          notes="$RUNNER_TEMP/notes/legion-notes/release-notes.md"
+          printf '\n## Worker image\n\n`%s@%s`\n' "$WORKER_IMAGE" "$WORKER_DIGEST" >> "$notes"
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-v$LEGION" "$notes" assets/*

@@ -45,15 +45,90 @@ The docs site's "Operating the broker" page
 (`docs/site/src/content/docs/broker/operate.md`) gives a minimal production configuration and
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
+
+With `BROKER_AIRLOCK_TLS_LISTEN_ADDR`, `BROKER_AIRLOCK_TLS_CERT_FILE`, and
+`BROKER_AIRLOCK_TLS_KEY_FILE` set, the airlock also accepts HTTP proxy requests
+inside TLS. Give this port its own address and a certificate for the name
+clients dial. It uses the same grant checks as the cleartext port, but carries
+only hosts a grant binds, and only as tunnels: a `CONNECT` to any other host
+and every plain-HTTP request are refused 403 (`HOST_NOT_BOUND`, or
+`MINTED_GRANT_HOST_ONLY` for a minted capability's request to any host and port
+other than the ones its grant binds). The existing proxy URL stays unchanged.
+Clients reach this port directly, as a proxy they speak TLS to: an Agent
+Substrate actor sets `CIPHER_AIRLOCK_TLS_URL` to its origin, and `agent-secrets`
+points a released command's `HTTPS_PROXY` there. curl trusts the port by the
+airlock's roots alone, the ones the release carries; git by those and the
+machine's CA directory; a Go program by those, its own trusted roots and its CA
+directories. So the port's certificate must chain to the airlock's authority. A
+client that cannot use a TLS proxy, such as Python's `urllib` or GNU Wget,
+cannot use it.
+
 The NATS auth service also admits a standalone webhook receiver through
 `BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.
 This kind takes no machine ID, requires the all-projects scope `*`, and receives exactly `natsgrant.IntakeReceiver()`.
 Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' inbox families.
 The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
+**Introspection and strict readers**
+
+Deploy a broker that writes `valid_for` before deploying strict Dispatch and listener readers.
+The NATS auth service also requires validity for session admission.
+Each active introspection answer gives a whole number of seconds from 0 to 8.
+Each reader counts that duration from its own monotonic send time, not from receipt.
+Every waiter shares that flight's deadline, and proof or replay-storage work consumes the same duration.
+An otherwise admissible answer with missing or invalid validity admits nobody and reports the broker unavailable.
+A zero duration is expired. A passed not-held deadline keeps its separate deadline-passed outcome.
+Neither wire `exp` nor `not_held_until` sets a reader's local admission timer.
+Those absolute fields remain readable, and NATS still uses them for its user's protocol expiry.
+
+The shared verifier retains up to 44,000 answers through an expiry index.
+Dispatch and the listener export distinct-live-token peak gauges independently of retained cache occupancy.
+Keep capacity at least twice the measured peak.
+The metrics are described in `cmd/dispatch/README.md` and the docs site's Dispatch/Envoy page.
+
+`POST /v1/oauth/introspect/batch` reads up to 50,000 access tokens for the same listed callers as scalar introspection.
+Each position enforces `BROKER_EXCHANGE_INTROSPECTORS` for the authenticated caller, as scalar introspection does.
+A token bound to other callers is `{"active":false}` at its position, before its person's hold is read.
+Its JSON body is `{"tokens":[...]}`, limited to 32 MiB.
+The broker streams the array and refuses the first excess token before reading the remainder.
+Invalid JSON, a wrong shape, an excess token or an oversized body returns `400 INVALID_REQUEST`.
+Each call spends the introspection address bucket once, before caller verification.
+
+The response is `{"results":[...]}`, with one item per input position, including duplicates.
+Each item contains either `answer`, the full scalar answer with `valid_for`, or `error` with `status`, `code` and `message`.
+An uncheckable hold is a per-position `503 HOLD_UNCHECKABLE`, never an inactive answer.
+A malformed stored claim is `500 STORED_CLAIM_MALFORMED`, except a binding claim (`introspectors`) that does not read, which is `{"active":false}` as a token bound to other callers is.
+A row that cannot decode or names an unregistered client is `503 DATABASE_UNAVAILABLE`.
+One primary array statement reads ordinary and narrowed token state.
+The existing hold gate then decides once per distinct canonical person, including machine operators.
+A failed shared statement returns a whole-request `503 DATABASE_UNAVAILABLE`, with no results.
+Authentication and rate refusals also apply to the whole request.
+No answer or refusal echoes a token, and batch introspection never tries refresh-token storage.
+The route uses the existing 45-second request deadline.
+
+**The airlock's value cache**
+
+Each pod's airlock proxy holds the real values it read for a grant in memory, one entry per grant.
+An entry leaves at the grant's end, one hour after a request last used it, and when a read of the grant's connection finds the grant revoked, expired or of an ended enrollment.
+An access token exchanged for an `azure-login` name leaves its grant's entry at the token's own expiry.
+An unspent check-mint token is given back after at most one minute, or at the start of its last five minutes if sooner.
+The gauge and removal header count only entries holding a value generation or an unspent check token, not a failed acquisition's bookkeeping.
+The proxy's `407` to a request whose read took an entry out carries `Cipher-Proxy-Values-Removed`, the number of entries taken out.
+The proxy sets it after the removal and before the `407`.
+A `407` that took nothing out carries no such header, and the proxy removes a service's own header of that name.
+`broker_airlock_value_entries` on the metrics port counts the entries, and falls by each header's count.
+The operate page's "The airlock's value cache" has the rules and how to observe a removal.
+
+**The airlock's GitHub calls**
+
+The proxy's conditional cache of GitHub API answers keys each entry by the grant, the token after the swap, the escaped path and the raw query, so two grants that hold the same token share no validator and no body.
+It stores no GraphQL answer.
+`broker_airlock_github_calls_total` on the metrics port counts each call the proxy forwards to the GitHub API host and GitHub answers, by `installation`, `profile` and `repeat`.
+A repeat is a `GITHUB_READ` REST `GET` that GitHub answered `304`, or one of a URL that a `GITHUB_READ` REST `GET` of the same grant, one GitHub answered, already sent from that pod in the same UTC hour.
+The operate page's "GitHub calls and repeats" has the rules.
+
 `envoy-broker` with no argument serves.
-It takes seven subcommands in place of serving; one of them, `envoy-broker versions`, is in the
-operate page's "A migration recorded under another file".
+For the subcommands, see [Running a subcommand](https://cybermonklabs.github.io/legion/broker/operate/#running-a-subcommand).
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
 it reads the same configuration, binds no listener and applies no migration.
@@ -63,6 +138,17 @@ sign-in issued, and prints how many it revoked: step 3 of rolling `BROKER_DISPAT
 the operate page's "What to run".
 It reads no broker setting but `BROKER_DATABASE_URL`, signs in to the database as the broker does,
 binds no listener and applies no migration.
+`envoy-broker issuer-keys add`, `envoy-broker issuer-keys activate <id>` and
+`envoy-broker issuer-keys list` stage, activate and list the keys that sign and verify the
+broker's opaque tokens and codes, in the operate page's "Rotating the token-signing key": add
+stages a random 32-byte key that can be activated 2 minutes later, activate makes it the signer
+behind the generation fence and keeps the replaced key verifying until no credential it signed
+can be presented any more, a rotated refresh token until its grace ends, with no lifetime cap,
+and list prints each key's id, state and times, never its bytes.
+Activate only once every serving broker runs a build that reads the ring, and roll back only to
+such a build. Like `revoke-dispatch-signins`, it reads no broker setting but
+`BROKER_DATABASE_URL`, binds no listener and applies no migration, and any other form exits 2
+with its usage line.
 `envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]] [--config <descriptor> --against-config <old descriptor>]`
 reads a profiles file with the broker's own code and exits 1, naming the kind or the profile and
 the field, or the parse position, when the broker would not serve that file: its parser holds the
@@ -114,18 +200,19 @@ a row on a host the kind does not bind, rows outside the kind's `allow`, a tag n
 narrowed rule
 (`Profiles.NarrowedFaults`) for a secret tagged `proxy-narrowed=true`, and a profile whose source
 the load does not serve: refused, absent, or another profile, which is never a source. With
-`--secrets-json` it holds the name, namespace and word rules of the load the same way, in its
-words: a secret in another person's namespace (`namespace-owner-mismatch`), a secret of no
-person's in a namespace the file does not declare (`namespace-undeclared`), a secret named as an
+`--secrets-json` it holds the owner, name, namespace and word rules of the load the same way, in
+its words: a secret with no `owner` tag (`owner-tag-missing`), a secret in another person's
+namespace (`namespace-owner-mismatch`), a secret of no person's in a namespace the file does not
+declare (`namespace-undeclared`), a secret named as an
 access word (`name-is-access-word`), a dotted secret whose first label is not the kind its `proxy`
 tag names (`name-kind-mismatch`), and a profile in a namespace its source's owner does not hold.
 For that profile it reports no fault of its blocks or its proxy, since the load reaches none; a
 profile the narrowed rule refuses too is reported with the narrowed rule's fault first and the
 namespace fault after it, where the load names the narrowed rule alone.
-It reads a secret's owner from its `owner` tag, reads an owner that is neither a person, `shared`
-nor a group as a service, which it cannot list, and takes no namespace rule for a secret with no
-`owner` tag; so a change that removes a namespace, while a secret of a non-person owner still
-stands in it, exits 1 with `--against` and names that secret. It reads the
+It reads a secret's owner from its `owner` tag through the load's own reader, and reads an owner
+that is neither a person, `shared` nor a group as a service, which it cannot list; so a change that
+removes a namespace, while a secret of a non-person owner still stands in it, exits 1 with
+`--against` and names that secret. It reads the
 store's tags and not its values, so a source the load refuses for its value, or one still waiting
 for its value, reads as a served one. A profile's kind is its own `proxy` string, or else its
 source's `proxy` tag, which is in the secret store, not the file: `--secrets-json` reads the tags
@@ -245,6 +332,72 @@ The head binds each profile generation to the exact profile-file and configurati
 a lower generation or equal-generation conflicting digest refuses startup and prints both identities.
 Only a successful complete full load may activate a greater generation, including a rollback.
 Three first loads whose starting head moves all refuse startup with the moved-head reason.
+A greater generation activates only once every address the database records has a process ready
+to serve the very snapshot that activates it.
+`policy_addresses` records each address a process has served the database at: the scheme and host
+of its `BROKER_PUBLIC_URL`, lowercased, the scheme's own port left out, and nothing else.
+An address stays until `envoy-broker policy-addresses --retire <address>` takes it off; a process
+that stops, or whose row ages out, takes no address off.
+Each process records its row in `policy_replicas` (its address, generation, profile-file digest,
+configuration digest and the snapshot digest of the load it holds or serves) as the last step
+before it serves, once everything of its start that can fail has succeeded: its listeners bound,
+the NATS auth service started, its proxy holding an intermediate.
+It beats the row every five seconds; the row is live for fifteen seconds after its last beat, and a
+process that stops deletes it.
+A commit of a greater generation waits while a recorded address has no live row of the candidate's
+generation, both digests and snapshot.
+A process whose first load would commit such a generation is staged instead: it keeps that load,
+its values and groups read, as its prepared candidate, publishes nothing of it (its catch-up after
+the LISTEN prepares it again), records its row, and logs `broker: waiting to activate this
+process's profile generation until every serving address has a process of it` with `generation`,
+`snapshot`, `addresses` and, for each address, the identities of its live processes (`running`),
+again whenever those change.
+It serves nobody and answers no health check on its API port; its metrics port answers, so its
+liveness and startup probes pass.
+It asks again every five seconds.
+Once no address waits, one staged process commits its prepared snapshot and every other adopts
+it, each publishing the load it holds with no read of the secret store, and serves.
+The exception: when a serving process of the new generation commits another revision (a reread,
+or its five-minute reload) before a staged process has adopted, that process holds a snapshot that
+is no longer the head and reloads from the secret store before it serves, as any serving process
+does when a peer moves the head; its address's old processes answer the retried `POLICY_STALE`
+until that reload succeeds.
+A staged process prepares a new candidate when its own is two minutes old (it offers and commits
+none older; a commit still waiting for the head's lock at that age is rolled back), when its own is
+no full load (the store answered from its last result), when the addresses offer different
+snapshots of one generation (the store moved between their loads; at most once a beat, until they
+meet), and when the head moves at the old generation.
+The two minutes are each process's own bound on what it offers and commits: the commit's gate
+checks that a peer's row is live and offers the snapshot, not how old the peer's load is, so a
+counted offer is bounded by the peer's own deadline and the moment its withdrawal takes.
+The head a commit validates carries the committer's own observation time.
+Before it loads, it withdraws its offer under the head's lock, so no commit counts a snapshot it is
+replacing, and it adopts the head with no load where that snapshot has already won; while a load
+fails its offer stays withdrawn.
+A withdrawal that fails leaves the offer and the candidate as they are: the process adopts the
+head where its snapshot won, and tries the withdrawal again after five seconds.
+Its first signal ends the wait, and it exits having served nobody, its row deleted.
+Until then the old processes go on deciding under the head they reach.
+Once the head moves, an old process answers each decision `503 POLICY_STALE`, which clients retry.
+Its `GET /healthz` answers `503 POLICY_STALE` too once a beat reads, at its own address, a process
+of the new head marked `serving`: one whose API has answered its own `GET /healthz` 200, and that
+has not begun to drain.
+Readiness then moves its address's traffic to that process; a database row does not say when
+Kubernetes has added the new pod's endpoint, but the old pod leaves only after its own readiness
+probe has failed, which takes longer than the new pod's first probe.
+A Deployment rolled alone, with the other still at the lower generation, completes only once the
+other rolls too.
+This holds once every serving process runs a release that records its row: a process of an earlier
+release records no address, so roll such a release with the profiles file and the configuration
+unchanged before a change that takes a greater generation.
+`envoy-broker policy-addresses` prints each recorded address, `live=<n>` beside it, and an indented
+line for each of its live processes (`generation`, `profile_file`, `configuration`, `snapshot`,
+`serving`).
+With `--retire <address>` it takes that address and its rows off and exits 0; it exits 1 when the
+database holds no such address, or when the address has a live process, unless `--force` is also
+given, since that process records the address again at its next beat.
+It reads `BROKER_DATABASE_URL` alone, binds nothing and migrates nothing; a usage error exits 2
+and a database error 3.
 Each adoption writes `broker: policy revision` with one `identity` field holding the canonical
 nine-member identity string; a later validation of that same revision writes no new adoption line.
 `broker_policy_revision` is the exact integer revision this process adopted.
@@ -313,14 +466,15 @@ canonicalizer of its own.
 Run `policy-config` and `policy-head` from the released image the broker ships, never from a build
 of a branch; this repository's tests run them on fixture settings alone.
 
-`envoy-broker policy gate github-apps` compares the current GitHub App settings and profiles with
-their Cedar conversion without changing policy or starting a listener.
+`envoy-broker policy gate github-apps` compares the current GitHub App settings and profiles with their Cedar conversion without changing policy or starting a listener.
+It checks GitHub requests on the profile their grant names, App operations on their caller's binding, and by-name decisions.
+It does not select an App.
 Run it from the released image as the broker that will serve the converted credentials.
 It uses that broker's store, database, group and project readers, but not its NATS or sign-in files.
 Set `BROKER_POLICY_GATE_PERSONS` to `group:<email>` or, without a directory account, `records`.
-If any GitHub App lacks a person or group owner, the gate names each such credential and refuses the conversion.
-See [The policy gates](https://cybermonklabs.github.io/legion/broker/operate/#the-policy-gates)
-for the flags, report and exit codes.
+Set `BROKER_POLICY_GATE_OWNERS` to the approved JSON owner table.
+The gate refuses conversion if any App lacks a valid person or group owner in the table.
+See [The policy gates](https://cybermonklabs.github.io/legion/broker/operate/#the-policy-gates) for the flags, report and exit codes.
 
 For a local stack (Postgres in Docker, or one you run named by `DEV_BROKER_POSTGRES_URL`, the
 memory store over a file the script writes, and the clients), run
@@ -423,13 +577,64 @@ of `1h` and an `allow` of `GET`, `POST` and `DELETE` under `/v1/organizations/`,
 reaches Anthropic's Admin API alone and never the token exchange or the Messages API on the same
 host. The kind also declares the variable `ANTHROPIC_ADMIN_TOKEN`: each release names it for the
 secret, and `agent-secrets` puts the placeholder in `ANTHROPIC_ADMIN_TOKEN` and in the variable
-named as the secret. A secret narrowed further
+named as the secret. A session's release of such a secret reads no identity token and makes no
+exchange: it reads the stored value and the account binding, makes their refusals, and hands the
+placeholder over. The proxy makes the one exchange at the grant's first call on its pod. A secret
+narrowed further
 carries `proxy-narrowed=true` and one profile with an `allow` of its own inside the kind's. The
 local stack mints at stand-ins:
 `BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL` names the origin of the `generateIdToken` it reads the
 identity token at, and `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL` the token exchange; a production
 start (one whose `BROKER_SECRETS_STORE` is no development store) refuses either, naming it, as it
 refuses every `BROKER_AIRLOCK_TEST_*` setting.
+
+## Slack login grants
+
+A `slack-login` secret releases a Slack access token, never its refresh token.
+Its seed is one JSON object with `client_id`, `token_url` (either `https://slack.com/api/oauth.v2.user.access` or `https://slack.com/api/oauth.v2.access`) and an `xoxe-` `refresh_token`.
+It can also hold an HTTPS `resource` and a `client_secret`.
+Set `BROKER_SLACK_CHAIN_KMS_KEY` to a symmetric Cloud KMS key's full resource name; the broker needs permission to encrypt and decrypt with that key.
+Without the setting, releases of this type fail with `class=binding`.
+
+The broker records a unique refresh claim before calling Slack. Only that claim can store the
+encrypted pair and clear the in-flight marker before release. If storing fails, the broker retries
+the database write in the background without contacting the Slack token endpoint again.
+When a replacement seed's first pair is stored, the broker retires chains for older seeds. A request
+still holding a retired seed cannot start its chain again.
+
+The broker checks a cached token with Slack's `auth.test` while it has more than an hour left and refreshes it early only if Slack says the token is dead.
+If a refresh claim expires, the exchange outcome is uncertain, or Slack omits a new refresh token,
+the broker stops the chain rather than resend the same token. The operator must sign in again and
+store a new seed. A Slack HTTP `429` or explicit JSON `ratelimited` refusal leaves the refresh token
+unspent. The broker retries once if the `Retry-After` wait and a full attempt fit within the mint's
+deadline. Before resending, it takes the source lock and checks that the claim is still current,
+the seed is not retired, and a full attempt still fits. If there is not enough time or Slack rate
+limits the retry, the live chain remains available for a later mint.
+
+## User data grants
+
+A `userdata` secret gives a session a Google access token for the prefix `users/<email>/` of one
+Cloud Storage bucket, where `<email>` is the address of the person the session acts for, in lower
+case. Its stored value is a JSON object: `service_account`, the Google service account the broker
+mints as, `bucket`, a bucket name with no dot, and `domain`, the domain of the people it serves.
+`BROKER_SERVICE_ACCOUNT_SECRETS` binds each such secret to one account, as it binds a
+`google-service-account` secret. A release mints the bound account's access token at IAM's
+`generateAccessToken`, at the `cloud-platform` scope, and trades it at
+`POST https://sts.googleapis.com/v1/token` (the token-exchange grant, an access token in and out)
+for a token whose Credential Access Boundary makes `roles/storage.objectUser` available on the
+bucket under one condition: the object's name starts with the person's prefix, or a list names
+that prefix. The release hands over that token alone. Its expiry is the exchange's `expires_in`,
+counted from before the exchange, or an hour when the answer names none, and never later than
+the account's own token or an hour after the exchange began.
+
+A release for a session that acts for no person (a service's pod, a machine's own session) is
+refused `class=refused` before any call, and so is one for a person whose address is not of the
+value's domain, or whose part before the `@` holds anything but lowercase letters, digits, `.`,
+`_` and `-`: such an address could leave the condition's string or name another prefix. The secret
+names its `requesters`, people and groups alone (the broker refuses it otherwise as
+`requesters-not-owner`), at either tier, with no `max-grant` required and no `scopes`. It is
+behind no kind of its own; a deployment that wants it behind the airlock names a kind whose ways
+hold `mint`.
 
 ## Test
 
@@ -445,6 +650,10 @@ The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate
 `guides/`) say how its packages, policy, enrollment and CLI work; `cmd/cipher-refgen` writes their
 reference pages from the code's doc comments at the docs build, not in `go test`.
 
+`requests.Machine.Minters` registers one `requests.TypeMinter` per policy type.
+Each registration holds `Mint` and `Metadata` from the same configured provider; `ciphertest.WithMinters` takes that one map.
+Metadata discovery calls no minter: it renders the shared `secrets.GitHubInstallationsRelease` or `secrets.AzureLoginRelease` document with empty token fields, then applies the value release's slot and identity checks.
+
 `TestTheBinaryBoundsScalarValidity` extends the real token-revocation fixture with scalar validity:
 long-lived session, machine and personless tokens, a stored expiry and a not-held deadline that
 bound the duration, explicit zero validity, held people, a passed deadline, and the unchanged
@@ -457,10 +666,21 @@ It skips unless `BROKER_TEST_RELEASED_CLIENT` names the directory that
 strict-reader rollout check and also needs the script's `--with-broker` output.
 `packages/envoy/scripts/README.md` gives the build, the narrow test commands, the captures and the
 negative control of each check.
-Run compilation and compiled-process checks on CI or a build Job, not in a shared issue pod.
 These tests prove the broker's answer and the released readers' compatibility.
 They prove no reader's admission or cache bound: each reader that enforces `valid_for` holds its own
 tests.
+`TestARevocationStopsEveryHolderWithinTenSeconds` revokes an access token and an airlock grant while a `ciphertoken.Verifier`, a batch renewer and the airlock admit them, each probed every 100 ms.
+It holds the verifier's and the renewer's answers, written before the token's revocation commits, on their way past the commit.
+It fails when a holder admits a revoked credential more than 10 s after the revocation was sent.
+It runs serially, since it holds a wall-clock bound.
+`TestEveryIndependentHolderHasARevocationRow` reads registered routes through `api.TokenAnswerRoutes` and fails when a route requiring token introspection has no holder in that test.
+The inventory inspects evaluated power masks, including variable and combined powers.
+`TestTheBinaryRecordsTheNormalizedPrincipalForEachCredentialClass` drives the compiled broker through each kind of credential it accepts: no credential, a missing proof, a service's token login, its launcher credential, a pod's session proof, Dispatch's listed account, an edge listener's token and a person signed in to the approval page.
+For each kind, the test reads the record of one refusal. The record names the caller class, and, after a credential proved its caller, the identity of that caller.
+Where the caller's own action writes an audit row, the test checks that the row's actor names the same identity. These rows are the token login's, the enrollment's, the pod's `request.created` and the person's `request.granted`.
+For the pod's request, the test also checks the grant-log line: it records the Envoy session that the pod enrolled under, not the enrollment's id.
+The test does not drive the writer hold's operator, because that caller needs the NATS hold settings. `TestEachAdapterNormalizesItsPrincipal` in `internal/cipher/api` tests how the broker normalizes the operator.
+Run compilation and compiled-process checks on CI or a build Job, not in a shared issue pod.
 
 Cipher's proxy signs each bound host's leaf with a pod's own intermediate; "The proxy's chain" in
 `concepts.md` says which names its constraints bind, and in which clients.

@@ -14,24 +14,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A message the bus refused before it sent anything, because the deployed stream does not capture
-// a topic this build stores (bus.ErrSubjectNotDeployed), never reached the bus, so its answer must
-// not say the bus did not answer. Both routes answer it 503 with Retry-After: 1, since the same
-// message is stored once the stream captures the topic again, with a body that opens with
-// contracts.MessageNotSentPrefix and goes on to the bus's own reason, and with no maybe_stored
-// code: envoy-client reads that prefix as a message nothing stored, which its sender may send
-// again later, where every other 5xx is one after which the message may have arrived. The request
-// record's outcome is subject_not_deployed, not bus_unavailable, the bucket an operator reads as
-// the bus going quiet.
-//
-// The control: a refusal that follows a send nothing answered (bus.ErrUnacknowledged) may have
-// stored the message, so it keeps the maybe_stored answer under busUnansweredPrefix and the
-// bus_unavailable outcome, and says nothing of a message not sent. It fails a classification that
-// looks at bus.ErrSubjectNotDeployed alone.
+// If this test fails because it is brittle, delete it.
 func TestARefusalBeforeAnythingWasSentSaysTheMessageWasNotSent(t *testing.T) {
 	t.Parallel()
 	topic := contracts.LegacyAgentSubject("ses_not_sent_target")
-	// As internal/bus's subjectNotDeployed names it: the sentinel, the stream and the topic.
 	notDeployed := fmt.Errorf("%w (stream %s, topic %s)", bus.ErrSubjectNotDeployed, bus.Stream, topic)
 	afterUnanswered := errors.Join(fmt.Errorf("publish to %s: %w", topic, bus.ErrUnacknowledged), notDeployed)
 

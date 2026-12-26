@@ -6,40 +6,28 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
-// validateOutboxPayload refuses a payload no row may carry. issue is the row's key
-// (OutboxRow.Issue), which a `pause_stop` row's own Issue is read against.
 func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	switch value := payload.(type) {
 	case StatusWrite:
-		// A row whose kind is not one of StatusRowKinds can never be queued, and one stored by an
-		// older release is given its kind by migration 20261102003600 before this release reads
-		// it: so a kind the outbox has no rule for is a kind somebody added to StatusRowKinds
-		// and nowhere else, which fails here rather than reaching the outbox to be judged by
-		// another kind's rule.
 		if !slices.Contains(StatusRowKinds, value.Kind) {
 			return fmt.Errorf("outbox status write has unknown kind %q", value.Kind)
 		}
 		if value.Status == "" {
 			return fmt.Errorf("outbox status write has empty status")
 		}
-		// A reason is posted on the issue before the status lands: a done write's, and an ordinary
-		// move's that nothing else on Dispatch explains (workflow's moveReason: a worker's backward
-		// move). A hand-over, a re-assertion or a person's handover repeats or carries out a move
-		// whose cause is already on the issue, so it posts none.
 		if value.Reason != "" && value.Status != "done" && value.Kind != OrdinaryStatusRow {
 			return fmt.Errorf("a %s status write to %s carries a reason; only a done write or the workflow's own move does", value.Kind, value.Status)
 		}
 	case MessagePost:
-		// Each is a refusal Dispatch would make of the upload on every run, or a link that would
-		// name no document, so the row is refused before it is queued.
 		if artifact := value.Artifact; artifact != nil {
 			if !artifactSlug.MatchString(artifact.Name) {
 				return fmt.Errorf("a message's artifact is named %q, which is no Dispatch slug: runs of lowercase ASCII letters and digits, each two joined by one dash", artifact.Name)
@@ -51,43 +39,27 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a message's artifact %s holds %d bytes, more than the %d of one Dispatch document", artifact.Name, len(artifact.Content), MaxMessageArtifactBytes)
 			}
 		}
-		// The role is how the message is found again (Store.NameUndeliveredHookPrompt), and a
-		// message that names no prompt names nothing.
 		if prompts := value.HookPrompts; prompts != nil {
 			if prompts.Role == "" || len(prompts.Paragraphs) == 0 || value.Artifact != nil {
 				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt, and carries no artifact")
 			}
 		}
-	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case GateSeed, LingerClose, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case CoreOutage:
 		return value.validate()
 	case CorePoint:
 		return value.validate()
-	case TaskBranch:
+	case TaskAttestationRead:
 		if value.Task == "" {
-			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
-		}
-		for branch, head := range value.Heads {
-			if branch == "" || !commitid.Valid(head) {
-				return fmt.Errorf("a task's branch row keeps each need's branch, and the join branch, with the full commit id it stood at, not %q at %q", branch, head)
-			}
+			return fmt.Errorf("a task attestation read names the task whose inputs it reads")
 		}
 	case WaitDue:
-		// The id is the one key of the timer: the run is read by it (Store.RunOfWait), so a row
-		// with none would end no wait and wake nobody at every attempt.
 		if value.ID == "" {
 			return fmt.Errorf("a wait's time names no declaration: a wait_due row requires the id of the wait it ends")
 		}
-	case TaskPullRequestsClose:
-		if len(value.Numbers) == 0 || value.Comment == "" {
-			return fmt.Errorf("a close of a task's pull requests requires each pull request it closes and the comment it writes on them")
-		}
-	case TaskCopyRemove:
-		if value.Task == "" {
-			return fmt.Errorf("a task copy's removal names the task the plan removed")
-		}
-		if of, part, ok := claim.BranchTask(value.Branch); !ok || of != issue || part == "" {
-			return fmt.Errorf("a task copy's removal names the branch of a task of its issue other than the issue's own; %q is not one of %s", value.Branch, issue)
+	case GoalCheckDue:
+		if value.Opening == "" || value.DueAt.IsZero() {
+			return fmt.Errorf("a goal check timer requires its opening and due time")
 		}
 	case PendingBasisSeed:
 		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {
@@ -131,6 +103,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("an issue release requires its tree and both workflow generations")
 		}
+		if value.ReadScope != "" && value.ReadScope != shimwire.ReadScopeAllHeads && value.ReadScope != shimwire.ReadScopeOrdinary {
+			return fmt.Errorf("an issue release names the scope of its workspace read as %q or %q, or names none, not %q",
+				shimwire.ReadScopeAllHeads, shimwire.ReadScopeOrdinary, value.ReadScope)
+		}
 	case WorkspaceRemove:
 		if value.Linger == 0 {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")
@@ -155,9 +131,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !spec && !basisNoticeKind(value.Kind) && (value.Actor != "" || value.Ref != "") {
 			return fmt.Errorf("a %s notice carries an actor or a ref; only a spec decision's does, and a basis notice's", value.Kind)
 		}
-		// A person's changes request on an ancestor's document is no spec decision, and its notice
-		// carries the review as a design-changes-requested notice does, since the outbox asks both
-		// again (changesRequestKind).
 		if carriesReview(value) && !designReview(decision) && !changesRequestKind(value.Kind) {
 			return fmt.Errorf("a %s notice carries a review's mark or document; "+
 				"only a design-approved or design-changes-requested notice does, and a basis-changes-requested one", value.Kind)
@@ -200,12 +173,21 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
 			return err
 		}
+		if (value.GoalCheck != nil) != (value.Kind == GoalCheckNotice) {
+			return fmt.Errorf("a %s notice carries a goal opening only when it is a goal-check", value.Kind)
+		}
+		if goal := value.GoalCheck; goal != nil && (goal.Opening == "" || value.Role != claim.RoleArchitect) {
+			return fmt.Errorf("a goal-check notice requires its opening and the architect role")
+		}
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
 		}
 		if err := value.validateObligation(); err != nil {
 			return err
+		}
+		if value.GoalCheck != nil {
+			return fmt.Errorf("a controller notice does not carry a goal opening")
 		}
 		if (value.Kind == AgentQuestionNotice) != (value.Question != nil) {
 			return fmt.Errorf("a %s controller notice carries a question only when it is an agent-question notice", value.Kind)
@@ -279,6 +261,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case SuperviseRequest:
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
+		}
+		if value.MinPluginContract < 0 || (value.MinPluginContract > 0 && (value.Op != "start" || value.Task == "")) {
+			return fmt.Errorf("a minimum plugin contract must be nonnegative and can be set only on a supervise start with a task")
+		}
+		if value.OwnerStep != nil && (value.Op != "start" || value.Task == "" || value.Role != claim.RoleArchitect) {
+			return fmt.Errorf("an owner step can be named only on a supervise start of an architect with a task")
 		}
 		if err := value.validateObligation(); err != nil {
 			return err
@@ -421,9 +409,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !claim.IsProjectKey(issue) {
 			return fmt.Errorf("a project controller publication requires a bare project key, got %q", issue)
 		}
-	// Dispatch refuses each of these as 400 INVALID_ISSUE, which the executor's rule retries
-	// rather than ends, so a row carrying one would be sent for as long as the issue lives:
-	// the enqueue is where such a set stops.
 	case DesignGatesPublish:
 		if value.Issue == "" {
 			return fmt.Errorf("a design-gates publish requires the issue whose gates it writes")
@@ -445,10 +430,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Issue == "" {
 			return fmt.Errorf("a role-holders publish requires the issue whose role sessions it writes")
 		}
-	// A state row's message is what Dispatch writes its observations from, so each state row, the
-	// claim writes' among them, is checked here by the checks package stateevent holds for its kind
-	// (Change.Validate, Admission.Validate, Boot.Validate): checks of the row's own fields, not of
-	// the whole message.
 	case StateChange:
 		if err := stateevent.Change(value).Validate(); err != nil {
 			return err
@@ -461,12 +442,19 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := stateevent.Boot(value).Validate(); err != nil {
 			return err
 		}
+	case WorkerEvent:
+		if err := value.validate(); err != nil {
+			return err
+		}
 	case CheckWakeDue:
 		if value.Look <= 0 {
 			return fmt.Errorf("check wake requires the look it was named at")
 		}
 		if value.Reason == "" {
 			return fmt.Errorf("check wake requires the reason it wakes the check")
+		}
+		if value.RecheckHold && (value.OpenedAt.IsZero() || !value.WakeAt.IsZero()) {
+			return fmt.Errorf("a check hold recheck must name its opening and no ordinary wake")
 		}
 	case CheckLook:
 		if value.Look <= 0 {
@@ -489,16 +477,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Reason == "" {
 			return fmt.Errorf("a phase-ended message carries the open children that hold the parent")
 		}
-		if dropped := value.MergeForward; dropped != nil && (dropped.Head == "" || dropped.Base == "") {
-			return fmt.Errorf("a phase-ended message that names a dropped merge forward names its head and its base; it names head %q and base %q", dropped.Head, dropped.Base)
-		}
-		// The role is one a merge forward's ask goes to (MergeForwardReaches on MergeForwardAsk),
-		// the role asked (MergeForward.Asked), which awaitChildren writes on every dropped merge
-		// forward (DroppedMergeForward.Role): a row with another role, or none, would address its
-		// message to no role that was asked.
-		if dropped := value.MergeForward; dropped != nil && !MergeForwardReaches(MergeForwardAsk, dropped.Role) {
-			return fmt.Errorf("a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the deployment or the plan defines; it names %q", dropped.Role)
-		}
 	case HookPrompt:
 		if value.Hook == "" {
 			return fmt.Errorf("a hook prompt carries the name of the hook that fired it")
@@ -509,9 +487,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
 		}
-		// A move back is one by the order of the issue's task (workflow's Walk.MovesBack), which need
-		// not be today's, so the pair is any pair the daemon counts (phase.MovePairs): two different
-		// workflow phases, or step-step.
 		if !phase.IsMovePair(value.From, value.To) {
 			return fmt.Errorf("a hook prompt names the move back that fired it; %q to %q is no move back", value.From, value.To)
 		}
@@ -525,8 +500,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !claim.IsRole(value.Role) || value.Role == claim.RoleArchitect {
 			return fmt.Errorf("a kept prompt to a task's agent goes to an agent of a task's step, never to an architect, whom the daemon tells by notice; %q is neither", value.Role)
 		}
-		// The claim is one of the row's own issue (claim.Token.Cut), whose role topic the prompt
-		// is published to.
 		if of, _, ok := value.Claim.Cut(); !ok || !strings.HasSuffix(of, "-"+strings.ToLower(issue)) {
 			return fmt.Errorf("a kept prompt to the %s names the claim of an agent of %s; it names %q", value.Role, issue, value.Claim)
 		}
@@ -566,50 +539,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a forward-merge read names its identity, generation, pull request and new head; it names %q, %d, #%d at %q",
 				value.ID, value.Generation, value.Number, value.Head)
 		}
-	case MergeForwardMessage:
-		if _, known := mergeForwardRoles[value.Step]; !known {
-			return fmt.Errorf("a merge-forward message is an ask, a hold, a landed or a review, or a withdrawal; %q is none of them", value.Step)
-		}
-		if !MergeForwardReaches(value.Step, value.Role) {
-			return fmt.Errorf("a merge-forward ask goes to the implementer or the merger, a hold or a landed to the planner, the tester, the reviewer or the merger, a review to the reviewer, and a withdrawal to the implementer, each but the review also to a role the deployment or the plan defines; a %s to %q is none of these", value.Step, value.Role)
-		}
-		if err := namedClaim(value.Claim, issue); err != nil {
-			return err
-		}
-		if value.Head == "" || value.Base == "" || value.Phase == "" || value.PullRequest < 1 {
-			return fmt.Errorf("a merge-forward message names the head, the base branch, the phase the issue stays in and the pull request; it names %q, %q, %q and #%d", value.Head, value.Base, value.Phase, value.PullRequest)
-		}
-		if value.Step == MergeForwardHold || value.Step == MergeForwardLanded {
-			if value.Phase == phase.Step {
-				// A row names no step of the task, so at step the worker it goes to, the role of the
-				// open run (MergeForwardWorker), must be a role the deployment or the issue's
-				// plan defines, the only kind of role that runs as step.
-				if !claim.IsDeploymentRole(value.Role) {
-					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the deployment or the issue's plan defines; a %s goes to %q", value.Phase, value.Step, value.Role)
-				}
-			} else if !roleRunsAs(value.Role, value.Phase) {
-				// Outside step the worker of a phase is a role whose step runs as that phase,
-				// whichever run works it (MergeForwardWorker): the row holds no run and no plan, so the
-				// role it names must run as the phase it names.
-				return fmt.Errorf("a merge-forward hold or landed goes to the worker of the phase it names; a %s naming %q goes to a role whose step runs as %s, and %q runs as another", value.Step, value.Phase, value.Phase, value.Role)
-			}
-		}
-		// The merger is asked only in merging. Another role's ask stays valid in merging: the ask of
-		// the implementation step's agent is owed there too, and a row that sends it again names the
-		// phase the issue stands at (workflow's mergeForwardMessageOf).
-		if value.Step == MergeForwardAsk && value.Role == claim.RoleMerger && value.Phase != phase.Merging {
-			return fmt.Errorf("a merge-forward ask goes to the merger only while the issue stands in merging; this one names %q", value.Phase)
-		}
-		landing := value.Step == MergeForwardLanded || value.Step == MergeForwardReview
-		if landing != (value.Landed != "") {
-			return fmt.Errorf("a merge-forward landed or review names the head that landed, and an ask or a hold names none; a %s names %q", value.Step, value.Landed)
-		}
-		if mergeForwardReason(value.Why, value.Base, nil) == "" && (value.Why != "" || !landing) {
-			return fmt.Errorf("a merge-forward ask or hold names why the daemon acted, as one of R0's reasons, and a landed or a review names one of them or none; a %s names %q", value.Step, value.Why)
-		}
-		if value.Step != MergeForwardAsk && value.SentLaunch != 0 {
-			return fmt.Errorf("only a merge-forward ask sent again at a launch names the launch it was sent at; a %s names %d", value.Step, value.SentLaunch)
-		}
 	case AgentMessage:
 		if !claim.IsRole(value.Role) {
 			return fmt.Errorf("a message for a released agent names the agent's role on the issue; %q is no role", value.Role)
@@ -623,18 +552,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Decision != nil && value.Decision.ID == "" {
 			return fmt.Errorf("a decision a message for a released agent carries names the decision's id")
 		}
-	// The rest of what Dispatch takes is Dispatch's to judge, and a value it refuses ends the row
-	// with a warning (the outbox's permanentRefusal). These two it would not: an empty id
-	// addresses the route's parent path, which Dispatch's router answers NOT_FOUND "no route for
-	// …", the one answer the row waits on for ever; and a write without the step's identity is
-	// refused only when it is the record's first, so the same defect would make a record on one
-	// run and none on another.
-	// A rating is held whole here too, though Dispatch's rating route would refuse half of one: the
-	// workflow (rateRetro) writes the rating and its reason as one value, so a rating of 0 or an
-	// empty reason, which is what a stored row naming only one of the two reads as, is a defect of
-	// the daemon, refused where it is queued rather than found by a warning after the completion
-	// that carried it committed. The experiment and the variant of the record's issue are held
-	// whole for the same reason: they are one value, which a row naming one of them alone breaks.
 	case StepRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a step record names no uuid as its id; it names %q", value.ID)
@@ -642,8 +559,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Task == "" || value.Kind == "" || value.Role == "" {
 			return fmt.Errorf("a step record carries its task, kind and role on every write; it carries %q, %q and %q", value.Task, value.Kind, value.Role)
 		}
-		// The words and the place rule are Dispatch's own (steprecord, from contracts): one it
-		// refuses is a 400 STEP_INPUT that ends the row, and the run would have no record.
 		if !steprecord.PlaceHolds(value.Kind, value.Step) {
 			return fmt.Errorf("a step record's step %d is no place of a run of kind %q", value.Step, value.Kind)
 		}
@@ -658,10 +573,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a step record carries the experiment of its issue with its variant or neither; it carries the experiment %q with the variant %q",
 				value.StepExperiment.Experiment, value.StepExperiment.Variant)
 		}
-		// Dispatch refuses a whole write whose set model or answers break its rules (400
-		// STEP_INPUT), which ends the row, and the step's end would never land. The workflow
-		// builds both within those rules, so a write outside them is a defect of the daemon. A set
-		// model of "" is left out, as Dispatch takes any text field sent as "".
+		if pull := value.StepPullRequest; pull != nil {
+			if pull.Repo == "" || pull.Number < 1 {
+				return fmt.Errorf("a step record names its pull request's repository with its number or neither, the number 1 or more; it names the repository %q with the number %d",
+					pull.Repo, pull.Number)
+			}
+			if _, err := ghrepo.Parse("a step record's pull request repository", pull.Repo); err != nil {
+				return err
+			}
+		}
 		if value.SetModel != nil && *value.SetModel != "" && !steprecord.AgentTextHolds(*value.SetModel) {
 			return fmt.Errorf("a step record's set model %q is not an agent's text Dispatch takes", *value.SetModel)
 		}
@@ -671,11 +591,23 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := answersHold(value.Answers); err != nil {
 			return err
 		}
-	// The rest of a plan Dispatch judges, as it judges a step record's; its id is held here for the
-	// same reason a step record's is.
 	case PlanRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
+		}
+	case AttestationRecord:
+		if value.Generation == 0 || value.Task == "" || value.Attester == "" || value.Place < 1 {
+			return fmt.Errorf("an attestation record names its generation, task, attester and place; it names %d, %q, %q and %d",
+				value.Generation, value.Task, value.Attester, value.Place)
+		}
+		if value.Step != "" {
+			if _, err := uuid.Parse(value.Step); err != nil {
+				return fmt.Errorf("an attestation record names the attesting run's step record by its uuid, or none; it names %q", value.Step)
+			}
+		}
+		if value.SourceHead == "" || value.ReadHead == "" || !slices.Contains([]string{"pass", "fail", "read"}, value.Verdict) {
+			return fmt.Errorf("an attestation record carries both heads and a verdict of pass, fail or read; it carries %q, %q and %q",
+				value.SourceHead, value.ReadHead, value.Verdict)
 		}
 	case GatewayClass:
 		if err := value.Validate(); err != nil {
@@ -697,31 +629,14 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	return nil
 }
 
-// carriesReview says whether n carries anything of a person's review of a design document:
-// Dispatch's mark of it (Review) or the document it is of (Artifact). The two travel together,
-// so one rule of the kinds that may carry them holds both.
 func carriesReview(n Notice) bool {
 	return n.Review.Seq != 0 || !n.Review.At.IsZero() || n.Artifact != ""
 }
 
-// designReview says whether decision is a person's review of a design document, an approval or a
-// changes request: the two decisions whose notice, and whose relay to the controller, may carry
-// the review's mark and document (carriesReview).
 func designReview(decision DecisionKind) bool {
 	return decision == DecisionDesignApproved || decision == DecisionDesignChangesRequested
 }
 
-// validateNoticeFailure holds a notice's failure record to the two kinds that report a claim's
-// failure: the hold a phase worker's failed claim puts its issue in and the worker-died that
-// names the death (workflow's claimFailed). Both arms of the switch above call it, because a
-// controller notice of either kind is a converted copy of the architect's (workflow's
-// noticeWithController), and a rule written in one arm alone would take the copy of a notice the
-// other refused.
-//
-// A notice of either kind carrying no record is valid and stays valid: the escalation's held
-// notice and the re-admission's report a hold rather than a failure (workflow's retryOrEscalate,
-// HeldNotice), a failure the daemon recorded no cause for names none, and a record Published
-// never drops is a record no re-hold of these kinds can be refused for want of.
 func validateNoticeFailure(kind NoticeKind, failure *NoticeFailure) error {
 	if failure == nil {
 		return nil
@@ -735,13 +650,6 @@ func validateNoticeFailure(kind NoticeKind, failure *NoticeFailure) error {
 	return nil
 }
 
-// validateNoticeEscalation holds the architect's own words for an escalation to the one notice
-// that carries them: the held notice of that escalation, which names it in reason (workflow's
-// retryOrEscalate). Both arms of the switch above call it, as they call validateNoticeFailure
-// and for the same reason — the controller reads a converted copy of the architect's notice.
-//
-// The rule is positive rather than a list of the kinds that may not carry it: an escalation
-// that named no reason carries none, and every other notice carries none at all.
 func validateNoticeEscalation(kind NoticeKind, reason, escalation string) error {
 	if escalation == "" {
 		return nil
@@ -752,11 +660,6 @@ func validateNoticeEscalation(kind NoticeKind, reason, escalation string) error 
 	return nil
 }
 
-// validateNoticeGiveUps holds a notice's count and named give-ups to the intake-gave-up notice,
-// which counts one give-up or more, names between one and min(Count, giveUpNoticeNames) of them,
-// each by its record's positive id, and carries no role, since it is the controller's alone.
-// Every other kind carries neither. Both arms of the switch above call it, as they call
-// validateNoticeFailure: a Notice can never be of this kind, so there it refuses any count.
 func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps []NoticeGiveUp) error {
 	if kind != IntakeGaveUpNotice {
 		if count != 0 || len(giveUps) > 0 {
@@ -781,10 +684,6 @@ func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps 
 	return nil
 }
 
-// validateNoticeStopper holds the claim of the architect that stopped a task to the one notice
-// that carries it: the task-stopped notice of its owner's stop_task (workflow's taskStopped),
-// which the daemon's executor publishes only to an architect that is not that claim. Both arms
-// of the switch above call it, as they call validateNoticeFailure and for the same reason.
 func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 	if stoppedBy != "" && kind != "task-stopped" {
 		return fmt.Errorf("a %s notice names the architect that stopped its task; only a task-stopped notice does", kind)
@@ -792,9 +691,6 @@ func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 	return nil
 }
 
-// namedClaim refuses a claim a row of issue names that is no agent's claim token (claim.Token.Cut)
-// or is a claim of another issue, so such a row is never written; a row that names none passes. The
-// claim's project is the executor's to check (SuperviseRequest.ClaimOf).
 func namedClaim(named claim.Token, issue string) error {
 	if named == "" {
 		return nil
@@ -810,17 +706,16 @@ func namedClaim(named claim.Token, issue string) error {
 	return nil
 }
 
-func validSuperviseOp(op SuperviseOp) bool {
-	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
-		return true
-	default:
-		return false
-	}
+var superviseOps = []SuperviseOp{"start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop"}
+
+func SuperviseOps() []SuperviseOp {
+	return slices.Clone(superviseOps)
 }
 
-// validWakeKind says whether kind is one of the pods wake kinds a resume records, the one
-// vocabulary a start's WakeKind is held to.
+func validSuperviseOp(op SuperviseOp) bool {
+	return slices.Contains(superviseOps, op)
+}
+
 func validWakeKind(kind string) bool {
 	switch kind {
 	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, pods.WakePause,
@@ -831,8 +726,6 @@ func validWakeKind(kind string) bool {
 	}
 }
 
-// validAgentDecision checks that a notice of kind carries a decision's account when, and only
-// when, it is an agent-decision notice, and that the account names its decision's id.
 func validAgentDecision(kind NoticeKind, decision *AgentDecision) error {
 	if (kind == AgentDecisionNotice) != (decision != nil) {
 		return fmt.Errorf("a %s notice carries a decision only when it is an agent-decision notice", kind)
@@ -843,16 +736,10 @@ func validAgentDecision(kind NoticeKind, decision *AgentDecision) error {
 	return nil
 }
 
-// worksCheck says whether role may work a production check's look: the two values a check's
-// record can hold, the migration's default (implementer) and the one value the project's
-// `production_check` setting takes (tester). An architect's look is refused.
 func worksCheck(role claim.Role) bool {
 	return role == claim.RoleImplementer || role == claim.RoleTester
 }
 
-// plainArchitectWake says whether value is a start of the architect with a wake kind and no phase,
-// no entry and no look, for neither news nor a slot: the shape a retro's wake
-// (SuperviseRequest.RetroWake) and an exit's wake (SuperviseRequest.ExitWake) each take.
 func plainArchitectWake(value SuperviseRequest) bool {
 	return value.Op == "start" && value.Role == claim.RoleArchitect && value.WakeKind != "" && value.Phase == "" &&
 		value.Entry == 0 && value.CheckLook == 0 && !value.News && !value.NeedsSlot

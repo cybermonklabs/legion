@@ -1,15 +1,4 @@
 # shellcheck shell=bash
-# preview_postgres, which serve-pod.sh sources: the serving pod's Postgres, on loopback.
-#
-# A port-forward reaches each port the pod listens on, loopback ports included, and team accounts
-# may port-forward to a serving pod. Postgres's superuser can run a command (COPY ... FROM PROGRAM)
-# and read a file (pg_read_file), the tailnet token among them, so a TCP connection needs a
-# password made here, which only the exported DATABASE_URL holds. The socket in the work
-# directory, which no port reaches, stays trust.
-#
-# preview_postgres <bin dir> <work dir> <port> <log dir>: initdb in <work dir>/data, start the
-# server on 127.0.0.1:<port> with its socket in <work dir>, create the database dispatch_preview,
-# and export DATABASE_URL naming it with the password.
 preview_postgres() {
   local bin=$1 work=$2 port=$3 logs=$4 password umask_was
   umask_was=$(umask)

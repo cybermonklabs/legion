@@ -54,7 +54,9 @@ const (
 // LeftOut are the pull requests of the window's admission list
 // the group does not hold, each with why. Mode is the bot's mode when it recorded the group
 // (ModePrint). Waits is why the group, once its staging passes, would not land yet, empty where
-// nothing holds it back.
+// nothing holds it back. Verdicts is the window's evidence for each member of an in-flight
+// staging or a pending half that the group holds no row for (WindowVerdict, Input.EvidenceFor),
+// so a member of a split's half that the group omits can be told why (StagingDrop).
 type Group struct {
 	Repo      string
 	ID        uuid.UUID
@@ -66,27 +68,54 @@ type Group struct {
 	LeftOut   []LeftOut
 	Mode      string
 	Waits     LandingWait
+	Verdicts  []WindowVerdict
 }
+
+// WindowVerdict is the merge window's evidence for one pull request of its read at the head it
+// read. Where the window judged it, whatever the verdict and queued or not, Line is its rendered
+// verdict (mergewindow.PullRequestVerdict.Line), the line the window's check run at that head
+// shows, and Fact is empty. Where the window gave it no verdict, Fact is the snapshot fact that
+// kept it from judging it (WindowFactDraft; WindowFactOtherTrunk, with the trunk in Trunk and the
+// default branch in DefaultBranch; or WindowFactUnjudged), and Line is empty: the cause that names
+// it is written when a drop is (StagingDrop), so the evidence holds nothing that differs from one
+// pass to the next.
+type WindowVerdict struct {
+	Number        int
+	Head          string
+	Line          string
+	Fact          string
+	Trunk         string
+	DefaultBranch string
+}
+
+// The snapshot facts for which the merge window gives a pull request of its read no verdict.
+const (
+	// WindowFactDraft is a draft that is not in the merge queue.
+	WindowFactDraft = "draft"
+	// WindowFactOtherTrunk is a pull request whose trunk, read, is not the default branch.
+	WindowFactOtherTrunk = "other_trunk"
+	// WindowFactUnjudged is a pull request the window read and gave no verdict for another reason.
+	WindowFactUnjudged = "unjudged"
+)
 
 // LandingWait is why a land-mode group does not land once its staging passes, a code and never
 // free text.
 type LandingWait string
 
 // WaitsRulesetNotCutOver is a land-mode group recorded while the rules GitHub applies to the
-// default branch, as the window last read them, do not require merge-bot from MergeBotApp or still
-// hold a merge_queue rule (rulesetCutOver). Its staging runs; once it passes it stays in flight,
-// and the bot posts no merge-bot check and merges nothing until the rules are cut over.
+// default branch, as the window last read them, do not require merge-bot from
+// mergewindow.MergeBotApp or still hold a merge_queue rule (rulesetCutOver). Its staging runs; once
+// it passes it stays in flight, and the bot posts no merge-bot check and merges nothing until the
+// rules are cut over.
 const WaitsRulesetNotCutOver LandingWait = "ruleset_not_cut_over"
 
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
 // delivery rank as the window read it at that pass.
 type Member struct {
-	Number       int
-	Head         string
-	Rank         mergewindow.DeliveryRank
-	Lower        int // the member this pull request is stacked on, 0 for none
-	OrderLink    string
-	OrderHolders []int
+	Number int
+	Head   string
+	Rank   mergewindow.DeliveryRank
+	Lower  int
 }
 
 // LeftOut is one pull request of the window's admission list that a Group does not hold: its
@@ -127,16 +156,23 @@ const (
 	LeftOutHeld LeftOutReason = "held"
 	// LeftOutDraft is a pull request its tree turned back to a draft.
 	LeftOutDraft LeftOutReason = "draft"
+	// LeftOutFromFork is a pull request whose head branch is in a fork, not in the repository
+	// (mergewindow.PullRequest.CrossRepository): the bot stages only code from branches of the
+	// repository, so no group of any mode or tester takes it. It stays the reason of a layer of a
+	// stack in land mode too, in place of LeftOutStackNotProven, so its departure is recorded.
+	LeftOutFromFork                  LeftOutReason = "from_fork"
+	LeftOutDispatchClaimUnknownIssue LeftOutReason = "dispatch_claim_unknown_issue"
 	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's before_merge
 	// results have not passed at its head.
 	LeftOutIssueResultsNotPassed LeftOutReason = "issue_results_not_passed"
-	// LeftOutIssueAcceptanceNotPassed is a head without a passing acceptance:owner step
-	// at that head or an earlier head with a proved clean-base-merge-only suffix.
+	// LeftOutIssueAcceptanceNotPassed is a head whose pull request's own acceptance has not passed
+	// or, for a Legion pull request, one of whose planned acceptance:owner steps has not passed;
+	// each pass counts at that head or at an earlier head with a proved clean-base-merge-only suffix.
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
-	// LeftOutDesignGateNotOpen is a stage- or land-mode head whose Dispatch issue's design gate does
-	// not read open while the base's ruleset does not require Legion verification: closed, unknown,
-	// not published, or published by a daemon older than the verdict. A gate read that fails leaves
-	// the issue's facts not read instead (LeftOutFactNotRead).
+	// LeftOutDesignGateNotOpen is a stage- or land-mode head of a Legion pull request whose Dispatch
+	// issue's design gate does not read open, whatever checks the base's ruleset requires: closed,
+	// unknown, not published, or published by a daemon older than the verdict. A gate read that
+	// fails leaves the issue's facts not read instead (LeftOutFactNotRead).
 	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
 	// LeftOutBeyondSize is a ready pull request whose unit does not go into the group: past its
 	// room under Size, or after a unit that closed the group.
@@ -209,6 +245,7 @@ type RunCause struct {
 	Named     []int
 	Tests     []string
 	Cancelled bool
+	BaseRuns  []BaseRun
 }
 
 // QueueRead is one read of Repo's merge queue that the merge window's reconcile made, begun at
@@ -240,20 +277,10 @@ type QueueEntry struct {
 
 // Store keeps the group and outcome records the bot's print loop reads and writes.
 type Store interface {
-	// RecordGroup locks and advances the repository's accepted judgement. Stale
-	// judgements are refused; new ones require a nonzero PassAt. Unchanged
-	// contents advance the marker without a row. A changed recheck of the
-	// held judgement takes fresh database time, ignoring the caller's PassAt.
 	RecordGroup(ctx context.Context, g Group) (bool, error)
-	// LastGroup answers the newest recorded judgement and its latest recheck.
 	LastGroup(ctx context.Context, repo string) (Group, bool, error)
-	// RecordOutcomes records each outcome once on its repository, number and head: an outcome
-	// already recorded for them stays as it was.
 	RecordOutcomes(ctx context.Context, outcomes []Outcome) error
-	// OutcomesBetween answers the outcomes of repo whose At falls in [from, to), in At order,
-	// oldest first.
 	OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]Outcome, error)
-	// RecordRunCause inserts once on repository, run and attempt, answering whether inserted.
 	RecordRunCause(ctx context.Context, cause RunCause) (bool, error)
 }
 
@@ -283,7 +310,8 @@ const (
 	LeftStalled         = "stalled"
 	LeftStaleStack      = "stale_stack"
 	// LeftNotReady is a member that was not ready when the bot read it again: at its staging's
-	// end, when the window held it or its tree made it a draft again, or before its queue entry.
+	// end, when the window held it or its tree made it a draft again, before its queue entry, or
+	// when a half of its split was consumed without it (StagingDrop, a departure of the split).
 	// The departure's Test names the fact that held it. It holds no head out of a later group.
 	LeftNotReady = "not_ready"
 	// LeftFailedAlone is a member of a group of one member, or a layer of a group of one stack's
@@ -295,6 +323,10 @@ const (
 	// layer cannot stay in a group without the layer it stands on. The departure's Test names
 	// that layer as "#<number>". It holds no head out of a later group.
 	LeftLayerBelow = "layer_below_left"
+	// LeftFromFork is a pull request from a fork that a stage- or land-mode group left out
+	// (LeftOutFromFork). No staging held it, so its departure names the group that left it out in
+	// StagingLeft.Staging, and it is recorded once for each head.
+	LeftFromFork = string(LeftOutFromFork)
 )
 
 // Reasons for a staging push.
@@ -307,27 +339,27 @@ const (
 
 // Staging keeps the built chain, pushes, recovery and verdict of one selected group.
 type Staging struct {
-	Repo           string
-	ID             uuid.UUID // UUIDv7, the staging component of each ref
-	Group          uuid.UUID
-	HalfOf         uuid.UUID // uuid.Nil for none
-	BaseSHA        string
-	Members        []Member
-	SHA, Tree      string         // empty until built
-	Commits        []string       // one per member, in order
-	Pushes         []StagingPush  // ascending by N
-	Cancels        map[string]int // observed cancels by work
-	Retried        []string       // targets retried once
-	Verdict        StagingVerdict
-	Halves         [][]int        // split halves by member number
-	ConsumedHalves []int          // one-based half ordinals retired or staged, persisted atomically
-	FirstFailure   FailureContext // written once, unchanged across retries
-	StartedAt      time.Time      // database time
-	StartedMode    string         // the mode it started under; empty for a row from before the mode was recorded
-	EndedAt        time.Time      // database time; zero while in flight
-	EndedMode      string         // the mode its verdict was written under; empty while none was, or for a row from before the mode was recorded
-	TestedAt       time.Time      // database time the run passed; zero for none
-	RefsDeletedAt  time.Time
+	Repo                string
+	ID                  uuid.UUID
+	Group               uuid.UUID
+	HalfOf              uuid.UUID
+	BaseSHA             string
+	Members             []Member
+	RequireCurrentGroup bool `json:"-"`
+	SHA, Tree           string
+	Commits             []string
+	Pushes              []StagingPush
+	Cancels             map[string]int
+	Retried             []string
+	Verdict             StagingVerdict
+	Halves              [][]int
+	ConsumedHalves      []int
+	StartedAt           time.Time
+	StartedMode         string
+	EndedAt             time.Time
+	EndedMode           string
+	TestedAt            time.Time
+	RefsDeletedAt       time.Time
 }
 
 // StagingHold is the bounded history of unknown results for one unit's exact heads.
@@ -349,24 +381,24 @@ type StagingCooldown struct {
 // StagingPush is a persisted intent, written before the worker pushes its ref.
 type StagingPush struct {
 	N           int
-	Ref         string // automation/merge-bot/<ID>/<N>
+	Ref         string
 	Reason      string
-	IntendedAt  time.Time // database time
-	SentAt      time.Time // database time; zero before the worker answers
-	CompletedAt time.Time // database time of the first observed attempt-1 completion
-	Run         int64     // zero until found
+	IntendedAt  time.Time
+	SentAt      time.Time
+	CompletedAt time.Time
+	Run         int64
+	HasRetry    bool
 	Retry       []RetryPair
+	BaseRuns    []BaseRun
 }
 
-// RetryPair is a failed target confirmed flaky at its complete input key, with its members.
-// merge_bot_staging_pushes.retry stores it under these exact keys; a renamed field must keep them.
+func (p StagingPush) isKeyedRetry() bool {
+	return p.Reason == PushRetry || p.HasRetry
+}
+
 type RetryPair struct {
-	Target  string `json:"Target"`
-	Key     string `json:"Key"`
-	Members []int  `json:"Members"`
-	// PassedRun supplied an executed pass at this key on an earlier push of
-	// this same staging. Zero (including older JSON rows) proves nothing.
-	PassedRun int64 `json:"PassedRun,omitempty"`
+	Target string `json:"Target"`
+	Key    string `json:"Key"`
 }
 
 // StagingLeft is one member's notice. Unknown notices come from staging members,
@@ -376,14 +408,14 @@ type StagingLeft struct {
 	Staging      uuid.UUID
 	Number       int
 	Head         string
-	IssueKey     string // empty for a pull request with no issue
+	IssueKey     string
 	Reason       string
-	Run          int64  // zero for a conflict
-	Test         string // failed target, cancelled works or conflicting files
-	Log          string // the failed build's log line of an own failure's target; empty for none
+	Run          int64
+	Test         string
+	Log          string
 	Detail       string
 	UnknownCount int
-	RetryAfter   time.Time // database-derived retry time for infrastructure endings
+	RetryAfter   time.Time
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have
@@ -392,17 +424,4 @@ type StagingLeftTold struct {
 	StagingLeft
 	Told      bool
 	CommentID string
-}
-
-// ExecutedTarget is a test target's status and spawns in an executed-target file.
-type ExecutedTarget struct {
-	Label  string
-	Status string
-	Spawns []ExecutedSpawn
-}
-
-// ExecutedSpawn is one TestRunner spawn at its complete input key.
-type ExecutedSpawn struct {
-	Key      string
-	CacheHit bool
 }

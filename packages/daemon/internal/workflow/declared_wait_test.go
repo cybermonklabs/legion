@@ -2,23 +2,29 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func claimRunOf(t *testing.T, pool *pgxpool.Pool, issue string, generation uint64, token claim.Token) record.Run {
@@ -53,7 +59,7 @@ func runWaitOf(t *testing.T, pool *pgxpool.Pool, ref record.StepRef) record.Run 
 
 func applyWaitFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "test", id, fact, engine, admissionStub{}, WaitReconciler{Engine: engine})
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", id, fact, engine, admissionStub{}, WaitReconciler{Engine: engine})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s: result %+v, error %v", id, result, err)
 	}
@@ -72,45 +78,173 @@ func declareWaitOn(t *testing.T, pool *pgxpool.Pool, engine *Engine, run record.
 	return *result.Wait
 }
 
-// inFactTx runs write in a transaction with the commit scope a fact's own has (store.Transact),
-// where every end of a wait runs in the daemon: the fact's settlement (WaitReconciler.SettleFact),
-// the send guard's transaction (internal/daemon's waitHolds) and a start's enqueue, each of which
-// logs the end at the commit (endRunWait).
 func inFactTx(t *testing.T, pool *pgxpool.Pool, write func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), write); err != nil {
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), write); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// seedSilence and applySilence drive the same stored run and sweep fact as the ordinary repair.
-func TestADeclaredWaitStopsSilenceRepairUntilSessionNewsEndsIt(t *testing.T) {
+const (
+	waitTesterIssue = "LEGION-209"
+	waitTesterEntry = 3
+)
+
+func waitTesterClock() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) }
+
+func seedWaitTester(t *testing.T, pool *pgxpool.Pool) record.Run {
+	t.Helper()
+	return seedWaitTesterOn(t, pool, waitTesterIssue, waitTesterIssue, "ses", 0)
+}
+
+func seedWaitTesterOn(t *testing.T, pool *pgxpool.Pool, key, tree, session string, slot int) record.Run {
+	t.Helper()
+	at := waitTesterClock()
+	issue := record.Issue{Key: key, Tree: tree, Project: "LEGION",
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "a worker declaring a wait",
+		Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U"}
+	if tree != key {
+		issue.Parent = &tree
+	}
+	seedAt(t, pool, issue, issue.Phase)
+	seedSlot(t, pool, record.Slot{Issue: issue.Key, Index: slot, AdmittedAt: at})
+	token := wakeTokenOf(t, issue.Key, claim.RoleTester)
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: token})
+	seedEntry(t, pool, issue.Key, claim.RoleTester, record.RunEntry{Entry: waitTesterEntry, Task: "Test the change."}, at.Add(-2*time.Hour))
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, given_entry, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $3, 'tester', 1, $4, $5, 'ready', $6, 0, 0, 0, 0)`,
+		token, tree, key, session, "/sessions/"+session+".jsonl", waitTesterEntry); err != nil {
+		t.Fatalf("seed the tester's claim of %s: %v", issue.Key, err)
+	}
+	return claimRunOf(t, pool, issue.Key, issue.Generation, token)
+}
+
+type waitSQLMeter struct {
+	pgx.Tx
+	statements int
+}
+
+func (m *waitSQLMeter) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	m.statements++
+	return m.Tx.Query(ctx, sql, args...)
+}
+
+func (m *waitSQLMeter) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	m.statements++
+	return m.Tx.QueryRow(ctx, sql, args...)
+}
+
+func (m *waitSQLMeter) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	m.statements++
+	return m.Tx.Exec(ctx, sql, args...)
+}
+
+func (m *waitSQLMeter) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	m.statements += batch.Len()
+	return m.Tx.SendBatch(ctx, batch)
+}
+
+type meteredWaitSettlement struct {
+	WaitReconciler
+	statements int
+}
+
+func (m *meteredWaitSettlement) SettleFact(ctx context.Context, tx pgx.Tx) error {
+	meter := &waitSQLMeter{Tx: tx}
+	err := m.WaitReconciler.SettleFact(ctx, meter)
+	m.statements += meter.statements
+	return err
+}
+
+func seedOpenRunWait(t *testing.T, pool *pgxpool.Pool, run record.Run, id, session string) {
+	t.Helper()
+	at := waitTesterClock()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutRunWait(t.Context(), tx, run.Ref, run.Claim, record.RunWait{
+			ID: id, Session: session, WaitingOn: "the remote check", DeclaredAt: at,
+			WakeAt: at.Add(time.Hour), TakenEntry: run.Entry.Entry,
+		})
+	})
+}
+
+func assertCurrentOpenWaits(t *testing.T, pool *pgxpool.Pool, want int) {
+	t.Helper()
+	var total, open, issues, claims int
+	err := pool.QueryRow(t.Context(), `
+		select count(*), count(*) filter (
+			where not (r.declared_wait ? 'endedAt') and r.run = 'open'
+			and i.project = 'LEGION' and r.generation = i.generation
+			and c.session = r.declared_wait->>'session'),
+			count(distinct r.issue), count(distinct r.claim)
+		from step_starts r left join issues i on i.key = r.issue
+		left join claims c on c.token = r.claim
+		where r.declared_wait is not null`).Scan(&total, &open, &issues, &claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != want || open != want || issues != want || claims != want {
+		t.Fatalf("waits: %d total, %d open and current, %d issues, %d claims; want %d of each",
+			total, open, issues, claims, want)
+	}
+}
+
+type observedWaitingRuns struct {
+	record.Store
+	refs []record.StepRef
+}
+
+func (s *observedWaitingRuns) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]record.Run, error) {
+	runs, err := s.Store.WaitingRuns(ctx, tx, project)
+	for _, run := range runs {
+		s.refs = append(s.refs, run.Ref)
+	}
+	return runs, err
+}
+
+func TestWaitSettlementUsesConstantSQLForStandingRuns(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedSilence(t, pool, aSilentTester())
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	run := claimRunOf(t, pool, silenceIssue, 1, silenceToken(t, claim.RoleTester))
-	run = declareWaitOn(t, pool, engine, run, "ses", "silence-wait", silenceClock())
-	fact := aSilenceOf(claim.RoleTester, 1)
-	if err := applySilence(t, pool, engine, fact); err != nil {
-		t.Fatal(err)
+	reconciler := WaitReconciler{Engine: testEngine(config.DesignGateRootIssues, nil)}
+	observed := &observedWaitingRuns{Store: reconciler.Engine.store}
+	reconciler.Engine.store = observed
+	var refs []record.StepRef
+	var counts [3]int
+	var seeded int
+	for i, size := range [...]int{1, 49, 200} {
+		for ; seeded < size; seeded++ {
+			tree := fmt.Sprintf("LEGION-%d", 1000+seeded/4)
+			if seeded%4 == 0 {
+				seedAt(t, pool, record.Issue{Key: tree, Tree: tree, Project: "LEGION", Repo: "acme/widgets",
+					GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "waiting workers' tree",
+					Generation: 1, Status: "in_progress", Rank: "U"}, phase.Admitted)
+			}
+			issue := fmt.Sprintf("LEGION-%d", 2000+seeded)
+			session := fmt.Sprintf("session-%d", seeded)
+			run := seedWaitTesterOn(t, pool, issue, tree, session, seeded)
+			seedOpenRunWait(t, pool, run, issue, session)
+			refs = append(refs, run.Ref)
+		}
+		assertCurrentOpenWaits(t, pool, size)
+
+		meter := meteredWaitSettlement{WaitReconciler: reconciler}
+		event := fmt.Sprintf("standing-waits:%d", size)
+		observed.refs = nil
+		started := time.Now()
+		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", event, intake.ControllerTick{}, &meter)
+		elapsed := time.Since(started)
+		if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
+			t.Fatalf("apply %s: result %+v, error %v", event, result, err)
+		}
+		if !slices.Equal(observed.refs, refs) {
+			t.Fatalf("settlement read %d runs, want the %d seeded standing runs in issue order", len(observed.refs), size)
+		}
+		counts[i] = meter.statements
+		t.Logf("%d standing waits: %d SQL statements in SettleFact, %s per fact", size, counts[i], elapsed)
+		assertCurrentOpenWaits(t, pool, size)
 	}
-	if rows := silenceSuperviseRows(t, pool); len(rows) != 0 {
-		t.Fatalf("silence interrupted the declared wait: %+v", rows)
-	}
-	if notices := noticesOfKind(t, pool, silenceIssue, workerSilentNotice); len(notices) != 0 {
-		t.Fatalf("silence reported a waiting worker: %+v", notices)
-	}
-	applyWaitFacts(t, pool, engine, "session-news", intake.WaitNews{
-		Issue: silenceIssue, Claim: run.Claim, Session: "ses", ID: run.Wait.ID,
-	})
-	// The held fact is unspent: the same sweep identity must work once its wait ends.
-	if err := applySilence(t, pool, engine, fact); err != nil {
-		t.Fatal(err)
-	}
-	rows := silenceSuperviseRows(t, pool)
-	if len(rows) != 1 || !rows[0].resumeTask || rows[0].task == "" {
-		t.Fatalf("the ended wait still blocked ordinary silence repair: %+v", rows)
+	if counts[0] == 0 || counts[0] != counts[1] || counts[0] != counts[2] {
+		t.Fatalf("want a nonzero constant SQL statement count for 1, 49, and 200 waits; got %v", counts)
 	}
 }
 
@@ -194,22 +328,21 @@ func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 		delivery supervise.Delivery
 		holds    bool
 	}{
-		{"same taken entry", supervise.Delivery{ID: "outbox:old", Entry: silenceEntry}, true},
-		{"death in the taken task's first turn", supervise.Delivery{ID: "outbox:taken", Entry: silenceEntry, Interrupted: true}, true},
+		{"same taken entry", supervise.Delivery{ID: "outbox:old", Entry: waitTesterEntry}, true},
+		{"death in the taken task's first turn", supervise.Delivery{ID: "outbox:taken", Entry: waitTesterEntry, Interrupted: true}, true},
 		{"the taken task of no entry sent again", supervise.Delivery{ID: "taken-delivery"}, true},
 		{"relaunch sentence", supervise.Delivery{ID: "relaunch:notice"}, true},
-		{"owed newer entry", supervise.Delivery{ID: "outbox:new", Entry: silenceEntry + 1}, false},
+		{"owed newer entry", supervise.Delivery{ID: "outbox:new", Entry: waitTesterEntry + 1}, false},
 		{"operator task with no entry", supervise.Delivery{ID: "operator-task"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			seedSilence(t, pool, aSilentTester())
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			run := claimRunOf(t, pool, silenceIssue, 1, silenceToken(t, claim.RoleTester))
-			run = declareWaitOn(t, pool, engine, run, "ses", "send-wait", silenceClock())
+			run := seedWaitTester(t, pool)
+			run = declareWaitOn(t, pool, engine, run, "ses", "send-wait", waitTesterClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
-				c := supervise.Claim{Token: run.Claim, Issue: silenceIssue, Role: claim.RoleTester, Session: "ses"}
+				c := supervise.Claim{Token: run.Claim, Issue: waitTesterIssue, Role: claim.RoleTester, Session: "ses"}
 				id, holds, err := engine.WaitHoldsSend(ctx, tx, c, tc.delivery)
 				if err != nil {
 					return err
@@ -236,30 +369,29 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			seedSilence(t, pool, aSilentTester())
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			run := claimRunOf(t, pool, silenceIssue, 1, silenceToken(t, claim.RoleTester))
-			run = declareWaitOn(t, pool, engine, run, "ses", "lifecycle-wait", silenceClock())
+			run := seedWaitTester(t, pool)
+			run = declareWaitOn(t, pool, engine, run, "ses", "lifecycle-wait", waitTesterClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
 				ctx = engine.OpenFact(ctx)
 				records := record.NewStore()
-				issue, err := records.Issue(ctx, tx, silenceIssue)
+				issue, err := records.Issue(ctx, tx, waitTesterIssue)
 				if err != nil {
 					return err
 				}
 				switch name {
 				case "completion":
-					rows, err := records.Phases(ctx, tx, silenceIssue)
+					rows, err := records.Phases(ctx, tx, waitTesterIssue)
 					if err != nil {
 						return err
 					}
 					row, _ := record.StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Position())
-					row.Issue, row.HandoffRecord = silenceIssue, "test-result"
+					row.Issue, row.HandoffRecord = waitTesterIssue, "test-result"
 					if err := records.PutPhase(ctx, tx, row); err != nil {
 						return err
 					}
 				case "held":
-					if err := records.HoldTask(ctx, tx, run.Ref.Task(), record.HoldEscalated); err != nil {
+					if err := recordtest.SeedHeldTask(ctx, tx, run.Ref.Task(), record.HoldEscalated); err != nil {
 						return err
 					}
 				case "phase changed":
@@ -275,7 +407,7 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 						return err
 					}
 				case "tree lingers":
-					until := silenceClock().Add(time.Hour)
+					until := waitTesterClock().Add(time.Hour)
 					issue.LingerUntil = &until
 					if err := recordtest.WriteIssue(ctx, tx, records, *issue); err != nil {
 						return err
@@ -312,7 +444,7 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 			if name == "run ended" {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					next, err := record.NewStore().StartRun(t.Context(), tx, run.Ref.Task(), run.Ref.Place().TaskPlace(), record.RunStart{
-						Claim: run.Claim, StartedAt: silenceClock(), Entry: record.RunEntry{Entry: run.Entry.Entry + 1},
+						Claim: run.Claim, StartedAt: waitTesterClock(), Entry: record.RunEntry{Entry: run.Entry.Entry + 1},
 						Record: func(ref record.StepRef) record.StepRecord {
 							kept := run.Kept
 							kept.ID = StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts())
@@ -329,32 +461,305 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 	}
 }
 
+type waitingRunsWithOrphan struct {
+	record.Store
+	orphan record.StepRef
+}
+
+func (s waitingRunsWithOrphan) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]record.Run, error) {
+	runs, err := s.Store.WaitingRuns(ctx, tx, project)
+	if err != nil {
+		return nil, err
+	}
+	for _, run := range runs {
+		if run.Ref == s.orphan {
+			return nil, fmt.Errorf("the project scan already returns the orphaned wait of %s; remove the test injection", s.orphan.Issue())
+		}
+	}
+	run, found, err := s.Store.Run(ctx, tx, s.orphan)
+	if err != nil {
+		return nil, err
+	}
+	if !found || run.Wait == nil || run.Wait.EndedAt != nil {
+		return nil, fmt.Errorf("deleting issue %s must leave its open wait in step_starts, outside the project scan", s.orphan.Issue())
+	}
+	return append(runs, run), nil
+}
+
+func seedNoPhaseRetroWait(t *testing.T, pool *pgxpool.Pool, issue, tree, session, id string) record.Run {
+	t.Helper()
+	at := waitTesterClock()
+	const generation = 1
+	seedAt(t, pool, record.Issue{Key: issue, Tree: tree, Parent: &tree, Project: "LEGION", Repo: "acme/widgets",
+		GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "a child with an independent retro",
+		Generation: generation, Status: "in_progress", Rank: "U"}, phase.Verifying)
+	agent := wakeTokenOf(t, issue, claim.RoleImplementer)
+	records := record.NewStore()
+	var run record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx := t.Context()
+		task := storedTaskID(t, tx, records, issue, generation, "default")
+		var err error
+		run, err = records.StartRun(ctx, tx, task, record.TaskPlace{Kind: record.PlaceRetro}, record.RunStart{
+			Claim: agent, StartedAt: at, Entry: record.RunEntry{Entry: 1, Task: "Review the completed work."},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: StepID(issue, generation, ref.Place(), ref.Starts()), Task: ref.Task().String(),
+					Kind: ref.Kind(), Role: string(claim.RoleImplementer), Generation: generation, Agent: string(agent), StartedAt: &at}
+			},
+		})
+		if err != nil {
+			return err
+		}
+		if err := records.MarkRunStarted(ctx, tx, issue, generation, tree, at.Add(-time.Hour), true); err != nil {
+			return err
+		}
+		if err := records.MarkRetroStarted(ctx, tx, issue, generation, at); err != nil {
+			return err
+		}
+		if err := records.OpenRetroAfterClose(ctx, tx, issue, generation, tree, at, at.Add(time.Hour), agent, run.Entry.Entry); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, given_entry, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'legion', $2, $3, 'implementer', 1, $4, $5, 'ready', $6, 0, 0, 0, 0)`,
+			agent, tree, issue, session, "/sessions/"+session+".jsonl", run.Entry.Entry)
+		return err
+	})
+	seedOpenRunWait(t, pool, run, id, session)
+	return run
+}
+
+func TestWaitSettlementEndsSeveralRunsForTheirOwnCauses(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	records := engine.store
+	at := waitTesterClock()
+
+	const deletedRoot = "LEGION-3000"
+	const lingeringRoot = "LEGION-3100"
+	const standingRoot = "LEGION-3200"
+	for _, root := range []string{lingeringRoot, standingRoot} {
+		seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "acme/widgets",
+			GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "a waiting child's root",
+			Generation: 1, Status: "in_progress", Rank: "U"}, phase.Admitted)
+	}
+	cases := []struct {
+		name, issue, tree, cause string
+		retro, backlog           bool
+		run                      record.Run
+	}{
+		{name: "deleted issue", issue: deletedRoot, cause: "issue no longer recorded"},
+		{name: "ended run", cause: "run ended"},
+		{name: "issue readmitted", cause: "new generation"},
+		{name: "issue backlogged", backlog: true, cause: "left the workflow"},
+		{name: "child of deleted root", tree: deletedRoot, cause: "tree closed or lingers"},
+		{name: "child of lingering root", tree: lingeringRoot, cause: "tree closed or lingers"},
+		{name: "step lost its role", cause: "run has no working phase"},
+		{name: "held task", cause: "step no longer open"},
+		{name: "step reported completion", cause: "completed"},
+		{name: "claim replaced its session", cause: "fresh session"},
+		{name: "child still waiting", tree: standingRoot, cause: ""},
+		{name: "open retro after close", tree: standingRoot, retro: true, backlog: true, cause: ""},
+		{name: "open retro in lingering tree", tree: lingeringRoot, retro: true, cause: ""},
+		{name: "ended retro after close", tree: standingRoot, retro: true, backlog: true, cause: "left the workflow"},
+		{name: "open retro with fresh session", tree: lingeringRoot, retro: true, cause: "fresh session"},
+	}
+	for i := range cases {
+		tc := &cases[i]
+		if tc.issue == "" {
+			tc.issue = fmt.Sprintf("LEGION-%d", 3300+i)
+		}
+		if tc.tree == "" {
+			tc.tree = tc.issue
+		}
+		if tc.retro {
+			tc.run = seedNoPhaseRetroWait(t, pool, tc.issue, tc.tree, tc.issue, tc.issue)
+		} else {
+			tc.run = seedWaitTesterOn(t, pool, tc.issue, tc.tree, tc.issue, i)
+			seedOpenRunWait(t, pool, tc.run, tc.issue, tc.issue)
+		}
+	}
+	assertCurrentOpenWaits(t, pool, len(cases))
+	applyWaitSettlementTestFact(t, pool, "before-wait-causes", intake.ControllerTick{}, WaitReconciler{Engine: engine})
+	assertCurrentOpenWaits(t, pool, len(cases))
+	for _, tc := range cases {
+		if tc.name != "claim replaced its session" && tc.name != "open retro with fresh session" {
+			continue
+		}
+		tag, err := pool.Exec(t.Context(), "update claims set session = $2 where token = $1",
+			string(tc.run.Claim), tc.issue+"-new-session")
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("replace the session outside a fact for %s: %s, %v", tc.issue, tag, err)
+		}
+	}
+
+	inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+		change := func(sql string, args ...any) error {
+			tag, err := tx.Exec(ctx, sql, args...)
+			if err == nil && tag.RowsAffected() != 1 {
+				return fmt.Errorf("%q with %v changed %d rows, want 1", sql, args, tag.RowsAffected())
+			}
+			return err
+		}
+		if err := change("update issues set linger_until = $2 where key = $1", lingeringRoot, at.Add(time.Hour)); err != nil {
+			return err
+		}
+		for _, tc := range cases {
+			if tc.backlog {
+				if err := change("update issues set status = 'backlog' where key = $1", tc.issue); err != nil {
+					return err
+				}
+			}
+			run := tc.run
+			var err error
+			switch tc.name {
+			case "deleted issue":
+				err = change("delete from issues where key = $1", tc.issue)
+			case "ended run":
+				var ended bool
+				_, ended, err = records.EndRun(ctx, tx, run.Ref, "")
+				if err == nil && !ended {
+					err = fmt.Errorf("did not end the run of %s", tc.issue)
+				}
+			case "issue readmitted":
+				err = change("update issues set generation = generation + 1 where key = $1", tc.issue)
+			case "step lost its role":
+				err = change("update step_starts set role = '' where issue = $1 and run = 'open'", tc.issue)
+			case "held task":
+				err = recordtest.SeedHeldTask(ctx, tx, run.Ref.Task(), record.HoldEscalated)
+			case "step reported completion":
+				err = records.PutPhase(ctx, tx, record.PhaseRow{Issue: tc.issue, Role: run.Role, Claim: run.Claim,
+					StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position(), HandoffRecord: "test-result", CompletedAt: at})
+			case "ended retro after close":
+				var ended bool
+				_, ended, err = records.EndRetroAfterClose(ctx, tx, tc.issue, run.Ref.Generation(), at,
+					record.RetroOutcomePassed, record.RetroEndReport)
+				if err == nil && !ended {
+					err = fmt.Errorf("did not end the retro of %s", tc.issue)
+				}
+			}
+			if err != nil {
+				return fmt.Errorf("set up %s: %w", tc.name, err)
+			}
+		}
+		return nil
+	})
+
+	engine.store = waitingRunsWithOrphan{Store: records, orphan: cases[0].run.Ref}
+	applyWaitSettlementTestFact(t, pool, "several-wait-causes", intake.ControllerTick{}, WaitReconciler{Engine: engine})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertWaitSettlementCause(t, pool, tc.run, tc.issue, tc.cause)
+		})
+	}
+}
+
+func applyWaitSettlementTestFact(t *testing.T, pool *pgxpool.Pool, id string, fact intake.Fact, handlers ...intake.Handler) {
+	t.Helper()
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", id, fact, handlers...)
+	if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
+		t.Fatalf("apply %s: result %+v, error %v", id, result, err)
+	}
+}
+
+func assertWaitSettlementCause(t *testing.T, pool *pgxpool.Pool, run record.Run, id, cause string) {
+	t.Helper()
+	wait := runWaitOf(t, pool, run.Ref).Wait
+	if wait == nil || wait.ID != id {
+		t.Fatalf("original wait %q disappeared: %+v", id, wait)
+	}
+	if open := wait.EndedAt == nil; open != (cause == "") || wait.EndCause != cause {
+		t.Fatalf("wait %s: open=%t, cause=%q; want open=%t, cause=%q", id, open, wait.EndCause, cause == "", cause)
+	}
+}
+
+func TestWaitSettlementReturnsDecodeErrorsOnlyForNeededPhases(t *testing.T) {
+	t.Parallel()
+	for _, ended := range []bool{true, false} {
+		t.Run(map[bool]string{true: "run ended", false: "phase needed"}[ended], func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			const id = "phase-read-wait"
+			run := declareWaitOn(t, pool, engine, seedWaitTester(t, pool), "ses", id, waitTesterClock())
+			var standing record.Run
+			const standingID = "other-phase-read-wait"
+			if ended {
+				standing = seedWaitTesterOn(t, pool, "LEGION-210", "LEGION-210", "standing", 1)
+				seedOpenRunWait(t, pool, standing, standingID, "standing")
+			}
+			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if ended {
+					_, changed, err := record.NewStore().EndRun(ctx, tx, run.Ref, "")
+					if err != nil {
+						return err
+					}
+					if !changed {
+						return fmt.Errorf("did not end run %v", run.Ref)
+					}
+				}
+				tag, err := tx.Exec(ctx, `update phases set decision = '[]'::jsonb
+					where issue = $1 and role = $2`, run.Ref.Issue(), string(run.Role))
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != 1 {
+					return fmt.Errorf("set the undecodable decision on %d phases, want 1", tag.RowsAffected())
+				}
+				return nil
+			})
+
+			result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test",
+				"settle-undecodable-phase", intake.ControllerTick{}, WaitReconciler{Engine: engine})
+			wantCause := ""
+			if ended {
+				wantCause = "run ended"
+				if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
+					t.Fatalf("settle ended run: result %+v, error %v", result, err)
+				}
+				assertWaitSettlementCause(t, pool, standing, standingID, "")
+			} else {
+				var decodeErr *json.UnmarshalTypeError
+				if !errors.As(err, &decodeErr) || decodeErr.Value != "array" {
+					t.Fatalf("settle a run that needs the phase: got %v, want a JSON array decode error", err)
+				}
+			}
+			wait := runWaitOf(t, pool, run.Ref).Wait
+			if wait == nil || wait.ID != id || (wait.EndedAt != nil) != ended || wait.EndCause != wantCause {
+				t.Fatalf("stored wait = %+v, want id %q, ended=%t, cause=%q", wait, id, ended, wantCause)
+			}
+		})
+	}
+}
+
 func TestAResumeStartKeepsTheWaitButAnOwedNewEntryEndsItAtEnqueue(t *testing.T) {
 	t.Parallel()
 	for _, resume := range []bool{true, false} {
 		t.Run(map[bool]string{true: "resume", false: "new entry"}[resume], func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			seedSilence(t, pool, aSilentTester())
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			run := claimRunOf(t, pool, silenceIssue, 1, silenceToken(t, claim.RoleTester))
-			run = declareWaitOn(t, pool, engine, run, "ses", "enqueue-wait", silenceClock())
+			run := seedWaitTester(t, pool)
+			run = declareWaitOn(t, pool, engine, run, "ses", "enqueue-wait", waitTesterClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
-				// A tester's start of its testing phase, as the daemon's starts of a phase worker
-				// name the phase they start (startOrOwe refuses one that names none).
-				start := record.SuperviseRequest{Op: "start", Tree: silenceIssue, Role: claim.RoleTester,
+				start := record.SuperviseRequest{Op: "start", Tree: waitTesterIssue, Role: claim.RoleTester,
 					Generation: 1, Phase: phase.Testing, Task: "the new task", ResumeTask: resume}
 				if !resume {
-					start.Entry = silenceEntry + 1
+					start.Entry = waitTesterEntry + 1
 				}
-				return StartOrOwe(ctx, tx, record.NewStore(), silenceIssue, start, silenceClock())
+				return StartOrOwe(ctx, tx, record.NewStore(), waitTesterIssue, start, waitTesterClock())
 			})
 			kept := runWaitOf(t, pool, run.Ref)
 			if (kept.Wait.EndedAt == nil) != resume {
 				t.Fatalf("resume %t left wait %+v", resume, kept.Wait)
 			}
-			rows := silenceSuperviseRows(t, pool)
-			if len(rows) != 1 || !strings.Contains(rows[0].task, "the new task") {
+			rows := outboxOf(t, pool, string(record.OutboxKindSupervise))
+			if len(rows) != 1 {
+				t.Fatalf("supervise rows = %+v, want exactly one", rows)
+			}
+			task, ok := rows[0].payload["task"].(string)
+			if rows[0].issue != waitTesterIssue || !ok || !strings.Contains(task, "the new task") {
 				t.Fatalf("the start was lost while deciding its wait: %+v", rows)
 			}
 		})

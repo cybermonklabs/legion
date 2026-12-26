@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubrateevents",
+    srcs = ["githubrateevents.go"],
+    importpath = "github.com/sjawhar/envoy/githubrateevents",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "githubrateevents_test",
+    srcs = ["githubrateevents_test.go"],
+    embed = [":githubrateevents"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

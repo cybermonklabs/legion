@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
-	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -36,18 +35,20 @@ func Compile(revision int64, rows policyrev.Rows) (*Compiled, error) {
 
 func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUID]bounds, error) {
 	c := &Compiled{
-		credentials:    make(map[string]policyrev.CredentialRow, len(rows.Credentials)),
-		profiles:       make(map[string]policyrev.ProfileRow, len(rows.Profiles)),
-		policies:       make(cedar.PolicyMap, len(rows.Policies)),
-		permits:        make(cedar.PolicyMap, len(rows.Policies)),
-		principalParts: make(cedar.PolicyMap, len(rows.Policies)),
-		permissions:    make(map[string]string),
+		credentials:         make(map[string]policyrev.CredentialRow, len(rows.Credentials)),
+		profiles:            make(map[string]policyrev.ProfileRow, len(rows.Profiles)),
+		policies:            make(cedar.PolicyMap, len(rows.Policies)),
+		resourceViews:       make(map[resourceKey]cedar.PolicyMap, len(rows.Credentials)+len(rows.Profiles)),
+		principalIdentities: make(map[types.EntityUID]bool),
 	}
 	for _, row := range rows.Credentials {
 		if _, exists := c.credentials[row.Name]; exists || row.Name == "" {
 			return nil, nil, fmt.Errorf("revision %d: invalid or duplicate credential name %q", revision, row.Name)
 		}
 		c.credentials[row.Name] = row
+		if row.Attributes.Kind == policy.TypeGitHubApp {
+			c.resourceViews[resourceKey{uid("Action", string(policy.ActionUse)), uid("Credential", row.Name)}] = make(cedar.PolicyMap)
+		}
 	}
 	for _, row := range rows.Profiles {
 		if _, exists := c.profiles[row.Name]; exists || row.Name == "" {
@@ -57,6 +58,13 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 			return nil, nil, fmt.Errorf("revision %d: profile %q has no credential %q", revision, row.Name, row.Credential)
 		}
 		c.profiles[row.Name] = row
+		if c.credentials[row.Credential].Attributes.Kind == policy.TypeGitHubApp {
+			action := policy.ActionUse
+			if row.BindingAppID != "" {
+				action = policy.ActionAppOperation
+			}
+			c.resourceViews[resourceKey{uid("Action", string(action)), uid("Profile", row.Name)}] = make(cedar.PolicyMap)
+		}
 	}
 	groups := make(map[types.EntityUID]string)
 	rememberGroup := func(id types.EntityUID) {
@@ -83,12 +91,16 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 		}
 		c.policies[id] = p.cedar
 		if p.tree().Effect == xast.EffectPermit {
-			c.permits[id] = p.cedar
-			c.principalParts[id] = principalPart(p)
-			if ann.permissions != "" {
-				c.permissions[row.ID] = ann.permissions
+			c.addBounds(limits, p, ann)
+		}
+		if c.principalIdentities != nil && !principalIdentityNames(p, c.principalIdentities) {
+			c.principalIdentities = nil
+		}
+		for key, view := range c.resourceViews {
+			if !scopeCanMatch(p.tree().Action, key.action) || !scopeCanMatch(p.tree().Resource, key.resource) {
+				continue
 			}
-			c.addBounds(limits, p, ann.bounds)
+			view[id] = p.cedar
 		}
 		rememberGroup(scopedEntity(p.tree().Principal))
 		for _, condition := range p.tree().Conditions {
@@ -107,6 +119,13 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 		return cmp.Or(cmp.Compare(a.address, b.address), cmp.Compare(a.uid.ID, b.uid.ID))
 	})
 	return c, limits, nil
+}
+
+// Exclude only impossible equality scopes. Cedar still evaluates every
+// membership scope and condition, including forbids and their diagnostics.
+func scopeCanMatch(scope xast.IsScopeNode, entity types.EntityUID) bool {
+	equal, exact := scope.(xast.ScopeTypeEq)
+	return !exact || equal.Entity == entity
 }
 
 func groupAddress(id types.String) string {
@@ -166,31 +185,24 @@ func (s *Snapshot) Rows() policyrev.Rows { return cloneRows(s.rows) }
 func (s *Snapshot) Groups() []string     { return slices.Clone(s.groups) }
 func (s *Snapshot) Compiled() *Compiled  { return s.compiled }
 
-// GitHubCredentials yields GitHub App credential names and App IDs without exposing mutable rows.
-// An empty account accepts any GitHub App credential, as required for App operations.
-func (s *Snapshot) GitHubCredentials(account string) iter.Seq2[string, string] {
-	return func(yield func(name, appID string) bool) {
-		for i := range s.rows.Credentials {
-			row := &s.rows.Credentials[i]
-			if row.Attributes.Kind == "github-app" && (account == "" || slices.Contains(row.Attributes.Accounts, account)) && !yield(row.Name, row.Attributes.AppID) {
-				return
-			}
-		}
+func (s *Snapshot) Withholds(r policy.Requester, name string) bool {
+	if len(r.Withheld) == 0 {
+		return false
 	}
-}
-
-// Withholds reports whether the requester withheld a credential, directly or through its profile.
-func (s *Snapshot) Withholds(r policy.Requester, credential string) bool {
+	source := s.credentialName(name)
 	for _, withheld := range r.Withheld {
-		source := withheld
-		if p, ok := s.compiled.profiles[withheld]; ok {
-			source = p.Credential
-		}
-		if source == credential {
+		if s.credentialName(withheld) == source {
 			return true
 		}
 	}
 	return false
+}
+
+func (s *Snapshot) credentialName(name string) string {
+	if p, ok := s.compiled.profiles[name]; ok {
+		return p.Credential
+	}
+	return name
 }
 
 func (s *Snapshot) Decide(action policy.Action, name string, r policy.Requester, l policy.Lifetime, target policy.Target, judgeAsked bool, groups record.Groups) (policy.Decision, error) {

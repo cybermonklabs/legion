@@ -1,4 +1,3 @@
-// Package runner executes the selected model checks in temporary trees.
 package runner
 
 import (
@@ -41,10 +40,9 @@ type Runner struct {
 	Stdout, Stderr io.Writer
 	Capture        checker.Run
 	Packages       selection.ListPackages
-	Tools          func(context.Context, string, bool, io.Writer) (map[string]string, error)
-	InstallLean    func(context.Context, checker.Env, string) error
-	// StartServer starts the Apalache server the run's transpiles share; nil starts apalache-mc.
-	StartServer StartServer
+	Tools          func(bool) (map[string]string, error)
+	PrepareLean    func(context.Context, checker.Env, string) error
+	StartServer    StartServer
 }
 
 func (r Runner) Run(ctx context.Context, models []selection.Model, options Options) (int, error) {
@@ -57,8 +55,8 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 	if r.Tools == nil {
 		r.Tools = modeltools.Tools
 	}
-	if r.InstallLean == nil {
-		r.InstallLean = r.installLean
+	if r.PrepareLean == nil {
+		r.PrepareLean = r.prepareLean
 	}
 	if options.Jobs <= 0 {
 		options.Jobs = DefaultJobs
@@ -72,7 +70,7 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 		}
 		defer os.RemoveAll(work)
 		s.work = work
-		defer s.server.stop() // Before the work directory, which holds the server's own.
+		defer s.server.stop()
 		s.env = checker.Environment()
 		s.env["NO_COLOR"], s.env["FORCE_COLOR"] = "1", "0"
 		if slices.ContainsFunc(models, func(m selection.Model) bool { return m.Kind == "quint" }) {
@@ -80,7 +78,7 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 			s.java = s.env["MODELS_JAVA"] == "1" && slices.ContainsFunc(models, func(m selection.Model) bool {
 				return m.NeedsJava(options.Depth)
 			})
-			settings, toolsErr = s.Tools(ctx, s.Root, s.java, s.Stderr)
+			settings, toolsErr = s.Tools(s.java)
 			if toolsErr == nil {
 				maps.Copy(s.env, settings)
 				s.env.PrependPath(filepath.Dir(s.env["QUINT"]))
@@ -123,14 +121,13 @@ type session struct {
 	java     bool
 	apalache string
 	leanEnv  checker.Env
-	// The one --jobs pool of the model's checkers, and the transpiled TLA+ of its entries. A stage
-	// that runs beside others gets a copy of the session that shares both, and the model's clock,
-	// and records into lane. The run's one Apalache server serves every transpile of every model.
-	slots  *slots
-	tla    *tlaCache
-	server *apalacheServer
-	clock  *clock
-	lane   *lane
+
+	slots       *slots
+	tla         *tlaCache
+	server      *apalacheServer
+	isolateJava bool
+	clock       *clock
+	lane        *lane
 }
 
 func noResult(detail string) verdict.Verdict {
@@ -140,7 +137,7 @@ func noResult(detail string) verdict.Verdict {
 func (s *session) model(ctx context.Context, model selection.Model, toolsErr error) {
 	start := len(s.results.Rows)
 	s.slots, s.tla = newSlots(s.options.Jobs), &tlaCache{}
-	s.apalacheServer() // Before the stages copy the session, so every copy shares it.
+	s.apalacheServer()
 	m := model.Model
 	profile := s.options.Depth
 	if profile == "sim" {
@@ -154,6 +151,10 @@ func (s *session) model(ctx context.Context, model selection.Model, toolsErr err
 	if s.options.Depth == "sim" {
 		depth = s.simDepth(depth)
 		depth.Limit = m.Depths["sim"].Limit
+	}
+	s.isolateJava = slices.Contains(model.Stages, "exhaustive") && depth.Exhaustive.NeedsIsolatedTLC()
+	if s.isolateJava {
+		s.server.stop()
 	}
 	checks := checksFor(model, depth)
 	if checks.lean {
@@ -228,7 +229,6 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 		}
 		return ctx.Err()
 	}
-	// The faults patch and rebuild a copy of the warm Lean tree, so it outlives them.
 	tasks := make(faultTasks)
 	tree, err := s.leanChecks(ctx, model, depth, checks, tasks)
 	if tree != "" {
@@ -246,14 +246,17 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 	return ctx.Err()
 }
 
-// quintChecks typechecks a Quint model, then runs its scripted tests, simulation, exhaustive stage
-// (with its families), Go tests and planted faults side by side on the model's one --jobs pool,
-// and records them in that order. A fault waits only for the baselines it is checked against: a
-// Quint fault starts once each stage that checks its property has decided that property, beside
-// the checks still running, and a Go fault once the Go stage has ended. With --jobs 1 the faults
-// start after both search stages, as each checker runs alone.
 func (s *session) quintChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) error {
 	m := model.Model
+	if model.Leg.SeparateObligation() {
+		return s.stage("inductive", func() error { return s.ciInductiveObligation(ctx, model, depth) })
+	}
+	switch model.Leg.Part {
+	case manifest.PartHold, manifest.PartWitness:
+		return s.stage("simulate", func() error { return s.ciSample(ctx, model, *depth.Simulate) })
+	case manifest.PartFaults:
+		return s.stage("faults", func() error { return s.ciFaults(ctx, model, *depth.Simulate) })
+	}
 	if slices.Contains(model.Stages, "typecheck") {
 		if err := s.stage("typecheck", func() error { return s.typecheck(ctx, m, depth) }); err != nil {
 			return err
@@ -264,8 +267,6 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 	}
 	stages := sync.OnceValues(func() (*searchStages, error) { return s.quintSearch(ctx, model, depth) })
 	goTasks := make(faultTasks)
-	// searched ends when the simulate and exhaustive stages have both ended, families aside; an
-	// error either returns leaves the faults unstarted. goTested closes when the Go stage ends.
 	var searched sync.WaitGroup
 	searched.Add(2)
 	simulated, exhausted := sync.OnceFunc(searched.Done), sync.OnceFunc(searched.Done)
@@ -277,6 +278,16 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 				return nil
 			}
 			return c.stage("test", func() error { return c.quintTest(ctx, m, depth) })
+		},
+		func(c *session) error {
+			st, err := stages()
+			if err != nil || st == nil {
+				return err
+			}
+			if st.ind == nil {
+				return st.inductiveStage(ctx, c)
+			}
+			return c.stage("inductive", func() error { return st.inductiveStage(ctx, c) })
 		},
 		func(c *session) error {
 			defer simulated()
@@ -310,7 +321,7 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 					}
 					tlc = on(st.tlc, c)
 				}
-				exhausted() // The faults need no family.
+				exhausted()
 				return c.families(ctx, model, tlc)
 			}
 			if !slices.Contains(model.Stages, "exhaustive") {
@@ -326,18 +337,16 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 			return c.stage("go-tests", func() error { return c.goTests(ctx, m, "", "", depth, false, goTasks) })
 		},
 		func(c *session) error {
-			// With one slot, every checker runs one after another: the faults start after both
-			// search stages, in manifest order, the Go faults last, as they always have.
 			sequential := s.options.Jobs <= 1
 			if sequential {
 				searched.Wait()
 				if simulateErr != nil || exhaustiveErr != nil {
-					return nil // The stage that failed returns its error.
+					return nil
 				}
 			}
 			st, err := stages()
 			if err != nil {
-				return nil // The stages that read it return the error.
+				return nil
 			}
 			if err := interruptErr(ctx); err != nil {
 				return err
@@ -349,8 +358,6 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 					workers = st.tlc.workers
 				}
 			}
-			// A Go fault's task exists once its Go test has passed, so it is ready once the Go
-			// stage ends.
 			waits := map[string]bool{}
 			if checks.goTests {
 				for _, f := range m.Faults {
@@ -373,8 +380,6 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 			if sequential {
 				return c.stage("faults", func() error { c.runFaults(ctx, m, tasks, workers, waits); return interruptErr(ctx) })
 			}
-			// Otherwise a fault starts once the baselines it reads are decided, beside the checks
-			// of other properties still running; the stage starts with the first.
 			first := make(chan struct{})
 			started := sync.OnceFunc(func() { close(first) })
 			for _, r := range ready {
@@ -390,8 +395,6 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 	return err
 }
 
-// leanChecks builds a Lean model, then runs its axioms, Go tests and fuzz targets one after another,
-// since each needs the build. It returns the built tree for the faults to start from.
 func (s *session) leanChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks, tasks faultTasks) (string, error) {
 	m := model.Model
 	var exe, tree string
@@ -431,6 +434,13 @@ func (s *session) leanChecks(ctx context.Context, model selection.Model, depth m
 }
 
 func (s *session) recordMissing(model selection.Model, start int, fuzz, expired string) {
+	if model.Leg.SeparateObligation() {
+		return
+	}
+	switch model.Leg.Part {
+	case manifest.PartHold, manifest.PartWitness, manifest.PartFaults:
+		return
+	}
 	m, stages := model.Model, model.Stages
 	ran := map[[2]string]bool{}
 	for _, row := range s.results.Rows[start:] {
@@ -459,66 +469,31 @@ func (s *session) recordMissing(model selection.Model, start int, fuzz, expired 
 
 func (s *session) prepareModelTools(ctx context.Context, m manifest.Model, checks modelChecks, quintErr error) (string, error) {
 	if m.Kind == "quint" {
-		return "ci-tools manifest", quintErr
+		return "Bazel model tools", quintErr
 	}
 	if !checks.lean {
 		return "", nil
 	}
 	s.leanEnv = maps.Clone(s.env)
-	return "lake", s.InstallLean(ctx, s.leanEnv, filepath.Join(s.Root, m.Dir))
+	return "lake", s.PrepareLean(ctx, s.leanEnv, filepath.Join(s.Root, m.Dir))
 }
 
-func (r Runner) installLean(ctx context.Context, env checker.Env, dir string) error {
-	if err := r.installLake(ctx, env); err != nil {
+func (r Runner) prepareLean(ctx context.Context, env checker.Env, dir string) error {
+	lake := env["MODELS_LAKE"]
+	if err := modeltools.Lake(lake); err != nil {
 		return err
 	}
-	// Elan's lake shim resolves lean-toolchain here without building the project.
+	env.PrependPath(filepath.Dir(lake))
 	start := time.Now()
-	out := r.Capture(ctx, checker.Command{Args: []string{"lake", "--version"}, Dir: dir, Env: env, Timeout: 30 * time.Minute})
+	out := r.Capture(ctx, checker.Command{Args: []string{lake, "--version"}, Dir: dir, Env: env, Timeout: 30 * time.Minute})
 	fmt.Fprint(r.Stderr, out.Text)
-	fmt.Fprintf(r.Stderr, "Lean toolchain setup (lake --version): %.3fs\n", time.Since(start).Seconds())
+	fmt.Fprintf(r.Stderr, "Lean toolchain check (lake --version): %.3fs\n", time.Since(start).Seconds())
 	if out.Problem != "" {
 		return fmt.Errorf("lake --version: %s", out.Problem)
 	}
 	if out.Code != 0 {
 		return fmt.Errorf("lake --version exited %d: %s", out.Code, manifest.OneLine(out.Text))
 	}
-	return nil
-}
-
-func (r Runner) installLake(ctx context.Context, env checker.Env) error {
-	if _, err := env.LookPath("lake"); err == nil {
-		return nil
-	}
-	home := env["ELAN_HOME"]
-	if home == "" {
-		dir, err := modeltools.ToolsDir(r.Root)
-		if err != nil {
-			return err
-		}
-		home = filepath.Join(dir, "elan")
-	}
-	home, err := filepath.Abs(home)
-	if err != nil {
-		return err
-	}
-	if real, err := filepath.EvalSymlinks(home); err == nil {
-		home = real
-	}
-	bin := filepath.Join(home, "bin")
-	lake := filepath.Join(bin, "lake")
-	if !manifest.RegularFile(lake) {
-		out := r.Capture(ctx, checker.Command{Args: []string{"bash", filepath.Join(r.Root, ".github/actions/install-elan/install.sh"), home}, Dir: r.Root, Env: env, Timeout: 30 * time.Minute})
-		fmt.Fprint(r.Stderr, out.Text)
-		if out.Problem != "" {
-			return fmt.Errorf("%s", out.Problem)
-		}
-		if out.Incomplete() || out.Code != 0 || !manifest.RegularFile(lake) {
-			return fmt.Errorf("installation of elan did not provide lake")
-		}
-	}
-	env["ELAN_HOME"] = home
-	env.PrependPath(bin)
 	return nil
 }
 
@@ -532,7 +507,7 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 	backend := "Lean " + strings.TrimSpace(string(toolchain))
 	buildCtx, buildMeter := metered(ctx)
 	start := time.Now()
-	out, baseline, exe, env, err := s.leanBuild(buildCtx, m, dir)
+	out, baseline, exe, env, err := s.leanBuild(buildCtx, m, dir, manifest.LeanBuildBound)
 	at := since(start)
 	if err := interruptErr(ctx); err != nil {
 		return "", err
@@ -594,9 +569,9 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 	return exe, nil
 }
 
-func (s *session) leanBuild(ctx context.Context, m manifest.Model, dir string) (checker.Output, verdict.BuildResult, string, checker.Env, error) {
+func (s *session) leanBuild(ctx context.Context, m manifest.Model, dir string, bound time.Duration) (checker.Output, verdict.BuildResult, string, checker.Env, error) {
 	env := s.leanEnv
-	out := s.capture(ctx, checker.Command{Args: []string{"lake", "build"}, Dir: dir, Env: env, Timeout: 30 * time.Minute})
+	out := s.capture(ctx, checker.Command{Args: []string{"lake", "build"}, Dir: dir, Env: env, Timeout: bound})
 	baseline, err := verdict.LeanBuild(out, m.Lean.Proofs, dir)
 	exe := filepath.Join(dir, ".lake", "build", "bin", m.Lean.Exe)
 	if info, err := os.Stat(exe); baseline.Status == verdict.Pass && (err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0) {

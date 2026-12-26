@@ -14,14 +14,15 @@ A binary asks for one slot for each test it runs at once (its `-test.parallel`),
 Where the command line names no `-parallel`, a binary counts at most `testdb.TestsAtWork` (8) tests and sets its `-test.parallel` to that, because go test's default, GOMAXPROCS, would make each binary on a many-core machine take every slot.
 
 The slot count is the server's `max_connections`, less `superuser_reserved_connections`, `reserved_connections` and `testdb.OtherClients` (2: the server's health checks beside the tests, `pg_isready` in CI and `legion-testpg`'s `ensure` in a pod), over `SlotConnections`, and at least 1 (`testdb`'s `slotCount`); a binary reads the three settings from its server when it takes its slots.
-So it is the server's own: with Postgres's default superuser reserve of 3, a CI job's Postgres service (`.github/workflows/ci.yaml`) and a Bazel target's own server (`bazel/postgres/pg_server.sh`) at `max_connections=1255` have 62 slots, a pod's `legion-testpg` (`packages/daemon/docker/legion-testpg`) at 1047 has 52, and `//bazel/postgres:server_pg_stat` at 200, which `api_pg_stat_test` reads through `DISPATCH_TEST_DATABASE_URL_FROM`, has 9.
+So it is the server's own: with Postgres's default superuser reserve of 3, a CI job's Postgres service (`.github/workflows/ci.yaml`) and a Bazel target's own server (`bazel/postgres/pg_server.sh`) at `max_connections=1255` have 62 slots, a pod's `legion-testpg` (`packages/daemon/docker/legion-testpg`) at 1087 has 54, and `//bazel/postgres:server_pg_stat` at 200, which `api_pg_stat_test` reads through `DISPATCH_TEST_DATABASE_URL_FROM`, has 9.
 `DISPATCH_TEST_SLOTS=<n>` sets the count in place of the server's, and a value that is not a positive integer fails the binary.
 `DISPATCH_TEST_SLOTS_DIR=<dir>` sets the budget's root directory; unset or empty, it falls back to `<os.TempDir()>/dispatch-test-slots`.
 The take sets the root's mode to 1777, so it must name a directory of the budget's own, never `$HOME` or another private directory.
 The slots are files under `<budget root>/<system_identifier>`, where `system_identifier` is the server's (`pg_control_system()`), read as a number before it names a path: a server that answers anything else fails the take.
 So there is one budget for each Postgres server and budget directory: two URLs of one server share it under the same root, and two servers on one machine have one each.
 In CI each Bazel test target with `services = ["postgres"]` starts a Postgres server of its own for each test action, so its budget, under the action's own `TMPDIR`, is that server's alone.
-The `external` targets that read the job's Postgres service inherit `DISPATCH_TEST_SLOTS_DIR` (`JOB_URLS` in `bazel/go/services.bzl`), which `.github/scripts/ci-leg.sh` sets to `$RUNNER_TEMP/dispatch-test-slots` for a job with that service; those tagged `no-sandbox` share the service's one budget there while each keeps its own `TMPDIR`, and a sandboxed one could not write it, since the sandbox mounts the runner's home read-only.
+Tests that share an externally started server can set `DISPATCH_TEST_SLOTS_DIR` to a shared writable directory.
+Tests with a private server keep the budget under that action's `TMPDIR`.
 Both directory levels are made at mode 1777, as `/tmp` is, and the files at 0666 with no execute bits, whatever the umask, so every account on a machine can share one budget.
 Each binary holds its slot files with `flock` for as long as it runs, and the kernel frees a binary's slots when it ends, a crash or a `SIGKILL` included.
 In an issue pod every role's tests share one budget, since every role's `$TMPDIR` is the same directory and every role runs against the same `legion-testpg`, unless a command sets a different budget root.
@@ -48,9 +49,12 @@ A binary is a copy where that variable names another process that holds a slot f
 A variable left over from a binary that ended, or a pid the system gave another process, holds no lock, so it exempts nothing.
 A copy writes `testdb: a copy of pid <p>, which holds slots on <host:port>: taking none`.
 
-The budget does not count the broker's test binaries (`internal/cipher/...`, `BROKER_TEST_DATABASE_URL`), which take no slot, `loadtest` and, in a pod, the daemon's tests on `legion-testpg` (`LEGION_TEST_PG_DSN`), or the Dispatch server that `packages/envoy-client`'s `dispatch-stack.ts` starts.
+The budget does not count the broker's test binaries (`internal/cipher/...`, `BROKER_TEST_DATABASE_URL`), which take no slot, the daemon's tests on `legion-testpg` (`LEGION_TEST_PG_DSN`) in a pod, or the Dispatch server that `packages/envoy-client`'s `dispatch-stack.ts` starts.
 
 `testlimits.PoolBudget` sizes the pools inside each Dispatch process that `cmd/dispatch`'s tests start, while `testdb.TakeSlots` bounds the test binaries sharing one Postgres server and one slot directory.
-From `testlimits.FullSizeServerConnections` plus the superuser reserve (1055 at this writing, below the 1255 CI's Postgres allows), `PoolBudget` keeps production pool sizes plus the test hooks' listener.
-On a pod's `legion-testpg` at `testlimits.ServerConnections` plus reserve (1047), it scales each process down by one connection.
-On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down: `store.MinBudget()` at that smallest server, the cap of a process's pools there rather than what it uses.
+At `testlimits.FullSizeServerConnections` or more beyond the superuser reserve, `PoolBudget` returns zero, so the test harness keeps production pool sizes and the test hooks' listener.
+With the default reserve, this takes 8 processes × 137 connections + 20 connections for the suite + 3 reserved for superusers = 1119.
+A pod's `legion-testpg` allows 1119 connections, and CI's Postgres allows 1255.
+At `testlimits.ServerConnections` plus reserve (1111), `PoolBudget` gives each process 136 connections, one fewer than with the test hooks' listener.
+On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down:
+`store.MinBudget()` at that smallest server, the cap of a process's pools there rather than what it uses.

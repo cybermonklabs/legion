@@ -1,13 +1,3 @@
-// broker_test.go drives the client under dispatch_token_broker against the real secrets broker
-// (packages/envoy's own httptest server, mounted through ciphertest.NewRig) and a stand-in for
-// Dispatch that records what reaches it. It skips without BROKER_TEST_DATABASE_URL (the rig's own
-// skip), except on GitHub Actions, where its Bazel target's own Postgres service sets it and a skip
-// would hide that it stopped (newBrokerRig).
-//
-// It is the only file of this package that imports anything under github.com/sjawhar/envoy/...,
-// and only through the public facades, because Go's internal-package rule refuses this module an
-// import under github.com/sjawhar/envoy/internal/...: the client itself takes a RoundTripper and
-// imports none of it.
 package dispatch
 
 import (
@@ -27,16 +17,14 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// newBrokerRig is ciphertest.NewRig, failing rather than skipping on GitHub Actions when
-// BROKER_TEST_DATABASE_URL is unset: this package's Bazel test starts its own Postgres service
-// (services = ["postgres"]), which sets it, and a silent skip would let this test stop running
-// unnoticed.
 func newBrokerRig(t *testing.T) *ciphertest.Rig {
 	t.Helper()
-	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: this package's Bazel test starts its own Postgres service, which sets it")
+	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && (os.Getenv("TEST_SRCDIR") != "" || os.Getenv("GITHUB_ACTIONS") == "true") {
+		t.Fatal("BROKER_TEST_DATABASE_URL is unset; the target's PostgreSQL service sets it")
 	}
 	return ciphertest.NewRig(t)
 }
@@ -87,7 +75,7 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 	rig := newBrokerRig(t)
 	server := newRecordingDispatch(t)
 	const key, notice = "EXAMPLE-7", "Pull request checks are blocked."
-	target := server.URL + "/api/v1/issues/" + key + "/messages"
+	target := server.URL + "/api/v1/issues/" + key + "/comments"
 	wantBody := `{"body":"Pull request checks are blocked.","actor":{"kind":"session","id":"legion-daemon:EXAMPLE"}}`
 
 	tokenFile := filepath.Join(t.TempDir(), "token")
@@ -112,7 +100,7 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := New(server.URL, cipherclient.NewTokenTransport(client, http.DefaultTransport)).PostMessage(context.Background(), key, notice, ""); err != nil {
+	if err := New(server.URL, dispatchtest.Contract, cipherclient.NewTokenTransport(client, http.DefaultTransport)).PostComment(context.Background(), key, notice, ""); err != nil {
 		t.Fatalf("post the notice under the broker's token: %v", err)
 	}
 	brokered := server.last(t)
@@ -130,7 +118,7 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 	}
 
 	const fileToken = "dispatch-file-token"
-	if err := New(server.URL, BearerTransport(fileToken, http.DefaultTransport)).PostMessage(context.Background(), key, notice, ""); err != nil {
+	if err := New(server.URL, dispatchtest.Contract, BearerTransport(fileToken, http.DefaultTransport)).PostComment(context.Background(), key, notice, ""); err != nil {
 		t.Fatalf("post the notice under the file's bearer: %v", err)
 	}
 	bearer := server.last(t)
@@ -147,8 +135,6 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 	}
 }
 
-// proofClaims is a DPoP proof's claims, read without checking its signature: the broker's own
-// tests judge whether a proof verifies, and this one what it names.
 func proofClaims(t *testing.T, compact string) map[string]any {
 	t.Helper()
 	parts := strings.Split(compact, ".")

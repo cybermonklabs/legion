@@ -10,7 +10,6 @@ import (
 
 	"github.com/cedar-policy/cedar-go/types"
 	xast "github.com/cedar-policy/cedar-go/x/exp/ast"
-	"github.com/sjawhar/envoy/internal/cipher/ghreqtype"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
@@ -20,18 +19,13 @@ type bounds struct {
 	uncapped bool
 }
 
-type policyAnnotations struct {
-	bounds
-	permissions string
-}
-
 func CheckAnnotations(p Policy) error { _, err := annotations(p); return err }
 
-func annotations(p Policy) (policyAnnotations, error) {
-	var result policyAnnotations
+func annotations(p Policy) (bounds, error) {
+	var result bounds
 	var judgeText, grantText string
-	invalid := func(key, why string) (policyAnnotations, error) {
-		return policyAnnotations{}, fmt.Errorf("policy %q: @%s %s", p.id, key, why)
+	invalid := func(key, why string) (bounds, error) {
+		return bounds{}, fmt.Errorf("policy %q: @%s %s", p.id, key, why)
 	}
 	for _, a := range p.tree().Annotations {
 		value := string(a.Value)
@@ -55,15 +49,6 @@ func annotations(p Policy) (policyAnnotations, error) {
 			}
 			result.grant = dur
 			grantText = value
-		case "githubPermissions":
-			prev := ""
-			for entry := range strings.SplitSeq(value, ",") {
-				if entry <= prev || !ghreqtype.ValidPermission(entry) {
-					return invalid("githubPermissions", "must list known permission:access entries in strictly increasing order")
-				}
-				prev = entry
-			}
-			result.permissions = value
 		default:
 			return invalid(string(a.Key), "is not a Cipher annotation")
 		}
@@ -74,9 +59,6 @@ func annotations(p Policy) (policyAnnotations, error) {
 		}
 		if grantText != "" {
 			return invalid("maxGrant", "is only allowed on a permit")
-		}
-		if result.permissions != "" {
-			return invalid("githubPermissions", "is only allowed on a permit")
 		}
 		return result, nil
 	}
@@ -98,24 +80,27 @@ func annotations(p Policy) (policyAnnotations, error) {
 			continue
 		}
 		for cap := range caps(c.Body) {
-			if judge && !cap.noSession {
-				if cap.text != judgeText {
-					return invalid("judgeSeconds", "must match the bare lifetime cap")
-				}
-				foundJudge = true
-			} else {
+			if cap.noSession {
 				if cap.text != grantText {
-					return invalid("maxGrant", "must match the lifetime cap")
+					return invalid("maxGrant", "must match the non-session lifetime cap")
 				}
 				foundGrant = true
+				continue
 			}
+			if !judge {
+				return invalid("maxGrant", "requires a lifetime cap that excludes session grants")
+			}
+			if foundJudge || cap.text != judgeText {
+				return invalid("judgeSeconds", "requires exactly one bare lifetime cap matching the annotation")
+			}
+			foundJudge = true
 		}
 	}
 	if judge && !foundJudge {
 		return invalid("judgeSeconds", "requires a bare top-level lifetime cap")
 	}
 	if grantText != "" && !foundGrant {
-		return invalid("maxGrant", "requires a top-level lifetime cap")
+		return invalid("maxGrant", "requires a top-level lifetime cap that excludes session grants")
 	}
 	return result, nil
 }
@@ -176,4 +161,20 @@ func lifetimeCap(n xast.IsNode) string {
 	}
 	value, _ := literal[types.String](fn.Args[0])
 	return string(value)
+}
+
+func decisionCheck(n xast.IsNode) types.String {
+	eq, ok := n.(xast.NodeTypeEquals)
+	if !ok {
+		return ""
+	}
+	if attribute(eq.Left, "context", "decision") {
+		value, _ := literal[types.String](eq.Right)
+		return value
+	}
+	if attribute(eq.Right, "context", "decision") {
+		value, _ := literal[types.String](eq.Left)
+		return value
+	}
+	return ""
 }

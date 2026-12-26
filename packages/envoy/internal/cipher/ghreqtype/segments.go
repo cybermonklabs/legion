@@ -13,24 +13,32 @@ func Segments(rawPath string) ([]string, error) {
 		return nil, errPath
 	}
 	segments := strings.Split(rawPath[1:], "/")
+	var invalid bool
 	for i, raw := range segments {
 		segment, err := url.PathUnescape(raw)
-		if err != nil || strings.Contains(segment, `\`) || hasEscape(segment) {
-			return nil, errPath
+		if strings.Contains(segment, `\`) || hasEscape(segment) {
+			return nil, ErrNonCanonical
 		}
+		invalid = invalid || err != nil
 		for part := range strings.SplitSeq(segment, "/") {
 			// A server can strip path parameters before resolving dot segments.
 			before, _, _ := strings.Cut(part, ";")
 			if part == "" || before == "." || before == ".." {
-				return nil, errPath
+				invalid = true
 			}
 		}
 		segments[i] = segment
+	}
+	if invalid {
+		return nil, errPath
 	}
 	return segments, nil
 }
 
 var errPath = errors.New("invalid escaped GitHub request path")
+
+// ErrNonCanonical marks an encoded backslash or another layer of percent encoding.
+var ErrNonCanonical = errors.New("noncanonical escaped GitHub request path")
 
 func slashParameter(name string) (slash, tail bool) {
 	switch name {

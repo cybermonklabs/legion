@@ -439,7 +439,7 @@ func TestAKeptRoleRouteIsPublishedOnTheRolesKeptLaneUnderTheKeptMsgID(t *testing
 // registered through test-machine, the listener the claim is made through, as every
 // registration names the listener it came through.
 func (r *roleRig) claimUnder(role, holder string, entry session.SessionEntry) error {
-	if _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		return fmt.Errorf("claim %s for %s: %w", role, holder, err)
 	}
 	entry.MachineID = cmp.Or(entry.MachineID, "test-machine")
@@ -605,6 +605,44 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane(t *te
 	if len(kept) != 2 || kept[0].EventID != earlierKey || kept[1].EventID != laterKey {
 		t.Fatalf("role %s's kept lane holds %v, want %s before %s: the order the role's drain hands the issue's events to the holder in",
 			role, eventIDs(kept), earlierKey, laterKey)
+	}
+}
+
+func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindACallersCopyUnderItsKey(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const role, holder = "kept-behind-a-callers-copy", "ses_claimed_behind_a_callers_copy"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	recv := rig.receiver(t, holder)
+	kept := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	keptKey := fmt.Sprintf("dispatch-%d", kept.ID)
+	caller := contracts.Envelope{
+		EventID: "caller-copy-under-" + keptKey, Topic: contracts.RoleTopicPrefix + role, Source: "agent",
+		DedupeKey: keptKey, IssuedAt: fixtureTime.UnixMilli(), PayloadSummary: "a caller's publish under Dispatch's key",
+	}
+	if _, err := rig.client.PublishStoredAckKeptFor(testwait.Context(t), bus.KeptRoleSubject(role), caller,
+		bus.KeptMsgID(bus.MsgIDKey(caller).String(), role), bus.Keep{}); err != nil {
+		t.Fatalf("keep the caller's copy under %s on role %s's lane: %v", keptKey, role, err)
+	}
+	claimed := make(chan error, 1)
+	publisher := claimedUnderTheKeep(rig.client, func() {
+		claimed <- rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true})
+	})
+	holding(t, rig.publisherOn(publisher)).scan(context.Background(), unfenced{})
+
+	if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
+		t.Fatalf("the claim made under the keep: %v", err)
+	}
+	if publishedAt(t, rig.database, kept.ID) == nil {
+		attempts, failure, _ := eventState(t, rig.database, kept.ID)
+		t.Fatalf("the kept event was not published: attempt_count %d, publish_error %v", attempts, failure)
+	}
+	if taken := recv.receivedNow(t, rig.client); len(taken) != 0 {
+		t.Fatalf("the holder was handed %v, want nothing: the caller's copy under %s leads the lane, and only the role's drain hands either over", eventIDs(taken), keptKey)
+	}
+	copies := keptCopies(t, rig.client, role)
+	if len(copies) != 2 || copies[0].EventID != caller.EventID || copies[1].EventID != keptKey {
+		t.Fatalf("role %s's kept lane holds %v, want the caller's copy before Dispatch's %s", role, eventIDs(copies), keptKey)
 	}
 }
 

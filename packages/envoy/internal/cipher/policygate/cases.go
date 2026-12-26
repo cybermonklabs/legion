@@ -29,6 +29,11 @@ func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *R
 			names = append(names, address)
 		}
 	}
+	for name, owner := range in.Owners {
+		if group, ok := record.GroupOf(policy.CanonicalConversionOwner(owner)); ok && policy.ActsAsGitHubApp(in.Sources[name].Type()) {
+			names = append(names, group)
+		}
+	}
 	if in.PersonGroup != "" {
 		names = append(names, in.PersonGroup)
 	}
@@ -59,6 +64,44 @@ func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *R
 // These are entity literals the converter can write to principal positions, including inside a set.
 // Reading JSON strings here keeps the census independent of whether Cedar admits that principal.
 var principalLiteral = regexp.MustCompile(`\b(Person|Service|Workload)::("(?:[^"\\]|\\.)*")`)
+
+type policyPrincipal struct {
+	kind, name string
+}
+
+func (p policyPrincipal) requester() policy.Requester {
+	switch p.kind {
+	case "Person":
+		return policy.Requester{Holder: "person:" + p.name, Operator: p.name, Person: true}
+	case "Service":
+		return policy.Requester{Holder: "policy-gate:service:" + p.name, Service: p.name}
+	default:
+		return policy.Requester{Holder: p.name}
+	}
+}
+
+func policyPrincipals(rows policyrev.Rows) []policyPrincipal {
+	var names []policyPrincipal
+	seen := map[policyPrincipal]bool{}
+	for _, row := range rows.Policies {
+		for _, matches := range principalLiteral.FindAllStringSubmatch(row.Text, -1) {
+			uid, err := strconv.Unquote(matches[2])
+			if err != nil || uid == "" {
+				continue
+			}
+			kind := matches[1]
+			if kind == "Person" {
+				uid = record.CanonicalLogin(uid)
+			}
+			p := policyPrincipal{kind: kind, name: uid}
+			if !seen[p] {
+				seen[p] = true
+				names = append(names, p)
+			}
+		}
+	}
+	return names
+}
 
 func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report *Report) []policy.Requester {
 	people, services, workloads := map[string]bool{}, map[string]bool{}, map[string]bool{}
@@ -98,6 +141,15 @@ func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report 
 			add("Service", name)
 		}
 	}
+	for name, owner := range in.Owners {
+		owner = policy.CanonicalConversionOwner(owner)
+		if policy.ValidPersonOwner(owner) && policy.ActsAsGitHubApp(in.Sources[name].Type()) {
+			add("Person", owner)
+		}
+	}
+	for _, name := range in.RegisteredServices {
+		add("Service", name)
+	}
 	for _, name := range in.Legacy.FieldRequesters {
 		addLegacy(name)
 	}
@@ -116,12 +168,8 @@ func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report 
 			add("Workload", name)
 		}
 	}
-	for _, row := range rows.Policies {
-		for _, matches := range principalLiteral.FindAllStringSubmatch(row.Text, -1) {
-			if uid, err := strconv.Unquote(matches[2]); err == nil {
-				add(matches[1], uid)
-			}
-		}
+	for _, p := range policyPrincipals(rows) {
+		add(p.kind, p.name)
 	}
 	keys := make(map[string]bool)
 	for _, row := range rows.Credentials {
@@ -149,7 +197,12 @@ func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report 
 		return p, true
 	}
 	appendKnown := func(p policy.Requester) {
-		b, err := json.Marshal(p)
+		key := p
+		if key.Person && key.Operator != "" {
+			// Cedar identifies a person by email, but a workload by its holder.
+			key.Holder = ""
+		}
+		b, err := json.Marshal(key)
 		if err != nil {
 			panic(err) // All requester fields are strings, booleans, or collections of those.
 		}
@@ -168,15 +221,15 @@ func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report 
 		appendResolved(p)
 	}
 	for _, email := range slices.Sorted(maps.Keys(people)) {
-		appendResolved(policy.Requester{Holder: "person:" + email, Operator: email, Person: true})
+		appendResolved(policyPrincipal{"Person", email}.requester())
 		// This session differs from the person's own login only in its Cedar entity kind.
 		appendResolved(policy.Requester{Holder: "policy-gate:session:" + email, Operator: email})
 	}
 	for _, name := range slices.Sorted(maps.Keys(services)) {
-		appendResolved(policy.Requester{Holder: "policy-gate:service:" + name, Service: name})
+		appendResolved(policyPrincipal{"Service", name}.requester())
 	}
 	for _, name := range slices.Sorted(maps.Keys(workloads)) {
-		appendResolved(policy.Requester{Holder: name})
+		appendResolved(policyPrincipal{"Workload", name}.requester())
 	}
 	report.Sources["named_people"] = Count(len(people))
 	report.Sources["named_services"] = Count(len(services))

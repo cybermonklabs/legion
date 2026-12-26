@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,48 +21,22 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
 	"github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/ghselect"
+	"github.com/sjawhar/envoy/internal/cipher/ghrequest"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
+	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/policygate"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"golang.org/x/oauth2"
 )
 
 const gateFixtureAccount = "google:dispatch@fixture-project.iam.gserviceaccount.com"
-
-func TestPolicyGateUsage(t *testing.T) {
-	t.Parallel()
-	binary := buildBroker(t)
-	for _, args := range [][]string{{"policy"}, {"policy", "gate", "other"}, {"policy", "gate", "github-apps", "--bad"}, {"policy", "gate", "github-apps", "--persons", "records"}, {"policy", "gate", "github-apps", "extra"}} {
-		if code, out, errs := runBinary(t, binary, nil, args...); code != 2 || !strings.Contains(errs, "policy gate github-apps") || out != "" {
-			t.Errorf("%v = %d, stdout %q, stderr %q", args, code, out, errs)
-		}
-	}
-	if code, out, errs := runBinary(t, binary, nil, "policy", "gate", "github-apps", "--help"); code != 0 || !strings.Contains(errs, "--controls") {
-		t.Errorf("gate help = %d, stdout %q, stderr %q", code, out, errs)
-	}
-}
-
-func TestPolicyGateRequiresAnExplicitPersonsSetting(t *testing.T) {
-	t.Parallel()
-	for _, mode := range []string{"", "directory"} {
-		var out, stderr bytes.Buffer
-		env := map[string]string{
-			"BROKER_DATABASE_URL": "postgres://example", "BROKER_SECRETS_PREFIX": "example/",
-			"BROKER_SECRETS_STORE": "memory", "BROKER_POLICY_GATE_PERSONS": mode,
-			"BROKER_MEMORY_SECRETS_FILE": "/not-mounted/fixture.json",
-		}
-		code := runPolicyGate(t.Context(), []string{"gate", "github-apps"}, &out, &stderr, func(key string) string { return env[key] }, gateDependencies{})
-		if code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), "BROKER_POLICY_GATE_PERSONS") {
-			t.Errorf("persons %q: exit %d, stdout %q, stderr %q; want settings refusal", mode, code, out.String(), stderr.String())
-		}
-	}
-}
 
 func TestPolicyGateReaderMintsOnlyTheGroupMembershipScope(t *testing.T) {
 	t.Parallel()
@@ -101,6 +78,7 @@ func policyGateFixture(t *testing.T) gateFixture {
 			"BROKER_DATABASE_URL": dbURL, "BROKER_SECRETS_STORE": "memory", "BROKER_SECRETS_PREFIX": policytest.Prefix,
 			"BROKER_MEMORY_SECRETS_FILE": filepath.Join(dir, "secrets.json"),
 			"BROKER_PROFILES_FILE":       filepath.Join(dir, "profiles.json"), "BROKER_POLICY_GATE_PERSONS": "records",
+			"BROKER_POLICY_GATE_OWNERS":      filepath.Join(dir, "owners.json"),
 			"BROKER_GITHUB_APP_OPERATIONS":   "dispatch=WIDGETS_APP:123456",
 			"BROKER_API_ACCOUNTS":            "dispatch=" + gateFixtureAccount,
 			"BROKER_GITHUB_APP_REPOSITORIES": gateFixtureAccount + "=acme/widgets",
@@ -108,6 +86,7 @@ func policyGateFixture(t *testing.T) gateFixture {
 		deps: gateDependencies{termination: filepath.Join(dir, "termination")},
 	}
 	f.secrets(t, secret)
+	f.owners(t, `{"WIDGETS_APP":"ada@example.com"}`)
 	f.profiles(t, 1)
 	return f
 }
@@ -121,6 +100,13 @@ func (f gateFixture) secrets(t *testing.T, entries ...memory.Secret) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(f.env["BROKER_MEMORY_SECRETS_FILE"], data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f gateFixture) owners(t *testing.T, data string) {
+	t.Helper()
+	if err := os.WriteFile(f.env["BROKER_POLICY_GATE_OWNERS"], []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -158,13 +144,26 @@ func TestPolicyGateEquivalentControlsAndCanonicalReport(t *testing.T) {
 		t.Fatalf("termination log = %q, %v; want %q", termination, err, line)
 	}
 	full, err := os.ReadFile(report)
-	var receipt struct{ Controls []struct{ Caught bool } }
-	if err != nil || json.Unmarshal(full, &receipt) != nil || len(receipt.Controls) != 5 {
-		t.Fatalf("report = %s, %v; want all five controls", full, err)
+	var receipt policygate.Report
+	if err != nil || json.Unmarshal(full, &receipt) != nil || len(receipt.Controls) != 11 {
+		t.Fatalf("report = %s, %v; want all eleven controls", full, err)
+	}
+	if !strings.Contains(line, `"not_compared":0`) {
+		t.Fatalf("summary did not count zero skipped comparisons: %s", line)
+	}
+	for _, want := range []string{"WIDGETS_APP: missing from the owner table", "WIDGETS_APP: shared is not an owner"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("owner control did not name %q in the summary: %s", want, line)
+		}
 	}
 	for i, c := range receipt.Controls {
 		if !c.Caught {
 			t.Errorf("control %d was not caught", i)
+		}
+		if c.Name == "widen-repository" && (c.Fixture || !slices.ContainsFunc(c.Differences, func(d policygate.Difference) bool {
+			return d.Case.Operation != "" && d.Case.Credential == "WIDGETS_APP"
+		})) {
+			t.Errorf("fault did not widen the live App-operation binding: %+v", c)
 		}
 	}
 }
@@ -185,14 +184,14 @@ func TestPolicyGateBinaryEvaluatesFixture(t *testing.T) {
 	if code != 0 || json.Unmarshal([]byte(out), &summary) != nil || summary.Differences != 0 {
 		t.Fatalf("binary did not report equivalence: exit %d, stdout %s, stderr %s", code, out, errs)
 	}
-	for _, source := range []string{"GitHub transport cases", "App operation cases", "by-name cases", "reach cases", "authority cases"} {
+	for _, source := range []string{"requests", "app-operations", "decisions", "by-name cases", "authority cases"} {
 		if summary.Sources[source] == 0 {
 			t.Errorf("binary compared no %s: %s", source, out)
 		}
 	}
 }
 
-func TestPolicyGateRejectsEveryUnownedApp(t *testing.T) {
+func TestPolicyGateRejectsMissingAndInvalidOwnersBeforeReadingValues(t *testing.T) {
 	t.Parallel()
 	f := policyGateFixture(t)
 	f.env["BROKER_SERVICES"] = "legion-daemon=system:serviceaccount:fixture:daemon"
@@ -200,11 +199,26 @@ func TestPolicyGateRejectsEveryUnownedApp(t *testing.T) {
 		t.Error("conversion ran despite refused owners")
 		return policyrev.PolicyChange{}, nil
 	}
-	person := policytest.TypeSecret("OWNED_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
-	shared := policytest.TypeSecret("SHARED_APP", "shared", policy.TierAgent, policy.TypeGitHubApp, "")
-	service := policytest.TypeSecret("SERVICE_APP", "legion-daemon", policy.TierAgent, policy.TypeGitHubApp, "")
-	empty := policytest.TypeSecret("EMPTY_APP", "", policy.TierAgent, policy.TypeGitHubApp, "")
-	f.secrets(t, person, shared, service, empty)
+	app := func(name string) memory.Secret {
+		return policytest.TypeSecret(name, "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, "not an App value")
+	}
+	refused := app("REFUSED_APP")
+	delete(refused.Tags, policy.TagOwner)
+	changed := app("CHANGED_APP")
+	changed.Tags[policy.TagOwner] = "group:reviewers@example.com"
+	badGroup := app("BAD_GROUP_APP")
+	badGroup.Tags[policy.TagOwner] = " Group:Eng@Example.com "
+	f.secrets(t, app("WIDGETS_APP"), app("MISSING_APP"), refused, app("SHARED_APP"),
+		app("SERVICE_APP"), app("EMPTY_APP"), app("ME_APP"), changed, badGroup)
+	f.owners(t, `{
+		"BAD_GROUP_APP":"Group:ENG@example.com",
+		"WIDGETS_APP":"ada@example.com",
+		"SHARED_APP":"shared",
+		"SERVICE_APP":"legion-daemon",
+		"EMPTY_APP":"",
+		"ME_APP":"me",
+		"CHANGED_APP":"ada@example.com"
+	}`)
 	out := f.run(t, 3)
 	var summary struct {
 		Unknown []string `json:"unknown"`
@@ -217,8 +231,263 @@ func TestPolicyGateRejectsEveryUnownedApp(t *testing.T) {
 		name, _, _ := strings.Cut(problem, ":")
 		names = append(names, name)
 	}
-	if !slices.Equal(names, []string{"EMPTY_APP", "SERVICE_APP", "SHARED_APP"}) {
+	if !slices.Equal(names, []string{"BAD_GROUP_APP", "CHANGED_APP", "EMPTY_APP", "ME_APP", "MISSING_APP", "REFUSED_APP", "SERVICE_APP", "SHARED_APP"}) {
 		t.Fatalf("reported owner problems = %v", summary.Unknown)
+	}
+	if !strings.Contains(summary.Unknown[0], "Group:ENG@example.com") {
+		t.Fatalf("refusal omitted the invalid owner: %v", summary.Unknown)
+	}
+	if !slices.ContainsFunc(summary.Unknown, func(problem string) bool {
+		return strings.HasPrefix(problem, "CHANGED_APP: owner-table-differs")
+	}) {
+		t.Fatalf("changing the legacy group owner to a person did not report owner-table-differs: %v", summary.Unknown)
+	}
+}
+
+func TestPolicyGateKeepsLegacyUnservedAppRefused(t *testing.T) {
+	t.Parallel()
+	f := policyGateFixture(t)
+	widgets := policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+	refused := policytest.TypeSecret("REFUSED_APP", "", policy.TierAgent, policy.TypeGitHubApp, "not an App value")
+	delete(refused.Tags, policy.TagOwner)
+	noProfile := policytest.TypeSecret("NO_PROFILE_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, "not an App value")
+	f.secrets(t, widgets, refused, noProfile)
+	f.owners(t, `{"WIDGETS_APP":" Ada@Example.com ","REFUSED_APP":"group:reviewers@example.com","NO_PROFILE_APP":"ada@example.com"}`)
+	full := filepath.Join(t.TempDir(), "report.json")
+	f.run(t, 0, "--report", full)
+	data, err := os.ReadFile(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type refusal struct {
+		Credential string `json:"credential"`
+		Before     string `json:"before"`
+		After      string `json:"after"`
+	}
+	type owner struct {
+		Owner  string `json:"owner"`
+		Source string `json:"source"`
+	}
+	var report struct {
+		Owners   map[string]owner `json:"owners"`
+		Sources  map[string]int   `json:"sources"`
+		Unserved []refusal        `json:"unserved"`
+	}
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	wantOwners := map[string]owner{
+		"WIDGETS_APP":    {Owner: "ada@example.com", Source: "tag"},
+		"REFUSED_APP":    {Owner: "group:reviewers@example.com", Source: "table"},
+		"NO_PROFILE_APP": {Owner: "ada@example.com", Source: "tag"},
+	}
+	if !maps.Equal(report.Owners, wantOwners) {
+		t.Fatalf("owner report = %+v, want %+v", report.Owners, wantOwners)
+	}
+	want := []refusal{
+		{Credential: "NO_PROFILE_APP", Before: policy.ReasonGitHubAppByName, After: policy.ReasonGitHubAppByName},
+		{Credential: "REFUSED_APP", Before: "owner-tag-missing", After: "owner-tag-missing"},
+	}
+	if !slices.Equal(report.Unserved, want) {
+		t.Fatalf("unserved report = %+v, want %+v", report.Unserved, want)
+	}
+	if got := report.Sources["credentials"]; got != 3 {
+		t.Errorf("converted %d credentials, want the served App and both refused Apps", got)
+	}
+}
+
+func TestPolicyGateReportsIncompleteAppValuesAsUnknown(t *testing.T) {
+	t.Parallel()
+	const malformed = "fixture-not-an-app-value"
+	for _, tc := range []struct {
+		reason, value string
+	}{
+		{"pending-value", ""},
+		{"value-malformed", malformed},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			f := policyGateFixture(t)
+			app := policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, tc.value)
+			if tc.value == "" {
+				created := time.Now()
+				app.CreatedAt = &created
+				app.Tags[secretstore.CreateLabel] = "0123456789abcdef0123456789abcdef"
+			}
+			f.secrets(t, app)
+			f.deps.convert = func(in cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+				if in.AppIDs["WIDGETS_APP"] != "" || in.Unserved["WIDGETS_APP"] != tc.reason {
+					t.Error("conversion did not receive the refusal in place of the App ID")
+				}
+				change, err := cedarconvert.Convert(in)
+				if err == nil && (len(change.Put.Credentials) != 1 || change.Put.Credentials[0].Attributes.AppID != "" || len(change.Put.Profiles) != 0) {
+					t.Errorf("incomplete value was not kept as a credential with no App ID or use profile: %+v", change.Put)
+				}
+				return change, err
+			}
+			for _, code := range []int{0, 3} {
+				if code == 3 {
+					f.record(t)
+				}
+				out := f.run(t, code)
+				if strings.Contains(out, malformed) {
+					t.Fatal("gate exposed the malformed value")
+				}
+				dec := json.NewDecoder(strings.NewReader(out))
+				if err := dec.Decode(new(json.RawMessage)); err != nil {
+					t.Fatal(err)
+				}
+				var report policygate.Report
+				if err := dec.Decode(&report); err != nil {
+					t.Fatal(err)
+				}
+				if want := "GitHub App WIDGETS_APP: " + tc.reason; !slices.Contains(report.Unknown, want) ||
+					len(report.Unserved) != 0 || len(report.NotCompared) != 0 || report.AllowUnknown != (code == 0) {
+					t.Fatalf("want %q only as unknown with allow_unknown=%t: %s", want, code == 0, out)
+				}
+			}
+		})
+	}
+}
+
+func TestGateNotComparedKeepsAppID(t *testing.T) {
+	t.Parallel()
+	f := policyGateFixture(t)
+	value := policytest.TypeValue(policy.TypeGitHubAppKMS)
+	f.secrets(t,
+		policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubAppKMS, value),
+		policytest.TypeSecret("ANOTHER_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubAppKMS, value))
+	f.owners(t, `{"WIDGETS_APP":"ada@example.com","ANOTHER_APP":"ada@example.com"}`)
+	profiles := `{"generation":1,"profiles":[
+		{"name":"WIDGETS_APP","github":{"accounts":["acme"],"repositories":["acme/widgets"],"permissions":{"metadata":"read","pull_requests":"read"}}},
+		{"name":"ANOTHER_APP","github":{"accounts":["acme"],"repositories":["acme/tools"],"permissions":{"metadata":"read"}}}]}`
+	if err := os.WriteFile(f.env["BROKER_PROFILES_FILE"], []byte(profiles), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kms := kmssigntest.Start(t)
+	kms.AddVersion(policytest.FixtureKMSKeyVersion, key)
+	f.deps.newKMS = func() *secrets.KMS { return &secrets.KMS{Signers: kms.Client()} }
+	f.deps.convert = func(in cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+		if len(in.Unserved) != 0 || in.AppIDs["WIDGETS_APP"] != "123456" || in.AppIDs["ANOTHER_APP"] != "123456" {
+			t.Error("conversion must receive both validated App IDs and no unserved App")
+		}
+		// ANOTHER_APP has no binding in any case. Dropping its ID must fail conversion.
+		withoutID := in
+		withoutID.AppIDs = maps.Clone(in.AppIDs)
+		delete(withoutID.AppIDs, "ANOTHER_APP")
+		if _, err := cedarconvert.Convert(withoutID); err == nil || !strings.Contains(err.Error(), "ANOTHER_APP: missing validated GitHub App ID") {
+			t.Errorf("conversion without the binding-refused App ID: %v", err)
+		}
+		return cedarconvert.Convert(in)
+	}
+	type refusal struct {
+		Credential string `json:"credential"`
+		Reason     string `json:"reason"`
+	}
+	for _, tc := range []struct {
+		name, binding, answered, reason string
+	}{
+		{name: "no binding", answered: "123456", reason: "value-not-bound"},
+		{name: "matching binding", binding: "WIDGETS_APP=" + policytest.FixtureKMSKeyVersion, answered: "123456"},
+		{name: "binding for another App", binding: "WIDGETS_APP=" + policytest.FixtureKMSKeyVersion, answered: "654321", reason: "stored-value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			github := &bootGitHub{appID: tc.answered, calls: map[string]int{}}
+			f.env["BROKER_AIRLOCK_TEST_GITHUB_API_BASE"] = github.serve(t).URL
+			f.env["BROKER_KMS_APP_SECRETS"] = tc.binding
+			want := []refusal{{"ANOTHER_APP", "value-not-bound"}}
+			if tc.reason != "" {
+				want = append(want, refusal{"WIDGETS_APP", tc.reason})
+			}
+			// A credential no gate could compare is unavailable evidence, not an expected refusal.
+			out := f.run(t, 3)
+			dec := json.NewDecoder(strings.NewReader(out))
+			var summary struct {
+				NotCompared int `json:"not_compared"`
+			}
+			var report struct {
+				Sources     map[string]int `json:"sources"`
+				NotCompared []refusal      `json:"not_compared"`
+				Unknown     []string       `json:"unknown"`
+				Differences []json.RawMessage
+				Unserved    []json.RawMessage
+			}
+			if err := dec.Decode(&summary); err != nil {
+				t.Fatalf("decode summary: %v", err)
+			}
+			if err := dec.Decode(&report); err != nil {
+				t.Fatalf("decode report: %v", err)
+			}
+			if summary.NotCompared != len(want) || !slices.Equal(report.NotCompared, want) {
+				t.Fatalf("summary count %d, not_compared %+v; want %d and %+v", summary.NotCompared, report.NotCompared, len(want), want)
+			}
+			for _, refused := range want {
+				if !slices.ContainsFunc(report.Unknown, func(u string) bool {
+					return strings.Contains(u, refused.Credential) && strings.Contains(u, refused.Reason)
+				}) {
+					t.Errorf("Unknown names neither %s nor %q: %v", refused.Credential, refused.Reason, report.Unknown)
+				}
+			}
+			if len(report.Differences) != 0 || len(report.Unserved) != 0 || report.Sources["credentials"] != 2 || report.Sources["profiles"] < 2 {
+				t.Fatalf("gate did not keep both Apps in the conversion without changing the verdict: %s", out)
+			}
+			if compared := report.Sources["requests"] > 0; compared != (tc.reason == "") {
+				t.Errorf("requests compared = %t, want %t", compared, tc.reason == "")
+			}
+		})
+	}
+}
+
+func TestPolicyGateComparesJudgeCapOnlyWhenServingJudgeIsEnabled(t *testing.T) {
+	t.Parallel()
+	f := policyGateFixture(t)
+	app := policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+	app.Tags[policy.TagJudge] = "600"
+	app.Tags[policy.TagMaxGrant] = "1800s"
+	f.secrets(t, app)
+	f.deps.convert = func(in cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+		change, err := cedarconvert.Convert(in)
+		if err != nil {
+			return change, err
+		}
+		for i, row := range change.Put.Policies {
+			if strings.Contains(row.ID, "/use/") && strings.Contains(row.Text, `@judgeSeconds("600")`) {
+				change.Put.Policies[i].Text = strings.ReplaceAll(row.Text, `"600`, `"900`)
+				return change, nil
+			}
+		}
+		t.Fatal("missing by-name judge permit in fixture")
+		return change, nil
+	}
+	checkJudgeSummary := func(out string, want int) *json.Decoder {
+		t.Helper()
+		dec := json.NewDecoder(strings.NewReader(out))
+		var summary struct {
+			Sources map[string]int `json:"sources"`
+		}
+		if err := dec.Decode(&summary); err != nil {
+			t.Fatal(err)
+		}
+		if got, found := summary.Sources["judge_enabled"]; !found || got != want {
+			t.Fatalf("judge_enabled = %d (present %t), want %d", got, found, want)
+		}
+		return dec
+	}
+	checkJudgeSummary(f.run(t, 0), 0)
+	f.env["BROKER_JUDGE_MODEL_URL"] = "https://model.example"
+	summaryAndReport := checkJudgeSummary(f.run(t, 1), 1)
+	var report policygate.Report
+	if err := summaryAndReport.Decode(&report); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(report.Differences, func(d policygate.Difference) bool {
+		return d.Case.Profile == "WIDGETS_APP" && d.Case.Variant == "601s" &&
+			d.Before == "lifetime bound 600s" && d.After == "judge by ada@example.com for 601s"
+	}) {
+		t.Fatalf("judge cap change produced no 601s mismatch: %+v", report.Differences)
 	}
 }
 
@@ -298,12 +567,19 @@ func TestPolicyGateGroupPersonsAndConvertedGroup(t *testing.T) {
 
 func (f gateFixture) record(t *testing.T) {
 	t.Helper()
+	f.recordEnrollment(t)
+	if _, err := f.db.Pool.Exec(t.Context(), `insert into audit (kind, enrollment_id, request_id, actor, detail) values ('request.created', '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000003', 'session:fixture', '{"person":"recorded@example.com","service":"fixture-worker"}')`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f gateFixture) recordEnrollment(t *testing.T) {
+	t.Helper()
 	for _, stmt := range []string{
 		`insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at) values ('00000000-0000-0000-0000-000000000001', 'recorded@example.com', 'fixture', 'fixture', '{}', now() + interval '1 day')`,
 		`insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at) values ('00000000-0000-0000-0000-000000000002', 'session', 'fixture', 'recorded@example.com', 'fixture', '00000000-0000-0000-0000-000000000001', now() + interval '1 hour')`,
 		`insert into requests (id, enrollment_id, reason, state, rules_version, lifetime_seconds) values ('00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000002', 'fixture', 'granted', 'fixture', 60)`,
 		`insert into request_secrets (request_id, name, decision, source) values ('00000000-0000-0000-0000-000000000003', 'WIDGETS_APP', 'automatic', 'fixture')`,
-		`insert into audit (kind, enrollment_id, request_id, actor, detail) values ('request.created', '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000003', 'session:fixture', '{"person":"recorded@example.com","service":"fixture-worker"}')`,
 	} {
 		if _, err := f.db.Pool.Exec(t.Context(), stmt); err != nil {
 			t.Fatal(err)
@@ -332,6 +608,60 @@ func TestPolicyGatePersonsRecords(t *testing.T) {
 	}
 	f.env["BROKER_DIRECTORY_ACCOUNT"] = "directory@fixture-project.iam.gserviceaccount.com"
 	f.run(t, 2)
+}
+
+func TestPolicyGateReplaysRecordedVMServiceAndEnumeratesRegisteredServices(t *testing.T) {
+	t.Parallel()
+	f := policyGateFixture(t)
+	f.recordEnrollment(t)
+	const account = "runner@fixture-project.iam.gserviceaccount.com"
+	const subject = account + "@fixture-project/zone/1234#fixture-key"
+	const holder = "machine:vm-runner/" + subject
+	f.env["BROKER_VM_SERVICES"] = "vm-runner=" + account
+	f.env["BROKER_SERVICES"] = "pod-runner=system:serviceaccount:fixture:runner"
+	for _, stmt := range []string{
+		`update launcher_credentials set operator=null, subject='` + subject + `', service='vm-runner'`,
+		`update enrollments set operator=null, subject='` + subject + `', owner='` + holder + `', projects=array['PRIV']`,
+		`insert into withheld_secrets (enrollment_id, name) select id, 'WIDGETS_APP' from enrollments`,
+	} {
+		if _, err := f.db.Pool.Exec(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(wantService string) {
+		t.Helper()
+		cfg, err := config.LoadGateInputs(func(key string) string { return f.env[key] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		evidence, err := readGateEvidence(t.Context(), f.db, cfg)
+		if err != nil || len(evidence.principals) != 1 {
+			t.Fatalf("recorded evidence = %+v (%v); want one recorded enrollment", evidence, err)
+		}
+		p := evidence.principals[0]
+		if p.Holder != holder || p.Service != wantService || p.Person ||
+			!slices.Equal(p.Named, []string{"PRIV"}) || !slices.Equal(p.Withheld, []string{"WIDGETS_APP"}) {
+			t.Fatalf("recorded principal = %+v; want holder %s, service %q, named and withheld facts", p, holder, wantService)
+		}
+	}
+	read("vm-runner")
+	if out := f.run(t, 0); !strings.Contains(out, `"named_services":2`) {
+		t.Fatalf("registered settings services missing from census: %s", out)
+	}
+	for _, subject := range []string{
+		"removed@fixture-project.iam.gserviceaccount.com#fixture-key",
+		"signin:ada@example.com|" + account + "#fixture-key",
+	} {
+		if _, err := f.db.Pool.Exec(t.Context(), `update enrollments set subject=$1`, subject); err != nil {
+			t.Fatal(err)
+		}
+		read("")
+	}
+	if _, err := f.db.Pool.Exec(t.Context(), `update enrollments set subject=$1`, subject); err != nil {
+		t.Fatal(err)
+	}
+	f.env["BROKER_VM_SERVICES"] = "other-vm=" + account
+	read("")
 }
 
 func TestPolicyGateRecordsOutsidersCoverProjects(t *testing.T) {
@@ -429,82 +759,41 @@ func TestPolicyGateStartsWithoutNATSFiles(t *testing.T) {
 
 func TestPolicyGateRefusalNamesShortenedID(t *testing.T) {
 	t.Parallel()
-	sources, served, values := map[string]policy.Secret{}, map[string]policy.Secret{}, map[string]string{}
-	var want []string
-	for _, char := range []string{"A", "B"} {
-		name := strings.Repeat(char, 200)
-		source := policy.Secret{Name: name, Source: policy.TypeSource(policy.TypeGitHubApp, "fixture-"+char), Owner: "ada@example.com", Tier: policy.TierAgent, GitHubOwners: "acme"}
-		entry := source
-		entry.Profile = &policy.Profile{Name: name, Source: name, GitHub: &policy.GitHubBlock{Accounts: []string{"acme"}, Permissions: map[string]string{"pull_requests": "read"}}}
-		sources[name], served[name], values[name] = source, entry, policytest.TypeValue(policy.TypeGitHubApp)
-		id := "converted/" + name + "/select/" + name + "/1"
-		want = append(want, fmt.Sprintf("%s:%x", id[:190], sha256.Sum256([]byte(id))))
-	}
-	change, err := cedarconvert.Convert(cedarconvert.Inputs{Set: policy.NewSet(served), Sources: sources, Values: values})
+	name := strings.Repeat("A", 200)
+	caller := strings.Repeat("caller", 12)
+	source := policy.Secret{Name: name, Source: policy.TypeSource(policy.TypeGitHubApp, "fixture"), Owner: "ada@example.com", Tier: policy.TierAgent, GitHubOwners: "acme"}
+	entry := source
+	entry.Profile = &policy.Profile{Name: name, Source: name, GitHub: &policy.GitHubBlock{Accounts: []string{"acme"}, Permissions: map[string]string{"pull_requests": "read"}}}
+	change, err := cedarconvert.Convert(cedarconvert.Inputs{
+		Set: policy.NewSet(map[string]policy.Secret{name: entry}), Sources: map[string]policy.Secret{name: source},
+		AppIDs: map[string]string{name: "123456"}, Owners: map[string]string{name: "ada@example.com"},
+		Legacy:      config.LegacyGitHubInputs{AppOperations: map[string]config.AppOperationBinding{caller: {Source: name, AppID: "123456"}}},
+		APIAccounts: map[string][]string{caller: {gateFixtureAccount}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	fullID := "converted/" + name + "/app-operation/" + caller + "/1"
+	shortID := fmt.Sprintf("%s:%x", fullID[:190], sha256.Sum256([]byte(fullID)))
+	i := slices.IndexFunc(change.Put.Policies, func(row policyrev.PolicyRow) bool { return row.ID == shortID })
+	if i < 0 {
+		t.Fatalf("converted binding permit did not get its shortened id %s", shortID)
+	}
+	row := &change.Put.Policies[i]
+	row.Effect = "forbid"
+	row.Text = "forbid" + strings.TrimPrefix(row.Text, "permit")
 	snapshot, err := cedarpolicy.NewSnapshot(1, change.Put)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ans := ghselect.Decide(snapshot, policy.Requester{Operator: "ada@example.com", Person: true}, nil, ghselect.Request{Resolved: true, Repositories: []string{"acme/widgets"}, Host: "api.github.com", Method: "GET", Path: "/repos/acme/widgets/pulls"})
-	if ans.Refusal == nil || ans.Refusal.Reason != "several" {
-		t.Fatalf("selection = %+v; want a refusal for two Apps", ans)
+	ans := ghrequest.DecideAppOperation(snapshot, policy.Requester{Holder: gateFixtureAccount}, nil, name+".app-operations."+caller, "getRepositoryInstallation", "acme/widgets")
+	if ans.Refusal == nil || ans.Refusal.Reason != "forbid" {
+		t.Fatalf("binding decision = %+v; want refusal for its deciding forbid", ans)
 	}
 	res := httptest.NewRecorder()
-	ans.Refusal.WriteHTTP(res, "GITHUB_APP_NOT_SELECTED")
+	ans.Refusal.WriteHTTP(res, "APP_REPOSITORY_NOT_PERMITTED")
 	var body struct{ Policies []string }
-	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || res.Code != http.StatusForbidden || !slices.Equal(body.Policies, want) {
-		t.Fatalf("refusal = %d %s, %v; want %v", res.Code, res.Body, err, want)
-	}
-}
-
-func TestPolicyGateRepositorySamplingUsesMetadataAndRevokes(t *testing.T) {
-	t.Parallel()
-	var listed, revoked atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method + " " + r.URL.Path {
-		case "GET /app/installations":
-			fmt.Fprint(w, `[{"id":42,"account":{"login":"Acme"},"permissions":{"metadata":"read","contents":"write"}}]`)
-		case "POST /app/installations/42/access_tokens":
-			var scope struct{ Permissions map[string]string }
-			if err := json.NewDecoder(r.Body).Decode(&scope); err != nil || len(scope.Permissions) != 1 || scope.Permissions["metadata"] != "read" {
-				t.Errorf("installation credential scope = %v (%v)", scope.Permissions, err)
-				http.Error(w, "unexpected token scope", http.StatusBadRequest)
-				return
-			}
-			w.WriteHeader(http.StatusCreated)
-			fmt.Fprintf(w, `{"token":"fixture-installation","permissions":{"metadata":"read"},"expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
-		case "GET /installation/repositories":
-			if r.Header.Get("Authorization") != "Bearer fixture-installation" || r.URL.Query().Get("per_page") != "2" {
-				t.Errorf("repository sample request = %s", r.URL)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			listed.Add(1)
-			fmt.Fprint(w, `{"repositories":[{"full_name":"Acme/Widgets"},{"full_name":"Acme/Tools"}]}`)
-		case "DELETE /installation/token":
-			if r.Header.Get("Authorization") == "Bearer fixture-installation" {
-				revoked.Add(1)
-			}
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			t.Errorf("unexpected GitHub route: %s %s", r.Method, r.URL)
-			w.WriteHeader(http.StatusBadRequest)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	source := policy.Secret{Name: "WIDGETS_APP", Source: policy.TypeSource(policy.TypeGitHubApp, "fixture")}
-	read := gateRepositoryReader(secrets.GitHubApp{Base: srv.URL, HTTP: srv.Client()}, map[string]policy.Secret{source.Name: source},
-		map[string]string{source.Name: policytest.TypeValue(policy.TypeGitHubApp)})
-	for range 2 {
-		got, err := read(t.Context(), source.Name, "acme")
-		if err != nil || !slices.Equal(got, []string{"acme/widgets", "acme/tools"}) {
-			t.Fatalf("repository sample = %v, %v", got, err)
-		}
-	}
-	if listed.Load() != 1 || revoked.Load() != 1 {
-		t.Fatalf("listing count %d, revocation count %d; want one of each", listed.Load(), revoked.Load())
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || res.Code != http.StatusForbidden || !slices.Equal(body.Policies, []string{shortID}) {
+		t.Fatalf("refusal = %d %s, %v; want %s", res.Code, res.Body, err, shortID)
 	}
 }

@@ -1,8 +1,3 @@
-// Command loadgen is the Dispatch load-test harness: it seeds a local stack through Dispatch's
-// API, runs one load step (sessions on NATS, an event generator, a request generator, dashboard
-// live sockets, samplers and profiles) and renders the tables of one or more steps. stack.sh,
-// run-step.sh and run-series.sh drive it; every endpoint and token comes from the stack's
-// stack.json (guard.go).
 package main
 
 import (
@@ -61,6 +56,9 @@ commands:
   codepaths        CODEPATHS.md and codepaths.json: a replay step's CPU and memory by code path beside the outage
   backlog          publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary
   restart-report   the backlog and duplicate report of one restart run (restart-step.sh)
+  route-cost       the server time of seven reads (four required, the comment list, two GET-IF) over
+                   a step's window, from its dispatch.log access lines: each one's count, 304 count,
+                   other non-2xx count and elapsed_ms p95; writes route-cost.json
   series-sessions  print the session count of the series step at a load factor
   open-docs-day    a production day's document-socket lines (Cloud Logging) and pod memory (Cloud
                    Monitoring) as series.json and peak.json, and with -dispatch-url the reading file
@@ -125,7 +123,7 @@ func main() {
 	case "loop-seed-export":
 		err = runLoopSeedExport(os.Args[2:])
 	case "plan-docs":
-		err = runPlanDocs(os.Args[2:])
+		err = runPlanDocs(os.Args[2:], os.Stdout)
 	case "tables":
 		err = runTables(os.Args[2:])
 	case "seed-finish":
@@ -156,6 +154,8 @@ func main() {
 		err = runBacklog(os.Args[2:])
 	case "restart-report":
 		err = runRestartReport(os.Args[2:])
+	case "route-cost":
+		err = runRouteCost(os.Args[2:])
 	case "series-sessions":
 		err = runSeriesSessions(os.Args[2:])
 	case "open-docs-day":
@@ -203,8 +203,6 @@ func main() {
 	}
 }
 
-// loadtestRoot is where the stack keeps all its state: $LOADTEST_ROOT, or
-// ${TMPDIR:-/tmp}/dispatch-loadtest as stack.sh defaults it.
 func loadtestRoot() string {
 	if root := os.Getenv("LOADTEST_ROOT"); root != "" {
 		return root
@@ -212,9 +210,6 @@ func loadtestRoot() string {
 	return filepath.Join(os.TempDir(), "dispatch-loadtest")
 }
 
-// seriesSessions is the session count of the series step at load factor f: piecewise linear
-// through the spec's three points (100 at 0.25x, 400 at 1x, 1,000 at 10x), 400·f up to 1x and
-// 400 + 600·(f−1)/9 above it.
 func seriesSessions(f float64) int {
 	if f <= 1 {
 		return int(math.Round(400 * f))

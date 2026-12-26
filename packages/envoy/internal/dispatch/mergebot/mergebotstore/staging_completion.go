@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// RecordStagingCompletion preserves the first database-time observation of the
-// selected attempt's completion. A stale push/run cannot stamp another attempt.
 func (s *Store) RecordStagingCompletion(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error) {
 	if run <= 0 {
 		return false, errors.New("completion observation needs a selected run")

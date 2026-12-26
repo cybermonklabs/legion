@@ -1,14 +1,12 @@
 package cedarconvert
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
@@ -18,6 +16,10 @@ const (
 	automaticDecision = `context.decision == "automatic"`
 	projectCondition  = `(resource.projectState == "none" || resource.projectState == "public" || (resource.projectState == "private" && principal.projects.contains(resource.project)))`
 )
+
+func isService(owner string) bool {
+	return owner != policy.OwnerShared && !policy.ValidPersonOwner(owner) && !policy.ValidGroupOwner(owner)
+}
 
 func ownerScope(owner string) string {
 	if group, ok := record.GroupOf(owner); ok {
@@ -74,13 +76,26 @@ type decisionCondition struct {
 	judge     bool
 }
 
-func decisions(s policy.Secret, owner string) []decisionCondition {
-	ownerTest := ownerScope(owner)
-	auto := decisionCondition{index: "1", condition: automaticDecision + " && " + ownerTest}
+const automaticDecisionIndex = "1"
+
+func decisions(s policy.Secret) []decisionCondition {
+	var ownerTest string
+	auto := decisionCondition{index: automaticDecisionIndex, condition: automaticDecision}
+	if s.Owner != policy.OwnerShared {
+		typ, id := principalEntity(s.Owner)
+		ownerTest = "principal in " + entity(typ, id)
+		auto.condition += " && " + ownerTest
+	}
+	if isService(s.Owner) {
+		return []decisionCondition{auto}
+	}
 	person := decisionCondition{index: "3", condition: personDecision}
 	judge := decisionCondition{index: "2", condition: `context.decision == "judge"`, judge: true}
 	if floorLimit(s.Tier, s.Admin) == "" {
-		approval := "(!(" + ownerTest + ") || context.withheld)"
+		approval := "context.withheld"
+		if ownerTest != "" {
+			approval = "(!(" + ownerTest + ") || context.withheld)"
+		}
 		person.condition += " && " + approval
 		// Create applies the judge's time bound before the settlement path
 		// determines that only the person can approve a withheld request.
@@ -92,7 +107,7 @@ func decisions(s policy.Secret, owner string) []decisionCondition {
 	return []decisionCondition{auto, judge, person}
 }
 
-func useCondition(d decisionCondition, s policy.Secret, row policyrev.CredentialRow, selection bool) (term, annotations string) {
+func useCondition(d decisionCondition, s policy.Secret, row policyrev.CredentialRow) (term, annotations string) {
 	terms := []string{d.condition}
 	if list := requesters(strings.Fields(s.Requesters)); list != "" {
 		terms = append(terms, list)
@@ -104,7 +119,7 @@ func useCondition(d decisionCondition, s policy.Secret, row policyrev.Credential
 	case s.Proxy == "":
 		terms = append(terms, `!(resource.projectChannels != "" && principal.listsPrivate)`)
 	}
-	if !selection && s.MaxGrant != 0 {
+	if s.MaxGrant != 0 {
 		cap := strconv.FormatInt(int64(s.MaxGrant/time.Second), 10) + "s"
 		terms = append(terms, `(!context.session && context.lifetime <= duration(`+strconv.Quote(cap)+`))`)
 		annotations = `@maxGrant(` + strconv.Quote(cap) + ")\n"
@@ -117,34 +132,18 @@ func useCondition(d decisionCondition, s policy.Secret, row policyrev.Credential
 	return strings.Join(terms, " && "), annotations
 }
 
-func (c *conversion) addUse(row policyrev.CredentialRow, s policy.Secret, rules, fallback proxyrules.Rules) error {
+func (c *conversion) addUse(row policyrev.CredentialRow, s policy.Secret) {
 	profile := s.Profile
 	prefix := "converted/" + row.Name
 	form := "resource == " + entity("Profile", profile.Name)
 	profileFloor := floorLimit(s.Tier, s.Admin)
 	sourceFloor := floorLimit(row.Attributes.Tier, row.Attributes.Admin)
-	ownFloor := profileFloor != "" && profileFloor != sourceFloor
+	ownFloor := profileFloor != "" && profileFloor != sourceFloor && !isService(s.Owner)
 	if ownFloor {
 		c.addPolicy(prefix+"/floor/"+profile.Name, "forbid", row.Name, statement("forbid", "principal", "use", form, "", "", profileFloor))
 	}
-	target, permissions, err := selectionTarget(s, rules, fallback)
-	if err != nil {
-		return fmt.Errorf("profile %s: %w", profile.Name, err)
-	}
-	for _, d := range decisions(s, row.Attributes.Owner) {
-		condition, annotations := useCondition(d, s, row, false)
+	for _, d := range decisions(s) {
+		condition, annotations := useCondition(d, s, row)
 		c.addPolicy(prefix+"/use/"+profile.Name+"/"+d.index, "permit", row.Name, annotations+statement("permit", "principal", "use", form, condition, "", ""))
-		// The principal-only view omits forbids. Do not give it an
-		// automatic permit on behalf of a profile that needs approval.
-		if target == "" || (profileFloor != "" && d.index == "1") {
-			continue
-		}
-		if d.judge {
-			d.condition += " && !context.withheld"
-		}
-		condition, annotations = useCondition(d, s, row, true)
-		annotations += `@githubPermissions(` + strconv.Quote(permissions) + ")\n"
-		c.addPolicy(prefix+"/select/"+profile.Name+"/"+d.index, "permit", row.Name, annotations+statement("permit", "principal", "use", "resource == "+entity("Credential", row.Name), condition, target, ""))
 	}
-	return nil
 }

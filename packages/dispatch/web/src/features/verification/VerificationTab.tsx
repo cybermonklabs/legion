@@ -5,12 +5,14 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts/check-results-words";
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
-import { issueResultsQuery } from "../../api/queries";
+import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
 import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { Timestamp } from "../../components/list/age";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -22,53 +24,31 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
-import {
-  NO_PULL_REQUEST_ON_BRANCHES_REASON,
-  NOT_YET_DUE_LABEL,
-  NOT_YET_DUE_REASON,
-  resultRoleWords,
-} from "../issue-page/check-facts";
+import { NO_PULL_REQUEST_ON_BRANCHES_REASON, resultRoleWords } from "../issue-page/check-facts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
-import { Timestamp } from "../refs/Timestamp";
 
-/**
- * The one line that answers the gate's question for a check: whether a pass of it stands at
- * what the check compared its results with. The server decides it, and no word here reads a
- * result: a pass and a fail that count at one head of a `before_merge` check leave that head
- * `unknown`, whoever recorded them, and a check compared with a branch takes its newest result
- * that counts.
- */
 const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = {
   no: "No pass stands",
   unknown: "Dispatch cannot say whether a pass stands",
   yes: "A pass stands",
 };
 
-/** The pill sits on `surfaceMutedBg`, so its muted answer takes the token written for that
- *  background: `textMutedOnSurface` is slate-500, which is 4.34:1 on slate-100 and under
- *  WCAG AA's 4.5:1 for text this size (axe's `color-contrast`, serious). */
 const PASS_STANDS_TEXT: Record<CheckBlock["pass_stands"]["answer"], string> = {
   no: dangerText,
   unknown: textMutedOnSurfaceMuted,
   yes: successText,
 };
 
-/** Why a check compared its results with nothing at all, and why one result's commit could not
- *  be placed. The check's set types this map and answers both. Each function takes the repository
- *  the answer is about where the server names one (`repo`). Keyed by `compared_nothing`'s reasons,
- *  so a new comparison reason is a type error until it has words here. A new result reason
- *  appears by its code until it has words. */
 const REASON_WORDS: Record<
   NonNullable<CheckBlock["compared_nothing"]>,
   (repo: string | undefined) => string
 > = {
   no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES_REASON,
-  not_yet_due: () => NOT_YET_DUE_REASON,
   no_pull_request_or_branch: () => "This issue holds no pull request and no branch.",
-  not_merged: () => "The work has no merge that Dispatch knows.",
+  not_merged: () => "Dispatch knows of no merge into a default branch.",
   read_failed: (repo) =>
     repo === undefined
       ? "A read Dispatch made did not answer."
@@ -76,15 +56,10 @@ const REASON_WORDS: Record<
   repository_unreadable: (repo = "the repository") => `Dispatch cannot read ${repo}.`,
 };
 
-/** Whether a reason the server sent is one this build words. The server gives the reasons its
- *  own build knows, so a newer Dispatch can send one this build has no words for. */
 function isKnownReason(reason: string): reason is keyof typeof REASON_WORDS {
   return Object.hasOwn(REASON_WORDS, reason);
 }
 
-/** `reason` in words, naming `repo` where the server names the repository the answer is about.
- *  A reason this build has no words for shows as the server gave it, with that repository beside
- *  it in parentheses, so the answer still says which repository it is about. */
 function reasonWords(reason: string, repo?: string): string {
   if (isKnownReason(reason)) {
     return REASON_WORDS[reason](repo);
@@ -92,15 +67,11 @@ function reasonWords(reason: string, repo?: string): string {
   return repo === undefined ? reason : `${reason} (${repo})`;
 }
 
-/** Which time a basis learned from a pull request carries: when Dispatch last read the pull
- *  request from GitHub, or the pull request's own update time as GitHub gave it. */
 const LEARNED_AT_WORDS: Record<NonNullable<CheckBasis["learned_at"]>["kind"], string> = {
   read_at: "Dispatch read it",
   updated_at: "GitHub updated it",
 };
 
-/** One name/value row of a check or a result. A value the writer left blank still shows its
- *  name: that the check named no negative control is itself what a reader came to see. */
 function Fact({
   children,
   label,
@@ -123,18 +94,10 @@ function Fact({
   );
 }
 
-/** A screenshot a result names, which is a `dispatch://` reference to an image document of the
- *  issue that recorded it; one that names nothing shows as the text it is. */
 function Screenshot({ reference }: { reference: string }): ReactNode {
   return <ReferenceLink reference={reference} testId="verification-result-screenshot" />;
 }
 
-/** What one basis is, in words: the commit a reader named in the request, the head of a pull
- *  request (or the final head of a merged pull request when `merged` is set), or a branch. The
- *  commit itself is drawn beside this, whole. A basis in a repository the issue links a pull
- *  request in and does not resolve to names that repository (`repo`), so it reads apart from a
- *  pull request or a branch of the issue's own repository: `owner/repo#7` is GitHub's own name
- *  for that pull request. */
 function basisWords(basis: CheckBasis): string {
   if (basis.kind === "branch") {
     const branch = `branch ${basis.branch ?? ""}`;
@@ -151,9 +114,6 @@ function basisWords(basis: CheckBasis): string {
   return "the commit this read named";
 }
 
-/** One commit or branch a check's results are compared with: what it is, its whole commit
- *  where it has one, and when Dispatch learned that commit. A reader who sees a comparison
- *  older than the last push reads it here. */
 function Basis({ basis }: { basis: CheckBasis }): ReactNode {
   const commit = basis.commit ?? "";
   return (
@@ -175,9 +135,6 @@ function Basis({ basis }: { basis: CheckBasis }): ReactNode {
   );
 }
 
-/** The first fact of each result: where its commit stands against what its check compared
- *  with. At one of those commits, naming which; at another commit; or not known, with the
- *  reason Dispatch could not say. An answer a linked repository decided names it (`repo`). */
 function CommitStands({ stands }: { stands: ResultCommitStands | undefined }): ReactNode {
   if (stands === undefined) {
     return undefined;
@@ -194,16 +151,12 @@ function CommitStands({ stands }: { stands: ResultCommitStands | undefined }): R
   if (stands.answer === "other_commit") {
     return stands.repo === undefined ? "At another commit" : `At another commit of ${stands.repo}`;
   }
-  // The reason is the server's to give and may be absent, so an unknown answer stands on its
-  // own where there is none.
   if (stands.reason === undefined) {
     return stands.repo === undefined ? "Not known." : `Not known in ${stands.repo}.`;
   }
   return `Not known. ${reasonWords(stands.reason, stands.repo)}`;
 }
 
-/** The second fact of each result: whether the check's words moved after the result was
- *  recorded. The two versions are the reader's handles on the wording each one read. */
 function checkWordsText(result: CheckResult, checkVersion: number): string | undefined {
   if (result.check_words_moved === undefined) {
     return undefined;
@@ -248,7 +201,7 @@ function Result({
           {result.run}
         </Fact>
         <Fact label="Observed" testId="verification-result-observed">
-          {/* What the run printed, as the characters it is: `check-result-observed`. */}
+          {}
           {result.observed === "" ? "This result carries no reading." : result.observed}
         </Fact>
         <Fact label="Commit" testId="verification-result-commit">
@@ -263,7 +216,7 @@ function Result({
           {checkWordsText(result, checkVersion)}
         </Fact>
         <Fact label="Negative control" testId="verification-result-negative-control">
-          {/* As the characters it is: the reading list's `check-result-negative-control`. */}
+          {}
           {result.negative_control}
         </Fact>
         <Fact label="Failed" testId="verification-result-failed">
@@ -278,7 +231,7 @@ function Result({
       </dl>
       {retracted === undefined ? null : (
         <p className={`text-sm ${dangerText}`} data-testid="verification-result-retraction">
-          {/* As the characters it is: the reading list's `check-retraction-reason`. */}
+          {}
           Retracted: {retracted.reason}{" "}
           <span className={textMutedOnSurface}>
             · <AgentName actor={retracted.actor} inline /> · <Timestamp at={retracted.created_at} />
@@ -305,12 +258,9 @@ function Result({
   );
 }
 
-/** What the server compared this check's results with, in the order it asked about them, or
- *  the reason it compared them with nothing. */
 function ComparedWith({ check }: { check: CheckBlock }): ReactNode {
   const bases = check.compared_with ?? [];
   if (bases.length === 0) {
-    // compared_nothing is the server's to give: where it holds none, the fact shows its dash.
     return check.compared_nothing === undefined ? "" : reasonWords(check.compared_nothing);
   }
   return bases.map((basis, index) => (
@@ -321,12 +271,6 @@ function ComparedWith({ check }: { check: CheckBlock }): ReactNode {
   ));
 }
 
-/** One row for each head a pass of the check must stand at, under the pill: the pull request, its
- *  whole head, its state and its roles, in the words `dispatch results` prints on the line of that
- *  head (`subjectPlace`, `subjectStateWords`), so a pull request of another repository than the
- *  issue's names that repository beside its number; then the line that counts the merged pull
- *  requests, which decide nothing while one is open. The pill keeps the answer of the whole
- *  check. */
 function Heads({ check }: { check: CheckBlock }): ReactNode {
   const subjects = check.pass_stands.subjects ?? [];
   if (subjects.length === 0) return null;
@@ -356,20 +300,11 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
   );
 }
 
-/** One check of the Verification document. Its head line's groups, in this order: its standing
- *  (whether its pass stands, and from whom, which is the list the head rows and `dispatch
- *  results` name them from: each role, then a session with no role of the issue where the server
- *  says the pass of one stands, `passFromWords`), then its words; when the line is too narrow
- *  the words move under the standing whole and wrap inside themselves. Its facts follow as a list
- *  of names and values, then its results. */
-function Check({ check }: { check: CheckBlock }): ReactNode {
+function Check({ check, issueKey }: { check: CheckBlock; issueKey: string }): ReactNode {
   const stands = check.pass_stands.answer;
-  const [label, tone] =
-    check.pass_stands.reason === "not_yet_due"
-      ? [NOT_YET_DUE_LABEL, textMutedOnSurfaceMuted]
-      : [PASS_STANDS_LABELS[stands], PASS_STANDS_TEXT[stands]];
+  const label = PASS_STANDS_LABELS[stands];
+  const tone = PASS_STANDS_TEXT[stands];
   const from = passFromWords(check.pass_stands);
-  const results = check.results ?? [];
   return (
     <li
       className={`space-y-3 rounded-lg p-3 ${card}`}
@@ -393,9 +328,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
             </span>
           )}
         </span>
-        {/* A check's words are shown as the characters they are, and so are its negative
-            control, a result's reading and a retraction's reason below: the reading list's
-            `check-text` (`DISPATCH_READING_SURFACES`) says why. */}
+        {}
         <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{check.text}</span>
       </div>
       <Heads check={check} />
@@ -420,7 +353,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
           </Fact>
         )}
         <Fact label="Negative control" testId="verification-check-negative-control">
-          {/* As the characters it is: the reading list's `check-negative-control`. */}
+          {}
           {check.negative_control}
         </Fact>
         <Fact label="Compared with" testId="verification-check-compared-with">
@@ -428,26 +361,20 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
         </Fact>
       </dl>
       <BlockReferences reference={check.ref} />
-      <CheckResults check={check} results={results} />
+      <CheckResults check={check} issueKey={issueKey} />
     </li>
   );
 }
 
-/** A check's results, newest first. A check CI proves holds each result the server derives from
- *  the CI run it names, one at each head where that run passed or failed, drawn as a recorded one
- *  is. Its `ci` is the read of one head, and the result that read derived is the one `ci.result`
- *  names (`derivedResult`). Where that read derived none, the server's sentence saying why comes
- *  first, above every result the check holds, one derived at another head among them, as
- *  `dispatch results --issue` heads the check with it. A result the server says counts for
- *  nothing ends with the server's reason (`not_counted`). The tab reads that run as of its own
- *  load and asks GitHub nothing more. */
-function CheckResults({
-  check,
-  results,
-}: {
-  check: CheckBlock;
-  results: readonly CheckResult[];
-}): ReactNode {
+function CheckResults({ check, issueKey }: { check: CheckBlock; issueKey: string }): ReactNode {
+  const kept = check.results ?? [];
+  const earlier = Math.max(0, (check.result_count ?? kept.length) - kept.length);
+  const [open, setOpen] = useState(false);
+  const history = useQuery({ ...checkHistoryQuery(issueKey, check.block_id), enabled: open });
+  const opened = open
+    ? history.data?.checks?.find((row) => row.block_id === check.block_id)
+    : undefined;
+  const results = opened?.results ?? kept;
   const unproved =
     check.ci === undefined || derivedResult(check.ci, results) !== undefined ? null : (
       <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-ci-unproved">
@@ -475,12 +402,29 @@ function CheckResults({
           <Result checkVersion={check.version} key={result.id} result={result} />
         ))}
       </ul>
+      {earlier > 0 ? (
+        <Button
+          aria-expanded={open}
+          onClick={() => {
+            if (open && history.isError) void history.refetch();
+            else setOpen(!open);
+          }}
+        >
+          {open && history.isPending
+            ? "Loading earlier results…"
+            : open && history.isError
+              ? "Retry earlier results"
+              : open
+                ? "Hide earlier results"
+                : `Show ${earlier} earlier ${earlier === 1 ? "result" : "results"}`}
+        </Button>
+      ) : null}
     </>
   );
 }
 
 function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean }): ReactNode {
-  const results = useQuery(issueResultsQuery(issueKey));
+  const results = useQuery(standingResultsQuery(issueKey, true));
 
   if (results.isPending) {
     return (
@@ -500,10 +444,7 @@ function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean 
     return (
       <div data-testid="verification-no-checks">
         <EmptyState
-          // The tab's first screen is the Verification document's first words; a document with
-          // none paints this line in their place (`lib/first-load.ts`).
           elementTiming={markEmpty ? "issue-panel-empty" : undefined}
-          // Drawn anew once marked: Element Timing reports only a mark present at the paint.
           key={markEmpty ? "marked" : "unmarked"}
           label="Verification checks empty state"
           message="This Verification document marks no checks."
@@ -515,18 +456,12 @@ function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean 
   return (
     <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks">
       {(results.data.checks ?? []).map((check) => (
-        <Check check={check} key={check.block_id} />
+        <Check check={check} issueKey={issueKey} key={check.block_id} />
       ))}
     </ul>
   );
 }
 
-/**
- * The issue's Verification document and, under it, each `check` block of it with every result
- * recorded against that check, newest first. `children` is the document itself, which the page
- * renders, so this panel owns only what the checks say. An issue with no Verification document
- * shows the command that makes one.
- */
 export function VerificationTab({
   artifact,
   children,

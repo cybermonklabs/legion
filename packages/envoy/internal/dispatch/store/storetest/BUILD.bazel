@@ -1,4 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+workspace_sources(name = "tree")
 
 go_library(
     name = "storetest",
@@ -7,33 +10,39 @@ go_library(
         "check_rows.go",
         "clones.go",
         "document_storage.go",
+        "elsewhere.go",
         "holds.go",
         "judgements.go",
         "large_arguments.go",
         "leases.go",
         "linked.go",
         "locks.go",
+        "lockwait.go",
         "log.go",
         "machine_login_revocations.go",
         "migration_deadline.go",
         "plans.go",
         "question_map_revisions.go",
         "rollback.go",
+        "runs.go",
         "second.go",
         "send_request_key_column.go",
         "sent.go",
         "server_template.go",
+        "statement_timeout.go",
         "storetest.go",
         "text_tree_partitions.go",
         "traced.go",
+        "version_form.go",
     ],
     embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
@@ -44,6 +53,7 @@ go_library(
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
@@ -51,14 +61,16 @@ go_library(
 go_test(
     name = "storetest_test",
     srcs = [
+        "applied_texts_test.go",
         "filled_test.go",
+        "fixture_timeout_test.go",
         "jit_test.go",
         "pool_hold_test.go",
         "sent_test.go",
-        "server_template_children_test.go",
-        "server_template_rows_test.go",
+        "sent_wire_test.go",
         "storetest_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/storetest/storetest_test.tsv",
     data = glob(["testdata/**"]),
     deadline = 1800,  # keep
     embed = [":storetest"],
@@ -73,6 +85,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

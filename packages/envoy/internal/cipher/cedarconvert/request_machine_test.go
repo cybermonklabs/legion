@@ -35,7 +35,7 @@ func TestLegacyRequestMachineJudgeLifetimes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db := storetest.Open(t)
 			sources := make(map[string]policy.Secret, 2)
-			values := map[string]string{testApp: kmsValue, untagged: kmsValue}
+			appIDs := map[string]string{testApp: testAppID, untagged: testAppID}
 			local := memory.New()
 			for _, name := range []string{testApp, untagged} {
 				raw := policytest.Secret(name, owner, tc.tier, kmsValue)
@@ -61,12 +61,14 @@ func TestLegacyRequestMachineJudgeLifetimes(t *testing.T) {
 			machine := &requests.Machine{Store: db, Policy: current, Secrets: local, Persons: enr, Replay: enr.Replay, Audience: audience, Skew: time.Minute, PendingTTL: time.Hour, Judge: func(requests.PendingRequest) {}}
 			machine.Chain = requests.NewChainVerifier(db, audience, time.Minute, current)
 			enrollment, key := ciphertest.InsertSession(t, db.Pool, owner)
+			principal := ciphertest.Principal(t, machine, enrollment)
 			if tc.withheld {
 				if _, err := db.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id,name) values ($1,$2),($1,$3)`, enrollment, testApp, untagged); err != nil {
 					t.Fatal(err)
 				}
 			}
-			rows := converted(t, Inputs{Set: current.Get(), Profiles: profiles, Sources: sources, Values: values})
+			owners := map[string]string{testApp: owner, untagged: owner}
+			rows := converted(t, Inputs{Set: current.Get(), Profiles: profiles, Sources: sources, Owners: owners, AppIDs: appIDs})
 			snapshot, err := cedarpolicy.NewSnapshot(1, rows)
 			if err != nil {
 				t.Fatal(err)
@@ -79,7 +81,7 @@ func TestLegacyRequestMachineJudgeLifetimes(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				reply, err := machine.Create(t.Context(), enrollment, compact, "")
+				reply, err := machine.Create(t.Context(), principal, compact, "")
 				if err != nil || reply.State != tc.state || reply.LifetimeSeconds == nil || *reply.LifetimeSeconds != test.want {
 					got := 0
 					if reply.LifetimeSeconds != nil {

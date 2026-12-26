@@ -1,0 +1,482 @@
+package policygate
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/url"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
+	"github.com/sjawhar/envoy/internal/cipher/ghrequest"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
+)
+
+const requestsRoute = "requests"
+
+type requestProfile struct {
+	name, source, appID string
+	scope               *policy.GitHubBlock
+	rules               proxyrules.Rules
+}
+
+type mintAsk struct {
+	// The proxy selects the installation slot by account, and the App by source.
+	Installation string
+	Scope        secrets.GitHubScope
+}
+
+type recordingMinter struct{ ask mintAsk }
+
+func (m *recordingMinter) mint(account string, scope *policy.GitHubBlock) {
+	m.ask.Scope = secrets.GitHubScope{Value: scope.Value, Permissions: scope.Permissions}
+	if scope.Value == githubname.ValueApp {
+		return
+	}
+	m.ask.Installation = requests.GitHubSlot(account)
+	if scope.Value == githubname.ValueToken {
+		m.ask.Installation = requests.SlotValue
+	}
+	m.ask.Scope.Accounts = []string{account}
+	for _, repo := range scope.Repositories {
+		owner, _, _ := githubname.SplitEntry(repo)
+		if strings.EqualFold(owner, account) {
+			m.ask.Scope.Repositories = append(m.ask.Scope.Repositories, strings.ToLower(repo))
+		}
+	}
+	slices.Sort(m.ask.Scope.Repositories)
+	m.ask.Scope.Repositories = slices.Compact(m.ask.Scope.Repositories)
+}
+
+type routeAnswer struct {
+	status            int
+	code, reason      string
+	credential, appID string
+	mint              mintAsk
+}
+
+func routeRefusal(status int, code, reason string) routeAnswer {
+	return routeAnswer{status: status, code: code, reason: reason}
+}
+
+func (a routeAnswer) String() string {
+	if a.status != 200 {
+		return strings.TrimSpace(fmt.Sprintf("%d %s %s", a.status, a.code, a.reason))
+	}
+	scope, _ := json.Marshal(a.mint)
+	return fmt.Sprintf("allow %s app %s %s", a.credential, a.appID, scope)
+}
+
+func (r *Report) compare(route string, c Case, before, after routeAnswer, allowInvalid bool) {
+	if before.status != 200 && after.status != 200 || reflect.DeepEqual(before, after) {
+		return
+	}
+	difference := Difference{Gate: route, Case: c, Before: before.String(), After: after.String()}
+	if allowInvalid && before.status == 200 && after.status == 403 && after.reason == "invalid-request" {
+		difference.Expected = "invalid GitHub request"
+		r.ExpectedDifferences = append(r.ExpectedDifferences, difference)
+		return
+	}
+	r.Differences = append(r.Differences, difference)
+}
+
+func requestRules(in Inputs, name, kindName string, allow []proxyrules.Allow) (proxyrules.Rules, error) {
+	if kindName == "" {
+		return proxyrules.Rules{}, nil
+	}
+	kind := in.Set.ProxyRules().Kind(kindName)
+	if kind == nil {
+		kind = in.Profiles.FileRules().Kind(kindName)
+	}
+	if kind == nil {
+		return proxyrules.Rules{}, fmt.Errorf("profile %s has no proxy kind %s", name, kindName)
+	}
+	return proxyrules.Rules{Names: []proxyrules.Binding{{Name: name, Inline: kind, Allow: allow}}}, nil
+}
+
+type requestCase struct {
+	req              ghrequest.Request
+	variant, account string
+	body             string
+	headers          [][2]string
+}
+
+func todayProxyAdmits(profile requestProfile, c requestCase) routeAnswer {
+	if profile.scope == nil || profile.appID == "" {
+		return routeRefusal(503, "APP_SOURCE_UNSERVED", "")
+	}
+	path, err := url.PathUnescape(c.req.Path)
+	if err != nil {
+		path = c.req.Path
+	}
+	if len(profile.rules.Names) != 0 {
+		_, why := proxyrules.Admit(profile.rules, proxyrules.Grant{Secret: profile.name, Placeholder: "request-probe"}, &proxyrules.Request{
+			ConnectHost: c.req.Host, ConnectPort: 443, SNI: c.req.Host, HostHeader: c.req.Host, Method: c.req.Method, Path: path, RawPath: c.req.Path, Body: c.body, Headers: c.headers,
+		})
+		if why != "" {
+			return routeRefusal(403, "AIRLOCK_NOT_ALLOWED", why)
+		}
+	}
+	if profile.scope.Value == githubname.ValueApp {
+		return routeAnswer{status: 200, credential: profile.source, appID: profile.appID}
+	}
+	if repositoryPath, ok := strings.CutPrefix(path, "/repos/"); ok {
+		pathOwner, _, _ := githubname.SplitEntry(repositoryPath)
+		for _, header := range c.headers {
+			if !strings.EqualFold(header[0], proxyrules.CipherRepositoryHeader) {
+				continue
+			}
+			headerOwner, _, ok := githubname.SplitEntry(strings.TrimSpace(header[1]))
+			if ok && !strings.EqualFold(pathOwner, headerOwner) {
+				return routeRefusal(400, "GITHUB_ACCOUNTS_MIXED", "")
+			}
+		}
+	}
+	if !slices.ContainsFunc(profile.scope.Accounts, func(a string) bool { return strings.EqualFold(a, c.account) }) {
+		return routeRefusal(403, "GITHUB_REPOSITORY_NOT_SERVED", "")
+	}
+	return routeAnswer{status: 200, credential: profile.source, appID: profile.appID}
+}
+
+func newProxyAdmits(profile requestProfile, c requestCase, snap *cedarpolicy.Snapshot, p policy.Requester, groups record.Groups, grant ghrequest.Grant) routeAnswer {
+	out := todayProxyAdmits(profile, c)
+	if out.status != 200 || profile.scope.Value == githubname.ValueApp {
+		return out
+	}
+	result := ghrequest.Decide(snap, p, groups, grant, c.req)
+	if !result.Allowed {
+		return routeRefusal(403, "GITHUB_REQUEST_NOT_ALLOWED", result.Refusal.Reason)
+	}
+	return out
+}
+
+func recordRequestMint(in Inputs, profile requestProfile, c requestCase, answer routeAnswer, newSide bool) routeAnswer {
+	if answer.status != 200 {
+		return answer
+	}
+	var m recordingMinter
+	m.mint(c.account, profile.scope)
+	if newSide && in.changeMint != nil {
+		m.ask = in.changeMint(m.ask)
+	}
+	answer.mint = m.ask
+	return answer
+}
+
+type requestGrant struct {
+	principal policy.Requester
+	grant     ghrequest.Grant
+}
+
+type reportedGrant struct {
+	principal      string
+	representative int
+}
+
+type grantClass struct {
+	identity int
+	grant    ghrequest.Grant
+}
+
+func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot, principals []policy.Requester, report *Report) error {
+	rows, ids := convertedRequestProfiles(snapshot)
+	oldProfiles := legacyAppProfiles(in)
+	cache := map[[2]string][]string{}
+	groups := in.Groups
+	if groups != nil {
+		groups = &requestGroupSnapshot{groups: groups, facts: map[[2]string][2]bool{}}
+	}
+	_, identityClasses := snapshot.Compiled().PrincipalClasses(principals, groups)
+	totalProfiles := 0
+	for _, name := range slices.Sorted(maps.Keys(oldProfiles)) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		secret := oldProfiles[name]
+		app := secret.Profile.Source
+		if in.controlCredential != "" && app != in.controlCredential {
+			continue
+		}
+		totalProfiles++
+		if !in.Served(app) {
+			continue
+		}
+		if secret.Profile.GitHub == nil {
+			report.missingPopulation("GitHub scope for profile " + name)
+			continue
+		}
+		before := requestProfile{name: name, source: app, appID: in.AppIDs[app], scope: secret.Profile.GitHub}
+		rules, err := requestRules(in, name, secret.Proxy, secret.Profile.Allow)
+		if err != nil {
+			return err
+		}
+		before.rules = rules
+		after := requestProfile{name: name}
+		if row, ok := rows[name]; ok {
+			after.source = row.Credential
+			if in.Served(row.Credential) {
+				after.appID = ids[row.Credential]
+			}
+			if len(row.GitHub) != 0 {
+				if err := json.Unmarshal(row.GitHub, &after.scope); err != nil {
+					return fmt.Errorf("profile %s GitHub scope: %w", name, err)
+				}
+			}
+			var allow []proxyrules.Allow
+			if len(row.Allow) != 0 {
+				if err := json.Unmarshal(row.Allow, &allow); err != nil {
+					return fmt.Errorf("profile %s proxy rules: %w", name, err)
+				}
+			}
+			after.rules, err = requestRules(in, name, row.ProxyKind, allow)
+			if err != nil {
+				return err
+			}
+		}
+		cases := requestCases(ctx, in, before, cache, report)
+		if len(cases) == 0 {
+			continue
+		}
+		var grants []reportedGrant
+		var reps []requestGrant
+		seen := map[grantClass]int{}
+		for i, principal := range principals {
+			decision, err := legacyDecision(in.Set, secret, principal, decisionLifetime{}, in.JudgeEnabled)
+			if err == nil && decision.Kind == "" && decision.MaxSeconds > 0 {
+				// A profile can refuse the unsigned default but admit a signed grant at its cap.
+				decision, err = legacyDecision(in.Set, secret, principal, decisionLifetime{seconds: decision.MaxSeconds}, in.JudgeEnabled)
+			}
+			if err != nil {
+				return fmt.Errorf("profile %s, requester %s: %w", name, principalLabel(principal), err)
+			}
+			if decision.Kind == "" {
+				continue
+			}
+			if decision.Kind == "judge" && in.Set.Withholds(principal, name) {
+				decision.Kind = "person"
+			}
+			grant := ghrequest.Grant{Name: name, Kind: decision.Kind, Lifetime: policy.Lifetime{Seconds: decision.Seconds, Session: decision.Session}}
+			id := i
+			if identityClasses != nil {
+				id = identityClasses[i]
+			}
+			class := grantClass{id, grant}
+			index, ok := seen[class]
+			g := requestGrant{principal, grant}
+			if !ok {
+				index = len(reps)
+				seen[class] = index
+				reps = append(reps, g)
+			}
+			grants = append(grants, reportedGrant{principal: principalLabel(principal), representative: index})
+		}
+		if len(grants) == 0 {
+			report.missingPopulation("admitted principals for GitHub profile " + name)
+			continue
+		}
+		first := grants[0]
+		release := reps[first.representative]
+		releaseCase := Case{Profile: name, Credential: app, Principal: first.principal, Variant: "pre-conversion-grant"}
+		if in.skipLegacyRelease {
+			report.missingPopulation("legacy release answer for pre-conversion grant " + name)
+			continue
+		}
+		prior, err := in.Set.Evaluate(name, release.principal)
+		if err != nil || prior.Outcome == "" {
+			report.missingPopulation(fmt.Sprintf("legacy release answer for pre-conversion grant %s: %v", name, err))
+			continue
+		}
+		current := snapshot.Compiled().Authorize(cedarpolicy.Request{
+			Action: policy.ActionUse, Name: name, ResourceType: "Profile", Requester: release.principal, Groups: groups,
+			Lifetime: release.grant.Lifetime, Decision: release.grant.Kind, Withheld: snapshot.Withholds(release.principal, name),
+		})
+		legacyAllowed := prior.Outcome == policy.Automatic || prior.Outcome == policy.Approval
+		cedarAllowed := current.Kind == release.grant.Kind && current.Err == nil && len(current.Errors) == 0
+		if !legacyAllowed || !cedarAllowed {
+			report.Differences = append(report.Differences, Difference{Gate: requestsRoute, Case: releaseCase, Before: prior.Outcome, After: fmt.Sprintf("%s (%v)", current.Kind, current.Err)})
+		}
+		report.expect(requestsRoute, name, (len(grants)+1)*len(cases))
+		if after.scope == nil {
+			report.Differences = append(report.Differences, Difference{Gate: requestsRoute, Case: Case{Profile: name, Credential: app}, Before: "served profile", After: "no converted GitHub profile"})
+			continue
+		}
+		answers := make([]routeAnswer, len(reps))
+		run, closeWorkers := requestWorkers(reps, answers, min(runtime.GOMAXPROCS(0), len(reps)), func(c requestCase, g requestGrant) routeAnswer {
+			return recordRequestMint(in, after, c, newProxyAdmits(after, c, snapshot, g.principal, groups, g.grant), true)
+		})
+		for _, c := range cases {
+			if err := ctx.Err(); err != nil {
+				closeWorkers()
+				return err
+			}
+			if in.omitRequestCase != nil && in.omitRequestCase(Case{Profile: name, Credential: app, Request: c.req, Variant: c.variant}) {
+				continue
+			}
+			old := recordRequestMint(in, before, c, todayProxyAdmits(before, c), false)
+			run(c)
+			for _, g := range grants {
+				report.count(requestsRoute, name)
+				test := Case{Principal: g.principal, Credential: app, Profile: name, Request: c.req, Variant: c.variant}
+				report.compare(requestsRoute, test, old, answers[g.representative], c.variant == "invalid-path")
+			}
+			report.count(requestsRoute, name)
+			test := Case{Principal: first.principal, Credential: app, Profile: name, Request: c.req, Variant: "pre-conversion-grant/" + c.variant}
+			report.compare(requestsRoute, test, old, answers[first.representative], c.variant == "invalid-path")
+		}
+		closeWorkers()
+	}
+	if totalProfiles == 0 && in.controlCredential == "" && !hasConfiguredAppProfile(in) {
+		report.missingPopulation("GitHub profiles and access words")
+	}
+	return nil
+}
+
+func hasConfiguredAppProfile(in Inputs) bool {
+	for _, name := range in.Profiles.Names() {
+		p := in.Profiles.Lookup(name)
+		if p != nil && p.GitHub != nil && policy.ActsAsGitHubApp(in.Sources[p.Source].Type()) {
+			return true
+		}
+	}
+	return false
+}
+
+func requestCases(ctx context.Context, in Inputs, p requestProfile, cache map[[2]string][]string, report *Report) []requestCase {
+	newRequest := func(method, path string, repos ...string) ghrequest.Request {
+		return ghrequest.Request{APIHost: true, Host: githubname.APIHost, Method: method, Path: path, Repositories: repos}
+	}
+	if p.scope.Value == githubname.ValueApp {
+		return []requestCase{{req: newRequest("GET", "/app"), variant: "app-value"}}
+	}
+	repositories := transportRepositories(ctx, in, p, cache, report)
+	if len(repositories) == 0 {
+		return nil
+	}
+	repo := repositories[0]
+	owner, name, _ := githubname.SplitEntry(repo)
+	out := make([]requestCase, 0, len(repositories)+5)
+	for _, r := range repositories {
+		account, _, _ := githubname.SplitEntry(r)
+		out = append(out, requestCase{req: newRequest("GET", "/repos/"+r, r), account: account, variant: "repository"})
+	}
+	out = append(out, requestCase{req: newRequest("GET", "/orgs/"+owner+"/actions/runners"), account: owner, variant: "owner-only"})
+	gql := newRequest("POST", "/graphql", repo)
+	gql.GraphQL = &ghrequest.GraphQLOperation{Readable: true, Type: "query", RootFields: []string{"repository"}}
+	body, _ := json.Marshal(map[string]string{"query": fmt.Sprintf(`query { repository(owner: %q, name: %q) { id } }`, owner, name)})
+	out = append(out, requestCase{req: gql, body: string(body), account: owner, variant: "graphql"})
+	other := "gate-other-owner"
+	if other == owner {
+		other += "-2"
+	}
+	return append(out,
+		requestCase{
+			req: newRequest("GET", "/repos/"+repo, repo, other+"/other"), account: owner, variant: "mixed-accounts",
+			headers: [][2]string{{proxyrules.CipherRepositoryHeader, other + "/other"}},
+		},
+		requestCase{req: newRequest("GET", "/repos/"+repo+"/pulls%5C1", repo), account: owner, variant: "invalid-path"},
+		requestCase{req: newRequest("GET", "/repos/"+repo+"/pulls/1", repo), account: owner, variant: "readable-path"},
+	)
+}
+
+func transportRepositories(ctx context.Context, in Inputs, p requestProfile, samples map[[2]string][]string, report *Report) []string {
+	if len(p.scope.Repositories) != 0 {
+		out := make([]string, 0, len(p.scope.Repositories))
+		for _, repo := range p.scope.Repositories {
+			out = append(out, strings.ToLower(repo))
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	var out []string
+	for _, account := range p.scope.Accounts {
+		account = strings.ToLower(account)
+		key := [2]string{p.source, account}
+		repos, read := samples[key]
+		if !read {
+			label := fmt.Sprintf("GitHub installation repositories for %s on %s", p.source, account)
+			if in.Repositories == nil {
+				report.missingPopulation(label + ": no repository reader")
+			} else if sample, err := in.Repositories(ctx, p.source, account); err != nil {
+				report.missingPopulation(fmt.Sprintf("%s: %v", label, err))
+			} else {
+				for _, repo := range sample.Names {
+					repo = strings.ToLower(repo)
+					owner, name, _ := githubname.SplitEntry(repo)
+					if owner == account && githubname.ValidRepositoryName(name) {
+						repos = append(repos, repo)
+					}
+				}
+				slices.Sort(repos)
+				repos = slices.Compact(repos)
+				if want := min(2, sample.Total); want <= 0 || len(repos) != want {
+					report.missingPopulation(fmt.Sprintf("%s: read %d of the requested %d from %d total repositories", label, len(repos), want, sample.Total))
+				}
+			}
+			report.Sources["GitHub installation repositories"] += Count(len(repos))
+			samples[key] = repos
+		}
+		out = append(out, repos...)
+	}
+	return out
+}
+
+func requestWorkers(grants []requestGrant, answers []routeAnswer, workers int, evaluate func(requestCase, requestGrant) routeAnswer) (func(requestCase), func()) {
+	if workers < 2 {
+		return func(c requestCase) {
+			for i, g := range grants {
+				answers[i] = evaluate(c, g)
+			}
+		}, func() {}
+	}
+	type job struct {
+		c           requestCase
+		first, last int
+	}
+	jobs := make(chan job, workers)
+	var pending, pool sync.WaitGroup
+	for range workers {
+		pool.Go(func() {
+			for j := range jobs {
+				for i, g := range grants[j.first:j.last] {
+					answers[j.first+i] = evaluate(j.c, g)
+				}
+				pending.Done()
+			}
+		})
+	}
+	return func(c requestCase) {
+		pending.Add(workers)
+		for i := range workers {
+			jobs <- job{c, i * len(grants) / workers, (i + 1) * len(grants) / workers}
+		}
+		pending.Wait()
+	}, func() { close(jobs); pool.Wait() }
+}
+
+type requestGroupSnapshot struct {
+	mu     sync.Mutex
+	groups record.Groups
+	facts  map[[2]string][2]bool
+}
+
+func (g *requestGroupSnapshot) Membership(group, login string) (bool, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	key := [2]string{group, login}
+	if f, ok := g.facts[key]; ok {
+		return f[0], f[1]
+	}
+	member, fresh := g.groups.Membership(group, login)
+	g.facts[key] = [2]bool{member, fresh}
+	return member, fresh
+}

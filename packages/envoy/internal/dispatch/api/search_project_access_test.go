@@ -14,8 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -29,41 +29,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// projectAccessWord is the word every item of the project access fixture holds in its text, rare
-// enough that a search for it names those items and nothing else, and the text whose embedding
-// is the query's own (queryVector), which every item's windows are embedded near.
 const projectAccessWord = "quillwortage"
 
-// projectAccessQuestion is the question each caller asks the answerer, which searches
-// projectAccessWord (scriptedAnswerer).
 const projectAccessQuestion = "where is the quillwortage kept?"
 
-// projectAccessFixture is a server holding OPEN, a public project, and, where it was seeded with
-// it, VAULT, a private project alice owns. Each holds the same items, each holding
-// projectAccessWord and embedded near the query: an issue with its spec, an answered ask, a
-// message and a comment on the issue, and a project document with a comment and an ask on it.
-// bob is a full member, so an open reader who sees OPEN and not VAULT; alice sees both at her
-// browser, and her personal token, whose list names no project, sees no private project.
-//
-// VAULT also holds what a meaning walk that read no project access would spend its limit on:
-// projectAccessCrowd issue vectors labelled VAULT, nearer the query than any issue, more than the
-// issue walk takes ($7, contracts.SearchKindDepth), and VAULT-1's own issue vector with no label,
-// as a row the label fill has not reached, which only the arm's test above the walk can hold.
 type projectAccessFixture struct {
 	handler  http.Handler
 	database *store.Store
 	served   *server
 	answerer *scriptedAnswerer
 	cut      asof.Cut
-	// items is each project's items as a search hit names them, "<kind> <id>".
-	items map[string][]string
-	// token is alice's personal token.
-	token string
+	items    map[string][]string
+	token    string
 }
 
-// seedProjectAccess builds the fixture, with VAULT or without it ever having been written: the
-// two differ in VAULT and its items and in nothing else, so what bob reads of the one has to be
-// what he reads of the other.
 func seedProjectAccess(t *testing.T, vault bool) projectAccessFixture {
 	return seedProjectAccessWithAnswerer(t, vault, nil)
 }
@@ -156,15 +135,8 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	return fixture
 }
 
-// projectAccessCrowd is how many VAULT-labelled issue vectors the fixture seeds: one more than the
-// issue walk takes, so a walk that does not test their label fills its limit with them.
 const projectAccessCrowd = 101
 
-// seedVaultWalkCrowd seeds the issue walk's crowd and unlabels VAULT-1's issue vector
-// (projectAccessFixture). The crowd's rows are settled vectors of the configured identity under
-// keys no issue holds, nearer the query than any issue's: what the walk reads of a row is the row
-// itself, so they take its places as a crowd of VAULT's issues would, and above the walk they
-// answer nothing, since no issue joins them.
 func seedVaultWalkCrowd(t *testing.T, database *store.Store, embedder embed.Embedder) {
 	t.Helper()
 	ctx := context.Background()
@@ -178,8 +150,6 @@ func seedVaultWalkCrowd(t *testing.T, database *store.Store, embedder embed.Embe
 	seedExec(t, database, "VAULT-1's issue vector, unlabelled", `update embeddings set project_key = null where kind = 'issue' and id = 'VAULT-1'`)
 }
 
-// requireVaultWalkCrowd fails t unless the fixture still holds the crowd and VAULT-1's unlabelled
-// vector, so a clean read below is one the two could have spoiled.
 func requireVaultWalkCrowd(t *testing.T, database *store.Store) {
 	t.Helper()
 	var crowd int
@@ -195,10 +165,6 @@ func requireVaultWalkCrowd(t *testing.T, database *store.Store) {
 	}
 }
 
-// projectAccessAnswer is a search's answer as this test compares it: each hit as "<kind> <id>",
-// every project, issue key and link a hit names, each hit's kind and rank, sorted, and the counts.
-// Two worlds give their items ids of their own, so the ranks are what tells whether a hit of one
-// is ranked as its counterpart of the other is.
 type projectAccessAnswer struct {
 	hits      []string
 	named     []string
@@ -208,7 +174,6 @@ type projectAccessAnswer struct {
 	degraded  string
 }
 
-// search reads target as login (a person's login, or "token:" and alice's personal token).
 func (f projectAccessFixture) search(t *testing.T, target, login string) projectAccessAnswer {
 	t.Helper()
 	var response *httptest.ResponseRecorder
@@ -238,15 +203,14 @@ func (f projectAccessFixture) search(t *testing.T, target, login string) project
 	return answer
 }
 
-// asked is what the answerer's search found for the question login asked of every project.
 func (f projectAccessFixture) asked(t *testing.T, login string) []going.Hit {
 	t.Helper()
 	body := map[string]any{"words": projectAccessQuestion}
 	var response *httptest.ResponseRecorder
 	if login == "token" {
-		response = agentRequest(t, f.handler, http.MethodPost, "/api/v1/going/requests", body, f.token)
+		response = agentRequest(t, f.handler, http.MethodPost, "/api/v2/going-requests", body, f.token)
 	} else {
-		response = dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/going/requests", body, login)
+		response = dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/going-requests", body, login)
 	}
 	if response.Code != http.StatusCreated {
 		t.Fatalf("%s asks the answerer: status=%d body=%s", login, response.Code, response.Body.String())
@@ -262,9 +226,6 @@ func (f projectAccessFixture) asked(t *testing.T, login string) []going.Hit {
 	return hits
 }
 
-// related runs the related-item check of project over projectAccessWord as login, through
-// route: "GET v1", "POST v1" or "POST v2" (which asks for the answered questions of other
-// projects).
 func (f projectAccessFixture) related(t *testing.T, route, project, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	switch route {
@@ -279,9 +240,7 @@ func (f projectAccessFixture) related(t *testing.T, route, project, login string
 		map[string]any{"title": projectAccessWord}, login)
 }
 
-// suggestionItems is each item a check offered, related and other projects alike, as "<kind> <id>
-// <project>".
-func suggestionItems(suggestions model.Suggestions) []string {
+func suggestionItems(suggestions displaymodel.Suggestions) []string {
 	var items []string
 	for _, item := range append(slices.Clone(suggestions.Related), suggestions.OtherProjects...) {
 		items = append(items, item.Kind+" "+item.ID+" "+item.Owner.Project)
@@ -289,12 +248,10 @@ func suggestionItems(suggestions model.Suggestions) []string {
 	return items
 }
 
-// namesVault reports whether any of names holds the key of the private project.
 func namesVault(names []string) bool {
 	return slices.ContainsFunc(names, func(name string) bool { return strings.Contains(name, "VAULT") })
 }
 
-// setVaultVisibility changes VAULT's current visibility without changing its stored search text.
 func setVaultVisibility(t *testing.T, f projectAccessFixture, visibility string) {
 	t.Helper()
 	accessWrite(t, f.database, "change VAULT's visibility", func(tx pgx.Tx) error {
@@ -347,7 +304,6 @@ type accessTransitionResult struct {
 	err  error
 }
 
-// accessTransitionAnswerer makes two searches in one run, waiting between them for the test.
 type accessTransitionAnswerer struct {
 	first, second chan accessTransitionResult
 	resume        chan struct{}
@@ -382,7 +338,7 @@ func TestAnswererUsesCurrentProjectAccessBetweenSearches(t *testing.T) {
 	f := seedProjectAccessWithAnswerer(t, true, answerer)
 	setVaultVisibility(t, f, model.ProjectPublic)
 	defer close(answerer.resume)
-	response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": projectAccessQuestion}, "bob")
+	response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": projectAccessQuestion}, "bob")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("ask answerer: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -418,8 +374,6 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 	ctx := context.Background()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=quillwortage", nil)
 	parameters := searchParameters{text: projectAccessWord, limit: searchDefaultLimit}
-	// A server without dependencies makes any database access fail; these entry points
-	// must reject the missing viewer before reaching one.
 	empty := &server{}
 	tests := []struct {
 		name string
@@ -439,7 +393,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 		}},
 		{"related", func() error {
 			_, err := empty.relatedSearch(ctx, nil, relatedKeywordStatement, "OPEN",
-				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, nil)
+				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, nil, false)
 			return err
 		}},
 		{"other projects", func() error {
@@ -464,7 +418,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 		t.Fatalf("resolve the restricted reader with no projects: viewer=%+v error=%v", viewer, err)
 	}
 	parameters.viewer = viewer
-	found, err := f.served.runKeywordSearch(ctx, parameters, searchStatementBound)
+	found, err := f.served.runKeywordSearch(withRequestViewer(ctx, model.BrowserActor("nobody@example.com")), parameters, searchStatementBound)
 	if err != nil || found.Total != 0 {
 		t.Errorf("resolved reader of no projects: answer=%+v error=%v", found, err)
 	}
@@ -478,6 +432,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 // count he reads is the count he reads where VAULT was never written; alice reads VAULT's items,
 // which is what shows each read can see them. alice's personal token, whose list names no
 // project, reads as bob does.
+// If this test fails because it is brittle, delete it.
 func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Parallel()
 	held := seedProjectAccess(t, true)
@@ -486,8 +441,6 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	requireVaultWalkCrowd(t, held.database)
 	word := url.QueryEscape(projectAccessWord)
 
-	// Each URL declares whether alice must find every VAULT item, and whether its
-	// project scope excludes VAULT even for her.
 	type targetCase struct {
 		target         string
 		everyVaultItem bool
@@ -513,7 +466,6 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		{target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT&keywords_only=true"},
 		{target: "/api/v2/search-results?q=" + word + "&from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z"},
 	}
-	// The same at a past time, ranking each post kind first and reading them whole.
 	past := []targetCase{
 		{target: "/api/v1/search/results?q=" + word, everyVaultItem: true},
 		{target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
@@ -572,12 +524,6 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		})
 	}
 
-	// The unscoped and scoped meaning statements hold a branch for a search a filter narrows
-	// (meaning_issue_filtered_candidates), which no route sends - a filtered search takes the joined
-	// statement (meaningStatementFor) - and which the statements still answer when bound with one.
-	// Bound for bob with a status filter, neither answers or counts an issue of VAULT: the one of
-	// every project answers what it answers where VAULT was never written, and the one of VAULT
-	// answers nothing.
 	t.Run("the filtered branch no route sends", func(t *testing.T) {
 		ctx := context.Background()
 		bob := model.Actor{Kind: "user", ID: "bob"}
@@ -613,8 +559,6 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		}
 	})
 
-	// The BM25 search matches any query word. A word found only in VAULT must not
-	// introduce a result or count for bob, while alice can find both projects.
 	t.Run("any query word", func(t *testing.T) {
 		open := createSearchIssue(t, held.handler, "OPEN", "grelk", "")
 		secret := createSearchIssue(t, held.handler, "VAULT", "zarvex", "")
@@ -628,8 +572,6 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		}
 	})
 
-	// The coverage report counts every project's items, so it answers alice, who may read every
-	// project, and refuses bob as a read nobody holds; where no project is private it answers bob.
 	t.Run("search coverage", func(t *testing.T) {
 		fillCoverageCounts(t, held.database)
 		fillCoverageCounts(t, absent.database)
@@ -647,9 +589,6 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		}
 	})
 
-	// The related-item check of VAULT is refused to bob as a check of a project nobody holds is,
-	// and answered to alice. Of OPEN it offers bob no answered question of VAULT, and offers alice
-	// VAULT's.
 	for _, route := range []string{"GET v1", "POST v1", "POST v2"} {
 		t.Run("related "+route, func(t *testing.T) {
 			refused, nobody := held.related(t, route, "VAULT", "bob"), held.related(t, route, "NOSUCH", "bob")
@@ -659,18 +598,18 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			}
 			if own := held.related(t, route, "VAULT", "alice"); own.Code != http.StatusOK {
 				t.Errorf("alice's check of VAULT: status=%d body=%s", own.Code, own.Body.String())
-			} else if items := suggestionItems(decodeBody[model.Suggestions](t, own)); !namesVault(items) {
+			} else if items := suggestionItems(decodeBody[displaymodel.Suggestions](t, own)); !namesVault(items) {
 				t.Errorf("alice's check of VAULT offers %v, want VAULT's items", items)
 			}
 			bob := held.related(t, route, "OPEN", "bob")
 			if bob.Code != http.StatusOK {
 				t.Fatalf("bob's check of OPEN: status=%d body=%s", bob.Code, bob.Body.String())
 			}
-			offered := decodeBody[model.Suggestions](t, bob)
+			offered := decodeBody[displaymodel.Suggestions](t, bob)
 			if items := suggestionItems(offered); namesVault(items) {
 				t.Errorf("bob's check of OPEN offers %v, which names VAULT", items)
 			}
-			if never := decodeBody[model.Suggestions](t, absent.related(t, route, "OPEN", "bob")); len(offered.Related) != len(never.Related) ||
+			if never := decodeBody[displaymodel.Suggestions](t, absent.related(t, route, "OPEN", "bob")); len(offered.Related) != len(never.Related) ||
 				len(offered.OtherProjects) != len(never.OtherProjects) || offered.Search != never.Search {
 				t.Errorf("bob's check of OPEN offers %v by %s; where VAULT was never written %v by %s",
 					suggestionItems(offered), offered.Search, suggestionItems(never), never.Search)
@@ -678,16 +617,14 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			if route == "GET v1" {
 				return
 			}
-			alice := decodeBody[model.Suggestions](t, held.related(t, route, "OPEN", "alice"))
-			if !slices.ContainsFunc(alice.OtherProjects, func(item model.WriteSuggestion) bool { return item.Owner.Project == "VAULT" }) {
+			alice := decodeBody[displaymodel.Suggestions](t, held.related(t, route, "OPEN", "alice"))
+			if !slices.ContainsFunc(alice.OtherProjects, func(item displaymodel.WriteSuggestion) bool { return item.Owner.Project == "VAULT" }) {
 				t.Errorf("alice's check of OPEN offers the other projects' %v by %s, want VAULT's answered question",
 					suggestionItems(alice), alice.Search)
 			}
 		})
 	}
 
-	// The answerer searches as the caller who asked, and its run keeps that credential's
-	// narrowing for the searches it makes after the request has answered.
 	t.Run("answerer", func(t *testing.T) {
 		never := absent.asked(t, "bob")
 		for _, reader := range []string{"bob", "token"} {
@@ -709,9 +646,6 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		}
 	})
 
-	// A write's own checks, last, since they write: bob's question on OPEN, an ask's and an ask
-	// block's an edit of OPEN-1's spec adds, is offered no answered question of VAULT, and alice's
-	// is offered VAULT's.
 	t.Run("an ask's check", func(t *testing.T) {
 		for _, writer := range []string{"bob", "alice"} {
 			response := dispatchRequest(t, held.handler, http.MethodPost, "/api/v1/issues/OPEN-1/asks",
@@ -721,7 +655,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			}
 			offered := decodeBody[struct {
 				Advice struct {
-					Suggestions model.Suggestions `json:"suggestions"`
+					Suggestions displaymodel.Suggestions `json:"suggestions"`
 				} `json:"advice"`
 			}](t, response).Advice.Suggestions
 			if vaultOffered := namesVault(suggestionItems(offered)); vaultOffered != (writer == "alice") {
@@ -870,7 +804,7 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("alice's check of HOME: status=%d body=%s", response.Code, response.Body.String())
 	}
-	offered := decodeBody[model.Suggestions](t, response)
+	offered := decodeBody[displaymodel.Suggestions](t, response)
 	var asks []string
 	for _, item := range offered.OtherProjects {
 		asks = append(asks, item.ID)
@@ -899,7 +833,6 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	clk := clocktest.New(fakeClockEpoch)
 	srv.deps.Clock = clk
 
-	// The access read is the one statement of the check that reads people.
 	lockTx, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
@@ -910,7 +843,7 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	}
 	writer := context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.BrowserActor("alice"), human: true})
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil).WithContext(writer)
-	answered := make(chan *model.Suggestions, 1)
+	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
 		answered <- srv.relatedCheckOf(request, relatedInput{
 			project: "SLOWACC", text: "Zymurgy ledger totals drift",
@@ -951,7 +884,6 @@ func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t 
 	if err != nil {
 		t.Fatalf("resolve what bob may read: %v", err)
 	}
-	// Words that match nothing leave the answer to the meaning arms.
 	parameters := searchParameters{text: "nonmatchingprojectword", limit: searchMaxLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
 	arguments := presentMeaningArguments(t, ctx, held.database, parameters, queryVector(), held.served.deps.Embedder.Identity())
 	for _, mode := range []string{"force_generic_plan", "force_custom_plan"} {

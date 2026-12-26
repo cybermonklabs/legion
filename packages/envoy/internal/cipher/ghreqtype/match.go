@@ -63,21 +63,6 @@ func (r route) matches(path []string) bool {
 	return true
 }
 
-func (t table) match(method, path string) (Endpoint, bool) {
-	if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "?#\\") || hasEscape(path) {
-		return Endpoint{}, false
-	}
-	var storage [16]string
-	segments := storage[:0]
-	for s := range strings.SplitSeq(path[1:], "/") {
-		if s == "" || s == "." || s == ".." {
-			return Endpoint{}, false
-		}
-		segments = append(segments, s)
-	}
-	return t.matchSegments(method, segments)
-}
-
 func (t table) matchSegments(method string, segments []string) (Endpoint, bool) {
 	routes := t.byMethod[method]
 
@@ -93,7 +78,6 @@ func (t table) matchSegments(method string, segments []string) (Endpoint, bool) 
 		if best == nil {
 			best = r
 		} else if !slices.Equal(best.endpoint.RequestType, r.endpoint.RequestType) {
-			// An ambiguous path cannot pick one of two different permission sets.
 			return Endpoint{}, false
 		}
 	}

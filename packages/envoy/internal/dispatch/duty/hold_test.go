@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -22,11 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// holdName is the name every hold test takes; each test runs on a database of its own.
 const holdName = "dispatch-outbox"
 
-// mustTakeHold takes holdName for holder on db and fails the test when it is refused. The hold is
-// released when the test ends.
 func mustTakeHold(t *testing.T, db duty.Holds, holder uuid.UUID, opts duty.HoldOptions) *duty.Hold {
 	t.Helper()
 	hold, err := duty.TryHold(context.Background(), db, holdName, holder, opts)
@@ -40,7 +37,6 @@ func mustTakeHold(t *testing.T, db duty.Holds, holder uuid.UUID, opts duty.HoldO
 	return hold
 }
 
-// holdRow reads holdName's row: its holder, token and expiry, on the database's clock.
 func holdRow(t *testing.T, db duty.Holds) (holder uuid.UUID, token string, expiresAt time.Time) {
 	t.Helper()
 	if err := db.QueryRow(context.Background(),
@@ -50,16 +46,11 @@ func holdRow(t *testing.T, db duty.Holds) (holder uuid.UUID, token string, expir
 	return holder, token, expiresAt
 }
 
-// waitLost waits for the hold to report its loss.
 func waitLost(t *testing.T, hold *duty.Hold) {
 	t.Helper()
 	testwait.Receive(t, "the hold's Lost to close", hold.Lost())
 }
 
-// Two processes, each with a pool of its own: the second cannot take a hold the first holds live,
-// and the first takes its own hold again. The TTL is testwait.PastTheRun: the first hold must be
-// live while the second tries, and under a TTL of seconds a loaded machine that starved its
-// renewals would let it lapse, and the second would take it.
 func TestHoldRefusesASecondHolderWhileTheFirstHoldsItLive(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -82,9 +73,6 @@ func TestHoldRefusesASecondHolderWhileTheFirstHoldsItLive(t *testing.T) {
 	mustTakeHold(t, second.Pool, first, opts)
 }
 
-// stampedHolds satisfies duty.Holds over pool by running each Exec in a transaction of its own
-// that reads and records the database's now() before running the statement, so a test can compare
-// each statement's exact database transaction start time against a row's lapse.
 type stampedHolds struct {
 	pool *store.Pool
 
@@ -129,29 +117,12 @@ func (s *stampedHolds) firstStamp(t *testing.T) time.Time {
 	return s.stamps[0]
 }
 
-// A holder that stops renewing, as a killed process does, lets its hold lapse on the database's
-// clock. Four facts are proven on that clock, with no bound on the test's own schedule:
-//
-//  1. A standby try whose statement runs before the row's lapse is refused: the standby's first
-//     transaction opens before the first holder takes the hold, so its transaction start time
-//     (now()) is fixed before the row's lapse however long the test pauses before trying.
-//  2. The first standby try whose statement runs at or after the lapse takes the hold, and the
-//     row then names the standby: each try runs in a transaction whose own now() is recorded
-//     beside the statement, so a refusal at or after the lapse or a take before it fails at once.
-//  3. Expiry before the lapse agrees with the row's lapse on the database's clock: called inside
-//     that same early transaction, Expiry compares the row's expires_at against that same now()
-//     and must return lapse - now() to the microsecond.
-//  4. The first holder reports its loss before the row lapses: its fake clock starts at a
-//     clock_timestamp() read before the take, so its loss deadline (Deadline) is at least Margin
-//     before the row's lapse, and moving the fake clock to that deadline closes Lost.
 func TestAStandbyTakesALapsedHoldAtItsFirstTryOnTheDatabasesClock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	dying := storetest.SecondProcess(t, database)
 	ctx := testwait.Context(t)
 
-	// Open the standby's first transaction before the first holder takes the hold so its now() is
-	// fixed before the row's lapse regardless of how long later steps take.
 	early, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the standby's early transaction: %v", err)
@@ -174,7 +145,6 @@ func TestAStandbyTakesALapsedHoldAtItsFirstTryOnTheDatabasesClock(t *testing.T) 
 		Clock:  fake,
 	}
 	first := mustTakeHold(t, dying.Pool, uuid.New(), firstOpts)
-	// Closing the first process's pool fails every later renewal of first.
 	dying.Pool.Close()
 	_, _, lapse := holdRow(t, database.Pool)
 	if !s0.Before(lapse) {
@@ -184,7 +154,6 @@ func TestAStandbyTakesALapsedHoldAtItsFirstTryOnTheDatabasesClock(t *testing.T) 
 	standby := uuid.New()
 	standbyOpts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second}
 
-	// Fact 1: a standby try whose statement runs before the lapse (at s0) is refused.
 	if refused, err := duty.TryHold(ctx, early, holdName, standby, standbyOpts); err != nil {
 		t.Fatalf("the standby's try before the lapse: %v", err)
 	} else if refused != nil {
@@ -192,7 +161,6 @@ func TestAStandbyTakesALapsedHoldAtItsFirstTryOnTheDatabasesClock(t *testing.T) 
 		t.Fatalf("the standby took the hold at database now() %s, before the row's lapse %s", s0, lapse)
 	}
 
-	// Fact 3: Expiry before the lapse agrees with the row's lapse on the database's clock.
 	remaining, held, err := duty.Expiry(ctx, early, holdName)
 	if err != nil {
 		t.Fatalf("Expiry before the lapse: %v", err)
@@ -201,13 +169,10 @@ func TestAStandbyTakesALapsedHoldAtItsFirstTryOnTheDatabasesClock(t *testing.T) 
 		t.Fatalf("Expiry before the lapse at database now() %s = %s (held %v), want %s (lapse %s - now() %s)",
 			s0, remaining, held, want, lapse, s0)
 	}
-	// Roll back early before any later try: the refused take holds a row lock until its
-	// transaction ends.
 	if err := early.Rollback(ctx); err != nil {
 		t.Fatalf("roll back the standby's early transaction: %v", err)
 	}
 
-	// Fact 4: the first holder reports its loss at least Margin before the row lapses.
 	latestLoss := lapse.Add(-firstOpts.Margin)
 	deadline := first.Deadline()
 	if deadline.After(latestLoss) {
@@ -221,7 +186,6 @@ func TestAStandbyTakesALapsedHoldAtItsFirstTryOnTheDatabasesClock(t *testing.T) 
 			after, lapse, firstOpts.Margin, latestLoss)
 	}
 
-	// Fact 2: the first try at or after the lapse takes the hold, and no try before it does.
 	taken := testwait.Until(t, "the standby to take the hold", func() (*duty.Hold, bool) {
 		try := &stampedHolds{pool: database.Pool}
 		hold, err := duty.TryHold(ctx, try, holdName, standby, standbyOpts)
@@ -248,9 +212,6 @@ func TestAStandbyTakesALapsedHoldAtItsFirstTryOnTheDatabasesClock(t *testing.T) 
 	}
 }
 
-// The loss deadline is at least Margin before the row expires on the database's clock.
-// With a renewal blocked on the row, the test moves the hold's clock to that deadline.
-// Lost stays open until the deadline and closes while the row is still live.
 func TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -319,10 +280,6 @@ func TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail(t *testing.T) {
 	}
 }
 
-// Release frees the name at once, so a standby takes it on its next try, and wakes every session
-// listening on HoldReleasedChannel with the name. The TTL is testwait.PastTheRun, so the hold is
-// live until Release however long a loaded machine starves its renewals, and the second process's
-// take at the end takes only a row Release deleted.
 func TestHoldReleaseFreesAtOnceAndNotifiesTheName(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -363,10 +320,6 @@ func TestHoldReleaseFreesAtOnceAndNotifiesTheName(t *testing.T) {
 	mustTakeHold(t, second.Pool, uuid.New(), opts)
 }
 
-// Lapse ends the hold as Release does - Lost closes, a standby takes the name at once and is
-// notified - but keeps the row's token, so the next holder reads what this one recorded. The TTL
-// is testwait.PastTheRun, so the row is live until Lapse ends it, as in
-// TestHoldReleaseFreesAtOnceAndNotifiesTheName.
 func TestHoldLapseFreesAtOnceAndKeepsTheToken(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -407,18 +360,11 @@ func TestHoldLapseFreesAtOnceAndKeepsTheToken(t *testing.T) {
 	mustTakeHold(t, second.Pool, uuid.New(), opts)
 }
 
-// A take that compares the token (HoldOptions.CompareToken) is a compare-and-set: it takes a lapsed
-// row only while the row still records the take's token, which the taker read from it. It inserts a
-// row that is gone. A lapsed row whose token changed after that read is left as it is, token and
-// all, and the take answers nil, nil, whether it is another holder's take or the row's own holder's;
-// a take of the same row that carries the token the row records takes it.
 func TestAHoldTakeThatComparesTheTokenTakesOnlyARowThatStillRecordsIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
 	ctx := context.Background()
-	// The holds renew on a fake clock the test never moves, so no renewal is in flight at the lapse
-	// and only the test's own statements change the row.
 	read := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, CompareToken: true, Clock: clocktest.New(tickDue)}
 
 	holder := uuid.New()
@@ -450,9 +396,6 @@ func TestAHoldTakeThatComparesTheTokenTakesOnlyARowThatStillRecordsIt(t *testing
 	mustTakeHold(t, second.Pool, uuid.New(), current)
 }
 
-// The test advances the hold's clock to the first renewal after another holder takes the row.
-// The renewal affects no row, logs on the holder's logger, and closes Lost before the old deadline.
-// Deadline moves back to the loss time, and Release leaves the new holder's row alone.
 func TestHoldZeroRowRenewalClosesLost(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -479,8 +422,6 @@ func TestHoldZeroRowRenewalClosesLost(t *testing.T) {
 	if got := hold.Deadline(); !got.Equal(fake.Now()) {
 		t.Errorf("Deadline() after the zero-row renewal = %s, want the loss time %s", got, fake.Now())
 	}
-	// The renewal writes its line before it closes Lost, and writes nothing after, so the buffer
-	// is read once Lost has closed.
 	if line := `msg="hold lost: its row has lapsed, names another holder or is gone" hold=` + holdName; !strings.Contains(logs.String(), line) {
 		t.Fatalf("the holder's logger holds %q, want the renewal's line %q", logs.String(), line)
 	}
@@ -493,11 +434,6 @@ func TestHoldZeroRowRenewalClosesLost(t *testing.T) {
 	}
 }
 
-// dayLongRows is a hold's pool whose take and renewals give the row a day on the database's clock
-// in place of the hold's TTL. A hold that renews only where the test moves its fake clock then keeps
-// a live row through any span of the wall clock a loaded machine puts between its statements, and a
-// renewal the test brings finds the row live (renewHold renews only a live row), while the hold's
-// own deadlines stay on its TTL and its fake clock. All other statements reach the database as sent.
 type dayLongRows struct{ duty.Holds }
 
 func (d dayLongRows) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -513,8 +449,6 @@ func (d dayLongRows) Exec(ctx context.Context, sql string, args ...any) (pgconn.
 	return d.Holds.Exec(ctx, sql, args...)
 }
 
-// unansweredRenewal records when each renewal reaches the wrapper on the hold's clock.
-// The second renewal stays unanswered until its context ends. All other statements reach the database.
 type unansweredRenewal struct {
 	duty.Holds
 	clock      *clocktest.Fake
@@ -539,7 +473,6 @@ func (u *unansweredRenewal) Exec(ctx context.Context, sql string, args ...any) (
 	return u.Holds.Exec(ctx, sql, args...)
 }
 
-// requireRenewals checks the send time and count of the renewals so far.
 func (u *unansweredRenewal) requireRenewals(t *testing.T, want ...time.Time) {
 	t.Helper()
 	u.mu.Lock()
@@ -549,12 +482,6 @@ func (u *unansweredRenewal) requireRenewals(t *testing.T, want ...time.Time) {
 	}
 }
 
-// The fake clock brings the first renewal at 5 s, which moves the loss deadline to 18 s.
-// The second renewal at 10 s gets no answer and times out at 15 s.
-// The third renewal goes out at 15 s and moves the deadline to 28 s without closing Lost.
-// Waiting another interval would send it at 20 s, after the hold was lost. The row lasts a day on
-// the database's clock (dayLongRows), so the renewals land however much wall time passes between
-// them.
 func TestAHoldRenewsAgainAtOnceAfterARenewalDrawsNoAnswer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -593,21 +520,27 @@ func TestAHoldRenewsAgainAtOnceAfterARenewalDrawsNoAnswer(t *testing.T) {
 	}
 }
 
-// lateRenewal is a hold's pool whose first renewal reaches the database only once the test lets it
-// go, after the hold has given it up: the renewal loop is answered with its context's end as soon as
-// that context ends, and the statement is sent afterwards on a context of its own, as one the hold
-// had sent before its cancel and the database ran later. landed carries that send's error. All
-// other statements reach the database at once.
-type lateRenewal struct {
+type lateStatement struct {
 	duty.Holds
-	reached, release chan struct{}
-	landed           chan error
-	once             sync.Once
+	sql     string
+	reached chan struct{}
+	release chan struct{}
+	landed  chan error
+	once    sync.Once
+	letGo   func()
 }
 
-func (l *lateRenewal) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+func newLateStatement(t *testing.T, holds duty.Holds, sql string) *lateStatement {
+	t.Helper()
+	l := &lateStatement{Holds: holds, sql: sql, reached: make(chan struct{}), release: make(chan struct{}), landed: make(chan error, 1)}
+	l.letGo = sync.OnceFunc(func() { close(l.release) })
+	t.Cleanup(l.letGo)
+	return l
+}
+
+func (l *lateStatement) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	held := false
-	if sql == duty.RenewHold {
+	if sql == l.sql {
 		l.once.Do(func() { held = true })
 	}
 	if !held {
@@ -623,24 +556,15 @@ func (l *lateRenewal) Exec(ctx context.Context, sql string, args ...any) (pgconn
 	return pgconn.CommandTag{}, ctx.Err()
 }
 
-// A renewal the hold gave up on as it lapsed can still reach the database after the lapse: its
-// statement left before Lapse stopped the renewals, and the database runs it after Lapse's own. It
-// must not renew the lapsed row: the name is free at once, as Lapse says, and a standby takes it
-// now, rather than finding it held for another TTL by a holder that has stopped. The fake clock
-// brings the first renewal at 5 s, the wrapper holds it, Lapse ends the hold, and the renewal then
-// reaches the database.
 func TestARenewalThatLandsAfterALapseLeavesTheNameFree(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
 	fake := clocktest.New(tickDue)
-	db := &lateRenewal{Holds: database.Pool, reached: make(chan struct{}), release: make(chan struct{}), landed: make(chan error, 1)}
+	db := newLateStatement(t, database.Pool, duty.RenewHold)
 	opts := duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Token: "deliver.pending start=7", Clock: fake}
 	ctx := context.Background()
 	hold := mustTakeHold(t, db, uuid.New(), opts)
-	// A row that fails before the release lets the held renewal go at cleanup, so its goroutine ends.
-	release := sync.OnceFunc(func() { close(db.release) })
-	t.Cleanup(release)
 
 	fake.AwaitArmedAt(t, "the first renewal", tickDue.Add(opts.Renew))
 	fake.Set(tickDue.Add(opts.Renew))
@@ -648,7 +572,7 @@ func TestARenewalThatLandsAfterALapseLeavesTheNameFree(t *testing.T) {
 	if err := hold.Lapse(ctx); err != nil {
 		t.Fatalf("lapse: %v", err)
 	}
-	release()
+	db.letGo()
 	if err := testwait.Receive(t, "the renewal the hold gave up to reach the database", db.landed); err != nil {
 		t.Fatalf("the late renewal: %v", err)
 	}
@@ -656,13 +580,6 @@ func TestARenewalThatLandsAfterALapseLeavesTheNameFree(t *testing.T) {
 	requireNameFree(t, database.Pool, second.Pool, opts, "a renewal landed past the lapse")
 }
 
-// A renewal whose transaction began before the lapse, and whose statement reads the row only after
-// the lapse has committed, renews nothing either: the renewal reads the row's expiry against the
-// moment it reads the row (clock_timestamp()), not against its transaction's start (now()), which
-// comes before the moment the lapse stamped. The test begins the renewal's transaction on a second
-// pool, reads the database's clock in it so its start is fixed, lapses the hold, and then sends the
-// renewal statement in that transaction. The hold renews on a fake clock the test never moves, so no
-// renewal of its own is in flight.
 func TestARenewalWhoseTransactionBeganBeforeALapseLeavesTheNameFree(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -701,9 +618,6 @@ func TestARenewalWhoseTransactionBeganBeforeALapseLeavesTheNameFree(t *testing.T
 	requireNameFree(t, database.Pool, second.Pool, opts, "the renewal begun before the lapse")
 }
 
-// The token the take records reads back, SetToken replaces it, and SetToken on a row another holder
-// has taken changes nothing and reports the loss. The TTL is testwait.PastTheRun, so the hold is
-// live for the first SetToken however long a loaded machine starves its renewals.
 func TestHoldTokenReadsBack(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -737,20 +651,6 @@ func TestHoldTokenReadsBack(t *testing.T) {
 	}
 }
 
-// Expiry reads expires_at - now() on the database's clock: held for a live row, held with a
-// negative remainder for a lapsed one, and not held with no row.
-//
-// Both halves used to allow a fixed 100 ms between the statement Expiry runs and the statement
-// the test compares it with, and a loaded runner spends more than that between two round trips:
-// the run that red INFRA-1039 read -2.176685 s, which is 176 ms of inter-statement time and not a
-// clock that disagrees. So each comparison is bracketed by the database's own clock instead, and
-// what it allows is the time those statements took, read from that same clock. Load can only
-// lengthen it, so a slow runner cannot fail the test, while a reading wrong by more than the time
-// those two statements took still falls outside the bracket: the now() plus or minus one second
-// mutants of this issue's plan (INFRA-985, task T7) are caught.
-//
-// The hold runs on a clocktest.Fake that nothing moves, so no renewal runs and expires_at stays
-// where the take wrote it between Expiry and the direct read, however far apart load puts them.
 func TestHoldExpiryMatchesTheDatabaseClock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -771,8 +671,6 @@ func TestHoldExpiryMatchesTheDatabaseClock(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select expires_at, now() from duty_holds where name = $1`, holdName).Scan(&expiresAt, &after); err != nil {
 		t.Fatalf("read the expiry directly: %v", err)
 	}
-	// Expiry's own now() was taken somewhere between these two, so its answer is the direct one
-	// plus whatever of the window passed first: never less, and never more than the whole window.
 	direct := expiresAt.Sub(after)
 	elapsed := after.Sub(before)
 	if gap := remaining - direct; gap < 0 || gap > elapsed {
@@ -783,7 +681,6 @@ func TestHoldExpiryMatchesTheDatabaseClock(t *testing.T) {
 	lapsedExpiry(t, database)
 }
 
-// databaseNow is the database's own clock now, the one every bound in this test is read on.
 func databaseNow(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	var now time.Time
@@ -793,13 +690,9 @@ func databaseNow(t *testing.T, database *store.Store) time.Time {
 	return now
 }
 
-// lapsedExpiry rewrites holdName's row to a holder that lapsed two seconds ago, as a killed
-// holder's row reads, and checks Expiry reports it held with the negative remainder.
 func lapsedExpiry(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	// The write's own now() is what its expires_at is two seconds behind, so it is the only clock
-	// the remainder below can be measured from.
 	var wrote time.Time
 	if err := database.Pool.QueryRow(ctx, `update duty_holds set holder = $2, expires_at = now() - interval '2 seconds' where name = $1 returning now()`,
 		holdName, uuid.New()).Scan(&wrote); err != nil {
@@ -809,9 +702,6 @@ func lapsedExpiry(t *testing.T, database *store.Store) {
 	if err != nil || !held {
 		t.Fatalf("Expiry of a lapsed row: held %v, error %v; want held", held, err)
 	}
-	// Expiry ran after the write and before this read, so its answer is -2 s less whatever of the
-	// window had passed: exactly -2 s if it ran at the write's instant, and never below -2 s less
-	// the whole window.
 	elapsed := databaseNow(t, database).Sub(wrote)
 	if remaining > -2*time.Second || remaining < -2*time.Second-elapsed {
 		t.Fatalf("Expiry of a row lapsed 2 s ago = %s, while the database's clock moved %s between the write and the read after it: want a remainder in [%s, -2s]",
@@ -819,11 +709,6 @@ func lapsedExpiry(t *testing.T, database *store.Store) {
 	}
 }
 
-// HoldToken reads the token a hold's row records and how long a holder holds it live: no row is ""
-// with nothing left, a live hold is its token with the rest of its TTL left, and a lapsed row keeps
-// its token with nothing left, so a standby reads what the lapsed holder recorded before TryHold
-// records its own, and how long a live one has to run. The live hold's TTL is testwait.PastTheRun,
-// so it still reads as live however long a loaded machine starves its renewals.
 func TestHoldTokenReadsTheRowsTokenAndHowLongItHasLeft(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -847,8 +732,6 @@ func TestHoldTokenReadsTheRowsTokenAndHowLongItHasLeft(t *testing.T) {
 	}
 }
 
-// Options under which no renewal could be confirmed before the loss deadline are refused before
-// any statement is sent.
 func TestHoldRefusesOptionsNoRenewalCouldBeConfirmedUnder(t *testing.T) {
 	t.Parallel()
 	for _, opts := range []duty.HoldOptions{
@@ -863,9 +746,6 @@ func TestHoldRefusesOptionsNoRenewalCouldBeConfirmedUnder(t *testing.T) {
 	}
 }
 
-// requireNameFree fails the test unless the hold opts took is free after what: its row records the
-// token opts took with and has no time left (HoldToken), and a holder of its own, on other, takes it
-// at once on the database's clock.
 func requireNameFree(t *testing.T, pool, other duty.Holds, opts duty.HoldOptions, what string) {
 	t.Helper()
 	if token, remaining, err := duty.HoldToken(context.Background(), pool, holdName); err != nil || remaining > 0 || token != opts.Token {

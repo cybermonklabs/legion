@@ -5,6 +5,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,21 +19,24 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 )
 
-func gateEnv() map[string]string {
+func gateEnv(owners string) map[string]string {
 	return map[string]string{
 		"BROKER_DATABASE_URL":        "postgres://example",
 		"BROKER_SECRETS_PREFIX":      "example/agent-secrets/",
 		"BROKER_SECRETS_STORE":       "memory",
 		"BROKER_MEMORY_SECRETS_FILE": "/not-mounted/memory.json",
 		"BROKER_POLICY_GATE_PERSONS": "records",
+		"BROKER_POLICY_GATE_OWNERS":  owners,
 	}
 }
 
 func TestLoadGateInputsReadsOnlyGateSettings(t *testing.T) {
-	values := gateEnv()
+	values := gateEnv(writeOwnerTable(t, `{}`))
 	maps.Copy(values, map[string]string{
 		"BROKER_PROFILES_FILE":             "/not-mounted/profiles.json",
 		"BROKER_VM_SERVICES":               "vm-worker=fixture-reader@fixture-project.iam.gserviceaccount.com",
+		"BROKER_JUDGE_MODEL_URL":           " https://model.example ",
+		"BROKER_JUDGE_DISPATCH_TOKEN_FILE": "/not-mounted/judge-token",
 		"BROKER_SERVICES":                  "worker=system:serviceaccount:example:worker",
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE": "/not-mounted/signin-client",
 		"BROKER_NATS_URLS":                 "nats://not-present.example:4222",
@@ -39,8 +44,9 @@ func TestLoadGateInputsReadsOnlyGateSettings(t *testing.T) {
 	})
 	allowed := append(config.PolicySettings(),
 		"BROKER_DATABASE_URL", "BROKER_PROFILES_FILE", "BROKER_KMS_APP_SECRETS", "BROKER_DIRECTORY_ACCOUNT",
-		"BROKER_DIRECTORY_URL", "BROKER_POLICY_GATE_PERSONS", "BROKER_PERSON_ROSTER_GROUPS",
+		"BROKER_DIRECTORY_URL", "BROKER_POLICY_GATE_PERSONS", "BROKER_POLICY_GATE_OWNERS", "BROKER_PERSON_ROSTER_GROUPS",
 		"BROKER_API_ACCOUNTS", "BROKER_GITHUB_APP_OPERATIONS", "BROKER_GITHUB_APP_REPOSITORIES",
+		"BROKER_JUDGE_MODEL_URL",
 	)
 	var seen []string
 	in, err := config.LoadGateInputs(func(key string) string {
@@ -61,9 +67,83 @@ func TestLoadGateInputsReadsOnlyGateSettings(t *testing.T) {
 	if got := in.Configuration.RegisteredServices; !slices.Equal(got, []string{"vm-worker", "worker"}) {
 		t.Errorf("registered services = %v, want vm-worker and worker", got)
 	}
+	if !in.JudgeEnabled {
+		t.Error("configured serving judge was treated as disabled")
+	}
 	if in.Database.DatabaseURL != "postgres://example" || in.ProfilesFile != "/not-mounted/profiles.json" || in.Persons != "records" {
 		t.Errorf("database URL, profiles, persons = (%q, %q, %q), want the configured paths and records mode", in.Database.DatabaseURL, in.ProfilesFile, in.Persons)
 	}
+}
+
+func TestLoadGateInputsLeavesUnconfiguredJudgeDisabled(t *testing.T) {
+	values := gateEnv(writeOwnerTable(t, `{}`))
+	values["BROKER_JUDGE_MODEL_URL"] = " \t "
+	in, err := config.LoadGateInputs(func(key string) string { return values[key] })
+	if err != nil || in.JudgeEnabled {
+		t.Fatalf("blank serving judge URL: enabled %v, error %v", in.JudgeEnabled, err)
+	}
+}
+
+func TestLoadGateInputsPreservesOwnerTableStrings(t *testing.T) {
+	values := gateEnv(writeOwnerTable(t, `{
+		"APP":"ada@example.com","github.widget":"group:people@example.com",
+		"EMPTY_APP":"","SHARED_APP":"shared","ME_APP":"me","SERVICE_APP":"worker",
+		"PADDED_APP":" ada@example.com "
+	}`))
+	in, err := config.LoadGateInputs(func(key string) string { return values[key] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"APP": "ada@example.com", "github.widget": "group:people@example.com",
+		"EMPTY_APP": "", "SHARED_APP": "shared", "ME_APP": "me", "SERVICE_APP": "worker",
+		"PADDED_APP": " ada@example.com ",
+	}
+	if !maps.Equal(in.Owners, want) {
+		t.Fatalf("owners = %q, want %q", in.Owners, want)
+	}
+}
+
+func TestLoadGateInputsRejectsBadOwnerTables(t *testing.T) {
+	for _, tc := range []struct{ name, data string }{
+		{"setting absent", ""},
+		{"file absent", ""},
+		{"root null", `null`},
+		{"root array", `[]`},
+		{"null owner", `{"APP":null}`},
+		{"boolean owner", `{"APP":true}`},
+		{"number owner", `{"APP":1}`},
+		{"object owner", `{"APP":{}}`},
+		{"array owner", `{"APP":[]}`},
+		{"duplicate", `{"APP":"ada@example.com","APP":"ada@example.com"}`},
+		{"escaped duplicate", `{"APP":"ada@example.com","\u0041PP":"ada@example.com"}`},
+		{"truncated", `{"APP":"ada@example.com"`},
+		{"trailing token", `{} {}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := ""
+			switch tc.name {
+			case "setting absent":
+			case "file absent":
+				path = filepath.Join(t.TempDir(), "absent.json")
+			default:
+				path = writeOwnerTable(t, tc.data)
+			}
+			values := gateEnv(path)
+			if _, err := config.LoadGateInputs(func(key string) string { return values[key] }); err == nil || !strings.Contains(err.Error(), "BROKER_POLICY_GATE_OWNERS") {
+				t.Errorf("LoadGateInputs = %v, want a refusal naming the owner table setting", err)
+			}
+		})
+	}
+}
+
+func writeOwnerTable(t *testing.T, data string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "owners.json")
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestGateStoreOpenConfigReadsRuntimeSettingsSeparately(t *testing.T) {
@@ -73,6 +153,7 @@ func TestGateStoreOpenConfigReadsRuntimeSettingsSeparately(t *testing.T) {
 		"BROKER_SECRETS_PREFIX":      "example-",
 		"BROKER_ONEPASSWORD_VAULT":   "abcdefghijklmnopqrstuvwxyz",
 		"BROKER_POLICY_GATE_PERSONS": "records",
+		"BROKER_POLICY_GATE_OWNERS":  writeOwnerTable(t, `{}`),
 	}
 	getenv := func(key string) string { return values[key] }
 	in, err := config.LoadGateInputs(getenv)
@@ -93,7 +174,7 @@ func TestLoadGateInputsParsesExistingAuthoritySettings(t *testing.T) {
 	const version = "projects/example/locations/global/keyRings/apps/cryptoKeys/widget/cryptoKeyVersions/1"
 	const google = "google:caller@fixture-project.iam.gserviceaccount.com"
 	const pod = "system:serviceaccount:example:dispatch"
-	values := gateEnv()
+	values := gateEnv(writeOwnerTable(t, `{}`))
 	maps.Copy(values, map[string]string{
 		"BROKER_KMS_APP_SECRETS":             "github.widget=" + version,
 		"BROKER_DIRECTORY_ACCOUNT":           " reader@fixture-project.iam.gserviceaccount.com ",
@@ -147,7 +228,7 @@ func TestLoadGateInputsRejectsInvalidAuthority(t *testing.T) {
 		{"BROKER_DATABASE_URL", ""},
 	} {
 		t.Run(tc.key+"/"+tc.value, func(t *testing.T) {
-			values := gateEnv()
+			values := gateEnv(writeOwnerTable(t, `{}`))
 			values[tc.key] = tc.value
 			if _, err := config.LoadGateInputs(func(key string) string { return values[key] }); err == nil || !strings.Contains(err.Error(), tc.key) {
 				t.Errorf("LoadGateInputs with %s = %v, want refusal naming the setting", tc.value, err)
@@ -157,7 +238,7 @@ func TestLoadGateInputsRejectsInvalidAuthority(t *testing.T) {
 }
 
 func TestGatePersonsRejectsRecordsWithADirectory(t *testing.T) {
-	values := gateEnv()
+	values := gateEnv(writeOwnerTable(t, `{}`))
 	values["BROKER_DIRECTORY_ACCOUNT"] = "reader@fixture-project.iam.gserviceaccount.com"
 	if _, err := config.LoadGateInputs(func(key string) string { return values[key] }); err == nil || !strings.Contains(err.Error(), "BROKER_DIRECTORY_ACCOUNT") {
 		t.Errorf("records with a directory = %v, want refusal naming the account setting", err)

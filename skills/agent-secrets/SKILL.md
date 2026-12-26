@@ -15,7 +15,7 @@ Every message the client prints is explained at https://cybermonklabs.github.io/
 - `--reason` is necessary wherever a person or the model judge decides: such a request that carries none is denied whole. A request every name of which is granted at once needs none. Write one sentence the approver can decide on, and name in it the issue you work on.
 - Each key says who decides a request for it, beside the guidance a model judge decides by: `secret show` prints both. Meet that guidance in `--reason`. The judge grants a request or refuses it for good (77); one it cannot decide goes to the key's person.
 - A session that must not block passes `--wait 0s` and reads the decision later: `agent-secrets --help` names the form that reads it.
-  The same command run again (the same names, `--ttl` and `--target`) uses the live grant or joins the waiting request, and asks nobody again. While a request for one of its names waits for a decision, the command waits on that request whatever its `--ttl`, and asks nothing more.
+  Rerun the same command in the same session to reuse its live grant or join its pending request for the same names, `--ttl` and `--target`. Without `--ttl`, a live grant that covers the default also serves. A live grant takes priority over pending requests. If the same session has a pending request for an overlapping name but different names, lifetime or target, the command waits for that request's decision before it asks for its own.
 - A request that waits for a person is already in that person's Dispatch Inbox, with a link to the broker's page that decides it (https://cybermonklabs.github.io/legion/broker/concepts/#approvals).
   Open no Dispatch ask, comment or message that asks them to approve it: each one is a duplicate of that Inbox row. Continue your work, and read the decision later.
 - A GitHub App credential is a profile. `--target ACCOUNT`, or `--target ACCOUNT/REPOSITORY` for each repository of one account, narrows it in a run of that name alone.
@@ -28,7 +28,7 @@ Your own shell expands `"$NAME"` inside double quotes before `agent-secrets` run
 Put the command in single quotes inside `sh -c`, and give `curl` the header on standard input (`-H @-`), so the value is in no command's arguments:
 
 ```sh
-sh -c 'printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN" | curl -sS -H @- https://slack.com/api/auth.test'
+sh -c 'printf "Authorization: Bearer %s" "$NAME" | curl -sS -H @- https://api.example.com/'
 ```
 
 In a pod, `gh` refuses `GH_TOKEN`, so call GitHub with `curl` that way, under a GitHub profile such as `GITHUB_READ`.
@@ -36,9 +36,7 @@ Your deployment's instructions can name stores that hold GitHub Actions runs and
 
 Read the body, not the exit status alone: Slack and many HTTP APIs answer `200` with `"ok": false`.
 Send the body to `jq` straight from `curl` or through `printf '%s'`, never through `echo`, which can turn a `\n` inside a JSON string into a control character.
-Slack's read methods go through `curl` under this client.
-Every post to Slack is a `slack_post` call, limited to one channel or one thread of it.
-Each call permits at most 4,000 characters and one send.
+Read and post Slack with the secret and the tool your deployment's instructions name.
 
 ## The value never reaches your transcript
 

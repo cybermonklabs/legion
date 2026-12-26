@@ -8,24 +8,21 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// Key a's agent, `…-implementer`, works the tester's step of LEGION-209 and is ready on its session
-// when the controller asks a compaction of (LEGION-209, tester). The route reads the claim of the
-// agent on that step before any lock the compaction takes, so it asks with that reading as its
-// standing (supervise.Standing), and the compaction's take judges it again under the machine's lock.
-// A later entry of the step for another agent, `…-reviewer`, that commits after the route's read and
-// before the take moves the step from under the request: the take is refused, Oh My Pi is asked for
-// no compaction, and the claim stays ready on its session. The control is the same request with
-// nothing moving: the session is compacted once and the claim is ready on it again.
 func TestAControllersCompactionWhoseStepMovesUnderItCompactsNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		moves bool
+		name    string
+		moves   bool
+		byClaim bool
 	}{
-		{name: "control: nothing moves the step while the compaction runs"},
-		{name: "a later entry of the step names another agent before the compaction's take", moves: true},
+		{name: "role: the step stays"},
+		{name: "role: the step moves before the compaction's take", moves: true},
+		{name: "claim: the step stays", byClaim: true},
+		{name: "claim: the step moves before the compaction's take", moves: true, byClaim: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -36,7 +33,7 @@ func TestAControllersCompactionWhoseStepMovesUnderItCompactsNothing(t *testing.T
 				t.Fatalf("open the lifecycle of LEGION-208: %v", err)
 			}
 			m, _, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: keyed, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
-				Role: claim.RoleTester, State: supervise.StateQueued}, "role prompt")
+				Role: claim.RoleTester, State: supervise.StateQueued})
 			if err != nil {
 				t.Fatalf("create key a's claim: %v", err)
 			}
@@ -54,9 +51,12 @@ func TestAControllersCompactionWhoseStepMovesUnderItCompactsNothing(t *testing.T
 				h.supervisor.beforeMachine = func() { later = movesTheTesterStep(t, h) }
 			}
 
-			recorder := h.request(http.MethodPost, "/legion/v1/claims/compact",
-				ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleTester)}, nil)
-			m.Wait()
+			request := ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleTester)}
+			if tc.byClaim {
+				request = ClaimRequest{GrantID: grant.GrantID, Claim: string(keyed)}
+			}
+			recorder := h.request(http.MethodPost, "/legion/v1/claims/compact", request, nil)
+			testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 			compactions, after, stored := len(conn.Compactions()), m.Claim(), h.stored(keyed)
 			if !tc.moves {
 				if answer := decodeCompaction(t, recorder); !answer.Compacted || compactions != 1 {

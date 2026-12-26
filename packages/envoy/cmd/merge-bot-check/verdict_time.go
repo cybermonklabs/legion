@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -10,84 +11,48 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 const (
-	// verdictTimeLimit is the bound on the time from an event that can change a verdict to its
-	// decision, at the 95th percentile.
 	verdictTimeLimit = 30 * time.Second
-	// verdictJoinSlack is how far a journal row's time may lie from its event's where no source_id
-	// joins them: the journal times a pull request's event by the webhook's
-	// pull_request.updated_at, and GitHub's issue event by its own created_at, which need not fall
-	// in the same second.
 	verdictJoinSlack = 2 * time.Second
-	// workflowWriteLag is how long after a plan or acceptance write's own time its journal row may
-	// be stamped: the handler stamps the write, and the journal's trigger stamps the row a moment
-	// later, by the database's clock.
 	workflowWriteLag = 2 * time.Second
 	heldLabel        = "merge-window:held"
-	// labelWriterAppID is the App Dispatch writes heldLabel through.
 	labelWriterAppID = legionAppID
 	zeroSHA          = "0000000000000000000000000000000000000000"
 	attributionEvent = delivery.AttributionEventType
 )
 
 var (
-	// journalIssueEvents are the issue events of a pull request that can change its verdict, each
-	// under its GitHub name. A move in GitHub's merge queue is none of them, though the journal
-	// records it: the merge bot, not the queue, decides what merges.
 	journalIssueEvents = []string{"base_ref_changed", "closed", "reopened", "convert_to_draft", "ready_for_review",
 		"labeled", "unlabeled", "review_dismissed"}
-	// reviewKinds is the journal's kind of each review state it records; a review that only
-	// comments writes no row.
-	reviewKinds = map[string]string{"APPROVED": "approved", "CHANGES_REQUESTED": "changes_requested"}
-	// branchPushTypes are the activity that moves a pull request's head branch, and mainPushTypes
-	// the activity that moves main.
-	branchPushTypes = []string{"push", "force_push", "branch_creation"}
-	mainPushTypes   = []string{"push", "force_push", "pr_merge", "merge_queue_merge"}
-	// rankFields are the fields of an issue.updated event whose change moves the issue's delivery
-	// rank: its board rank, its priority, the priority it inherits and where from, and its parent.
-	rankFields = []string{"rank", "priority", "resolved_priority", "priority_from", "parent"}
-	// journalEventTypes are the types of Dispatch's events whose payload journalKinds reads.
+	reviewKinds       = map[string]string{"APPROVED": "approved", "CHANGES_REQUESTED": "changes_requested"}
+	branchPushTypes   = []string{"push", "force_push", "branch_creation"}
+	mainPushTypes     = []string{"push", "force_push", "pr_merge", "merge_queue_merge"}
+	rankFields        = []string{"rank", "priority", "resolved_priority", "priority_from", "parent"}
 	journalEventTypes = []string{"issue.updated", attributionEvent, "result.recorded", "result.retracted"}
-	// windowChecks are the window's own check, under either name its writer gives it, and the
-	// bot's: neither is a fact of a verdict, so the journal records no run of them.
-	windowChecks = []string{mergewindow.CheckRunName, mergewindow.OrderCheckRunName, mergewindow.BotCheckRunName}
 )
 
-// verdictTimeRecord is one UTC day of Dispatch's merge-window journal, and each source of the
-// events it should hold, read from that source rather than from the journal. A list that is null
-// was not read.
 type verdictTimeRecord struct {
-	Repo string `json:"repo"`
-	Day  string `json:"day"`
-	// Decisions is the journal of the day before, the day and the day after, so an event near
-	// midnight finds its row on whichever side its row's time fell.
-	Decisions []journalRow `json:"decisions"`
-	// LabelWrites are the label writes of the day; null where the labels route did not answer.
-	// LabelsAbsent says the route answered 404, and LabelWriter is then the state of the pull
-	// request that adds the label writer, which says whether a build of Dispatch could write labels.
-	LabelWrites  []labelWrite `json:"label_writes"`
-	LabelsAbsent bool         `json:"labels_absent,omitempty"`
-	LabelWriter  *labelWriter `json:"label_writer,omitempty"`
-	// ReadErrors are the reasons each source the collection could not read was not read.
-	ReadErrors        []string           `json:"read_errors,omitempty"`
-	DesignGateChanges []designGateChange `json:"design_gate_changes"`
-	// WorkflowChanges are the day's writes of issues' plans and acceptance runs, which append no
-	// event.
-	WorkflowChanges []workflowChange `json:"workflow_changes"`
-	Events          []dispatchEvent  `json:"events"`
-	// IssuePulls is the pull request GET /api/v1/issues/{key} names for each issue a Dispatch
-	// event of the day names, null where it names none.
-	IssuePulls      map[string]*issuePull `json:"issue_pulls"`
-	StagingsStarted []stagingSpan         `json:"stagings_started"`
-	StagingsEnded   []stagingSpan         `json:"stagings_ended"`
-	Activity        []repoActivity        `json:"activity"`
-	// HeadActivity is the activity of each other repository a pull request's head is in.
-	HeadActivity map[string][]repoActivity `json:"head_activity,omitempty"`
-	Rulesets     []dayRuleset              `json:"rulesets"`
-	PullRequests []dayPull                 `json:"pull_requests"`
+	Repo              string                    `json:"repo"`
+	Day               string                    `json:"day"`
+	Decisions         []journalRow              `json:"decisions"`
+	LabelWrites       []labelWrite              `json:"label_writes"`
+	LabelsAbsent      bool                      `json:"labels_absent,omitempty"`
+	LabelWriter       *labelWriter              `json:"label_writer,omitempty"`
+	ReadErrors        []string                  `json:"read_errors,omitempty"`
+	DesignGateChanges []designGateChange        `json:"design_gate_changes"`
+	WorkflowChanges   []workflowChange          `json:"workflow_changes"`
+	Events            []dispatchEvent           `json:"events"`
+	IssueAssociations map[string][]issuePull    `json:"issue_associations"`
+	SourceManifest    []verdictManifestEvent    `json:"source_manifest"`
+	IssuePulls        map[string]*issuePull     `json:"issue_pulls"`
+	StagingsStarted   []stagingSpan             `json:"stagings_started"`
+	StagingsEnded     []stagingSpan             `json:"stagings_ended"`
+	Activity          []repoActivity            `json:"activity"`
+	HeadActivity      map[string][]repoActivity `json:"head_activity,omitempty"`
+	Rulesets          []dayRuleset              `json:"rulesets"`
+	PullRequests      []dayPull                 `json:"pull_requests"`
 }
 
 type journalRow struct {
@@ -117,8 +82,6 @@ type labelWrite struct {
 	Outcome   string    `json:"outcome"`
 }
 
-// labelWriterRepo and labelWriterPull name the pull request that adds the CI gate's label writer
-// and its route, GET /api/v2/merge-window/labels. Its state classifies only a 404 from that route.
 const (
 	labelWriterRepo = "cybermonklabs/legion"
 	labelWriterPull = 11123
@@ -130,11 +93,6 @@ type labelWriter struct {
 	MergedAt    *time.Time `json:"merged_at"`
 }
 
-// labelReading says how the check takes the day's label writes. Where the labels route answered,
-// its writes are judged. Where it answered 404, the label writer's pull request says why: before
-// it merged no build of Dispatch wrote a label, so no label write is judged (note); after it
-// merged, or where it closed unmerged so that the writer's pull request is not known, the day
-// is UNKNOWN (unknown). Any other failure of the route is UNKNOWN.
 func (r *verdictTimeRecord) labelReading(end time.Time) (judge bool, unknown, note string) {
 	w := r.LabelWriter
 	switch {
@@ -167,18 +125,18 @@ type workflowChange struct {
 	ChangedAt time.Time `json:"changed_at"`
 }
 
-// dispatchEvent is an event of Dispatch's log that can change a verdict, with the payload fields
-// that say which.
 type dispatchEvent struct {
 	ID        int64     `json:"id"`
 	IssueKey  *string   `json:"issue_key"`
 	Type      string    `json:"type"`
 	CreatedAt time.Time `json:"created_at"`
 	Payload   struct {
-		Changed []string `json:"changed,omitempty"`
-		Issue   string   `json:"issue,omitempty"`
-		Repo    string   `json:"repo,omitempty"`
-		Number  int      `json:"number,omitempty"`
+		Changed []string        `json:"changed,omitempty"`
+		Issue   string          `json:"issue,omitempty"`
+		Repo    string          `json:"repo,omitempty"`
+		Number  int             `json:"number,omitempty"`
+		From    json.RawMessage `json:"from,omitempty"`
+		To      json.RawMessage `json:"to,omitempty"`
 	} `json:"payload"`
 }
 
@@ -204,7 +162,6 @@ type repoActivity struct {
 	ActivityType string    `json:"activity_type"`
 }
 
-// verdictCheckRun is a check run at a pull request's head, with the App that posted it.
 type verdictCheckRun struct {
 	ID          int64     `json:"id"`
 	Name        string    `json:"name"`
@@ -217,8 +174,6 @@ type verdictCheckRun struct {
 	} `json:"app"`
 }
 
-// dayPull is a pull request open at some time of the day. HeadRepo is empty where its head is in
-// the repository itself.
 type dayPull struct {
 	Number      int               `json:"number"`
 	HeadRepo    string            `json:"head_repo,omitempty"`
@@ -253,8 +208,6 @@ type prReview struct {
 	SubmittedAt time.Time `json:"submitted_at"`
 }
 
-// journalKinds are the kinds of the rows the journal writes for the event, as its trigger
-// (merge_window_event_rows) writes them: none for an event of no issue.
 func (e dispatchEvent) journalKinds() []string {
 	if e.IssueKey == nil {
 		return nil
@@ -277,9 +230,6 @@ func (e dispatchEvent) journalKinds() []string {
 	return nil
 }
 
-// issues are the issues whose pull requests the event's rows name: a result's for the issue
-// that recorded it and the issue whose check it is, any other's for its own issue. An
-// attribution names its pull request itself.
 func (e dispatchEvent) issues() []string {
 	if e.IssueKey == nil || e.Type == attributionEvent {
 		return nil
@@ -291,7 +241,6 @@ func (e dispatchEvent) issues() []string {
 	return issues
 }
 
-// namedIssues are the issues whose pull request the day's Dispatch events need, sorted.
 func (r *verdictTimeRecord) namedIssues() []string {
 	var issues []string
 	for _, event := range r.Events {
@@ -316,14 +265,11 @@ func (r *verdictTimeRecord) activityOf(p dayPull) []repoActivity {
 	return r.Activity
 }
 
-// headSpan is a head a pull request held from one time until another.
 type headSpan struct {
 	sha         string
 	from, until time.Time
 }
 
-// pushes are the activity that moved the pull request's head branch, oldest first, up to its
-// close: a branch pushed after that is no longer this pull request's.
 func (p dayPull) pushes(activity []repoActivity) []repoActivity {
 	var pushes []repoActivity
 	ref := "refs/heads/" + p.HeadRef
@@ -339,13 +285,10 @@ func (p dayPull) pushes(activity []repoActivity) []repoActivity {
 	return pushes
 }
 
-// within is whether t falls in [from, until).
 func within(t, from, until time.Time) bool {
 	return !t.Before(from) && t.Before(until)
 }
 
-// headAt is the head the pull request held at t: the last push at or before t, else what the
-// first push after t replaced, else its head now.
 func (p dayPull) headAt(pushes []repoActivity, t time.Time) string {
 	for i, push := range pushes {
 		if push.Timestamp.After(t) {
@@ -368,7 +311,6 @@ func (p dayPull) open(t time.Time) bool {
 	return !t.Before(p.CreatedAt) && (p.ClosedAt == nil || t.Before(*p.ClosedAt))
 }
 
-// heads are the heads the pull request held while open in [day, end).
 func (p dayPull) heads(pushes []repoActivity, day, end time.Time) []headSpan {
 	from, until := day, end
 	if p.CreatedAt.After(from) {
@@ -391,14 +333,11 @@ func (p dayPull) heads(pushes []repoActivity, day, end time.Time) []headSpan {
 	return spans
 }
 
-// sourceEvent is an event read from its own source, with that source's time.
 type sourceEvent struct {
 	source, kind, sourceID, head string
 	number                       int
 	at                           time.Time
-	// lag is how long after at the journal's own clock may stamp the event's row, for a source
-	// whose time is stamped before the write that the journal's trigger sees.
-	lag time.Duration
+	lag                          time.Duration
 }
 
 func (e sourceEvent) String() string {
@@ -435,7 +374,13 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		p := &r.PullRequests[i]
 		pulls[p.Number], pushes[p.Number] = p, p.pushes(r.activityOf(*p))
 	}
-	events := append(r.githubEvents(day, end, pushes), r.dispatchEvents(day, end, pulls, pushes)...)
+	dispatch, err := r.dispatchEvents(day, end, pulls, pushes)
+	if err != nil {
+		out.unread("%v", err)
+		return out
+	}
+	events := append(r.githubEvents(day, end, pushes), dispatch...)
+	r.checkManifest(events, day, end, &out)
 	if len(events) == 0 {
 		out.unread("no event on %s", r.Day)
 	}
@@ -492,7 +437,6 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 	return out
 }
 
-// unread names each source the record holds no reading of. labelReading judges the labels.
 func (r *verdictTimeRecord) unread() []string {
 	var unread []string
 	for _, source := range []struct {
@@ -501,7 +445,7 @@ func (r *verdictTimeRecord) unread() []string {
 	}{
 		{"decision journal", r.Decisions != nil},
 		{"design-gate changes", r.DesignGateChanges != nil}, {"workflow changes", r.WorkflowChanges != nil}, {"event log", r.Events != nil},
-		{"issue pull requests", r.IssuePulls != nil}, {"stagings by start day", r.StagingsStarted != nil},
+		{"issue pull requests", r.IssueAssociations != nil || r.IssuePulls != nil}, {"stagings by start day", r.StagingsStarted != nil},
 		{"stagings by end day", r.StagingsEnded != nil}, {"repository activity", r.Activity != nil},
 		{"rulesets", r.Rulesets != nil}, {"pull requests", r.PullRequests != nil},
 	} {
@@ -523,33 +467,28 @@ func (r *verdictTimeRecord) unread() []string {
 		}
 	}
 	for _, issue := range r.namedIssues() {
-		if _, read := r.IssuePulls[issue]; !read {
-			unread = append(unread, "the pull request of "+issue)
+		var read bool
+		if r.IssueAssociations == nil {
+			_, read = r.IssuePulls[issue]
+		} else {
+			read = r.IssueAssociations[issue] != nil
+		}
+		if !read {
+			unread = append(unread, "the pull requests of "+issue)
 		}
 	}
 	return unread
 }
 
-// overLimit is whether a day's 95th percentile decision time is over the bound: the bound itself
-// passes.
 func overLimit(p95 time.Duration) bool {
 	return p95 > verdictTimeLimit
 }
 
-// timedByDispatch is whether a Dispatch row's time rowAt is its source's own. The trigger copies
-// the event's created_at, the change's changed_at, or the staging's started_at or ended_at; a
-// workflow write's row takes the trigger's clock, a moment after the handler stamped the write, so
-// it may lie up to event.lag after its source. A row timed otherwise took its time from another
-// clock.
 func timedByDispatch(event sourceEvent, rowAt time.Time) bool {
 	lag := rowAt.Sub(event.at)
 	return lag >= 0 && lag <= event.lag
 }
 
-// githubEvents are the day's events GitHub records: each push to main and to an open pull
-// request's head, a pull request's opening as the push of its first head, its issue events, its
-// approvals and reviews that request changes, and each run of a required check that completed at
-// the head it then held.
 func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]repoActivity) []sourceEvent {
 	inDay := func(t time.Time) bool { return within(t, day, end) }
 	var events []sourceEvent
@@ -563,7 +502,6 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 		push := func(head string, at time.Time) sourceEvent {
 			return sourceEvent{source: "github", kind: "push", sourceID: head, head: head, number: p.Number, at: at}
 		}
-		// A head pushed before the pull request opened is no event until it opens.
 		if inDay(p.CreatedAt) {
 			events = append(events, push(p.headAt(branch, p.CreatedAt), p.CreatedAt))
 		}
@@ -599,11 +537,7 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 	return events
 }
 
-// dispatchEvents are the day's changes Dispatch records, each for every open pull request it
-// names, as the journal's triggers write them: a change of rank, issue link or result from the
-// event log, a result from a write of an issue's plan or acceptance run, a design-gate change, and
-// a bot group's start and end for each member.
-func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*dayPull, pushes map[int][]repoActivity) []sourceEvent {
+func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*dayPull, pushes map[int][]repoActivity) ([]sourceEvent, error) {
 	inDay := func(t time.Time) bool { return within(t, day, end) }
 	var events []sourceEvent
 	on := func(kind, id string, numbers []int, at time.Time, lag time.Duration) {
@@ -614,21 +548,23 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 			}
 		}
 	}
-	pullsOf := func(issues ...string) []int {
-		var numbers []int
-		for _, issue := range issues {
-			if pull := r.IssuePulls[issue]; pull != nil && strings.EqualFold(pull.Repo, r.Repo) {
-				numbers = append(numbers, pull.Number)
-			}
+	moves := r.associationMoves()
+	pullsOf := func(at time.Time, issues ...string) ([]int, error) {
+		numbers, read := r.issuesAt(moves, at, issues)
+		if !read {
+			return nil, fmt.Errorf("issue associations for %v at %s are unread", issues, at.Format(time.RFC3339Nano))
 		}
-		return numbers
+		return numbers, nil
 	}
 	for _, e := range r.Events {
 		kinds := e.journalKinds()
 		if len(kinds) == 0 || !inDay(e.CreatedAt) {
 			continue
 		}
-		numbers := pullsOf(e.issues()...)
+		numbers, err := pullsOf(e.CreatedAt, e.issues()...)
+		if err != nil {
+			return nil, err
+		}
 		if e.Type == attributionEvent && strings.EqualFold(e.Payload.Repo, r.Repo) {
 			numbers = []int{e.Payload.Number}
 		}
@@ -638,12 +574,20 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 	}
 	for _, change := range r.DesignGateChanges {
 		if inDay(change.ChangedAt) {
-			on("design_gate", strconv.FormatInt(change.ID, 10), pullsOf(change.Issue), change.ChangedAt, 0)
+			numbers, err := pullsOf(change.ChangedAt, change.Issue)
+			if err != nil {
+				return nil, err
+			}
+			on("design_gate", strconv.FormatInt(change.ID, 10), numbers, change.ChangedAt, 0)
 		}
 	}
 	for _, change := range r.WorkflowChanges {
 		if inDay(change.ChangedAt) {
-			on("result", change.Node, pullsOf(change.Issue), change.ChangedAt, workflowWriteLag)
+			numbers, err := pullsOf(change.ChangedAt, change.Issue)
+			if err != nil {
+				return nil, err
+			}
+			on("result", change.Node, numbers, change.ChangedAt, workflowWriteLag)
 		}
 	}
 	group := func(kind string, staging stagingSpan, at time.Time) {
@@ -661,11 +605,9 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 			group("group_ended", staging, *staging.EndedAt)
 		}
 	}
-	return events
+	return events, nil
 }
 
-// joinRow is the unused journal row of event: the one with its source_id where both carry one,
-// else the nearest in time within verdictJoinSlack at its head. -1 for none.
 func joinRow(event sourceEvent, rows []journalRow, used []bool) int {
 	best, gap := -1, time.Duration(0)
 	for i, row := range rows {
@@ -696,15 +638,10 @@ func clockFault(event sourceEvent, row journalRow, events []sourceEvent) string 
 	return fault
 }
 
-// nearestRank is the ceil(q*n)th of sorted, so each figure printed is one event's time.
 func nearestRank(sorted []time.Duration, q float64) time.Duration {
 	return sorted[max(int(math.Ceil(q*float64(len(sorted))))-1, 0)]
 }
 
-// checkLabelWrites fails each changed decision of the day whose verdict the held label does not
-// match in the pull request's GitHub timeline when it is decided, and that no write of Dispatch's
-// App brings to match after it. A decision of no verdict (a closed or draft pull request) asks for
-// no label.
 func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*dayPull, out *result) {
 	type pass struct {
 		number int
@@ -741,7 +678,6 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 	out.summary = append(out.summary, fmt.Sprintf("the CI gate wrote %d labels that day; %d changed decisions were held to its label", len(r.LabelWrites), len(checked)))
 }
 
-// labeledAt is whether the pull request carried heldLabel just before at, by its timeline.
 func (p dayPull) labeledAt(at time.Time) bool {
 	labeled, last := false, time.Time{}
 	for _, e := range p.IssueEvents {
@@ -753,9 +689,6 @@ func (p dayPull) labeledAt(at time.Time) bool {
 	return labeled
 }
 
-// labelWriteFollows is whether the pull request's timeline holds a write of heldLabel of kind write
-// (labeled or unlabeled) by Dispatch's App at or after decided. GitHub times an issue event to the
-// second, so a write in the second of the decision counts as after it.
 func (p dayPull) labelWriteFollows(write string, decided time.Time) bool {
 	return slices.ContainsFunc(p.IssueEvents, func(e issueEvent) bool {
 		return e.Event == write && e.Label != nil && e.Label.Name == heldLabel && e.App != nil && e.App.ID == labelWriterAppID &&

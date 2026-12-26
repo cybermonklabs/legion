@@ -11,6 +11,10 @@
   },
   "admission": {
     "cap": 7,
+    "flow": {
+      "repositories": [],
+      "runs": []
+    },
     "p0Holders": 0,
     "p0Bound": {
       "bound": 4,
@@ -252,6 +256,7 @@
           }
         },
         "session_store": "postgres",
+        "capture_session_evidence": true,
         "agent_secrets": {
           "url": "https://agent-secrets.internal.example",
           "audience": "fixture-broker-audience",
@@ -404,6 +409,7 @@
     "production_check_hours": 240,
     "pod_update_grace_minutes": 30,
     "stalled_tree_notice_hours": 6,
+    "goal_check_interval_minutes": 60,
     "worker_silence_minutes": 45,
     "worker_background_hours": 6,
     "pod_update_max_open_rounds": 6,

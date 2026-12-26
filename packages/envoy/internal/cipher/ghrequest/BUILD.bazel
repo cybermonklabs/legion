@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ghrequest",
+    srcs = [
+        "decide.go",
+        "doc.go",
+        "refusal.go",
+        "types.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/ghrequest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/cedarpolicy",
+        "//packages/envoy/internal/cipher/ghreqtype",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/record",
+    ],
+)
+
+go_test(
+    name = "ghrequest_test",
+    size = "small",  # keep
+    srcs = [
+        "decide_test.go",
+        "refusal_test.go",
+    ],
+    embed = [":ghrequest"],
+    deps = [
+        "//packages/envoy/internal/cipher/cedarpolicy",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policyrev",
+    ],
+)

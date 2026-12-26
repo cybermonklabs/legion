@@ -65,17 +65,20 @@ func (d decisionResult) String() string {
 	if d.Approver != "" {
 		answer += " by " + d.Approver
 	}
+	if d.Reason != "" {
+		answer += ": " + d.Reason
+	}
 	if d.Session {
 		return answer + " for session"
 	}
 	return fmt.Sprintf("%s for %ds", answer, d.Seconds)
 }
 
-func legacyDecision(set *policy.Set, secret policy.Secret, r policy.Requester, requested decisionLifetime) (decisionResult, error) {
+func legacyDecision(set *policy.Set, secret policy.Secret, r policy.Requester, requested decisionLifetime, judgeEnabled bool) (decisionResult, error) {
 	life := requested.effective(secret)
 	maxSeconds := int(secret.MaxGrant / time.Second)
 	judge := false
-	if seconds, ok := set.JudgeSeconds(secret.Name); ok && !secret.PersonApprovesEveryRelease() {
+	if seconds, ok := set.JudgeSeconds(secret.Name); judgeEnabled && ok && !secret.PersonApprovesEveryRelease() {
 		pre, err := set.Evaluate(secret.Name, r)
 		if err != nil {
 			return decisionResult{}, err
@@ -103,11 +106,11 @@ func legacyDecision(set *policy.Set, secret policy.Secret, r policy.Requester, r
 	return asDecisionResult(d, life, judge), nil
 }
 
-func convertedDecision(snapshot *cedarpolicy.Snapshot, groups record.Groups, secret policy.Secret, r policy.Requester, requested decisionLifetime) (decisionResult, error) {
+func convertedDecision(snapshot *cedarpolicy.Snapshot, groups record.Groups, secret policy.Secret, r policy.Requester, requested decisionLifetime, judgeEnabled bool) (decisionResult, error) {
 	life := requested.effective(secret)
 	maxSeconds := int(snapshot.MaxGrant(secret.Name) / time.Second)
 	seconds, hasJudge := snapshot.JudgeSeconds(secret.Name)
-	if hasJudge {
+	if judgeEnabled && hasJudge {
 		// Pre-evaluation decides who may approve, independently of the requested lifetime.
 		pre, err := snapshot.Decide(policy.ActionUse, secret.Name, r, policy.Lifetime{Seconds: 1}, policy.Target{}, true, groups)
 		if err != nil {
@@ -124,7 +127,7 @@ func convertedDecision(snapshot *cedarpolicy.Snapshot, groups record.Groups, sec
 	if maxSeconds != 0 && (life.Session || life.Seconds > maxSeconds) {
 		return decisionResult{MaxSeconds: maxSeconds}, nil
 	}
-	d, err := snapshot.Decide(policy.ActionUse, secret.Name, r, life, policy.Target{}, hasJudge, groups)
+	d, err := snapshot.Decide(policy.ActionUse, secret.Name, r, life, policy.Target{}, judgeEnabled && hasJudge, groups)
 	if err != nil {
 		return decisionResult{}, err
 	}
@@ -160,7 +163,7 @@ func asDecisionResult(d policy.Decision, life policy.Lifetime, legacyJudge bool)
 			kind = "person"
 		}
 	}
-	return decisionResult{Kind: kind, Approver: d.Approver, Seconds: life.Seconds, Session: life.Session}
+	return decisionResult{Kind: kind, Approver: d.Approver, Reason: d.Reason, Seconds: life.Seconds, Session: life.Session}
 }
 
 func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot, principals []policy.Requester, report *Report) error {
@@ -184,7 +187,7 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 	for _, name := range slices.Sorted(maps.Keys(legacy)) {
 		secret := legacy[name]
 		credential := secret.Profile.Source
-		if !in.Served(credential) {
+		if (in.controlCredential != "" && credential != in.controlCredential) || !in.Served(credential) {
 			continue
 		}
 		convertedProfile, hasProfile := profiles[name]
@@ -198,75 +201,118 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 		converted := secret
 		attr := credentials[convertedSource]
 		converted.SessionDefault = attr.Legacy[policy.TagDefaultGrant] == policy.DefaultGrantSession
-		converted.Tier = attr.Tier
-		if p := in.Profiles.Lookup(name); p != nil && p.Tier != "" {
-			converted.Tier = p.Tier
-		}
+		// An empty row tier inherits the converted credential's, as Profiles.serve does.
+		converted.Tier = cmp.Or(convertedProfile.Tier, attr.Tier)
 		lifetimes := decisionLifetimes(secret, snapshot)
+		tableOwner := policy.CanonicalConversionOwner(in.Owners[credential])
 		for _, r := range principals {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			c := Case{Principal: decisionPrincipal(r), Credential: credential, Profile: name, Operation: string(policy.ActionUse)}
+			c := Case{Principal: principalLabel(r), Credential: credential, Profile: name, Operation: string(policy.ActionUse)}
 			if convertedServed && convertedSource != credential {
 				addDecisionDifference(report, c, credential, convertedSource)
 			}
 			withheld := in.Set.Withholds(r, name)
-			if err := compareProfileDecisions(in, snapshot, c, secret, converted, convertedServed, r, lifetimes, withheld, report); err != nil {
+			if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, withheld, report); err != nil {
 				return err
 			}
 			if !r.Restricted && !withheld {
 				r.Withheld = []string{name}
-				if err := compareProfileDecisions(in, snapshot, c, secret, converted, convertedServed, r, lifetimes, true, report); err != nil {
+				if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, true, report); err != nil {
 					return err
 				}
+			}
+		}
+	}
+	// An App the applied set still serves by its own name (a refused login alias leaves it so)
+	// carries no profile, so the loop above never compares it; the conversion grants it no use
+	// permit, so today's by-name grant becomes a difference the gate must report.
+	for _, name := range slices.Sorted(maps.Keys(in.Set.Secrets)) {
+		secret := in.Set.Secrets[name]
+		if secret.Profile != nil || !policy.ActsAsGitHubApp(secret.Type()) {
+			continue
+		}
+		if _, known := legacy[name]; known || (in.controlCredential != "" && name != in.controlCredential) || !in.Served(name) {
+			continue
+		}
+		converted := secret
+		if attr, ok := credentials[name]; ok {
+			converted.SessionDefault = attr.Legacy[policy.TagDefaultGrant] == policy.DefaultGrantSession
+			converted.Tier = attr.Tier
+		}
+		_, convertedServed := profiles[name]
+		lifetimes := decisionLifetimes(secret, snapshot)
+		tableOwner := policy.CanonicalConversionOwner(in.Owners[name])
+		for _, r := range principals {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			c := Case{Principal: principalLabel(r), Credential: name, Profile: name, Operation: string(policy.ActionUse)}
+			if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed && in.Served(name), r, lifetimes, in.Set.Withholds(r, name), report); err != nil {
+				return err
 			}
 		}
 	}
 	// A profile with no legacy policy may be present as a refused file entry or an App-operation profile.
 	for _, name := range slices.Sorted(maps.Keys(profiles)) {
 		credential := profiles[name].Credential
-		if _, known := legacy[name]; known || !in.Served(credential) {
+		if _, known := legacy[name]; known || (in.controlCredential != "" && credential != in.controlCredential) || !in.Served(credential) {
 			continue
 		}
 		for _, r := range principals {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			d, err := snapshot.Decide(policy.ActionUse, name, r, policy.Lifetime{Seconds: 1}, policy.Target{}, true, in.Groups)
+			d, err := snapshot.Decide(policy.ActionUse, name, r, policy.Lifetime{Seconds: 1}, policy.Target{}, in.JudgeEnabled, in.Groups)
 			if err != nil {
-				return fmt.Errorf("converted-only profile %s for %s: %w", name, decisionPrincipal(r), err)
+				return fmt.Errorf("converted-only profile %s for %s: %w", name, principalLabel(r), err)
 			}
 			report.Sources["by-name cases"]++
 			if d.Outcome != policy.Deny {
-				addDecisionDifference(report, Case{Principal: decisionPrincipal(r), Credential: credential, Profile: name, Operation: string(policy.ActionUse)}, policy.Deny, d.Kind)
+				addDecisionDifference(report, Case{Principal: principalLabel(r), Credential: credential, Profile: name, Operation: string(policy.ActionUse)}, policy.Deny, d.Kind)
 			}
 		}
+	}
+	if in.controlCredential != "" {
+		return nil
 	}
 	return compareAuthorityDecisions(ctx, in, snapshot, principals, credentials, report)
 }
 
-func compareProfileDecisions(in Inputs, snapshot *cedarpolicy.Snapshot, c Case, legacy, converted policy.Secret, convertedServed bool, r policy.Requester, lifetimes []decisionLifetime, withheld bool, report *Report) error {
+func compareProfileDecisions(in Inputs, snapshot *cedarpolicy.Snapshot, c Case, legacy, converted policy.Secret, tableOwner string, convertedServed bool, r policy.Requester, lifetimes []decisionLifetime, withheld bool, report *Report) error {
 	for _, lifetime := range lifetimes {
-		before, err := legacyDecision(in.Set, legacy, r, lifetime)
+		before, err := legacyDecision(in.Set, legacy, r, lifetime, in.JudgeEnabled)
 		if err != nil {
 			return fmt.Errorf("legacy decision for %s on %s: %w", c.Principal, c.Profile, err)
 		}
 		after := decisionResult{Reason: policy.ReasonNoPolicyPermits}
 		if convertedServed {
-			after, err = convertedDecision(snapshot, in.Groups, converted, r, lifetime)
+			after, err = convertedDecision(snapshot, in.Groups, converted, r, lifetime, in.JudgeEnabled)
 			if err != nil {
 				return fmt.Errorf("converted decision for %s on %s: %w", c.Principal, c.Profile, err)
 			}
 		}
 		report.Sources["by-name cases"]++
-		if before != after {
-			c.Variant = lifetime.String()
-			if withheld {
-				c.Variant = "withheld " + c.Variant
-			}
-			addDecisionDifference(report, c, before.String(), after.String())
+		shouldRoute := legacy.Owner == policy.OwnerShared && before.Approver == record.AnyoneApprover
+		if !shouldRoute && before == after {
+			continue
 		}
+		c.Variant = lifetime.String()
+		if withheld {
+			c.Variant = "withheld " + c.Variant
+		}
+		d := Difference{Gate: "decisions", Case: c, Before: before.String(), After: after.String()}
+		if shouldRoute {
+			want := before
+			want.Approver = tableOwner
+			if after != before && after == want {
+				report.ExpectedDifferences = append(report.ExpectedDifferences, d)
+				continue
+			}
+			d.Expected = want.String()
+		}
+		report.Differences = append(report.Differences, d)
 	}
 	return nil
 }
@@ -344,10 +390,13 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 	}
 	compiled := snapshot.Compiled()
 	for _, name := range slices.Sorted(maps.Keys(credentials)) {
-		if !in.Served(name) {
-			continue
-		}
+		served := in.Served(name)
+		_, unserved := in.Unserved[name]
 		legacy, hadSource := in.Sources[name]
+		tableOwner := policy.CanonicalConversionOwner(in.Owners[name])
+		if hadSource && tableOwner != credentials[name].Owner {
+			addDecisionDifference(report, Case{Credential: name, Variant: "owner"}, tableOwner, credentials[name].Owner)
+		}
 		for _, r := range principals {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -356,22 +405,22 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 				action policy.Action
 				before bool
 			}{
-				{policy.ActionAppField, hadSource && legacyAppField(in, name, legacy.Owner, r)},
-				{"administer", hadSource && legacyAdministers(in, legacy.Owner, r)},
+				{policy.ActionAppField, served && !unserved && hadSource && legacyAppField(in, name, legacy.Owner, r)},
+				{"administer", hadSource && administers(in.Groups, tableOwner, r)},
 			} {
 				var after bool
 				if credentials[name].Kind != "" && !r.Restricted &&
-					(row.action != policy.ActionAppField || !in.GitHubAppFieldOff) &&
+					(row.action != policy.ActionAppField || (served || unserved) && !in.GitHubAppFieldOff) &&
 					(row.action != "administer" || r.Person) {
 					a := compiled.Authorize(cedarpolicy.Request{Action: row.action, Name: name, ResourceType: "Credential", Requester: r, Decision: policy.Automatic, Groups: in.Groups})
 					if err := cedarAnswerError(a); err != nil {
-						return fmt.Errorf("%s on %s for %s: %w", row.action, name, decisionPrincipal(r), err)
+						return fmt.Errorf("%s on %s for %s: %w", row.action, name, principalLabel(r), err)
 					}
 					after = a.Kind == policy.Automatic
 				}
 				report.Sources["authority cases"]++
 				if row.before != after {
-					addDecisionDifference(report, Case{Principal: decisionPrincipal(r), Credential: name, Operation: string(row.action)}, automaticWord(row.before), automaticWord(after))
+					addDecisionDifference(report, Case{Principal: principalLabel(r), Credential: name, Operation: string(row.action)}, automaticWord(row.before), automaticWord(after))
 				}
 			}
 		}
@@ -386,11 +435,11 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 			}
 			a := compiled.Authorize(cedarpolicy.Request{Action: "administer", Name: "cipher", ResourceType: "Broker", Requester: r, Decision: policy.Automatic, Groups: in.Groups})
 			if err := cedarAnswerError(a); err != nil {
-				return fmt.Errorf("administer broker for %s: %w", decisionPrincipal(r), err)
+				return fmt.Errorf("administer broker for %s: %w", principalLabel(r), err)
 			}
 			report.Sources["authority cases"]++
 			if a.Kind == policy.Automatic {
-				addDecisionDifference(report, Case{Principal: decisionPrincipal(r), Operation: "administer", Variant: "broker"}, automaticWord(false), automaticWord(true))
+				addDecisionDifference(report, Case{Principal: principalLabel(r), Operation: "administer", Variant: "broker"}, automaticWord(false), automaticWord(true))
 			}
 		}
 	}
@@ -413,7 +462,7 @@ func legacyAppField(in Inputs, name, owner string, r policy.Requester) bool {
 	return false
 }
 
-func legacyAdministers(in Inputs, owner string, r policy.Requester) bool {
+func administers(groups record.Groups, owner string, r policy.Requester) bool {
 	if r.Restricted || !r.Person {
 		return false
 	}
@@ -421,13 +470,13 @@ func legacyAdministers(in Inputs, owner string, r policy.Requester) bool {
 	case policy.ValidPersonOwner(owner):
 		return owner == record.CanonicalLogin(r.Operator)
 	case policy.ValidGroupOwner(owner):
-		return record.GroupAdmits(in.Groups, owner, r.Operator)
+		return record.GroupAdmits(groups, owner, r.Operator)
 	default:
 		return false
 	}
 }
 
-func decisionPrincipal(r policy.Requester) string {
+func principalLabel(r policy.Requester) string {
 	return cmp.Or(r.Holder, r.Operator, r.Service)
 }
 

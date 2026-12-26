@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// liveTrees is a Sandbox runtime's store in which every tree's lifecycle is open, so the sweep
-// keeps every issue Sandbox it consults one for, and in which unretired names the one claim stored
-// unretired, if any: the controller's Sandbox, when the sweep deletes it, is deleted on its claim's
-// account alone, never for want of a live tree.
 type liveTrees struct{ unretired claim.Token }
 
 func (liveTrees) TreeLive(context.Context, string, string) (bool, error) { return true, nil }
@@ -51,6 +47,9 @@ func (liveTrees) LongClaimIssues(context.Context, string, string, time.Time, int
 func (liveTrees) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
 	return nil, nil
 }
+func (liveTrees) RunningTaskBranches(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
 func (liveTrees) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {
 	return runtime.GatewayClass{}, nil
 }
@@ -61,13 +60,6 @@ func (liveTrees) RaiseGatewayClass(context.Context, string, string, int64, bool)
 	return runtime.GatewayClass{}, nil
 }
 
-// The orphan sweep is told what knownClaims makes of the daemon's claims, and the Sandbox runtime
-// keeps the controller's Sandbox while a known claim is the controller's or the store holds that
-// claim unretired. So the controller's Sandbox, which holds its saved session, survives a sweep
-// while the controller's claim is suspended (known, with no locator) and goes once the claim is
-// retired (unknown). This runs the daemon's own knownClaims over the controller's claim in each
-// state, as the store holds it after the stop, and hands its answer to a real Sandbox runtime
-// (sandbox.New) over an API that holds the controller's Sandbox, at the periodic sweep's grace.
 func TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes(t *testing.T) {
 	t.Parallel()
 	controller := claim.ControllerToken("legion")
@@ -93,7 +85,6 @@ func TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes(t
 			})
 			server := httptest.NewServer(api)
 			t.Cleanup(func() { cancel(); server.Close() })
-			// The store holds the claim as knownClaims reads it: unretired while suspended.
 			trees := liveTrees{}
 			if tc.state != supervise.StateRetired {
 				trees.unretired = controller

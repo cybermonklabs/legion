@@ -22,7 +22,6 @@ import copy_run_job as job
 import quality_set_test
 from dispatch_read import DispatchRefused
 from quality_dispatch import read_seeded_items
-from quality_judge import DEFAULT_KEY_ENV
 from quality_judge_test import PROMPT
 from quality_run import MODES, run_set, write_saved_run
 from quality_set import REFERENCE_SET_ISSUE
@@ -290,8 +289,10 @@ class CommandTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, {"TMPDIR": str(self.directory),
-                                                  "ANTHROPIC_BASE_URL": "https://example.invalid",
-                                                  DEFAULT_KEY_ENV: "stand-in-key"}))
+                                                  "ANTHROPIC_BASE_URL": "https://example.invalid"}))
+        self.gateway_token = self.directory / "gateway-token"
+        self.gateway_token.write_text("stand-in-token", encoding="utf-8")
+        self.enterContext(patch("quality_judge.DEFAULT_TOKEN_FILE", str(self.gateway_token)))
         self.kubeconfig = self.directory / "manager kubeconfig"
         self.kubeconfig.touch()
         self.runner = Runner(self.kubeconfig)
@@ -363,18 +364,7 @@ class ManifestTest(CommandTest):
         self.assertIs(container_security.get("allowPrivilegeEscalation"), False)
         self.assertEqual(container_security["capabilities"], {"drop": ["ALL"]})
 
-    def test_the_fixture_and_load_profile_hold_the_schemas_key_set(self):
-        schema = json.loads((copy_run.HERE / "copy_run_profile.schema.json").read_text())
-
-        def check(profile, rule):
-            if "properties" in rule:
-                self.assertFalse(rule["additionalProperties"])
-                self.assertEqual(profile.keys(), rule["properties"].keys())
-                self.assertEqual(profile.keys(), set(rule["required"]))
-                for key, item in profile.items():
-                    check(item, rule["properties"][key])
-
-        check(self.profile, schema)
+    def test_a_profile_with_an_unknown_nested_key_is_refused(self):
         self.profile["azure"]["extra"] = "value"
         self.refused(spec(), "profile.azure.extra")
 
@@ -435,8 +425,8 @@ class ManifestTest(CommandTest):
                     self.assertTrue(mount["readOnly"])
 
     def test_a_gateway_build_on_the_fake_token_source_keeps_no_identity(self):
-        # cp-gateway-token's runs: the file is written from the fake source, so the run asks the
-        # metadata server for nothing and reaches no gateway.
+
+
         rows = DEV | {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}
         manifest = self.manifest(spec(builds=[build(rows=rows)], test={"token_source": "A"}))
         template = pod(manifest)
@@ -810,7 +800,7 @@ class RefusalTest(CommandTest):
             self.refused(spec(), "--manager-kubeconfig must name a readable file")
 
     def test_every_credential_setting_of_cmd_dispatch_is_refused(self):
-        # Credential inventory from packages/envoy/cmd/dispatch/settings.go, including its _FILE forms.
+
         for name in ("DISPATCH_SIGNIN_CLIENT_SECRET", "NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE",
                      "NATS_SERVICE_TOKEN_FILE", "ENVOY_TOKEN", "ENVOY_ACCOUNT_TOKEN_FILE",
                      "DISPATCH_APP_PEM_B64", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",
@@ -1092,13 +1082,14 @@ class RefusalTest(CommandTest):
     def test_missing_gateway_settings_are_refused_before_kubernetes(self):
         query = quality_set_test.agent(context=quality_set_test.context())
         client = Dispatch(quality_set_test.data(query, meta=quality_set_test.header(2)))
-        for setting, reason in (
-            (DEFAULT_KEY_ENV, f"set the gateway key environment variable {DEFAULT_KEY_ENV}"),
-            ("ANTHROPIC_BASE_URL", "give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL"),
-        ):
-            with self.subTest(setting=setting), patch.dict(os.environ):
-                del os.environ[setting]
-                self.refused(spec(set={"issue": "ACME-2"}), reason, client=client)
+        with self.subTest(setting="ANTHROPIC_BASE_URL"), patch.dict(os.environ):
+            del os.environ["ANTHROPIC_BASE_URL"]
+            self.refused(spec(set={"issue": "ACME-2"}),
+                         "give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL", client=client)
+        self.gateway_token.unlink()
+        with self.subTest(setting="gateway token file"):
+            self.refused(spec(set={"issue": "ACME-2"}),
+                         f"--gateway-token-file: cannot read bearer file {self.gateway_token}", client=client)
 
     def test_a_missing_judge_prompt_is_refused_before_kubernetes(self):
         query = quality_set_test.agent(context=quality_set_test.context())

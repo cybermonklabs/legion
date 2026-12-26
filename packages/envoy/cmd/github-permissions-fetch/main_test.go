@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -36,7 +37,7 @@ func TestFetchWritesCopyAndSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{server.URL + path, commit, "2025-01-02", "CC-BY-4.0", "GitHub"} {
+	for _, want := range []string{server.URL + path, commit, "2025-01-02", "CC-BY-4.0", "GitHub", fmt.Sprintf("SHA-256: `%x`.", sha256.Sum256([]byte(data)))} {
 		if !strings.Contains(string(source), want) {
 			t.Errorf("source attribution missing %q: %s", want, source)
 		}

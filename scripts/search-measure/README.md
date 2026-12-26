@@ -194,13 +194,13 @@ A gate on a non-reference set can also skip the prompt if the set has no publish
 A scratch gate with neither a published prompt nor a stored sample reports `n/a over 0 pairs`.
 Both exceptions require `--no-judge`, the set header's model and prompt name, and no `--judgments` file.
 `--judgments` always needs the prompt to check the file's prompt hash.
-When judging is on, they also check the gateway URL and key.
+When judging is on, they also check the gateway URL and token file.
 `--judge-workers` must be at least 1, including with `--no-judge`.
 
 To grade missing pairs, set the gateway URL with `--gateway-url` or `ANTHROPIC_BASE_URL`.
-Use `agent-secrets` to lend the key to that command alone.
-The command reads the key from `LEGION_GATEWAY_KEY_INFRA` by default.
-To use a different environment variable, pass its name to `--gateway-key-env`.
+The command sends the pod's projected token from `/var/run/operator/token` to the gateway as its bearer and reads the file again for each call.
+To read the token from a different file, pass its path to `--gateway-token-file`.
+The command needs no key, so it needs no `agent-secrets`.
 With `--no-judge`, the command scores known grades without calls to the gateway or writes of judgments.
 Without access to the prompt, `--no-judge` requires the set header's model and prompt name.
 This flag does not stop writes of answers or gate records.
@@ -492,7 +492,8 @@ For runs with a set, the command runs the scorer's judge check before it contact
 It uses the sample's second judge if present, or the scorer's default second judge otherwise.
 The two judges must be from different model families, and neither family may match a model under test.
 The set's issue must contain the judge prompt document.
-Set `ANTHROPIC_BASE_URL` and the gateway key variable that `quality_judge.DEFAULT_KEY_ENV` names in the environment where you run the command.
+Set `ANTHROPIC_BASE_URL` in the environment where you run the command.
+The judge check reads the pod's projected token from `/var/run/operator/token`.
 
 The command uploads each build's answers to the set's issue under the run-unique names in the run record.
 A gate or dry run also saves the answers it compares as `answers-gate-<change-key>-<side>-<mode>.jsonl.gz`.
@@ -548,7 +549,7 @@ A seeded source can select its seed binary with `seed_commit` (`main`, `head`, o
 Omit it to seed with the tool commit.
 `"plan_check": true` migrates the empty database first, counts the rows of every table, runs the seed binary's `--plan` with no database, and counts again, then seeds; the Job frames the plan and both counts (`cp-seed-plan`).
 It needs a seed binary that has `--plan`, which the tool commit has.
-Add `"round_trip": {}` to dump the seed's 27 tables and restore them before serving the builds.
+Add `"round_trip": {}` to dump the seed's tables that `packages/envoy/scripts/corpus-copy-tables.txt` lists, an optional one only where the seed's schema has it, and restore them before serving the builds.
 The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
 The following options apply only inside a seeded source's `round_trip` object:
 

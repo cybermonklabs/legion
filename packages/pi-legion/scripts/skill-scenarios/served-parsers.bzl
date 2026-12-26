@@ -6,9 +6,8 @@ The actions reach no network. Each served commit's source is a declared reposito
 http_archive of this repository's archive of the commit, held to its digest), and its modules come
 from @go_module_proxy_served, the served commits' own GOPROXY=file:// tree, which holds them because
 MODULE.bazel names the commit's go.mod and go.sum (bazel/tools/served-modules/<commit>); the action
-fails where those checked-in files are not the commit's own. This checkout's builds read its
-declared Go sources and //:go_work, and their modules come from @go_module_proxy, as a test's go
-build does."""
+fails where those checked-in files are not the commit's own. This checkout's builds read Go sources
+from the compile dependencies, workspace files from //:go_work, and modules from @go_module_proxy."""
 
 def _parsers_action(ctx, entries, entry_files, mnemonic, progress_message):
     sources = {}
@@ -44,7 +43,6 @@ def _parsers_action(ctx, entries, entry_files, mnemonic, progress_message):
         ),
         outputs = [output],
         env = {"PATH": "/usr/bin:/bin"},
-        # CI's linux-sandbox gives an action with block-network a network namespace of its own.
         execution_requirements = {"block-network": "1"},
         mnemonic = mnemonic,
         progress_message = progress_message,
@@ -68,7 +66,18 @@ def _served_parsers_impl(ctx):
     return _parsers_action(ctx, served, served_files, "ServedParsers", "Building the served parsers of %{label}")
 
 def _repository_parsers_impl(ctx):
-    return _parsers_action(ctx, ["repository"], [], "RepositoryParsers", "Building this checkout's parsers of %{label}")
+    docs_sources = [
+        file
+        for file in ctx.files.srcs
+        if file.dirname == "packages/envoy/internal/dispatch/docs" and file.extension == "go" and not file.basename.endswith("_test.go")
+    ]
+    return _parsers_action(
+        ctx,
+        ["repository"],
+        [],
+        "RepositoryParsers",
+        "Building this checkout's parsers of %{label}",
+    ) + [OutputGroupInfo(docs_sources = depset(docs_sources))]
 
 _COMMON_ATTRS = {
     "_build": attr.label(
@@ -113,7 +122,7 @@ repository_parsers = rule(
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,
-            doc = "Every file served-parsers.ts reads and builds, each a source file, copied under its path from the root: its own sources, the Go sources of what the parsers import, and //:go_work.",
+            doc = "The parser scripts, workspace files and Go sources copied under their paths from the root.",
         ),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
     },

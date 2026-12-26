@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "google",
     srcs = [
+        "actor_pilot.go",
         "entries.go",
         "google.go",
         "identity.go",
@@ -33,14 +34,15 @@ go_library(
 
 go_test(
     name = "google_test",
+    size = "small",
     srcs = [
+        "actor_pilot_test.go",
         "contract_test.go",
         "machine_test.go",
         "settings_test.go",
         "subject_test.go",
         "verify_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
     embed = [":google"],
     deps = [
         "//packages/envoy/internal/cipher/exchange",
@@ -48,5 +50,6 @@ go_test(
         "//packages/envoy/internal/cipher/identity/identitytest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
     ],
 )

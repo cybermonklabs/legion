@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -11,8 +10,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -36,14 +38,13 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// BROKER_POLICY_GATE_PERSONS: required source of people for the GitHub App equivalence gate.
-// Use group:<email>, or records without a directory account.
-const policyGateForm = "policy gate github-apps [--controls] [--report <file>]"
+const policyGateForm = "policy gate github-apps [--controls] [--report <file>] | policy gate github-apps --owners-only [--listing <file>]"
 const policyGateTermination = "/dev/termination-log"
 
 type gateDependencies struct {
 	termination string
 	newGroups   func(config.GateInputs) *groups.Reader
+	newKMS      func() *secrets.KMS
 	convert     func(cedarconvert.Inputs) (policyrev.PolicyChange, error)
 }
 
@@ -53,6 +54,8 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 	flags.Usage = func() { fmt.Fprintln(stderr, "broker: usage: envoy-broker "+policyGateForm) }
 	controls := flags.Bool("controls", false, "run the fault controls")
 	reportFile := flags.String("report", "", "write the full report to this file")
+	ownersOnly := flags.Bool("owners-only", false, "check the owner table without connecting to the broker")
+	listingFile := flags.String("listing", "", "check owners against agent-secrets secret list --json output")
 	if len(args) < 2 || args[0] != "gate" || args[1] != "github-apps" {
 		flags.Usage()
 		return 2
@@ -69,67 +72,211 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 	}
 	emptyFlag := false
 	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "report" && f.Value.String() == "" {
+		if (f.Name == "report" || f.Name == "listing") && f.Value.String() == "" {
 			emptyFlag = true
 		}
 	})
-	if emptyFlag {
+	if emptyFlag || (!*ownersOnly && *listingFile != "") || (*ownersOnly && (*controls || *reportFile != "")) {
 		flags.Usage()
 		return 2
 	}
-	cfg, err := config.LoadGateInputs(getenv)
-	if err != nil {
-		fmt.Fprintf(stderr, "policy gate: %v\n", err)
-		return 2
+	if *ownersOnly {
+		return runGateOwnersOnly(stdout, stderr, getenv, *listingFile)
 	}
 	started := time.Now()
-	report, err := collectPolicyGate(ctx, cfg, *controls, getenv, deps)
-	if err != nil {
-		report.Unknown = append(report.Unknown, err.Error())
-		report.AllowUnknown = false
+	requireReceipt := getenv("KUBERNETES_SERVICE_HOST") != ""
+	// BROKER_POLICY_GATE_PERSONS: the people considered by envoy-broker policy gate github-apps.
+	// group:<email> reads that Google group's members through BROKER_DIRECTORY_ACCOUNT.
+	// records uses settings, stored decisions and grants, and converted policies. It is only
+	// available without a directory account. The gate exits 2 if this setting is unset or invalid.
+
+	// BROKER_POLICY_GATE_OWNERS: the path to the approved owner table used to convert GitHub Apps.
+	// The table is one JSON object mapping each App credential to a person email or a
+	// group:<lowercase email>, with no repeated credential names. The full gate reports an
+	// unknown input and exits 3 if the table is unset, unreadable, or malformed.
+	cfg, err := config.LoadGateInputs(getenv)
+	var report policygate.Report
+	if errors.Is(err, config.ErrGateOwnerTableUnavailable) || errors.Is(err, config.ErrGateOwnerTableInvalid) {
+		report.Unknown = []string{err.Error()}
+	} else if err != nil {
+		fmt.Fprintf(stderr, "policy gate: %v\n", err)
+		return 2
+	} else {
+		githubBase, err := gateTestGitHubBase(cfg.Secrets.Store(), getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "policy gate: %v\n", err)
+			return 2
+		}
+		report, err = collectPolicyGate(ctx, cfg, *controls, githubBase, getenv, deps)
+		if err != nil {
+			report.Unknown = append(report.Unknown, err.Error())
+			report.AllowUnknown = false
+		}
 	}
 	report.Duration = time.Since(started)
-	if err := writePolicyGateReport(stdout, *reportFile, deps.termination, report); err != nil {
+	if err := writePolicyGateReport(stdout, *reportFile, deps.termination, requireReceipt, report); err != nil {
 		fmt.Fprintf(stderr, "policy gate: %v\n", err)
+		if errors.Is(err, errGateReportAliasesTermination) {
+			return 2
+		}
 		return 3
 	}
 	return report.ExitCode()
 }
 
-func writePolicyGateReport(stdout io.Writer, reportFile, termination string, report policygate.Report) error {
+func runGateOwnersOnly(stdout, stderr io.Writer, getenv func(string) string, listingFile string) int {
+	owners, err := config.LoadOwnerTable(getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "policy gate: %v\n", err)
+		if listingFile != "" && errors.Is(err, config.ErrGateOwnerTableUnavailable) {
+			return 3
+		}
+		return 2
+	}
+	if listingFile == "" {
+		if err := cedarconvert.CheckOwnerTableValues(owners); err != nil {
+			fmt.Fprintf(stderr, "policy gate: %v\n", err)
+			return 2
+		}
+		return 0
+	}
+	data, err := os.ReadFile(listingFile)
+	if err != nil {
+		fmt.Fprintln(stderr, "policy gate: cannot read the listing file")
+		return 3
+	}
+	var rows []struct {
+		Name    string     `json:"name"`
+		Type    *string    `json:"type"`
+		Owner   string     `json:"owner"`
+		Deleted *time.Time `json:"deleted"`
+	}
+	if err := json.Unmarshal(data, &rows); err != nil || rows == nil {
+		fmt.Fprintln(stderr, "policy gate: listing must be a JSON array from agent-secrets secret list --json")
+		return 2
+	}
+	sources := make(map[string]policy.Secret, len(rows))
+	var duplicates []string
+	hasApp := false
+	for _, row := range rows {
+		if row.Name == "" || row.Type == nil {
+			fmt.Fprintln(stderr, "policy gate: listing rows require name and type")
+			return 2
+		}
+		if row.Deleted != nil {
+			continue
+		}
+		if prior, found := sources[row.Name]; found {
+			if policy.ActsAsGitHubApp(prior.Type()) || policy.ActsAsGitHubApp(*row.Type) {
+				duplicates = append(duplicates, row.Name)
+			}
+			continue
+		}
+		hasApp = hasApp || policy.ActsAsGitHubApp(*row.Type)
+		sources[row.Name] = policy.Secret{Name: row.Name, Source: policy.TypeSource(*row.Type, row.Name), Owner: row.Owner}
+	}
+	if len(duplicates) != 0 {
+		slices.Sort(duplicates)
+		for _, name := range slices.Compact(duplicates) {
+			fmt.Fprintf(stderr, "policy gate: %s: more than one active listing row\n", name)
+		}
+		return 3
+	}
+	if !hasApp {
+		fmt.Fprintln(stderr, "policy gate: UNKNOWN: the listing names no GitHub App credential")
+		return 3
+	}
+	if err := cedarconvert.CheckOwners(cedarconvert.Inputs{Sources: sources, Owners: owners}); err != nil {
+		fmt.Fprintf(stderr, "policy gate: %v\n", err)
+		return 3
+	}
+	resolved := make(map[string]policygate.Owner, len(owners))
+	for name, owner := range owners {
+		resolved[name] = policygate.CredentialOwner(owner, sources[name].Owner)
+	}
+	if err := json.NewEncoder(stdout).Encode(resolved); err != nil {
+		fmt.Fprintf(stderr, "policy gate: write owners: %v\n", err)
+		return 3
+	}
+	return 0
+}
+
+var errGateReportAliasesTermination = errors.New("the full report and the termination log must be separate files")
+
+func writePolicyGateReport(stdout io.Writer, reportFile, termination string, requireReceipt bool, report policygate.Report) error {
 	line, err := report.Summary()
 	if err != nil {
 		return fmt.Errorf("encode the summary: %w", err)
 	}
-	line = append(bytes.TrimRight(line, "\n"), '\n')
+	line = append(line, '\n')
+	if reportFile != "" {
+		receiptPath := cmp.Or(termination, policyGateTermination)
+		if filepath.Clean(reportFile) == filepath.Clean(receiptPath) {
+			return errGateReportAliasesTermination
+		}
+		data, err := json.MarshalIndent(report, "", "  ")
+		if err != nil {
+			return fmt.Errorf("encode the full report: %w", err)
+		}
+		if err := writeGateFullReport(reportFile, receiptPath, append(data, '\n')); err != nil {
+			return fmt.Errorf("write the full report: %w", err)
+		}
+	}
 	if _, err := stdout.Write(line); err != nil {
 		return fmt.Errorf("write the summary: %w", err)
 	}
+	if reportFile == "" {
+		if err := json.NewEncoder(stdout).Encode(report); err != nil {
+			return fmt.Errorf("write the full report: %w", err)
+		}
+	}
 	if termination == "" {
 		termination = policyGateTermination
-		// A local invocation may inherit a /dev controlled by a different user or container.
 		file, err := os.OpenFile(termination, os.O_WRONLY|os.O_TRUNC, 0)
 		if err == nil {
 			if err := writeGateTermination(file, line); err != nil {
 				return err
 			}
-		} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission) {
-			return fmt.Errorf("open the termination log: %w", err)
+		} else if err := gateTerminationOpenError(err, requireReceipt); err != nil {
+			return err
 		}
 	} else if err := os.WriteFile(termination, line, 0o600); err != nil {
 		return fmt.Errorf("write the termination log: %w", err)
 	}
-	if reportFile == "" {
-		return json.NewEncoder(stdout).Encode(report)
-	}
-	data, err := json.MarshalIndent(report, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode the full report: %w", err)
-	}
-	if err := os.WriteFile(reportFile, append(data, '\n'), 0o600); err != nil {
-		return fmt.Errorf("write the full report: %w", err)
-	}
 	return nil
+}
+
+func writeGateFullReport(path, termination string, data []byte) (err error) {
+	// Check the open file before truncating it, so a link cannot overwrite the receipt.
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		err = errors.Join(err, file.Close())
+	}()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if receipt, err := os.Stat(termination); err == nil && os.SameFile(info, receipt) {
+		return errGateReportAliasesTermination
+	}
+	if info.Mode().IsRegular() {
+		if err := file.Truncate(0); err != nil {
+			return err
+		}
+	}
+	_, err = file.Write(data)
+	return err
+}
+
+func gateTerminationOpenError(err error, required bool) error {
+	// A command outside the pod contract can inherit a read-only mount from its launcher.
+	if !required && (errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission)) {
+		return nil
+	}
+	return fmt.Errorf("open the termination log: %w", err)
 }
 
 func writeGateTermination(file *os.File, line []byte) error {
@@ -140,7 +287,28 @@ func writeGateTermination(file *os.File, line []byte) error {
 	return nil
 }
 
-func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool, getenv func(string) string, deps gateDependencies) (policygate.Report, error) {
+func gateTestGitHubBase(storeName string, getenv func(string) string) (string, error) {
+	const setting = "BROKER_AIRLOCK_TEST_GITHUB_API_BASE"
+	raw := strings.TrimSpace(getenv(setting))
+	if raw == "" {
+		return "", nil
+	}
+	backend, err := backends.Lookup(storeName)
+	if err != nil {
+		return "", err
+	}
+	if err := refuseAirlockTestSettingsInProduction(config.Config{AirlockTestGitHubAPIBase: raw}, backend); err != nil {
+		return "", err
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		(u.Hostname() != "localhost" && !net.ParseIP(u.Hostname()).IsLoopback()) {
+		return "", fmt.Errorf("%s must name a loopback HTTP(S) URL", setting)
+	}
+	return raw, nil
+}
+
+func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool, githubBase string, getenv func(string) string, deps gateDependencies) (policygate.Report, error) {
 	profiles, err := readProfiles(cfg.ProfilesFile, cfg.Configuration.RegisteredServices)
 	if err != nil {
 		return policygate.Report{}, fmt.Errorf("read the profiles: %w", err)
@@ -188,35 +356,52 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 	if err != nil {
 		return report, fmt.Errorf("read the secret listing: %w", err)
 	}
-	if problems := raw.GitHubAppOwnerProblems(cfg.Configuration.Prefix); len(problems) != 0 {
-		report.RejectOwners(problems)
-		return report, nil
+	applied := loader.ApplyProfiles(raw)
+	sources, unserved := raw.GitHubAppConversionSources(cfg.Configuration.Prefix, applied)
+	conversion := cedarconvert.Inputs{
+		Set: applied, Profiles: profiles, Sources: sources, Owners: cfg.Owners, Unserved: unserved,
+		Legacy: cfg.Legacy, APIAccounts: cfg.APIAccounts,
 	}
-	github := newGitHubApp(config.Config{KMSAppSecrets: cfg.KMSAppSecrets}, nil, newKMS())
-	values, served, err := preReadGateApps(ctx, raw, opened.Store, github)
+	if err := cedarconvert.CheckOwners(conversion); err != nil {
+		var owners *cedarconvert.InvalidOwnersError
+		if errors.As(err, &owners) {
+			report.RejectOwners(owners.Problems)
+			return report, nil
+		}
+		return report, err
+	}
+	kms := deps.newKMS
+	if kms == nil {
+		kms = newKMS
+	}
+	github := newGitHubApp(config.Config{KMSAppSecrets: cfg.KMSAppSecrets, AirlockTestGitHubAPIBase: githubBase}, nil, kms())
+	apps, err := preReadGateApps(ctx, sources, unserved, opened.Store, github)
 	if err != nil {
 		return report, err
 	}
-	applied := loader.ApplyProfiles(raw)
-	eligible := make(map[string]bool, len(served))
-	for _, entry := range applied.Secrets {
-		if entry.Profile != nil && policy.ActsAsGitHubApp(entry.Type()) && served[entry.Profile.Source] {
-			eligible[entry.Profile.Source] = true
+	conversion.AppIDs = apps.ids
+	stored := len(raw.Secrets)
+	for name := range unserved {
+		if _, seen := raw.Secrets[name]; !seen {
+			stored++
 		}
 	}
+	served := apps.served
 	in := policygate.Inputs{
-		Inputs: cedarconvert.Inputs{Set: applied, Profiles: profiles, Sources: raw.Secrets, Values: values,
-			Legacy: cfg.Legacy, APIAccounts: cfg.APIAccounts},
-		GitHubAppFieldOff: cfg.Configuration.GitHubAppFieldOff,
-		Revision:          evidence.head.Revision, Groups: groupSource, Principals: evidence.principals,
+		Inputs:             conversion,
+		JudgeEnabled:       cfg.JudgeEnabled,
+		RegisteredServices: cfg.Configuration.RegisteredServices,
+		GitHubAppFieldOff:  cfg.Configuration.GitHubAppFieldOff,
+		Revision:           evidence.head.Revision, Groups: groupSource, Principals: evidence.principals,
 		RosterGroups: loader.Rosters,
 		SourcesCount: map[string]policygate.Count{"request decisions": evidence.decisions, "live grants": evidence.grants,
-			"stored credentials": policygate.Count(len(raw.Secrets)), "moved credentials": policygate.Count(len(values))},
+			"stored credentials": policygate.Count(stored), "moved credentials": policygate.Count(len(sources))},
 		AllowUnknown: evidence.decisions == 0 && evidence.grants == 0,
 		Convert:      deps.convert,
-		Served:       func(credential string) bool { return eligible[credential] },
+		Served:       func(credential string) bool { return served[credential] },
+		NotCompared:  apps.notCompared,
 	}
-	if len(raw.Secrets) == 0 {
+	if stored == 0 {
 		in.Unknown = append(in.Unknown, "secret listing returned no credentials")
 	}
 	in.Persons, in.PersonGroup, err = gatePersons(ctx, cfg.Persons, directory, evidence.persons)
@@ -231,8 +416,11 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 		}
 		in.Projects = gateProjectReader(projectAccessClient(cfg.ProjectAccessURL, tokenFile, 0))
 	}
-	in.Repositories = gateRepositoryReader(github, raw.Secrets, values)
+	var tokens policygate.Tokens
+	in.Repositories = gateRepositoryReader(github, raw.Secrets, apps.values, &tokens)
 	report, err = policygate.Run(ctx, in, controls)
+	slices.Sort(tokens.Failures)
+	report.Tokens = tokens
 	report.ConfigurationDifferences = changes
 	return report, err
 }
@@ -367,8 +555,15 @@ func readGateEvidence(ctx context.Context, st *store.Store, cfg config.GateInput
 			r.Holder = cmp.Or(holder, subject, launcherSubject, person)
 			r.Operator = record.CanonicalLogin(person)
 			r.Person = kind == "session" && r.Operator != "" && launcherSubject == ""
-			if kind == "pod" && subject != "" {
-				r.Service, _ = enroll.PodService(cfg.ServicesByAccount, cfg.ServiceEnrollers, launcherService, subject)
+			if subject != "" && launcherService != "" {
+				switch kind {
+				case "pod":
+					r.Service, _ = enroll.PodService(cfg.ServicesByAccount, cfg.ServiceEnrollers, launcherService, subject)
+				case "session":
+					if cfg.ServiceBindings.MachineService(subject) == launcherService {
+						r.Service = launcherService
+					}
+				}
 			}
 			if r.Operator != "" {
 				found.persons = append(found.persons, r.Operator)
@@ -408,33 +603,57 @@ func readGateEvidence(ctx context.Context, st *store.Store, cfg config.GateInput
 	return found, err
 }
 
-func preReadGateApps(ctx context.Context, raw *policy.Set, reader secretstore.Reader, github secrets.GitHubApp) (map[string]string, map[string]bool, error) {
-	values := make(map[string]string)
-	served := make(map[string]bool)
-	for name, entry := range raw.Secrets {
-		kind, source, _, _ := policy.ParseTypeSource(entry.Source)
-		if !policy.ActsAsGitHubApp(kind) {
+type gateAppValues struct {
+	values      map[string]string
+	ids         map[string]string
+	served      map[string]bool
+	notCompared map[string]string
+}
+
+func preReadGateApps(ctx context.Context, sources map[string]policy.Secret, unserved map[string]string, reader secretstore.Reader, github secrets.GitHubApp) (gateAppValues, error) {
+	apps := gateAppValues{values: make(map[string]string), ids: make(map[string]string), served: make(map[string]bool)}
+	for name, entry := range sources {
+		if unserved[name] != "" {
 			continue
 		}
+		kind, source, _, _ := policy.ParseTypeSource(entry.Source)
 		value, err := reader.Read(ctx, source, secretstore.ReadOptions{})
+		if errors.Is(err, secretstore.ErrValueNotText) {
+			unserved[name] = policy.ReasonValueMalformed
+			continue
+		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("read the value of %s: %w", name, err)
+			return gateAppValues{}, fmt.Errorf("read the value of %s: %w", name, err)
 		}
 		value, _ = policy.TrimLineEnding(value)
-		if _, err := secrets.ParseValue(kind, value); err != nil {
-			return nil, nil, fmt.Errorf("decode the value of %s: %w", name, err)
+		parsed, err := secrets.ParseValue(kind, value)
+		appID := cmp.Or(parsed.GitHubApp.AppID, parsed.GitHubAppKMS.AppID)
+		if err != nil || appID == "" {
+			unserved[name] = policy.ReasonValueMalformed
+			continue
 		}
-		values[name] = value
+		// A binding refusal limits what the gate can compare, not what the conversion must preserve.
+		apps.ids[name] = appID
+		var refusal string
 		err = github.CheckValue(ctx, name, kind, value)
 		switch {
 		case err == nil:
-			served[name] = true
-		case errors.Is(err, secrets.ErrMintNotBound), errors.Is(err, secrets.ErrMintStoredValue):
+			apps.served[name] = true
+			apps.values[name] = value
+			continue
+		case errors.Is(err, secrets.ErrMintNotBound):
+			refusal = "value-not-bound"
+		case errors.Is(err, secrets.ErrMintStoredValue):
+			refusal = "stored-value"
 		default:
-			return nil, nil, fmt.Errorf("check the value of %s: %w", name, err)
+			return gateAppValues{}, fmt.Errorf("check the value of %s: %w", name, err)
 		}
+		if apps.notCompared == nil {
+			apps.notCompared = make(map[string]string)
+		}
+		apps.notCompared[name] = refusal
 	}
-	return values, served, nil
+	return apps, nil
 }
 
 func gateProjectReader(access *projectaccess.Client) func(context.Context, policy.Requester, []string) (policy.Requester, error) {
@@ -483,41 +702,55 @@ func gateProjectReader(access *projectaccess.Client) func(context.Context, polic
 	}
 }
 
-func gateRepositoryReader(github secrets.GitHubApp, sources map[string]policy.Secret, values map[string]string) func(context.Context, string, string) ([]string, error) {
+func gateRepositoryReader(github secrets.GitHubApp, sources map[string]policy.Secret, values map[string]string, tokens *policygate.Tokens) func(context.Context, string, string) (policygate.RepositorySample, error) {
 	type lookup struct{ credential, owner string }
 	type sample struct {
-		names []string
+		value policygate.RepositorySample
 		err   error
 	}
 	held := make(map[lookup]sample)
-	return func(ctx context.Context, credential, owner string) ([]string, error) {
+	return func(ctx context.Context, credential, owner string) (policygate.RepositorySample, error) {
 		key := lookup{credential, owner}
 		if s, ok := held[key]; ok {
-			return s.names, s.err
+			return s.value, s.err
 		}
 		source, ok := sources[credential]
 		if !ok {
-			return nil, fmt.Errorf("no GitHub App credential named %s", credential)
+			return policygate.RepositorySample{}, fmt.Errorf("no GitHub App credential named %s", credential)
 		}
-		names, err := sampleGateRepositories(ctx, github, source, values[credential], owner)
-		held[key] = sample{names, err}
-		return names, err
+		app := github
+		app.ObserveInstallationCleanup = func(id int64, err error) {
+			tokens.Minted++
+			if err != nil {
+				tokens.Failures = append(tokens.Failures, fmt.Sprintf("%s: installation %d (%s): %v", credential, id, owner, err))
+				return
+			}
+			tokens.Revoked++
+		}
+		listing, err := sampleGateRepositories(ctx, app, source, values[credential], owner)
+		held[key] = sample{listing, err}
+		return listing, err
 	}
 }
 
-func sampleGateRepositories(ctx context.Context, github secrets.GitHubApp, source policy.Secret, value, owner string) ([]string, error) {
+func sampleGateRepositories(ctx context.Context, github secrets.GitHubApp, source policy.Secret, value, owner string) (policygate.RepositorySample, error) {
 	kind := source.Type()
 	req := secrets.MintRequest{Name: source.Name, Source: source.Name, Type: kind, Value: value,
 		GitHub: &secrets.GitHubScope{Accounts: []string{owner}, Permissions: map[string]string{githubname.MetadataPermission: "read"}, Value: githubname.ValueToken}}
-	mint, giveBack := github.Mint, github.GiveBack
+	mint := github.Mint
 	if kind == policy.TypeGitHubAppKMS {
-		mint, giveBack = github.MintKMS, github.GiveBackKMS
+		mint = github.MintKMS
 	}
 	got, err := mint(ctx, req)
 	if err != nil {
-		return nil, err
+		return policygate.RepositorySample{}, err
 	}
-	defer giveBack(context.WithoutCancel(ctx), source.Name, got.Value, githubname.ValueToken)
+	var installationID int64
+	for _, scope := range got.Scopes {
+		installationID = scope.InstallationID
+		break
+	}
+	defer github.RevokeInstallationToken(ctx, kind, installationID, got.Value)
 	base := cmp.Or(strings.TrimRight(github.Base, "/"), "https://"+githubname.APIHost)
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: 15 * time.Second}
 	if github.HTTP != nil {
@@ -525,33 +758,34 @@ func sampleGateRepositories(ctx context.Context, github secrets.GitHubApp, sourc
 	}
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/installation/repositories?per_page=2", nil)
 	if err != nil {
-		return nil, errors.New("build the GitHub repository listing request")
+		return policygate.RepositorySample{}, errors.New("build the GitHub repository listing request")
 	}
 	r.Header.Set("Authorization", "Bearer "+got.Value)
 	r.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := client.Do(r)
 	if err != nil {
-		return nil, fmt.Errorf("GitHub repository listing: %s", secrets.TransportFailure(ctx, err))
+		return policygate.RepositorySample{}, fmt.Errorf("GitHub repository listing: %s", secrets.TransportFailure(ctx, err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub repository listing answered %d", resp.StatusCode)
+		return policygate.RepositorySample{}, fmt.Errorf("GitHub repository listing answered %d", resp.StatusCode)
 	}
 	var body struct {
+		Total        *int `json:"total_count"`
 		Repositories []struct {
 			FullName string `json:"full_name"`
 		} `json:"repositories"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body); err != nil || body.Repositories == nil {
-		return nil, errors.New("GitHub returned no readable repository listing")
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body); err != nil || body.Total == nil || *body.Total < 0 || body.Repositories == nil {
+		return policygate.RepositorySample{}, errors.New("GitHub returned no readable repository listing with a total count")
 	}
-	var names []string
+	names := make([]string, 0, len(body.Repositories))
 	for _, repo := range body.Repositories {
 		account, name, ok := githubname.SplitEntry(repo.FullName)
 		if !ok || !strings.EqualFold(account, owner) || !githubname.ValidRepositoryName(name) {
-			return nil, errors.New("GitHub returned a repository outside the installation account")
+			return policygate.RepositorySample{}, errors.New("GitHub returned a repository outside the installation account")
 		}
 		names = append(names, strings.ToLower(repo.FullName))
 	}
-	return names, nil
+	return policygate.RepositorySample{Names: names, Total: *body.Total}, nil
 }

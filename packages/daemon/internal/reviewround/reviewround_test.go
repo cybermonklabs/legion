@@ -5,17 +5,12 @@ import (
 	"testing"
 )
 
-// Split reads back only the sentence that ends a task of a worker that reviews, and only at the
-// task's very end: the one RoundSentence writes for the reviewer, naming a head or `none`, and the
-// one CommitSentence writes for a review step of a role of the deployment come off whole and leave
-// the text before them. A task whose earlier text quotes the words, as a retry's reason can, is cut
-// at its own end where the daemon's sentence stands there, and not at all where it does not. Words
-// of the same shape that the daemon never writes there (a commit that is no head or in capitals,
-// text after the last period) leave the task whole.
 func TestSplitReadsOnlyTheSentenceTheDaemonWritesAtTheVeryEnd(t *testing.T) {
 	const (
 		head = "0123456789abcdef0123456789abcdef01234567"
-		body = "Review the change. Issue: LEGION-208. Phase: reviewing."
+		// sha256Head is a head of a SHA-256 repository, 64 digits.
+		sha256Head = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		body       = "Review the change. Issue: LEGION-208. Phase: reviewing."
 	)
 	quoted := body + " Reason: the architect quoted" + RoundSentence(head) + " and asked again."
 	for _, tc := range []struct {
@@ -30,6 +25,8 @@ func TestSplitReadsOnlyTheSentenceTheDaemonWritesAtTheVeryEnd(t *testing.T) {
 		{name: "quoted words earlier and the daemon's sentence at the end", task: quoted + RoundSentence(""), body: quoted,
 			sentence: RoundSentence("")},
 		{name: "the commit's sentence alone at the end", task: body + CommitSentence(head), body: body, sentence: CommitSentence(head)},
+		{name: "the commit's sentence naming a SHA-256 repository's commit", task: body + CommitSentence(sha256Head), body: body, sentence: CommitSentence(sha256Head)},
+		{name: "the commit's sentence naming a SHA-256 commit cut short", task: body + CommitSentence(sha256Head[:63])},
 		{name: "text after the commit's sentence", task: body + CommitSentence(head) + "\n\nThe approved design changed."},
 		{name: "the commit's sentence naming a commit that is no head", task: body + CommitSentence("abc1234")},
 		{name: "the commit's sentence naming a commit in capitals", task: body + CommitSentence(strings.ToUpper(head))},

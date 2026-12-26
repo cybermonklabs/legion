@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
-// A merge on the context PrepareMerge answers takes the grant PrepareMerge took, of the land
-// profile its workflows choose, and asks the broker for none of its own, so the landing's request
-// comes before its success post. A merge on any other context, of another repository, or with the
-// other land profile asks for its own.
 func TestPrepareMergeTakesTheMergesGrantAhead(t *testing.T) {
 	var mu sync.Mutex
 	var bearers []string
@@ -42,7 +38,7 @@ func TestPrepareMergeTakesTheMergesGrantAhead(t *testing.T) {
 		return slices.Clone(grants.asked)
 	}
 	ahead := asked()
-	if _, err := writes.SquashMerge(prepared, repo, 7, head, true); err != nil {
+	if _, err := writes.SquashMerge(prepared, repo, 7, head, "", true); err != nil {
 		t.Fatal(err)
 	}
 	if after := asked(); !slices.Equal(ahead, []string{brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS}) || !slices.Equal(after, ahead) {
@@ -54,13 +50,13 @@ func TestPrepareMergeTakesTheMergesGrantAhead(t *testing.T) {
 	if want := "Bearer " + placeholder(brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS); !slices.Equal(sent, []string{want}) {
 		t.Fatalf("the merge on the prepared context sent %v; want %q", sent, want)
 	}
-	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, true); err != nil {
+	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writes.SquashMerge(prepared, "acme/gadgets", 7, head, true); err != nil {
+	if _, err := writes.SquashMerge(prepared, "acme/gadgets", 7, head, "", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writes.SquashMerge(prepared, repo, 7, head, false); err != nil {
+	if _, err := writes.SquashMerge(prepared, repo, 7, head, "", false); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS, brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS,

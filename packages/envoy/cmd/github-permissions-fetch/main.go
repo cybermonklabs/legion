@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -70,6 +71,7 @@ func run(ctx context.Context, args []string, client *http.Client, origin, dir st
 	source := fmt.Sprintf(`# GitHub App installation-token permissions
 
 Unmodified copy of [GitHub Docs' permission table](%s) at commit %s.
+SHA-256: `+"`%x`"+`.
 Read on %s (UTC).
 GitHub Docs content is licensed under [Creative Commons Attribution 4.0 International (CC-BY-4.0)](https://creativecommons.org/licenses/by/4.0/).
 See [GitHub Docs' license notice](https://github.com/github/docs/blob/%s/README.md#license).
@@ -79,7 +81,7 @@ To update this copy and its attribution, run from `+"`packages/envoy`"+`:
 `+"```sh"+`
 go run ./cmd/github-permissions-fetch --commit <sha>
 `+"```"+`
-`, url, *commit, now().UTC().Format(time.DateOnly), *commit)
+`, url, *commit, sha256.Sum256(data), now().UTC().Format(time.DateOnly), *commit)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
