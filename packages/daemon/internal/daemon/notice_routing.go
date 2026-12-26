@@ -356,6 +356,10 @@ func (r *outbox) claimState(token claim.Token) supervise.ClaimState {
 	return r.supervisedClaim(token).State
 }
 
+func (r *outbox) commentReviews() bool {
+	return r.supervisor != nil && r.supervisor.deps.CommentReviews
+}
+
 func (r *outbox) architectsComing(ctx context.Context, tx pgx.Tx, project string, tree map[string]record.Issue) (map[claim.Token]bool, error) {
 	return record.StartsComing(ctx, r.records, tx, project, tree, func(token claim.Token) bool {
 		held := r.supervisedClaim(token)

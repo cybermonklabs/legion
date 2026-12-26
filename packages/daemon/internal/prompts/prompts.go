@@ -15,17 +15,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
-//go:embed roles/*.md roles/core/*.md
+//go:embed roles/*.md
 var roleParts embed.FS
 
 const partsDir = "roles"
 
 const (
-	commonPart     = "core/common.md"
-	podPart        = "pod.md"
-	architectPart  = "architect.md"
-	subOwnerPart   = "sub-owner.md"
-	controllerPart = "controller.md"
+	commonPart              = "common.md"
+	podPart                 = "pod.md"
+	architectPart           = "architect.md"
+	architectOperationsPart = "architect-operations.md"
+	controllerPart          = "controller.md"
 )
 
 type Parts struct {
@@ -33,9 +33,7 @@ type Parts struct {
 }
 
 type Composer struct {
-	dir       string
-	assembled map[rolePromptKey]string
-	legion    map[rolePromptKey]string
+	dir string
 }
 
 func eachPart(visit func(name string, body []byte) error) error {
@@ -130,7 +128,7 @@ func NewForReview(stateDir string, review Review) (*Composer, error) {
 
 func newComposer(dir string, source map[string][]byte, review Review) (*Composer, error) {
 	if !slices.Contains(reviews, review) {
-		return nil, fmt.Errorf("compose role prompts: review %q is none of %s and %s", review, ReviewApprove, ReviewComment)
+		return nil, fmt.Errorf("compose role prompts: review mode %q is invalid (use %s or %s)", review, ReviewApprove, ReviewComment)
 	}
 	resolved := make(map[string][]byte, len(source))
 	for name, body := range source {
@@ -165,25 +163,80 @@ func syncPrompt(path string, body []byte) error {
 	return nil
 }
 
+func (c *Composer) assemblePrompts(source map[string][]byte) error {
+	every := [][]string{replacedParts(), architectReplacedParts()}
+	for _, role := range ComposedRoles() {
+		every = append(every, composeParts(role, false))
+		if role == claim.RoleArchitect {
+			every = append(every, composeParts(role, true))
+		}
+	}
+	for _, headless := range []bool{false, true} {
+		every = append(every, controllerParts(headless), controllerReplacedParts(headless))
+	}
+	for _, parts := range every {
+		if err := syncPrompt(c.composedPath(parts), joinParts(parts, source)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Composer) composedPath(parts []string) string {
+	return filepath.Join(c.dir, "composed", composedName(parts))
+}
+
+func (c *Composer) composed(parts []string) Parts {
+	return Parts{RolePromptPaths: []string{c.composedPath(parts)}}
+}
+
+func joinParts(parts []string, source map[string][]byte) []byte {
+	texts := make([][]byte, len(parts))
+	for i, part := range parts {
+		texts[i] = source[part]
+	}
+	return bytes.Join(texts, []byte("\n"))
+}
+
+func composedName(parts []string) string {
+	var name strings.Builder
+	for i, part := range parts {
+		if i > 0 {
+			name.WriteByte('+')
+		}
+		name.WriteString(strings.TrimSuffix(part, ".md"))
+	}
+	name.WriteString(".md")
+	return name.String()
+}
+
 func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
 	}
-	return c.prompt(claim.RoleController, controllerVariant(headless)).RolePromptPaths, nil
+	return c.composed(controllerParts(headless)).RolePromptPaths, nil
 }
 
-func (c *Composer) ControllerWorkingWithLegion(headless bool) ([]string, error) {
+func (c *Composer) ControllerReplacedPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
 	}
-	return []string{c.legion[rolePromptKey{claim.RoleController, controllerVariant(headless)}]}, nil
+	return c.composed(controllerReplacedParts(headless)).RolePromptPaths, nil
 }
 
-func controllerVariant(headless bool) roleVariant {
+func controllerParts(headless bool) []string {
+	return []string{controllerPart, commonPart, controllerLaunchPart(headless)}
+}
+
+func controllerReplacedParts(headless bool) []string {
+	return []string{commonPart, controllerLaunchPart(headless)}
+}
+
+func controllerLaunchPart(headless bool) string {
 	if headless {
-		return headlessController
+		return "controller-headless.md"
 	}
-	return terminalController
+	return "controller-interactive.md"
 }
 
 func (c *Composer) Part(name string) string {
@@ -193,9 +246,9 @@ func (c *Composer) Part(name string) string {
 var compositions = map[claim.Role]func(isRoot bool) []string{
 	claim.RoleArchitect: func(isRoot bool) []string {
 		if isRoot {
-			return []string{architectPart, "architect-root.md"}
+			return []string{architectPart, "architect-root.md", architectOperationsPart}
 		}
-		return []string{architectPart, "architect-child.md"}
+		return []string{architectPart, "architect-child.md", architectOperationsPart}
 	},
 	claim.RolePlanner:     ownPart(claim.RolePlanner),
 	claim.RoleImplementer: ownPart(claim.RoleImplementer),
@@ -206,13 +259,8 @@ var compositions = map[claim.Role]func(isRoot bool) []string{
 
 var issueParts = []string{podPart, commonPart}
 
-var coreRoles = []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
-
 func ownPart(role claim.Role) func(bool) []string {
 	own := string(role) + ".md"
-	if slices.Contains(coreRoles, role) {
-		return func(bool) []string { return []string{"core/" + own, own} }
-	}
 	return func(bool) []string { return []string{own} }
 }
 
@@ -227,53 +275,32 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
-	return c.prompt(role, composedVariant(role, isRoot)), nil
+	return c.composed(composeParts(role, isRoot)), nil
 }
 
-func (c *Composer) WorkingWithLegion(role claim.Role, isRoot bool) (Parts, error) {
+func (c *Composer) ComposeReplaced(role claim.Role) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
 	}
 	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
-	return Parts{RolePromptPaths: []string{c.legion[rolePromptKey{role, composedVariant(role, isRoot)}]}}, nil
+	if role == claim.RoleArchitect {
+		return c.composed(architectReplacedParts()), nil
+	}
+	return c.composed(replacedParts()), nil
 }
 
-func composedVariant(role claim.Role, isRoot bool) roleVariant {
-	if role == claim.RoleArchitect && isRoot {
-		return rootArchitect
-	}
-	return workerRole
+func composeParts(role claim.Role, isRoot bool) []string {
+	return slices.Concat(compositions[role](isRoot), issueParts)
 }
 
-var subOwnerRoles = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
-
-func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
-	if c == nil {
-		return Parts{}, fmt.Errorf("compose sub-owner prompt: nil composer")
-	}
-	if _, composable := compositions[role]; !composable || !slices.Contains(subOwnerRoles, role) {
-		names := make([]string, len(subOwnerRoles))
-		for i, subOwner := range subOwnerRoles {
-			names[i] = string(subOwner)
-		}
-		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is %s or %s",
-			role, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
-	}
-	return c.prompt(role, subOwnerRole), nil
+func replacedParts() []string {
+	return issueParts
 }
 
-func subOwnerParts(role claim.Role) []string {
-	var parts []string
-	if role != claim.RoleArchitect {
-		parts = ownPart(role)(false)
-	}
-	return slices.Concat(parts, []string{architectPart, subOwnerPart}, issueParts)
-}
-
-func (c *Composer) prompt(role claim.Role, variant roleVariant) Parts {
-	return Parts{RolePromptPaths: []string{c.assembled[rolePromptKey{role, variant}]}}
+func architectReplacedParts() []string {
+	return slices.Concat([]string{architectOperationsPart}, replacedParts())
 }
 
 func (c *Composer) ComposeStep(promptFile string) Parts {

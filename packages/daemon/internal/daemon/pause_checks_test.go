@@ -60,7 +60,16 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	controllerShim := r.controllerUp()
 
 	dShim := r.dialShim(pauseRigBootToken(D))
-	dPrompt := r.startTurn(dShim, "Resume the existing phase work.")
+	const resume = "Resume the existing phase work.\n\n" +
+		"If this repository skips CI on drafts, open the pull request as a draft with the first push. " +
+		"When work returns to implementation, make its open pull request a draft with `gh pr ready --undo`. " +
+		"Mark it ready at the point your task names, or before completion if it names none.\n\n" +
+		"Stack only for code you need from another open issue in this repository. " +
+		"Do not stack on an ancestor issue. Your task's steps must include `acceptance:owner`. " +
+		"In the pull request body's `Chain` line, record the base branch and starting commit. " +
+		"After the prerequisite merges, retarget to the default branch if GitHub did not. Retargeting alone starts no merge."
+	guidance := stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
+	dPrompt := r.startTurn(dShim, resume+guidance)
 	r.awaitState(D, supervise.StateWorking, "D's turn has started")
 	r.parkRelaunch(E)
 	if started := r.linesOf(turnStartedLine(), A); len(started) != 0 {
