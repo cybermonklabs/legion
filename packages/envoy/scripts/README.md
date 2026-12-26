@@ -1060,6 +1060,7 @@ for a module with no workspace, on a copy of the
 module's `go.mod`. A workspace that does not use the module, or that replaces a module with a
 directory, is refused.
 Replacements whose targets are module versions remain in the copied workspace.
+The workspace and sum copies are writable inside the build, even when Bazel stages the original files read-only.
 A module whose `go.mod` replaces nats-server is refused because the hooked copy would take
 the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.

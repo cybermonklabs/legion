@@ -366,7 +366,13 @@ if [ -n "$in_workspace" ]; then
     workfile="$work/go.work"
   fi
   cp "$workspace" "$workfile"
-  [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$workfile.sum"
+  # Bazel can stage workspace inputs read-only. Go's workspace editor does not
+  # report a failed write, so make the private copies writable before editing.
+  chmod u+w -- "$workfile"
+  if [ -f "$workspace.sum" ]; then
+    cp "$workspace.sum" "$workfile.sum"
+    chmod u+w -- "$workfile.sum"
+  fi
   if [ -z "$output" ]; then
     for use in "${uses[@]}"; do
       go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$workfile"
