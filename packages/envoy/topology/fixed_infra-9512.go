@@ -128,10 +128,9 @@ func markBucketStream(bucket string, maxValueBytes int32) nats.StreamConfig {
 		MaxValueSize: maxValueBytes,
 		Storage:      nats.FileStorage,
 		Replicas:     3,
-	})
+	}, true)
 	stream.DenyDelete = false
 	stream.DenyPurge = true
-	stream.AllowRollup = false
 	return stream
 }
 
