@@ -36,5 +36,23 @@ jobs:
           sw_vers
       - name: Check the actual runner holds no credential
         run: /bin/bash .github/scripts/release-push.sh no-credential
+      - name: Diagnose runner credential entry points
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          git config --system --get-all credential.helper > "$RUNNER_TEMP/credential-helper"
+          status=$?
+          printf 'system helper read exit=%s\n' "$status"
+          if [ "$status" = 0 ] && [ "$(cat "$RUNNER_TEMP/credential-helper")" = osxkeychain ]; then
+            echo 'system helper is stock osxkeychain'
+          fi
+          ssh-add -l >/dev/null 2>&1
+          printf 'ssh agent identity probe exit=%s\n' "$?"
+          if [ -n "${SSH_AUTH_SOCK:-}" ] && [ -S "$SSH_AUTH_SOCK" ]; then echo 'agent socket exists'; fi
+          for domain in "gui/$(id -u)" "user/$(id -u)"; do
+            launchctl print "$domain/com.openssh.ssh-agent" >/dev/null 2>&1
+            printf 'launchd %s service read exit=%s\n' "$domain" "$?"
+          done
       - name: Exercise credential and read-failure controls
+        if: ${{ !cancelled() }}
         run: NO_CREDENTIAL_BASH=/bin/bash /bin/bash .github/scripts/release-push.test.sh no-credential
