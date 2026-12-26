@@ -1,7 +1,7 @@
 import type { PageOfIssueSummary } from "@legion/contracts/dispatch-api-v2";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { isPages } from "../../api/corrected-post";
-import { inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
+import { inboxKey, projectDefaultAssigneesQuery } from "../../api/queries";
 import type {
   InboxRow,
   Issue,
@@ -15,8 +15,6 @@ import type { IssueField, IssueFieldPick } from "./issue-field-writes";
 export const everyField: readonly IssueField[] = ["assignee", "due_date", "priority", "repo"];
 
 const issueLists: readonly unknown[] = ["project", "advances", "board"];
-
-export const inboxKey = inboxQuery().queryKey;
 
 type IssueFields = Pick<
   Issue,

@@ -653,6 +653,12 @@ describe("every committed recording answers what the generated contract declares
       ],
       ["a check state's reason word", changed, "payload.reason", true],
       [
+        "an empty check state reason",
+        { ...changed, payload: { reason: "" } },
+        "payload.reason",
+        true,
+      ],
+      [
         "a check state's written reason",
         { ...changed, payload: { reason: "the runner lost its disk" } },
         "payload.reason",
@@ -661,6 +667,12 @@ describe("every committed recording answers what the generated contract declares
       [
         "a check state word on a claim",
         { ...changed, type: "issue.claimed" },
+        "payload.reason",
+        false,
+      ],
+      [
+        "a check state word on a comment",
+        { ...changed, type: "comment.created" },
         "payload.reason",
         false,
       ],

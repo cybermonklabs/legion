@@ -10,7 +10,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
-import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
+import { agentMessagesQuery, inboxQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
 import type {
   Agent,
   Comment,
@@ -1334,7 +1334,8 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
     expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]);
     expect(shortRow("agent:message-1").querySelector('[aria-label="Unread"]')).toBeNull();
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(inboxQuery().queryKey)?.dataUpdateCount).toBe(1);
+    expect(getInbox).toHaveBeenCalledTimes(inboxThreadReads());
     expect(
       invalidate.mock.calls.filter(
         ([filters]) =>

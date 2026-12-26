@@ -143,7 +143,7 @@ test("inbox: an issue closed while the Inbox read is in flight drops its ask fro
     await openLive(page, "/?assignee=everyone");
     await expect(inboxRow(page, staying.id)).toBeVisible();
 
-    const held = await holdNextRead(page, /\/api\/v1\/inbox(\?|$)/);
+    const held = await holdNextRead(page, /\/api\/v2\/me\/inbox(?![^#]*shape=counts)(\?|$)/);
     const ask = await createAsk(closing.key, { question: "An ask whose issue closes" }, bob);
     await held.arrived;
     const projectsRead = page.waitForRequest(
@@ -327,7 +327,7 @@ test("budget: a document in another project citing 25 documents reads no issue d
         { intervals: [50, 50, 100, 200, 500] }
       )
       .toBe(0);
-    expect(gets, "the page's opening reads").toContain("/api/v1/me/asks/waiting-count");
+    expect(gets, "the page's opening reads").toContain("/api/v2/me/inbox");
     gets.length = 0;
 
     await createProjectDocument("OTHER", { content: `Index: ${index}\n`, name: "Index" }, bob);
@@ -337,7 +337,7 @@ test("budget: a document in another project citing 25 documents reads no issue d
     const unrelated = gets.filter(
       (path) =>
         path === `/api/v1/issues/${issue.key}` ||
-        path === "/api/v1/me/asks/waiting-count" ||
+        path === "/api/v2/me/inbox" ||
         /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/.test(path)
     );
     expect(unrelated, "reads of what a citation in another project cannot change").toEqual([]);

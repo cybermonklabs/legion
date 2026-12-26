@@ -1,13 +1,13 @@
 import type { QueryKey } from "@tanstack/react-query";
 
-import { inboxQuery } from "../../api/queries";
+import { inboxKey } from "../../api/queries";
 import type { Artifact } from "../../api/types";
 
 type ReviewDocument = Pick<Artifact, "id" | "issue_key" | "project"> & { readonly slug?: string };
 
 export function reviewReadKeys(document: ReviewDocument): readonly QueryKey[] {
   const { id, issue_key, project, slug } = document;
-  const keys: QueryKey[] = [["artifact-reviews", id], ["artifact", id], inboxQuery().queryKey];
+  const keys: QueryKey[] = [["artifact-reviews", id], ["artifact", id], inboxKey];
   if (issue_key !== null) {
     keys.push(["issue", issue_key], ["artifacts", issue_key], ["asks", issue_key]);
   } else {

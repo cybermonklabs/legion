@@ -54,11 +54,12 @@ import {
 import { expectInboxCount } from "./inbox-threads";
 import { onBody } from "./keyboard-issue";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { inboxRead } from "./pick-writes";
 import { spendPageClock } from "./round-trips";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
-import { expect, type Locator, test } from "./test";
+import { type BrowserContext, expect, type Locator, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -71,6 +72,14 @@ const session = {
   },
   as: "agent" as const,
 };
+
+async function inboxSnapshot(reader: BrowserContext, waitingOn?: "anyone") {
+  const query = waitingOn === undefined ? "" : `?waiting_on=${waitingOn}`;
+  const response = await reader.request.get(`/api/v2/me/inbox${query}`);
+  expect(response.status(), "the signed-in Inbox snapshot").toBe(200);
+  expect(response.headers()["dispatch-as-of"], "the Inbox snapshot's server time").toBeTruthy();
+  return response;
+}
 
 test("ask cards show urgency accents and copy their session ID, title, and tmux target", async ({
   browser,
@@ -267,8 +276,8 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     { question: "Which delayed thread should refresh?" },
     session
   );
-  const snapshot = await getInbox();
   const alice = await asUser(browser, "alice");
+  const snapshot = await inboxSnapshot(alice);
   const page = await alice.newPage();
   const traffic = watchTraffic(page);
   const listRequested = Promise.withResolvers<void>();
@@ -278,7 +287,7 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
   let heldFirstInbox = false;
-  await page.route("**/api/v1/inbox", async (route) => {
+  await page.route(inboxRead, async (route) => {
     if (heldFirstInbox) {
       await route.continue();
       return;
@@ -286,7 +295,7 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     heldFirstInbox = true;
     listRequested.resolve();
     await releaseList.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
+    await route.fulfill({ response: snapshot });
   });
 
   try {
@@ -327,8 +336,9 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
   await patchIssue(hiddenIssue.key, { assignee: "bob" });
   const visibleAsk = await createAsk(visibleIssue.key, { question: "Visible question" }, session);
   const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Hidden question" }, session);
-  const snapshot = await getInbox();
+  const listed = "/?assignee=alice&assignee=carol";
   const alice = await asUser(browser, "alice");
+  const snapshot = await inboxSnapshot(alice, "anyone");
   const page = await alice.newPage();
   let inboxReads = 0;
   let hiddenAskReads = 0;
@@ -337,14 +347,14 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
   const releaseList = Promise.withResolvers<void>();
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
-    const path = new URL(request.url()).pathname;
-    if (path === "/api/v1/inbox") inboxReads += 1;
-    if (path === `/api/v1/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
+    const url = new URL(request.url());
+    if (inboxRead(url)) inboxReads += 1;
+    if (url.pathname === `/api/v1/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
   });
-  await page.goto("/");
+  await page.goto(listed);
   await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
   inboxReads = 0;
-  await page.route("**/api/v1/inbox", async (route) => {
+  await page.route(inboxRead, async (route) => {
     if (!holdInbox) {
       await route.fallback();
       return;
@@ -352,7 +362,7 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     holdInbox = false;
     listRequested.resolve();
     await releaseList.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
+    await route.fulfill({ response: snapshot });
   });
 
   try {
@@ -1110,9 +1120,7 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
     await page.evaluate(() =>
       document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
     );
-    const refreshed = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/v1/inbox"
-    );
+    const refreshed = page.waitForResponse((response) => inboxRead(new URL(response.url())));
     forceGap = true;
     await disconnectLiveSockets();
     await expect
@@ -1503,9 +1511,8 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
   await patchIssue(hiddenIssue.key, { assignee: "bob" });
   const visibleAsk = await createAsk(visibleIssue.key, { question: "Visible question" }, session);
   const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Hidden question" }, session);
-  const snapshot = await getInbox();
-
   const alice = await asUser(browser, "alice");
+  const snapshot = await inboxSnapshot(alice, "anyone");
   const page = await alice.newPage();
   let askReads = 0;
   page.on("request", (request) => {
@@ -1520,7 +1527,7 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
     "websocket",
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
-  await page.goto("/");
+  await page.goto("/?assignee=alice&assignee=carol");
   await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
   const socket = await liveSocket;
 
@@ -1528,16 +1535,16 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
   const secondRequested = Promise.withResolvers<void>();
   const releaseSecond = Promise.withResolvers<void>();
   const releaseRest = Promise.withResolvers<void>();
-  await page.route("**/api/v1/inbox", async (route) => {
+  await page.route(inboxRead, async (route) => {
     inboxLoads += 1;
     if (inboxLoads === 1) {
       secondRequested.resolve();
       await releaseSecond.promise;
-      await route.fulfill({ contentType: "application/json", json: snapshot });
+      await route.fulfill({ response: snapshot });
       return;
     }
     await releaseRest.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
+    await route.fulfill({ response: snapshot });
   });
 
   try {

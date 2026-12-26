@@ -64,6 +64,7 @@ import { answerTo, pendingWrites, watchWrites } from "./keyed-writes";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
+  inboxAnswerAsks,
   inboxRead,
   logReads,
   savesEnded,
@@ -224,7 +225,7 @@ async function openQuestionInColumns(context: BrowserContext, askId: string) {
 }
 
 function omitsAsk(body: unknown, askId: string): boolean {
-  return Array.isArray(body) && !body.some((ask: { id: string }) => ask.id === askId);
+  return !inboxAnswerAsks(body).some((ask) => ask.id === askId);
 }
 
 function retractQuestion(askId: string, reason = "No longer needed.") {
@@ -1583,7 +1584,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
       "verification.md v2 · Awaiting approval",
     ]);
     let held = 0;
-    await page.route("**/api/v1/inbox", async (route) => {
+    await page.route(inboxRead, async (route) => {
       held += 1;
       await release.promise;
       await route.continue();

@@ -256,14 +256,13 @@ test("compact top bar draws the count read's number", async () => {
   expect(await screen.findByText("Inbox 1")).not.toBeNull();
 });
 
-test("the compact header's one Inbox link counts the unread threads too and opens the Inbox", async () => {
+test("the compact header's one Inbox link counts the unread threads too, opens the Inbox, and stands alone", async () => {
   api.getMyAgentState = async () => ({ planner: { unread_replies: 1 } });
   renderShellAt(800, 0, 2);
 
   const inbox = await screen.findByRole("link", { name: "Inbox 2" });
   expect(inbox).toHaveAttribute("href", "/");
-  const agents = screen.getByRole("link", { name: "New reply 1" });
-  expect(inbox.nextElementSibling).toBe(agents);
+  expect(screen.queryByRole("link", { name: "New reply 1" })).toBeNull();
 });
 
 test("the compact header's Inbox link is plain while nothing waits and nothing is unread", async () => {

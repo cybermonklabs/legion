@@ -82,11 +82,10 @@ const secretHeaders: Record<string, true> = {
 // recorded answer whose declared schema holds a minted token and holds this list to those routes.
 const CREDENTIAL_ANSWERS = /^\/api\/v[12]\/me\/agent-tokens$/;
 
-/** The URLs a row records and replays: every `/api/v1`, `/api/github` and `/auth/whoami` request,
- *  and the Board's `/api/v2/projects/{key}/issues`. Playwright routes by URL alone, so
- *  `recordable` and `capturable` decide by method within them. */
-export const REPLAYED_ROUTES =
-  /\/(api\/v1\/|api\/v2\/projects\/[^/?]+\/issues(?:\?|$)|api\/github\/|auth\/whoami)/;
+/** The URLs a row records and replays: every `/api/v1`, `/api/v2`, `/api/github` and
+ *  `/auth/whoami` request. Playwright routes by URL alone, so `recordable` and `capturable`
+ *  decide by method within them. */
+export const REPLAYED_ROUTES = /\/(api\/v1\/|api\/v2\/|api\/github\/|auth\/whoami)/;
 
 /** Whether a row records and replays this request: every request to the routes above but a write
  *  under `/api/v2`. */

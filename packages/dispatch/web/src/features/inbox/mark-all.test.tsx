@@ -13,7 +13,8 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import {
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
+  myInboxKey,
   myRepliesKey,
   whoAmIQuery,
 } from "../../api/queries";
@@ -62,7 +63,7 @@ function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
     thread,
   }));
   const markAll = useMarkAllRead({ asOf: AS_OF, filters, rows });
-  const count = useQuery(myRepliesCountQuery()).data;
+  const count = useQuery(myInboxCountQuery()).data?.threads_unread;
   return (
     <>
       <output data-testid="inbox-count">{count}</output>
@@ -103,7 +104,12 @@ function renderBar(
 ) {
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(inboxThreadsQuery().queryKey, threadsRead(rows));
-  client.setQueryData(myRepliesCountQuery().queryKey, count);
+  client.setQueryData(myInboxCountQuery().queryKey, {
+    asks_waiting: 0,
+    by_type: {},
+    needs_you: count,
+    threads_unread: count,
+  });
   const tree = (narrowed: InboxFilters | undefined): ReactNode => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -297,13 +303,15 @@ test("a read of the list asked before Mark all read does not put back the rows t
   const listMyReplies = spyOn(api, "listMyReplies")
     .mockImplementationOnce(() => asked.promise)
     .mockImplementation(async (page) => repliesAnswer(page, after));
+  const listReads = () =>
+    listMyReplies.mock.calls.filter(([page]) => page.state === "inbox").length;
   try {
     const { client } = renderBar(before, 2, undefined, new DispatchQueryClient(CLIENT_OPTIONS));
     let read = Promise.resolve();
     await act(async () => {
       read = client.refetchQueries({ queryKey: inboxThreadsQuery().queryKey });
     });
-    expect(listMyReplies).toHaveBeenCalledTimes(1);
+    expect(listReads()).toBe(1);
 
     await markAllFromMore(user);
     await waitFor(() => expect(unread()).toBe("0"));
@@ -312,13 +320,13 @@ test("a read of the list asked before Mark all read does not put back the rows t
     });
     expect(unread()).toBe("0");
     expect(listed()).toBe("2");
-    expect(listMyReplies).toHaveBeenCalledTimes(1);
+    expect(listReads()).toBe(1);
 
     await act(async () => {
       settle.resolve({ marked: 2 });
       await read;
     });
-    await waitFor(() => expect(listMyReplies).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(listReads()).toBe(3));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(unread()).toBe("0");
     expect(inboxCount()).toBe("0");
@@ -342,7 +350,7 @@ test("a read of the unread count asked before Mark all read does not put back th
     const { client } = renderBar(before, 2, undefined, new DispatchQueryClient(CLIENT_OPTIONS));
     let read = Promise.resolve();
     await act(async () => {
-      read = client.refetchQueries({ queryKey: myRepliesCountQuery().queryKey });
+      read = client.refetchQueries({ queryKey: myInboxCountQuery().queryKey });
     });
     expect(listMyReplies).toHaveBeenCalledTimes(1);
 
@@ -390,10 +398,11 @@ test("a read of the list or the count asked while Mark all read is out waits for
 
     await act(async () => {
       void client.invalidateQueries({ queryKey: myRepliesKey });
+      void client.invalidateQueries({ queryKey: myInboxKey });
     });
     expect(listMyReplies).not.toHaveBeenCalled();
     expect(client.getQueryState(inboxThreadsQuery().queryKey)?.fetchStatus).toBe("fetching");
-    expect(client.getQueryState(myRepliesCountQuery().queryKey)?.fetchStatus).toBe("fetching");
+    expect(client.getQueryState(myInboxCountQuery().queryKey)?.fetchStatus).toBe("fetching");
     expect(unread()).toBe("0");
     expect(inboxCount()).toBe("0");
 
@@ -464,16 +473,18 @@ test("a reply thread somebody else starts while Mark all read is out shows once 
       hearLiveEvent(client, threadStateEvent({ login: "bob" }), "alice");
       hearLiveEvent(client, agentStateEvent({ login: "alice", session_id: "planner" }), "alice");
       void client.invalidateQueries({ queryKey: myRepliesKey });
+      void client.invalidateQueries({ queryKey: myInboxKey });
       await settle();
     });
     expect(listMyReplies).not.toHaveBeenCalled();
     expect(client.getQueryState(inboxThreadsQuery().queryKey)?.fetchStatus).toBe("fetching");
-    expect(client.getQueryState(myRepliesCountQuery().queryKey)?.fetchStatus).toBe("fetching");
+    expect(client.getQueryState(myInboxCountQuery().queryKey)?.fetchStatus).toBe("fetching");
     expect(listed()).toBe("2");
 
     await act(async () => {
       hearLiveEvent(client, threadStateEvent({ login: "alice" }), "alice");
       void client.invalidateQueries({ queryKey: myRepliesKey });
+      void client.invalidateQueries({ queryKey: myInboxKey });
     });
     await waitFor(() => expect(listed()).toBe("3"));
     await waitFor(() => expect(client.isFetching()).toBe(0));

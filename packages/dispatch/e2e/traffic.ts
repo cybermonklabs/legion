@@ -201,6 +201,10 @@ export async function watchLoad(page: Page): Promise<ApiRequests> {
 
 export const LOAD_QUIET_MS = 1_500;
 
+export async function expectLoadSettled(traffic: Pick<ApiRequests, "quietFor">): Promise<void> {
+  await quietWindow(traffic);
+}
+
 interface LoadActivity extends QueryActivity {
   inFlight: number;
 }
@@ -230,8 +234,8 @@ export async function expectQueriesSettled(
   await untilSettled(page, traffic);
 }
 
-async function quietWindow(traffic: ApiRequests): Promise<void> {
-  await test.step(`no query activity on this build: wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {
+async function quietWindow(traffic: Pick<ApiRequests, "quietFor">): Promise<void> {
+  await test.step(`wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {
     await expect
       .poll(() => traffic.quietFor(LOAD_QUIET_MS), {
         message: "the page never went quiet, so its load has no settled cost",

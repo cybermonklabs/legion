@@ -7,7 +7,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { inboxQuery, myAsksKey } from "../../api/queries";
+import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
@@ -126,9 +126,8 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
 
 export function useAskSnoozeWrites(): AskSnoozeWrites {
   const queryClient = useQueryClient();
-  const inboxKey = inboxQuery().queryKey;
   const writes = useAskWrites(snoozeAsk, {
-    holds: () => ({ endsOn: snoozeWritten, keys: [inboxKey] }),
+    holds: () => ({ endsOn: snoozeWritten, keys: inboxAsksKeys(queryClient) }),
     inline: true,
     label: ({ until }: AskSnoozePress) => (until === null ? "Ask brought back now" : "Ask snoozed"),
     made: SNOOZE_STOPPED_WORDS.made,
@@ -148,6 +147,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: inboxKey });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      void queryClient.invalidateQueries({ queryKey: myInboxKey });
     },
     request: (press): WriteRequest =>
       press.until === null
@@ -206,7 +206,6 @@ export interface AskSnoozeManyWrite {
 export function useAskSnoozeMany(): AskSnoozeManyWrite {
   const queryClient = useQueryClient();
   const writes = useWrites();
-  const inboxKey = inboxQuery().queryKey;
   const [pending, setPending] = useState(0);
   return {
     pending: pending > 0,
@@ -216,7 +215,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
       const release = holdBackReads(queryClient, {
         endsOn: snoozeWritten,
         events: ids.length,
-        keys: [inboxKey],
+        keys: inboxAsksKeys(queryClient),
       });
       let failed: AskSnoozeFailure[];
       let refusals = 0;
@@ -266,6 +265,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
       }
       void queryClient.invalidateQueries({ queryKey: inboxKey });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      void queryClient.invalidateQueries({ queryKey: myInboxKey });
       setPending((count) => count - 1);
       return { failed };
     },
