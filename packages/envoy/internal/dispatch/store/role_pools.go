@@ -113,7 +113,7 @@ func LeaseCallersFor(set roles.Set) int {
 		count int
 	}{
 		{roles.Set(roles.API), 3},
-		{roles.Set(roles.Worker), 45},
+		{roles.Set(roles.Worker), 49},
 	} {
 		if set&callers.roles != 0 {
 			count += callers.count

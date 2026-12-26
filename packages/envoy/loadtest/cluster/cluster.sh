@@ -3113,8 +3113,17 @@ wait_dispatch_quiet() {
 }
 
 wait_block_index() {
-  local db=$1 parts=() sql pending started=$EPOCHSECONDS logged=$EPOCHSECONDS
-  if pg_has_table "$db" document_block_versions; then parts+=("(select count(*) from document_block_versions where version is null)"); fi
+  local db=$1 skip="" parts=() sql pending started=$EPOCHSECONDS logged=$EPOCHSECONDS
+  BLOCK_INDEX_EXCLUDED=null
+  if pg_has_table "$db" document_block_versions; then
+    skip=$(replay_block_index_skip "$2")
+    if [ -n "$skip" ]; then
+      BLOCK_INDEX_EXCLUDED=$(jq -cn --arg seed "$2" '{seed_dump_sha256: $seed, artifact_ids: $ARGS.positional}' \
+        --args "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+      note "seed dump $2: the block-index wait leaves out its unindexable documents ${REPLAY_UNINDEXABLE_ARTIFACTS[*]}"
+    fi
+    parts+=("(select count(*) from document_block_versions where version is null$skip)")
+  fi
   if pg_has_table "$db" block_grammar_owed; then parts+=("(select count(*) from block_grammar_owed)"); fi
   if ((${#parts[@]} == 0)); then
     note "database $db has no block-index backfill tables"
@@ -3259,7 +3268,7 @@ replay_prepare_run() {
   [[ $schema =~ ^[0-9]+$ ]] || die "Dispatch's /healthz reports no schema_version: $HEALTHZ"
   s_migrate=$(elapsed_since "$t0")
   t0=$EPOCHREALTIME
-  wait_block_index dispatch
+  wait_block_index dispatch "$dump_sha"
   s_backfill=$(elapsed_since "$t0")
   wait_dispatch_quiet
   stop_copy
@@ -3282,10 +3291,11 @@ replay_prepare_run() {
     --argjson inputs "$s_inputs" --argjson stream "$s_stream" --argjson restore "$s_restore" \
     --argjson migrate "$s_migrate" --argjson backfill "$s_backfill" --argjson quiet "$QUIET_SECONDS" \
     --argjson vacuum "$s_vacuum" --argjson csum "$s_checksum" --argjson total "$(elapsed_since "$total0")" \
+    --argjson excluded "$BLOCK_INDEX_EXCLUDED" \
     '{template: $template, manifest: $manifest, seed_dump_sha256: $dump, bundle_tar_zst_sha256: $tar,
       bundle_meta_sha256: $meta, dispatch_commit: $commit, dispatch_image: $image,
       migration_before: $before, migration_after: $after, schema_version: $schema, checksum: $checksum,
-      postgres_version: $pg, prepared_at: $at,
+      postgres_version: $pg, prepared_at: $at, block_index_excluded: $excluded,
       seconds: {inputs: $inputs, stream: $stream, restore: $restore, migrate: $migrate, backfill: $backfill,
         quiet: $quiet, vacuum: $vacuum, checksum: $csum, total: $total}}' >"$rec"
   note "replay-prepare done: template $REPLAY_TEMPLATE; $(jq -c '{migration_before, migration_after, schema_version, checksum, seconds}' "$rec")"

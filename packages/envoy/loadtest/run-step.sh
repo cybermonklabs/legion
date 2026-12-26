@@ -16,6 +16,7 @@
 #   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
 #     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
 #     [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE] [--heap-samples] [--out <dir>]
+#     [--from-dir DIR] [--drain-bound 1800] [--window-end-burst N] [--stub-latency 2s]
 #
 # From a fresh checkout it sets up, starts and seeds the stack (stack.sh). Then, every step that is
 # not part of a series: it rebuilds the binaries from this checkout (stack.sh setup, incremental) and
@@ -48,6 +49,17 @@
 # Dispatch reaches Postgres directly (LOADTEST_PG_DIRECT=1) unless the environment sets
 # LOADTEST_PG_DIRECT; --gomaxprocs sets LOADTEST_GOMAXPROCS. The reset's replay/last-reset.json is
 # copied into the step directory.
+# Where the build serves comparison coverage, read Postgres counters around the replay and
+# wait for upkeep after a successful loadgen run, up to --drain-bound seconds, before the stop.
+# With LOADTEST_COMPARISON_REPORTS=1, which jobs/compare-replay.sh sets for the comparison's own
+# steps and for no calibration step, such a step also creates pg_stat_statements in its database
+# (stack.sh pg-statements-extension) and runs `loadgen pg-statements -keep window=...` beside the
+# samplers through the drain, on the stack's direct Postgres port; a collector that refuses at its
+# start (exit 3) leaves pg-statements-refused.json and the step goes on, and one that exits
+# otherwise before its first reading fails the step. After Dispatch stops it writes the two
+# reports, `loadgen window-statement` and `loadgen upkeep-applied` (README.md, Measuring a change).
+# --window-end-burst patches the titles of N issues near the window's end. --stub-latency
+# records the externally configured stub's delay; this script does not start the stub.
 #
 # Dispatch (and the listener's latency proxy) are stopped when the step ends, pass or fail, so the
 # box is idle between steps; Postgres, the proxy, NATS and the listener keep running (stack.sh stop
@@ -142,11 +154,53 @@ not_run_tee_out=$!
 exec 2> >(trap '' INT TERM HUP && exec tee -a -- "$not_run_attempt/output" >&2 9>&-)
 not_run_tee_err=$!
 not_run_step_ours=false not_run_dispatch_up=false
+not_run_sampler_pids=()
+not_run_sampler_stop=$not_run_attempt/samplers-stop
+
+start_sampler() {
+  local command=$1 ready=$not_run_attempt/$1-ready pid status=0 line
+  shift
+  local sampler=("$not_run_stack" loadgen "$command" -step "$out" -ready-file "$ready" -stop-file "$not_run_sampler_stop" "$@")
+  if [ "$command" = pg-statements ]; then
+    "${sampler[@]}" >"$out/pg-statements.log" 2>&1 &
+  else
+    "${sampler[@]}" &
+  fi
+  pid=$!
+  not_run_sampler_pids+=("$pid")
+  until [ -f "$ready" ]; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      unset 'not_run_sampler_pids[-1]'
+      wait "$pid" || status=$?
+      if [ "$command" = pg-statements ] && ((status == 3)); then
+        line=$(head -n 1 -- "$out/pg-statements.log")
+        jq -n --argjson status "$status" --arg line "$line" '{exit_status: $status, first_line: $line}' \
+          >"$out/pg-statements-refused.json"
+        note "step $name: loadgen pg-statements refused at its start (exit 3), so the step has no window statement: $line"
+        return 0
+      fi
+      die "step $name: $command exited $status before its first reading"
+    fi
+    sleep 0.05
+  done
+}
+
+stop_samplers() {
+  ((${#not_run_sampler_pids[@]} > 0)) || return 0
+  local pid status=0
+  : >"$not_run_sampler_stop"
+  for pid in "${not_run_sampler_pids[@]}"; do
+    wait "$pid" || status=$?
+  done
+  not_run_sampler_pids=()
+  return "$status"
+}
 
 finish() {
   local status=$? refusal="" opened=false exit_status=null reason lines i gate='{}'
   set +e
   [ ! -s "$LOADTEST_DIE_FILE" ] || refusal=$(<"$LOADTEST_DIE_FILE")
+  stop_samplers
   if $not_run_dispatch_up; then "$not_run_stack" stop dispatch envoy_proxy; fi
   if $not_run_step_ours && window_start "$not_run_dir" >/dev/null; then opened=true; fi
   exec >/dev/null 2>&1
@@ -182,7 +236,7 @@ trap finish EXIT
 
 args=()
 have_events=false have_sessions=false have_requests=false
-manifest="" gomaxprocs="" dispatch_rev=""
+manifest="" gomaxprocs="" dispatch_rev="" from_dir="" drain_bound=1800
 before_window=""
 while [ $# -gt 0 ]; do
   flag=$1
@@ -217,6 +271,13 @@ while [ $# -gt 0 ]; do
         flag=--replay-keys-file
         value=$(abs_file --keys-file "$value")
         ;;
+      --window-end-burst)
+        [[ $value =~ ^[0-9]+$ ]] || die "--window-end-burst '$value' is not a non-negative whole number"
+        flag=--replay-window-end-burst
+        ;;
+      --stub-latency)
+        [[ $value =~ ^(0|[1-9][0-9]*)s$ ]] || die "--stub-latency '$value' is not a non-negative number of whole seconds"
+        ;;
       --warmup | --rng-seed) ;;
       --gomaxprocs)
         [[ $value =~ ^[1-9][0-9]*$ ]] || die "--gomaxprocs '$value' is not a positive integer"
@@ -225,6 +286,16 @@ while [ $# -gt 0 ]; do
         ;;
       --dispatch-commit)
         dispatch_rev=$value
+        continue
+        ;;
+      --from-dir)
+        [ -d "$value" ] || die "--from-dir $value is not a directory"
+        from_dir=$(realpath -- "$value")
+        continue
+        ;;
+      --drain-bound)
+        [[ $value =~ ^[1-9][0-9]*$ ]] || die "--drain-bound '$value' is not a positive number of seconds"
+        drain_bound=$value
         continue
         ;;
       --manifest)
@@ -254,6 +325,7 @@ while [ $# -gt 0 ]; do
         continue
         ;;
       --route-mix) value=$(abs_file --route-mix "$value") ;;
+      --window-end-burst | --stub-latency) die "$flag requires --replay" ;;
       *) die "unknown flag '$flag'" ;;
     esac
   fi
@@ -287,7 +359,8 @@ if $replay; then
   export LOADTEST_PG_DIRECT=${LOADTEST_PG_DIRECT-1}
   [ -z "$dispatch_rev" ] || export LOADTEST_DISPATCH_COMMIT=$dispatch_commit
   get_args=()
-  [ -z "$manifest" ] || get_args=(--manifest "$manifest")
+  [ -z "$manifest" ] || get_args+=(--manifest "$manifest")
+  [ -z "$from_dir" ] || get_args+=(--from-dir "$from_dir")
   "$stack" setup
   "$stack" start
   "$stack" replay-get "${get_args[@]}"
@@ -307,9 +380,24 @@ gate_args=(-box-busy-gate "$(quiet_readings ,)" -box-busy-gate-max "$QUIET_BAR")
 mkdir -p -- "$out"
 box_busy=$(box_busy_reading)
 not_run_dispatch_up=true
+comparison=false reports=false
 if $replay; then
   "$stack" reset --replay "$out/dispatch.log"
   cp -- "$ROOT/replay/last-reset.json" "$out/last-reset.json"
+  if jq -e '.prepared.comparison' "$out/last-reset.json" >/dev/null; then
+    comparison=true
+    "$stack" loadgen pg-counters -phase start -step "$out"
+    if [ "${LOADTEST_COMPARISON_REPORTS:-}" = 1 ]; then
+      reports=true
+      pg_port=$(jq -er .ports.postgres "$ROOT/stack.json") || die "step $name: $ROOT/stack.json records no Postgres port"
+      "$stack" pg-statements-extension ||
+        note "step $name: creating pg_stat_statements in the database dispatch failed; loadgen pg-statements will refuse at its start"
+      start_sampler pg-statements -pg "postgres://postgres@127.0.0.1:$pg_port/dispatch?sslmode=disable" \
+        -keep 'window=insert into embedding_window_states'
+    fi
+    start_sampler embed-pending
+    if [ "${LOADTEST_SAMPLE_LOAD_SIGNAL:-}" = 1 ]; then start_sampler load-signal; fi
+  fi
   args=(-source replay -events 0 -requests 0 -replay-inputs "$ROOT/replay/bundle" "${args[@]}")
 else
   "$stack" reset "$out/dispatch.log"
@@ -325,8 +413,22 @@ if [ -n "$before_window" ]; then
 fi
 rc=0
 "$stack" loadgen run -name "$name" -out "$out" -build-commit "$commit" -build-dirty="$dirty" -box-busy-before "$box_busy" "${gate_args[@]}" "${args[@]}" || rc=$?
+drain_rc=0
+if $comparison && ((rc == 0)); then
+  "$stack" drain "$out" "$drain_bound" || drain_rc=$?
+fi
+sampler_rc=0
+stop_samplers || sampler_rc=$?
 "$stack" stop dispatch envoy_proxy
 not_run_dispatch_up=false
+if $comparison && ((rc == 0)); then
+  "$stack" loadgen pg-counters -phase end -step "$out"
+  "$stack" loadgen enqueue-lag -step "$out"
+  if $reports; then
+    "$stack" loadgen window-statement -step "$out"
+    "$stack" loadgen upkeep-applied -step "$out"
+  fi
+fi
 cp -- "$ROOT/logs/listener.out" "$out/listener.log"
 cp -- "$ROOT/logs/nats.out" "$out/nats.log"
 [ -z "$LOADTEST_ENVOY_RTT" ] || cp -- "$ROOT/logs/envoy-proxy.out" "$out/envoy-proxy.log"
@@ -348,4 +450,6 @@ if ((rc != 0)); then
 fi
 "$stack" loadgen tables "$out"
 set_aside_note
+((drain_rc == 0)) || die "step $name did not drain; see $out/drain.json"
+((sampler_rc == 0)) || die "step $name: replay sampler failed"
 note "step $name done in $((SECONDS - started)) s: $out"

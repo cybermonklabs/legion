@@ -17,7 +17,7 @@ import (
 )
 
 func (r *seedRun) writeDocuments(ctx context.Context) error {
-	return r.inBatches(ctx, "documents", len(r.plan.documents), batchDocuments,
+	return r.inItemBatches(ctx, "documents", len(r.plan.documents), batchDocuments,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			for index := from; index < to; index++ {
 				if err := r.writeDocument(ctx, tx, index); err != nil {

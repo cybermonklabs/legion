@@ -179,7 +179,7 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 	return resolved, nil
 }
 
-const dispatchConnectionsPerPod = 140
+const dispatchConnectionsPerPod = 144
 
 const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
 
@@ -202,7 +202,7 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", 4, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Rooms }},
 	{"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", 8, 1, func(s *DispatchPoolSizesArgs) **int { return &s.RoomAppends }},
 	{"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Compaction }},
-	{"lease", roles.All, true, dispatchLeasePoolSetting, 48, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
+	{"lease", roles.All, true, dispatchLeasePoolSetting, 52, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
 	{"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", 2, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Outbox }},
 	{"delivery relay", roles.Set(roles.Worker), false, "", 4, 0, nil},
 	{"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.TextTrees }},
@@ -222,7 +222,7 @@ func leaseCallersFor(mask roles.Set) int {
 		count += 3
 	}
 	if mask.Has(roles.Worker) {
-		count += 45
+		count += 49
 	}
 	return count
 }

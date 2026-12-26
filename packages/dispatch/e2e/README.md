@@ -158,7 +158,7 @@ scenario's rows from; the rows it writes back; and the tables it keeps, each wit
 beside its name (`kept`). A migration that adds a table puts it in one of them: the row of
 `e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
 empty table included, and counts a partition of a table the reset empties as covered.
-The required root, `rowLocked` and kept lists also cover older server builds.
+The required root, `rowLocked`, kept and write-back lists also cover older server builds.
 A missing listed table is skipped only when one checked-out migration creates it and `public.schema_migrations` does not record that version.
 A later recorded version does not prove that an earlier one ran, since migrations can merge out of order.
 An existing listed table is always included, even when its creating version is not recorded.

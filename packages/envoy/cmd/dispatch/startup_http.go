@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/listenfd"
 )
 
@@ -107,7 +108,7 @@ func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
-	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
+	waitIntakes, waitCancel := state.waitIntakes, state.waitCancel
 	leases, runner, shares := state.leases, &state.runner, state.shares
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
 	var announcements startup.Publisher
@@ -148,7 +149,8 @@ func (state *startupState) prepareServer() {
 				if err := textversions.Run(ctx, textversions.Config{
 					Leases:         leases.keywordFill,
 					Horizon:        background.EventHorizon(),
-					Latency:        answersLatency,
+					LoadSignal:     textversions.NewLoadSignal(leases.keywordFill),
+					PauseBackends:  boot.TextFillPauseBackends,
 					Serving:        serving,
 					Events:         textVersionsEventsWake,
 					Released:       textVersionsReleasedWake,
@@ -177,7 +179,13 @@ func (state *startupState) prepareServer() {
 	countsStopped := runner.startTrackedJob(jobSearchCoverageCounts, func() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	})
-	waitCounts := func() { waitForJob(countsStopped) }
+	upkeepRecountStopped := runner.startTrackedJob(jobSearchUpkeepRecount, func() {
+		embedqueue.RunUpkeepRecount(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
+	})
+	waitCounts := func() {
+		waitForJob(countsStopped)
+		waitForJob(upkeepRecountStopped)
+	}
 	waitPush := state.startPush()
 	sharesStopped := runner.startTrackedJob(jobCallerShares, func() { shares.Run(ctx) })
 	waitShares := func() { waitForJob(sharesStopped) }
@@ -263,7 +271,7 @@ func (state *startupState) serve() {
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
 	ciInstance.set(registration.ID)
-	state.startEmbeddingQueue()
+	embeddingStopped := state.startEmbeddingQueue()
 	runner.startJob(jobRegistryPrune, func() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
 	})
@@ -273,6 +281,8 @@ func (state *startupState) serve() {
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
 		if !state.gate.openAfterRegistration(ctx, handler) {
+			cancel()
+			waitForJob(embeddingStopped)
 			exitAfterIntakes()
 		}
 		slog.Info("dispatch: readiness gate opened")
@@ -295,6 +305,14 @@ func (state *startupState) serve() {
 		repairParentStatuses: boot.MigrateStep,
 	})
 	deferredIndexesDone := state.startDeferredIndexMigrations()
+	upkeepStopped := runner.startTrackedJob(jobSearchUpkeep, func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-serving:
+		}
+		upkeep.Run(ctx, upkeep.Config{Leases: leases.upkeep, Wake: state.wakes.upkeep, ReleaseTimeout: boot.SearchFillReleaseTimeout})
+	})
 	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	close(serving)
 	waitBackground := func() {
@@ -305,6 +323,8 @@ func (state *startupState) serve() {
 		waitCounts()
 		waitShares()
 		waitCancel()
+		waitForJob(upkeepStopped)
+		waitForJob(embeddingStopped)
 		state.waitPush()
 		waitForJob(deferredIndexesDone)
 	}
@@ -322,15 +342,18 @@ func (state *startupState) serve() {
 	}
 }
 
-func (state *startupState) startEmbeddingQueue() {
+func (state *startupState) startEmbeddingQueue() <-chan struct{} {
 	if !state.runner.allows(jobEmbeddingQueue) {
-		return
+		return nil
 	}
 	if state.embedder != nil {
 		slog.Info("dispatch: starting embedding queue")
 	}
-	state.runner.startJob(jobEmbeddingQueue, func() {
-		embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
+	return state.runner.startTrackedJob(jobEmbeddingQueue, func() {
+		embedqueue.Run(state.ctx, embedqueue.Deps{
+			Store: state.database, Embedder: state.embedder, Leases: state.leases.embeddingQueue,
+			Wake: state.wakes.embeddings, ReleaseTimeout: state.boot.SearchFillReleaseTimeout,
+		}.Paced())
 	})
 }
 

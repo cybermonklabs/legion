@@ -10,23 +10,19 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -246,7 +242,7 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	t.Parallel()
-	filled, quiet := newKeywordServer(t, nil), newKeywordServer(t, nil)
+	filled, quiet := newKeywordServer(t), newKeywordServer(t)
 	backlog := seedKeywordBacklog(t, filled.database, filled.deps.Events, 2000)
 	seedKeywordBacklog(t, quiet.database, quiet.deps.Events, 2000)
 	last := backlog[len(backlog)-1].ID
@@ -326,131 +322,6 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC))
-	server := newKeywordServer(t, fake)
-	backlog := seedKeywordBacklog(t, server.database, server.deps.Events, 600)
-	last := backlog[len(backlog)-1].ID
-	issue := createInteractionIssue(t, server.handler, "TEST", "Rotate the signing keys", "# Rotation\n")
-	keywordRecordCursorWrites(t, server.database)
-	const answers = "/api/v1/agents/" + answersSession + "/answers"
-
-	gate := newKeywordBatchGate(t)
-	fill := runKeywordFill(t, server, reserveKeywordFillLeases(t, storetest.Traced(t, server.database.Pool, gate, nil)))
-	testcleanup.Add(t, gate.release)
-	testwait.Receive(t, "the keyword fill's first batch to send its first statement", gate.reached)
-	pause := newKeywordFillClock(t, fake, server.database)
-	wrote := len(fill.Lines(t, ""))
-
-	holder, _ := textversionstest.BeginTransaction(t, server.database)
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(t.Context(), `lock table message_deliveries in access exclusive mode`); err != nil {
-		t.Fatalf("lock message_deliveries: %v", err)
-	}
-	held := make(chan *httptest.ResponseRecorder, 1)
-	go func() { held <- dispatchRequest(t, server.handler, http.MethodGet, answers, nil, "alice") }()
-	testwait.Until(t, "the answers read to wait on message_deliveries", func() (int, bool) {
-		queued, err := storetest.LockWaiters(t.Context(), holder)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return queued, queued >= 1
-	})
-	pause.moveTo(t, fake.Now().Add(sessionanswers.SlowRead+time.Millisecond))
-	if !server.latency.Slow(fake.Now()) {
-		t.Fatalf("the answers read held by the lock is not slow at %s, %v after it began", fake.Now(), sessionanswers.SlowRead+time.Millisecond)
-	}
-	gate.release()
-
-	if first := keywordLineAt(t, fill, wrote); !strings.HasPrefix(first, keywordBatchLine) {
-		t.Fatalf("the batch held at its first statement as the answers read turned slow logged %q, not its batch line:\n%s", first, fill.Log())
-	}
-	pause.moveTo(t, pause.next(t, "the keyword fill's rest after the batch in flight as the answers read turned slow"))
-	switch next := keywordLineAt(t, fill, wrote+1); {
-	case strings.HasPrefix(next, keywordBatchLine):
-		t.Fatalf("after the answers read turned slow, the fill wrote the batch in flight and then another, %q, without pausing:\n%s", next, fill.Log())
-	case !strings.HasPrefix(next, keywordPausedLine):
-		t.Fatalf("after the batch in flight as the answers read turned slow, the fill logged %q, not its pause:\n%s", next, fill.Log())
-	}
-	pausedAt := wrote + 1
-	batchesBeforePause := keywordCountLines(fill.Lines(t, "")[:pausedAt], keywordBatchLine)
-	var pauseMark int64
-	if before := keywordCursorWritesAfter(t, server.database, 0); len(before) > 0 {
-		pauseMark = before[len(before)-1].id
-	}
-	paused := textversionstest.Cursor(t, server.database)
-	if paused >= last {
-		t.Fatalf("the fill paused with its cursor at %d, the backlog's last event %d: it was not catching up", paused, last)
-	}
-	requirePaused := func(when string) {
-		t.Helper()
-		if cursor := textversionstest.Cursor(t, server.database); cursor != paused {
-			t.Fatalf("the cursor moved from %d to %d %s:\n%s", paused, cursor, when, fill.Log())
-		}
-		if after := keywordCursorWritesAfter(t, server.database, pauseMark); len(after) > 0 {
-			t.Fatalf("the fill wrote its cursor to event %d %s:\n%s", after[0].event, when, fill.Log())
-		}
-		if batches := len(fill.Lines(t, keywordBatchLine)); batches != batchesBeforePause {
-			t.Fatalf("the fill logged %d batches %s, want none:\n%s", batches-batchesBeforePause, when, fill.Log())
-		}
-	}
-
-	writes := 0
-	ask := pause.next(t, "the paused fill's first ask again")
-	for step := 1; step <= 20; step++ {
-		if step%2 == 1 {
-			writes++
-			keywordWriteUnderLock(t, server, issue.Key, writes)
-			fill.Wake()
-		}
-		pause.moveTo(t, ask)
-		ask = pause.next(t, fmt.Sprintf("the paused fill to ask again after its ask %d, while the answers read is held", step))
-		requirePaused(fmt.Sprintf("at its ask %d while the answers read was held by the lock", step))
-	}
-	if err := holder.Rollback(t.Context()); err != nil {
-		t.Fatalf("release message_deliveries: %v", err)
-	}
-	if response := testwait.Receive(t, "the held answers read to answer once the lock is released", held); response.Code != http.StatusOK {
-		t.Fatalf("the held answers read answered %d: %s", response.Code, response.Body.String())
-	}
-	ended := fake.Now()
-	continuing := ended.Add(sessionanswers.SlowWithin)
-
-	for ask.Before(continuing) {
-		if response := dispatchRequest(t, server.handler, http.MethodGet, answers, nil, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("an answers read after the release answered %d: %s", response.Code, response.Body.String())
-		}
-		pause.moveTo(t, ask)
-		since := ask.Sub(ended)
-		ask = pause.next(t, fmt.Sprintf("the paused fill to ask again after its ask %v after the held read ended", since))
-		requirePaused(fmt.Sprintf("at its ask %v after the held read ended, inside the %v after it", since, sessionanswers.SlowWithin))
-	}
-
-	pause.moveTo(t, ask)
-	keywordAwaitLineFrom(t, fill, pausedAt, keywordContinuesLine)
-	testwait.Until(t, fmt.Sprintf("the cursor to move from %d once the fill says it continues", paused), func() (int64, bool) {
-		cursor := textversionstest.Cursor(t, server.database)
-		return cursor, cursor != paused
-	})
-	newest := lastEventID(t, server.database)
-	keywordAwaitCursor(t, server.database, newest, fill.Wake)
-	if after := keywordCursorWritesAfter(t, server.database, pauseMark); len(after) == 0 {
-		t.Fatalf("no write of the keyword fill's cursor was recorded after its pause, though the cursor moved from %d to %d", paused, newest)
-	}
-	textversionstest.RequireRowsOf(t, server.database, backlog)
-	var underLock int
-	if err := server.database.Pool.QueryRow(t.Context(), `
-		select count(distinct e.id) from events e join search_text_versions v on v.event_id = e.id
-		 where e.type = 'comment.created' and e.issue_key = $1`, issue.Key).Scan(&underLock); err != nil {
-		t.Fatalf("count the rows of the comments written under the lock: %v", err)
-	}
-	if underLock != writes {
-		t.Fatalf("%d of the %d comments written under the lock have rows", underLock, writes)
-	}
-}
-
 func requireReversedPair(t *testing.T, database *store.Store, comment string, aEvent int64) {
 	t.Helper()
 	var bEvent int64
@@ -489,27 +360,16 @@ func keywordLatestEvent(t *testing.T, database *store.Store, eventType, issue st
 }
 
 type keywordServer struct {
-	handler   http.Handler
-	database  *store.Store
-	deps      Deps
-	served    *server
-	latency   *sessionanswers.Latency
-	fillClock clock.Clock
+	handler  http.Handler
+	database *store.Store
+	deps     Deps
+	served   *server
 }
 
-func newKeywordServer(t *testing.T, fake *clocktest.Fake) keywordServer {
+func newKeywordServer(t *testing.T) keywordServer {
 	t.Helper()
-	_, database, deps := newTestServer(t, testServerOptions{})
-	now, fillClock := time.Now, clock.Clock(nil)
-	if fake != nil {
-		now, fillClock = fake.Now, fake
-	}
-	latency := sessionanswers.NewLatency(now)
-	deps.AnswersLatency = latency
-	mux := http.NewServeMux()
-	served := register(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
-	return keywordServer{handler: mux, database: database, deps: deps, served: served, latency: latency, fillClock: fillClock}
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	return keywordServer{handler: handler, database: database, deps: deps, served: served}
 }
 
 func reserveKeywordFillLeases(t *testing.T, pool *store.Pool) *store.RawLeasePool {
@@ -530,11 +390,11 @@ func runKeywordFill(t *testing.T, server keywordServer, leases textversions.Leas
 	serving := make(chan struct{})
 	close(serving)
 	config := textversions.Config{
-		Leases:  leases,
-		Horizon: events.NewHorizon(server.database.Pool),
-		Latency: server.latency,
-		Serving: serving,
-		Clock:   server.fillClock,
+		Leases:        leases,
+		Horizon:       events.NewHorizon(server.database.Pool),
+		LoadSignal:    textversions.NewLoadSignal(leases.(store.Queryer)),
+		PauseBackends: textversions.DefaultPauseBackends,
+		Serving:       serving,
 	}
 	return textversionstest.StartFill(t, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
 		config.Events, config.Logger = wake, logger
@@ -542,39 +402,9 @@ func runKeywordFill(t *testing.T, server keywordServer, leases textversions.Leas
 	})
 }
 
-const (
-	keywordBatchLine     = "dispatch: the keyword fill wrote a batch"
-	keywordPausedLine    = "dispatch: the keyword fill paused:"
-	keywordContinuesLine = "dispatch: the keyword fill continues:"
-)
+const keywordBatchLine = "dispatch: the keyword fill wrote a batch"
 
 const keywordBatchFirstStatement = "select set_config('lock_timeout'"
-
-type keywordBatchGate struct {
-	held    atomic.Bool
-	reached chan struct{}
-	open    <-chan struct{}
-	release func()
-}
-
-func newKeywordBatchGate(t *testing.T) *keywordBatchGate {
-	t.Helper()
-	open, release := heldUntilReleased(t)
-	return &keywordBatchGate{reached: make(chan struct{}), open: open, release: release}
-}
-
-func (g *keywordBatchGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.HasPrefix(data.SQL, keywordBatchFirstStatement) && g.held.CompareAndSwap(false, true) {
-		close(g.reached)
-		select {
-		case <-g.open:
-		case <-ctx.Done():
-		}
-	}
-	return ctx
-}
-
-func (g *keywordBatchGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 type keywordBatchTurns struct {
 	mu              sync.Mutex
@@ -673,81 +503,6 @@ func (k *keywordBatchTurns) overlapping() int {
 	return count
 }
 
-type keywordFillClock struct {
-	fake            *clocktest.Fake
-	database        *store.Store
-	renew, lossSpan time.Duration
-	renewal, loss   time.Time
-}
-
-func newKeywordFillClock(t *testing.T, fake *clocktest.Fake, database *store.Store) *keywordFillClock {
-	t.Helper()
-	took := fake.Now()
-	armed := fake.AwaitArmed(t, "the keyword fill's hold to arm its first renewal and its loss deadline", 2)
-	if len(armed) != 2 {
-		t.Fatalf("with its first batch held at its first statement, the keyword fill has armed %v on the fake clock, which stands at %s; want its hold's first renewal and loss deadline alone", armed, took)
-	}
-	c := &keywordFillClock{fake: fake, database: database, renew: armed[0].Sub(took), lossSpan: armed[1].Sub(took), renewal: armed[0], loss: armed[1]}
-	c.keepRowLive(t)
-	return c
-}
-
-func (c *keywordFillClock) keepRowLive(t *testing.T) {
-	t.Helper()
-	tag, err := c.database.Pool.Exec(t.Context(),
-		`update duty_holds set expires_at = now() + interval '1 day' where name = 'search-text-versions-fill'`)
-	if err != nil {
-		t.Fatalf("keep the keyword fill's hold's row live: %v", err)
-	}
-	if tag.RowsAffected() != 1 {
-		t.Fatalf("keep the keyword fill's hold's row live: the update changed %d rows, want the fill's hold's one (textversions' hold name, search-text-versions-fill)", tag.RowsAffected())
-	}
-}
-
-func (c *keywordFillClock) next(t *testing.T, what string) time.Time {
-	t.Helper()
-	armed := c.fake.AwaitArmed(t, what, 3)
-	own := slices.Clone(armed)
-	for _, hold := range []time.Time{c.renewal, c.loss} {
-		if at := slices.IndexFunc(own, hold.Equal); at >= 0 {
-			own = slices.Delete(own, at, at+1)
-		}
-	}
-	if len(armed) != 3 || len(own) != 1 {
-		t.Fatalf("%s: the fake clock holds %v; want the hold's renewal at %s, its loss deadline at %s and one timer of the fill's",
-			what, armed, c.renewal.Format(time.RFC3339Nano), c.loss.Format(time.RFC3339Nano))
-	}
-	return own[0]
-}
-
-func (c *keywordFillClock) moveTo(t *testing.T, at time.Time) {
-	t.Helper()
-	if !at.Before(c.loss) {
-		t.Fatalf("moving the fake clock to %s would reach the keyword fill's hold's loss deadline %s, which no renewal moved",
-			at.Format(time.RFC3339Nano), c.loss.Format(time.RFC3339Nano))
-	}
-	for !at.Before(c.renewal) {
-		c.fake.Set(c.renewal)
-		c.loss = c.renewal.Add(c.lossSpan)
-		c.fake.AwaitArmedAt(t, "the keyword fill's hold to confirm its renewal and move its loss deadline", c.loss)
-		c.keepRowLive(t)
-		c.renewal = c.renewal.Add(c.renew)
-		c.fake.AwaitArmedAt(t, "the keyword fill's hold to arm its next renewal", c.renewal)
-	}
-	c.fake.Set(at)
-}
-
-func keywordLineAt(t *testing.T, fill *textversionstest.Fill, index int) string {
-	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("the keyword fill to log its line %d", index+1), func() (string, bool) {
-		lines := fill.Lines(t, "")
-		if len(lines) > index {
-			return lines[index], true
-		}
-		return fmt.Sprintf("%d lines:\n%s", len(lines), fill.Log()), false
-	})
-}
-
 func keywordAwaitLineFrom(t *testing.T, fill *textversionstest.Fill, from int, prefix string) int {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("the keyword fill to log a %q line", prefix), func() (int, bool) {
@@ -759,59 +514,6 @@ func keywordAwaitLineFrom(t *testing.T, fill *textversionstest.Fill, from int, p
 		}
 		return len(lines), false
 	})
-}
-
-func keywordRecordCursorWrites(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `
-		create table keyword_pause_cursor_writes (
-			id bigint generated always as identity primary key,
-			event_id bigint not null
-		);
-		create function keyword_pause_cursor_write() returns trigger language plpgsql as $$
-		begin
-			insert into keyword_pause_cursor_writes (event_id) values (new.event_id);
-			return new;
-		end
-		$$;
-		create trigger keyword_pause_cursor_write after insert or update on search_text_versions_fill
-			for each row execute function keyword_pause_cursor_write();
-	`); err != nil {
-		t.Fatalf("record the writes of the keyword fill's cursor: %v", err)
-	}
-}
-
-type keywordCursorWrite struct {
-	id    int64
-	event int64
-}
-
-func keywordCursorWritesAfter(t *testing.T, database *store.Store, after int64) []keywordCursorWrite {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(),
-		`select id, event_id from keyword_pause_cursor_writes where id > $1 order by id`, after)
-	if err != nil {
-		t.Fatalf("read the writes of the keyword fill's cursor: %v", err)
-	}
-	writes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (keywordCursorWrite, error) {
-		var write keywordCursorWrite
-		err := row.Scan(&write.id, &write.event)
-		return write, err
-	})
-	if err != nil {
-		t.Fatalf("read the writes of the keyword fill's cursor: %v", err)
-	}
-	return writes
-}
-
-func keywordCountLines(lines []string, prefix string) int {
-	count := 0
-	for _, line := range lines {
-		if strings.HasPrefix(line, prefix) {
-			count++
-		}
-	}
-	return count
 }
 
 func keywordAwaitCursor(t *testing.T, database *store.Store, id int64, wake func()) {
@@ -929,18 +631,6 @@ func keywordFirstDifference(a, b string) int {
 		at++
 	}
 	return max(0, at-100)
-}
-
-func keywordWriteUnderLock(t *testing.T, server keywordServer, issue string, n int) {
-	t.Helper()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- dispatchRequest(t, server.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
-			map[string]any{"body": fmt.Sprintf("Note %d, written while the answers read waits.", n)}, "alice")
-	}()
-	if response := testwait.Receive(t, fmt.Sprintf("comment %d, written under the lock on message_deliveries, to answer", n), answered); response.Code != http.StatusCreated {
-		t.Fatalf("write comment %d under the lock: status=%d body=%s", n, response.Code, response.Body.String())
-	}
 }
 
 func keywordSettleUntilIndexed(t *testing.T, handler http.Handler, documents *clocktest.Fake, artifactID, blockID string) {

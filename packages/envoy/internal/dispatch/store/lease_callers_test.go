@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
-// reserveLeaseCallers reserves count callers of the lease pool, each under a name of its own, and
-// returns the names it reserved.
 func reserveLeaseCallers(t *testing.T, callers *LeaseCallers, count int) []string {
 	t.Helper()
 	names := make([]string, 0, count)
@@ -96,8 +94,6 @@ func checkLeaseRefusal(t *testing.T, err error, set roles.Set, reserved, declare
 	}
 }
 
-// Two callers cannot share one connection, so a name already reserved is refused: a second
-// reservation under one name would count two callers as one.
 func TestTheLeasePoolRefusesACallerNameTwice(t *testing.T) {
 	t.Parallel()
 	callers := NewLeaseCallers(roles.All)
@@ -111,8 +107,6 @@ func TestTheLeasePoolRefusesACallerNameTwice(t *testing.T) {
 	}
 }
 
-// Every call returns the one registry the pool keeps, so a caller that asks for the lease pool
-// where it is wired is counted beside every other caller's reservation.
 func TestTheLeasePoolKeepsOneRegistryPerPool(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

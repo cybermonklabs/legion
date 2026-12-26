@@ -105,9 +105,6 @@ func isSecretKey(key string) bool {
 	return len(key) <= 253 && secretKeyChars.MatchString(key) && key != "." && key != ".." && !strings.HasPrefix(key, "..")
 }
 
-// DispatchArgs are the inputs of an envoy-infra:gcp:Dispatch. Every field of a plain Go type is a
-// value the consumer's program knows when it runs; the pulumi.*Input fields may come from another
-// resource or stack.
 type DispatchArgs struct {
 	Region          string               `pulumi:"region"`
 	Hostname        string               `pulumi:"hostname"`
@@ -266,7 +263,6 @@ type DispatchArgs struct {
 	AzureFederationAudience *string            `pulumi:"azureFederationAudience,optional"`
 }
 
-// Annotate supplies descriptions for the inline inputs; infer does not read field comments.
 func (a *DispatchArgs) Annotate(an infer.Annotator) {
 	an.Describe(&a.SharedAgentToken,
 		"Whether to give Dispatch a shared agent token. "+
@@ -287,15 +283,11 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"Requires named oidcIssuer entries and oidcAudience. Unset or empty admits no session move consumers.")
 }
 
-// DispatchClusterArgs name the GKE cluster existingCluster runs Dispatch in, as the gcp provider's
-// getCluster takes it: the cluster's name and its location.
 type DispatchClusterArgs struct {
 	Name     string `pulumi:"name"`
 	Location string `pulumi:"location"`
 }
 
-// Annotate names the type gcp:DispatchCluster in the schema, for the reason NATSUserArgs's
-// gives.
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
 
 // DispatchConnectionBudgetArgs are connectionBudget's terms: the instance's connections, each
@@ -324,15 +316,12 @@ type DispatchProcessArgs struct {
 // Annotate names the type gcp:DispatchProcess in the schema, for the reason NATSUserArgs's gives.
 func (p *DispatchProcessArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchProcess") }
 
-// DispatchLegionStateTokenArgs is one project's Legion state reader token (legionStateTokens).
 type DispatchLegionStateTokenArgs struct {
 	Project  string             `pulumi:"project"`
 	StateURL string             `pulumi:"stateUrl"`
 	Secret   pulumi.StringInput `pulumi:"secret" provider:"secret"`
 }
 
-// Annotate names the type gcp:DispatchLegionStateToken in the schema, for the reason
-// NATSUserArgs's gives.
 func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "DispatchLegionStateToken")
 }
@@ -615,10 +604,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	return "", false
 }
 
-// Dispatch is Dispatch on GKE with Cloud SQL: on an Autopilot cluster of its own, or in the
-// cluster existingCluster names, and on a Cloud SQL instance of its own, or on the one
-// existingDatabaseInstance names, the two choices independent of each other. It is reached over a
-// tailnet, at a public origin the deployment's own entrance serves, or inside its cluster alone.
 type Dispatch struct {
 	pulumi.ResourceState
 	Url                       pulumi.StringOutput `pulumi:"url"`

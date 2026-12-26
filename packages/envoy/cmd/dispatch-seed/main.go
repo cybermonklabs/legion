@@ -1,46 +1,3 @@
-// Command dispatch-seed fills an empty, migrated Dispatch database with a deterministic data set.
-// By default it writes ten times production's row counts at --scale 1, and that shape times
-// --scale at any other. The expert-press profile uses a recent production census for six route
-// traces. Each profile scales independently. Every key, uuid and timestamp comes from one fixed
-// base time and one fixed random seed. The block ids come from a counter each version's render
-// holds (renderVersion), so two runs of one profile at one scale write the same rows.
-//
-// It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
-// document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
-// transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
-// writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
-// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue),
-// the document_search fill's record (store.FillDocumentSearch, the server's own pass) and the
-// keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
-// no rest between them, textversions.FillToHorizonUnpaced, to the newest seeded event). A Dispatch
-// server started on the seeded database rewrites none of those; a server that rewrote them would
-// make the two sides of a before-and-after measurement two different data sets. Each asks and
-// ask_followers row names its ask's node, and no issue holds an ask the server's ask repair
-// (api.RunIssueAskRepair) would withdraw or restore, so neither the decisions step's first phase
-// (graphcensus.BackfillAsks) nor that repair acts on a seeded row. No block ask names its issue's
-// spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
-// and /healthz answers decisions_step_owed 0. Where the schema has meaning vectors, the seed
-// creates each project's partition after creating its projects and before writing vectors, so the
-// server's first partition pass has no seeded vectors to move or owners to repair. The release
-// step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
-// passes the seed does not settle, among them the session_titles fill. A serving process runs the
-// embeddings project_key fill, the text tree fill, the refs forms index and the coverage counts
-// fill. None of them writes a document_search or search table row.
-//
-// Beside that data set it writes the Legion history of the largest project (write_legion.go): the
-// daemon's setting and its observations, the runs and the plans the daemon recorded, a stored
-// facts row of each issue Legion worked with the project's whole-read record, and the filings
-// Legion's sessions made, whose sessions write their events, titled, in the event log. Those
-// figures are production's own, per issue Legion worked, rather than ten times them: they are
-// sized so that the Legion facts consumer's admission page of the project at --scale 1 is at
-// least production INFRA's (sizes.admissionPage).
-//
-// Usage:
-//
-//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
-//	go run ./cmd/dispatch-seed --plan [--profile expert-press] [--scale <f>]
-//
-// --plan prints the counts of searchable items as JSON without reading or writing a database.
 package main
 
 import (
@@ -144,8 +101,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// Options are one run of the seed: the database it fills, how much of the full data set it writes
-// (Scale), whether it brings the database to the current schema itself, and where it reports.
 type Options struct {
 	DatabaseURL string
 	Profile     string
@@ -155,19 +110,6 @@ type Options struct {
 	InboxReader string
 }
 
-// Seed fills the database Options names and reports every row count, distribution and measurement
-// subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatch's own
-// subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
-// data set it is building, and then builds the search indexes and drops the retired indexes as a
-// server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
-// measurement needs: the "before" side migrates from the release before this one and seeds with
-// this tool, and that release's schema may hold no search_items or none of the indexes this
-// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex).
-//
-// The refusal comes before the migration, so a --database-url that names a database in use by
-// mistake is refused with that database as it was found. Migrating it first would apply this
-// release's schema changes to somebody else's database, and a refusal afterwards does not take
-// that back.
 func Seed(ctx context.Context, options Options) error {
 	if !validProfile(options.Profile) {
 		return errors.New("profile must be empty or expert-press")
