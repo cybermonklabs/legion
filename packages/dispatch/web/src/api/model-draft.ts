@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 
 import { readEventStream } from "./event-stream";
 
@@ -16,27 +16,86 @@ export function streamDraft<T>(
   );
 }
 
+type Held = { readonly draft: unknown } | undefined;
+
+interface SharedStream {
+  readonly readers: Set<(held: Held) => void>;
+  readonly enders: Set<RefObject<(() => PromiseLike<unknown>) | undefined>>;
+  readonly reading: AbortController;
+  latest: Held;
+}
+
+const openStreams = new Map<string, SharedStream>();
+
+function readShared(
+  key: string,
+  path: string,
+  reader: (held: Held) => void,
+  ender: RefObject<(() => PromiseLike<unknown>) | undefined>
+): () => void {
+  let stream = openStreams.get(key);
+  if (stream === undefined) {
+    const opened: SharedStream = {
+      enders: new Set(),
+      latest: undefined,
+      readers: new Set(),
+      reading: new AbortController(),
+    };
+    openStreams.set(key, opened);
+    const { signal } = opened.reading;
+    void streamDraft<unknown>(
+      path,
+      (draft) => {
+        opened.latest = { draft };
+        for (const each of opened.readers) each(opened.latest);
+      },
+      signal
+    )
+      .catch(() => "gone" as const)
+      .then(async (how) => {
+        if (signal.aborted) return;
+        if (how === "end") {
+          const [first] = opened.enders;
+          await Promise.resolve(first?.current?.()).catch(() => undefined);
+        }
+        if (openStreams.get(key) === opened) openStreams.delete(key);
+        if (!signal.aborted) for (const each of opened.readers) each(undefined);
+      });
+    stream = opened;
+  }
+  const joined = stream;
+  joined.readers.add(reader);
+  joined.enders.add(ender);
+  if (joined.latest !== undefined) reader(joined.latest);
+  return () => {
+    joined.readers.delete(reader);
+    joined.enders.delete(ender);
+    if (joined.readers.size > 0) return;
+    joined.reading.abort();
+    if (openStreams.get(key) === joined) openStreams.delete(key);
+  };
+}
+
 export function useModelDraft<T>(
   path: string | null,
-  onEnd?: () => PromiseLike<unknown>
+  onEnd?: () => PromiseLike<unknown>,
+  run?: string
 ): T | undefined {
-  const [held, setHeld] = useState<{ readonly path: string; readonly draft: T }>();
+  const key = path === null ? null : `${run ?? ""}\u0000${path}`;
+  const [held, setHeld] = useState<{ readonly key: string; readonly draft: T }>();
   const ended = useRef(onEnd);
   ended.current = onEnd;
   useEffect(() => {
-    if (path === null) {
+    if (path === null || key === null) {
       setHeld(undefined);
       return undefined;
     }
-    const reading = new AbortController();
-    void streamDraft<T>(path, (draft) => setHeld({ draft, path }), reading.signal)
-      .catch(() => "gone" as const)
-      .then(async (how) => {
-        if (reading.signal.aborted) return;
-        if (how === "end") await Promise.resolve(ended.current?.()).catch(() => undefined);
-        if (!reading.signal.aborted) setHeld(undefined);
-      });
-    return () => reading.abort();
-  }, [path]);
-  return held !== undefined && held.path === path ? held.draft : undefined;
+    return readShared(
+      key,
+      path,
+      (next) => setHeld(next === undefined ? undefined : { draft: next.draft as T, key }),
+      ended
+    );
+  }, [key, path]);
+  return held !== undefined && held.key === key ? held.draft : undefined;
 }
