@@ -412,7 +412,10 @@ go_tagged_test(
         "requires-userns",
         "x86_64",
     ],
-    tools = ["git"],
+    tools = [
+        "git",
+        "jj",
+    ],
 )
 
 # keep
