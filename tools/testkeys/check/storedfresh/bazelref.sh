@@ -36,7 +36,19 @@ say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 mapfile -t rows < <(grep -v '^#' "$labels_file" | grep -v '^$')
 ((${#rows[@]})) || { say "FATAL: $labels_file names no program"; exit 70; }
 mapfile -t labels < <(printf '%s\n' "${rows[@]}" | cut -f3 | tr ' ' '\n' | grep . | sort -u)
-((${#labels[@]})) || { say "FATAL: $labels_file names no label"; exit 70; }
+# A row's third column can hold something that is no Bazel label: the inventory records there how a
+# program is built where no test target builds it, such as a line of a Dockerfile. The runner
+# refuses such a word and makes no Job at all, so each is dropped here and the programs that have
+# nothing left are named; compare.py reports them incomplete, and the other programs still run.
+bad=()
+for label in "${labels[@]}"; do
+	[[ $label =~ ^//[A-Za-z0-9._+/-]+:[A-Za-z0-9._+/=,@~-]+$ ]] || bad+=("$label")
+done
+if ((${#bad[@]})); then
+	say "${#bad[@]} word(s) of $labels_file are no Bazel label, so no Job runs them: ${bad[*]}"
+	mapfile -t labels < <(printf '%s\n' "${labels[@]}" | grep -vxF -f <(printf '%s\n' "${bad[@]}"))
+fi
+((${#labels[@]})) || { say "FATAL: $labels_file names no Bazel label"; exit 70; }
 args=()
 for label in "${labels[@]}"; do args+=(--bazel "$label"); done
 say "$commit: ${#rows[@]} program(s), ${#labels[@]} label(s)"

@@ -2,7 +2,7 @@
 ./packages/envoy/agentloop	plain	//packages/envoy/agentloop:agentloop_test
 ./packages/envoy/agentloop/protocols	plain	//packages/envoy/agentloop/protocols:protocols_test
 ./packages/envoy/alertrules	plain	//packages/envoy/alertrules:alertrules_test
-./packages/envoy/alerts/check	plain	//packages/envoy/alerts/check:check_binary
+./packages/envoy/alerts/check	plain	
 ./packages/envoy/awsbody	plain	//packages/envoy/awsbody:awsbody_test
 ./packages/envoy/cicase	plain	//packages/envoy/cicase:cicase_check_states_test
 ./packages/envoy/cievidence	plain	//packages/envoy/cievidence:cievidence_test
@@ -22,7 +22,7 @@
 ./packages/envoy/cmd/dev-oidc-issuer	plain	//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test
 ./packages/envoy/cmd/dev-proxy-stands	plain	//packages/envoy/cmd/dev-proxy-stands:dev-proxy-stands_test
 ./packages/envoy/cmd/dispatch	plain	//packages/envoy/cmd/dispatch:dispatch_checkout_builds_test //packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test //packages/envoy/cmd/dispatch:dispatch_openapi_document_test //packages/envoy/cmd/dispatch:dispatch_test //packages/envoy/cmd/dispatch:event_store_containers_test
-./packages/envoy/cmd/dispatch	race+tags:odatrace	//packages/envoy/scripts:forced_order_linked_binaries
+./packages/envoy/cmd/dispatch	race+tags:odatrace	
 ./packages/envoy/cmd/dispatch	tags:basebuild	//packages/envoy/cmd/dispatch:dispatch_basebuild
 ./packages/envoy/cmd/dispatch	tags:bazel	//packages/envoy/cmd/dispatch:dispatch_textsearch_refusals_test
 ./packages/envoy/cmd/dispatch	tags:e2e	//packages/envoy/cmd/dispatch:issue_create
@@ -42,9 +42,9 @@
 ./packages/envoy/cmd/intake-receiver	plain	//packages/envoy/cmd/intake-receiver:intake-receiver_test
 ./packages/envoy/cmd/listener	plain	//packages/envoy/cmd/listener:event_store_containers_test
 ./packages/envoy/cmd/listener	race	//packages/envoy/cmd/listener:listener_test
-./packages/envoy/cmd/listener	race+tags:odatrace	//packages/envoy/scripts:forced_order_linked_binaries
+./packages/envoy/cmd/listener	race+tags:odatrace	
 ./packages/envoy/cmd/listener	tags:natslive	//packages/envoy/cmd/listener:listener_natslive_test
-./packages/envoy/cmd/listener	tags:odatrace	//packages/envoy/scripts:lastseqfault_listener_binaries
+./packages/envoy/cmd/listener	tags:odatrace	
 ./packages/envoy/cmd/listener	tags:serverchange	//packages/envoy/cmd/listener:listener_serverchange_test
 ./packages/envoy/cmd/merge-bot-check	plain	//packages/envoy/cmd/merge-bot-check:merge-bot-check_test
 ./packages/envoy/cmd/merge-groups	plain	//packages/envoy/cmd/merge-groups:merge-groups_test
@@ -55,7 +55,7 @@
 ./packages/envoy/cmd/spec-check	plain	//packages/envoy/cmd/spec-check:spec-check_groups_test //packages/envoy/cmd/spec-check:spec-check_scanner_test //packages/envoy/cmd/spec-check:spec-check_test
 ./packages/envoy/commitid	plain	//packages/envoy/commitid:commitid_test
 ./packages/envoy/consumernames	plain	//packages/envoy/consumernames:consumernames_test
-./packages/envoy/consumernames	race+tags:odatrace	//packages/envoy/scripts:forced_order_linked_binaries //packages/envoy/scripts:forced_order_v2_10_29_binaries
+./packages/envoy/consumernames	race+tags:odatrace	
 ./packages/envoy/consumernames/pgstore	plain	//packages/envoy/consumernames/pgstore:pgstore_test
 ./packages/envoy/contractshape	plain	//packages/envoy/contractshape:contractshape_test
 ./packages/envoy/dispatchbody	plain	//packages/envoy/dispatchbody:dispatchbody_test
@@ -80,7 +80,7 @@
 ./packages/envoy/infra/core	tags:natslive	//packages/envoy/infra/core:core_natslive_test
 ./packages/envoy/infra/eventstore	plain	//packages/envoy/infra/eventstore:eventstore_test
 ./packages/envoy/infra/eventstore	tags:clickhouselive	//packages/envoy/infra/eventstore:eventstore_clickhouselive_test
-./packages/envoy/infra/frontdoor-tailscale/servetest	plain	packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile:31
+./packages/envoy/infra/frontdoor-tailscale/servetest	plain	
 ./packages/envoy/infra/gcp	plain	//packages/envoy/infra/gcp:gcp_test
 ./packages/envoy/infra/gcp	tags:natslive	//packages/envoy/infra/gcp:gcp_natslive_cluster_test //packages/envoy/infra/gcp:gcp_natslive_reload_test //packages/envoy/infra/gcp:gcp_natslive_route_ping_test //packages/envoy/infra/gcp:gcp_natslive_routecheck_test //packages/envoy/infra/gcp:gcp_natslive_test //packages/envoy/infra/gcp:gcp_natslive_websocket_roll_test
 ./packages/envoy/infra/host	plain	//packages/envoy/infra/host:host_test
@@ -96,7 +96,7 @@
 ./packages/envoy/infra/topology/realhub	tags:natslive	//packages/envoy/internal/topology/realhub:realhub_test
 ./packages/envoy/internal/bodybudget	plain	//packages/envoy/internal/bodybudget:bodybudget_test
 ./packages/envoy/internal/bus	race	//packages/envoy/internal/bus:bus_test
-./packages/envoy/internal/bus	race+tags:odatrace	//packages/envoy/scripts:forced_order_linked_binaries
+./packages/envoy/internal/bus	race+tags:odatrace	
 ./packages/envoy/internal/bus/kvrecords	plain	//packages/envoy/internal/bus/kvrecords:kvrecords_test
 ./packages/envoy/internal/bus/legacycap	tags:natslive	//packages/envoy/internal/bus/legacycap:legacycap_test
 ./packages/envoy/internal/bus/signedrecord	plain	//packages/envoy/internal/bus/signedrecord:signedrecord_test
@@ -171,7 +171,7 @@
 ./packages/envoy/internal/dispatch/access	plain	//packages/envoy/internal/dispatch/access:access_test
 ./packages/envoy/internal/dispatch/accesslog	plain	//packages/envoy/internal/dispatch/accesslog:accesslog_test
 ./packages/envoy/internal/dispatch/agentstream	plain	//packages/envoy/internal/dispatch/agentstream:agentstream_test
-./packages/envoy/internal/dispatch/api	plain	//packages/envoy/internal/dispatch/api:api_counted_walk_binary //packages/envoy/internal/dispatch/api:api_norace_test
+./packages/envoy/internal/dispatch/api	plain	//packages/envoy/internal/dispatch/api:api_norace_test
 ./packages/envoy/internal/dispatch/api	race	//packages/envoy/internal/dispatch/api:api_test
 ./packages/envoy/internal/dispatch/api/apicode	plain	//packages/envoy/internal/dispatch/api/apicode:apicode_test
 ./packages/envoy/internal/dispatch/architecture	plain	//packages/envoy/internal/dispatch/architecture:architecture_alone_test //packages/envoy/internal/dispatch/architecture:architecture_test
@@ -194,7 +194,7 @@
 ./packages/envoy/internal/dispatch/dashboard	plain	//packages/envoy/internal/dispatch/dashboard:dashboard_test
 ./packages/envoy/internal/dispatch/delivery	plain	//packages/envoy/internal/dispatch/delivery:delivery_alone_test
 ./packages/envoy/internal/dispatch/delivery	race	//packages/envoy/internal/dispatch/delivery:delivery_test
-./packages/envoy/internal/dispatch/delivery/distinct	plain	//packages/envoy/internal/dispatch/delivery/distinct:distinct_counted_binary
+./packages/envoy/internal/dispatch/delivery/distinct	plain	
 ./packages/envoy/internal/dispatch/delivery/distinct	race	//packages/envoy/internal/dispatch/delivery/distinct:distinct_test
 ./packages/envoy/internal/dispatch/delivery/githubfacts	plain	//packages/envoy/internal/dispatch/delivery/githubfacts:githubfacts_test
 ./packages/envoy/internal/dispatch/delivery/linearhistory	plain	//packages/envoy/internal/dispatch/delivery/linearhistory:linearhistory_test
@@ -231,7 +231,7 @@
 ./packages/envoy/internal/dispatch/itemblocks	plain	//packages/envoy/internal/dispatch/itemblocks:itemblocks_test
 ./packages/envoy/internal/dispatch/lanerepair	plain	//packages/envoy/internal/dispatch/lanerepair:lanerepair_test
 ./packages/envoy/internal/dispatch/legion	plain	//packages/envoy/internal/dispatch/legion:legion_test
-./packages/envoy/internal/dispatch/legion	race+tags:odatrace	//packages/envoy/scripts:forced_order_linked_binaries
+./packages/envoy/internal/dispatch/legion	race+tags:odatrace	
 ./packages/envoy/internal/dispatch/legion/legionbench	plain	//packages/envoy/internal/dispatch/legion/legionbench:legionbench_test
 ./packages/envoy/internal/dispatch/legion/legiontest	plain	//packages/envoy/internal/dispatch/legion/legiontest:legiontest_test
 ./packages/envoy/internal/dispatch/legion/metrics	plain	//packages/envoy/internal/dispatch/legion/metrics:metrics_measurements_test //packages/envoy/internal/dispatch/legion/metrics:metrics_test
@@ -256,7 +256,7 @@
 ./packages/envoy/internal/dispatch/openapifiles	plain	//packages/envoy/internal/dispatch/openapifiles:openapifiles_test
 ./packages/envoy/internal/dispatch/outbox	plain	//packages/envoy/internal/dispatch/outbox:outbox_alone_test //packages/envoy/internal/dispatch/outbox:outbox_test
 ./packages/envoy/internal/dispatch/platform/routing	plain	//packages/envoy/internal/dispatch/platform/routing:routing_test
-./packages/envoy/internal/dispatch/pmdoc	plain	//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_binary //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test //packages/envoy/internal/dispatch/pmdoc:pmdoc_test
+./packages/envoy/internal/dispatch/pmdoc	plain	//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test //packages/envoy/internal/dispatch/pmdoc:pmdoc_test
 ./packages/envoy/internal/dispatch/pmdoc/genviews	plain	//packages/envoy/internal/dispatch/pmdoc/genviews:genviews_test
 ./packages/envoy/internal/dispatch/pmdoc/schemanodes	plain	//packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test
 ./packages/envoy/internal/dispatch/podview	plain	//packages/envoy/internal/dispatch/podview:podview_test
@@ -279,7 +279,7 @@
 ./packages/envoy/internal/dispatch/safedeletehooks	plain	//packages/envoy/internal/dispatch/safedeletehooks:safedeletehooks_test
 ./packages/envoy/internal/dispatch/searchorigin	plain	//packages/envoy/internal/dispatch/searchorigin:searchorigin_test
 ./packages/envoy/internal/dispatch/sessionanswers	plain	//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_measurements_test //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test
-./packages/envoy/internal/dispatch/specform	plain	//packages/envoy/internal/dispatch/specform:specform_counted_binary //packages/envoy/internal/dispatch/specform:specform_counted_test //packages/envoy/internal/dispatch/specform:specform_test
+./packages/envoy/internal/dispatch/specform	plain	//packages/envoy/internal/dispatch/specform:specform_counted_test //packages/envoy/internal/dispatch/specform:specform_test
 ./packages/envoy/internal/dispatch/specform/ste	plain	//packages/envoy/internal/dispatch/specform/ste:ste_test
 ./packages/envoy/internal/dispatch/specgraph	plain	//packages/envoy/internal/dispatch/specgraph:specgraph_test
 ./packages/envoy/internal/dispatch/specreport	plain	//packages/envoy/internal/dispatch/specreport:specreport_test
@@ -325,7 +325,7 @@
 ./packages/envoy/internal/kvchunk	plain	//packages/envoy/internal/kvchunk:kvchunk_test
 ./packages/envoy/internal/kvwatch	race	//packages/envoy/internal/kvwatch:kvwatch_test
 ./packages/envoy/internal/lastseqfault	plain	//packages/envoy/internal/lastseqfault:lastseqfault_test
-./packages/envoy/internal/lastseqfault	tags:odatrace	//packages/envoy/scripts:lastseqfault_binaries
+./packages/envoy/internal/lastseqfault	tags:odatrace	
 ./packages/envoy/internal/lastseqfault/asks	plain	//packages/envoy/internal/lastseqfault/asks:asks_test
 ./packages/envoy/internal/legionagents	plain	//packages/envoy/internal/legionagents:legionagents_alone_test //packages/envoy/internal/legionagents:legionagents_test
 ./packages/envoy/internal/legionclaim	plain	//packages/envoy/internal/legionclaim:legionclaim_test
