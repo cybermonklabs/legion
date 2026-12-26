@@ -172,6 +172,28 @@ func TestTheBrokerSettingRefusesABootWithoutThePodIdentity(t *testing.T) {
 	}
 }
 
+func TestTheBootRefusesAnUnreadablePodTokenFile(t *testing.T) {
+	t.Parallel()
+	broker := newCredentialBroker(t, mintsTheDaemonsToken)
+	dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
+	env := podIdentity(t, broker.url)
+	env[cipherclient.MachineTokenFileVar] = filepath.Join(t.TempDir(), "absent")
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	transport, err := settledDispatch(ctx, brokerConfig(dispatchServer.URL), getenvOf(env), quietLogger())
+	if err == nil || !strings.HasPrefix(err.Error(), "Local identity:") ||
+		!strings.Contains(err.Error(), cipherclient.MachineTokenFileVar) || transport != nil || ctx.Err() != nil {
+		t.Errorf("boot returned %v, %v (context %v); want a local token-file refusal before the deadline", transport, err, ctx.Err())
+	}
+	if trades := broker.trades.Load(); trades != 0 {
+		t.Errorf("the broker received %d trades, want none", trades)
+	}
+	if requests := dispatchServer.received(); len(requests) != 0 {
+		t.Errorf("Dispatch received %d requests, want none", len(requests))
+	}
+}
+
 //nolint:paralleltest // it writes the package variable readinessRetry (fastReadiness).
 func TestAPermanentBrokerRefusalRefusesTheBoot(t *testing.T) {
 	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond})

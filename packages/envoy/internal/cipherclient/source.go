@@ -2,6 +2,7 @@ package cipherclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -16,6 +17,12 @@ type Source interface {
 	Describe() string
 }
 
+// ProjectedTokenError distinguishes a local token file failure from a broker refusal.
+type ProjectedTokenError struct{ err error }
+
+func (e *ProjectedTokenError) Error() string { return e.err.Error() }
+func (e *ProjectedTokenError) Unwrap() error { return e.err }
+
 type ProjectedToken struct {
 	Path    string
 	Setting string
@@ -26,11 +33,11 @@ func NewProjectedToken(path string) *ProjectedToken { return &ProjectedToken{Pat
 func (p *ProjectedToken) Token(context.Context) (string, string, error) {
 	data, err := os.ReadFile(p.Path)
 	if err != nil {
-		return "", "", fmt.Errorf("read %s: %w", p.Describe(), redact.File(err))
+		return "", "", &ProjectedTokenError{fmt.Errorf("read %s: %w", p.Describe(), redact.File(err))}
 	}
 	token := strings.TrimSpace(string(data))
 	if token == "" {
-		return "", "", fmt.Errorf("%s is empty", p.Describe())
+		return "", "", &ProjectedTokenError{errors.New(p.Describe() + " is empty")}
 	}
 	return token, oauthwire.SubjectTokenTypeKubernetes, nil
 }

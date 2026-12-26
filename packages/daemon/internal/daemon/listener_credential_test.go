@@ -45,7 +45,6 @@ func newCredentialListener(t *testing.T) *credentialListener {
 	t.Helper()
 	l := &credentialListener{}
 	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
 		l.mu.Lock()
 		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
 		l.mu.Unlock()
@@ -292,6 +291,47 @@ func TestOneBrokerTokenServesDispatchAndTheListener(t *testing.T) {
 	}
 	if trades := broker.trades.Load(); trades != 1 {
 		t.Fatalf("the broker was asked %d trades, want one for Dispatch and the listener together", trades)
+	}
+}
+
+func TestProbeCredentialsRejectsTheBearerSelectedAtBoot(t *testing.T) {
+	t.Parallel()
+	const bearer = "shared-listener-bearer"
+	broker := newCredentialBroker(t, mintsTheDaemonsToken)
+	listener := newCredentialListener(t)
+	dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
+	yaml := strings.Replace(exchangeIdentityFile, "dispatch_token_file: ./dispatch-token", "dispatch_token_broker: true", 1)
+	yaml += "envoy_token_file: " + writeSecret(t, "envoy-token", bearer) + "\n"
+	cfg, err := config.LoadForValidation(writeSecret(t, "legion.yaml", yaml), getenvOf(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.EnvoyURL, cfg.DispatchURL = listener.URL, dispatchServer.URL
+	getenv := getenvOf(podIdentity(t, broker.url))
+	secrets, err := readLaunchSecrets(cfg, environLookup(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := settleCredentials(t.Context(), cfg, secrets["ENVOY_TOKEN"], "", contractDeclarationEvery, getenv, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	callListener(t, cfg, start.listener)
+	requests := listener.received()
+	if len(requests) == 0 {
+		t.Fatal("startup's listener credential was never used")
+	}
+	for _, r := range requests {
+		if r.header.Get("Authorization") != "Bearer "+bearer || r.header.Get("DPoP") != "" {
+			t.Fatalf("startup did not present the configured shared bearer to %s", r.path)
+		}
+	}
+	if _, err := ProbeCredentials(t.Context(), cfg, getenv, "", quietLogger()); err == nil ||
+		!strings.HasPrefix(err.Error(), "Envoy listener: ") || !strings.Contains(err.Error(), "envoy_token_file") {
+		t.Errorf("probe = %v, want an Envoy listener refusal naming envoy_token_file", err)
+	}
+	if after := len(listener.received()); after != len(requests) {
+		t.Errorf("listener received %d additional requests from the refused probe", after-len(requests))
 	}
 }
 

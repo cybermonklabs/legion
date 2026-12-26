@@ -70,6 +70,7 @@ A fact passes through one pipeline:
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
 
 - The daemon declares its contract number to Dispatch on each request it sends (`dispatch.New`), at boot and every 5 minutes after, paused or idle (`declareContract`), with the boot's credential.
+  `legion probe-credentials` omits the contract declaration so a candidate cannot update the running daemon's lease.
   Dispatch's server reads no `Legion-Daemon-Contract` header and records no daemon's contract, so no Dispatch read is gated on the declaration.
   The period is a fixed constant of the build.
 
@@ -273,6 +274,9 @@ A fact passes through one pipeline:
 - Never give a test or a migration the database `OMP_SESSION_SQL_DSN_FILE` names: it is the live sessions database every pod shares.
 
 ### Credentials, the controller and prompts
+
+- Startup can continue when the listener's role store returns a fault after its credential check.
+  `legion probe-credentials` needs a role lookup result, because a proxy can return the same HTTP 500 without checking the credential.
 
 - The daemon serves a repository once the reads of its installations find both role Apps installed there.
   Until those reads answer, it serves no repository but the name a configured rename moved one to.
