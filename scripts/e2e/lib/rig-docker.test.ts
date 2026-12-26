@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { watch } from "node:fs/promises";
@@ -157,6 +158,260 @@ trap 'if [[ $BASH_COMMAND == "unset DISPATCH_TOKEN" ]]; then at_startup; fi' DEB
       ],
       diagnostics: true,
     });
+  });
+}
+
+for (const [driver, evidenceVar, args] of [
+  ["claude-backend-tmux", "CLAUDE_E2E_EVIDENCE_DIR", []],
+  ["multi-task-release", "MULTI_TASK_EVIDENCE_DIR", []],
+  ["single-node-acceptance", "SINGLE_NODE_EVIDENCE_DIR", ["--scenario", "counter-control"]],
+  ["workflow-production", "WORKFLOW_PRODUCTION_EVIDENCE_DIR", ["--operation", "take-in"]],
+] as const) {
+  test(`${driver} reaches its proof with the requested model route and removes its helper on failure`, () => {
+    const dir = scene("");
+    const root = path.resolve(import.meta.dir, "../../..");
+    const startup = path.join(dir, "model-startup.sh");
+    const evidence = path.join(dir, "evidence");
+    const key = path.join(dir, "key");
+    writeFileSync(key, "fixture-key\n", { mode: 0o600 });
+    // A release tree distinct from the driver checkout catches accidentally
+    // resolving the installer against the build subject rather than the harness.
+    const release = path.join(dir, "release");
+    for (const member of ["scripts/e2e/lib/install-plugin-profile.sh", ".omp-pin"]) {
+      const file = path.join(release, member);
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, "");
+    }
+    for (const member of [
+      "packages/daemon/cmd/legion",
+      "packages/daemon/cmd/legiond",
+      "packages/envoy/cmd/dispatch",
+      "packages/envoy/cmd/listener",
+    ])
+      mkdirSync(path.join(release, member), { recursive: true });
+    const kit = path.join(dir, "kit");
+    mkdirSync(kit);
+    for (const name of ["legion", "legiond", "envoy-dispatch"])
+      writeFileSync(path.join(kit, name), "", { mode: 0o755 });
+    writeFileSync(
+      startup,
+      `[[ \${0##*/} == ${shellQuote(`${driver}.sh`)} ]] || return 0
+export LEGION_E2E_SUBREAPER="$$ fixture"
+bash() {
+  case $1 in
+    */model-gateway-unserved.sh) return 0 ;;
+    */built-from.sh) printf '%s\\0' "$@" >"$FIXTURE/built-argv"; printf 'fixture build\\n'; return ;;
+    */install-key-file-model-route.sh) printf '%s\\0' "$@" >"$FIXTURE/installer-argv" ;;
+  esac
+  command bash "$@"
+}
+isolate_prerequisites() {
+  printf '%s\\n' "$work" >"$FIXTURE/work-path"
+  printf '%s\\n' "$profile" >"$FIXTURE/profile"
+  # Keep the real argument validation, installer, and EXIT cleanup. Stub
+  # services, GitHub and the operator's tooling, none of which owns this route.
+  read_role_apps() { :; }
+  choose_rig_backend() { rig_backend=docker; }
+  refuse_leftovers() { :; }
+  rig_docker() { [[ "$*" == "compose version" ]]; }
+  model_key_preflight() { :; }
+  write_role_apps() { :; }
+  pinned_bun() { printf '%s\\n' /usr/bin/true; }
+  read_app_logins() { :; }
+  real_bin_path() { mkdir -p "$1"; printf '%s\\n' "$1"; }
+  route_proof_human_gh() { :; }
+  require_proof_human() { :; }
+  note_github_route() { :; }
+  gh() { [[ "$1 $2" == "repo view" ]]; }
+  git() { case $* in *' rev-parse '*) printf '%s\\n' fixture-commit;; esac; }
+  make_omp_home() { mkdir -p "$1/.omp"; }
+  resolve_claude_code() { claude_bin=/usr/bin/true; }
+  native_program() { printf '%s\\n' "$1"; }
+  fresh_project_key() { printf '%s\\n' TEST; }
+  stop_tree() { :; }
+  stop_pid() { :; }
+  stop_rig_services() { :; }
+  stop_marked_processes() { :; }
+  release_nats_host() { :; }
+  collect_transcripts() { :; }
+  remove_run_branch() { :; }
+  remove_run_branches() { :; }
+  stop_agents() { :; }
+  stop_runner() { :; }
+  remove_run_github() { :; }
+  github_read_back() { :; }
+  remove_envoy() { :; }
+  remove_postgres() { :; }
+  tmux() { :; }
+  mise() { :; }
+  jj() { :; }
+  go() { return 97; }
+  bun() { return 97; }
+  agent-secrets() { return 97; }
+  claude() { return 97; }
+  curl() { return 97; }
+}
+trap '
+  case $BASH_COMMAND in
+    "begin prerequisites") isolate_prerequisites ;;
+    "begin rig"|"begin cases")
+      trap - DEBUG
+      printf "%s\\n" "$key_command" >"$FIXTURE/installed"
+      test -x "$key_command" || exit 98
+      printf "%s\\n" "proof reached" >"$evidence/reached"
+      exit 42
+      ;;
+  esac
+' DEBUG
+set -T
+`
+    );
+    const ran = Bun.spawnSync(
+      [
+        "/bin/bash",
+        path.join(root, "scripts/e2e", `${driver}.sh`),
+        ...args,
+        ...(driver === "single-node-acceptance" ? ["--source", release, "--kit", kit] : []),
+      ],
+      {
+        env: {
+          BASH_ENV: startup,
+          PATH: dockerTestPath(path.join(dir, "bin")),
+          TMPDIR: dir,
+          HOME: dir,
+          FIXTURE: dir,
+          [evidenceVar]: evidence,
+          MULTI_TASK_RELEASE_TREE: release,
+          WORKFLOW_PRODUCTION_RELEASE_TREE: release,
+          LEGION_E2E_MODEL_ROUTE: "key-file",
+          LEGION_E2E_MODEL: "anthropic/fixture-model",
+          LEGION_E2E_ANTHROPIC_KEY_FILE: key,
+          SINGLE_NODE_REVIEW_APP_ID: "123456",
+          SINGLE_NODE_REVIEW_APP_SECRET: "FIXTURE_APP",
+        },
+        cwd: dir,
+        timeout: SPAWN_LIMIT_MS,
+      }
+    );
+    const argvFile = path.join(dir, "installer-argv");
+    if (!existsSync(argvFile))
+      throw new Error(
+        `${driver} did not reach the installer (${ran.exitCode}): ${ran.stdout}\n${ran.stderr}`
+      );
+    const work = readFileSync(path.join(dir, "work-path"), "utf8").trim();
+    const profile = readFileSync(path.join(dir, "profile"), "utf8").trim();
+    const installer = path.join(root, "scripts/e2e/lib/install-key-file-model-route.sh");
+    const fromShared = driver === "multi-task-release" || driver === "workflow-production";
+    const helper = path.join(work, "model-gateway-key/anthropic-key");
+    if (driver === "single-node-acceptance") {
+      expect(readFileSync(path.join(dir, "built-argv"), "utf8").split("\0").slice(0, -1)).toEqual([
+        path.join(root, "scripts/e2e/lib/built-from.sh"),
+        release,
+        ...["legion", "legiond", "envoy-dispatch"].map((name) => path.join(kit, name)),
+      ]);
+      expect(readFileSync(path.join(evidence, "build-info.txt"), "utf8")).toBe("fixture build\n");
+    }
+    expect({
+      code: ran.exitCode,
+      installer: readFileSync(argvFile, "utf8").split("\0").slice(0, -1),
+      installed: existsSync(path.join(dir, "installed"))
+        ? readFileSync(path.join(dir, "installed"), "utf8").trim()
+        : ran.stdout.toString() + ran.stderr.toString(),
+      leftover: ["model-gateway-key", "model-key"].filter((name) =>
+        existsSync(path.join(work, name))
+      ),
+      workKept: existsSync(work),
+      evidence:
+        existsSync(path.join(evidence, "reached")) &&
+        readFileSync(path.join(evidence, "reached"), "utf8"),
+    }).toEqual({
+      code: 42,
+      installer: [
+        installer,
+        "--profile",
+        profile,
+        "--home",
+        path.join(work, "omp-home"),
+        "--dest",
+        path.join(evidence, "model-gateway"),
+        "--key-dir",
+        path.dirname(helper),
+        "--key-file",
+        key,
+        "--base-url",
+        "https://api.anthropic.com",
+        ...(fromShared ? ["--model", "anthropic/fixture-model"] : []),
+      ],
+      installed: helper,
+      leftover: [],
+      workKept: true,
+      evidence: "proof reached\n",
+    });
+  });
+}
+
+for (const [driver, label, testName] of [
+  ["plan-ratings", "plan ratings", "TestPlanRatingsLive"],
+  ["composed-workflows", "composed workflows", "TestComposedWorkflowsLive"],
+]) {
+  test(`${driver} starts the live proof with the selected checkout and evidence directory`, () => {
+    const dir = scene("");
+    const checkout = path.join(dir, "checkout");
+    mkdirSync(path.join(checkout, "node_modules"), { recursive: true });
+    symlinkSync(path.join(import.meta.dir, "../.."), path.join(checkout, "scripts"));
+    symlinkSync(
+      path.resolve(import.meta.dir, "../../../packages"),
+      path.join(checkout, "packages")
+    );
+    const build = path.join(dir, "build");
+    mkdirSync(build);
+    const packed = Bun.spawnSync([
+      "/usr/bin/tar",
+      "-cf",
+      path.join(build, "cli.tar"),
+      "--files-from",
+      "/dev/null",
+    ]);
+    expect(packed.exitCode).toBe(0);
+    const startup = path.join(dir, "proof-startup.sh");
+    writeFileSync(
+      startup,
+      `bun() { return 97; }
+jj() { return 97; }
+go() { return 97; }
+set -T
+trap '
+  if [[ $BASH_COMMAND == "begin prerequisites" && \${FUNCNAME[0]:-} == live_daemon_proof ]]; then
+    printf "%s\\0" "$@" "$LEGION_E2E_REPO_ROOT" >"$FIXTURE/argv"
+    trap - EXIT DEBUG
+    exit 2
+  fi
+' DEBUG
+`
+    );
+    const evidence = path.join(dir, "evidence");
+    const ran = Bun.spawnSync(["/bin/bash", path.join(checkout, "scripts/e2e", `${driver}.sh`)], {
+      env: {
+        BASH_ENV: startup,
+        PATH: dockerTestPath(path.join(dir, "bin")),
+        HOME: dir,
+        TMPDIR: dir,
+        FIXTURE: dir,
+        TEST_SRCDIR: dir,
+        LEGION_TEST_PG_DSN: "postgres://127.0.0.1:5432/fixture",
+        LEGION_E2E_COMPOSED_BUILD: "build",
+        COMPOSED_WORKFLOWS_EVIDENCE_DIR: evidence,
+        PLAN_RATINGS_EVIDENCE_DIR: evidence,
+      },
+      cwd: dir,
+      timeout: SPAWN_LIMIT_MS,
+    });
+    if (!existsSync(path.join(dir, "argv")))
+      throw new Error(`${driver} did not reach its proof: ${ran.stdout}\n${ran.stderr}`);
+    expect({
+      status: ran.exitCode,
+      args: readFileSync(path.join(dir, "argv"), "utf8").split("\0").slice(0, -1),
+    }).toEqual({ status: 2, args: [label, driver, testName, evidence, checkout] });
   });
 }
 

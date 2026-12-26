@@ -633,7 +633,8 @@ proof_prerequisites() {
   key-file)
     model_args=()
     [ -z "${LEGION_E2E_MODEL:-}" ] || model_args=(--model "$LEGION_E2E_MODEL")
-    key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --key-dir "$work/model-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}") ||
+    key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" \
+      --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}" "${model_args[@]}") ||
       fail "the Oh My Pi agents' model route through the key file could not be installed (the reason is above)"
     ;;
   esac

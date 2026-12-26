@@ -87,6 +87,44 @@ const realJq = hostTool("jq");
 
 const { work, callerPath, childSpawn, bash, freshDir } = useRigShell(import.meta.file);
 
+test("skill rig starts in the selected checkout and writes rows from its requested work directory", () => {
+  const dir = freshDir("skill-driver-startup");
+  const file = path.join(import.meta.dir, "rig.sh");
+  const root = path.resolve(import.meta.dir, "../../../..");
+  const receipt = path.join(dir, "argv");
+  const startup = path.join(dir, "startup.sh");
+  writeFileSync(
+    startup,
+    `set -T
+trap '
+  if [[ \${FUNCNAME[0]:-} == cmd_rows ]]; then
+    trap - DEBUG
+    printf "%s\\0" "$root" "$here" "$work" "$@" >"$RECEIPT"
+  fi
+' DEBUG
+`
+  );
+  const ran = childSpawn(RIG_STEP, ["bash", file, "rows", "owner-walk"], {
+    BASH_ENV: startup,
+    RECEIPT: receipt,
+    SKILL_SCENARIOS_WORK: path.join(dir, "selected-work"),
+  });
+  expect({
+    code: ran.exitCode,
+    args: existsSync(receipt)
+      ? readFileSync(receipt, "utf8").split("\0").slice(0, -1)
+      : ran.stderr.toString(),
+  }).toEqual({
+    code: 0,
+    args: [
+      realpathSync(root),
+      realpathSync(import.meta.dir),
+      path.join(dir, "selected-work"),
+      "owner-walk",
+    ],
+  });
+});
+
 let profiles = 0;
 function profileDir(): string {
   const dir = path.join(work, `profile-${++profiles}`);
@@ -1522,6 +1560,7 @@ describe("launch", () => {
         `while read -r -d '' flag && read -r -d '' key && read -r -d '' value; do`,
         '  [ "$flag" = --setenv ] || exit 2',
         '  vars+=("$key=$value")',
+        `  printf '%s=%s\\n' "$key" "$value" >>"${run}/pane-vars"`,
         'done <&"$2"; shift 2',
         '[ "$1" = -- ] || exit 2; shift',
         `exec /usr/bin/env -i "\${vars[@]}" "$@"`,
@@ -1569,6 +1608,101 @@ sleep() { open_gate; command sleep 0.05; }`;
   }
 
   const systemSources = new Set(systemMountSources());
+
+  test("launch mounts the refusal read-only without giving the pane the checkout", () => {
+    const checkout = freshDir("pane-checkout");
+    const guard = path.join(checkout, "scripts/e2e/lib/docker-path");
+    mkdirSync(guard, { recursive: true });
+    for (const name of ["docker", "docker-compose"])
+      writeFileSync(path.join(guard, name), "#!/bin/sh\nexit 126\n", { mode: 0o755 });
+    const { code, read, run, stdout, stderr } = launchRun(
+      "",
+      { LEGION_E2E_DOCKER_GUARD: guard },
+      ({ run, profile }) => {
+        const file = path.join(run, "pane.env");
+        writeFileSync(
+          file,
+          readFileSync(file, "utf8").replace("PATH=", () => `PATH=${guard}:`)
+        );
+        writeFileSync(path.join(profile, "checkout"), `${checkout}\n`);
+      }
+    );
+    if (code !== 0) throw Error(`pane did not reach Bubblewrap: ${stdout}\n${stderr}`);
+    const panePath = read("pane-vars")
+      .split("\n")
+      .find((line) => line.startsWith("PATH="));
+    if (!panePath) throw Error("the launcher passed no PATH to Bubblewrap");
+    expect(panePath).toStartWith(`PATH=${guard}:`);
+    const binds = viewOf(read("view")).binds;
+    const mounts = binds.filter(({ dest }) => dest === guard);
+    expect(mounts).toEqual([
+      { mode: "--ro-bind", source: path.join(run, "docker-path"), dest: guard },
+    ]);
+    expect(readdirSync(path.join(run, "docker-path")).sort()).toEqual(["docker", "docker-compose"]);
+    // Replay the generated mount list in order, including the pane's /tmp.
+    // This lookup needs no new PID namespace or /proc mount.
+    if (process.env.LEGION_TEST_PANE_NAMESPACE === "1") {
+      const bwrap = hostTool("bwrap");
+      const docker = hostTool("docker");
+      if (!bwrap || !docker?.startsWith("/usr/")) throw Error("need bwrap and Docker under /usr");
+      const args = read("view").trimEnd().split("\n");
+      const proc = args.indexOf("--proc");
+      expect(args.slice(proc, proc + 2)).toEqual(["--proc", "/proc"]);
+      args.splice(proc, 2);
+      const unshare = args.indexOf("--unshare-pid");
+      if (unshare !== -1) args.splice(unshare, 1);
+      const at = args.indexOf(path.join(run, "docker-path")) - 1;
+      expect(args.slice(at, at + 3)).toEqual(["--ro-bind", path.join(run, "docker-path"), guard]);
+      const tempGuard = "/tmp/test-checkout/scripts/e2e/lib/docker-path";
+      for (const dest of [guard, tempGuard]) {
+        const search = `${panePath.slice(5).replace(`${guard}:`, () => `${dest}:`)}:${path.dirname(docker)}`;
+        for (const mounted of [false, true]) {
+          const replay = [...args];
+          if (mounted) replay[at + 2] = dest;
+          else replay.splice(at, 3);
+          const ran = Bun.spawnSync([
+            bwrap,
+            ...replay,
+            "--setenv",
+            "PATH",
+            search,
+            "--",
+            "/usr/bin/bash",
+            "-c",
+            "command -v docker",
+          ]);
+          const lookup = ran.stdout.toString().trim();
+          expect({ code: ran.exitCode, lookup, stderr: ran.stderr.toString() }).toEqual({
+            code: 0,
+            lookup: mounted ? `${dest}/docker` : docker,
+            stderr: "",
+          });
+          console.log(
+            `pane lookup at ${dest} ${mounted ? "with" : "without"} the mount: ${lookup}`
+          );
+        }
+      }
+    }
+    // A checkout can be under /tmp. A later /tmp mount hides the refusal.
+    expect(binds.at(-1)?.dest).toBe(guard);
+  });
+
+  test("launch still refuses a bind taken from the label checkout when the refusal is staged", () => {
+    const guard = freshDir("separate-pane-docker-guard");
+    for (const name of ["docker", "docker-compose"])
+      writeFileSync(path.join(guard, name), "#!/bin/sh\nexit 126\n", { mode: 0o755 });
+    const { code, stdout, stderr, run } = launchRun(
+      "",
+      { LEGION_E2E_DOCKER_GUARD: guard },
+      ({ bin, profile }) => writeFileSync(path.join(profile, "checkout"), `${bin}\n`)
+    );
+    expect(code).toBe(1);
+    expect(`${stdout}\n${stderr}`).toMatch(
+      /label checkout .* holds .*\/pin, which the agent's view binds/
+    );
+    expect(readdirSync(path.join(run, "docker-path")).sort()).toEqual(["docker", "docker-compose"]);
+    expect(existsSync(path.join(run, "view"))).toBe(false);
+  });
 
   test("launch passes the system prompt by its path in the agent's HOME", () => {
     const relative = "home/.local/state/legion/secrets/tester's system prompt.md";

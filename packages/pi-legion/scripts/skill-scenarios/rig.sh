@@ -1279,6 +1279,14 @@ agent_view() {
   pane_path=$(sed -n 's/^PATH=//p' "$R/pane.env" | tail -n 1)
   data=$(sed -n 's/^MISE_DATA_DIR=//p' "$R/pane.env" | tail -n 1)
   for tool in "${agent_tools[@]}"; do view_tool "$tool" "$pane_path" "$data"; done
+  if [ -n "${LEGION_E2E_DOCKER_GUARD:-}" ]; then
+    # Bind last so a mount over a parent such as /tmp cannot hide the refusal.
+    # The source is staged outside the label checkout, so PATH can stay unchanged.
+    install -d -m 0700 -- "$R/docker-path" &&
+      install -m 0555 -- "$LEGION_E2E_DOCKER_GUARD"/{docker,docker-compose} "$R/docker-path/" ||
+      fail "cannot stage the Docker refusal programs for the pane"
+    view_bind --ro-bind "$R/docker-path" "$LEGION_E2E_DOCKER_GUARD"
+  fi
   view_check_checkouts agent
 }
 
