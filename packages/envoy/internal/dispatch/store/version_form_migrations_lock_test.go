@@ -133,7 +133,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 			name := fmt.Sprintf("%d_control_%s_add_column.up.sql", controlVersions[i], table)
 			statement := "alter table " + table + " add column lock_control integer"
 			control := controlMigration(t, name, statement)
-			store.locking = threeAttempts
+			store.locking.RetryBudget = threeAttempts
 			fake := underLocking(store, controlLockTimeout)
 
 			locks := migrationLocks(t, store, control)
