@@ -25,7 +25,15 @@ run() {
     DIGEST=sha256:4444444444444444444444444444444444444444444444444444444444444444 \
     STATE="$1" VERIFIED="$work/verified" "$root/release-registry-image.sh" ghcr.io/example/worker:1.2.3 worker-image.yaml "${@:2}"
 }
+missing_status=0
+run missing > "$work/control-output" 2>"$work/control-error" || missing_status=$?
+if [ "$missing_status" != 1 ] || [ -s "$work/control-output" ] || [ -s "$work/control-error" ]; then
+  echo "CONTROL FAILED: deliberate missing-image regression did not exit 1 without output" >&2
+  exit 1
+fi
+echo "CONTROL: the missing-image lookup without a final newline exited 1 with no output"
 [ -z "$(run missing)" ]
+echo "BLIND BASELINE: the existing assertion accepted the failing missing-image lookup"
 [ ! -e "$work/verified" ]
 message=$'  ::notice::registry response\nERROR: failed to fetch anonymous token: 404 Not Found ##[notice]fixture'
 previous_token=

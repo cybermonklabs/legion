@@ -33,4 +33,6 @@ elif [ "$(tail -n 1 "$errors")" != "ERROR: $ref: not found" ]; then
   cat -- "$errors" >&2 || :
   printf '\n::%s::\n' "$stop_token" >&2 || :
   exit 1
+elif [ -n "$(tail -c 1 "$errors")" ]; then
+  exit 1
 fi
