@@ -57,6 +57,34 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		requireGitHubFailureHeld(t, r, g, testerReachedTarget)
 	})
 
+	t.Run("github_named_leaves", func(t *testing.T) {
+		r, g := testerGitHubLeg(t, true)
+		r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CICheck, Status: "in_progress"}}
+		r.step(t)
+		requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, testerReachedTarget, 2)
+		s := r.first(t)
+		if s.Tester != mergebot.TesterGitHub || s.EndedMode != mergebot.ModeStage || s.EndedAt.IsZero() || len(s.Halves) != 0 {
+			t.Fatalf("staging = %+v; want a terminal stage verdict without splitting", s)
+		}
+		requireWholeTreeRecord(t, r, mergebot.CauseLeaves, []string{testerReachedTarget}, nil)
+
+		r.step(t)
+		all := r.all(t)
+		if len(all) != 2 || all[1].Tester != mergebot.TesterGitHub || all[1].HalfOf != uuid.Nil ||
+			!slices.Equal(stagedNumbers(all[1]), []int{1, 3, 4}) || len(all[1].Pushes) != 1 || all[1].Pushes[0].SentAt.IsZero() || len(r.builder.sent) != 2 {
+			t.Fatalf("stagings = %+v, %d pushes sent; want one regroup with only #1, #3 and #4", all, len(r.builder.sent))
+		}
+		requireNoTesterGitHubWrites(t, g)
+	})
+
+	t.Run("github_missing_records_split", func(t *testing.T) {
+		r, g := testerGitHubLeg(t, false)
+		r.step(t)
+		requireTesterSplit(t, r, mergebot.TesterGitHub, mergebot.ModeStage)
+		requireWholeTreeRecord(t, r, mergebot.CauseVerdict("unknown"), nil, nil)
+		requireNoTesterGitHubWrites(t, g)
+	})
+
 	t.Run("build_unrelated_failure_lands", func(t *testing.T) {
 		r, g, records, finish := testerBuildStaging(t)
 		r.step(t)
@@ -130,6 +158,25 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 			!slices.Equal(stagedNumbers(all[1]), []int{1, 3, 4}) || len(all[1].Pushes) != 1 || all[1].Pushes[0].SentAt.IsZero() || len(r.builder.sent) != 2 {
 			t.Fatalf("stagings = %+v, %d pushes sent; want one regroup with only #1, #3 and #4", all, len(r.builder.sent))
 		}
+		requireNoTesterGitHubWrites(t, g)
+	})
+
+	t.Run("build_incomplete_records_split", func(t *testing.T) {
+		r, g, _, finish := testerBuildStaging(t)
+		r.step(t)
+		started := r.first(t)
+		file := testerBuildFailure(testerUnrelatedTarget, "z/z.go")
+		file.Targets = append(file.Targets, file.Targets[0])
+		finish(started, file)
+		r.step(t)
+		requireTesterSplit(t, r, mergebot.TesterBuild, mergebot.ModeLand)
+
+		result, events := testerBuildResult(t, r, started, "failed")
+		parts := result.FailedParts
+		if len(parts) != 1 || parts[0].File != nil || !strings.Contains(parts[0].DecodeError, "repeated target "+testerUnrelatedTarget) {
+			t.Fatalf("failed parts = %+v; want the failed part's repeated %s record rejected", parts, testerUnrelatedTarget)
+		}
+		testerFailureLink(t, r.b.BuildTester.Settings, events, parts[0].Job)
 		requireNoTesterGitHubWrites(t, g)
 	})
 
@@ -308,6 +355,15 @@ func testerGitHubStaging(t *testing.T, conclusion string) (*stagingRig, *landing
 	return r, g
 }
 
+func testerGitHubLeg(t *testing.T, artifact bool) (*stagingRig, *landingGitHub) {
+	t.Helper()
+	r := newStagingRig(t)
+	g := wireLandingGitHub(r)
+	r.b.NewStagingTester = mergebot.TesterGitHub
+	setupEvidence(t, r, mergebot.FailedTargetsStep, "", artifact)
+	return r, g
+}
+
 func testerGitHubFailure(t *testing.T, label string) mergebot.RunFailures {
 	t.Helper()
 	bep := fmt.Sprintf(`{"id":{"started":{}},"started":{"uuid":"d6250b80-231d-4d24-9bd9-f634c58ce028","command":"test"}}
@@ -325,13 +381,19 @@ func testerGitHubFailure(t *testing.T, label string) mergebot.RunFailures {
 func requireGitHubFailureHeld(t *testing.T, r *stagingRig, g *landingGitHub, label string) {
 	t.Helper()
 	r.step(t)
-	requireDepartures(t, r, mergebot.StagingSplits)
-	s := r.first(t)
-	if s.Tester != mergebot.TesterGitHub || s.EndedAt.IsZero() || !reflect.DeepEqual(s.Halves, [][]int{{1, 2}, {3, 4}}) {
-		t.Fatalf("staging = %+v; want the failed GitHub group held for two smaller runs", s)
-	}
+	requireTesterSplit(t, r, mergebot.TesterGitHub, mergebot.ModeStage)
 	requireWholeTreeRecord(t, r, mergebot.CauseSplits, []string{label}, nil)
 	requireNoTesterGitHubWrites(t, g)
+}
+
+func requireTesterSplit(t *testing.T, r *stagingRig, tester, mode string) {
+	t.Helper()
+	requireDepartures(t, r, mergebot.StagingSplits)
+	s := r.first(t)
+	if s.Tester != tester || s.EndedMode != mode || s.EndedAt.IsZero() || len(s.Pushes) != 1 || len(s.Cancels) != 0 ||
+		!reflect.DeepEqual(s.Halves, [][]int{{1, 2}, {3, 4}}) {
+		t.Fatalf("staging = %+v; want %s to split after one run in %s, into #1 and #2, then #3 and #4", s, tester, mode)
+	}
 }
 
 func requireNoTesterGitHubWrites(t *testing.T, g *landingGitHub) {

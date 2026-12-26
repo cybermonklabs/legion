@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func stagingTester(tester string) string {
@@ -56,13 +57,14 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 		return mergebot.Cause{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var result string
-	if err := tx.QueryRow(ctx, `select payload->>'Result' from merge_bot_build_journal
- where repo=$1 and staging=$2 and push=$3 and kind='result' order by id limit 1 for update`,
-		e.Repo, e.Staging, e.Push).Scan(&result); err != nil {
+	tag, err := store.ExecLockWaitTag(ctx, tx, `select 1 from (
+		select payload from merge_bot_build_journal
+		where repo=$1 and staging=$2 and push=$3 and kind='result' order by id limit 1 for update
+	) accepted where payload->>'Result'='failed'`, e.Repo, e.Staging, e.Push)
+	if err != nil {
 		return mergebot.Cause{}, err
 	}
-	if result != "failed" || e.Cause == nil {
+	if tag.RowsAffected() != 1 || e.Cause == nil {
 		return mergebot.Cause{}, errors.New("a cause needs an accepted failed build result")
 	}
 	var data []byte

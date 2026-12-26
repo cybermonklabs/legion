@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Store) WithMainFailureWriter(write func(context.Context, mergebot.Staging, int, string, map[string]string) error) *Store {
@@ -60,11 +61,14 @@ func (s *Store) AcknowledgeMainFailureRecord(ctx context.Context, repo string, r
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var pendingID int64
-	if err := tx.QueryRow(ctx, `select id from merge_bot_build_journal
+	tag, err := store.ExecLockWaitTag(ctx, tx, `select 1 from merge_bot_build_journal
 		where repo=$1 and staging=$2 and push=$3 and kind='evidence' and job='' and payload ? 'Cause'
-		order by id limit 1 for update`, repo, run.Staging, run.Push).Scan(&pendingID); err != nil {
+		order by id limit 1 for update`, repo, run.Staging, run.Push)
+	if err != nil {
 		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return pgx.ErrNoRows
 	}
 	var written bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from merge_bot_build_journal

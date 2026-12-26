@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func buildTesterFile(t *testing.T) string {
@@ -86,10 +88,29 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bot := newMergeBot(boot, nil, nil, api.Deps{}, nil, mergeBotWriter{})
+	requireGroupProofDatabase(t)
+	db := storetest.Open(t)
+	bot := newMergeBot(boot, db.Pool, nil, api.Deps{}, nil, mergeBotWriter{})
 	if bot.NewStagingTester != mergebot.TesterBuild || bot.BuildTester == nil || bot.BuildTester.Settings.Worker != "dispatch" ||
 		bot.BuildTester.Manager == nil || bot.BuildTester.Worker == nil || bot.BuildTester.Bucket == nil || bot.BuildTester.Journal == nil {
 		t.Fatalf("the bot's tester %q, build tester %+v", bot.NewStagingTester, bot.BuildTester)
+	}
+	if bot.BuildTester.MainRunsAt == nil || bot.BuildTester.PredecessorRunAt == nil {
+		t.Fatal("the configured build tester cannot read its recorded base results")
+	}
+	const repo, base = "acme/widgets", "627f62a5d6c7b2c7c4eca5d3fea748c2180d0859"
+	run := mergebot.BuildRunRef{Staging: uuid.Must(uuid.NewV7()), Push: 2}
+	if _, err := db.Pool.Exec(t.Context(), `insert into merge_bot_build_journal (repo,staging,push,kind,job,payload)
+		values ($1,$2,$3,'result','',jsonb_build_object('Result','failed','main_commit',$4::text))`,
+		repo, run.Staging, run.Push, base); err != nil {
+		t.Fatal(err)
+	}
+	found, err := bot.BuildTester.MainRunsAt(t.Context(), repo, base)
+	if err != nil || len(found) != 1 || found[0] != run {
+		t.Fatalf("accepted full run of %s = %v, %v; want %v", base, found, err, run)
+	}
+	if found, err = bot.BuildTester.MainRunsAt(t.Context(), "acme/other", base); err != nil || len(found) != 0 {
+		t.Fatalf("another repository's base runs = %v, %v; want none", found, err)
 	}
 	// With no credentials the tester is not built, and the bot, set to it, starts no staging.
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "absent.json"))
