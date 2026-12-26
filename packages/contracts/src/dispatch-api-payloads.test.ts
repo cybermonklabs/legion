@@ -41,7 +41,8 @@ describe("check.state_changed as Go writes it", () => {
       results: ["ci-run:12"],
       failed_ci_run_ids: [10],
     };
-    expect(CheckStateChangedEventPayloadSchema.parse(payload)).toEqual(payload);
+    const parsed: unknown = CheckStateChangedEventPayloadSchema.parse(payload);
+    expect(parsed).toEqual(payload);
     expect(
       CheckStateChangedEventPayloadSchema.safeParse({ ...payload, failed_ci_run_ids: [0] }).success
     ).toBe(false);
