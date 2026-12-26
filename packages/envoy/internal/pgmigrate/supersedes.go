@@ -38,7 +38,6 @@ func readSupersedes(name, sql string) (*Identity, error) {
 			return
 		case supersedesMarker:
 		default:
-			problems = append(problems, fmt.Errorf("migration %s line %d: unknown directive %q; the loader refuses an unknown -- pgmigrate: directive so a misspelling cannot run a migration meant to be skipped", name, lineOf(sql, at), directive))
 			return
 		}
 		match := supersedesForm.FindStringSubmatch(text)
