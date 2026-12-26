@@ -22,13 +22,9 @@
 # The corpus is .github/scripts/check-private-names.test.sh's, case for case: its 15 rule cases
 # are ported here with the mapping table below, and its 13 argument-handling cases are run too,
 # each one recording what the engine does instead of the frozen script's own path handling, which
-# the engine replaces rather than inherits. Its pull-request-text cases belong to check-pr-text.sh,
-# and so does the third rule's reading of a pull request's own text, which check-pr-text.sh alone
-# turns on (PRIVATE_NAME_BARE_HOSTS). The engine reads text too, the arguments and standard input
-# of the `legion gh` calls it checks (leakguard's GhCall) and every text `legion leak-check text`
-# is handed, but with the tree run's reading: the bare reading is CI's alone on purpose, since
-# porting it would refuse agents' own writes, and that is not asked for. Its term-list cases
-# belong to a rule with no port (below).
+# the engine replaces rather than inherits. The engine reads text too: the arguments and standard
+# input of the `legion gh` calls it checks (leakguard's GhCall) and every text handed to
+# `legion leak-check text`. The deployment's term list is not part of the port.
 # Beyond the corpus the four rules are driven over a file's content and over a file's path, the
 # conditional allow-list with each half holding alone, and the frozen script's own selection rules
 # one by one.
@@ -67,7 +63,45 @@ repo_root=$(cd "$script_dir/../.." && pwd)
 frozen_script="$script_dir/check-private-names.sh"
 rule_file="$repo_root/.github/private-names.toml"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+case_report=${XML_OUTPUT_FILE:-}
+if [[ -n $case_report ]]; then
+  case_rows="$work/testcases.xml"
+  : > "$case_rows"
+
+  record_shell_test_case() {
+    local name=$1
+    name=${name//&/\&amp;}
+    name=${name//</\&lt;}
+    name=${name//>/\&gt;}
+    name=${name//\"/\&quot;}
+    if [[ $2 == true ]]; then
+      printf '  <testcase name="%s"/>\n' "$name"
+    else
+      printf '  <testcase name="%s"><failure message="Assertion failed"/></testcase>\n' "$name"
+    fi >> "$case_rows"
+  }
+fi
+
+finish() {
+  local status=$? passed=${PASS:-0} failed=${FAIL:-0}
+  local tests=$((passed + failed))
+  if [[ -n $case_report ]]; then
+    if ! {
+      printf '<testsuite name="check_private_names_port_test" tests="%d" failures="%d">\n' "$tests" "$failed" &&
+        cat "$case_rows" &&
+        printf '</testsuite>\n'
+    } > "$case_report"; then
+      printf 'check-private-names-port.test.sh: could not write %s\n' "$case_report" >&2
+      if (( status == 0 )); then status=1; fi
+    elif (( status == 0 && tests == 0 )); then
+      printf 'check-private-names-port.test.sh: no parity cases ran\n' >&2
+      status=1
+    fi
+  fi
+  rm -rf -- "$work"
+  exit "$status"
+}
+trap finish EXIT
 
 # This suite's own stdout is a CI log, and the last case runs both engines over it, exactly as
 # check-private-names.test.sh does with its own: a case that one day printed an assembled name
@@ -293,8 +327,7 @@ agree() {
     while IFS= read -r label; do
       [ -n "$label" ] || continue
       if ! rules_of "$label" > /dev/null; then
-        echo "  FAIL: $name: the frozen script's class is in no row of this test's mapping table"
-        FAIL=$((FAIL + 1))
+        check "$name: the frozen script's class is in no row of this test's mapping table" false
         printf '%s | unmapped class\n' "$name" >> "$disagreements"
         return 0
       fi
@@ -437,9 +470,7 @@ for index in "${!namespaces[@]}"; do
   compare "namespace-$index" "${namespaces[index]}"
   check "namespace-$index: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
 done
-# A host that ends in `.internal` passes on both sides: the frozen script's tree run reads no such
-# ending, and neither does the engine, by the decision in this file's header; only check-pr-text.sh
-# turns that reading on, over a pull request's own text.
+# Neither scanner treats a hostname ending in `.internal` as a match.
 compare bare-host "$(printf 'Point it at %s.%s:4000 now.\nSee https://%s.%s/x for it.\nIt answers at %s.%s' \
   "$host_label" "$internal" "$host_label" "$internal" "$host_label" "$internal")"
 check "bare-host: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
@@ -668,7 +699,7 @@ out=$(cd "$root" && .github/scripts/check-private-names.sh body.md 2>&1)
 status=$?
 set -e
 read_frozen "$out" "$status"
-check "the frozen script names the file and the line" \
+check "the frozen script names the requested file and its matching line" \
   "$(contains "$frozen_out" '^::error file=body.md,line=2::body.md:2: names the private deployment repository')"
 engine_in "$root" "$(printf 'line one\n%s' "$key-7")" "the fixture"
 check "the engine refuses the same text" "$(is "$door_status" 3)"
@@ -856,7 +887,7 @@ git -C "$root" add .gitignore
 git -C "$root" commit -q -m "chore: ignore dist"
 push_door "$root"
 frozen_tree "$root"
-check "the frozen script passes an ignored file" "$(is "$frozen_status" 0)"
+check "the frozen script's default scan skips an ignored generated file" "$(is "$frozen_status" 0)"
 check "the engine passes it too: an ignored file is in no commit" "$(is "$door_status" 0)"
 
 root=$(push_fixture selection-lockfile)

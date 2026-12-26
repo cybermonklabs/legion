@@ -12,6 +12,10 @@ check() {
     echo "  FAIL: $desc"
     FAIL=$((FAIL + 1))
   fi
+  # A harness can opt in to a named case report without changing the assertion result.
+  if declare -F record_shell_test_case >/dev/null; then
+    record_shell_test_case "$desc" "$result"
+  fi
 }
 
 is() { [ "$1" = "$2" ] && echo true || echo false; }

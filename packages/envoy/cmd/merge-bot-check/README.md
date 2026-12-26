@@ -6,7 +6,6 @@ Run from `packages/envoy`:
 go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
 go run ./cmd/merge-bot-check required-set
 git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
-go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
 go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
 go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339>
@@ -221,17 +220,6 @@ Both help forms accept `-h` and exit successfully without reading an API.
   no commit on `main` gives UNKNOWN. The report lists each merge found done with its head, its
   parent and the time from its success to the merge. A reading lists the check runs of each open
   pull request's head, one call or more for each.
-- `private-names` checks recorded groups against the pull request base at the
-  pass and the latest scan started by that pass. A sufficiently old successful
-  scan makes its main-based omission wrong; a stacked pull request left out for
-  this check is also wrong. It judges a private-names omission again at the next
-  recorded group when the head and base stayed unchanged. Consecutive records of
-  one unchanged wrongful omission count once. Passes that record no new group are
-  not themselves judged; the summary counts omissions without a bounding group.
-  Redacted checks and unreadable heads, pass times or base histories are UNKNOWN.
-  A wrong row takes precedence over UNKNOWN in the exit
-  status. Use a Dispatch token that can see every project: a narrower token
-  redacts checks and cannot give a clean result.
 - `goal` checks R10 over `--days` days (7) from `--from`, the cutover's time in RFC 3339
   (`2026-12-09T05:00:00Z`): the windows start at that time, not at a day boundary. A pull
   request is ready when the latest recorded group lists it as a member, leaves it out

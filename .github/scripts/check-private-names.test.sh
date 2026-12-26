@@ -2,10 +2,7 @@
 # Tests for `check-private-names.sh`: every spelling the guard refuses, the identifiers and the
 # English word it must pass, what it skips, its two modes (the repository, and named paths such as
 # the built site), how it reads a relative path, what a public-only run says on stdout, and file
-# names. The deployment's own term list, the script's fourth rule, has a harness of its own,
-# check-private-names-terms.test.sh, and check-pr-text.sh's reading of a pull request's text three,
-# check-private-names-pr-{text,lists,reads}.test.sh; the fixtures, the name pieces and the stand-in
-# GitHub API they read are check-private-names-test-lib.sh's.
+# names. check-private-names-terms.test.sh covers the deployment's term list.
 #
 # Every case names itself by an index or a neutral label, never the assembled form, since
 # `check`'s PASS/FAIL line is this script's own stdout — the CI log; the last case runs the guard
@@ -452,8 +449,6 @@ run_public_only_stdout "$root"
 check "a public-only run over a term of the list: exits 0" "$(is "$status" 0)"
 check "its verdict line on stdout says the list was not checked" \
   "$(contains "$out" "^check-private-names: no file or path names .*; $unchecked")"
-check "names private-names.yaml, over a same-repository pull request" \
-  "$(contains "$out" "workflows/private-names\.yaml over the head and text of a same-repository pull request (not a fork's)")"
 check "names docs-pages.yaml's site_names job, over the built site" \
   "$(contains "$out" "docs-pages\.yaml's site_names job over the built site")"
 check "names the two publish jobs that scan release notes" \

@@ -8,13 +8,9 @@
 # list warning on a pull request's event and a review's, and outside Actions, its stdout saying
 # that the list was not checked, and failing on the merge queue's, a push's and a dispatched
 # run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the committed rules on every
-# event and refusing a list it was handed; a terms run (PRIVATE_NAME_RULES=terms) applying the
-# list alone, refusing an empty list on every event and a public-only run; a scan of another tree
-# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; the built site, the packed plugins and a
-# release's notes scanned as their jobs scan them; and a pull request's text through
-# check-pr-text.sh, which always applies the list (an edit of the text included), a stranger's
-# login never printed. The six audited compound-engineering files have a harness of their own,
-# check-private-names-audited.test.sh.
+# event and refusing a list it was handed; a scan of another tree (PRIVATE_NAME_SCAN_ROOT) by this
+# checkout's script; and scans of the built site, packed plugins and release notes. The audited
+# compound-engineering files have their own harness, check-private-names-audited.test.sh.
 #
 # The terms are placeholders this file and check-private-names-test-lib.sh set, never a real
 # term, and every case is named by a neutral label, since this script's own output is the CI log;
@@ -41,9 +37,7 @@ check "counts the finding" "$(contains "$out" '^check-private-names: 1 finding(s
 check "does not print the term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: a run with the list says how many terms it read, and never a term"
-# Each job that maps the secret runs the check once, so its log holds this line once: the proof,
-# on a pull request's own run, that the job read the list. An unset list prints the warning
-# instead.
+# The count distinguishes reading the list from scanning only with the committed rules.
 terms_read='^check-private-names: PRIVATE_NAME_TERMS: 3 terms read$'
 root=$(fixture term-count-line)
 run_check "$root"
@@ -59,10 +53,6 @@ run_check_as pull_request - "$root"
 check "an unset list prints the warning instead" \
   "$(contains "$out" '^::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty')"
 check "and no count" "$(is "$(contains "$out" 'terms\? read')" false)"
-clean_pr
-run_pr_text
-check "the pull request's text check names the count once" \
-  "$(is "$(grep -c "$terms_read" <<< "$out")" 1)"
 
 echo "case: with no term in the tree, the list passes and says it ran"
 root=$(fixture term-absent)
@@ -507,8 +497,7 @@ public_notice='^::notice::check-private-names: a public-only run (PRIVATE_NAME_P
 echo "case: a public-only run checks the rules this script spells on every event, with no list"
 # ci.yaml's ci job (the Bazel tests //:check_private_names, over the tree, and
 # //packages/claude-envoy:pack, over the packed plugin) and docs-site.yaml's build job hold no
-# private-name terms and no release credential, so they run public-only and say so;
-# private-names.yaml's job reads the list, with main's scripts.
+# private-name terms and no release credential, so they run public-only and say so.
 root=$(fixture terms-public-only)
 for event in pull_request merge_group push workflow_dispatch; do
   run_public_only "$event" - "$root"
@@ -543,81 +532,18 @@ run_check_as merge_group - "$root"
 unset PRIVATE_NAME_PUBLIC_ONLY
 check "PRIVATE_NAME_PUBLIC_ONLY=no on the merge queue with no list: exits 2, as unset does" "$(is "$status" 2)"
 
-# run_list_only <event> <terms> <root> [path...]: run_check_as with PRIVATE_NAME_RULES=terms, as
-# check-pr-text.sh runs the check in private-names.yaml's text step on an edit of a pull request's
-# title or body.
-run_list_only() {
-  export PRIVATE_NAME_RULES=terms
-  run_check_as "$@"
-  unset PRIVATE_NAME_RULES
-}
-list_only_unset='^::error::check-private-names: PRIVATE_NAME_RULES=terms, but PRIVATE_NAME_TERMS is unset or empty'
-
-echo "case: a terms run applies the deployment's list alone"
-root=$(fixture terms-list-only)
-{
-  printf 'the %s repository\n' "$repo"
-  printf 'As %s Labs found.\n' "$company_proper"
-  printf 'https://listener.%s.%s\n' "$internal" "$private_host_suffix"
-} > "$root/docs/notes.md"
-mkdir -p "$root/docs/$key-7"
-printf 'clean text\n' > "$root/docs/$key-7/runbook.md"
-git -C "$root" add docs
-run_list_only pull_request_target "$planted_terms" "$root"
-check "the rules this script spells are not applied: a tree only they refuse passes" "$(is "$status" 0)"
-check "reports no finding" "$(is "$(contains "$out" 'finding(s)')" false)"
-check "says how many terms it read" "$(contains "$out" '^check-private-names: PRIVATE_NAME_TERMS: 3 terms read$')"
-printf 'Ask the %s team.\n' "${planted^}" >> "$root/docs/notes.md"
-run_list_only pull_request_target "$planted_terms" "$root"
-check "a term in the same tree: fails" "$(is "$status" 1)"
-check "names the term's line" "$(contains "$out" 'docs/notes.md:4: names a term')"
-check "names no line or path of the rules this script spells" \
-  "$(is "$(contains "$out" 'names the private deployment repository'):$(contains "$out" 'names the company'):$(contains "$out" 'names a private internal host')" false:false:false)"
-check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
-
-echo "case: a terms run with no list fails with exit 2 on every event, before it scans"
-root=$(fixture terms-list-only-unset)
-printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
-for event in pull_request_target pull_request -; do
-  run_list_only "$event" - "$root"
-  check "${event/#-/no event}, unset: exits 2" "$(is "$status" 2)"
-  check "${event/#-/no event}, unset: says a terms run needs the list" "$(contains "$out" "$list_only_unset")"
-done
-run_list_only pull_request "" "$root"
-check "an empty list: exits 2" "$(is "$status" 2)"
-run_list_only pull_request "$(printf '\n \n\t')" "$root"
-check "a list of blank lines: exits 2" "$(is "$status" 2)"
-check "and scans nothing" "$(is "$(contains "$out" 'finding(s)\|no file or path names')" false)"
-
-echo "case: a terms run refuses PRIVATE_NAME_PUBLIC_ONLY=yes, before it scans, and prints no term"
-root=$(fixture terms-list-only-public)
-printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
-export PRIVATE_NAME_PUBLIC_ONLY=yes
-run_list_only merge_group - "$root"
-check "public-only with no list: exits 2" "$(is "$status" 2)"
-check "says the two modes exclude each other" \
-  "$(contains "$out" '^::error::check-private-names: PRIVATE_NAME_RULES=terms and PRIVATE_NAME_PUBLIC_ONLY=yes')"
-run_list_only pull_request_target "$planted_terms" "$root"
-check "public-only with the list: exits 2" "$(is "$status" 2)"
-check "reports no finding, having scanned nothing" "$(is "$(contains "$out" 'names a term')" false)"
-check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
-unset PRIVATE_NAME_PUBLIC_ONLY
 export PRIVATE_NAME_RULES=some
-run_check_as pull_request_target "$planted_terms" "$root"
+run_check_as push "$planted_terms" "$root"
 unset PRIVATE_NAME_RULES
 check "PRIVATE_NAME_RULES outside the supported modes: exits 2" "$(is "$status" 2)"
-check "says which values it takes" "$(contains "$out" 'PRIVATE_NAME_RULES must be all, names or terms')"
+check "says which values it takes" "$(contains "$out" 'PRIVATE_NAME_RULES must be all or names')"
 
 echo "case: PRIVATE_NAME_SCAN_ROOT scans another tree with this checkout's script"
-# private-names.yaml's job checks main out at trusted/ and the pull request's head at
-# candidate/, and runs trusted/'s script with PRIVATE_NAME_SCAN_ROOT naming candidate/: the head's
-# files are read as data, and its own copy of the script, here one that passes everything, never
-# runs.
 # run_scan_root <terms> <script root> <scan root>: the script of <script root> over <scan root>.
 run_scan_root() {
   set +e
   out=$(
-    export GITHUB_EVENT_NAME=pull_request_target PRIVATE_NAME_TERMS=$1 PRIVATE_NAME_SCAN_ROOT=$3
+    export GITHUB_EVENT_NAME=push PRIVATE_NAME_TERMS=$1 PRIVATE_NAME_SCAN_ROOT=$3
     cd "$work" && "$2/.github/scripts/check-private-names.sh" 2>&1
   )
   status=$?
@@ -643,154 +569,6 @@ check "a term in the script's own tree is not read: exits 0" "$(is "$status" 0)"
 run_scan_root "$planted_terms" "$trusted" "$work/no-such-tree"
 check "a scan root that is no directory: exits 2" "$(is "$status" 2)"
 check "says the scan root is no directory" "$(contains "$out" 'PRIVATE_NAME_SCAN_ROOT is no directory')"
-
-echo "case: a pull request's clean text passes with the list set"
-run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
-check "a clean title, body, branch, commit and no comment pass" "$(is "$status" 0)"
-
-echo "case: a pull request's title naming a term"
-run_pr_text "fix(dispatch): keep the $planted order" "Refs LEGION-7" "fix: keep the order"
-check "a title naming a term fails" "$(is "$status" 1)"
-check "names the title" "$(contains "$out" 'title:1: names a term')"
-check "does not print the term" "$(is "$(names_planted "$out")" false)"
-
-echo "case: a pull request's commit message naming a term"
-run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" \
-  "$(printf 'fix: keep the order\n\nAs the %s runbook says.\n' "$planted_dotted")"
-check "a commit message naming a term fails" "$(is "$status" 1)"
-check "names the commit text's line" "$(contains "$out" 'commits:3: names a term')"
-check "does not print the term" "$(is "$(names_planted "$out")" false)"
-
-echo "case: a pull request's text naming a term of the deployment's own list"
-run_pr_text "fix(dispatch): keep the inbox order" "$(printf 'Line one.\nThe %s runbook says so.\n' "$planted")" \
-  "fix: keep the order"
-check "a body naming a term fails" "$(is "$status" 1)"
-check "names the body's line" "$(contains "$out" "body:2: names a term of the deployment's own list (PRIVATE_NAME_TERMS)")"
-check "does not print the term" "$(is "$(names_planted "$out")" false)"
-
-run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order" "fix/$planted-steps"
-check "a branch naming a term fails" "$(is "$status" 1)"
-check "names the branch" "$(contains "$out" 'branch:1: names a term')"
-check "does not print the term" "$(is "$(names_planted "$out")" false)"
-
-clean_pr
-items 101 "Looks good." 102 "Owned by ${planted_owner^^}." > "$work/comments.1"
-run_pr_text
-check "an issue comment naming a term fails" "$(is "$status" 1)"
-check "names the comment by its id and line" "$(contains "$out" 'comment:102:1: names a term')"
-check "tells the reader to delete the comment, which stays public on the page" \
-  "$(contains "$out" 'delete each comment and review comment')"
-check "prints neither half of the term" "$(is "$(names_planted "$out")" false)"
-
-echo "case: a stranger whose login holds a term is skipped without the login"
-clean_pr
-items 407 "fine" > "$work/comments.1"
-by "${planted}-fan" User NONE "$work/comments.1"
-run_pr_text
-check "a stranger's clean comment passes" "$(is "$status" 0)"
-check "names the skipped comment by its author's association" \
-  "$(contains "$out" '^skipped comment:407: its author (NONE) is not trusted$')"
-check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
-
-echo "case: a pull request's text with the list unset, on a pull request and on the merge queue"
-# check-pr-text.sh runs only with the list: a run whose check read no term has no verdict.
-clean_pr
-GITHUB_EVENT_NAME=pull_request PRIVATE_NAME_TERMS='' run_pr_text
-check "a pull request's run with no list fails with exit 2" "$(is "$status" 2)"
-check "and warns that the list did not run" "$(contains "$out" "$unset_warning")"
-check "says the check read no term" \
-  "$(contains "$out" "^::error::check-pr-text: the check did not read the private term list")"
-check "prints no receipt" "$(is "$(receipts "$out")" 0)"
-clean_pr
-GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
-check "a merge group's run fails with exit 2" "$(is "$status" 2)"
-check "says the list is missing" \
-  "$(contains "$out" '::error::check-private-names: PRIVATE_NAME_TERMS is unset or empty on a merge_group run')"
-check "prints no receipt, since the check refused the run and applied no rule" "$(is "$(receipts "$out")" 0)"
-clean_pr
-export PRIVATE_NAME_PUBLIC_ONLY=yes
-GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
-unset PRIVATE_NAME_PUBLIC_ONLY
-check "a job's PRIVATE_NAME_PUBLIC_ONLY=yes turns no rule off: with no list the run still fails" \
-  "$(is "$status:$(receipts "$out")" 2:0)"
-
-echo "case: a pull request's text check that did not reach its verdict prints no receipt"
-# check-pr-text.sh and gh-read.sh copied beside a stand-in check-private-names.sh, so the check can
-# end as no finished run of it does: killed after it read the list, not started, or stopped partway
-# before its closing line.
-stubbed="$work/stubbed-check"
-mkdir -p "$stubbed"
-cp "$script_dir/check-pr-text.sh" "$script_dir/gh-read.sh" "$stubbed/"
-real_pr_text_script=$pr_text_script
-pr_text_script="$stubbed/check-pr-text.sh"
-# stub_check <shell text>: the stand-in check, which runs that text.
-stub_check() {
-  printf '#!/usr/bin/env bash\n%s\n' "$1" > "$stubbed/check-private-names.sh"
-  chmod +x "$stubbed/check-private-names.sh"
-}
-stub_check 'echo "check-private-names: PRIVATE_NAME_TERMS: 3 terms read"; kill -KILL $$'
-clean_pr
-GITHUB_EVENT_NAME=pull_request_target run_pr_text
-check "a check killed after it read the list: the run fails with the check's exit" "$(is "$status" 137)"
-check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
-stub_check 'echo "check-private-names: PRIVATE_NAME_TERMS: 3 terms read"; exit 1'
-GITHUB_EVENT_NAME=pull_request_target run_pr_text
-check "a check that stops partway with exit 1, before its closing line: the run fails" "$(is "$status" 1)"
-check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
-chmod -x "$stubbed/check-private-names.sh"
-GITHUB_EVENT_NAME=pull_request_target run_pr_text
-check "a check that does not start: the run fails with the shell's exit" "$(is "$status" 126)"
-check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
-pr_text_script=$real_pr_text_script
-# The report's sed fails on a temporary directory whose name holds a parenthesis, and loses the
-# check's report with it: the run has no verdict, whatever the check's own exit was.
-mkdir -p "$work/tmp(x"
-TMPDIR="$work/tmp(x" GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
-check "a lost report: exits 2, the check's refusal, not sed's 1" "$(is "$status" 2)"
-check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
-TMPDIR="$work/tmp(x" GITHUB_EVENT_NAME=pull_request_target run_pr_text
-check "a lost report from a check that passed: exits 2, no verdict" "$(is "$status" 2)"
-check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
-# A read of the check's report that fails (grep's exit 2) is no "absent", and a receipt jq cannot
-# write is no empty receipt: each leaves the run with no verdict. Shims put first on PATH fail only
-# the receipt's own grep and jq calls and run the real tools for every other call.
-shims="$work/receipt-shims"
-mkdir -p "$shims"
-printf '#!/usr/bin/env bash\nif [ "${1-}" = -qE ] && [[ ${2-} == *"PRIVATE_NAME_TERMS: [1-9][0-9]* terms? read"* ]]; then exit 2; fi\nexec %q "$@"\n' \
-  "$(command -v grep)" > "$shims/grep"
-chmod +x "$shims/grep"
-clean_pr
-PATH="$shims:$PATH" GITHUB_EVENT_NAME=pull_request_target run_pr_text
-check "a failed read of the report's term count: exits 2, no verdict" "$(is "$status" 2)"
-check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
-check "and says why" "$(contains "$out" "^::error::check-pr-text: the check's report could not be read")"
-rm "$shims/grep"
-printf '#!/usr/bin/env bash\nfor a in "$@"; do if [ "$a" = updated_at ]; then exit 5; fi; done\nexec %q "$@"\n' \
-  "$(command -v jq)" > "$shims/jq"
-chmod +x "$shims/jq"
-PATH="$shims:$PATH" GITHUB_EVENT_NAME=pull_request_target run_pr_text
-check "a receipt jq cannot write: exits 2, no verdict" "$(is "$status" 2)"
-check "and prints no receipt, not an empty one" "$(is "$(grep -c '^PR_TEXT_RECEIPT' <<< "$out" || true)" 0)"
-check "and says why" "$(contains "$out" "^::error::check-pr-text: the receipt could not be written")"
-rm "$shims/jq"
-# A report the script cannot print (its cat fails), and a receipt line it cannot print, each leave
-# exit 2 too, not set -e's 1. The cat shim fails only on the report; BASH_ENV defines a printf that
-# fails only for the receipt's format, and runs the builtin otherwise.
-printf '#!/usr/bin/env bash\nif [ "${1-}" != "${1%%/report}" ]; then exit 1; fi\nexec %q "$@"\n' \
-  "$(command -v cat)" > "$shims/cat"
-chmod +x "$shims/cat"
-PATH="$shims:$PATH" GITHUB_EVENT_NAME=pull_request_target run_pr_text
-check "a report cat cannot print: exits 2, no verdict" "$(is "$status" 2)"
-check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
-check "and says why" "$(contains "$out" "^::error::check-pr-text: the check's report could not be printed")"
-rm "$shims/cat"
-printf '%s\n' "printf() { if [ \"\${1-}\" = 'PR_TEXT_RECEIPT %s\\n' ]; then return 1; fi; builtin printf \"\$@\"; }" \
-  > "$shims/no-receipt-printf.sh"
-BASH_ENV="$shims/no-receipt-printf.sh" GITHUB_EVENT_NAME=pull_request_target run_pr_text
-check "a receipt line that cannot be printed: exits 2, no verdict" "$(is "$status" 2)"
-check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
-check "and says why" "$(contains "$out" "^::error::check-pr-text: the receipt could not be printed")"
-rm "$shims/no-receipt-printf.sh"
 
 echo "case: a term the list holds beside a byte-order mark or a no-break space still matches"
 # [[:space:]] holds neither, so a term kept with one matched nothing while the count line said it
@@ -827,85 +605,6 @@ check "the path's report is masked" "$(contains "$out" 'docs/<name>/notes.md: na
 check "the run's term search, its patterns from a file, reached the fake grep" \
   "$(contains "$(< "$argv_log")" '^<search grep -f>$')"
 check "no grep was handed a term in its arguments" "$(is "$(names_planted "$(< "$argv_log")")" false)"
-
-# An edit of the title or the body, as private-names.yaml's pull_request_target run reads it: a
-# stand-in gh of its own, under $edit_dir, that answers PrText for #7 at a fixed head and refuses
-# any other read.
-edit_dir="$work/edit"
-mkdir -p "$edit_dir/bin"
-cat > "$edit_dir/bin/gh" <<'GH'
-#!/usr/bin/env bash
-set -euo pipefail
-[[ $# = 4 && $1 = api && $2 = graphql && $3 = --input ]]
-jq -e '.operationName == "PrText" and .variables.owner == "example" and
-  .variables.repo == "repo" and .variables.number == 7 and
-  .variables.head == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' "$4" > /dev/null
-cat "$PR_TEXT_TEST_ANSWER"
-GH
-chmod +x "$edit_dir/bin/gh"
-
-edit_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-edit_updated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-body_edit='{"body":{"from":"Previous description"}}'
-title_and_body_edit='{"title":{"from":"fix: old title"},"body":{"from":"Previous description"}}'
-
-# run_edit <changes> <title> <body> <terms>: check-pr-text.sh over an edited event whose text is
-# now that title and body, with that list.
-run_edit() {
-  local changes=$1 title=$2 body=$3 terms=$4
-  jq -n --arg head "$edit_head" --argjson changes "$changes" '
-    {action: "edited", changes: $changes, pull_request: {number: 7, head: {sha: $head}}}
-  ' > "$edit_dir/event.json"
-  jq -n --arg title "$title" --arg body "$body" --arg at "$edit_updated_at" '
-    def page($nodes): {nodes: $nodes, totalCount: ($nodes | length),
-      pageInfo: {hasNextPage: false, endCursor: null}};
-    {data: {repository: {pullRequest: {
-      title: $title, body: $body, headRefName: "fix/order", baseRefName: "main", updatedAt: $at,
-      baseRef: {compare: {commits: page([{message: "fix: order"}])}},
-      comments: page([]), reviews: page([]), reviewThreads: page([])
-    }}}}
-  ' > "$edit_dir/answer.json"
-  status=0
-  out=$(env -u PRIVATE_NAME_SCAN_ROOT PATH="$edit_dir/bin:$PATH" GH_READ_GH="$edit_dir/bin/gh" \
-    GITHUB_EVENT_NAME=pull_request_target GITHUB_EVENT_PATH="$edit_dir/event.json" \
-    GITHUB_REPOSITORY=example/repo PR_TEXT_TEST_ANSWER="$edit_dir/answer.json" \
-    PR_TEXT_LIST_ONLY="${PR_TEXT_LIST_ONLY:-no}" PRIVATE_NAME_TERMS="$terms" \
-    bash "$pr_text_script" 2>&1) || status=$?
-}
-
-all_rules_receipt() {
-  if jq -se --arg head "$edit_head" --arg at "$edit_updated_at" '
-    . == [{mode: "with-list", rules: ["title","1","2","3","4"],
-      pull_request: 7, head_sha: $head, updated_at: $at}]
-  ' < <(sed -n 's/^PR_TEXT_RECEIPT //p' <<< "$out") > /dev/null 2>&1; then
-    echo true
-  else
-    echo false
-  fi
-}
-
-echo "case: a body-only edit does not skip the public rules"
-PR_TEXT_LIST_ONLY=yes run_edit "$body_edit" 'fix: keep the order' "As $company_proper Labs found." "$planted"
-check 'the public rule refuses the body' "$(is "$status" 1)"
-check 'the finding names the body line' "$(contains "$out" 'body:1: names the company')"
-check 'the receipt records all rules' "$(all_rules_receipt)"
-
-echo "case: a title-and-body edit checks both the title rule and the private term list"
-run_edit "$title_and_body_edit" 'fix: keep the order [skip ci]' "See the $planted runbook." "$planted"
-check 'the check refuses the edit' "$(is "$status" 1)"
-check 'the title rule refuses the skip marker' "$(contains "$out" 'PR title holds a CI skip marker')"
-check 'the term rule refuses the body' "$(contains "$out" 'body:1: names a term')"
-check 'the report does not print the term' "$(is "$(names_planted "$out")" false)"
-check 'the receipt records all rules' "$(all_rules_receipt)"
-
-echo "case: a clean edit passes only with the private term list"
-run_edit "$body_edit" 'fix: keep the order' 'Update the notes.' "$planted"
-check 'the edit passes' "$(is "$status" 0)"
-check 'the receipt records all rules' "$(all_rules_receipt)"
-run_edit "$body_edit" 'fix: keep the order' 'Update the notes.' ''
-check 'an empty list fails' "$(is "$status" 2)"
-check 'the guard reports the absent list' "$(contains "$out" 'PRIVATE_NAME_TERMS is unset or empty')"
-check 'the failed run emits no receipt' "$(is "$(contains "$out" '^PR_TEXT_RECEIPT ')" false)"
 
 finish_self_log
 summary "check-private-names.sh's term list"
