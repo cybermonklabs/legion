@@ -620,7 +620,6 @@ async function prepareSubscribeRefusal(context: BrowserContext, rig: PushRig) {
   };
 }
 
-// SLOW(>=2s): Loads real Settings, holds its subscribe POST through a native label press, then observes refusal focus.
 pushTest(
   "Notify me on this device keeps its press through a held label click and hands focus on when push is off",
   async ({ browser, rig }, info) => {
@@ -756,7 +755,6 @@ pushTest(
   }
 );
 
-// SLOW(>=2s): Loads real Settings and observes the held subscribe refusal and focus hand-off.
 pushTest(
   "Notify me on this device hands focus on when its subscribe is refused as off",
   async ({ browser, rig }, info) => {
@@ -892,7 +890,7 @@ pushTest(
           "Settings is opened again in the same document"
         ).toBe(true);
         await expect(toggle).toHaveAccessibleDescription("Turning on…");
-        await tabTo(page, toggle, "the box opened again", 40);
+        await tabTo(page, toggle, "the box opened again", 64, "Shift+Tab");
         await page.keyboard.press("Space");
         await afterPress(page);
         expect(

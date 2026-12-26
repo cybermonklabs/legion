@@ -238,7 +238,6 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
 
 for (const reader of ["stays on the Inbox list", "leaves for New message"] as const) {
   const label = `a refused last-thread e-key dismiss when the reader ${reader}`;
-  // SLOW(>=2s): Seed a real Inbox thread and hold its dismiss until the keyboard focus is observed.
   test(`${label} preserves focus after restoration`, async ({ page }) => {
     await setLiveSessions([THREAD_SESSION]);
     await createProject({ key: "CORE", name: "Core" });
