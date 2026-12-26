@@ -1,4 +1,4 @@
-name: INFRA-9239 scoped CI-read proof at 92ee8f83
+name: INFRA-9239 scoped CI-read proof at d79c9e18
 'on':
   push:
     branches:
@@ -7,8 +7,8 @@ permissions:
   contents: read
 cache-mode: read
 env:
-  HEAD_SHA: 92ee8f835cbd006bfe66f1243733a6130bdefb47
-  BASE_SHA: 2cf93e2bb4f30aba2e1f23568f782f1d2bcf3195
+  HEAD_SHA: d79c9e18cb106467a95177da6aa1349741421fda
+  BASE_SHA: cfc3d1df3d1a245b6d1c32fcaef21c3648e96f1f
 jobs:
   labels:
     name: ${{ matrix.name }}
