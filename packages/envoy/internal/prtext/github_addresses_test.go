@@ -1,4 +1,4 @@
-package delivery
+package prtext
 
 import (
 	"bytes"
@@ -7,8 +7,6 @@ import (
 	"os"
 	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 )
 
 func TestSharedGitHubAddressTable(t *testing.T) {
@@ -49,8 +47,8 @@ func TestSharedGitHubAddressTable(t *testing.T) {
 			t.Errorf("row %q has the kind %q, which is neither issue nor pull", row.Value, row.Address.Kind)
 			continue
 		}
-		if got := citedIssues(repo, citebody.New(row.Value, nil)); !slices.Equal(got, want) {
-			t.Errorf("citedIssues(%q, %q) = %q, want %q", repo, row.Value, got, want)
+		if got := CitedIssues(repo, NewBody(row.Value, nil)); !slices.Equal(got, want) {
+			t.Errorf("CitedIssues(%q, %q) = %q, want %q", repo, row.Value, got, want)
 		}
 	}
 	if issues == 0 || pulls == 0 || refused == 0 {
