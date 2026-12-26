@@ -8,13 +8,19 @@ daemon_go_fakes daemon-go-job-bucket
 daemon_go_repo
 daemon_go_commit
 daemon_go_pod '{"step_exit_codes": [0, 0]}' $'1\tTestA\tPASS\t.' $'2\tTestStats\tPASS\t.'
+printf 'worker artifact\n' >"$FAKE_POD/artifacts/result.txt"
 
 submit() {
   local name=$1 worker=$2 title=${3-t}
+  local -a tmpdir_env=(env "TMPDIR=$scratch/tmp")
+  case ${FIXTURE_TMPDIR:-valid} in
+    unset) tmpdir_env=(env -u TMPDIR) ;;
+    empty) tmpdir_env=(env TMPDIR=) ;;
+  esac
   shift 3 || shift $#
   daemon_go_settings "$scratch/$name.json" "$worker" "${settings_extra:-null}"
   status=0
-  "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/$name.json" TMPDIR="$scratch/tmp" \
+  "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/$name.json" "${tmpdir_env[@]}" \
     bash "$repo/scripts/e2e/daemon-go-job.sh" "$@" --no-nats --ref HEAD --step 'mod:.:TestA,TestStats' \
     --session s --session-title "$title" --out "$scratch/$name" >"$scratch/$name.log" 2>&1 || status=$?
 }
@@ -33,14 +39,39 @@ print(json.dumps({"input": env["INPUT"], "output": env["OUTPUT"],
 }
 
 query_trace() {
-  local calls first second
+  local calls trace output_base
   calls=$(wc -l <"$FAKE_GCS/bazel")
   [ "$calls" = 1 ] || { printf '%s Bazel calls' "$calls"; return; }
-  read -r first second _ <"$FAKE_GCS/bazel"
-  [[ $first == --batch && $second == "--output_base=$scratch/tmp/daemon-go-job."*/bazel ]] || { printf 'startup options: %s %s' "$first" "$second"; return; }
-  [ ! -e "${second#--output_base=}" ] || { printf 'kept %s' "${second#--output_base=}"; return; }
+  IFS= read -r trace <"$FAKE_GCS/bazel"
+  [[ $trace == "--batch --output_base=$scratch/tmp/daemon-go-job."*/bazel" query --query_file="* ]] ||
+    { printf 'Bazel arguments: %s' "$trace"; return; }
+  output_base=${trace#--batch --output_base=}
+  output_base=${output_base%%" query --query_file="*}
+  [ ! -e "$output_base" ] || { printf 'kept %s' "$output_base"; return; }
+  [ ! -e "${output_base%/bazel}" ] || { printf 'kept %s' "${output_base%/bazel}"; return; }
   printf 'batch, output base removed'
 }
+
+for tmpdir_state in unset empty; do
+  tmpdir_case=tmpdir-$tmpdir_state
+  case_home=$scratch/$tmpdir_case-home
+  case_gcs=$scratch/$tmpdir_case-gcs
+  case_calls=$scratch/$tmpdir_case-calls
+  mkdir "$case_home" "$case_calls"
+  cp -a "$FAKE_GCS" "$case_gcs"
+  : >"$case_gcs/calls"
+  : >"$case_gcs/kubectl"
+  HOME="$case_home" FAKE_GCS="$case_gcs" FAKE_CALLS="$case_calls" FIXTURE_TMPDIR=$tmpdir_state submit "$tmpdir_case" null
+  expect "TMPDIR $tmpdir_state: the client refuses" "$status" 2
+  expect "TMPDIR $tmpdir_state: the client prints one line" "$(awk 'END { print NR }' "$scratch/$tmpdir_case.log")" 1
+  expect "TMPDIR $tmpdir_state: the refusal names TMPDIR" "$(grep -cw TMPDIR "$scratch/$tmpdir_case.log" || true)" 1
+  expect "TMPDIR $tmpdir_state: HOME stays empty" "$(find "$case_home" -mindepth 1 -maxdepth 1 -print -quit)" ''
+  expect "TMPDIR $tmpdir_state: no gcloud calls" "$(wc -l <"$case_gcs/calls")" 0
+  expect "TMPDIR $tmpdir_state: no kubectl calls" "$(wc -l <"$case_gcs/kubectl")" 0
+  expect "TMPDIR $tmpdir_state: no Go or Bazel calls" "$(find "$case_calls" -mindepth 1 -maxdepth 1 -print -quit)" ''
+  expect "TMPDIR $tmpdir_state: the output directory stays absent" \
+    "$(test ! -e "$scratch/$tmpdir_case" && test ! -L "$scratch/$tmpdir_case" && echo absent || echo present)" absent
+done
 
 : >"$FAKE_GCS/bazel"
 render worker '{"cluster": "worker-a", "bucket": "example-central", "account": "stager@example.test"}'
@@ -102,8 +133,14 @@ render same-bucket '{"cluster": "worker-a", "bucket": "example-west"}'
 expect 'a worker on the settings bucket without an account: the client renders the Job' "$status" 0
 
 : >"$FAKE_GCS/calls"
+: >"$FAKE_GCS/artifact-download"
+: >"$FAKE_GCS/archive-at-run-upload"
 submit run-worker '{"cluster": "worker-a", "bucket": "example-central", "account": "stager@example.test"}'
 expect 'a worker run: the client reports a pass' "$status" 0
+expect 'a worker run: the extracted artifact keeps its bytes' \
+  "$(cmp -s "$FAKE_POD/artifacts/result.txt" "$scratch/run-worker/artifacts/result.txt" && echo matching || echo different)" matching
+archive_at_run_upload=$(<"$FAKE_GCS/archive-at-run-upload")
+expect 'a worker run: the downloaded archive is absent at run.json upload' "${archive_at_run_upload:-unobserved}" absent
 expect 'a worker run: the verdict' "$(grep -c '^VERDICT pass$' "$scratch/run-worker.log")" 1
 run_input=$(job_facts "$scratch/run-worker/job.yaml" | jq -r .input)
 expect 'a worker run: the pod finds its configuration in its bucket at the generation the Job names' \

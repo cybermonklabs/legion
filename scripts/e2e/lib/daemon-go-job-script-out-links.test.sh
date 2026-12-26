@@ -21,12 +21,13 @@ expect '--out link/../requested: the manifest is in actual/requested, where the 
 expect '--out link/../requested: nothing is written in caller/requested' \
   "$(test -e "$scratch/caller/requested" && echo written || echo none)" none
 before=$(census "$scratch/actual")
-placed "$scratch/caller" link-without-tmp '' --ref HEAD~1 --out link/../untemporary
-expect '--out link/../untemporary without TMPDIR: the manifest is in actual/untemporary' \
-  "$(test -s "$scratch/actual/untemporary/job.yaml" && echo there || echo elsewhere)" there
-expect '--out link/../untemporary without TMPDIR: the client works in actual, beside the output' \
-  "$(worked_in "$scratch/actual" "$scratch/actual/untemporary")" there
-expect '--out link/../untemporary without TMPDIR: the client leaves nothing new beside it but the output' \
-  "$(leaks "$scratch/actual" "$before" untemporary)" ''
+placed "$scratch/caller" link-with-copy "$scratch/tmp" --ref HEAD~1 --out link/../copied
+expect '--out link/../copied and an older ref: the client renders the Job' "$status" 0
+expect '--out link/../copied and an older ref: the manifest is in actual/copied' \
+  "$(test -s "$scratch/actual/copied/job.yaml" && echo there || echo elsewhere)" there
+expect '--out link/../copied and an older ref: the client makes its checkout under TMPDIR' \
+  "$(worked_in "$scratch/tmp")" there
+expect '--out link/../copied and an older ref: the client leaves nothing new beside the output' \
+  "$(leaks "$scratch/actual" "$before" copied)" ''
 
 exit "$failed"

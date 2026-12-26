@@ -66,8 +66,19 @@ case "${args[0]} ${args[1]:-}" in
       cp "$src" "$file"
       generation "$file"
       if [ -n "$sha" ]; then printf %s "$sha" >"$file.sha256"; else rm -f "$file.sha256"; fi
+      if [[ $dst = gs://*/run.json && -s $FAKE_GCS/artifact-download ]]; then
+        archive=$(<"$FAKE_GCS/artifact-download")
+        if [[ -e $archive || -L $archive ]]; then
+          printf 'present\n' >"$FAKE_GCS/archive-at-run-upload"
+        else
+          printf 'absent\n' >"$FAKE_GCS/archive-at-run-upload"
+        fi
+      fi
     else
       cp -R "$src" "$dst"
+      if [[ ${args[1]} = gs://*/artifacts.tar && -f $FAKE_GCS/artifact-download ]]; then
+        printf '%s\n' "$dst" >"$FAKE_GCS/artifact-download"
+      fi
     fi ;;
   'objects describe')
     file=$(path "${args[2]}")

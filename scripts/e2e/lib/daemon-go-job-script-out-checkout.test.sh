@@ -10,17 +10,17 @@ daemon_go_fakes daemon-go-job-script-out-checkout
 daemon_go_out_fixture
 
 before=$(census "$repo")
-placed "$scratch" in-checkout '' --out "$repo/evidence"
-expect '--out in a clean checkout without TMPDIR: the client renders the Job' "$status" 0
-expect '--out in a clean checkout without TMPDIR: Bazel reads that checkout, not a copy' "$(<"$FAKE_CALLS/bazel-pwd")" "$repo"
-expect '--out in a clean checkout without TMPDIR: the client leaves nothing new in it but the output' \
+placed "$scratch" in-checkout "$scratch/tmp" --out "$repo/evidence"
+expect '--out in a clean checkout: the client renders the Job' "$status" 0
+expect '--out in a clean checkout: Bazel reads that checkout, not a copy' "$(<"$FAKE_CALLS/bazel-pwd")" "$repo"
+expect '--out in a clean checkout: the client leaves nothing new in it but the output' \
   "$(leaks "$repo" "$before" evidence)" ''
 rm -rf "$repo/evidence"
 
 : >"$scratch/a-file"
-placed "$scratch" under-a-file '' --out "$scratch/a-file/out"
-expect '--out under a file without TMPDIR: the client refuses' "$status" 2
-expect '--out under a file without TMPDIR: the refusal names where it could make no work directory' \
-  "$(grep -qF -- "$scratch/a-file" "$scratch/under-a-file.log" && echo named || echo 'not named')" named
+placed "$scratch" under-a-file "$scratch/tmp" --out "$scratch/a-file/out"
+expect '--out under a file: the client refuses' "$status" 2
+expect '--out under a file: the refusal names the output directory' \
+  "$(grep -qF -- "cannot make --out directory: $scratch/a-file/out" "$scratch/under-a-file.log" && echo named || echo 'not named')" named
 
 exit "$failed"
