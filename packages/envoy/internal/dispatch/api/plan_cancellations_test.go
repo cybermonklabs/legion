@@ -218,7 +218,6 @@ func selectCancelAllPlan(t *testing.T, rig closeRig) {
 		{"omitted tasks", map[string]any{"cancellations": cancellations}},
 		{"null tasks", map[string]any{"tasks": nil, "cancellations": cancellations}},
 		{"positional steps", map[string]any{"tasks": []any{map[string]any{"id": "keep", "steps": []string{"implementer"}}}, "cancellations": cancellations}},
-		{"no cancellations", map[string]any{"tasks": []any{}}},
 		{"missing cancellation", map[string]any{"tasks": []any{}, "cancellations": cancellations[:1]}},
 	} {
 		wantStatus(t, invalid.name, rig.putPlan(t, plan, invalid.body), http.StatusBadRequest)

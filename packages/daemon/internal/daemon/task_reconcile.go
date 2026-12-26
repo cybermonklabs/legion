@@ -699,6 +699,12 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		TeamRun:        team,
 		Slots:          make([]taskgraph.Slot, 0, len(snapshot.Tasks)),
 		SelectedWork:   selectedTaskWork(snapshot),
+		AllTasksCancelled: snapshot.Plan != nil && snapshot.Plan.Source == "owner" &&
+			snapshot.Plan.ArtifactID != nil && snapshot.Plan.Version != nil &&
+			snapshot.Plan.Tasks != nil && len(snapshot.Plan.Tasks) == 0 &&
+			slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+				return slot.Cancelled && slot.CancelReason != nil
+			}),
 	}
 	waitingOn, waitingAttempts := taskWaitStanding(snapshot, team)
 	definitions := make(map[string]dispatch.WorkflowTask)

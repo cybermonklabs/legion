@@ -113,7 +113,8 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		writeError(w, r, apicode.PlanInput, "an imported plan text edit can only change its document version")
 		return
 	}
-	taskForm := !textEdit && (&workflowstore.Plan{Tasks: tasks}).TaskForm()
+	taskForm := !textEdit && (len(tasks) != 0 || len(input.Cancellations) != 0) &&
+		(&workflowstore.Plan{Tasks: tasks}).TaskForm()
 	if !taskForm && len(input.Cancellations) != 0 {
 		writeError(w, r, apicode.PlanInput, "cancellations go only with a plan of tasks")
 		return
