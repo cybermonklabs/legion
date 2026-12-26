@@ -719,18 +719,30 @@ func TestTaskPlanHoldsMergeWorkUntilTheReviewerReportsItsBoundHead(t *testing.T)
 }
 
 func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
-	reviewTask := reviewOfJoin("review")
-	reviewTask["merges"] = false
-	f := newTaskSettlementFixture(t, joinedTask(), reviewTask)
+	f := newTaskSettlementFixture(t)
+	doc := createIssueDocument(t, f.handler, f.issue.Key, "plan.md",
+		":::plan_task{#join}\nJoin the work.\n:::\n\n:::plan_task{#review}\nReview the work.\n:::\n\n"+
+			":::plan_task{#other}\nPrepare the other work.\n:::\n")
+	planID := uuid.NewString()
+	selectPlan := func(version int, reviewMerges bool) {
+		t.Helper()
+		reviewTask := reviewOfJoin("review")
+		reviewTask["merges"] = reviewMerges
+		wantStatus(t, "select the owner plan", f.call(t, http.MethodPut, "/plans/"+planID, f.daemon, map[string]any{
+			"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": version,
+			"tasks": []map[string]any{joinedTask(), reviewTask, {"id": "other", "role": "implementer", "merges": false}},
+		}), http.StatusOK)
+	}
+	selectPlan(1, false)
 	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
 	if _, err := f.database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
 		where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key); err != nil {
 		t.Fatal(err)
 	}
 	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
-	join := f.take(t, "join", f.team)
+	join := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), "join"))
 	f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
-	review := f.take(t, "review", f.team)
+	review := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), "review"))
 	reviewer := f.worker(t, "session-gate-reviewer")
 	binding := f.confirmAt(t, review, reviewer, taskWorkflowHead)
 	if _, err := f.database.Pool.Exec(t.Context(), `
@@ -744,7 +756,7 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 	if err != nil || !slices.Contains(beforeReport.Failing, "task_check:review") {
 		t.Fatalf("a person's GitHub approval substituted for the authored review: %+v, err=%v", beforeReport, err)
 	}
-	f.reportReview(t, review, binding, reviewer, "pass")
+	originalReview := f.reportReview(t, review, binding, reviewer, "pass")
 	requireGatePass := func(stage string) {
 		t.Helper()
 		state, err := gate.ResultsAt(t.Context(), f.issue.Key, taskWorkflowHead, settlementRepo, "", settlementPull)
@@ -762,6 +774,31 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 	worker := f.worker(t, "session-gate-retro")
 	f.reportFor(t, retro, f.confirmAt(t, retro, worker, taskWorkflowHead), worker, report.Facts{Summary: "Retro complete"})
 	requireGatePass("after retro")
+
+	requireBindingRefusal := func(stage string) {
+		t.Helper()
+		state, err := gate.ResultsAt(t.Context(), f.issue.Key, taskWorkflowHead, settlementRepo, "", settlementPull)
+		if err != nil || !state.Read || state.AcceptancePassed || !slices.Equal(state.Failing, []string{"task_pull_request_binding"}) {
+			t.Fatalf("merge gate %s = %+v, err=%v, want a pull binding refusal", stage, state, err)
+		}
+	}
+	editToVersion(t, f.handler, doc.ID, 2, map[string]any{"op": "replace", "find": "Review the work.", "with": "Review the joined work."})
+	selectPlan(2, true)
+	requireBindingRefusal("after selecting a second merge owner")
+	editToVersion(t, f.handler, doc.ID, 3, map[string]any{"op": "replace", "find": "Review the joined work.", "with": "Review the work."})
+	selectPlan(3, false)
+	requireGatePass("after restoring the original merge intent")
+	if standing := taskAttemptIn(t, f.workflow(t), review); !standing.PassStands || standing.Report == nil || standing.Report.ID != originalReview.ID {
+		t.Fatalf("reselection replaced the original exact review: %+v", standing)
+	}
+
+	other := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), "other"))
+	otherWorker := f.worker(t, "session-other-producer")
+	f.reportFor(t, other, f.confirmAt(t, other, otherWorker, taskWorkflowHead), otherWorker, report.Facts{
+		Summary: "The other producer also claims the pull", Commit: taskWorkflowHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
+	})
+	requireBindingRefusal("after a nonmerging producer explicitly claims the same pull")
 }
 
 func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
