@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  The list-load Job checks comment settlement's source-row budget on its
+  seeded corpus before warm-up.

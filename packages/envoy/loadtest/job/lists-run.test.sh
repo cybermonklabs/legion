@@ -55,6 +55,7 @@ FRONT
   seed)
     printf 'seed-lists: 7 personal agent tokens\n' >"$root/logs/seed-lists.log"
     printf '{}\n' >"$root/seed.meta.json"
+    printf '%s\n' '{"issues":[{"plain_comment_ids":["11111111-1111-4111-8111-111111111111"],"anchored_comment_ids":["22222222-2222-4222-8222-222222222222"]}]}' >"$root/seed.json"
     printf 'seeded\n' >"$root/logs/dispatch-seed.log"
     printf 'seed done in 0 s\nthe first boot on the corpus reported /healthz ok after 0 s\nthe boot after the list seed reported /healthz ok after 0 s\n'
     ;;
@@ -136,6 +137,12 @@ jq() {
 }
 function /usr/lib/postgresql/18/bin/psql {
   case ${*: -1} in
+    */comment-settlement.sql)
+      if [ "${TEST_COLLECTION_FAILURE:-}" = settlement ]; then
+        printf 'a settlement read more rows of one table than its budget\n' >&2
+        return 9
+      fi
+      ;;
     *jsonb_array_length*) printf '22890 2026-12-19T10:00:00Z\n' ;;
   esac
 }
@@ -158,20 +165,24 @@ case_run() (
     grep -q 'box stayed busier' "$LISTS_WORK/runner.log" || fail 'the normal quiet gate did not refuse the busy node'
     [ ! -f "$TEST_UPLOADS/report.md" ] || fail 'a refused quiet gate produced a route report'
     archive=$TEST_UPLOADS/logs.tgz
+  elif [ "$failure" = settlement ]; then
+    grep -q 'a settlement read more rows' "$LISTS_WORK/out/comment-settlement.log" || fail 'the settlement refusal was not retained'
+    [ ! -f "$TEST_UPLOADS/report.md" ] || fail 'a refused settlement reached the load run'
+    archive=$TEST_UPLOADS/logs.tgz
   elif [ "$verdict" = 4 ]; then
     grep -q 'gave no verdict' "$LISTS_WORK/runner.log" || fail 'malformed input became a route verdict'
     archive=$TEST_UPLOADS/logs.tgz
   else
     archive=$TEST_UPLOADS/stack-logs.tgz
   fi
-  if [ -z "$failure" ]; then
+  if [ -z "$failure" ] || [ "$failure" = settlement ]; then
     [ -f "$archive" ] || fail "$name did not collect the stable stack logs"
     mkdir -p -- "$LISTS_WORK/extracted"
     tar -xzf "$archive" -C "$LISTS_WORK/extracted"
     [ -f "$LISTS_WORK/extracted/root/logs/listener.out" ] || fail "$name omitted listener.out"
     [ -f "$LISTS_WORK/extracted/root/pg/log/postgres.log" ] || fail "$name omitted PostgreSQL logs"
     grep -qxF 'final buffered listener marker' "$LISTS_WORK/extracted/root/logs/listener.out" || fail "$name missed the writer's final marker"
-    if [ "$verdict" != 4 ] && [ "$name" != default-quiet-gate ]; then
+    if [ "$verdict" != 4 ] && [ "$name" != default-quiet-gate ] && [ "$failure" != settlement ]; then
       [ -f "$TEST_UPLOADS/report.md" ] && [ -f "$TEST_UPLOADS/summary.json" ] || fail "$name lost the inner run evidence"
       grep -qxF "inner_exit_status=$verdict" "$TEST_UPLOADS/collection.txt" || fail "$name lost the inner verdict"
       (sha256sum -c <(sed -n '/^[0-9a-f]\{64\}  /p' "$TEST_UPLOADS/collection.txt")) || fail "$name recorded an incorrect digest"
@@ -187,7 +198,7 @@ case_run() (
   printf 'PASS: %s (inner %s, final %s)\n' "$name" "$verdict" "$status"
 )
 
-parts=(quiet archive verdict input stop tar upload)
+parts=(quiet settlement archive verdict input stop tar upload)
 if [ "${1:-}" = --parts ]; then
   printf '%s\n' "${parts[@]}"
   exit 0
@@ -197,12 +208,13 @@ selected=("${parts[@]}")
 for part in "${selected[@]}"; do
   case $part in
     quiet) case_run default-quiet-gate 0 '' '' 4 ;;
+    settlement) case_run failed-settlement 0 settlement 0.12 4 ;;
     archive) case_run successful-inner 0 '' 0.12 0 ;;
     verdict) case_run route-failed-inner 3 '' 0.12 3 ;;
     input) case_run invalid-inner-input 4 '' 0.12 4 ;;
     stop) case_run failed-stop 0 stop 0.12 4 ;;
     tar) case_run failed-tar 3 archive 0.12 4 ;;
     upload) case_run failed-upload 3 upload 0.12 4 ;;
-    *) fail 'choose quiet, archive, verdict, input, stop, tar or upload' ;;
+    *) fail 'choose quiet, settlement, archive, verdict, input, stop, tar or upload' ;;
   esac
 done

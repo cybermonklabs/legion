@@ -229,23 +229,33 @@ language sql stable as $$
    where c.id = $1 and pg_catalog.starts_with(c.replies_to_block, 'message/')
 $$;
 
--- comment_hydration_discover reads, from the rows as they stand, the marks to raise, the comments
--- whose facts to recompute, and the identities the recompute reads or writes: exclusive for what
--- the transaction changed and the facts it writes, shared for what a walk only passes.
+-- comment_hydration_discover reads the marks to raise, the comments whose facts to recompute,
+-- and the identities the recompute reads or writes: exclusive for what the transaction changed
+-- and the facts it writes, shared for what a walk only passes. The temporary tables have no
+-- planner statistics, so arrays bound permanent-table reads to the ids actually recorded.
 create function public.comment_hydration_discover(exclusive_facts boolean) returns void language plpgsql as $$
 declare
   changed record;
   changed_message_id uuid;
+  all_comments boolean;
+  dependent_names text[];
+  affected_ids uuid[];
+  climbed_ids uuid[];
+  frontier_ids uuid[];
+  parent_ids uuid[];
+  ask_ids uuid[];
+  quoted_ids uuid[];
 begin
   perform public.comment_hydration_expand_marks();
+  select exists (select 1 from pg_temp.comment_hydration_changed c where c.identity = '*') into all_comments;
+  select coalesce(array_agg(c.identity) filter (where c.dependents), '{}'::text[])
+    into dependent_names from pg_temp.comment_hydration_changed c;
   delete from pg_temp.comment_hydration_affected;
   insert into pg_temp.comment_hydration_affected (id)
     select public.comment_scope_uuid(pg_catalog.split_part(c.identity, '/', 2)) from pg_temp.comment_hydration_changed c
      where pg_catalog.starts_with(c.identity, 'comment/')
     union
-    select d.comment_id from pg_temp.comment_hydration_changed c
-      join public.comment_scope_dependencies d on d.dependency = c.identity
-     where c.dependents;
+    select d.comment_id from public.comment_scope_dependencies d where d.dependency = any(dependent_names);
   for changed in
     select c.identity from pg_temp.comment_hydration_changed c
      where pg_catalog.starts_with(c.identity, 'message/') or pg_catalog.starts_with(c.identity, 'message_block/')
@@ -272,46 +282,60 @@ begin
         on conflict do nothing;
     end if;
   end loop;
-  if exists (select 1 from pg_temp.comment_hydration_changed c where c.identity = '*') then
+  if all_comments then
     insert into pg_temp.comment_hydration_affected (id)
       select f.comment_id from public.comment_scope_facts f union select c.id from public.comments c
       on conflict do nothing;
   end if;
+  select coalesce(array_agg(a.id), '{}'::uuid[]) into affected_ids from pg_temp.comment_hydration_affected a;
   if exclusive_facts then
     insert into pg_temp.comment_hydration_marks (owner_kind, owner_key, comment_id)
       select case when c.issue_key is not null then 'issue' else 'artifact' end,
              coalesce(c.issue_key, c.artifact_id::text), c.id
-        from pg_temp.comment_hydration_affected affected join public.comments c on c.id = affected.id
+        from public.comments c where c.id = any(affected_ids)
       on conflict do nothing;
   end if;
 
+  climbed_ids := affected_ids;
+  if not all_comments then
+    frontier_ids := affected_ids;
+    loop
+      select coalesce(array_agg(distinct c.reply_to), '{}'::uuid[]) into parent_ids
+        from public.comments c where c.id = any(frontier_ids) and c.reply_to is not null
+          and not (c.reply_to = any(climbed_ids));
+      exit when pg_catalog.cardinality(parent_ids) = 0;
+      climbed_ids := climbed_ids || parent_ids;
+      frontier_ids := parent_ids;
+    end loop;
+  end if;
+  select coalesce(array_agg(distinct c.ask_id) filter (where c.ask_id is not null), '{}'::uuid[]),
+         coalesce(array_agg(distinct public.comment_quoted_item(c.replies_to_block))
+                    filter (where c.replies_to_block is not null), '{}'::uuid[])
+    into ask_ids, quoted_ids from public.comments c where c.id = any(climbed_ids);
+  ask_ids := ask_ids || quoted_ids;
+
   delete from pg_temp.comment_hydration_identities;
-  with recursive climbed (id) as (
-    select a.id from pg_temp.comment_hydration_affected a
-    union
-    select c.reply_to from climbed join public.comments c on c.id = climbed.id where c.reply_to is not null
-  ), nodes as materialized (
+  with nodes as materialized (
     select c.ask_id, c.issue_key, coalesce(public.comment_scope_uuid(c.anchor->>'artifact_id'), c.artifact_id) as artifact_id,
-           pg_catalog.split_part(c.replies_to_block, '#', 1) as quoted, public.comment_quoted_item(c.replies_to_block) as quoted_id
-      from climbed join public.comments c on c.id = climbed.id
+           pg_catalog.split_part(c.replies_to_block, '#', 1) as quoted
+      from public.comments c where c.id = any(climbed_ids)
   ), asked as materialized (
     select k.issue_key, coalesce(k.block_artifact_id, public.comment_scope_uuid(k.anchor->>'artifact_id'), k.artifact_id) as artifact_id
-      from nodes n join public.asks k on k.id = any(array[n.ask_id, n.quoted_id])
+      from public.asks k where k.id = any(ask_ids)
   ), named (identity, exclusive_guard) as (
     select c.identity, exclusive_facts from pg_temp.comment_hydration_changed c
-    union all select 'comment/' || a.id::text, exclusive_facts from pg_temp.comment_hydration_affected a
-    union all select 'comment/' || climbed.id::text, false from climbed
+    union all select 'comment/' || a.id::text, exclusive_facts from unnest(affected_ids) a (id)
+    union all select 'comment/' || climbed.id::text, false from unnest(climbed_ids) climbed (id)
     union all select 'ask/' || n.ask_id::text, false from nodes n
     union all select n.quoted, false from nodes n
-    union all select d.dependency, false from public.comment_scope_dependencies d
-      join pg_temp.comment_hydration_affected a on a.id = d.comment_id
-    union all select quoted.dependency, false from pg_temp.comment_hydration_affected a
+    union all select d.dependency, false from public.comment_scope_dependencies d where d.comment_id = any(affected_ids)
+    union all select quoted.dependency, false from unnest(affected_ids) a (id)
       cross join lateral unnest(public.comment_hydration_quote_dependencies(a.id)) quoted (dependency)
     union all select 'artifact/' || held.artifact_id::text, false
       from (select n.artifact_id from nodes n union select asked.artifact_id from asked) held
     union all select 'spec/' || held.issue_key, false
       from (select n.issue_key from nodes n union select asked.issue_key from asked
-            union select m.issue_key from nodes n join public.messages m on m.id = n.quoted_id) held
+            union select m.issue_key from public.messages m where m.id = any(quoted_ids)) held
   )
   insert into pg_temp.comment_hydration_identities (identity, exclusive_guard)
     select named.identity, bool_or(named.exclusive_guard) from named where named.identity is not null group by named.identity;
@@ -444,15 +468,24 @@ $$;
 create function public.comment_hydration_refresh() returns void language plpgsql as $$
 declare
   fact record;
+  affected_ids uuid[];
+  missing_ids uuid[];
 begin
-  delete from public.comment_scope_dependencies d using pg_temp.comment_hydration_affected a
-   where d.comment_id = a.id and not exists (select 1 from public.comments c where c.id = a.id);
-  delete from public.comment_scope_facts f using pg_temp.comment_hydration_affected a
-   where f.comment_id = a.id and not exists (select 1 from public.comments c where c.id = a.id);
+  select coalesce(array_agg(a.id), '{}'::uuid[]) into affected_ids from pg_temp.comment_hydration_affected a;
+  select array(
+    select id from unnest(affected_ids) a (id)
+    except
+    select c.id from public.comments c where c.id = any(affected_ids)
+  ) into missing_ids;
+  delete from public.comment_scope_dependencies d where d.comment_id = any(missing_ids);
+  delete from public.comment_scope_facts f where f.comment_id = any(missing_ids);
   for fact in
-    with outcome as (
+    with source as materialized (
+      select c.id, c.author, c.body, c.edited_at, c.deleted_at, c.deleted_by
+        from public.comments c where c.id = any(affected_ids)
+    ), outcome as (
       select distinct on (w.start_id) w.start_id, w.document_id, w.author_key, w.blocked, w.dependencies
-        from public.comment_scope_walk(array(select a.id from pg_temp.comment_hydration_affected a)) w
+        from public.comment_scope_walk(affected_ids) w
        order by w.start_id, w.depth desc
     )
     select c.id, o.document_id, o.author_key, o.blocked,
@@ -460,7 +493,7 @@ begin
            c.edited_at, c.deleted_at, c.deleted_by,
            case when c.author->>'kind' = 'system' and c.author->>'id' = 'parent-status-rule'
                 then public.comment_scope_status_projects(c.body) else '{}'::text[] end as status_projects
-      from outcome o join public.comments c on c.id = o.start_id
+      from outcome o join source c on c.id = o.start_id
      order by c.id
   loop
     insert into public.comment_scope_facts as kept

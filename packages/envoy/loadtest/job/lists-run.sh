@@ -175,6 +175,16 @@ fi
 listener_port=$(jq -er .ports.listener "$LOADTEST_ROOT/stack.json")
 pg_port=$(jq -er .ports.postgres "$LOADTEST_ROOT/stack.json")
 front_port=$((pg_port + 2000))
+
+plain_comment=$(jq -er '.issues[0].plain_comment_ids[0]' "$LOADTEST_ROOT/seed.json") ||
+  fail "$LOADTEST_ROOT/seed.json names no plain comment to reply to"
+anchored_comment=$(jq -er '.issues[0].anchored_comment_ids[0]' "$LOADTEST_ROOT/seed.json") ||
+  fail "$LOADTEST_ROOT/seed.json names no anchored comment to take an anchor from"
+logged comment-settlement "$LOADTEST_PG_BINDIR/psql" -X -q --csv -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$pg_port" -U postgres -d dispatch_seed \
+  -v plain_comment="$plain_comment" -v anchored_comment="$anchored_comment" -f "$lt/job/comment-settlement.sql" ||
+  fail "settling a comment on the seeded corpus failed or exceeded its row budget (comment-settlement.log)"
+upload "$out/comment-settlement.log"
+
 env -i PATH="$LOADTEST_ROOT/bin:/usr/local/bin:/usr/bin:/bin" HOME="$LOADTEST_ROOT/home" TMPDIR="$LOADTEST_ROOT/tmp" \
   "$LOADTEST_ROOT/bin/loadgen" roster-front -listen "127.0.0.1:$front_port" -upstream "http://127.0.0.1:$listener_port" -pad "$pad" \
   >"$out/roster-front.log" 2>&1 &

@@ -126,6 +126,7 @@ same step before and after its change, and compares the two rows.
 | `testdata/accesslog/` | Dispatch's access lines as the real systems wrote them, for `loadgen accesslog`'s tests: `production.txt`, one line of each shape from production's log, each host, caller, address and peer replaced by a placeholder (The access-log report, below) |
 | `testdata/rosterfront/sessions.json` | The stack's own listener's answer to `GET /v1/sessions?include=unresponsive` with three sessions, which `loadgen roster-front` clones its synthetic sessions from (The roster front, below) |
 | `job/lists-run.sh`, `job/lists-job.yaml` | One run of INFRA-7293's read limits in a Kubernetes Job, and its manifest (The lists run in a Job, below) |
+| `job/comment-settlement.sql` | The rows one comment's settlement reads on the seeded corpus, which `job/lists-run.sh` holds to a budget before the warm-up (The lists run in a Job, below) |
 | `stack.sh` | The local stack: `setup`, `start`, `seed`, `reset` (and `reset --replay`), `restart-dispatch`, `stop`, `status`, `build-info`, `loadgen`, `replay-seed-patch-check`, `replay-seed`, which seeds the LINUX replay, runs `replay-check-seed` and dumps the database only when it passed, and the replay's `replay-manifest`, `replay-get` and `replay-prepare` |
 | `replay.sh` | The LINUX replay's `stack.sh` commands, sourced by it: `replay-seed-patch-check`, `replay-seed`, `replay-manifest`, `replay-get`, `replay-prepare` and the `reset --replay` that resets from a prepared template |
 | `run-step.sh` | The one command for a named step |
@@ -4265,18 +4266,25 @@ never in an issue pod: `job/lists-job.yaml` runs `job/lists-run.sh`, which
    `cmd/dispatch-seed`, giving that first boot up to `LISTS_CORPUS_BOOT_SECONDS` (The ten-times
    corpus and the list seed, above); the report names the corpus and how long the first boot on
    it took;
-3. starts `loadgen roster-front -pad 22890` on the stack's Postgres port plus 2000, checks that it
+3. settles a plain comment, an anchored comment and a reply on the seeded database, each in a
+   transaction that it rolls back (`job/comment-settlement.sql`), and stops before the warm-up where
+   one of them reads more than 100 rows of `comments` or of `messages`, since the cost of writing a
+   comment must not grow with the corpus.
+   It counts the rows sequential scans return and the entries index scans return, because an
+   index-only scan can read a whole table and fetch none of its rows;
+4. starts `loadgen roster-front -pad 22890` on the stack's Postgres port plus 2000, checks that it
    answers 22,890 sessions, and points Dispatch's `ENVOY_URL` at it;
-4. runs `run-step.sh lists --probe` with the INFRA-7293 mix at 297.4 requests a second, 1,000
+5. runs `run-step.sh lists --probe` with the INFRA-7293 mix at 297.4 requests a second, 1,000
    registered sessions, writes at 20.6 a second (ten times production's ~177,700 a day), a
    5-minute warm-up and a 30-minute window.
    It uses the normal quiet-box gate (`LOADTEST_MAX_BUSY_BEFORE=0.10`, `LOADTEST_QUIET_WAIT=900`)
    unless the submitted run explicitly overrides those values.
-5. checks that the roster Dispatch stored during the window (`route_roster`) holds the front's
+6. checks that the roster Dispatch stored during the window (`route_roster`) holds the front's
    padded sessions, and runs `loadgen accesslog -judge` over the window with the step's `summary.json`.
    The access log's `bytes` are compressed for loadgen's gzip client, so they count no sessions.
 
-It copies `run.txt`, the setup and seed logs, `seed.meta.json`, the step's `TABLES.md`,
+It copies `run.txt`, the setup and seed logs, `seed.meta.json`, `comment-settlement.log` (the rows
+each of those three settlements read), the step's `TABLES.md`,
 `summary.json`, `meta.json`, `run.log`, `dispatch.log.gz` and the report `report.md` to
 `$LISTS_BUCKET/<run>/` (the build bucket's output prefix for this issue) as each is made, with the pod's own Google
 identity, and prints the report to its log. Beside them it copies what the step's commits waited on:
@@ -4286,7 +4294,8 @@ holds or waits for PostgreSQL's NOTIFY commit lock, with its wait event) and `pg
 Postgres log); the report sums them over the window. It reads each tool's success from the text the tool
 prints as well as its status, and exits 0 when every route met the limits, 3 when at least one
 did not (the base run's agents lists must: c-limits' negative control), and 4 when the harness
-failed, a step set aside among them, whose report still judges its access log for the record;
+failed, among them a settlement over its row budget and a step set aside, whose report still judges
+its access log for the record;
 the manifest ends the Job on 3 and 4 rather than running it again. A harness failure first
 copies every log so far, the step's own under the root's `runs` among them, to `$LISTS_BUCKET/<run>/logs.tgz`, and, when the run made a corpus dump it
 has not copied yet, that dump too, so a failure after the corpus seed (the first boot on it, say)
