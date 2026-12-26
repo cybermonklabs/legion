@@ -345,6 +345,18 @@ const (
 	PassStandsReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
 )
 
+// ReadsAsReadFailed reports whether the daemon reads a check unknown for reason as one unknown for PassStandsReasonReadFailed:
+// true for that reason and for every non-empty reason that no PassStandsReason constant names.
+func ReadsAsReadFailed(reason string) bool {
+	switch reason {
+	case "", PassStandsReasonFail, PassStandsReasonNoResult, PassStandsReasonPassAndFail, PassStandsReasonNotPlaced,
+		PassStandsReasonProgramNotNamed, PassStandsReasonNoDeploy, PassStandsReasonDeployNotMerged,
+		PassStandsReasonNoResultFromDeploy, PassStandsReasonNoPullRequestOnBranches:
+		return false
+	}
+	return true
+}
+
 const (
 	CheckBasisNamed       = "named"
 	CheckBasisPullRequest = "pull_request"

@@ -289,8 +289,9 @@ func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStateme
 }
 
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // each count is two reads of one plan that must agree to the buffer, with no allowance (countSpeedStatement), and a reset of the backend's catalog caches between them, which the package's parallel tests cause as they create and drop databases on the same Postgres server, charges a scan node with the catalog pages it reads again.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
-	t.Parallel()
 	corpus := seedListCorpus(t)
 	attachListCorpusComponents(t, corpus)
 	trace := &speedTrace{}
@@ -327,10 +328,10 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 				}
 				today := countSpeedStatement(t, connection.Conn(), shape.name+" under "+plan, listing.sql, listing.arguments, generic)
 				then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, main.sql, main.arguments, generic)
-				t.Logf("%s (%s) under %s answers main's bytes and reads %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
+				t.Logf("%s (%s) under %s answers main's bytes and its scans read %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
 					shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
 				if today.buffers > then.buffers {
-					t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
+					t.Errorf("%s (%s) under %s its scans read %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
 						shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
 				}
 				previous := countSpeedStatement(t, connection.Conn(), shape.name+" with per-row shared-resolution joins under "+plan, perRow.sql, perRow.arguments, generic)

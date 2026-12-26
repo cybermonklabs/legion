@@ -331,6 +331,10 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil {
 		return nil, err
 	}
+	delivered, err := deliveredCheckFailures(ctx, tx, settled)
+	if err != nil {
+		return nil, err
+	}
 	var listed string
 	var woke, asked []claim.Token
 	for _, role := range roles {
@@ -365,6 +369,9 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 			detail := settlementDetail(fact) + listed
 			if role == claim.RoleArchitect {
 				detail = acceptanceSettled(fact, pr.Number, issue.Key) + listed
+			}
+			if remaining := withoutDeliveredCheckFailures(settled, delivered[string(worker)]); len(remaining.Failing) != len(settled.Failing) {
+				detail = "CI settled at " + fact.HeadSHA + "; failures already reported are omitted" + checksListed(remaining, fact.StatusesUnread)
 			}
 			woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail, "")
 			if err != nil {

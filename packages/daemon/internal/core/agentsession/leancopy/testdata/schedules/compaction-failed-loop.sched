@@ -1,0 +1,15 @@
+# A failed compaction must not loop. Input 4 joins the model call of step 2, whose reply never
+# comes: the window is full, no method produces a checkpoint, and the turn ends context_overflow.
+# Its end lists inputs 1 and 4, so the turn_ended starts no turn, and the next compaction request
+# has a window that no longer holds them.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "c1" executor
+tool_planned 4 "c1"
+tool_started 5 "c1"
+input 6 wake
+tool_result 7 "c1" ok
+context_full "shake"
+compact_failed
+cancel_applied 8 1 context_overflow
+turn_ended 9 1 context_overflow

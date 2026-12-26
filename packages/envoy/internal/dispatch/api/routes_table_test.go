@@ -287,8 +287,15 @@ func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 }
 
 var bearerOwnCookieRefusals = map[string]apicode.Code{
-	"/access/person":             apicode.AccessAccountRequired,
-	"/projects/{key}/membership": apicode.AccessAccountRequired,
+	"/access/person":                                         apicode.AccessAccountRequired,
+	"/projects/{key}/membership":                             apicode.AccessAccountRequired,
+	"/issues/{key}/runs/{run}/launches/{number}":             apicode.RunReportForbidden,
+	"/issues/{key}/runs/{run}/launches/{number}/execution":   apicode.RunReportForbidden,
+	"/issues/{key}/runs/{run}/report":                        apicode.RunReportForbidden,
+	"/issues/{key}/runs/{run}/reports/{receipt}":             apicode.RunReportForbidden,
+	"/issues/{key}/runs/{run}/report-applications/{receipt}": apicode.RunReportForbidden,
+	"/issues/{key}/runs/{run}/report-returns/{receipt}":      apicode.RunReportForbidden,
+	"/issues/{key}/tasks/{task}/take":                        apicode.RunReportForbidden,
 }
 
 func refusedWithItsOwnCode(route apiRoute, response *httptest.ResponseRecorder) bool {
@@ -373,6 +380,9 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		if refused, why := authRefusal(response); refused {
 			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
 		}
+		if credential == "cookie" && refusedWithItsOwnCode(route, response) {
+			t.Fatalf("%s %s is %q but refuses a cookie caller: %d %s", route.Method, route.Pattern, route.Auth, response.Code, response.Body.String())
+		}
 	}
 	expectRefused := func(t *testing.T, route apiRoute, credential string) {
 		t.Helper()
@@ -427,6 +437,13 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 						t.Errorf("token answered %d %s, want 403 BROWSER_SIGN_IN_REQUIRED", response.Code, response.Body)
 					}
 				}
+			case authSignIn:
+				expectRefused(t, route, "anonymous")
+				expectAdmitted(t, route, "cookie")
+				expectScopeRefusal(t, route, "bearer")
+				expectScopeRefusal(t, route, personOnly)
+				expectScopeRefusal(t, route, personal)
+				expectScopeRefusal(t, route, withP0)
 			default:
 				t.Fatalf("route %s %s has auth %q", route.Method, route.Pattern, route.Auth)
 			}

@@ -15,7 +15,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const ASK_SOURCE = { id: "ask-1", issue: "CORE-1", kind: "ask" } as const;
+const ASK_SOURCE = { document: undefined, id: "ask-1", issue: "CORE-1", kind: "ask" } as const;
 
 function commentEvent(type: "comment.reopened" | "comment.edited"): DispatchEvent {
   return {
@@ -341,7 +341,7 @@ test("eventDescription reads a deleted post's events as who deleted it, with no 
   expect(eventDescription(post("message.created", {}))).toEqual([
     {
       prose: "Ship it on Friday.",
-      source: { id: "post-1", issue: "CORE-1", kind: "message" },
+      source: { document: undefined, id: "post-1", issue: "CORE-1", kind: "message" },
       taskComments: WHOLE_TEXT,
       tree: undefined,
     },

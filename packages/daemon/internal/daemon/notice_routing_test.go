@@ -158,7 +158,7 @@ func createArchitectClaim(t *testing.T, sup *supervisor, issue string, state sup
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect,
 		State: state, SuspendedBy: source,
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatalf("create the architect claim of %s in %s, suspended by %q: %v", issue, state, source, err)
 	}
 	return token

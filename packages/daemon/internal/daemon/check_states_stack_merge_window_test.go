@@ -24,6 +24,7 @@ import (
 )
 
 const statesMergeWindowStack = "merge-window"
+const statesWindowCIJob = "ci"
 
 const (
 	mergeWindowCheck    = "merge-window"
@@ -42,6 +43,8 @@ func startStatesMergeWindow(r *statesProof) {
 	legion.github = newMergeWindowGitHub(r.t, legion.repo, legion.base)
 	infra.github = newMergeWindowGitHub(r.t, infra.repo, infra.base)
 	infra.github.repoID = 2
+	legion.github.requiredCheck = statesWindowCIJob
+	infra.github.requiredCheck = statesWindowCIJob
 	legion.github.others = []*mergeWindowGitHub{infra.github}
 	r.github.window = legion.github
 	worker := legion.startWorker()
@@ -185,11 +188,14 @@ type mergeWindowGitHub struct {
 	runs     []mergeWindowCheckRun
 	nextRun  int64
 	unserved []string
+
+	requiredCheck string
 }
 
 func newMergeWindowGitHub(t *testing.T, repo, base string) *mergeWindowGitHub {
 	t.Helper()
-	g := &mergeWindowGitHub{t: t, repo: repo, repoID: 1, base: base, pulls: map[int]mergeWindowPull{}, nextRun: 1000}
+	g := &mergeWindowGitHub{t: t, repo: repo, repoID: 1, base: base, requiredCheck: mergeWindowRequired,
+		pulls: map[int]mergeWindowPull{}, nextRun: 1000}
 	t.Cleanup(func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -275,7 +281,7 @@ func (g *mergeWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == repo+"/rules/branches/main":
 		g.encode(w, http.StatusOK, []any{map[string]any{"type": "required_status_checks",
 			"parameters": map[string]any{"required_status_checks": []any{
-				map[string]any{"context": mergeWindowRequired}, map[string]any{"context": mergeWindowCheck},
+				map[string]any{"context": g.requiredCheck}, map[string]any{"context": mergeWindowCheck},
 			}}}})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, repo+"/commits/") && strings.HasSuffix(path, "/check-runs"):
 		head := strings.TrimSuffix(strings.TrimPrefix(path, repo+"/commits/"), "/check-runs")

@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func agentWakeKeyOf(sessionID, dedupeKey string) string {
-	return "legion.wake.agent." + sessionID + "." + dedupeKey
+func agentWakeKeyOf(sessionID string, key bus.MsgKey) string {
+	return "legion.wake.agent." + sessionID + "." + key.String()
 }
 
 func underNewIdempotencyKey(target string, fields map[string]any) (map[string]any, string) {
@@ -131,7 +131,7 @@ func TestAnAgentWakeIsKeyedOnTheMessagesDedupeKey(t *testing.T) {
 		t.Fatalf("the stream holds event %s under dedupe key %q on %s's subject, want the sent event %s under %q",
 			item.EventID, item.DedupeKey, target, sent.EventID, dedupeKey)
 	}
-	key := agentWakeKeyOf(target, dedupeKey)
+	key := agentWakeKeyOf(target, bus.MsgIDKey(item))
 	awaitNoWakeInFlight(t, rig.deps.wakes)
 
 	durable := durableTestHandler(t, *rig.deps.delivery)
@@ -160,7 +160,7 @@ func TestARepeatedSendToAStoppedSessionStoresOneWake(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			target := "ses_repeat_wake_target_" + id.New()
 			rig.recorded(t, target, nil)
-			first, repeat, dedupeKey := sendTwiceUnderOneKey(t, rig, tc.first, tc.repeat, target)
+			first, repeat, _ := sendTwiceUnderOneKey(t, rig, tc.first, tc.repeat, target)
 			_, item := storedCopyOn(t, rig.harness.client, target)
 			if item.EventID != first.EventID {
 				t.Fatalf("the stream holds event %s on %s's subject, want the first send's %s", item.EventID, target, first.EventID)
@@ -168,7 +168,7 @@ func TestARepeatedSendToAStoppedSessionStoresOneWake(t *testing.T) {
 			if tc.first != tc.repeat && repeat.EventID == first.EventID {
 				t.Fatalf("the other sender's repeat was answered the stored copy's event %s, want its own envelope", first.EventID)
 			}
-			key := agentWakeKeyOf(target, dedupeKey)
+			key := agentWakeKeyOf(target, bus.MsgIDKey(item))
 			if ids := heardWakeIDs(t, rig.wakes, wakeKindAgent, target, 2); ids[0] != key || ids[1] != key {
 				t.Errorf("the send's and the repeat's wake reports crossed the bus under msg ids %q, want both under %s (the repeat answered event %s)",
 					ids, key, repeat.EventID)
@@ -195,7 +195,7 @@ func TestARepeatedSendToAStoppedSessionStoresOneWake(t *testing.T) {
 		repeat.requireStatus(t, "the repeat whose stored copy cannot be read", http.StatusServiceUnavailable)
 		repeat.requireOutcome(t, "the repeat whose stored copy cannot be read", outcomeStoredCopyUnreadable)
 		awaitNoWakeInFlight(t, unread.deps.wakes)
-		key := agentWakeKeyOf(target, dedupeKey)
+		key := agentWakeKeyOf(target, bus.MsgIDKey(contracts.Envelope{DedupeKey: dedupeKey}))
 		if ids := heardWakeIDs(t, unread.wakes, wakeKindAgent, target, 2); ids[0] != key || ids[1] != key {
 			t.Errorf("the send's and the unread repeat's wake reports crossed the bus under msg ids %q, want both under %s", ids, key)
 		}
@@ -223,7 +223,7 @@ func TestASendAnsweredNotFoundAndDispatchsQueuedCopyStoreOneWake(t *testing.T) {
 				rig.agentOf(t, target, tc.project)
 			}
 			idempotencyKey := uuid.NewString()
-			key := agentWakeKeyOf(target, contracts.AgentSendDedupeKey(target, idempotencyKey))
+			key := agentWakeKeyOf(target, bus.MsgIDKey(contracts.Envelope{Source: "dispatch", DedupeKey: contracts.AgentSendDedupeKey(target, idempotencyKey)}))
 			requireOneWake := func(t *testing.T, when string) {
 				t.Helper()
 				copies := storedWakeCopies(t, rig.harness.client, wakeKindAgent, target)
@@ -279,7 +279,7 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 		missing.requireStatus(t, "the send to a session nobody knows", http.StatusNotFound)
 		missing.requireOutcome(t, "the send to a session nobody knows", outcomeNoLiveSession)
 		missing.requireNamed(t, "the send to a session nobody knows", sender)
-		requireOneKeyedWake(t, "the 404's wake", agentWakes(t, target), agentWakeKeyOf(target, dedupeKey))
+		requireOneKeyedWake(t, "the 404's wake", agentWakes(t, target), agentWakeKeyOf(target, bus.MsgIDKey(contracts.Envelope{DedupeKey: dedupeKey})))
 		rig.requireCount(t, sender, false)
 	})
 
@@ -292,7 +292,7 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 		refused.requireStatus(t, "the steer to a record that takes aside alone", http.StatusForbidden)
 		refused.requireOutcome(t, "the steer to a record that takes aside alone", outcomeCapabilityRefused)
 		refused.requireNamed(t, "the steer to a record that takes aside alone", sender)
-		requireOneKeyedWake(t, "the 403's wake", agentWakes(t, target), agentWakeKeyOf(target, dedupeKey))
+		requireOneKeyedWake(t, "the 403's wake", agentWakes(t, target), agentWakeKeyOf(target, bus.MsgIDKey(contracts.Envelope{DedupeKey: dedupeKey})))
 		if held := rig.storedOn(t, contracts.LegacyAgentSubject(target)); held != 0 {
 			t.Errorf("the refused send stored %d messages on %s's subject, want none", held, target)
 		}
@@ -308,7 +308,7 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 		stopped.requireStatus(t, "the connected_only send to a record", http.StatusConflict)
 		stopped.requireOutcome(t, "the connected_only send to a record", outcomeSessionStopped)
 		stopped.requireNamed(t, "the connected_only send to a record", sender)
-		requireOneKeyedWake(t, "the 409's wake", agentWakes(t, target), agentWakeKeyOf(target, dedupeKey))
+		requireOneKeyedWake(t, "the 409's wake", agentWakes(t, target), agentWakeKeyOf(target, bus.MsgIDKey(contracts.Envelope{DedupeKey: dedupeKey})))
 		if held := rig.storedOn(t, contracts.LegacyAgentSubject(target)); held != 0 {
 			t.Errorf("the refused send stored %d messages on %s's subject, want none", held, target)
 		}
@@ -334,7 +334,7 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 		refused.requireOutcome(t, "the send whose publish the grant refuses", outcomePublishDenied)
 		refused.requireNamed(t, "the send whose publish the grant refuses", sender)
 		awaitNoWakeInFlight(t, denied.deps.wakes)
-		requireOneKeyedWake(t, "the refused publish's wake", storedWakeCopies(t, client, wakeKindAgent, target), agentWakeKeyOf(target, dedupeKey))
+		requireOneKeyedWake(t, "the refused publish's wake", storedWakeCopies(t, client, wakeKindAgent, target), agentWakeKeyOf(target, bus.MsgIDKey(contracts.Envelope{DedupeKey: dedupeKey})))
 		if held := denied.storedOn(t, contracts.LegacyAgentSubject(target)); held != 0 {
 			t.Errorf("the refused send stored %d messages on %s's subject, want none", held, target)
 		}
@@ -354,7 +354,7 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 			t.Fatalf("the stream holds event %s under dedupe key %q on %s's subject, want the sent event %s under %q",
 				item.EventID, item.DedupeKey, target, sent.EventID, dedupeKey)
 		}
-		requireOneKeyedWake(t, "the stored send's wake", agentWakes(t, target), agentWakeKeyOf(target, dedupeKey))
+		requireOneKeyedWake(t, "the stored send's wake", agentWakes(t, target), agentWakeKeyOf(target, bus.MsgIDKey(item)))
 		rig.requireCount(t, sender, false)
 	})
 
@@ -365,7 +365,7 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 		first, repeat, dedupeKey := sendTwiceUnderOneKey(t, rig, sender, sender, target)
 		first.requireNamed(t, "the first send", sender)
 		repeat.requireUnnamed(t, "the repeated send")
-		requireOneKeyedWake(t, "the wakes of a send and its repeat", agentWakes(t, target), agentWakeKeyOf(target, dedupeKey))
+		requireOneKeyedWake(t, "the wakes of a send and its repeat", agentWakes(t, target), agentWakeKeyOf(target, bus.MsgIDKey(contracts.Envelope{DedupeKey: dedupeKey})))
 		rig.requireCount(t, sender, true)
 	})
 
@@ -379,7 +379,7 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 		if repeat.EventID == stored.EventID {
 			t.Fatalf("the other sender's repeat was answered the stored copy's event %s, want its own envelope", stored.EventID)
 		}
-		requireOneKeyedWake(t, "the wakes of a send and another sender's repeat", agentWakes(t, target), agentWakeKeyOf(target, dedupeKey))
+		requireOneKeyedWake(t, "the wakes of a send and another sender's repeat", agentWakes(t, target), agentWakeKeyOf(target, bus.MsgIDKey(contracts.Envelope{DedupeKey: dedupeKey})))
 		rig.requireCount(t, other, true)
 	})
 

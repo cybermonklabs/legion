@@ -1,13 +1,20 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func planEventsOf(t *testing.T, database *store.Store, issue string) []recordedEvent[model.PlanRecordedEventPayload] {
@@ -136,4 +143,131 @@ func TestAPlanWriteThatFillsItsAttestersAppendsItsEvent(t *testing.T) {
 		t.Fatalf("the attesters sent again left %d plan.recorded events, want two", len(after))
 	}
 	ownedByNoIssue(t, issue, planEventsOf(t, database, issue))
+}
+
+func writePlanSightControl(t *testing.T, rig *privateProjectRig, project, issue, version string, tasks []map[string]any) string {
+	t.Helper()
+	id := uuid.NewString()
+	token := "plan-event-daemon-" + project
+	rig.broker.Says(token, liveDaemonTokenOf(rig.caller.jkt, project))
+	path := "/api/" + version + "/issues/" + issue + "/plans/" + id
+	response := rig.send(t, token, http.MethodPut, path, map[string]any{
+		"generation": 1, "source": "default", "actor": daemonSessionOf(project), "tasks": tasks,
+	})
+	requireTaken(t, "record a plan through its own daemon", response, http.StatusOK)
+	if read := decodeBody[model.PlanRecord](t, response); read.ID != id || read.Issue != issue || len(read.Tasks) != len(tasks) {
+		t.Fatalf("plan write returned %+v, want plan %s of %s with %d tasks", read, id, issue, len(tasks))
+	}
+	return id
+}
+
+func TestPlanRecordEventsFollowTheirIssueVisibility(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), relay: true})
+	privateLegacy := rig.issue(t, privateTestProject, "Private legacy plan", nil)
+	privateTask := rig.issue(t, privateTestProject, "Private task plan", nil)
+	publicLegacy := rig.issue(t, brokerTestProject, "Public legacy plan", nil)
+	publicTask := rig.issue(t, brokerTestProject, "Public task plan", nil)
+	rig.makePrivate(t)
+	requireTaken(t, "full-member scoped token cannot read the private issue",
+		rig.send(t, scopedToken, http.MethodGet, "/api/v2/issues/"+privateTask, nil), http.StatusNotFound)
+	requireTaken(t, "the same person's token naming the private project can read the issue",
+		rig.send(t, namingToken, http.MethodGet, "/api/v2/issues/"+privateTask, nil), http.StatusOK)
+
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	dial := func(t *testing.T, token string) *socketClient {
+		t.Helper()
+		header := rig.caller.presenting(t, http.MethodGet, "/ws/live", token, nil).Header
+		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=plan-sight", header).
+			servedBy(rig.database).read()
+	}
+	inside, outside := dial(t, namingToken), dial(t, scopedToken)
+	insideAfter := subscribeEvents(t, inside, "events", nil)
+	outsideAfter := subscribeEvents(t, outside, "events", nil)
+	legacy := []map[string]any{{"id": "default", "steps": []string{"implementer"}}}
+	tasks := []map[string]any{{"id": "work", "role": "implementer"}}
+	privateLegacyPlan := writePlanSightControl(t, rig, privateTestProject, privateLegacy, "v1", legacy)
+	privateTaskPlan := writePlanSightControl(t, rig, privateTestProject, privateTask, "v2", tasks)
+	publicLegacyPlan := writePlanSightControl(t, rig, brokerTestProject, publicLegacy, "v1", legacy)
+	publicTaskPlan := writePlanSightControl(t, rig, brokerTestProject, publicTask, "v2", tasks)
+	const markerTitle = "End of the plan event visibility control"
+	marker := rig.issue(t, brokerTestProject, markerTitle, nil)
+	for _, issue := range []struct {
+		key   string
+		id    string
+		owned bool
+	}{
+		{privateLegacy, privateLegacyPlan, false}, {privateTask, privateTaskPlan, true},
+		{publicLegacy, publicLegacyPlan, false}, {publicTask, publicTaskPlan, true},
+	} {
+		rows := planEventsOf(t, rig.database, issue.key)
+		if len(rows) != 1 || rows[0].Record.ID != issue.id || (rows[0].IssueKey != nil) != issue.owned {
+			t.Fatalf("expected one plan.recorded for %s with issue-owned=%t, got %+v", issue.key, issue.owned, rows)
+		}
+	}
+
+	assert := func(t *testing.T, body string, approved bool) {
+		t.Helper()
+		for _, id := range []string{publicLegacyPlan, publicTaskPlan} {
+			if !strings.Contains(body, id) {
+				t.Errorf("public plan %s is missing for approved=%t", id, approved)
+			}
+		}
+		for _, private := range []struct{ form, issue, plan string }{
+			{"ownerless legacy", privateLegacy, privateLegacyPlan}, {"issue-owned task", privateTask, privateTaskPlan},
+		} {
+			if strings.Contains(body, private.plan) != approved || strings.Contains(body, private.issue) != approved {
+				t.Errorf("%s plan.recorded for %s exposes plan or issue to the wrong reader (approved=%t)", private.form, private.issue, approved)
+			}
+		}
+	}
+	readSocket := func(t *testing.T, client *socketClient, after int64) string {
+		t.Helper()
+		var plans strings.Builder
+		for range 64 {
+			frame, event := nextEvent(t, client, "events")
+			if event.ID <= after {
+				t.Fatalf("event position moved backward from %d to %d", after, event.ID)
+			}
+			after = event.ID
+			if event.IssueKey != nil && *event.IssueKey == marker && event.Type == "issue.created" {
+				return plans.String()
+			}
+			if event.Type == model.PlanRecordedEventType {
+				plans.Write(frame.Event)
+			}
+		}
+		t.Fatal("visible marker was not reached")
+		return ""
+	}
+	t.Run("live", func(t *testing.T) {
+		assert(t, readSocket(t, inside, insideAfter), true)
+		assert(t, readSocket(t, outside, outsideAfter), false)
+	})
+	t.Run("replay", func(t *testing.T) {
+		for _, reader := range []struct {
+			token string
+			after int64
+		}{{namingToken, insideAfter}, {scopedToken, outsideAfter}} {
+			client := dial(t, reader.token)
+			if start := subscribeEventsStart(t, client, "events", &reader.after); !start.ReplayComplete {
+				t.Fatalf("resume did not include the plan writes: %+v", start)
+			}
+			assert(t, readSocket(t, client, reader.after), reader.token == namingToken)
+		}
+	})
+	for _, base := range []string{"/api/v1/events/log", "/api/v2/events"} {
+		t.Run(base, func(t *testing.T) {
+			path := fmt.Sprintf("%s?after=%d", base, min(insideAfter, outsideAfter))
+			for _, token := range []string{namingToken, scopedToken} {
+				body := awaitHorizonRead(t, rig.database, path, func() string {
+					response := rig.send(t, token, http.MethodGet, path, nil)
+					requireTaken(t, path, response, http.StatusOK)
+					return response.Body.String()
+				}, func(body string) bool { return strings.Contains(body, markerTitle) }, func(body string) string { return body })
+				assert(t, body, token == namingToken)
+			}
+		})
+	}
 }

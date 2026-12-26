@@ -35,6 +35,7 @@ type rowDrive struct {
 	readOnlyRefused bool
 	volatile        []volatileMember
 	credential      *credentialAnswer
+	provenSession   bool
 	expiredLink     bool
 	stored          string
 	sendAfter       []string
@@ -77,6 +78,14 @@ var askRewriteDraftRead = statementOf(`\bfrom\s+ask_rewrites\s+r,\s*lateral\b`)
 
 var searchEngineReadingStatement = statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*r\.text\)\s+as\s+full,\s*r\.text\s+` +
 	`from\s+\(select\s+` + regexp.QuoteMeta(searchWebsearchText) + `\s+as\s+text\)\s+r\)`)
+
+const (
+	taskLaunchReadRow = "GET /api/v2/issues/{key}/runs/{run}/launches/{number}"
+	runReportReadRow  = "GET /api/v2/issues/{key}/runs/{run}/report"
+	receiptReadRow    = "GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}"
+)
+
+var taskSlotReadStatement = statementOf(`\bfrom\s+workflow_task_slots\s+s\s+where\s+s\.issue_key\s*=\s*\$1\b`)
 
 var readRowDrives = map[string]rowDrive{
 	"GET /api/v1":               {target: "/api/v1", fromMemory: "the route index is built in memory when the table is registered"},
@@ -187,8 +196,28 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v2/issues/{key}/map":        {target: "/api/v2/issues/$issue/map", statement: issueMapReadStatement},
 	"GET /api/v2/issues/{key}/tree": {target: "/api/v2/issues/$issue/tree",
 		statement: statementOf(`\bfrom\s+comments\s+c\s+where\s+c\.issue_key\s*=\s*\$1\s+and\s+c\.deleted_at\s+is\s+null`)},
+	"GET /api/v2/issues/{key}/workflow": {
+		target:    "/api/v2/issues/$workflowIssue/workflow",
+		statement: taskSlotReadStatement,
+	},
+	taskLaunchReadRow: {
+		target:        "/api/v2/issues/$workflowIssue/runs/$workflowRun/launches/1?task=" + readProbeTask,
+		statement:     taskSlotReadStatement,
+		alsoStatement: statementOf(`\bfrom\s+workflow_run_launches\s+where\s+issue_key\s*=\s*\$1\b`),
+		provenSession: true,
+	},
+	runReportReadRow: {
+		target:        "/api/v2/issues/$workflowIssue/runs/$workflowRun/report",
+		statement:     statementOf(`\bfrom\s+workflow_run_reports\s+r\b.*\br\.run_id\s*=\s*\$2\s+order\s+by\s+\(r\.state\s*=\s*'historical'\),\s*r\.seq\s+desc\s+limit\s+1\b`),
+		provenSession: true,
+	},
+	receiptReadRow: {
+		target:        "/api/v2/issues/$workflowIssue/runs/$workflowRun/reports/$workflowReceipt",
+		statement:     statementOf(`\bfrom\s+workflow_run_reports\s+r\b.*\br\.run_id\s*=\s*\$2\s+and\s+r\.id\s*=\s*\$3\b`),
+		provenSession: true,
+	},
 	"GET /api/v1/issues/{key}/summary":    {target: "/api/v1/issues/$issue/summary", statement: statementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`)},
-	"GET /api/v1/issues/{key}/events":     {target: "/api/v1/issues/$issue/events", statement: statementOf(`\bselect\s+last_seq,\s*created_at\s+from\s+issues\b`)},
+	"GET /api/v1/issues/{key}/events":     {target: "/api/v1/issues/$issue/events", statement: statementOf(`\bselect\s+i\.last_seq,\s*i\.created_at,.*\bfrom\s+issues\s+i\s+where\s+i\.key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/references": {target: "/api/v1/issues/$issue/references", statement: statementOf(regexp.QuoteMeta(refs.ClosureTag))},
 	"GET /api/v1/issues/{key}/collaborators": {target: "/api/v1/issues/$issue/collaborators",
 		statement: statementOf(`\bselect\s+assignee\s+from\s+issues\s+where\s+key\b`)},
@@ -300,7 +329,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/asks/{id}/rewrites/stream": {target: "/api/v1/asks/$ask/rewrites/stream", statement: askRewriteDraftRead},
 	"GET /api/v2/asks/{id}/rewrites/stream": {target: "/api/v2/asks/$ask/rewrites/stream", statement: askRewriteDraftRead},
 	"GET /api/v1/issues/{key}/comments":     {target: "/api/v1/issues/$issue/comments", statement: statementOf(`\bfrom\s+comment_watermarks\b`)},
-	"GET /api/v1/comments/{id}":             {target: "/api/v1/comments/$comment", statement: statementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\b`)},
+	"GET /api/v1/comments/{id}":             {target: "/api/v1/comments/$comment", statement: statementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\s*=\s*any\(\$1::uuid\[\]\)\s+and\s+\([^)]*\badded_at\s*<=\s*\$2\)\s+union\s+all\s+select\s+ids\.id::text\b`)},
 	"GET /api/v1/comments/{id}/blocks":      {target: "/api/v1/comments/$comment/blocks", statement: statementOf(`\bleft\s+join\s+comment_block_state\b`)},
 	"GET /api/v1/comments/{id}/followers": {target: "/api/v1/comments/$comment/followers",
 		statement: statementOf(`\bjoin\s+comment_thread_follows\s+f\s+on\s+f\.comment_id\s*=\s*r\.id\s+and\s+f\.follows\b`)},
@@ -393,8 +422,8 @@ var getWriteDrives = map[string]rowDrive{
 		stored:    "select count(*) from delivery_run_warnings where run_id = $pipelineRun",
 		sendAfter: []string{"GET /api/v1/delivery/timeline", "GET /api/v1/delivery/measures"},
 	},
-	"GET /api/v1/going/requests/{id}/stream": {
-		target: "/api/v1/going/requests/$going/stream",
+	"GET /api/v2/going-requests/{id}/stream": {
+		target: "/api/v2/going-requests/$going/stream",
 		stored: "select count(*) from going_events where request_id = '$going'::uuid",
 	},
 }
@@ -570,10 +599,11 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // token (read-person, P, session S) and the same answer with the project scope person and no
 // read; and P's personal token holding read and person, and P's holding person. In each pair the
 // read-only credential is sent first, so nothing its writer writes is what the read-only request
-// read. Before the personal pair, P's read-only token is left with no last use and P's writer with
-// one staged past the run (startPersonalPair, runLeft): the read-only request makes its last-use
-// write, under both answers, and the writer's request makes none however late in the run it
-// comes, so no row of the drive checks agentTokenUse's minute.
+// read. The exact launch and report routes use the machine-login pair alone, since personal
+// tokens prove no session. Before the personal pair, P's read-only token is left with no last
+// use and P's writer with one staged past the run (startPersonalPair, runLeft): the read-only
+// request makes its last-use write, under both answers, and the writer's request makes none
+// however late in the run it comes, so no row of the drive checks agentTokenUse's minute.
 //
 // A tracer on the whole pool the server and the broker-token verifier share records every
 // statement on any context (poolStatements), and each read-only request is sent in a window: it
@@ -746,6 +776,9 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 	}
 	for _, pair := range w.pairs() {
 		readOnly, writer := pair[0], pair[1]
+		if drive.provenSession && readOnly.personal {
+			continue
+		}
 		what := readOnly.who + " on " + target
 		w.tracer.settle(t, "before "+what)
 		if readOnly.personal {

@@ -407,6 +407,8 @@ func (b *Broker) Notify(e model.Event) bool {
 		return false
 	}
 	switch e.Type {
+	case model.ControllerFeedEventType:
+		return true
 	case "child.status", "child.added", "child.removed":
 		return true
 	}
