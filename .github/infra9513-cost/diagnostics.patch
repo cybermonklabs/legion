@@ -1,0 +1,244 @@
+--- a/packages/envoy/internal/catchup/contexts_live_test.go
++++ b/packages/envoy/internal/catchup/contexts_live_test.go
+@@ -11,12 +11,17 @@
+ 	"log/slog"
+ 	"net/http"
+ 	"net/http/httptest"
++	"os"
++	"path/filepath"
+ 	"reflect"
++	"runtime"
++	"runtime/pprof"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+ 	"sync/atomic"
++	"syscall"
+ 	"testing"
+ 	"time"
+ 
+@@ -2527,11 +2532,194 @@
+ // change ids.
+ func TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt(t *testing.T) {
+ 	const cycles = 1000
++	began := time.Now()
++	type readCost struct {
++		count, noMessage, otherErrors atomic.Uint64
++		nanos, noMessageNanos         atomic.Int64
++	}
++	var reads [4][3]readCost
++	var landingAttempts, completed, requests atomic.Uint64
++	var changeNanos, assertionNanos atomic.Int64
++	hooks := catchup.Hooks{
++		ClientDialed: func(client *bus.Client) {
++			client.AnswerStreamReadsForTest(func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
++				op := 0
++				if read.Subject == "" {
++					op = 2
++				} else if read.Seq != 0 {
++					op = 1
++				}
++				started := time.Now()
++				msg, err := leader()
++				elapsed := time.Since(started)
++				subject := read.Subject
++				if subject == "" {
++					subject = msg.Subject
++				}
++				family := 3
++				switch {
++				case read.Stream == bus.Stream && strings.HasPrefix(subject, native.ContextPrefix) && subject != native.ContextSyncSubject:
++					family = 0
++				case read.Stream == bus.Stream:
++					family = 1
++				case read.Stream == catchuptest.ContextRecordsStream:
++					family = 2
++				}
++				cost := &reads[family][op]
++				cost.nanos.Add(int64(elapsed))
++				if errors.Is(err, bus.ErrNoMessage) {
++					cost.noMessage.Add(1)
++					cost.noMessageNanos.Add(int64(elapsed))
++				} else if err != nil {
++					cost.otherErrors.Add(1)
++				}
++				cost.count.Add(1)
++				return msg, err
++			})
++		},
++		LandingReading: func(_ context.Context, _ string, _ uint64) {
++			landingAttempts.Add(1)
++		},
++	}
+ 	r := newRig(t, rigConfig{storeRoom: 56 << 20})
+-	r.start("a", 0, replicaConfig{})
++	a := r.start("a", 0, replicaConfig{hooks: hooks})
+ 	c := r.contextOf(1, rigSession, 0)
+ 	c.registered(alphaTopic)
+ 	key := catchuptest.HeadKey(t, c.sid, c.ctx)
++	outputs := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
++	var output, profile *os.File
++	if outputs != "" {
++		var err error
++		output, err = os.OpenFile(filepath.Join(outputs, "workload-cost-head.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
++		if err != nil {
++			t.Logf("HEAD_COST_OUTPUT_ERROR %v", err)
++		}
++	} else {
++		t.Log("HEAD_COST_OUTPUT_ERROR TEST_UNDECLARED_OUTPUTS_DIR is unset; aggregates are log-only and CPU profiling is unavailable")
++	}
++	limit := 50 * time.Second
++	if deadline, ok := t.Deadline(); ok {
++		limit = min(limit, max(time.Duration(0), time.Until(deadline)-2*time.Second))
++	}
++	window := min(10*time.Second, max(time.Duration(0), limit-time.Second))
++	var profileTimer *time.Timer
++	var profileDone <-chan time.Time
++	var profileStarted, profileStopped time.Duration
++	profileState := "unavailable"
++	if outputs != "" && window > 0 {
++		var err error
++		profile, err = os.OpenFile(filepath.Join(outputs, "workload-cost-head.cpu.pprof"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
++		if err == nil {
++			err = pprof.StartCPUProfile(profile)
++			if err != nil {
++				if closeErr := profile.Close(); closeErr != nil {
++					t.Logf("HEAD_COST_PROFILE_CLOSE_ERROR %v", closeErr)
++				}
++				profile = nil
++			}
++		}
++		if err != nil {
++			t.Logf("HEAD_COST_PROFILE_ERROR %v", err)
++		} else {
++			profileState = "active"
++			profileStarted = time.Since(began)
++			profileTimer = time.NewTimer(window)
++			profileDone = profileTimer.C
++		}
++	}
++	stopProfile := func() {
++		if profile == nil {
++			return
++		}
++		profileTimer.Stop()
++		profileDone = nil
++		pprof.StopCPUProfile()
++		profileState = "stopped"
++		if err := profile.Close(); err != nil {
++			profileState = "close_error"
++			t.Logf("HEAD_COST_PROFILE_CLOSE_ERROR %v", err)
++		}
++		profile = nil
++		profileStopped = time.Since(began)
++	}
++	emit := func(phase string) {
++		families := [4]string{"ENVOY_NOTIFICATIONS/head", "ENVOY_NOTIFICATIONS/other", "context_records", "other"}
++		operations := [3]string{"last", "next", "by_sequence"}
++		rows := make([]map[string]any, 0, len(families)*len(operations))
++		for family, name := range families {
++			for op, operation := range operations {
++				cost := &reads[family][op]
++				rows = append(rows, map[string]any{"family": name, "operation": operation, "completed_gets": cost.count.Load(), "elapsed_seconds_sum": time.Duration(cost.nanos.Load()).Seconds(), "no_message": cost.noMessage.Load(), "no_message_elapsed_seconds_sum": time.Duration(cost.noMessageNanos.Load()).Seconds(), "other_errors": cost.otherErrors.Load()})
++			}
++		}
++		samples := servedSamples(t, a.service)
++		landing := make(map[string]string, 6)
++		for _, path := range [4]string{"step2", "tail_check", "retirement", "collector"} {
++			name := catchup.LandingWaitsSeries + `{path="` + path + `"}`
++			landing[name] = samples[name]
++		}
++		for _, suffix := range [2]string{"_count", "_sum"} {
++			name := catchup.LandingSecondsSeries + suffix
++			landing[name] = samples[name]
++		}
++		record := map[string]any{"phase": phase, "wall_seconds": time.Since(began).Seconds(), "completed_changes": completed.Load(), "complete_cycles": completed.Load() / 2, "change_request_attempts": requests.Load(), "change_request_wall_seconds_sum": time.Duration(changeNanos.Load()).Seconds(), "assertion_wall_seconds_sum": time.Duration(assertionNanos.Load()).Seconds(), "landing_read_attempts": landingAttempts.Load(), "landing_metrics": landing, "reads": rows, "elapsed_semantics": "cumulative concurrent non-additive leader-closure sums; live atomic snapshots are not transactional; includes replica startup and initial registration; excludes operator assertion reads", "profile_state": profileState, "profile_window_seconds": window.Seconds(), "profile_started_wall_seconds": profileStarted.Seconds(), "profile_stopped_wall_seconds": profileStopped.Seconds(), "goroutines": runtime.NumGoroutine(), "gomaxprocs": runtime.GOMAXPROCS(0)}
++		var usage syscall.Rusage
++		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err == nil {
++			record["process_user_cpu_seconds"] = time.Duration(usage.Utime.Nano()).Seconds()
++			record["process_system_cpu_seconds"] = time.Duration(usage.Stime.Nano()).Seconds()
++			record["process_involuntary_context_switches"] = usage.Nivcsw
++		} else {
++			record["process_cpu_error"] = err.Error()
++		}
++		line, err := json.Marshal(record)
++		if err != nil {
++			t.Logf("HEAD_COST_ENCODE_ERROR %v", err)
++			return
++		}
++		t.Logf("HEAD_COST %s", line)
++		if output != nil {
++			if _, err := output.Write(append(line, '\n')); err != nil {
++				t.Logf("HEAD_COST_OUTPUT_ERROR %v", err)
++			}
++		}
++	}
++	emit("ready")
++	stop, stopped := make(chan struct{}), make(chan struct{})
++	go func() {
++		defer close(stopped)
++		ticker := time.NewTicker(5 * time.Second)
++		defer ticker.Stop()
++		end := time.NewTimer(limit)
++		defer end.Stop()
++		defer func() {
++			if output != nil {
++				if err := output.Close(); err != nil {
++					t.Logf("HEAD_COST_OUTPUT_CLOSE_ERROR %v", err)
++				}
++			}
++		}()
++		for {
++			select {
++			case <-ticker.C:
++				emit("interval")
++			case <-profileDone:
++				stopProfile()
++				emit("profile_stopped")
++			case <-end.C:
++				ticker.Stop()
++				stopProfile()
++				emit("before_alarm")
++			case <-stop:
++				stopProfile()
++				emit("cleanup")
++				return
++			}
++		}
++	}()
++	t.Cleanup(func() {
++		close(stop)
++		<-stopped
++	})
+ 	// committedHead sends a change through send under one change id, again while it is refused
+ 	// unavailable, and fails t unless the head key then holds, as stored, a head within
+ 	// CatchupContextHeadMaxBytes whose change touches touched alone, and the change was stored; it
+@@ -2540,13 +2728,18 @@
+ 	committedHead := func(what string, touched listenerwire.CatchupHeadTouch, send func(change string) (*native.ContextCommitAnswer, *native.ContextRefusal)) listenerwire.CatchupContextHead {
+ 		t.Helper()
+ 		change := newChangeID()
++		started := time.Now()
++		requests.Add(1)
+ 		result, refusal := send(change)
+ 		for range unavailableRetries {
+ 			if refusal == nil || refusal.Refused != native.ContextRefusalUnavailable {
+ 				break
+ 			}
++			requests.Add(1)
+ 			result, refusal = send(change)
+ 		}
++		changeNanos.Add(int64(time.Since(started)))
++		started = time.Now()
+ 		msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, key)
+ 		if err != nil {
+ 			t.Fatalf("read the head key after %s: %v", what, err)
+@@ -2562,6 +2755,8 @@
+ 		if want := []listenerwire.CatchupHeadTouch{touched}; !slices.Equal(head.Change.Topics, want) {
+ 			t.Fatalf("after %s the head touches %+v, want %+v", what, head.Change.Topics, want)
+ 		}
++		assertionNanos.Add(int64(time.Since(started)))
++		completed.Add(1)
+ 		return head
+ 	}
+ 	digest, err := native.TopicDigest(betaTopic)

@@ -1,0 +1,97 @@
+name: context workload cost probe
+
+on:
+  push:
+    branches: ['scratch/INFRA-9513-cost']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: context-workload-cost-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  schedule:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 150
+    steps:
+      - name: Free runner build space
+        run: |
+          df -h /
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          sparse-checkout: .github/infra9513-cost
+          persist-credentials: false
+      - name: Preserve exact measurement inputs
+        run: |
+          set -euo pipefail
+          cp -a .github/infra9513-cost "$RUNNER_TEMP/infra9513-cost"
+          input="$RUNNER_TEMP/infra9513-cost"
+          (cd "$input" && sha256sum --check SHA256SUMS)
+          head=$(tr -d '[:space:]' < "$input/head")
+          [[ "$head" =~ ^[a-f0-9]{40}$ ]]
+          printf 'TESTED_SHA=%s\n' "$head" >> "$GITHUB_ENV"
+          printf 'DRIVER_SHA=%s\n' "$GITHUB_SHA" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Apply frozen source and diagnostic inputs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          input="$RUNNER_TEMP/infra9513-cost"
+          git apply --check "$input/repair.patch"
+          git apply "$input/repair.patch"
+          bash "$input/prepare.sh" "$PWD" "$input"
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - uses: ./.github/actions/setup-bun
+      - name: Install frozen workspace dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Start isolated test Docker
+        id: docker
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          test -n "$settings"
+          net=$(printf '%s\n' "$settings" | sed -n 's/^LEGION_TEST_NET_CGROUP=//p')
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?missing test cgroup}" >> "$HOME/.bazelrc"
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+      - name: Run confirmation wrappers and one serial cost probe
+        timeout-minutes: 110
+        run: |
+          set -euo pipefail
+          input="$RUNNER_TEMP/infra9513-cost"
+          bash "$input/run.sh" "$PWD" "$RUNNER_TEMP/infra9513-results"
+      - name: Stop isolated test Docker
+        if: always() && (steps.docker.outcome == 'success' || steps.docker.outcome == 'failure')
+        run: bash bazel/tools/test-docker.sh stop
+      - name: Preserve input identities
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/infra9513-results"
+          cp -a "$RUNNER_TEMP/infra9513-cost" "$RUNNER_TEMP/infra9513-results/inputs"
+          printf '%s\n' "tested=$TESTED_SHA" "driver=$DRIVER_SHA" > "$RUNNER_TEMP/infra9513-results/identity.txt"
+          df -h / > "$RUNNER_TEMP/infra9513-results/disk.txt"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: context-workload-cost
+          path: ${{ runner.temp }}/infra9513-results/
+          retention-days: 14
+          if-no-files-found: error

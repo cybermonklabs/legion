@@ -1,0 +1,42 @@
+{
+  "372": {
+    "declared": [
+      "TestTheStoreNamesTheNewestCopyReadLPlusMBefore",
+      "TestEveryKeyReaderChecksTheIndexOnAMissPart2Of7"
+    ],
+    "selected": [
+      "TestTheStoreNamesTheNewestCopyReadLPlusMBefore",
+      "TestEveryKeyReaderChecksTheIndexOnAMissPart2Of7"
+    ]
+  },
+  "381": {
+    "declared": [
+      "TestAnUnansweredConfirmationIsStoredAgainOnlyWhereTheNewestRecordIsBelowIt",
+      "TestAReplayWhoseIdentityChangesDuringItStartsAgain"
+    ],
+    "selected": [
+      "TestAnUnansweredConfirmationIsStoredAgainOnlyWhereTheNewestRecordIsBelowIt",
+      "TestAReplayWhoseIdentityChangesDuringItStartsAgain"
+    ]
+  },
+  "382": {
+    "declared": [
+      "TestAnUnansweredConfirmationAfterAWriterHoldNamesOnlyTheNewerCopy",
+      "TestAnInheritedReadWhoseIdentityRecaptureFailsIsUnavailable"
+    ],
+    "selected": [
+      "TestAnUnansweredConfirmationAfterAWriterHoldNamesOnlyTheNewerCopy",
+      "TestAnInheritedReadWhoseIdentityRecaptureFailsIsUnavailable"
+    ]
+  },
+  "440": {
+    "declared": [
+      "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt",
+      "TestATailCheckReportsTheSessionLatchAfterTheActivatingDescriptorWasReplaced"
+    ],
+    "selected": [
+      "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt",
+      "TestATailCheckReportsTheSessionLatchAfterTheActivatingDescriptorWasReplaced"
+    ]
+  }
+}
