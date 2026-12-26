@@ -19,8 +19,7 @@ import (
 )
 
 type executionFact struct {
-	Root      string
-	Functions []executionFunction
+	Entry string
 }
 
 type executionFunction struct {
@@ -54,18 +53,21 @@ type executionBlock struct {
 }
 
 type executionInstruction struct {
-	Value  int
-	Op     string
-	Kind   string
-	Args   []int
-	Text   string
-	Number int64
-	Index  int
-	Length int
-	Known  bool
-	Types  []string
-	Source register.Source
-	Call   *executionCall
+	Value    int
+	Op       string
+	Kind     string
+	Bits     int
+	Unsigned bool
+	Repeated bool
+	Args     []int
+	Text     string
+	Number   int64
+	Index    int
+	Length   int
+	Known    bool
+	Types    []string
+	Source   register.Source
+	Call     *executionCall
 }
 
 type executionCall struct {
@@ -76,24 +78,28 @@ type executionCall struct {
 	Results         []string
 	Builtin         string
 	Request         bool
+	Repeated        bool
 	Raw             bool
 	Helper          bool
 	Implementations []register.Source
 }
 
 type ssaExecution struct {
-	finder    *finder
-	functions map[string]*executionFunction
-	objects   map[*types.Func]string
-	lowered   map[*ssa.Function]string
-	names     map[ast.Node]string
-	positions map[register.Source]token.Pos
-	requests  map[token.Pos]bool
-	locations map[token.Pos][]register.Location
-	calls     []register.Call
-	contexts  map[string]*executionContext
-	order     []*executionContext
-	roots     []*executionContext
+	finder        *finder
+	functions     map[string]*executionFunction
+	objects       map[*types.Func]string
+	lowered       map[*ssa.Function]string
+	names         map[ast.Node]string
+	positions     map[register.Source]token.Pos
+	requests      map[token.Pos]bool
+	locations     map[token.Pos][]register.Location
+	contributions map[register.Source][]register.Location
+	calls         []register.Call
+	writers       map[string]map[string]bool
+	effectVersion int
+	contexts      map[string]*executionContext
+	order         []*executionContext
+	roots         []*executionContext
 }
 
 func (f *finder) executionFor(files []*ast.File) *ssaExecution {
@@ -232,7 +238,14 @@ func (e *ssaExecution) functionSource(fn *ssa.Function) register.Source {
 			return register.Source{Package: object.Pkg().Path(), Function: callableName(object)}
 		}
 	}
-	return e.source(fn.Pos(), "init")
+	source := e.source(fn.Pos(), fn.Name())
+	if source.Package == "" {
+		source.Package, source.Function = e.finder.pass.Pkg.Path(), fn.Name()
+		if fn.Pkg != nil && fn.Pkg.Pkg != nil {
+			source.Package = fn.Pkg.Pkg.Path()
+		}
+	}
+	return source
 }
 
 func executionKind(t types.Type) string {
@@ -270,6 +283,18 @@ func executionKind(t types.Type) string {
 		}
 	}
 	return "other"
+}
+
+func (e *ssaExecution) integerType(t types.Type) (int, bool) {
+	basic, ok := commonUnderlying(t).(*types.Basic)
+	if !ok || basic.Info()&types.IsInteger == 0 || basic.Info()&types.IsUntyped != 0 {
+		return 0, false
+	}
+	size := e.finder.pass.TypesSizes.Sizeof(t)
+	if size <= 0 || size > 8 {
+		return 0, false
+	}
+	return int(size * 8), basic.Info()&types.IsUnsigned != 0
 }
 
 func executionRelevantType(t types.Type, seen map[types.Type]bool) bool {
@@ -331,6 +356,14 @@ func (e *ssaExecution) retainedFunctions(program *ssa.Program) map[*ssa.Function
 							if target, ok := (*operand).(*ssa.Function); ok {
 								if origin := target.Origin(); origin != nil {
 									target = origin
+								}
+								if object, ok := target.Object().(*types.Func); ok && object.Pkg() != nil && object.Pkg() != e.finder.pass.Pkg && report.InModule(object.Pkg().Path()) {
+									var fact funcFact
+									if e.finder.pass.ImportObjectFact(object.Origin(), &fact) && fact.Execution != nil {
+										if definition := e.finder.executionImports[fact.Execution.Entry]; definition != nil && definition.Relevant {
+											retained[target] = true
+										}
+									}
 								}
 								dependencies[function] = append(dependencies[function], target)
 							}
@@ -453,7 +486,13 @@ func (e *ssaExecution) liveInstructions(fn *ssa.Function) map[ssa.Instruction]bo
 			case *ssa.Call, *ssa.Go, *ssa.Defer, *ssa.RunDefers, *ssa.Return, *ssa.Panic, *ssa.If, *ssa.Jump, *ssa.MapUpdate, *ssa.Send, *ssa.Select:
 				keep(instruction)
 			case *ssa.UnOp:
-				if instruction.Op == token.ARROW {
+				if instruction.Op == token.ARROW || instruction.Op == token.MUL {
+					keep(instruction)
+				}
+			case *ssa.Index, *ssa.IndexAddr, *ssa.Slice, *ssa.TypeAssert:
+				keep(instruction)
+			case *ssa.BinOp:
+				if instruction.Op == token.QUO || instruction.Op == token.REM {
 					keep(instruction)
 				}
 			default:
@@ -490,6 +529,9 @@ func (e *ssaExecution) lowerFunction(fn *ssa.Function) string {
 	if _, exists := e.functions[id]; exists {
 		return id
 	}
+	if !transparent && fn.Object() == nil && fn.Pkg != nil && fn.Pkg.Pkg != nil && fn.Pkg.Pkg != e.finder.pass.Pkg && report.InModule(fn.Pkg.Pkg.Path()) && e.finder.importExecution(e, id) {
+		return id
+	}
 	if object, ok := fn.Object().(*types.Func); ok && !transparent {
 		object = object.Origin()
 		if method, native := e.finder.methods[object.FullName()]; native {
@@ -498,15 +540,9 @@ func (e *ssaExecution) lowerFunction(fn *ssa.Function) string {
 		}
 		if fn.Blocks == nil && object.Pkg() != nil && report.InModule(object.Pkg().Path()) {
 			var fact funcFact
-			if e.finder.pass.ImportObjectFact(object, &fact) && fact.Execution != nil {
-				for _, function := range fact.Execution.Functions {
-					if _, exists := e.functions[function.ID]; !exists {
-						item := function
-						e.functions[item.ID] = &item
-					}
-				}
-				e.lowered[fn] = fact.Execution.Root
-				return fact.Execution.Root
+			if e.finder.pass.ImportObjectFact(object, &fact) && fact.Execution != nil && e.finder.importExecution(e, fact.Execution.Entry) {
+				e.lowered[fn] = fact.Execution.Entry
+				return fact.Execution.Entry
 			}
 		}
 	}
@@ -532,6 +568,7 @@ func (e *ssaExecution) lowerFunction(fn *ssa.Function) string {
 		next++
 		ids[v] = id
 		definition := executionInstruction{Value: id, Kind: executionKind(v.Type())}
+		definition.Bits, definition.Unsigned = e.integerType(v.Type())
 		switch v := v.(type) {
 		case *ssa.Const:
 			definition.Op = "constant"
@@ -581,6 +618,14 @@ func (e *ssaExecution) lowerFunction(fn *ssa.Function) string {
 	}
 	live := e.liveInstructions(fn)
 	for _, block := range fn.Blocks {
+		repeated := false
+		for _, candidate := range fn.Blocks {
+			for _, successor := range candidate.Succs {
+				if successor.Index <= candidate.Index && block.Index >= successor.Index && block.Index <= candidate.Index {
+					repeated = true
+				}
+			}
+		}
 		out := executionBlock{}
 		for _, p := range block.Preds {
 			out.Predecessors = append(out.Predecessors, p.Index)
@@ -592,10 +637,11 @@ func (e *ssaExecution) lowerFunction(fn *ssa.Function) string {
 			if !live[instruction] {
 				continue
 			}
-			op := executionInstruction{Source: e.source(instruction.Pos(), source.Function)}
+			op := executionInstruction{Source: e.source(instruction.Pos(), source.Function), Repeated: repeated}
 			if v, ok := instruction.(ssa.Value); ok {
 				op.Value = value(v)
 				op.Kind = executionKind(v.Type())
+				op.Bits, op.Unsigned = e.integerType(v.Type())
 			}
 			operands := func(values ...ssa.Value) {
 				for _, v := range values {
@@ -604,10 +650,11 @@ func (e *ssaExecution) lowerFunction(fn *ssa.Function) string {
 			}
 			lowerCall := func(call *ssa.CallCommon) {
 				op.Call = &executionCall{Value: value(call.Value), Origin: e.source(call.Pos(), source.Function), Request: e.requests[call.Pos()]}
+				op.Call.Repeated = repeated
 				function.Relevant = function.Relevant || op.Call.Request
 				at := op.Call.Origin
 				if at.Origin.Line > 0 {
-					op.Call.At = register.Invocation{Package: at.Package, Function: at.Function, Path: at.Origin.Path, Line: at.Origin.Line, EndLine: at.Origin.Line}
+					op.Call.At = register.Invocation{Package: at.Package, Function: at.Function, Path: at.Origin.Path, Line: at.Origin.Line, Column: at.Origin.Column, EndLine: at.Origin.Line}
 				}
 				for _, arg := range call.Args {
 					op.Call.Arguments = append(op.Call.Arguments, value(arg))
@@ -743,10 +790,10 @@ func (e *ssaExecution) lowerFunction(fn *ssa.Function) string {
 				op.Op = "copy"
 				operands(instruction.X)
 			case *ssa.Convert:
-				op.Op = "copy"
+				op.Op = "convert"
 				operands(instruction.X)
 			case *ssa.MultiConvert:
-				op.Op = "copy"
+				op.Op = "convert"
 				operands(instruction.X)
 			case *ssa.ChangeInterface:
 				op.Op = "copy"
@@ -864,10 +911,14 @@ func (e *ssaExecution) lowerFunction(fn *ssa.Function) string {
 
 func executionPureInstruction(op executionInstruction) bool {
 	switch op.Op {
-	case "alloc", "closure", "copy", "interface", "assert", "fieldaddr", "indexaddr", "field", "index", "extract", "binary", "slice", "makeslice", "makemap", "makechan", "phi", "debug":
+	case "alloc", "closure", "copy", "convert", "interface", "field", "extract", "makemap", "makechan", "phi", "debug":
 		return true
+	case "binary":
+		return op.Text != "/" && op.Text != "%"
+	case "assert":
+		return op.Index == 1
 	case "unary":
-		return op.Text != "<-"
+		return op.Text != "<-" && op.Text != "*"
 	}
 	return false
 }
@@ -1039,7 +1090,7 @@ func (e *ssaExecution) reduce() {
 		for i := range function.Blocks {
 			for j := range function.Blocks[i].Instructions {
 				op := &function.Blocks[i].Instructions[j]
-				if op.Kind != "bool" && op.Op != "origin" && op.Op != "return" && !(op.Op == "closure" && op.Known) {
+				if op.Kind != "bool" && op.Op != "origin" && op.Op != "return" && op.Op != "store" && !(op.Op == "closure" && op.Known) {
 					op.Source = register.Source{}
 				}
 			}
@@ -1085,38 +1136,10 @@ func (e *ssaExecution) reduce() {
 }
 
 func (e *ssaExecution) fact(id string) *executionFact {
-	seen := map[string]bool{}
-	var visit func(string)
-	visit = func(id string) {
-		if seen[id] {
-			return
-		}
-		seen[id] = true
-		function := e.functions[id]
-		if function == nil {
-			return
-		}
-		for _, definition := range function.Definitions {
-			if definition.Op == "function" {
-				visit(definition.Text)
-			}
-		}
-		for _, block := range function.Blocks {
-			for _, instruction := range block.Instructions {
-				if instruction.Op == "closure" {
-					visit(instruction.Text)
-				}
-			}
-		}
+	if e.functions[id] == nil {
+		return nil
 	}
-	visit(id)
-	out := &executionFact{Root: id}
-	for _, id := range slices.Sorted(maps.Keys(seen)) {
-		if function := e.functions[id]; function != nil {
-			out.Functions = append(out.Functions, *function)
-		}
-	}
-	return out
+	return &executionFact{Entry: id}
 }
 
 func (f *finder) runtimeLocations(files []*ast.File) map[token.Pos][]register.Location {

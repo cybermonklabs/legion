@@ -51,10 +51,16 @@ func TestRecordedRequestsKeepExecutionBoundaries(t *testing.T) {
 			site(root, "Interface", root+".interfaceWithin", "S", 0, register.VerbInfo),
 			site(root, "Asserted", root+".assertedWithin", "S", 0, register.VerbInfo),
 			site(root, "MultiOperation", root+".multiOperation", "S", 0, register.VerbDelete, register.VerbInfo),
+			site(root, "SiblingOperations", root+".multiOperation", "S", 0, register.VerbDelete, register.VerbInfo),
+			site(root, "SiblingOperations", root+".multiOperation", "S", 1, register.VerbDelete, register.VerbInfo),
+			site(root, "NativeInterface", root+".nativeWithin", "S", 0, register.VerbInfo),
+			site(root, "RawUnhooked", "(*github.com/nats-io/nats.go.Conn).RequestWithContext", "S", 0, register.VerbInfo),
+			site(root, "RawCallback", root+".rawMessage", "S", 0, register.VerbInfo),
 		},
 		Helpers: []register.Helper{
 			{Call: root + ".transparentLeaf", Param: 1, Names: register.FormStream, Verbs: []register.Verb{register.VerbInfo}},
 			{Call: "(" + root + ".streamLookup).StreamInfo", Param: 0, Names: register.FormStream, Verbs: []register.Verb{register.VerbInfo}},
+			{Call: "(" + root + ".nativeLookup).StreamInfo", Param: 0, Names: register.FormStream, Verbs: []register.Verb{register.VerbInfo}},
 		},
 	}
 	module, err := filepath.Abs(filepath.Join("..", "..", ".."))
@@ -80,7 +86,8 @@ func TestRecordedRequestsKeepExecutionBoundaries(t *testing.T) {
 	if len(graph.Roots) != 1 || graph.Roots[0].Result == nil {
 		t.Fatalf("request-boundary fixture results: %v", graph.Roots)
 	}
-	consumer, err := storeaudit.NewAttributor(graph.Roots[0].Result.(*register.Index))
+	index := graph.Roots[0].Result.(*register.Index)
+	consumer, err := storeaudit.NewAttributor(index)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,6 +118,22 @@ func TestRecordedRequestsKeepExecutionBoundaries(t *testing.T) {
 				t.Errorf("reached[%s] = %t, want exactly %v", entry.SiteKey, reached[entry.SiteKey], want)
 			}
 		}
+	}
+	assertRefused := func(t *testing.T, record storeaudit.Record) {
+		t.Helper()
+		reached, unlisted, err := consumer.Attribute(root, []storeaudit.Record{record})
+		if err == nil || len(reached) != 0 || len(unlisted) != 0 {
+			t.Fatalf("incomplete request reached %v, unlisted %v, error %v; want refusal with no keys", reached, unlisted, err)
+		}
+	}
+	withoutFrames := func(t *testing.T, record storeaudit.Record, omit func(storeaudit.Frame) bool) storeaudit.Record {
+		t.Helper()
+		frames := slices.DeleteFunc(slices.Clone(record.Frames), omit)
+		if len(frames) == len(record.Frames) {
+			t.Fatal("required evidence omission removed no frames")
+		}
+		record.Frames = frames
+		return record
 	}
 	firstCaller := func(record storeaudit.Record) string {
 		for _, frame := range record.Frames {
@@ -150,8 +173,11 @@ func TestRecordedRequestsKeepExecutionBoundaries(t *testing.T) {
 				if seen[event.ID] || ends[event.ID] != "" {
 					t.Fatalf("duplicate or out-of-order candidate %d", event.ID)
 				}
-				if event.Subject != subject || event.Store != "S" || event.Verb != register.VerbInfo || event.LocalAddr != conn.LocalAddr() || event.RemoteAddr == "" || firstCaller(event.Record) == "" || nativeDepth(event.Record) == 0 {
-					t.Fatalf("candidate lacks native/application/connection evidence: %+v", event)
+				raw := slices.ContainsFunc(event.Frames, func(frame storeaudit.Frame) bool {
+					return frame.Function == "github.com/sjawhar/envoy/internal/siterecord.Raw"
+				})
+				if event.Subject != subject || event.Store != "S" || event.Verb != register.VerbInfo || event.LocalAddr != conn.LocalAddr() || event.RemoteAddr == "" || firstCaller(event.Record) == "" || nativeDepth(event.Record) == 0 && !raw {
+					t.Fatalf("candidate lacks native/raw application/connection evidence: %+v", event)
 				}
 				seen[event.ID] = true
 				candidates = append(candidates, event)
@@ -182,6 +208,7 @@ func TestRecordedRequestsKeepExecutionBoundaries(t *testing.T) {
 		{"transparent helper levels", requestboundary.Transparent, []string{"transparentLeaf"}, []register.SiteKey{key("Transparent", streamInfo), key("transparentMiddle", root+".transparentLeaf")}},
 		{"typed interface forwarding", requestboundary.Interface, []string{"forwardLookup"}, []register.SiteKey{key("Interface", root+".interfaceWithin")}},
 		{"typed asserted interface forwarding", requestboundary.Asserted, []string{"forwardLookup"}, []register.SiteKey{key("Asserted", root+".assertedWithin")}},
+		{"typed direct native interface", requestboundary.NativeInterface, []string{"nativeWithin"}, []register.SiteKey{key("NativeInterface", root+".nativeWithin")}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "records.jsonl")
@@ -194,6 +221,18 @@ func TestRecordedRequestsKeepExecutionBoundaries(t *testing.T) {
 				t.Fatalf("request evidence = %+v, ends %v; want one confirmed request through one of %v", candidates, ends, row.callers)
 			}
 			assertKeys(t, []storeaudit.Record{candidates[0].Record}, row.want)
+			if row.name == "typed interface forwarding" {
+				incomplete := withoutFrames(t, candidates[0].Record, func(frame storeaudit.Frame) bool {
+					return strings.HasPrefix(frame.Function, root+".") &&
+						(strings.HasSuffix(frame.Function, ".forwardLookup") || strings.HasSuffix(frame.Function, ".forwardedLookup.StreamInfo"))
+				})
+				assertRefused(t, incomplete)
+				incomplete = withoutFrames(t, incomplete, func(frame storeaudit.Frame) bool {
+					return strings.Contains(strings.ReplaceAll(frame.Function, "%2e", "."), "github.com/nats-io/nats.go.") ||
+						strings.HasPrefix(frame.Function, "github.com/sjawhar/envoy/internal/siterecord.")
+				})
+				assertRefused(t, incomplete)
+			}
 			assertKeys(t, nil, nil)
 		})
 	}
@@ -235,6 +274,114 @@ func TestRecordedRequestsKeepExecutionBoundaries(t *testing.T) {
 		if reached, _, err := consumer.Attribute(root, []storeaudit.Record{mismatched}); err == nil || len(reached) != 0 {
 			t.Fatalf("StreamInfo record with Delete verb reached %v, error %v", reached, err)
 		}
+	})
+	t.Run("same-line siblings cannot share one confirmed request", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "records.jsonl")
+		t.Setenv("ENVOY_STOREAUDIT_SITES", path)
+		if err := requestboundary.SiblingOperations(); !errors.Is(err, nats.ErrStreamNotFound) {
+			t.Fatalf("sibling fixture returned %v, want stream not found", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var retained []requestBoundaryCandidate
+		ends := map[uint64]string{}
+		count := 0
+		for line := range bytes.Lines(data) {
+			var event requestBoundaryCandidate
+			if err := json.Unmarshal(line, &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Event == "candidate" {
+				count++
+				if event.Subject == subject {
+					retained = append(retained, event)
+				}
+			} else {
+				ends[event.ID] = event.Event
+			}
+		}
+		if count != 4 || len(retained) != 2 || len(ends) != 4 {
+			t.Fatalf("sibling evidence has %d candidates, retained %+v, ends %v", count, retained, ends)
+		}
+		for _, candidate := range retained {
+			if ends[candidate.ID] != "confirmed" || firstCaller(candidate.Record) != "multiOperation" || nativeDepth(candidate.Record) != 1 {
+				t.Fatalf("sibling request lacks independent confirmation: %+v, ends %v", candidate, ends)
+			}
+			assertRefused(t, candidate.Record)
+		}
+		assertKeys(t, nil, nil)
+	})
+	t.Run("typed raw transport loads without invented confirmation", func(t *testing.T) {
+		rawKey := key("RawUnhooked", "(*github.com/nats-io/nats.go.Conn).RequestWithContext")
+		typed := false
+		for _, indexed := range index.Sites {
+			if !slices.Contains(indexed.Keys, rawKey) {
+				continue
+			}
+			for _, location := range indexed.Runtime {
+				typed = typed || location.Target != nil && location.Target.Package == "github.com/nats-io/nats.go" && location.Target.Function == "(*Conn).RequestWithContext"
+			}
+		}
+		if !typed {
+			t.Fatalf("unhooked key %s has no typed Conn transport target", rawKey)
+		}
+		path := filepath.Join(t.TempDir(), "records.jsonl")
+		t.Setenv("ENVOY_STOREAUDIT_SITES", path)
+		ctx := testnats.Context(t)
+		answer, err := requestboundary.RawUnhooked(ctx, conn)
+		if err != nil || answer == nil || !bytes.Contains(answer.Data, []byte("stream not found")) {
+			t.Fatalf("unhooked transport reply = %+v, error %v", answer, err)
+		}
+		if data, err := os.ReadFile(path); !errors.Is(err, os.ErrNotExist) && (err != nil || len(data) != 0) {
+			t.Fatalf("unhooked transport invented recording %q, error %v", data, err)
+		}
+		assertKeys(t, nil, nil)
+		wrong := *index
+		wrong.Sites = slices.Clone(index.Sites)
+		for i := range wrong.Sites {
+			if !slices.Contains(wrong.Sites[i].Keys, rawKey) {
+				continue
+			}
+			wrong.Sites[i].Runtime = slices.Clone(wrong.Sites[i].Runtime)
+			for j := range wrong.Sites[i].Runtime {
+				location := &wrong.Sites[i].Runtime[j]
+				if location.Target != nil && location.Target.Package == "github.com/nats-io/nats.go" {
+					target := *location.Target
+					target.Function = "JetStreamManager.UnknownRequest"
+					location.Target = &target
+				}
+			}
+		}
+		if _, err := storeaudit.NewAttributor(&wrong); err == nil || !strings.Contains(err.Error(), "unknown native target") {
+			t.Fatalf("unknown JetStream target error = %v", err)
+		}
+	})
+	t.Run("parameterized raw publication callback", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "records.jsonl")
+		t.Setenv("ENVOY_STOREAUDIT_SITES", path)
+		ctx := testnats.Context(t)
+		answer, err := requestboundary.RawCallback(ctx, conn)
+		if err != nil || answer == nil || !bytes.Contains(answer.Data, []byte("stream not found")) {
+			t.Fatalf("raw callback reply = %+v, error %v", answer, err)
+		}
+		candidates, ends := readCandidates(t, path)
+		if len(candidates) != 1 || ends[candidates[0].ID] != "confirmed" || firstCaller(candidates[0].Record) != "rawMessage" || nativeDepth(candidates[0].Record) != 0 {
+			t.Fatalf("raw callback evidence = %+v, ends %v; want one independently confirmed raw request", candidates, ends)
+		}
+		assertKeys(t, []storeaudit.Record{candidates[0].Record}, []register.SiteKey{key("RawCallback", root+".rawMessage")})
+		incomplete := withoutFrames(t, candidates[0].Record, func(frame storeaudit.Frame) bool {
+			return frame.Function == "github.com/sjawhar/envoy/internal/siterecord.Raw"
+		})
+		assertRefused(t, incomplete)
+		incomplete = withoutFrames(t, candidates[0].Record, func(frame storeaudit.Frame) bool {
+			return frame.Function == root+".rawMessage"
+		})
+		if reached, unlisted, err := consumer.Attribute(root, []storeaudit.Record{incomplete}); len(reached) != 0 || err == nil && len(unlisted) != 1 {
+			t.Fatalf("raw request without its publication caller reached %v, unlisted %v, error %v", reached, unlisted, err)
+		}
+		assertKeys(t, nil, nil)
 	})
 	for _, phase := range []string{"RequestSent", "ResponseReceived"} {
 		t.Run(phase, func(t *testing.T) {

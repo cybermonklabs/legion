@@ -1,6 +1,13 @@
 package requestboundary
 
-import "github.com/nats-io/nats.go"
+import (
+	"context"
+	"errors"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/siterecord"
+)
 
 var Legacy nats.JetStreamContext
 
@@ -124,4 +131,54 @@ func MultiOperation() error {
 func multiOperation(client nats.JetStreamContext, name string) error {
 	_, _ = client.StreamInfo(name)
 	return client.DeleteStream(name)
+}
+
+func SiblingOperations() error {
+	return errors.Join(multiOperation(Legacy, "S"), multiOperation(Legacy, "S"))
+}
+
+type nativeLookup interface {
+	StreamInfo(string, ...nats.JSOpt) (*nats.StreamInfo, error)
+}
+
+func NativeInterface() (*nats.StreamInfo, error) {
+	return nativeWithin(Legacy, "S")
+}
+
+func nativeWithin(inspector nativeLookup, name string) (*nats.StreamInfo, error) {
+	return inspector.StreamInfo(name)
+}
+
+func RawUnhooked(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
+	return conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO.S", nil)
+}
+
+func RawCallback(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
+	return rawMessage(ctx, conn, "$JS.API.STREAM.INFO.S", conn.PublishMsg)
+}
+
+func rawMessage(ctx context.Context, conn *nats.Conn, subject string, publish func(*nats.Msg) error) (*nats.Msg, error) {
+	inbox := conn.NewInbox()
+	replies, err := conn.SubscribeSync(inbox)
+	if err != nil {
+		return nil, err
+	}
+	defer replies.Unsubscribe()
+	msg := &nats.Msg{Subject: subject, Reply: inbox}
+	recorded := siterecord.Raw(ctx, conn, msg.Subject)
+	if err := publishMessage(publish, msg); err != nil {
+		recorded.Returned(err)
+		return nil, err
+	}
+	recorded.Published()
+	answer, err := replies.NextMsgWithContext(ctx)
+	if answer != nil {
+		recorded.Answered()
+	}
+	recorded.Returned(err)
+	return answer, err
+}
+
+func publishMessage(publish func(*nats.Msg) error, msg *nats.Msg) error {
+	return publish(msg)
 }

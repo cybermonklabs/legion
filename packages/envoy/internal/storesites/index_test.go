@@ -54,7 +54,7 @@ func TestSemanticIndexRefusesMissingOrChangedInputs(t *testing.T) {
 	if _, err := ReadIndex(path, root, list, AuditSelection()); err == nil || !strings.Contains(err.Error(), "source.go") {
 		t.Fatalf("changed source: %v", err)
 	}
-	index.Version = "obsolete"
+	index.Version = "storesites-semantic-v4"
 	path = filepath.Join(root, "obsolete.json")
 	if err := WriteIndex(path, index); err != nil {
 		t.Fatal(err)

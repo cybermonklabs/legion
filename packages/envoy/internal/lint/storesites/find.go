@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -85,6 +86,8 @@ type finder struct {
 	execution           *ssaExecution
 	callContexts        []register.Call
 	executionInterfaces *executionInterfaceCache
+	executionImports    map[string]*executionFunction
+	importedExecution   map[string]bool
 }
 
 // resultKey names a field path of one result of a function of the package.
@@ -100,13 +103,22 @@ type resultValues struct {
 	values []template
 }
 
-func newFinder(pass *analysis.Pass, list register.List, files []*ast.File) *finder {
-	f := &finder{pass: pass, methods: map[string]register.Method{}, helpers: map[string]register.Helper{}, decls: map[*types.Func]*ast.FuncDecl{}, summaries: map[*types.Func]*summary{}, results: map[resultKey]*resultValues{}}
+func newFinder(pass *analysis.Pass, list register.List, files []*ast.File, closure map[string]Package) *finder {
+	f := &finder{pass: pass, methods: map[string]register.Method{}, helpers: map[string]register.Helper{}, decls: map[*types.Func]*ast.FuncDecl{}, summaries: map[*types.Func]*summary{}, results: map[resultKey]*resultValues{}, executionImports: map[string]*executionFunction{}, importedExecution: map[string]bool{}}
 	for _, method := range register.Methods {
 		f.methods[method.Call()] = method
 	}
 	for _, helper := range list.Helpers {
 		f.helpers[helper.Call] = helper
+	}
+	for _, path := range slices.Sorted(maps.Keys(closure)) {
+		pkg := closure[path]
+		for i := range pkg.Execution {
+			function := &pkg.Execution[i]
+			if _, held := f.executionImports[function.ID]; !held {
+				f.executionImports[function.ID] = function
+			}
+		}
 	}
 	for _, file := range files {
 		for _, decl := range file.Decls {
