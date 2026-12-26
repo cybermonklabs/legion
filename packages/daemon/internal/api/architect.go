@@ -1276,6 +1276,38 @@ func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. "+record.EndChildRule)
 }
 
+// The three routes this change retires answer the same way the two retired before them do: a 410
+// naming the operation's own replacement, not a bare 404. A released plugin shows this body to its
+// operator whole, which is why the words are the transition rather than a courtesy.
+func (s *server) removedStatusRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer writes an issue's status. "+
+		"Dispatch holds the only status now: write it there with `dispatch issue-update --issue <issue> --status <status>`. "+
+		"Dispatch takes that write under its own authority check, so it answers for the session making it rather than for this daemon.")
+}
+
+// These two messages name only what a released v35.2.2 session was measured to be able to do.
+// INFRA-3570's owner gave the child case a meaning gated on the released command being verified,
+// and the measurement contradicted half of it: the managing architect can NEITHER park a running
+// child NOR resume a parked one. Dispatch refuses both with "only a person or the project's
+// controller", so wording that offered park-and-resume would have sent an operator into two
+// refusals. What was driven end to end is one thing: the current managing architect, from a proven
+// session, setting a child that has NEVER started to todo.
+func (s *server) removedWaveReleaseRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer starts a child. "+
+		"Read the child in Dispatch. If you are its current managing architect and the child has not started yet, "+
+		"standing at backlog or triage and never run, start it yourself with "+
+		"`dispatch issue-update --issue <child> --status todo`. "+
+		"A child that has already started, or that anyone stopped or paused, is not yours to move: "+
+		"ask the project controller with escalate, or a person.")
+}
+
+func (s *server) removedChildRerunRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer restarts a child. "+
+		"Read the child in Dispatch. A child that has already started, or that anyone stopped or paused, "+
+		"is not yours to restart: Dispatch takes that move only from a person or the project's controller. "+
+		"Ask for it with escalate, naming the child, and say why in a Dispatch comment on the child.")
+}
+
 func validPhase(value phase.Phase) bool {
 	return slices.Contains(phase.All, value)
 }
