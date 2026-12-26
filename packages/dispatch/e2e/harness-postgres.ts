@@ -17,7 +17,7 @@ import { goOutput } from "@legion/test-fixtures/go-command";
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
 import { reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
 import { announceWait, Interrupted, interruptedBefore } from "./local-instance-support";
-import { sqlAt } from "./psql";
+import { databaseUrl, openPsql, sql, sqlAt } from "./psql";
 
 const execFileAsync = promisify(execFile);
 
@@ -621,4 +621,325 @@ export function stackPostgres(options: {
   if (bin !== "")
     return binariesProvider(options.dir, bin, env, stall, options.templateArchive, options.prepare);
   return undefined;
+}
+
+export type KeptClass = "restored" | "fires" | "server";
+
+export const keptClasses: Readonly<Record<string, KeptClass>> = {
+  access_events_scrubbed: "server",
+  backlink_count_epochs: "server",
+  backlink_counts: "server",
+  backlink_marks: "fires",
+  backlink_pending: "fires",
+  block_index_event_cursors: "server",
+  ci_reconcile_passes: "server",
+  ci_event_positions: "server",
+  ci_event_projections: "server",
+  comment_list_marks: "fires",
+  comment_watermarks: "fires",
+  dashboard_assets: "server",
+  dashboard_build_assets: "server",
+  dashboard_builds: "server",
+  document_search_backfill: "server",
+  duty_holds: "server",
+  duty_passes: "server",
+  embedder_active: "server",
+  embeddings_project_key_backfill: "server",
+  embeddings_rate_limit: "server",
+  issue_resolved_fill: "server",
+  issue_sessions_fill: "server",
+  meaning_vectors_fill: "server",
+  outbox_kept_expiry_cursor: "server",
+  owner_lock_legacy_mark: "server",
+  parent_status_fix: "server",
+  priority_members_fields_fill: "server",
+  priority_members_fill: "server",
+  priority_members_order_fill: "server",
+  question_document_revisions: "restored",
+  question_owner_revisions: "restored",
+  question_project_revisions: "restored",
+  question_version_revisions: "restored",
+  refs_one_source_seed_cursor: "server",
+  release_pass_receipts: "server",
+  schema_migrations: "server",
+  search_coverage_counts: "restored",
+  search_coverage_deltas: "restored",
+  search_coverage_filled: "server",
+  search_items_bm25_terms_fill: "server",
+  search_items_fill: "server",
+  server_build_announcements: "server",
+  server_process_excerpts_owed_by_document: "server",
+  server_process_keyword_spec_vectors: "server",
+  server_process_mergeable_barriers: "server",
+  server_process_rank_lock_order: "server",
+  server_process_version_forms: "server",
+  server_processes: "server",
+  session_projects_filled: "server",
+  session_titles_backfill: "server",
+  text_tree_builds: "server",
+  text_tree_rebuild: "server",
+  text_trees: "server",
+  word_records_cursor: "server",
+};
+
+export const restoredKeptTables = Object.entries(keptClasses)
+  .filter(([, kind]) => kind === "restored")
+  .map(([table]) => table);
+
+export interface KeptClassReading {
+  readonly written: ReadonlyMap<string, { readonly enabled: string; readonly by: string }>;
+  readonly members: ReadonlySet<string>;
+}
+
+export async function keptTableClasses(setQuery: string): Promise<KeptClassReading> {
+  const written = await sql(
+    `WITH RECURSIVE members AS (SELECT DISTINCT rel FROM (${setQuery}) member),
+      triggers AS (
+        SELECT t.oid AS trigger, t.tgname::text AS name, c.relname::text AS on_table,
+               t.tgenabled::text AS enabled, t.tgfoid AS fn
+          FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+          WHERE NOT t.tgisinternal AND t.tgrelid IN (SELECT rel FROM members)),
+      reached(trigger, fn) AS (
+        SELECT trigger, fn FROM triggers
+        UNION
+        SELECT r.trigger, p.oid FROM reached r
+          JOIN pg_proc body ON body.oid = r.fn
+          JOIN pg_proc p ON p.pronamespace = 'public'::regnamespace AND p.oid <> body.oid
+            AND body.prosrc ~* ('\\m' || p.proname || '\\s*\\(')),
+      writes AS (
+        SELECT DISTINCT r.trigger, lower(m[1]) AS table_name
+          FROM reached r JOIN pg_proc p ON p.oid = r.fn,
+          LATERAL regexp_matches(p.prosrc,
+            '(?:insert\\s+into|update|delete\\s+from)\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)', 'gi') AS m)
+    SELECT w.table_name || '|' || string_agg(DISTINCT t.enabled, '' ORDER BY t.enabled) || '|' ||
+           string_agg(DISTINCT t.on_table || '.' || t.name || ':' || t.enabled, ' ')
+      FROM writes w JOIN triggers t USING (trigger)
+      GROUP BY w.table_name ORDER BY w.table_name`
+  );
+  const members = await sql(
+    `SELECT c.relname FROM (SELECT DISTINCT rel FROM (${setQuery}) member) m
+       JOIN pg_class c ON c.oid = m.rel ORDER BY c.relname`
+  );
+  return {
+    members: new Set(members.split("\n").filter((name) => name !== "")),
+    written: new Map(
+      written
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => {
+          const [table = "", enabled = "", by = ""] = line.split("|");
+          return [table, { by, enabled }];
+        })
+    ),
+  };
+}
+
+const snapshotSchemaName = /^e2e_block_[0-9a-f]{16}$/;
+
+function snapshotSchema(schema: string): string {
+  if (!snapshotSchemaName.test(schema)) {
+    throw new Error(
+      `${JSON.stringify(schema)} is not a block's snapshot schema (e2e_block_<hash>)`
+    );
+  }
+  return schema;
+}
+
+export async function snapshotBlock(schema: string, setQuery: string): Promise<void> {
+  const at = snapshotSchema(schema);
+  await sql(
+    "BEGIN ISOLATION LEVEL REPEATABLE READ",
+    `DO $$
+      DECLARE
+        snap record;
+        position int := 0;
+        held bigint;
+        sequence_name regclass;
+        last bigint;
+        called boolean;
+      BEGIN
+        EXECUTE 'DROP SCHEMA IF EXISTS ${at} CASCADE';
+        EXECUTE 'CREATE SCHEMA ${at}';
+        CREATE TABLE ${at}.e2e_tables (
+          ord int PRIMARY KEY, rel text NOT NULL, name text NOT NULL UNIQUE, copy text,
+          row_locked boolean NOT NULL, columns text NOT NULL, identity boolean NOT NULL,
+          rows bigint NOT NULL, scenario text NOT NULL);
+        CREATE TABLE ${at}.e2e_sequences (
+          seq text PRIMARY KEY, last_value bigint NOT NULL, is_called boolean NOT NULL);
+        FOR snap IN
+          SELECT member.rel, bool_or(member.row_locked) AS row_locked, c.relname::text AS name,
+                 coalesce(max(member.scenario), 'true') AS scenario
+            FROM (${setQuery}) member JOIN pg_class c ON c.oid = member.rel
+            GROUP BY member.rel, c.relname ORDER BY c.relname
+        LOOP
+          position := position + 1;
+          EXECUTE format('SELECT count(*) FROM %s WHERE %s', snap.rel, snap.scenario) INTO held;
+          IF held > 0 THEN
+            EXECUTE format('CREATE TABLE %I.%I AS SELECT * FROM %s WHERE %s', '${at}', snap.name,
+              snap.rel, snap.scenario);
+          END IF;
+          INSERT INTO ${at}.e2e_tables
+            SELECT position, snap.rel::text, snap.name,
+                   CASE WHEN held > 0 THEN format('%I.%I', '${at}', snap.name) END,
+                   snap.row_locked,
+                   string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum),
+                   coalesce(bool_or(a.attidentity IN ('a', 'd')), false), held, snap.scenario
+              FROM pg_attribute a
+              WHERE a.attrelid = snap.rel AND a.attnum > 0 AND NOT a.attisdropped
+                AND a.attgenerated = '';
+        END LOOP;
+        FOR sequence_name IN
+          SELECT DISTINCT s.oid::regclass
+            FROM pg_class s
+            JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = s.oid
+              AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+            WHERE s.relkind = 'S'
+              AND d.refobjid IN (SELECT rel::regclass::oid FROM ${at}.e2e_tables)
+        LOOP
+          EXECUTE format('SELECT last_value, is_called FROM %s', sequence_name) INTO last, called;
+          INSERT INTO ${at}.e2e_sequences VALUES (sequence_name::text, last, called);
+        END LOOP;
+      END
+    $$`,
+    "COMMIT"
+  );
+}
+
+export function restoreStatements(
+  schema: string,
+  elapsed: string
+): { declare: string; prelude: string; body: string } {
+  const at = snapshotSchema(schema);
+  return {
+    body: `
+        SELECT 'WITH ' || string_agg(format('d%s AS (DELETE FROM %s WHERE %s)', ord, rel, scenario),
+                 ', ' ORDER BY ord) || ' SELECT 1', count(*)
+          INTO deletes, tables
+          FROM ${at}.e2e_tables;
+        EXECUTE deletes;
+        RAISE LOG 'restore: delete % ms, % tables', ${elapsed}, tables;
+        phase_start := clock_timestamp();
+        tables := 0;
+        FOR snap IN
+          SELECT rel, copy, columns, identity, rows FROM ${at}.e2e_tables WHERE rows > 0 ORDER BY ord
+        LOOP
+          table_start := clock_timestamp();
+          EXECUTE format('INSERT INTO %s (%s) %s SELECT %s FROM %s', snap.rel, snap.columns,
+            CASE WHEN snap.identity THEN 'OVERRIDING SYSTEM VALUE' ELSE '' END,
+            snap.columns, snap.copy);
+          table_ms := round(1000 * extract(epoch FROM clock_timestamp() - table_start));
+          tables := tables + 1;
+          reloaded := reloaded + snap.rows;
+          IF table_ms >= 2 THEN
+            slowest := slowest || format('%s=%sms/%s', snap.rel, table_ms, snap.rows);
+          END IF;
+        END LOOP;
+        RAISE LOG 'restore: reload % ms, % tables, % rows; slowest: %', ${elapsed}, tables,
+          reloaded, coalesce(nullif(array_to_string(slowest, ' '), ''), 'none');
+        phase_start := clock_timestamp();
+        FOR snap_sequence IN SELECT seq, last_value, is_called FROM ${at}.e2e_sequences LOOP
+          PERFORM setval(snap_sequence.seq::regclass, snap_sequence.last_value,
+            snap_sequence.is_called);
+        END LOOP;
+        RAISE LOG 'restore: sequences % ms', ${elapsed};
+        phase_start := clock_timestamp();`,
+    declare: `snap record;
+        snap_sequence record;
+        table_start timestamptz;
+        table_ms int;
+        deletes text;
+        tables int := 0;
+        reloaded bigint := 0;
+        slowest text[] := '{}';`,
+    prelude: `
+        PERFORM set_config('session_replication_role', 'replica', true);
+        SELECT array_agg(rel::regclass ORDER BY ord) INTO locked
+          FROM ${at}.e2e_tables WHERE NOT row_locked;`,
+  };
+}
+
+export async function snapshotRowCount(schema: string, table: string): Promise<number> {
+  const rows = await sql(
+    `SELECT rows FROM ${snapshotSchema(schema)}.e2e_tables WHERE name = ${quoted(table)}`
+  );
+  if (rows === "") throw new Error(`The snapshot ${schema} holds no table ${table}`);
+  return Number(rows);
+}
+
+export async function snapshotDifference(schema: string, table: string): Promise<string[]> {
+  const at = snapshotSchema(schema);
+  const entry = await sql(
+    `SELECT rel || '|' || columns || '|' || coalesce(copy, '') FROM ${at}.e2e_tables
+       WHERE name = ${quoted(table)}`
+  );
+  const [rel, columns, copy] = entry.split("|");
+  if (rel === undefined || columns === undefined || copy === undefined) {
+    throw new Error(`The snapshot ${schema} holds no table ${table}`);
+  }
+  const scenario = await sql(`SELECT scenario FROM ${at}.e2e_tables WHERE name = ${quoted(table)}`);
+  const snapshot = copy === "" ? `(SELECT ${columns} FROM ${rel} WHERE false)` : copy;
+  const differing = await sql(
+    `SELECT coalesce(string_agg(side || ' ' || line, E'\\n' ORDER BY side, line), '') FROM (
+       SELECT 'live' AS side, row(d.*)::text AS line
+         FROM (SELECT ${columns} FROM ${rel} WHERE ${scenario}
+               EXCEPT ALL SELECT ${columns} FROM ${snapshot} s) d
+       UNION ALL
+       SELECT 'snapshot', row(d.*)::text
+         FROM (SELECT ${columns} FROM ${snapshot} s
+               EXCEPT ALL SELECT ${columns} FROM ${rel} WHERE ${scenario}) d) x`
+  );
+  return differing === "" ? [] : differing.split("\n");
+}
+
+function quoted(text: string): string {
+  return `'${text.replaceAll("'", "''")}'`;
+}
+
+export async function dropSnapshots(schemas: readonly string[]): Promise<void> {
+  if (schemas.length === 0) return;
+  await sql(`DROP SCHEMA IF EXISTS ${schemas.map(snapshotSchema).join(", ")} CASCADE`);
+}
+
+export async function interleavedWriter(applicationName: string): Promise<{
+  readonly pid: string;
+  readonly run: (...statements: string[]) => Promise<string>;
+  readonly close: () => void;
+}> {
+  const { query: run, close } = openPsql(databaseUrl(), applicationName);
+  try {
+    return { close, pid: await run("SELECT pg_backend_pid()"), run };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+export function pgClientDirectory(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const bin = env[pgBinVariable] ?? "";
+  return bin !== "" && existsSync(join(bin, "pg_restore")) ? bin : undefined;
+}
+
+export async function dumpSnapshot(
+  bin: string,
+  url: string,
+  schema: string,
+  file: string
+): Promise<void> {
+  await execFileAsync(join(bin, "pg_dump"), [
+    "--format=custom",
+    "--compress=0",
+    `--schema=${snapshotSchema(schema)}`,
+    `--file=${file}`,
+    url,
+  ]);
+}
+
+export async function loadSnapshot(
+  bin: string,
+  url: string,
+  schema: string,
+  file: string
+): Promise<void> {
+  await sqlAt(url, [`DROP SCHEMA IF EXISTS ${snapshotSchema(schema)} CASCADE`]);
+  await execFileAsync(join(bin, "pg_restore"), ["--no-owner", `--dbname=${url}`, file]);
 }

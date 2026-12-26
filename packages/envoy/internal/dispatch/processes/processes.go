@@ -101,6 +101,9 @@ const pruneLease = "server-processes"
 // that reads who the members are (internal/dispatch/startup's announcer).
 const MembershipChannel = "dispatch_server_processes"
 
+// DeregisteredChannel carries the registration ID after the process drains, even if pruning removed its row earlier.
+const DeregisteredChannel = "dispatch_server_deregistered"
+
 // ErrKeySetMismatch is Register refusing to start a process beside a live process whose signing
 // key set does not share this process's both ways, or a heartbeat refusing to count a process that
 // had dropped out of Live as live again beside one (Registration.Lost). The error wraps it and
@@ -779,7 +782,13 @@ func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
 	defer r.pool.Close()
-	if err := deregister(ctx, r.pool, r.ID); err != nil {
+	if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := deregister(ctx, tx, r.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `select pg_notify($1, $2)`, DeregisteredChannel, r.ID)
+		return err
+	}); err != nil {
 		return fmt.Errorf("deregister server process %s: %w", r.ID, err)
 	}
 	return nil

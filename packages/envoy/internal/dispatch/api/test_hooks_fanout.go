@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -40,6 +41,7 @@ const (
 	hookRotateSockets     = "live.rotate"
 	hookQuiesceDocuments  = "artifacts.quiesce"
 	hookPublishFrame      = "agents.publish"
+	hookForgetDatabase    = "database.forget"
 )
 
 type testHookCall struct {
@@ -52,10 +54,11 @@ type testHookCall struct {
 }
 
 type testHookAck struct {
-	ID     string          `json:"id"`
-	Key    int32           `json:"key"`
-	Status int             `json:"status"`
-	Body   json.RawMessage `json:"body,omitempty"`
+	ID      string          `json:"id"`
+	Key     int32           `json:"key"`
+	Process string          `json:"process,omitempty"`
+	Status  int             `json:"status"`
+	Body    json.RawMessage `json:"body,omitempty"`
 }
 
 type testHookFanout struct {
@@ -75,8 +78,9 @@ type testHookParts struct {
 }
 
 type testHookWait struct {
-	acks    map[int32]testHookAck
-	arrived chan struct{}
+	acks      map[string]testHookAck
+	byProcess bool
+	arrived   chan struct{}
 }
 
 func startTestHookFanout(s *server, lifetime context.Context) *testHookFanout {
@@ -89,7 +93,7 @@ func startTestHookFanout(s *server, lifetime context.Context) *testHookFanout {
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     fanout.dial,
-		Channels: []string{testHooksChannel, testHookAcksChannel},
+		Channels: []string{testHooksChannel, testHookAcksChannel, processes.DeregisteredChannel},
 		OnNotify: fanout.onNotify,
 	}
 	fanout.running.Add(1)
@@ -112,7 +116,7 @@ func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	defer cancel()
 	key := int32(conn.PgConn().PID())
 	var held bool
-	if _, err = conn.Exec(ctx, "listen "+testHooksChannel+"; listen "+testHookAcksChannel); err == nil {
+	if _, err = conn.Exec(ctx, "listen "+testHooksChannel+"; listen "+testHookAcksChannel+"; listen "+processes.DeregisteredChannel); err == nil {
 		err = conn.QueryRow(ctx, `select pg_try_advisory_lock($1, $2)`, testHookLockNamespace, key).Scan(&held)
 	}
 	if err == nil && !held {
@@ -136,6 +140,8 @@ func (f *testHookFanout) onNotify(channel, payload string) {
 		f.heard(payload)
 	case testHookAcksChannel:
 		f.acknowledged(payload)
+	case processes.DeregisteredChannel:
+		f.processDeregistered(payload)
 	}
 }
 
@@ -178,6 +184,9 @@ func (f *testHookFanout) heard(payload string) {
 	if err := json.Unmarshal([]byte(strings.Join(partial.pieces, "")), &call); err != nil {
 		ack.Status, ack.Body = testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", "process "+strconv.Itoa(int(key))+" could not read the call: "+err.Error())
 	} else {
+		if call.Hook == hookForgetDatabase && f.server.deps.TestHookProcessID != nil {
+			ack.Process = f.server.deps.TestHookProcessID()
+		}
 		ctx, cancel := context.WithTimeout(f.lifetime, testHookTimeout)
 		ack.Status, ack.Body = f.server.runTestHook(ctx, call)
 		cancel()
@@ -212,8 +221,26 @@ func (f *testHookFanout) acknowledged(payload string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if wait := f.waiting[ack.ID]; wait != nil {
-		wait.acks[ack.Key] = ack
+		key := strconv.Itoa(int(ack.Key))
+		if wait.byProcess {
+			key = ack.Process
+		}
+		wait.acks[key] = ack
 		signal(wait.arrived)
+	}
+}
+
+func (f *testHookFanout) processDeregistered(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, wait := range f.waiting {
+		if !wait.byProcess {
+			continue
+		}
+		if _, acked := wait.acks[id]; !acked {
+			wait.acks[id] = testHookAck{Status: http.StatusOK}
+			signal(wait.arrived)
+		}
 	}
 }
 
@@ -227,7 +254,11 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 	ctx, cancel := f.server.clock().WithTimeout(ctx, testHookTimeout)
 	defer cancel()
 
-	wait := &testHookWait{acks: map[int32]testHookAck{}, arrived: make(chan struct{}, 1)}
+	forget := call.Hook == hookForgetDatabase
+	wait := &testHookWait{
+		acks: map[string]testHookAck{}, arrived: make(chan struct{}, 1),
+		byProcess: forget && f.server.deps.TestHookProcessID != nil,
+	}
 	f.mu.Lock()
 	f.waiting[id] = wait
 	f.mu.Unlock()
@@ -241,6 +272,18 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 	if err != nil {
 		return f.unanswered(ctx, err, "this process's test-hook listener did not take its lock")
 	}
+	participant := "listener backend PID"
+	if wait.byProcess {
+		participant = "registration ID"
+		awaited, err = f.registeredProcesses(ctx)
+		if err != nil {
+			return f.unanswered(ctx, err, "the test-hook processes could not be read from the registry")
+		}
+		if !slices.Contains(awaited, f.server.deps.TestHookProcessID()) {
+			return testHookFailure(http.StatusServiceUnavailable, "TEST_HOOK_UNAVAILABLE",
+				"the process answering the forget hook is absent from the serving registry")
+		}
+	}
 	if err := pgx.BeginFunc(ctx, f.server.deps.Store.Pool, func(tx pgx.Tx) error {
 		for _, part := range parts {
 			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, testHooksChannel, part); err != nil {
@@ -252,17 +295,26 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 		return f.unanswered(ctx, err, "the call could not be sent")
 	}
 
-	timedOut := func(missing []int32) (int, []byte) {
+	timedOut := func(missing []string) (int, []byte) {
+		if !forget {
+			return testHookFailure(http.StatusGatewayTimeout, "TEST_HOOK_TIMEOUT",
+				fmt.Sprintf("no acknowledgement within %v from the test-hook process(es) holding lock key %s (each key is the backend pid of that process's listening connection)",
+					testHookTimeout, strings.Join(missing, ", ")))
+		}
 		return testHookFailure(http.StatusGatewayTimeout, "TEST_HOOK_TIMEOUT",
-			fmt.Sprintf("no acknowledgement within %v from the test-hook process(es) holding lock key %s (each key is the backend pid of that process's listening connection)",
-				testHookTimeout, joinKeys(missing)))
+			fmt.Sprintf("no acknowledgement from test-hook process(es) by %s: %s", participant, strings.Join(missing, ", ")))
 	}
-	poll := clock.NewTicker(f.server.clock(), testHookPoll, false)
-	defer poll.Stop()
+	var poll *clock.Ticker
+	var pollC <-chan time.Time
+	if !forget {
+		poll = clock.NewTicker(f.server.clock(), testHookPoll, false)
+		defer poll.Stop()
+		pollC = poll.C()
+	}
 	polled := false
 	for {
 		f.mu.Lock()
-		var missing []int32
+		var missing []string
 		var failed *testHookAck
 		for _, key := range awaited {
 			ack, acked := wait.acks[key]
@@ -286,7 +338,7 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 		}
 		select {
 		case <-wait.arrived:
-		case <-poll.C():
+		case <-pollC:
 			poll.Took()
 			held, err := f.heldKeys(ctx)
 			if err != nil {
@@ -295,7 +347,7 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 				}
 				return f.unanswered(ctx, err, "the processes holding a test-hook lock could not be read")
 			}
-			awaited = slices.DeleteFunc(awaited, func(key int32) bool { return !slices.Contains(held, key) })
+			awaited = slices.DeleteFunc(awaited, func(key string) bool { return !slices.Contains(held, key) })
 			polled = true
 		case <-ctx.Done():
 			return timedOut(missing)
@@ -303,7 +355,7 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 	}
 }
 
-func (f *testHookFanout) awaitOwnLock(ctx context.Context) ([]int32, error) {
+func (f *testHookFanout) awaitOwnLock(ctx context.Context) ([]string, error) {
 	for {
 		held, err := f.heldKeys(ctx)
 		if err != nil {
@@ -312,7 +364,7 @@ func (f *testHookFanout) awaitOwnLock(ctx context.Context) ([]int32, error) {
 		f.mu.Lock()
 		own := f.key
 		f.mu.Unlock()
-		if own != 0 && slices.Contains(held, own) {
+		if own != 0 && slices.Contains(held, strconv.Itoa(int(own))) {
 			return held, nil
 		}
 		select {
@@ -323,9 +375,9 @@ func (f *testHookFanout) awaitOwnLock(ctx context.Context) ([]int32, error) {
 	}
 }
 
-func (f *testHookFanout) heldKeys(ctx context.Context) ([]int32, error) {
+func (f *testHookFanout) heldKeys(ctx context.Context) ([]string, error) {
 	rows, err := f.server.deps.Store.Pool.Query(ctx, `
-		select objid::bigint
+		select objid::text
 		from pg_locks
 		where locktype = 'advisory' and objsubid = 2 and granted
 		  and classid::bigint = $1
@@ -334,15 +386,15 @@ func (f *testHookFanout) heldKeys(ctx context.Context) ([]int32, error) {
 	if err != nil {
 		return nil, err
 	}
-	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (int32, error) {
-		var key int64
-		err := row.Scan(&key)
-		return int32(key), err
-	})
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (f *testHookFanout) registeredProcesses(ctx context.Context) ([]string, error) {
+	rows, err := f.server.deps.Store.Pool.Query(ctx, `select instance::text from server_processes order by instance`)
 	if err != nil {
 		return nil, err
 	}
-	return keys, nil
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 func (f *testHookFanout) unanswered(ctx context.Context, err error, what string) (int, []byte) {
@@ -393,6 +445,8 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 			memory.ResetAnswers()
 		}
 		s.deps.IdentityCache.ForgetAll()
+	case hookForgetDatabase:
+		s.forgetDatabaseReads()
 	case hookPublishFrame:
 		memory, ok := s.deps.AgentStream.(*agentstream.Memory)
 		if !ok {
@@ -451,12 +505,4 @@ func parseTestHookPart(payload string) (id string, part, parts int, piece string
 		return "", 0, 0, "", false
 	}
 	return fields[0], part, parts, fields[3], true
-}
-
-func joinKeys(keys []int32) string {
-	named := make([]string, len(keys))
-	for index, key := range keys {
-		named[index] = strconv.Itoa(int(key))
-	}
-	return strings.Join(named, ", ")
 }

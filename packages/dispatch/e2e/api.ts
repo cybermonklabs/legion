@@ -22,7 +22,7 @@ import {
   routeUrl,
 } from "../web/src/api/paths";
 import type { Actor, GatedStep } from "../web/src/api/types";
-import { harnessPorts } from "./harness-ports";
+import { harnessPorts, stackValue } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -120,7 +120,38 @@ interface CachedSession {
   atGenerationZero: boolean;
 }
 
+function namesGenerationZero(cookie: Cookie): boolean {
+  return cookie.value.split(".")[2] === "0";
+}
+
+export async function mintSessionCookie(
+  login: string,
+  base: string,
+  headers: Readonly<Record<string, string>> = {}
+): Promise<Cookie> {
+  const mint = new URL(devSignInPath(login), base);
+  const response = await fetch(mint, { headers, redirect: "manual" });
+  const cookie = sessionCookieOf(response, mint);
+  if (response.status !== 302 || cookie === undefined) {
+    throw devSignInError(login, response.status, await response.text());
+  }
+  return cookie;
+}
+
+export const sessionCookiesVariable = "DISPATCH_E2E_SESSION_COOKIES";
+
 const sessionCookies = new Map<string, CachedSession>();
+const handedCookies = stackValue(process.env, sessionCookiesVariable);
+if (handedCookies) {
+  const cookies = JSON.parse(handedCookies) as Record<string, Cookie>;
+  for (const [login, cookie] of Object.entries(cookies)) {
+    sessionCookies.set(` ${login}`, {
+      atGenerationZero: namesGenerationZero(cookie),
+      cookie: Promise.resolve(cookie),
+      login,
+    });
+  }
+}
 
 export function sessionCookie(login: string, target?: DispatchProcess): Promise<Cookie> {
   const key = `${target ?? ""} ${login}`;
@@ -128,20 +159,14 @@ export function sessionCookie(login: string, target?: DispatchProcess): Promise<
   if (cached !== undefined) {
     return cached.cookie;
   }
-  const mint = new URL(devSignInPath(login), baseUrl);
   const session: CachedSession = {
     atGenerationZero: false,
-    cookie: fetch(mint, {
-      headers: target === undefined ? {} : pinnedTo(target),
-      redirect: "manual",
-    }).then(async (response) => {
-      const cookie = sessionCookieOf(response, mint);
-      if (response.status !== 302 || cookie === undefined) {
-        throw devSignInError(login, response.status, await response.text());
+    cookie: mintSessionCookie(login, baseUrl, target === undefined ? {} : pinnedTo(target)).then(
+      (cookie) => {
+        session.atGenerationZero = namesGenerationZero(cookie);
+        return cookie;
       }
-      session.atGenerationZero = cookie.value.split(".")[2] === "0";
-      return cookie;
-    }),
+    ),
     login,
   };
   sessionCookies.set(key, session);
@@ -1213,6 +1238,10 @@ export function rotateLiveSockets(options: ApiOptions = {}) {
 
 export function quiesceDocuments(options: ApiOptions = {}) {
   return post("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
+}
+
+export function forgetDatabase(options: ApiOptions = {}) {
+  return post("/api/v1/database/_test/forget", {}, { as: "agent", ...options });
 }
 
 export function injectEmptiedTask(id: string, options: ApiOptions = {}) {

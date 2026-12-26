@@ -360,6 +360,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/live/_test/disconnect":                                   noObject,
 	"POST /api/v1/live/_test/rotate":                                       noObject,
 	"POST /api/v1/artifacts/_test/quiesce":                                 noObject,
+	"POST /api/v1/database/_test/forget":                                   noObject,
 	"POST /api/v1/issues/{key}/_test/ask-repair":                           noObject,
 	"POST /api/v1/issues/{key}/_test/events":                               noObject,
 	"POST /api/v1/settings/new-issue/_test":                                noObject,

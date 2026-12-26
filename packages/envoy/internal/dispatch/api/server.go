@@ -291,6 +291,8 @@ type Deps struct {
 	// (uploadTooLarge). Empty is a deployment that names none.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// TestHookProcessID returns the process's serving registry ID.
+	TestHookProcessID func() string
 	// SafeDeleteHooks are the test switches shared with the document service.
 	SafeDeleteHooks *safedeletehooks.Switches
 	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
@@ -698,8 +700,9 @@ type DepsInput struct {
 
 	PodView PodReader
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
-	LargeFileStorage string
-	TestHooksEnabled bool
+	LargeFileStorage  string
+	TestHooksEnabled  bool
+	TestHookProcessID func() string
 	// SafeDeleteHooks are the safe delete's test switches; see Deps.SafeDeleteHooks.
 	SafeDeleteHooks *safedeletehooks.Switches
 	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
@@ -911,6 +914,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		PodView:                      input.PodView,
 		LargeFileStorage:             input.LargeFileStorage,
 		TestHooksEnabled:             input.TestHooksEnabled,
+		TestHookProcessID:            input.TestHookProcessID,
 		SafeDeleteHooks:              input.SafeDeleteHooks,
 		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
 		Notices:                      input.Notices,

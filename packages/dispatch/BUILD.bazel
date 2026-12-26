@@ -197,6 +197,30 @@ bun_test(
     script = "test:harness",
 )
 
+_BROWSER_COST_TESTS = [
+    "e2e/__tests__/check-slow-rows.test.ts",
+    "e2e/__tests__/lane-cost.test.ts",
+]
+
+bun_test(
+    name = "browser_cost_tools_test",
+    size = "small",
+    srcs = _BROWSER_COST_TESTS,
+    bun_args = _BROWSER_COST_TESTS,
+    data = [
+        "e2e/configurations.ts",
+        "e2e/playwright-argv.ts",
+        "e2e/tools/bep.ts",
+        "e2e/tools/check-slow-rows.ts",
+        "e2e/tools/lane-cost.ts",
+        "e2e/tools/population-index.ts",
+        "e2e/tools/row-identity.ts",
+        "web/src/__tests__/strip-comments.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    script = "test:harness",
+)
+
 _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",
@@ -653,9 +677,16 @@ _REAL_BROWSER_SPECS = [
     if not spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
 ]
 
+_REAL_BROWSER_GROUPS = BROWSER_REAL_GROUPS + [
+    {
+        "seconds": 30,
+        "specs": ["e2e/block-state.e2e.ts"],
+    },
+]
+
 _REAL_GROUP_OF = {
     spec: index
-    for index, group in enumerate(BROWSER_REAL_GROUPS)
+    for index, group in enumerate(_REAL_BROWSER_GROUPS)
     for spec in group["specs"]
 }
 
@@ -681,7 +712,7 @@ _BROWSER_GROUPS = [
         ],
         "split": None,
     }
-    for index, group in enumerate(BROWSER_REAL_GROUPS)
+    for index, group in enumerate(_REAL_BROWSER_GROUPS)
 ] + [
     {
         "id": "stub_%d" % (3001 + index),
