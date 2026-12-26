@@ -18,6 +18,7 @@ import {
   returnFromPlaceOf,
 } from "../../components/focus-place";
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
+import { noteInboxReview } from "../../components/inbox-review-diagnostic";
 import { selectionBarKeys } from "../threads/quote-reply";
 import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
 
@@ -369,6 +370,11 @@ export function useDialog<T extends HTMLElement>({
     container?.addEventListener("keydown", handleTab);
 
     return () => {
+      noteInboxReview("dialog-cleanup-start", {
+        container,
+        opener: record?.giveBackTo?.element,
+        active: document.activeElement,
+      });
       window.cancelAnimationFrame(initialFocusFrame);
       openDialogs.delete(container);
       container?.removeEventListener("keydown", handleTab);
@@ -395,7 +401,13 @@ export function useDialog<T extends HTMLElement>({
           ) {
             return;
           }
-          if (giveBackTo.readLoss()) return;
+          const claimed = giveBackTo.readLoss();
+          noteInboxReview("dialog-loss-owner-result", {
+            claimed,
+            opener,
+            active: document.activeElement,
+          });
+          if (claimed) return;
         } else if (container !== null && focusOnPressLandingFrom(container)) {
           return;
         }
@@ -411,13 +423,16 @@ export function useDialog<T extends HTMLElement>({
         return;
       }
       if (opener !== undefined && document.contains(opener)) {
+        noteInboxReview("dialog-restore-opener", { opener, active: document.activeElement });
         opener.focus({ preventScroll: true });
         if (container !== null && document.activeElement === opener) {
           armHeldControl(opener, container);
         }
       } else if (giveBackTo !== null) {
+        noteInboxReview("dialog-restore-from-place", { opener, active: document.activeElement });
         giveBackTo.fromPlace();
       } else {
+        noteInboxReview("dialog-restore-body", { active: document.activeElement });
         document.body.focus({ preventScroll: true });
       }
     };
