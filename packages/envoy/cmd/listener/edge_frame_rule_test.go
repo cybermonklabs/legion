@@ -84,6 +84,7 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 	tokens := listenerBrokerTokens(t, edge.broker)
 	sockets := newRelaySockets(rig.harness.client, tokens, logger)
 	sockets.flushWait = testwait.PastTheRun
+	sockets.relaySocketCheckEvery = time.Hour
 	sockets.repositories = socketReader
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: rig.harness.client, relaySockets: sockets, repositories: socketReader}, "test-machine", logger)

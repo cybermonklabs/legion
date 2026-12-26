@@ -85,6 +85,7 @@ type relaySocketRigConfig struct {
 	writeWait                 time.Duration
 	flushWait                 time.Duration
 	ownerReceiptWait          time.Duration
+	ownerAckWait              time.Duration
 	held                      *heldWrites
 	socketClock               *clocktest.Fake
 	verifierTime              time.Time
@@ -140,6 +141,10 @@ func withOwnerReceiptWait(wait time.Duration) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.ownerReceiptWait = wait }
 }
 
+func withOwnerAckWait(wait time.Duration) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.ownerAckWait = wait }
+}
+
 func withHeldWrites(held *heldWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.held = held }
 }
@@ -185,6 +190,9 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 	owner := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
 	if config.ownerReceiptWait > 0 {
 		owner.relays.receiptWait = config.ownerReceiptWait
+	}
+	if config.ownerAckWait > 0 {
+		owner.relays.delivery.consumers.SetAckWait(config.ownerAckWait)
 	}
 	owner.relays.setOwned(true)
 
