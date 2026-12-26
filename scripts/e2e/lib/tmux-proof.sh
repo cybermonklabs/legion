@@ -426,11 +426,21 @@ merges_of() {
 
 
 task_pull() {
-  local branch
+  local branch heads
   branch=$(record "$1" | jq -r --arg task "$2" '[.tasks[]? | select(.id == $task) | .branch | strings] | first // empty')
-  [ -n "$branch" ] || return 0
-  dispatch_get_v2 "issues/$1?exclude=artifacts&include=pull_request_heads" |
-    jq -r --arg branch "$branch" '[.pull_request_heads[] | select(.head_ref == $branch)] | sort_by(.state != "merged") | first | .number // empty'
+  heads=$(dispatch_get_v2 "issues/$1?exclude=artifacts&include=pull_request_heads")
+  if [ -n "$branch" ]; then
+    printf '%s' "$heads" |
+      jq -r --arg branch "$branch" '[.pull_request_heads[] | select(.head_ref == $branch)] | sort_by(.state != "merged") | first | .number // empty'
+    return 0
+  fi
+  # `TaskView.Branch` is omitempty, so a task that has not pushed one carries no `branch` key and
+  # this read must not answer nothing: the base matched through the record's own
+  # `pullRequests[] | select(.task == $task)`, which this change stops serving. With no branch to
+  # match on, answer only when the issue has exactly one head, so a wrong pull request is never
+  # named in place of the right one.
+  printf '%s' "$heads" |
+    jq -r 'if ([.pull_request_heads[]] | length) == 1 then .pull_request_heads[0].number else empty end'
 }
 
 
