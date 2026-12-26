@@ -161,7 +161,6 @@ function RailInboxLink({ onNavigate }: { onNavigate: (() => void) | undefined })
     >
       <span>Inbox</span>
       {}
-      <InboxCountBadge count={count ?? 0} />
     </Link>
   );
 }
