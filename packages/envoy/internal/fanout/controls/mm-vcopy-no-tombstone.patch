@@ -1,0 +1,17 @@
+Control mm-vcopy-no-tombstone of marks-v-copy (2b): a fan-out that keeps no tombstone: the delete of
+an ended record past its keep purges its copy key in place of writing the tombstone the copy becomes,
+so a repair under a change of both stores keeps the brought-back record, alone, standing.
+It must fail TestADeletedRecordDoesNotComeBackAfterARepair, its row "fan-out's own delete, then a repair under a change of both stores", then TestMarksVCopy2b:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestADeletedRecordDoesNotComeBackAfterARepair$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/marks.go
++++ b/packages/envoy/internal/fanout/store/marks.go
+@@ -387,7 +387,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	if _, err := owner.WriteOwnKey(ctx, native.MarkCopyKeyPrefix+d.Session, d.Tombstone, d.CopyLast); err != nil {
++	if _, err := owner.PurgeOwnKey(ctx, native.MarkCopyKeyPrefix+d.Session, d.CopyLast); err != nil {
+ 		return fmt.Errorf("store: write the tombstone of %s's mark: %w", d.Session, err)
+ 	}
+ 	return m.deleteAt(ctx, client, js, marksStream, m.opened.Marks, native.MarkRecordKeyPrefix+d.Session, d.Seq)

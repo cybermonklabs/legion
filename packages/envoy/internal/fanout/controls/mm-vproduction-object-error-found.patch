@@ -1,0 +1,15 @@
+Control mm-vproduction-object-error-found of marks-v-production (2): a read that treats an error of the marks-on object read as found.
+It must fail TestJudgeFailsEachFault, its object-error row:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestJudgeFailsEachFault$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -544,7 +544,7 @@
+ // object checks that the marks-on object's read answered present or absent.
+ func (j *judge) object() {
+ 	switch j.r.Object {
+-	case ObjectAbsent, ObjectPresent:
++	case ObjectAbsent, ObjectPresent, ObjectUnreadable:
+ 		j.check("object_read", nil)
+ 	default:
+ 		detail := "the read answered no state"

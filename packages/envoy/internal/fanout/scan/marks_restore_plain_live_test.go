@@ -201,7 +201,10 @@ func TestAPlainRestartGatesNothing(t *testing.T) {
 		}
 		w.awaitEndAnswer(t, unlisted, ownerEndKey(t, unlisted))
 	})
+}
 
+func TestAPlainRestartGatesNothingForAListedSessionHeldBeforeItsRead(t *testing.T) {
+	t.Parallel()
 	t.Run("a listed session held before its read", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		listed, unlisted := w.sessionIn(t, "ses_plain_listed", 0), w.sessionIn(t, "ses_plain_unlisted", 0)
@@ -233,7 +236,10 @@ func TestAPlainRestartGatesNothing(t *testing.T) {
 			t.Errorf("once the session settled its end is answered %+v, want ended (a) at N 1", answer)
 		}
 	})
+}
 
+func TestAPlainRestartGatesNothingForAListedCopyWhoseReadFails(t *testing.T) {
+	t.Parallel()
 	t.Run("a listed copy whose read fails", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_plain_unread", 0)
@@ -268,7 +274,10 @@ func TestAPlainRestartGatesNothing(t *testing.T) {
 			return held, !slices.Contains(held, scan.ReconcileHold{Step: "reconcile_put"})
 		})
 	})
+}
 
+func TestAPlainRestartGatesNothingForListedKeysThatDoNotDecode(t *testing.T) {
+	t.Parallel()
 	t.Run("a listed record and copy that do not decode", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_plain_undecodable", 0)
@@ -316,7 +325,10 @@ func TestAPlainRestartGatesNothing(t *testing.T) {
 		}
 		w.requireNoEndAnswer(t, "after the repair, while the copy does not decode", sid, ownerEndKey(t, sid), 0)
 	})
+}
 
+func TestAPlainRestartGatesNothingWithTheViewsHandOffHeld(t *testing.T) {
+	t.Parallel()
 	t.Run("the views hand-off held", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_plain_handoff", 0)
@@ -360,7 +372,10 @@ func TestAPlainRestartGatesNothing(t *testing.T) {
 			return seam.Calls(), slices.Contains(seam.Calls(), scan.PendingCall{Sid: sid, Pos: positionOf(raise.Source)})
 		})
 	})
+}
 
+func TestAPlainRestartGatesNothingForACopyOfThisActivationsTerm(t *testing.T) {
+	t.Parallel()
 	t.Run("a copy of this activation's term", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		before, raised := w.sessionIn(t, "ses_plain_before", 0), w.sessionIn(t, "ses_plain_raised", 0)
@@ -417,7 +432,10 @@ func TestAPlainRestartGatesNothing(t *testing.T) {
 			t.Errorf("the raise is answered %d times, want once", n)
 		}
 	})
+}
 
+func TestAPlainRestartGatesNothingForAnEndOfTheOldProcesssHeldCreate(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		after bool
@@ -486,7 +504,10 @@ func TestAPlainRestartGatesNothing(t *testing.T) {
 			}
 		})
 	}
+}
 
+func TestAPlainRestartGatesNothingForAReplayBeforeTheReconcileReachesItsSession(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		ended bool

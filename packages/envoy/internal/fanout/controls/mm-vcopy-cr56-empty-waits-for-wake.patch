@@ -1,6 +1,6 @@
 Control mm-vcopy-cr56-empty-waits-for-wake of marks-v-copy (CR56): an empty repair that waits for a restore wake before it starts its window.
 It must fail TestTheRepairReportSumsEachPartitionsCounts:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRepairReportSumsEachPartitionsCounts$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRepairReportSumsEachPartitionsCounts' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

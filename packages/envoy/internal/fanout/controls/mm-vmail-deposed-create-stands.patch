@@ -2,7 +2,7 @@ Control mm-vmail-deposed-create-stands of marks-v-mail (8): a retried mark with 
 create is answered not_owner with no ended record written while the session is pending, so the deposed owner's
 create, released later, lands and the mark stands.
 It must fail TestATakeoverDuringAMoveBackFencesTheDeposedWrite, then TestMarksVMail8:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 150s -run '^TestATakeoverDuringAMoveBackFencesTheDeposedWrite$/^a_deposed_create$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 150s -run '^TestATakeoverDuringAMoveBackFencesTheDeposedWrite/^a_deposed_create$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/marks/mark.go
 +++ b/packages/envoy/internal/fanout/marks/mark.go
