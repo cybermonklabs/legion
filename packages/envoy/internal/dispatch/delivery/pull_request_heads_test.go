@@ -663,6 +663,63 @@ func TestSharedPullRequestHeadRepoKeepsTheHistoryOfOneIssuePullRequest(t *testin
 	}
 }
 
+func TestSharedPullRequestHeadRepoReturnsTrailingCompletionError(t *testing.T) {
+	t.Parallel()
+	completionErr := errors.New("query completion failed")
+	q := sharedHeadCompletionQueryer{rows: &sharedHeadCompletionRows{completionErr: completionErr}}
+	repo, err := SharedPullRequestHeadRepo(t.Context(), q, "TEST-320", formerH0, formerH1)
+	if !errors.Is(err, completionErr) {
+		t.Fatalf("shared pull request repository = %q, %v; want trailing completion error %v", repo, err, completionErr)
+	}
+	if repo != gadgetsRepo {
+		t.Fatalf("shared pull request repository = %q; want the consumed row %q", repo, gadgetsRepo)
+	}
+}
+
+type sharedHeadCompletionQueryer struct {
+	store.Queryer
+	rows pgx.Rows
+}
+
+func (q sharedHeadCompletionQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return q.rows, nil
+}
+
+type sharedHeadCompletionRows struct {
+	pgx.Rows
+	completionErr error
+	rowRead       bool
+	closed        bool
+}
+
+func (r *sharedHeadCompletionRows) Next() bool {
+	if r.closed {
+		return false
+	}
+	if !r.rowRead {
+		r.rowRead = true
+		return true
+	}
+	r.Close()
+	return false
+}
+
+func (r *sharedHeadCompletionRows) Scan(dest ...any) error {
+	*dest[0].(*string) = gadgetsRepo
+	return nil
+}
+
+func (r *sharedHeadCompletionRows) Close() {
+	r.closed = true
+}
+
+func (r *sharedHeadCompletionRows) Err() error {
+	if r.closed {
+		return r.completionErr
+	}
+	return nil
+}
+
 func TestNewestPullRequestHeadTakesTheOpenOneElseTheMergedOne(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

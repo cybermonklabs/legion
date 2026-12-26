@@ -101,7 +101,7 @@ func SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from
 	}
 	defer rows.Close()
 	var repo string
-	if rows.Next() {
+	for rows.Next() {
 		if err := rows.Scan(&repo); err != nil {
 			return "", err
 		}
