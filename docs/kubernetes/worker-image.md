@@ -160,10 +160,10 @@ It carries:
   it unpacks the check into a staging directory, records the tag there, runs the check once with `--help` to see that it names its own shapes, and renames the result over `/legion/scratch/leak-check/` (`checkInstall`, `internal/launcher/leakcheck.go`).
   Every role is told that copy as `PUBLIC_LEAK_CHECK`, and the manifest digest as `LEGION_LEAK_CHECKER_MANIFEST_SHA256` (`mainEnvironment`, `internal/runtime/sandbox/manifest.go`, which names the install's own constant).
   The digest a role is told is the one its pod was built under, which the pod's template records (`legion.dev/leak-checker-manifest-sha256`): a pod kept after the deployment moved its worker image's pin and its `manifest_sha256` together holds the install of the old pin, so a role started in it is told the old digest and starts, and every push it makes but one that can only write to a local path is checked by the old pin's check (`keptPod.checker`, `launch.leakChecker`).
-  A recorded digest other than the setting's is drift that drains (`leakCheckDrift`): it opens no update round, and the pod keeps its pin until its idle release, so a corrected digest, or a moved repository, reaches each issue's next pod ([Idle release](idle-release.md#idle-release)).
+  A recorded digest other than the setting's is drift that drains (`leakCheckDrift`): it opens no update round, and the pod keeps its pin until the pod is next made, so a corrected digest, or a moved repository, reaches each issue's next pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
   A pod that records none was built under no setting or by a daemon before the record.
   If its reconnected launcher holds no install, the daemon computes the manifest of the tarball it will push to that exact session, records and tells that served digest before the first slice, then starts the role only after that session installs it.
-  A served digest other than the setting is drift that drains too, so the kept pod starts safely under its own pin and keeps it until its idle release.
+  A served digest other than the setting is drift that drains too, so the kept pod starts safely under its own pin and keeps it until the pod is next made.
   If its launcher holds an install from before, the role is told none and that install runs unhashed, as every check did before the setting, until the pod is next replaced.
   The role's name for the digest is not the daemon's, so a configuration a role loads, `legion config check` among them, never reads one half of the daemon's setting without the other.
   A `legion gh` call that writes nothing is read by the check alone only where the check's `public_leak_check.py` hashes to the sha256 this release's read rule was proven against, which the release compiles in (`ghroute.ReadsProvenCheckSHA256`, `internal/ghroute/reads.go`); under any other check it gets the whole guard, and the digest a role is told plays no part in it.
@@ -394,7 +394,7 @@ Keep those checksums complete so the download makes no checksum database request
 On a branch the check has not run on, a missing checksum can make Go fetch tiles and lookups that vary by hour, so the stage still deletes `sumdb` to ship the same cache bytes for the same module files.
 A pod's go reads the cache only through the file proxy, which has never served the checksum database (a go asks for it at `<proxy>/sumdb/<name>/supported`); a go whose own `GOMODCACHE` is the image's fetches from `sum.golang.org` the checksums it lacks, as it does for any module the cache does not hold.
 
-The worker image includes Debian's `python3-yaml` for scripts that inspect YAML, including the release credential and image trigger checks.
+The worker image includes Debian's `python3-yaml` for the release credential check and other scripts that inspect YAML.
 Debian's package is the route rather than `pip`, because the image installs system packages in one `apt` step and trixie marks its `python3` externally managed (PEP 668).
 
 `gcloud`, `bq` and `az` trust Debian's root bundle, `/etc/ssl/certs/ca-certificates.crt`, so, as the image's other clients do, they refuse a chain that ends at the distrusted emSign or AAA root.

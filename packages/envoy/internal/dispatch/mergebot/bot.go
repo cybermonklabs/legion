@@ -110,8 +110,9 @@ const GitHubCaller = "merge_bot"
 // Results reads the issue's acceptance:owner steps and before_merge checks for pull request
 // number at head in repo (api.GateReader.ResultsAt). base is the judged head of that pull
 // request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
-// clean-base-merge-only proof. A failed read is not ready. Now is the bot's time, time.Now when
-// nil.
+// clean-base-merge-only proof. A failed read is not ready. OwnCI reads the fact on the pull
+// request's own ci beside those results (OwnCIReader, R16); where it is nil, the bot reads no such
+// fact. Now is the bot's time, time.Now when nil.
 type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes
@@ -121,6 +122,7 @@ type Bot struct {
 	Stagings      StagingStore
 	StagingGitHub StagingReads
 	Results       func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
+	OwnCI         OwnCIReader
 	Log           *slog.Logger
 	Now           func() time.Time
 	Builder       StagingBuilder

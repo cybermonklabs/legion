@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/agentsession/executor/executor.go b/packages/daemon/internal/agentsession/executor/executor.go
+--- a/packages/daemon/internal/agentsession/executor/executor.go
++++ b/packages/daemon/internal/agentsession/executor/executor.go
+@@ -175,6 +175,7 @@ type session struct {
+ 	mu     sync.Mutex
+ 	loaded bool
+ 	newest int64
++	killed bool
+ }
+ 
+ // New opens the executor's directory, which no other executor may hold, and resumes the calls its
+@@ -654,6 +655,10 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
+ 	if err := validCall(k.Call); err != nil {
+ 		return err
+ 	}
++	if s.killed {
++		return nil
++	}
++	s.killed = true
+ 	if err := e.observe(s, k.Session, k.Epoch); err != nil {
+ 		return err
+ 	}

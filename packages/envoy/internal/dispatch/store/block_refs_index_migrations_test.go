@@ -76,7 +76,8 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 		var wait blockRefsDropWait
 		err := store.Pool.QueryRow(ctx, `select pid, waitstart, coalesce(clock_timestamp() - waitstart, interval '0') from pg_locks
 			where relation = 'block_refs'::regclass and mode = 'AccessExclusiveLock' and not granted
-				and database = (select oid from pg_database where datname = current_database())`).Scan(&wait.PID, &wait.Since, &wait.Waited)
+				and database = (select oid from pg_database where datname = current_database())
+				and pid in (`+runnerBackend+`)`, migrationLockKey).Scan(&wait.PID, &wait.Since, &wait.Waited)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return wait, false

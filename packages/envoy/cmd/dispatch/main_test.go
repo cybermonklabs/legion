@@ -130,6 +130,7 @@ func iapBoot(t *testing.T, keys *oidctest.Issuer, overrides map[string]string) b
 		t.Fatalf("resolve an IAP boot: %v", err)
 	}
 	boot.IAPKeySetURL = keys.URL() + "/keys"
+	boot.OIDCGiveUp = clock.DeadlineAt(testwait.GiveUpAt(t))
 	return boot
 }
 
@@ -767,6 +768,17 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		}
 		if err := verify(t, verifier, elsewhere); !errors.Is(err, ciphertoken.ErrProofInvalid) {
 			t.Errorf("a proof for %s, which no setting names, answered %v, want ErrProofInvalid", elsewhere, err)
+		}
+		const deploys = "a-deploys-token-the-broker-issued"
+		broker.Says(deploys, ciphertoken.Introspection{
+			Active: true, Session: "example-deploys", Service: "example-org/example-repo/.github/workflows/deploy.yaml@refs/heads/main",
+			ProjectScope: ciphertoken.ProjectScopeDeploys, Scope: ciphertoken.ScopeDeploys,
+			ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+			ValidFor: new(int64(8)),
+		})
+		decided, err := verifier.Verify(t.Context(), caller.Signed(t, http.MethodGet, public+route, deploys))
+		if err != nil || !decided.DeploysOnly {
+			t.Errorf("the verifier main builds answered a deploys token %+v, %v; want a caller marked deploys-only", decided, err)
 		}
 	})
 
@@ -2768,25 +2780,74 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	textversionstest.SeedIssue(t, database)
 	writeKeywordFillComments(t, database, 200)
 	owesBM25Counts(t, database)
-	if _, err := database.Pool.Exec(context.Background(), `
+	process, _ := startProcessTheRegistryRefuses(t, database)
+	awaitTheRefusedProcessGivesUp(t, process, func(when string) {
+		requireNoKeywordFillWrite(t, database, when)
+		requireNoBM25CountsFillWrite(t, database, when)
+	})
+
+	requireNoKeywordFillWrite(t, database, "after the refused process exited")
+	requireNoBM25CountsFillWrite(t, database, "after the refused process exited")
+	for _, line := range []string{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine} {
+		if process.logged(line) {
+			t.Fatalf("the refused process logged %s; want a keyword fill and a BM25 counts fill that never started:\n%s", line, process.Output.String())
+		}
+	}
+}
+
+const (
+	outboxHoldName     = "dispatch-outbox"
+	outboxHoldTookLine = `msg="dispatch outbox: took the publisher hold"`
+)
+
+// The outbox takes no publisher hold before the registry admits its process.
+func TestAProcessTheRegistryRefusesTakesNoPublisherHold(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	refused, peer := startProcessTheRegistryRefuses(t, database)
+	awaitTheRefusedProcessGivesUp(t, refused, func(when string) {
+		requireNoOutboxHold(t, database, refused, when)
+	})
+	requireNoOutboxHold(t, database, refused, "after the refused process exited")
+
+	if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1`, peer); err != nil {
+		t.Fatalf("remove the live peer: %v", err)
+	}
+	admitted := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{})
+	admitted.waitHealthy(t)
+	awaitRegistryAdmission(t, database, admitted)
+	admitted.waitForLog(t, 30*time.Second, outboxHoldTookLine)
+	if holds := outboxHoldRows(t, database); holds != 1 {
+		t.Fatalf("the admitted process logged that it took the publisher hold, and duty_holds holds %d rows of %s; want 1:\n%s", holds, outboxHoldName, admitted.Output.String())
+	}
+}
+
+func startProcessTheRegistryRefuses(t *testing.T, database *store.Store) (*dispatchProcess, string) {
+	t.Helper()
+	var peer string
+	if err := database.Pool.QueryRow(context.Background(), `
 		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)`,
-		store.OwnerLockProtocol); err != nil {
+		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)
+		returning instance::text`,
+		store.OwnerLockProtocol).Scan(&peer); err != nil {
 		t.Fatalf("add a live peer that does not share the keys of the process: %v", err)
 	}
-
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
 		SigningKey: "a-key-the-peer-does-not-share",
 		Env:        map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": quickProcessHeartbeat.String()},
 	})
 	process.waitForLog(t, 30*time.Second, registryRefusalLine)
+	return process, peer
+}
+
+func awaitTheRefusedProcessGivesUp(t *testing.T, process *dispatchProcess, during func(when string)) {
+	t.Helper()
 	observed := time.Now()
 	liveWindow := 3 * quickProcessHeartbeat
 	wait := liveWindow + quickProcessHeartbeat
 	testwait.UntilPolling(t, 250*time.Millisecond, "the refused process to exit after its first refusal", func() (withOutput[time.Duration], bool) {
 		since := time.Since(observed)
-		requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
-		requireNoBM25CountsFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
+		during(fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
 		exited := false
 		select {
 		case <-process.Exited:
@@ -2804,14 +2865,23 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 		t.Fatalf("the refused process gave up %v after its first refusal; the wait is a live window and a heartbeat, %v, and the test needs at least the window, %v:\n%s",
 			waited.Round(time.Millisecond), wait, liveWindow, process.Output.String())
 	}
+}
 
-	requireNoKeywordFillWrite(t, database, "after the refused process exited")
-	requireNoBM25CountsFillWrite(t, database, "after the refused process exited")
-	for _, line := range []string{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine} {
-		if process.logged(line) {
-			t.Fatalf("the refused process logged %s; want a keyword fill and a BM25 counts fill that never started:\n%s", line, process.Output.String())
-		}
+func requireNoOutboxHold(t *testing.T, database *store.Store, process *dispatchProcess, when string) {
+	t.Helper()
+	if holds, logged := outboxHoldRows(t, database), process.logged(outboxHoldTookLine); holds != 0 || logged {
+		t.Fatalf("%s, duty_holds holds %d rows of %s and the process logged that it took the hold: %v; want neither:\n%s",
+			when, holds, outboxHoldName, logged, process.Output.String())
 	}
+}
+
+func outboxHoldRows(t *testing.T, database *store.Store) int {
+	t.Helper()
+	var rows int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from duty_holds where name = $1`, outboxHoldName).Scan(&rows); err != nil {
+		t.Fatalf("read the rows of the outbox's publisher hold: %v", err)
+	}
+	return rows
 }
 
 func requireNoKeywordFillWrite(t *testing.T, database *store.Store, when string) {

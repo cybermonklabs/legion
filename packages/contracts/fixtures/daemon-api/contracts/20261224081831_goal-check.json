@@ -1,0 +1,35 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "goal",
+        "goal.nextCheckAt",
+        "goal.openedAt"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.goal",
+        "issues.*.goal.nextCheckAt",
+        "issues.*.goal.openedAt",
+        "settings.goal_check_interval_minutes"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [
+    {
+      "id": "state",
+      "routes": [],
+      "noBody": false,
+      "typedSettings": [
+        {
+          "key": "goal_check_interval_minutes"
+        }
+      ]
+    }
+  ],
+  "enumeratedRows": []
+}

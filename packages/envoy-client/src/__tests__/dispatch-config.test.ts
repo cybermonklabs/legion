@@ -16,6 +16,7 @@ import {
   sessionDispatchSettings,
   sessionDispatchUrl,
 } from "../session-settings";
+import { shellQuote } from "../shell-quote";
 
 setDefaultTimeout(HANG_GUARD_MS);
 
@@ -27,9 +28,6 @@ const POINTER_TOKEN = fixtureSecret("pointer");
 const PROFILE_TOKEN = fixtureSecret("profile");
 const USER_TOKEN = fixtureSecret("user");
 const REPO_TOKEN = fixtureSecret("repo");
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 function writeUserConfig(home: string, config: unknown): string {
   const dir = path.join(home, ".config", "legion");

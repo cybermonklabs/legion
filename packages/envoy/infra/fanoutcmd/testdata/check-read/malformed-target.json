@@ -1,0 +1,5 @@
+{
+  "args": ["--owner-serves-label", "example.com/owner-serves", "example-project/us-central1/example-cluster/example-namespace"],
+  "exit_code": 2,
+  "stdout": "{\"mode\":\"check-read\",\"target\":\"example-project/us-central1/example-cluster/example-namespace\",\"ok\":false,\"error\":\"malformed_target\",\"steps\":[]}\n"
+}
