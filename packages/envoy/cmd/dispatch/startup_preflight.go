@@ -132,6 +132,16 @@ const heldStandardErrorFD = 3
 
 const stopEndedLine = "dispatch: the ordered stop and its deferred cleanup ended"
 
+func (state *startupState) startEventLines() {
+	if state.holdLines {
+		holdStandardError()
+	}
+	startLines(state.marks)
+	if state.holdLines {
+		os.Stderr = os.Stdout
+	}
+}
+
 func holdStandardError() {
 	var stat unix.Stat_t
 	if err := unix.Fstat(heldStandardErrorFD, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFIFO {

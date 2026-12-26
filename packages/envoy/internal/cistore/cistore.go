@@ -1765,16 +1765,16 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 	}
 	incoming := next
 	if held {
-		kept := false
+		kept, keptDecision := false, DecisionRepeat
 		switch {
 		case checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)):
 			run := next
-			kept = st.keepRun(key, run)
+			kept, keptDecision = st.keepRun(key, run)
 			if !concludes(run) || concludes(current) || !concludedMayReplace(run, current.Concluded) {
 				folded := current
 				foldBeforeCIOKEnd(key, &folded, run)
 				if folded == current {
-					return keptRun(kept)
+					return kept, keptDecision
 				}
 				st.Checks[key] = folded
 				st.LastEventAt = s.clock.Now().UnixMilli()
@@ -1808,7 +1808,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		foldBeforeCIOKEnd(key, &next, current)
 		foldBeforeCIOKEnd(key, &next, incoming)
 		if current == next {
-			return keptRun(kept)
+			return kept, keptDecision
 		}
 		named := current
 		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt, named.RunAttempt = next.AppID, next.SuiteID, next.StartedAt, next.CompletedAt, next.RunAttempt
@@ -1837,14 +1837,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 	return true, decision
 }
 
-func keptRun(kept bool) (bool, Decision) {
-	if kept {
-		return true, DecisionTransition
-	}
-	return false, DecisionRepeat
-}
-
-func (st *State) keepRun(key string, run Check) bool {
+func (st *State) keepRun(key string, run Check) (bool, Decision) {
 	run.Concluded = ConcludedRun{}
 	runs := st.Runs[key]
 	i, found := slices.BinarySearchFunc(runs, run.CheckRunID, func(held Check, id checkRunID) int {
@@ -1860,16 +1853,21 @@ func (st *State) keepRun(key string, run Check) bool {
 		kept.AppID = cmp.Or(kept.AppID, run.AppID, held.AppID)
 		kept.MergeWindow, kept.MergeBot = run.MergeWindow || held.MergeWindow, run.MergeBot || held.MergeBot
 		if kept == held {
-			return false
+			return false, DecisionRepeat
 		}
 		runs[i] = kept
-		return true
+		named := held
+		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt, named.RunAttempt = kept.AppID, kept.SuiteID, kept.StartedAt, kept.CompletedAt, kept.RunAttempt
+		if named == kept {
+			return true, DecisionRepeat
+		}
+		return true, DecisionTransition
 	}
 	if st.Runs == nil {
 		st.Runs = map[string][]Check{}
 	}
 	st.Runs[key] = slices.Insert(runs, i, run)
-	return true
+	return true, DecisionTransition
 }
 
 func (s *Store) ownCheckApp(name string) string {
