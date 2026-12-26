@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -51,8 +52,10 @@ const (
 		":::check{#k2 when=\"after_merge\"}\n" +
 		"Production answers at the merged commit.\n" +
 		":::\n"
-	readBackPlanFile = "The plan, typed in an editor and saved as plan.txt.\n"
-	readBackPlanType = "text/plain; charset=utf-8"
+	readBackPlanFile      = "The plan, typed in an editor and saved as plan.txt.\n"
+	readBackPlanType      = "text/plain; charset=utf-8"
+	readBackSteadyTask    = ":::plan_task{#steady steps=\"tester\"}\nKeep testing the plan.\n:::\n"
+	readBackReturningTask = ":::plan_task{#returning steps=\"tester\"}\nTest the part that returns.\n:::\n"
 )
 
 func readBackChainText(number int, word string) string {
@@ -261,6 +264,7 @@ type servedDocument struct {
 	file            bool
 	numbers         []int
 	textNumbers     []int
+	taskIdentities  bool
 }
 
 func readServedDocument(t *testing.T, p *dispatchProcess, artifactID, twin, twinRoute string) *servedDocument {
@@ -333,6 +337,10 @@ func (d *servedDocument) reads() []versionRead {
 		}
 		add(subject, "GET /api/v2/artifacts/{id}/versions/{number}", "/api/v2/artifacts/"+d.id+"/versions/"+n, false)
 		add(subject, "GET /api/v2/artifacts/{id}/versions/{number}", "/api/v2/artifacts/"+d.id+"/versions/"+n+"?include=blocks", false)
+		if d.taskIdentities && slices.Contains(d.textNumbers, number) {
+			add(subject, "GET /api/v1/artifacts/{id}/versions/{number}", byID+"/versions/"+n+"?blocks=true&task-identities=true", false)
+			add(subject, "GET /api/v2/artifacts/{id}/versions/{number}", "/api/v2/artifacts/"+d.id+"/versions/"+n+"?include=blocks&task-identities=true", false)
+		}
 	}
 	return reads
 }
@@ -412,7 +420,7 @@ type previousWorld struct {
 	cut                     asof.Cut
 	documents               []*servedDocument
 	spec, chain, handbook   *servedDocument
-	notes, brief            *servedDocument
+	notes, plan, brief      *servedDocument
 	chainRef, blockRef      string
 	approvals               []*servedApproval
 }
@@ -458,7 +466,8 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 		p.uploadBase(t, issueArtifacts, "notes.md"))
 	verificationID, _ := uploadText(t, p, issueArtifacts, "verification.md", readBackChecks, nil)
 	planID := seedFileUnderRoleName(t, builds.database, w.issue, "plan.md", readBackPlanType, []byte(readBackPlanFile))
-	if _, number := uploadText(t, p, issueArtifacts, "plan.md", "# Plan\n\nThe plan as Markdown.\n", nil); number != 2 {
+	planText := "# Plan\n\nThe plan as Markdown.\n\n" + readBackSteadyTask + "\n" + readBackReturningTask
+	if _, number := uploadText(t, p, issueArtifacts, "plan.md", planText, nil); number != 2 {
 		t.Fatalf("the Markdown upload under plan.md onto the plan stored as a file wrote version %d, want 2", number)
 	}
 	uploadFile(t, p, issueArtifacts, "diagram.txt", "text/plain", []byte("The diagram as first drawn."))
@@ -475,7 +484,15 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 		p.uploadBase(t, issueArtifacts, "verification.md"))
 	uploadText(t, p, projectArtifacts, "handbook.md", "# Handbook\n\nThe handbook of the read-back, after the cut.\n",
 		p.uploadBase(t, projectArtifacts, "handbook.md"))
-	uploadText(t, p, issueArtifacts, "plan.md", "# Plan\n\nThe plan as Markdown, then revised.\n", p.uploadBase(t, issueArtifacts, "plan.md"))
+	planText = "# Plan\n\nThe plan as Markdown, then revised.\n\n" + readBackSteadyTask
+	if _, number := uploadText(t, p, issueArtifacts, "plan.md", planText, p.uploadBase(t, issueArtifacts, "plan.md")); number != 3 {
+		t.Fatalf("the plan upload that removes returning wrote version %d, want 3", number)
+	}
+	planText += "\n" + readBackReturningTask
+	if _, number := uploadText(t, p, issueArtifacts, "plan.md", planText, p.uploadBase(t, issueArtifacts, "plan.md")); number != 4 {
+		t.Fatalf("the plan upload that restores returning wrote version %d, want 4", number)
+	}
+	appendParagraph(t, p, planID, "The following edit keeps both plan tasks.")
 
 	issueTwin, issueTwinRoute := issueArtifacts, "/api/v1/issues/{key}/artifacts"
 	w.chain = readServedDocument(t, p, chainID, issueTwin, issueTwinRoute)
@@ -489,10 +506,15 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 	w.handbook = readServedDocument(t, p, handbookID, projectArtifacts, "/api/v1/projects/{key}/artifacts")
 	w.notes = readServedDocument(t, p, notesID, issueTwin, issueTwinRoute)
 	w.brief = readServedDocument(t, p, briefID, agentArtifacts, "/api/v1/agents/{session_id}/artifacts")
+	w.plan = readServedDocument(t, p, planID, issueTwin, issueTwinRoute)
+	w.plan.taskIdentities = true
+	if !slices.Equal(w.plan.numbers, []int{1, 2, 3, 4, 5}) || !slices.Equal(w.plan.textNumbers, []int{2, 3, 4, 5}) {
+		t.Fatalf("the plan holds versions %v and Markdown versions %v, want a file at 1 and Markdown at 2 to 5", w.plan.numbers, w.plan.textNumbers)
+	}
 	w.documents = []*servedDocument{
 		w.spec, w.chain, w.handbook, w.notes,
 		readServedDocument(t, p, verificationID, issueTwin, issueTwinRoute),
-		readServedDocument(t, p, planID, issueTwin, issueTwinRoute),
+		w.plan,
 		readServedDocument(t, p, diagramID, issueTwin, issueTwinRoute),
 		w.brief,
 	}
@@ -581,11 +603,157 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 	return reads
 }
 
-func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versionManifest {
+func (w *previousWorld) holdPlanIndexGap(t *testing.T, database *store.Store, processes ...*dispatchProcess) func() {
+	t.Helper()
+	release := holdWorkerLeases(t, "the plan's historical task identities", database, []string{docs.BlockIndexLease}, processes...)
+	tag, err := database.Pool.Exec(context.Background(),
+		`delete from document_indexed_versions where artifact_id = $1::uuid and version = 3`, w.plan.id)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("remove the plan's version 3 index marker: deleted %d rows, want 1: %v", tag.RowsAffected(), err)
+	}
+	held := true
+	restore := func() {
+		if !held {
+			return
+		}
+		tag, err := database.Pool.Exec(context.Background(),
+			`insert into document_indexed_versions (artifact_id, version) values ($1::uuid, 3)`, w.plan.id)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Errorf("restore the plan's version 3 index marker: inserted %d rows, want 1: %v", tag.RowsAffected(), err)
+		}
+		held = false
+		release()
+	}
+	t.Cleanup(restore)
+	return restore
+}
+
+func (w *previousWorld) readThroughPlanIndexGap(t *testing.T, database *store.Store, process *dispatchProcess) func(versionRead) versionAnswer {
+	t.Helper()
+	requireGap := func(read versionRead) {
+		t.Helper()
+		var indexed, markers int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select count(*), count(*) filter (where version = 3)
+			from document_indexed_versions where artifact_id = $1::uuid and version between 1 and 5
+		`, w.plan.id).Scan(&indexed, &markers); err != nil {
+			t.Fatalf("%s: read the plan's incomplete block index: %v", read, err)
+		}
+		if markers != 0 || indexed >= 5 {
+			t.Fatalf("%s: the plan's block index holds %d versions through 5 and %d version 3 markers, want version 3 missing", read, indexed, markers)
+		}
+	}
+	read := readThrough(t, process)
+	return func(request versionRead) versionAnswer {
+		if !strings.Contains(request.target, "task-identities=true") {
+			return read(request)
+		}
+		requireGap(request)
+		answer := read(request)
+		requireGap(request)
+		return answer
+	}
+}
+
+func (w *previousWorld) requirePlanTaskIdentities(t *testing.T, label string, reading versionManifest) {
+	t.Helper()
+	refKey := w.issue + "/plan-md"
+	for _, version := range []struct {
+		number    int
+		returning string
+	}{
+		{2, refKey + "#returning@2"},
+		{3, ""},
+		{4, refKey + "#returning@4"},
+		{5, refKey + "#returning@4"},
+	} {
+		want := map[string]string{"steady": refKey + "#steady@2"}
+		if version.returning != "" {
+			want["returning"] = version.returning
+		}
+		for _, route := range []struct {
+			target string
+			v2     bool
+		}{
+			{fmt.Sprintf("/api/v1/artifacts/%s/versions/%d?blocks=true&task-identities=true", w.plan.id, version.number), false},
+			{fmt.Sprintf("/api/v2/artifacts/%s/versions/%d?include=blocks&task-identities=true", w.plan.id, version.number), true},
+		} {
+			for _, atCut := range []bool{false, true} {
+				read := versionRead{target: route.target}
+				if atCut {
+					read.target = atTheCut(t, route.target, w.cut)
+				}
+				answer, held := reading.answers[read.key()]
+				if !held {
+					t.Errorf("%s: the manifest holds no plan task identity request GET %s", label, read.target)
+					continue
+				}
+				if atCut && route.v2 {
+					var refusal struct {
+						Code string `json:"code"`
+						Key  string `json:"key"`
+					}
+					if err := json.Unmarshal(answer.body, &refusal); err != nil || answer.status != http.StatusBadRequest ||
+						refusal.Code != queryKeyUnknownCode || refusal.Key != "as_of" {
+						t.Errorf("%s: GET %s answered %d %s, want 400 %s naming the key as_of, which the /api/v2 version route does not declare: %v",
+							label, read.target, answer.status, abbreviatedBody(answer.body), queryKeyUnknownCode, err)
+					}
+					continue
+				}
+				if atCut && version.number > 2 {
+					if answer.status != http.StatusNotFound {
+						t.Errorf("%s: GET %s answered %d %s, want 404 for a plan version after the cut", label, read.target, answer.status, abbreviatedBody(answer.body))
+					}
+					continue
+				}
+				var listed struct {
+					Blocks *[]model.ArtifactBlock `json:"blocks"`
+				}
+				if err := json.Unmarshal(answer.body, &listed); err != nil || answer.status != http.StatusOK || listed.Blocks == nil {
+					t.Errorf("%s: GET %s answered %d %s, want plan task blocks: %v", label, read.target, answer.status, abbreviatedBody(answer.body), err)
+					continue
+				}
+				got := make(map[string]string, len(*listed.Blocks))
+				for _, block := range *listed.Blocks {
+					if block.Type != "plan_task" {
+						t.Errorf("%s: GET %s lists block %s of type %q, want plan_task", label, read.target, block.ID, block.Type)
+					}
+					got[block.ID] = block.BlockID
+				}
+				if len(*listed.Blocks) != len(want) || !maps.Equal(got, want) {
+					t.Errorf("%s: GET %s lists %d blocks with identities %v, want %v", label, read.target, len(*listed.Blocks), got, want)
+				}
+			}
+		}
+	}
+}
+
+func (w *previousWorld) requirePlanPredecessorDeltas(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, want := range []struct{ number, base int }{{2, 3}, {3, 4}, {4, 5}, {5, 0}} {
+		var whole, delta bool
+		var base int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select v.markdown is not null, coalesce(f.text_form = 2, false), coalesce(f.delta_base, 0)
+			from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+			where v.artifact_id = $1::uuid and v.number = $2
+		`, w.plan.id, want.number).Scan(&whole, &delta, &base); err != nil {
+			t.Fatalf("read the plan's version %d storage form: %v", want.number, err)
+		}
+		wantWhole := want.number == 5
+		if whole != wantWhole || delta == wantWhole || base != want.base {
+			t.Fatalf("the plan's version %d has whole=%t, delta=%t, base=%d; want whole=%t, delta=%t, base=%d",
+				want.number, whole, delta, base, wantWhole, !wantWhole, want.base)
+		}
+	}
+	t.Log("the selected plan version 5 is whole; its predecessors 4, 3 and 2 store deltas on 5, 4 and 3")
+}
+
+func recordManifest(t *testing.T, reads []versionRead, read func(versionRead) versionAnswer) versionManifest {
 	t.Helper()
 	var manifest versionManifest
 	testwait.Until(t, "two readings in a row of every read to answer alike (the reads whose answers still changed)", func() (string, bool) {
-		reading := readEvery(reads, readThrough(t, p))
+		reading := readEvery(reads, read)
 		if manifest.answers == nil {
 			manifest = reading
 			return "the first reading", false
@@ -616,7 +784,10 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, world.cut, 0)
 	reads := world.reads(t)
-	manifest := recordManifest(t, previous, reads)
+	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, previous)
+	manifest := recordManifest(t, reads, world.readThroughPlanIndexGap(t, builds.database, previous))
+	world.requirePlanTaskIdentities(t, "the previous build before the pass", manifest)
+	releasePlanIndex()
 
 	type versionFact struct {
 		document *servedDocument
@@ -692,9 +863,14 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	assertVersionForms(t, builds.database)
 	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, world.cut, store.TextVersionsRules)
-	currentReading := readEvery(reads, readThrough(t, current))
+	world.requirePlanPredecessorDeltas(t, builds.database)
+	releasePlanIndex = world.holdPlanIndexGap(t, builds.database, previous, current)
+	currentReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, current))
 	currentReading = manifest.withCompatibleResultsAbsentMarker(builds.build.commit, currentReading)
-	previousReading := readEvery(reads, readThrough(t, previous))
+	previousReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, previous))
+	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading)
+	world.requirePlanTaskIdentities(t, "the previous build beside it after the pass", previousReading)
+	releasePlanIndex()
 	var problems []string
 	currentLines, additions := manifest.differences(currentReading, acrossBuilds)
 	for _, line := range currentLines {
@@ -1421,13 +1597,22 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools,
 		headText[version.number] = version.text
 	}
 	awaitNothingOwed(t, builds.database)
-	dumped := recordManifest(t, builds.current(), reads)
+	world.requirePlanPredecessorDeltas(t, builds.database)
+	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, builds.previous(), builds.current())
+	dumped := recordManifest(t, reads, world.readThroughPlanIndexGap(t, builds.database, builds.current()))
+	world.requirePlanTaskIdentities(t, "the current build before the dump", dumped)
+	releasePlanIndex()
 	began := time.Now()
 	restored, process := startOnARestore(t, builds, tools)
 	t.Run("restore", func(t *testing.T) {
 		awaitNothingOwed(t, restored)
 		awaitKeywordFillPast(t, restored, world.cut, store.TextVersionsRules)
-		lines, _ := dumped.differences(readEvery(reads, readThrough(t, process)), oneBuild)
+		world.requirePlanPredecessorDeltas(t, restored)
+		releasePlanIndex := world.holdPlanIndexGap(t, restored, process)
+		defer releasePlanIndex()
+		reading := readEvery(reads, world.readThroughPlanIndexGap(t, restored, process))
+		world.requirePlanTaskIdentities(t, "the current build on the restored database", reading)
+		lines, _ := dumped.differences(reading, oneBuild)
 		for _, line := range lines {
 			t.Errorf("the %s on the restored database, against its own reading just before the dump: %s", builds.currentName(), line)
 		}
@@ -1447,6 +1632,16 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools,
 	t.Run("restore control: the restored database with its version forms' rows emptied reads each version the pass made a delta otherwise, naming it", func(t *testing.T) {
 		var deltaReads []versionRead
 		var headDeltas []int
+		var identityReads []versionRead
+		for _, read := range reads {
+			if read.target == "/api/v1/artifacts/"+world.plan.id+"/versions/5?blocks=true&task-identities=true" ||
+				read.target == "/api/v2/artifacts/"+world.plan.id+"/versions/5?include=blocks&task-identities=true" {
+				identityReads = append(identityReads, read)
+			}
+		}
+		if len(identityReads) != 2 {
+			t.Fatalf("the restore control holds %d plan version 5 identity requests, want v1 and v2", len(identityReads))
+		}
 		for _, delta := range deltas {
 			read := delta.document.downloadRead(delta.number)
 			if _, held := dumped.answers[read.key()]; held {
@@ -1460,6 +1655,8 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools,
 		if len(deltaReads) == 0 || len(headDeltas) == 0 {
 			t.Fatalf("the pass stored %d versions the reads name and %d written at the head as deltas, so the control holds nothing of one of them", len(deltaReads), len(headDeltas))
 		}
+		releasePlanIndex := world.holdPlanIndexGap(t, restored, process)
+		defer releasePlanIndex()
 		if _, err := restored.Pool.Exec(context.Background(), `truncate artifact_version_forms`); err != nil {
 			t.Fatalf("empty the restored database's version forms: %v", err)
 		}
@@ -1479,6 +1676,31 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools,
 				continue
 			}
 			t.Errorf("GET %s: the restored database without its version forms' rows answers %s version %d, written at the head, as written, so the restore's comparison would pass a restore that loses its deltas' forms", path, world.chain.name, number)
+		}
+		identities := readEvery(identityReads, world.readThroughPlanIndexGap(t, restored, process))
+		for _, read := range identityReads {
+			if line, _ := dumped.difference(read, identities, oneBuild); line != "" {
+				t.Logf("as the control needs: %s", line)
+			} else {
+				t.Errorf("%s, %s: the restored database without its version forms' rows answers the whole plan version 5's task identities as before the dump, so the restore's comparison would pass a restore that loses its predecessor deltas' forms", read.subject, read)
+			}
+			answer := identities.answers[read.key()]
+			var listed struct {
+				Blocks *[]model.ArtifactBlock `json:"blocks"`
+			}
+			if err := json.Unmarshal(answer.body, &listed); err != nil || answer.status != http.StatusOK || listed.Blocks == nil {
+				t.Errorf("%s, %s: the restored database without its version forms' rows answers %d %s, want the whole plan version 5's blocks: %v", read.subject, read, answer.status, abbreviatedBody(answer.body), err)
+				continue
+			}
+			got := make(map[string]string, len(*listed.Blocks))
+			for _, block := range *listed.Blocks {
+				got[block.ID] = block.BlockID
+			}
+			refKey := world.issue + "/plan-md"
+			want := map[string]string{"steady": refKey + "#steady@2", "returning": refKey + "#returning@4"}
+			if len(got) != 2 || got["steady"] == "" || got["returning"] == "" || maps.Equal(got, want) {
+				t.Errorf("%s, %s: the restored database without its version forms' rows answers task identities %v, want both tasks with identities changed from %v because their predecessor text is missing", read.subject, read, got, want)
+			}
 		}
 	})
 	stop(t, process)
