@@ -200,7 +200,7 @@ func classSend(ctx context.Context, rec *classRecorder) error {
 	send.CreatedAt = time.Now().UTC()
 	key := s3Key(1)
 	w.byPub[send.PublicationID] = key
-	record, admit, err := rolelease.AdmitSend(key, send)
+	record, admit, err := rolelease.AdmitSend(key, send, s3Selected())
 	if err != nil {
 		return err
 	}
@@ -522,7 +522,7 @@ func classForward(ctx context.Context, rec *classRecorder) error {
 	if forward, err = rolelease.ReadForward(rolelease.ForwardKey(s3Gen), entry); err != nil {
 		return err
 	}
-	settled, err := rolelease.SettleOwnCopy(s3Key(91), action, rolelease.StoredCopy{StreamID: s3LaneStream, Sequence: 50, StoredAt: time.Now().UTC()}, &forward, nil)
+	settled, err := rolelease.SettleOwnCopy(s3Key(91), action, rolelease.StoredCopy{StreamID: s3LaneStream, Sequence: 50, StoredAt: time.Now().UTC()}, rolelease.ActionSettlement{Forward: &forward})
 	if err := classNeed("the forward action's terminal batch", settled, err); err != nil {
 		return err
 	}
@@ -1214,7 +1214,7 @@ func classStopAt(impl classImpl) error {
 	rec := &classRecorder{describe: impl.describe}
 	send := s3Send("pub-1")
 	send.CreatedAt = time.Date(2026, 12, 24, 17, 33, 1, 762298000, time.UTC)
-	record, _, err := rolelease.AdmitSend(s3Key(1), send)
+	record, _, err := rolelease.AdmitSend(s3Key(1), send, s3Selected())
 	if err != nil {
 		return err
 	}

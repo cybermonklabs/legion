@@ -157,8 +157,8 @@ func DecideRecordLoss(read LeaseRead, record SendRecord, streamID string) (Expir
 	if !isStreamID(streamID) {
 		return ExpiryDecision{}, fmt.Errorf("%w: %q is no stream identity", ErrInvalidRequest, streamID)
 	}
-	if record.State != SendAccepting || record.Copy != nil {
-		return ExpiryDecision{}, fmt.Errorf("%w: the record is %s, not open with no copy", ErrRecordState, record.State)
+	if record.State != SendAccepting && !openAction(record) {
+		return ExpiryDecision{}, fmt.Errorf("%w: the record is %s, not open", ErrRecordState, record.State)
 	}
 	r, gate, err := read.gate()
 	if err != nil {
@@ -338,7 +338,7 @@ func NoticeStartOf(slot PendingSlot, record SendRecord, err error) NoticeStart {
 		return NoticeStart{}
 	}
 	_, routable := record.SenderRouting()
-	return NoticeStart{Read: true, WakePending: record.WakePending, Open: record.State == SendAccepting, Settled: record.received(), Unroutable: !routable}
+	return NoticeStart{Read: true, WakePending: record.WakePending, Open: record.State == SendAccepting || record.State == SendUncertain, Settled: record.received(), Unroutable: !routable}
 }
 
 // NoticeProgress is what a pass found of a pending notice's evidence: the gap marker and the

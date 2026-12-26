@@ -285,5 +285,5 @@ func leaderRead(ctx context.Context, bucket Bucket, key string) (Entry, bool, er
 }
 
 func openAction(r SendRecord) bool {
-	return r.Path == PathAction && (r.State == SendUncertain || (r.State == SendAccepting && !r.Converted()))
+	return r.Path == PathAction && (r.State == SendUncertain || (r.State == SendAccepting && !r.Converted))
 }

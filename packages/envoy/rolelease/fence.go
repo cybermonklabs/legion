@@ -176,7 +176,8 @@ func EncodeFenceBinding(binding FenceBinding) ([]byte, error) {
 }
 
 // DecodeFenceBinding strictly decodes a binding. It refuses an unknown kind, a missing field, a
-// copy binding without its copy, and a refusal without a field its reason requires.
+// copy binding without its copy, a refusal without a field its reason requires, and one whose
+// holder names an epoch pair, since no lease holds the role of an action that takes a turn.
 func DecodeFenceBinding(data []byte) (FenceBinding, error) {
 	var wire fenceBindingWire
 	if err := decodeStrict(KindFenceBinding, "", data, &wire); err != nil {
@@ -199,8 +200,10 @@ func DecodeFenceBinding(data []byte) (FenceBinding, error) {
 		switch {
 		case binding.Answer == nil || binding.Copy != nil:
 			c.fail("a refused binding holds its answer and no copy")
-		case binding.Answer.Outcome != OutcomeRefused || !slices.Contains([]RefusalReason{ReasonSessionStopped, ReasonUnclaimed, ReasonHolderLapsed}, binding.Answer.Reason):
-			c.fail("a refused binding holds a refusal session_stopped, unclaimed or holder_lapsed")
+		case binding.Answer.Outcome != OutcomeRefused || !slices.Contains([]RefusalReason{ReasonSessionStopped, ReasonUnclaimed, ReasonHolderLapsed, ReasonTooLarge}, binding.Answer.Reason):
+			c.fail("a refused binding holds a refusal session_stopped, unclaimed, holder_lapsed or too_large")
+		case binding.Answer.Holder != nil && binding.Answer.Holder.Pair != (Pair{}):
+			c.fail("a binding is of a role with no lease, whose holder has no epoch pair")
 		}
 	default:
 		c.fail("member \"kind\" is %q, no binding kind", binding.Kind)

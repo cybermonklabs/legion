@@ -170,13 +170,15 @@ type EvidenceCopy struct {
 }
 
 // ExecutionEvidence is what an execution found after its turn: the action's binding, the copies
-// that the evidence read or, once Published, the act's publish met, and the holder facts that it
-// observed (nil for no holder).
+// that the evidence read or, once Published, the act's publish met, the holder facts that it
+// observed (nil for no holder), and whether the message that it would publish, with every header
+// that the act writes, passes a limit of the stream or the server.
 type ExecutionEvidence struct {
 	Binding   *FenceBinding
 	Copies    []EvidenceCopy
 	Published bool
 	Holder    *HolderSnapshot
+	TooLarge  bool
 }
 
 // ActStep is what an execution does after its turn.
@@ -209,8 +211,8 @@ type ActDecision struct {
 // occurrence whose subject or forward digest does not verify, a pre-emption. Only then does the
 // act's policy apply, from the delivery mode that the action records, the record's sender kind and
 // the observed holder, with no mode input: a connected_only or daemon send with no live holder
-// makes a refused binding, session_stopped, unclaimed or holder_lapsed; otherwise the act
-// publishes.
+// makes a refused binding, session_stopped, unclaimed or holder_lapsed, and so does a message too
+// large to publish, too_large; otherwise the act publishes.
 func DecideAct(record SendRecord, digest string, ev ExecutionEvidence) (ActDecision, error) {
 	if !openAction(record) {
 		return ActDecision{}, fmt.Errorf("%w: the record is no open legacy action", ErrRecordState)
@@ -222,18 +224,13 @@ func DecideAct(record SendRecord, digest string, ev ExecutionEvidence) (ActDecis
 		return ActDecision{Step: ActSettle, Binding: b}, nil
 	}
 	forward := record.Action.Kind == ActionForward
-	for _, c := range ev.Copies {
-		if c.Stamp == digest && (!forward || c.SubjectOK && c.DigestOK) {
-			return ActDecision{Step: ActOwnCopy, Copy: &c.Copy}, nil
-		}
-	}
-	for _, c := range ev.Copies {
-		switch {
-		case forward && c.SubjectOK && c.DigestOK:
-			return bindCopy(BindingForeignDuplicate, digest, c.Copy), nil
-		case !forward && c.SameMessage:
-			return bindCopy(BindingRepeat, digest, c.Copy), nil
-		}
+	switch own, other := actionCopies(*record.Action, digest, ev.Copies); {
+	case own != nil:
+		return ActDecision{Step: ActOwnCopy, Copy: own}, nil
+	case other != nil && forward:
+		return bindCopy(BindingForeignDuplicate, digest, *other), nil
+	case other != nil:
+		return bindCopy(BindingRepeat, digest, *other), nil
 	}
 	if forward && slices.ContainsFunc(ev.Copies, func(c EvidenceCopy) bool { return !c.SubjectOK || !c.DigestOK }) {
 		return ActDecision{Step: ActPreempt}, nil
@@ -241,7 +238,11 @@ func DecideAct(record SendRecord, digest string, ev ExecutionEvidence) (ActDecis
 	if ev.Published {
 		return ActDecision{}, fmt.Errorf("%w: the publish met no copy that settles or pre-empts the action", ErrRecordState)
 	}
-	if refusal := holderRefusal(record.SenderKind, record.Action.Mode, ev.Holder); refusal != nil {
+	refusal := holderRefusal(record.SenderKind, record.Action.Mode, ev.Holder)
+	if refusal == nil && ev.TooLarge {
+		refusal = &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonTooLarge}
+	}
+	if refusal != nil {
 		binding := FenceBinding{Digest: digest, Kind: BindingRefused, Answer: refusal}
 		if _, err := EncodeFenceBinding(binding); err != nil {
 			return ActDecision{}, err
@@ -251,48 +252,85 @@ func DecideAct(record SendRecord, digest string, ev ExecutionEvidence) (ActDecis
 	return ActDecision{Step: ActPublish}, nil
 }
 
+// actionCopies returns, of the copies met, the action's own, whose stamp is the action's publication
+// digest, and the first other one of the same message, each for a forward only with its subject and
+// forward digest verified.
+func actionCopies(a LegacyAction, digest string, copies []EvidenceCopy) (own, other *StoredCopy) {
+	forward := a.Kind == ActionForward
+	for _, c := range copies {
+		verified := c.SubjectOK && c.DigestOK
+		switch {
+		case own == nil && c.Stamp == digest && (!forward || verified):
+			own = &c.Copy
+		case other == nil && (forward && verified || !forward && c.SameMessage):
+			other = &c.Copy
+		}
+	}
+	return own, other
+}
+
 func bindCopy(kind BindingKind, digest string, c StoredCopy) ActDecision {
 	return ActDecision{Step: ActBind, Binding: &FenceBinding{Digest: digest, Kind: kind, Copy: &c}}
 }
 
-// SettleOwnCopy settles an open legacy action stored on its own copy. A
-// counted legacy-form forward settles in one batch with its forward decrement and the barrier
-// advanced to a verified duplicate observation. A record that is no longer open changes nothing
-// (nil).
-func SettleOwnCopy(key string, read Entry, copy StoredCopy, forward *ForwardRead, duplicateAt *time.Time) (*Batch, error) {
-	return settleAction(key, read, forward, duplicateAt, func(r *SendRecord) {
-		r.State, r.Copy = SendStored, &copy
-	})
+// ActionSettlement is what the settlement of an open legacy action writes beside its copy or its
+// binding: for a counted legacy-form forward the leader read of fwd.<generation> and the time of a
+// verified duplicate observation, the answer that the execution selected, delivered with the holder
+// it observed or stored, and a keep's random wake id. Selected is nil where a recovery settles an
+// execution whose selection it does not know; the action then answers stored, and no later holder
+// makes it delivered.
+type ActionSettlement struct {
+	Forward     *ForwardRead
+	DuplicateAt *time.Time
+	Selected    *SelectedAnswer
+	WakeID      string
+}
+
+func (s ActionSettlement) stored(r *SendRecord, copy StoredCopy) error {
+	if (r.Action.Kind == ActionKeep) != (s.WakeID != "") {
+		return fmt.Errorf("%w: the settlement of a %s holds the wake id %q; a keep needs one and a forward none", ErrInvalidRequest, r.Action.Kind, s.WakeID)
+	}
+	r.State, r.Copy, r.Answer = SendStored, &copy, s.Selected
+	r.WakePending, r.WakeID = s.WakeID != "", s.WakeID
+	return nil
+}
+
+// SettleOwnCopy settles an open legacy action stored on its own copy, with its selected answer and,
+// for a keep, the wake-pending mark that RoleWake and ClearWake finish, in one write. A counted
+// legacy-form forward settles in one batch with its forward decrement and the barrier advanced to a
+// verified duplicate observation. A record that is no longer open changes nothing (nil).
+func SettleOwnCopy(key string, read Entry, copy StoredCopy, s ActionSettlement) (*Batch, error) {
+	return settleAction(key, read, s, func(r *SendRecord) error { return s.stored(r, copy) })
 }
 
 // SettleBinding settles an open legacy action from its binding: a repeat or foreign_duplicate
 // binding stored on the named copy with its keep deadline, a refused binding refused with its
-// answer, by the same batch rules as SettleOwnCopy.
-func SettleBinding(key string, read Entry, binding FenceBinding, forward *ForwardRead, duplicateAt *time.Time) (*Batch, error) {
+// answer, by the same batch rules as SettleOwnCopy. A refusal takes no wake and no selected answer
+// of its own.
+func SettleBinding(key string, read Entry, binding FenceBinding, s ActionSettlement) (*Batch, error) {
 	if _, err := EncodeFenceBinding(binding); err != nil {
 		return nil, err
 	}
-	return settleAction(key, read, forward, duplicateAt, func(r *SendRecord) {
+	return settleAction(key, read, s, func(r *SendRecord) error {
 		if binding.Kind == BindingRefused {
 			r.State, r.Answer = SendRefused, binding.Answer
-			return
+			return nil
 		}
-		bound := *binding.Copy
-		r.State, r.Copy = SendStored, &bound
+		return s.stored(r, *binding.Copy)
 	})
 }
 
 // ApplyExecutionResult is what one execution's result does to its action: a stored result settles it
 // on its own copy; not sent, a refusal at the server, an uncaptured subject, no responders and a
 // write refused for its turn condition change nothing (nil).
-func ApplyExecutionResult(key string, read Entry, result ExecutionResult, forward *ForwardRead) (*Batch, error) {
+func ApplyExecutionResult(key string, read Entry, result ExecutionResult, s ActionSettlement) (*Batch, error) {
 	if result.Outcome != ExecutionStored || result.Copy == nil {
 		return nil, nil
 	}
-	return SettleOwnCopy(key, read, StoredCopy{StreamID: result.Copy.StreamID, Sequence: result.Copy.Sequence, StoredAt: result.Copy.StoredAt}, forward, nil)
+	return SettleOwnCopy(key, read, StoredCopy{StreamID: result.Copy.StreamID, Sequence: result.Copy.Sequence, StoredAt: result.Copy.StoredAt}, s)
 }
 
-func settleAction(key string, read Entry, forward *ForwardRead, duplicateAt *time.Time, settle func(*SendRecord)) (*Batch, error) {
+func settleAction(key string, read Entry, s ActionSettlement, settle func(*SendRecord) error) (*Batch, error) {
 	record, err := readSend(key, read)
 	if err != nil {
 		return nil, err
@@ -301,8 +339,10 @@ func settleAction(key string, read Entry, forward *ForwardRead, duplicateAt *tim
 		return nil, nil
 	}
 	next := record
-	settle(&next)
-	return terminalBatch(key, read.Revision, record, next, forward, duplicateAt)
+	if err := settle(&next); err != nil {
+		return nil, err
+	}
+	return terminalBatch(key, read.Revision, record, next, s.Forward, s.DuplicateAt)
 }
 
 func terminalBatch(key string, revision uint64, before, next SendRecord, forward *ForwardRead, duplicateAt *time.Time) (*Batch, error) {
@@ -429,17 +469,11 @@ func DecideMoveSend(in MoveInput, record SendRecord, digest string, ev MoveSendE
 		bound := *b.Copy
 		return decided(MoveDecision{Stored: &bound})
 	}
-	forward := record.Action.Kind == ActionForward
-	for _, c := range ev.Copies {
-		if c.Stamp == digest && (!forward || c.SubjectOK && c.DigestOK) {
-			own := StoredCopy{StreamID: c.Copy.StreamID, Sequence: c.Copy.Sequence, StoredAt: c.Copy.StoredAt}
-			return decided(MoveDecision{Stored: &own})
-		}
-	}
-	for _, c := range ev.Copies {
-		if (forward && c.SubjectOK && c.DigestOK) || (!forward && c.SameMessage) {
-			return decided(MoveDecision{Stored: &c.Copy})
-		}
+	switch own, other := actionCopies(*record.Action, digest, ev.Copies); {
+	case own != nil:
+		return decided(MoveDecision{Stored: &StoredCopy{StreamID: own.StreamID, Sequence: own.Sequence, StoredAt: own.StoredAt}})
+	case other != nil:
+		return decided(MoveDecision{Stored: other})
 	}
 	if in.Scan.CapturedAt.Before(LegacyActionDeadline(record.CreatedAt)) {
 		return decided(MoveDecision{Canonical: record.Action.Mode})
@@ -468,17 +502,11 @@ func controlClose(record ControlRecord) ControlState {
 }
 
 // SelectCanonical is case 4's first application: the canonical send decision for the record's
-// caller and mode on the new lease, whose holder is holder (nil for none). A connected_only or
-// daemon send is delivered with a live holder, and otherwise refused unclaimed, session_stopped or
-// holder_lapsed; any other send takes the canonical answer, stored.
+// caller and mode on the new lease, whose holder is holder (nil for none), by the rule of
+// DecideSendAdmission. A daemon or connected_only send is delivered with a live holder, and
+// otherwise refused session_stopped, unclaimed or holder_lapsed; any other send is stored.
 func SelectCanonical(record SendRecord, mode SendMode, holder *HolderSnapshot) SelectedAnswer {
-	if refusal := holderRefusal(record.SenderKind, mode, holder); refusal != nil {
-		return *refusal
-	}
-	if record.SenderKind == CallerDaemon || mode == ModeConnectedOnly {
-		return SelectedAnswer{Outcome: OutcomeDelivered, Holder: holder}
-	}
-	return SelectedAnswer{Outcome: OutcomeStored}
+	return selectAnswer(record.SenderKind, mode, holder)
 }
 
 // MoveApply is one application of a move's SEND decision: the decision, the new lease's holder at
@@ -507,10 +535,13 @@ func ApplyMoveSend(key string, read Entry, apply MoveApply) (*Batch, error) {
 	next := record
 	switch d := apply.Decision; {
 	case d.Canonical != "":
+		if err := leaseHolder(apply.Holder); err != nil {
+			return nil, err
+		}
 		answer := SelectCanonical(record, d.Canonical, apply.Holder)
-		next.State, next.Answer = SendAccepting, &answer
+		next.State, next.Answer, next.Converted = SendAccepting, &answer, true
 		if answer.Outcome == OutcomeRefused {
-			next.State = SendRefused
+			next.State, next.Converted = SendRefused, false
 		}
 	case d.Stored != nil:
 		next.State, next.Copy = SendStored, d.Stored

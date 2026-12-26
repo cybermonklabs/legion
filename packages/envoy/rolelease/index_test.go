@@ -183,6 +183,12 @@ func recHolder() *rolelease.HolderSnapshot {
 	return &rolelease.HolderSnapshot{Session: recSession, Process: "proc-1", State: rolelease.HolderLive}
 }
 
+func recLeaseHolder() *rolelease.HolderSnapshot {
+	h := recHolder()
+	h.Pair = rolelease.Pair{Generation: 3, Count: 7}
+	return h
+}
+
 func recSet(t *testing.T, value []byte, member string, replacement any) []byte {
 	t.Helper()
 	var object map[string]any

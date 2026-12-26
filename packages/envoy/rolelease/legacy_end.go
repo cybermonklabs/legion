@@ -1,0 +1,164 @@
+package rolelease
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// ErrActionUnread refuses to end a legacy action whose evidence read is not complete, was captured
+// before the action's deadline, or found where the action landed.
+var ErrActionUnread = errors.New("rolelease: the action's evidence does not show that it stored nothing")
+
+// ActionRead is a leader-verified read of everywhere an open legacy action can have landed: its
+// binding, the copies found, whether the read covered every such place, and when it was captured.
+type ActionRead struct {
+	Binding    *FenceBinding
+	Copies     []EvidenceCopy
+	Complete   bool
+	CapturedAt time.Time
+}
+
+// EndAction is the old-record end of an open legacy action of a role with no lease, as lease, the
+// read of the role's lease key, confirms: a move decides the action of any other role
+// (DecideMoveSend). At or past OldRecordAge of its creation, and only on a complete read that was
+// captured at or after the action's deadline, when no act can still land, and that found neither a
+// binding nor a copy, the record ends refused lost. The same write takes a counted legacy-form
+// forward off its count, and records the loss as an owed decision, so that its lost marker and its
+// sender's notice survive a restart and a full store, and no purge comes before them
+// (DischargeNotice). A record that is no longer open changes nothing (nil).
+func EndAction(key string, read Entry, lease LeaseRead, found ActionRead, forward *ForwardRead, now time.Time) (*Batch, error) {
+	record, err := readSend(key, read)
+	if err != nil {
+		return nil, err
+	}
+	if !openAction(record) {
+		return nil, nil
+	}
+	held, err := lease.Record()
+	if err != nil {
+		return nil, err
+	}
+	digest, err := RecordDigest(record)
+	if err != nil {
+		return nil, err
+	}
+	own, other := actionCopies(*record.Action, digest.String(), found.Copies)
+	switch {
+	case held.State != RecordAbsent:
+		return nil, fmt.Errorf("%w: role %s has a lease, and its move decides the action", ErrRecordState, record.Role)
+	case now.Sub(record.CreatedAt) < OldRecordAge:
+		return nil, fmt.Errorf("%w: the record is younger than %v", ErrRecordState, OldRecordAge)
+	case !found.Complete || found.CapturedAt.Before(LegacyActionDeadline(record.CreatedAt)):
+		return nil, fmt.Errorf("%w: captured at %s, complete %t", ErrActionUnread, found.CapturedAt, found.Complete)
+	case found.Binding != nil || own != nil || other != nil:
+		return nil, fmt.Errorf("%w: the action settles on what the read found", ErrActionUnread)
+	}
+	ended := record
+	ended.State, ended.Answer = SendEnded, &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonLost}
+	ended.Decision = &SendDecision{Reason: NoticeLost, Nonce: newNonce(), ReadState: ReadUnknown, Owed: true}
+	return terminalBatch(key, read.Revision, record, ended, forward, nil)
+}
+
+// NoticeSlot returns the pending decision that record owes, for a record whose role has no lease to
+// hold it, so that GapMarker, NextNoticeStep, SenderNotice and the notice's builder take it as they
+// take a lease's slot. streamID is the identity of the current mailbox history, which the lost
+// marker names.
+func NoticeSlot(record SendRecord, streamID string) (PendingSlot, error) {
+	if record.Decision == nil || !record.Decision.Owed {
+		return PendingSlot{}, fmt.Errorf("%w: the record owes no decision", ErrRecordState)
+	}
+	return owedSlot(record, streamID)
+}
+
+// DischargeNotice takes the owed loss of a legacy action that EndAction ended off its record, once
+// both messages of NoticeSlot's decision are stored: marker, its lost marker on the role mailbox,
+// which the record keeps as the loss's evidence, and notice, its sender notice. Where the role
+// takes a lease first, DecideOwed finishes the decision under the same ids instead, and only one of
+// the two writes lands. A record that owes nothing changes nothing (nil).
+func DischargeNotice(key string, read Entry, marker, notice MailboxCopy) (*Batch, error) {
+	record, err := readSend(key, read)
+	if err != nil {
+		return nil, err
+	}
+	d := record.Decision
+	if d == nil || !d.Owed {
+		return nil, nil
+	}
+	digest, err := RecordDigest(record)
+	if err != nil {
+		return nil, err
+	}
+	gap, ok := gapOf(marker, digest.String())
+	switch {
+	case record.Path != PathAction || record.Converted || record.State != SendEnded:
+		return nil, fmt.Errorf("%w: a %s record of the %s path is finished through its project's slot", ErrRecordState, record.State, record.Path)
+	case !ok || gap.id != NoticeLost:
+		return nil, fmt.Errorf("%w: the message at %d is not the lost marker of %s", ErrRecordState, marker.Sequence, record.PublicationID)
+	case notice.MsgID != NoticeMsgID(record.PublicationID, d.Nonce) || headerValue(notice.Headers, native.HeaderPublicationDigest) != digest.String():
+		return nil, fmt.Errorf("%w: the message at %d is not the notice %s", ErrRecordState, notice.Sequence, NoticeMsgID(record.PublicationID, d.Nonce))
+	}
+	discharged := *d
+	discharged.Evidence, discharged.Owed = gap.stored(), false
+	record.Decision = &discharged
+	batch, err := sendUpdate(key, read.Revision, record, WriteAdmissionTransition)
+	return &batch, err
+}
+
+// LaneCursor is a leader read of a kept lane's cursor: the lane's stream identity, the last
+// sequence that the lane passed, and whether a claim of the lane is in flight.
+type LaneCursor struct {
+	StreamID string
+	Passed   uint64
+	Claimed  bool
+}
+
+// ActionDone is the evidence that a stored legacy action needs nothing more: for a forward its
+// stored occurrence, as a leader read verified it; for a keep the kept lane's cursor, or a leader
+// read that found the kept copy Gone. A keep that the first import retired needs neither.
+type ActionDone struct {
+	Forwarded *EvidenceCopy
+	Lane      *LaneCursor
+	Gone      bool
+}
+
+// SettleAction settles a stored legacy action that no move converted, whose copy lies outside the
+// role mailbox, so no lease settles it. A forward settles on its verified stored copy; a keep once
+// the first import retired it, once its lane's cursor passed the copy with no claim in flight, or
+// once the copy is gone at or past its keep deadline. Without that evidence, or while the
+// record's wake is pending, it refuses with ErrRecordState and the record stays stored. It keeps
+// the record's answer and first-answer time, so the purge still waits for both.
+func SettleAction(key string, read Entry, done ActionDone, now time.Time) (SendRecord, Batch, error) {
+	record, err := readSend(key, read)
+	if err != nil {
+		return SendRecord{}, Batch{}, err
+	}
+	switch {
+	case record.Path != PathAction || record.Converted || record.State != SendStored:
+		return SendRecord{}, Batch{}, fmt.Errorf("%w: the record is a %s record of the %s path, no stored legacy action", ErrRecordState, record.State, record.Path)
+	case record.WakePending:
+		return SendRecord{}, Batch{}, fmt.Errorf("%w: the record's wake is pending", ErrRecordState)
+	case !done.shows(record, now):
+		return SendRecord{}, Batch{}, fmt.Errorf("%w: nothing shows that the %s at %d is done", ErrRecordState, record.Action.Kind, record.Copy.Sequence)
+	}
+	record.State = SendSettled
+	batch, err := sendUpdate(key, read.Revision, record, WriteAdmissionTransition)
+	return record, batch, err
+}
+
+func (d ActionDone) shows(record SendRecord, now time.Time) bool {
+	copy := *record.Copy
+	if record.Action.Kind == ActionForward {
+		c := d.Forwarded
+		return c != nil && c.SubjectOK && c.DigestOK && c.Copy.StreamID == copy.StreamID && c.Copy.Sequence == copy.Sequence
+	}
+	until := copy.KeepUntil
+	if until.IsZero() {
+		until = copy.StoredAt.Add(ExpiryWindow)
+	}
+	lane := d.Lane
+	return record.Retired != nil || d.Gone && !now.Before(until) ||
+		lane != nil && lane.StreamID == copy.StreamID && lane.Passed >= copy.Sequence && !lane.Claimed
+}

@@ -358,7 +358,11 @@ func (w *s2World) send(ctx context.Context, project, stop string) (s2Msg, error)
 }
 
 func (w *s2World) admit(ctx context.Context, key string, send rolelease.CanonicalSend, stop string) (s2Msg, error) {
-	_, batch, err := rolelease.AdmitSend(key, send)
+	return w.admitSelected(ctx, key, send, s3Selected(), stop)
+}
+
+func (w *s2World) admitSelected(ctx context.Context, key string, send rolelease.CanonicalSend, answer rolelease.SelectedAnswer, stop string) (s2Msg, error) {
+	_, batch, err := rolelease.AdmitSend(key, send, answer)
 	if err != nil {
 		return s2Msg{}, err
 	}

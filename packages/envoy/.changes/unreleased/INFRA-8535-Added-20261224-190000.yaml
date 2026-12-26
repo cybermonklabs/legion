@@ -37,6 +37,18 @@ body: |-
   and the decision waits behind earlier unread copies for the project's one pending slot. A slot
   whose record and copy are both gone clears once its marker is stored, on the condition that the
   record is still absent. Clearing a slot waits for the send's wake whatever the record's state.
+  A canonical send's record is created with its selected answer, `delivered` for a daemon's or a
+  `connected_only` send to a live holder and `stored` otherwise, and the copy's wrapper carries it,
+  so a record rebuilt from the copy answers the same. The holder in an answer names its epoch pair,
+  `holder_generation` and `holder_epoch`, where a lease holds the role; an answer read from an
+  action of a role with no lease names none. A `connected_only` send to a role with no holder is
+  refused `session_stopped` with no holder, for every caller. A send whose message passes a size
+  limit is refused `too_large`, in its record or in its action's binding.
+  A legacy action of a role with no lease ends on its own record: lost after 73 hours, once a
+  complete read taken at or after its deadline shows that it stored nothing, with its marker and
+  notice owed until both are stored; settled once its copy is forwarded, passed or gone, which lets
+  the purge take it. A stored keep holds one wake id until its wake lands. An action's record says
+  whether a move converted it (`converted`), apart from whether it holds an answer.
   Model holding cases run one focus each, and independent legacy replay traces use isolated
   accounts in parallel without changing their model bounds or test deadlines.
 time: 2026-12-24T19:00:00Z

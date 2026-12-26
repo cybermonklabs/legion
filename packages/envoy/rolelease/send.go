@@ -64,13 +64,16 @@ const (
 )
 
 // SendAdmissionInput is a new send as the admission decision takes it: its verified sender, the
-// message's project, its delivery mode, the role's authority and the lease's holder, nil for none.
+// message's project, its delivery mode, the role's authority, the lease's holder, nil for none, and
+// whether its encoded role copy passes a limit of the mailbox or the server, which the caller
+// measures (SendCopy at MaxCounter) only once LookUpSend found no record of the send.
 type SendAdmissionInput struct {
 	Sender    VerifiedSender
 	Project   string
 	Mode      SendMode
 	Authority RoleAuthority
 	Holder    *HolderSnapshot
+	TooLarge  bool
 }
 
 // AdmissionChoice is the path that the admission decision selects for a new send.
@@ -88,7 +91,7 @@ const (
 )
 
 // SendAdmission is the admission decision of a new send: its path, the verified sending caller and
-// route that its record keeps, and for a refusal its answer.
+// route that its record keeps, and for a canonical send or a refusal its selected answer.
 type SendAdmission struct {
 	Choice AdmissionChoice
 	Caller SendingCaller
@@ -100,9 +103,10 @@ type SendAdmission struct {
 // by any caller but an outer listener, or a caller of no send kind, is rejected before admission;
 // a sending caller whose projects lack the message's project is refused forbidden_caller; a role
 // that a move holds is unavailable; confirmed no-lease authority takes the listener action; a
-// leased role on either adapter stores canonically, apart from a daemon's or a connected_only send
-// with no live holder, which is refused unclaimed, holder_lapsed or session_stopped and stores no
-// copy.
+// leased role on either adapter stores canonically with the answer that SelectCanonical gives, apart
+// from a daemon's or a connected_only send with no live holder, which is refused unclaimed,
+// holder_lapsed or session_stopped, and a send whose copy is too large, which is refused too_large.
+// A refused send stores no copy.
 func DecideSendAdmission(in SendAdmissionInput) (SendAdmission, error) {
 	caller, route, ok := SendingCallerOf(in.Sender)
 	if !ok {
@@ -119,9 +123,16 @@ func DecideSendAdmission(in SendAdmissionInput) (SendAdmission, error) {
 	case AuthorityNoLease:
 		admission.Choice = ChooseAction
 	case AuthorityLease:
-		admission.Choice = ChooseCanonical
-		if refusal := holderRefusal(caller.Kind, in.Mode, in.Holder); refusal != nil {
-			admission.Choice, admission.Answer = ChooseRefusal, refusal
+		if err := leaseHolder(in.Holder); err != nil {
+			return SendAdmission{}, err
+		}
+		answer := selectAnswer(caller.Kind, in.Mode, in.Holder)
+		if answer.Outcome != OutcomeRefused && in.TooLarge {
+			answer = SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonTooLarge}
+		}
+		admission.Choice, admission.Answer = ChooseCanonical, &answer
+		if answer.Outcome == OutcomeRefused {
+			admission.Choice = ChooseRefusal
 		}
 	default:
 		return SendAdmission{}, fmt.Errorf("rolelease: %q is no role authority", in.Authority)
@@ -155,19 +166,33 @@ func rejected() SendAdmission {
 	return SendAdmission{Choice: ChooseRejected, Answer: &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonForbiddenCaller}}
 }
 
-func holderRefusal(kind CallerKind, mode SendMode, holder *HolderSnapshot) *SelectedAnswer {
-	if kind != CallerDaemon && mode != ModeConnectedOnly {
-		return nil
+func selectAnswer(kind CallerKind, mode SendMode, holder *HolderSnapshot) SelectedAnswer {
+	if refusal := holderRefusal(kind, mode, holder); refusal != nil {
+		return *refusal
 	}
+	if kind == CallerDaemon || mode == ModeConnectedOnly {
+		return SelectedAnswer{Outcome: OutcomeDelivered, Holder: holder}
+	}
+	return SelectedAnswer{Outcome: OutcomeStored}
+}
+
+func leaseHolder(holder *HolderSnapshot) error {
+	if holder != nil && holder.Pair.Generation == 0 {
+		return fmt.Errorf("%w: the lease's holder %s names no epoch pair", ErrInvalidRequest, holder.Session)
+	}
+	return nil
+}
+
+func holderRefusal(kind CallerKind, mode SendMode, holder *HolderSnapshot) *SelectedAnswer {
 	switch {
+	case holder != nil && holder.State == HolderLive, kind != CallerDaemon && mode != ModeConnectedOnly:
+		return nil
+	case mode == ModeConnectedOnly:
+		return &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonSessionStopped, Holder: holder}
 	case holder == nil:
 		return &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonUnclaimed}
-	case holder.State == HolderLive:
-		return nil
-	case kind == CallerDaemon:
-		return &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonHolderLapsed, Holder: holder}
 	}
-	return &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonSessionStopped, Holder: holder}
+	return &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonHolderLapsed, Holder: holder}
 }
 
 // CanonicalSend is a send as its admission record keeps it: the publication id, the origin subject
@@ -198,11 +223,12 @@ func (s CanonicalSend) newRecord(state SendState) SendRecord {
 }
 
 // AdmitSend is step 1 of a canonical send: the create-if-absent of its record at key, accepting
-// with its message. key is the admission key that the send's verified sending caller and
-// publication id give.
-func AdmitSend(key string, send CanonicalSend) (SendRecord, Batch, error) {
+// with its message and answer, the positive answer that DecideSendAdmission selected, so that the
+// copy and every retry carry it. key is the admission key that the send's verified sending caller
+// and publication id give.
+func AdmitSend(key string, send CanonicalSend, answer SelectedAnswer) (SendRecord, Batch, error) {
 	record := send.newRecord(SendAccepting)
-	record.Message = string(send.Envelope)
+	record.Message, record.Answer = string(send.Envelope), &answer
 	return createSend(key, record)
 }
 
@@ -429,7 +455,8 @@ const AnswerWindow = 72 * time.Hour
 // and no pending decision of its project in lease, the leader read of the record's role's lease in
 // the record's generation, naming its publication. A CONTROL record, an open, stored or uncertain
 // record and an index key that names another record refuse, so the purge removes no CONTROL
-// barrier, no CONTROL replay state and no recipient evidence.
+// barrier, no CONTROL replay state and no recipient evidence. A legacy action that no move
+// converted has no index key: its copy lies outside the role mailbox, so index is another send's.
 func PurgeSendRecord(key string, read Entry, index *Entry, lease LeaseRead, now time.Time) (Batch, error) {
 	record, err := readAdmission(key, read)
 	if err != nil {
@@ -472,7 +499,7 @@ func PurgeSendRecord(key string, read Entry, index *Entry, lease LeaseRead, now 
 		}
 	}
 	ops := []KeyOp{DeleteOp(key, read.Revision)}
-	if index != nil && !index.Deleted {
+	if index != nil && !index.Deleted && (send.Path == PathCanonical || send.Converted) {
 		if send.Copy == nil {
 			return Batch{}, fmt.Errorf("%w: a record with no copy has no index key %s", ErrInvalidRequest, index.Key)
 		}
@@ -494,7 +521,7 @@ func copyMessage(record SendRecord) ([]byte, error) {
 		return nil, fmt.Errorf("%w: the record is %s, not accepting", ErrRecordState, record.State)
 	case record.Path == PathCanonical:
 		return []byte(record.Message), nil
-	case record.Converted():
+	case record.Converted:
 		return []byte(record.Action.Envelope), nil
 	}
 	return nil, fmt.Errorf("%w: an open legacy action stores no canonical copy", ErrRecordState)

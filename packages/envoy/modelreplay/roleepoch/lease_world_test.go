@@ -707,7 +707,7 @@ func (w *lrWorld) send(pub int64, project string, at time.Time) (rolelease.SendR
 		PublicationID: lrPub(pub), OriginSubject: lrOrigin, StatedSender: lrSender, SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect,
 		Caller: &caller, Role: lrRole, Project: project, Envelope: []byte(lrEnvelope), CreatedAt: at,
 	}
-	record, batch, err := rolelease.AdmitSend(key, send)
+	record, batch, err := rolelease.AdmitSend(key, send, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
 	if err != nil {
 		return rolelease.SendRecord{}, "", err
 	}

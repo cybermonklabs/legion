@@ -6,6 +6,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"reflect"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -30,7 +32,7 @@ func s3SameCopy(a, b rolelease.StoredCopy) bool {
 
 func s3Bound(kind rolelease.BindingKind, seq uint64) *rolelease.FenceBinding {
 	if kind == rolelease.BindingRefused {
-		return &rolelease.FenceBinding{Digest: recDigest, Kind: kind, Answer: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonSessionStopped, Holder: s3HolderIn(rolelease.HolderStopped)}}
+		return &rolelease.FenceBinding{Digest: recDigest, Kind: kind, Answer: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonSessionStopped, Holder: s3Observed(rolelease.HolderStopped)}}
 	}
 	c := s3Evidence(seq, "").Copy
 	return &rolelease.FenceBinding{Digest: recDigest, Kind: kind, Copy: &c}
@@ -271,7 +273,7 @@ func TestMoveDecidesEachOpenLegacyAction(t *testing.T) {
 					}
 					applied, _, _ := w.record(key)
 					if offset < 0 {
-						return s3Expect(applied.Converted() && applied.State == rolelease.SendAccepting, "the capture before the deadline left %s", applied.State)
+						return s3Expect(applied.Converted && applied.State == rolelease.SendAccepting, "the capture before the deadline left %s", applied.State)
 					}
 					landed := s3Landed(w)
 					answer, err := w.retry(ctx, key, s3Retry())
@@ -312,7 +314,7 @@ func TestMoveDecidesEachOpenLegacyAction(t *testing.T) {
 				converted, _, _ := w.record(s3Key(2))
 				after := w.forwardRead(s3Gen).Record
 				return s3Check(s3Expect(stored.Copy != nil && stored.Copy.Sequence == 4, "the kept copy settled %+v", stored.Copy),
-					s3Expect(converted.Converted(), "the keep without a copy is %s, not converted", converted.State),
+					s3Expect(converted.Converted, "the keep without a copy is %s, not converted", converted.State),
 					s3Expect(after.Outstanding == before.Outstanding && after.Barrier.Equal(before.Barrier), "the keeps changed the forward record from %+v to %+v", before, after))
 			})
 		}},
@@ -568,6 +570,10 @@ func s3SendNotHeld(impl s3Impl) error {
 		{"ordinary", rolelease.CallerSession, rolelease.ModeOrdinary, nil, s3StoredAnswer()},
 		{"connected-only-live", rolelease.CallerSession, rolelease.ModeConnectedOnly, live, delivered},
 		{"connected-only-stopped", rolelease.CallerSession, rolelease.ModeConnectedOnly, s3HolderIn(rolelease.HolderStopped), rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonSessionStopped), Holder: s3HolderIn(rolelease.HolderStopped)}},
+		{"connected-only-vacant", rolelease.CallerSession, rolelease.ModeConnectedOnly, nil, rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonSessionStopped)}},
+		{"daemon-connected-only-live", rolelease.CallerDaemon, rolelease.ModeConnectedOnly, live, delivered},
+		{"daemon-connected-only-lapsed", rolelease.CallerDaemon, rolelease.ModeConnectedOnly, s3HolderIn(rolelease.HolderGone), rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonSessionStopped), Holder: s3HolderIn(rolelease.HolderGone)}},
+		{"daemon-connected-only-vacant", rolelease.CallerDaemon, rolelease.ModeConnectedOnly, nil, rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonSessionStopped)}},
 		{"daemon-live", rolelease.CallerDaemon, rolelease.ModeOrdinary, live, delivered},
 		{"daemon-unclaimed", rolelease.CallerDaemon, rolelease.ModeOrdinary, nil, rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonUnclaimed)}},
 		{"daemon-lapsed", rolelease.CallerDaemon, rolelease.ModeOrdinary, s3HolderIn(rolelease.HolderGone), rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonHolderLapsed), Holder: s3HolderIn(rolelease.HolderGone)}},
@@ -659,7 +665,7 @@ func s3SendNotHeld(impl s3Impl) error {
 			return err
 		}
 		ended, _, _ := w.record(key)
-		return s3Check(s3Expect(open.Converted() && open.State == rolelease.SendAccepting && len(w.mailbox.Stored()) == 0, "the delayed application left %s with %d copies", open.State, len(w.mailbox.Stored())),
+		return s3Check(s3Expect(open.Converted && open.State == rolelease.SendAccepting && len(w.mailbox.Stored()) == 0, "the delayed application left %s with %d copies", open.State, len(w.mailbox.Stored())),
 			s3Expect(ended.State == rolelease.SendEnded, "after 73 hours the record is %s", ended.State))
 	}))
 	errs = append(errs, s3Bubble(impl, func(ctx context.Context, w *s3World) error {
@@ -696,7 +702,7 @@ func s3SendNotHeld(impl s3Impl) error {
 			return err
 		}
 		ended, _, _ := w.record(next)
-		return s3Check(s3Expect(copied.Converted() && copied.CreatedAt.Equal(opened.CreatedAt) && copied.Action.Mode == rolelease.ModeOrdinary, "the copy at hour 71 is %s created %s with mode %s, want the converted record created %s with its recorded mode", copied.State, copied.CreatedAt, copied.Action.Mode, opened.CreatedAt),
+		return s3Check(s3Expect(copied.Converted && copied.CreatedAt.Equal(opened.CreatedAt) && copied.Action.Mode == rolelease.ModeOrdinary, "the copy at hour 71 is %s created %s with mode %s, want the converted record created %s with its recorded mode", copied.State, copied.CreatedAt, copied.Action.Mode, opened.CreatedAt),
 			s3Expect(open.State == rolelease.SendAccepting && len(w.mailbox.Stored()) == 0, "after 72 hours the copied record is %s with %d copies", open.State, len(w.mailbox.Stored())),
 			s3Expect(ended.State == rolelease.SendEnded, "after 73 hours the copied record is %s", ended.State))
 	}))
@@ -715,7 +721,7 @@ func s3SendNotHeld(impl s3Impl) error {
 			return err
 		}
 		record, _, _ := w.record(key)
-		return s3Expect(record.Converted() && record.Answer.Outcome == rolelease.OutcomeDelivered, "the second application changed the answer to %+v", record.Answer)
+		return s3Expect(record.Converted && record.Answer.Outcome == rolelease.OutcomeDelivered, "the second application changed the answer to %+v", record.Answer)
 	}))
 	return s3Check(errs...)
 }
@@ -906,6 +912,14 @@ func s3MoveFaults(real s3Impl) []recFault[s3Impl] {
 				return rolelease.DecideMoveSend(in, r, digest, ev)
 			}
 		})},
+		{"move-a-required-daemon-send-as-ordinary", "send-not-held", s3With(real, func(i *s3Impl) {
+			i.applyMoveSend = func(key string, read rolelease.Entry, a rolelease.MoveApply) (*rolelease.Batch, error) {
+				if r, err := rolelease.DecodeAdmissionRecord(key, read.Value); err == nil && r.Send.SenderKind == rolelease.CallerDaemon && a.Decision.Canonical != "" {
+					a.Decision.Canonical = rolelease.ModeOrdinary
+				}
+				return rolelease.ApplyMoveSend(key, read, a)
+			}
+		})},
 		{"accept-a-stopped-holder", "send-not-held", s3With(real, func(i *s3Impl) {
 			i.applyMoveSend = func(key string, read rolelease.Entry, a rolelease.MoveApply) (*rolelease.Batch, error) {
 				if a.Holder != nil {
@@ -919,11 +933,11 @@ func s3MoveFaults(real s3Impl) []recFault[s3Impl] {
 		{"select-at-completion", "send-not-held", s3With(real, func(i *s3Impl) {
 			i.applyMoveSend = func(key string, read rolelease.Entry, a rolelease.MoveApply) (*rolelease.Batch, error) {
 				r, err := rolelease.DecodeAdmissionRecord(key, read.Value)
-				if err == nil && r.Send.Converted() && a.Decision.Canonical != "" {
+				if err == nil && r.Send.Converted && a.Decision.Canonical != "" {
 					answer := rolelease.SelectCanonical(*r.Send, a.Decision.Canonical, a.Holder)
 					r.Send.Answer = &answer
 					if answer.Outcome == rolelease.OutcomeRefused {
-						r.Send.State = rolelease.SendRefused
+						r.Send.State, r.Send.Converted = rolelease.SendRefused, false
 					}
 					value, err := rolelease.EncodeAdmissionRecord(key, r)
 					b := rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteAdmissionTransition}, rolelease.UpdateOp(key, value, read.Revision))
@@ -1253,6 +1267,16 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 				return rolelease.DecideAct(r, digest, ev)
 			}
 		})}},
+		{"execute-a-required-daemon-send-as-ordinary", "execution-evidence", s3Fence{turn: real.turn, decode: real.decode, impl: s3With(real.impl, func(i *s3Impl) {
+			i.decideAct = func(r rolelease.SendRecord, digest string, ev rolelease.ExecutionEvidence) (rolelease.ActDecision, error) {
+				if r.SenderKind == rolelease.CallerDaemon {
+					action := *r.Action
+					action.Mode = rolelease.ModeOrdinary
+					r.Action = &action
+				}
+				return rolelease.DecideAct(r, digest, ev)
+			}
+		})}},
 		{"retry-before-recording-the-suffix", "execution-evidence", s3Fence{turn: real.turn, decode: real.decode, impl: s3With(real.impl, func(i *s3Impl) {
 			i.recordPreemption = func(key string, read rolelease.Entry, nonce string) (rolelease.SendRecord, rolelease.Batch, error) {
 				record, _, err := rolelease.RecordPreemption(key, read, nonce)
@@ -1264,7 +1288,7 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 }
 
 func s3ExecutionEvidence(impl s3Impl) error {
-	notLive := s3HolderIn(rolelease.HolderStopped)
+	notLive := s3Observed(rolelease.HolderStopped)
 	own := s3Evidence(31, recDigest)
 	other := s3Evidence(32, s3OtherStamp)
 	none := s3Evidence(33, "")
@@ -1284,6 +1308,10 @@ func s3ExecutionEvidence(impl s3Impl) error {
 	}{
 		{"own-copy", session, only, rolelease.ExecutionEvidence{Copies: []rolelease.EvidenceCopy{own}}, rolelease.ActOwnCopy, "", ""},
 		{"absent-connected-only", session, only, rolelease.ExecutionEvidence{}, rolelease.ActBind, rolelease.BindingRefused, rolelease.ReasonSessionStopped},
+		{"vacant-connected-only", session, only, rolelease.ExecutionEvidence{}, rolelease.ActBind, rolelease.BindingRefused, rolelease.ReasonSessionStopped},
+		{"absent-daemon-connected-only", daemon, only, rolelease.ExecutionEvidence{}, rolelease.ActBind, rolelease.BindingRefused, rolelease.ReasonSessionStopped},
+		{"vacant-daemon-connected-only", daemon, only, rolelease.ExecutionEvidence{}, rolelease.ActBind, rolelease.BindingRefused, rolelease.ReasonSessionStopped},
+		{"vacant-daemon", daemon, ordinary, rolelease.ExecutionEvidence{}, rolelease.ActBind, rolelease.BindingRefused, rolelease.ReasonUnclaimed},
 		{"absent-daemon", daemon, ordinary, rolelease.ExecutionEvidence{}, rolelease.ActBind, rolelease.BindingRefused, rolelease.ReasonHolderLapsed},
 		{"absent-ordinary", session, ordinary, rolelease.ExecutionEvidence{}, rolelease.ActPublish, "", ""},
 		{"another-stamp", session, only, rolelease.ExecutionEvidence{Copies: []rolelease.EvidenceCopy{other}}, rolelease.ActBind, rolelease.BindingForeignDuplicate, ""},
@@ -1311,7 +1339,9 @@ func s3ExecutionEvidence(impl s3Impl) error {
 			if err != nil {
 				return err
 			}
-			c.ev.Holder = notLive
+			if !strings.HasPrefix(c.name, "vacant-") {
+				c.ev.Holder = notLive
+			}
 			d, err := w.impl.decideAct(record, recDigest, c.ev)
 			if err != nil {
 				return err
@@ -1319,18 +1349,18 @@ func s3ExecutionEvidence(impl s3Impl) error {
 			if d.Step != c.step || (c.kind != "" && (d.Binding == nil || d.Binding.Kind != c.kind)) || (c.kind == "" && d.Binding != nil) {
 				return fmt.Errorf("decided %s %+v, want %s %s", d.Step, d.Binding, c.step, c.kind)
 			}
-			if c.reason != "" && (d.Binding.Answer == nil || d.Binding.Answer.Reason != c.reason || d.Binding.Answer.Holder == nil || *d.Binding.Answer.Holder != *notLive) {
-				return fmt.Errorf("the refused binding answers %+v, want %s naming the holder %+v", d.Binding.Answer, c.reason, notLive)
+			if c.reason != "" && (d.Binding.Answer == nil || d.Binding.Answer.Reason != c.reason || !reflect.DeepEqual(d.Binding.Answer.Holder, c.ev.Holder)) {
+				return fmt.Errorf("the refused binding answers %+v, want %s naming the holder %+v", d.Binding.Answer, c.reason, c.ev.Holder)
 			}
 			switch d.Step {
 			case rolelease.ActOwnCopy:
-				batch, err := w.impl.settleOwnCopy(key, read, rolelease.StoredCopy{StreamID: d.Copy.StreamID, Sequence: d.Copy.Sequence, StoredAt: d.Copy.StoredAt}, w.forwardRead(s3Gen), nil)
+				batch, err := w.impl.settleOwnCopy(key, read, rolelease.StoredCopy{StreamID: d.Copy.StreamID, Sequence: d.Copy.Sequence, StoredAt: d.Copy.StoredAt}, w.settlement(record, nil))
 				if err != nil {
 					return err
 				}
 				return w.applyOptional(ctx, batch)
 			case rolelease.ActBind:
-				batch, err := w.impl.settleBinding(key, read, *d.Binding, w.forwardRead(s3Gen), nil)
+				batch, err := w.impl.settleBinding(key, read, *d.Binding, w.settlement(record, nil))
 				if err != nil {
 					return err
 				}

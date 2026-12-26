@@ -526,7 +526,7 @@ func rcSlotAloneRun(ctx context.Context, w *rcWorld, reason rolelease.NoticeReas
 		return err
 	}
 	key := w.byPub[m.pub]
-	_, fresh, err := rolelease.AdmitSend(key, rcSend(m.pub, recProject))
+	_, fresh, err := rolelease.AdmitSend(key, rcSend(m.pub, recProject), s3Selected())
 	if err != nil {
 		return err
 	}
