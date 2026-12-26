@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -182,7 +181,7 @@ func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.H
 
 func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, human, ok := s.admittedCaller(w, r)
+		caller, _, ok := s.admittedCaller(w, r)
 		if !ok {
 			return
 		}
@@ -199,77 +198,38 @@ func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.Han
 			next(w, r)
 			return
 		}
-		if key, present, keyErr := requestKeyHeader(r); present && keyErr == nil && s.deps.Store != nil && s.deps.Store.Pool != nil {
-			login := requestKeyLogin(caller, human)
-			_, runRefused := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused)
-			inFlight := false
-			stopReceiving := func() {}
-			if !runRefused {
+		var upload *artifactUploadPreparation
+		defer func() {
+			if upload != nil {
+				upload.close()
+			}
+		}()
+		r, release, ready := s.prepareKeyedRequest(w, r, route, keyedRoute{refuse: route.RefuseKey}, func(r *http.Request, discarded bool) (bool, error) {
+			var supplied *model.Actor
+			if discarded {
 				var err error
-				inFlight, err = s.requestKeyInFlight(r.Context(), login, key)
+				supplied, err = repeatedUploadActor(r)
 				if err != nil {
-					w.Header().Set(contracts.IdempotencyKeyHeader, key)
-					s.writeHandlerError(w, r, err)
-					return
+					return false, err
 				}
-				if inFlight && expectsContinue(r) {
-					next(w, r.WithContext(context.WithValue(r.Context(), preparedKeyedRequestKey{}, &preparedKeyedRequest{inFlight: true})))
-					return
+			} else {
+				upload = &artifactUploadPreparation{}
+				s.prepareArtifactUpload(w, r, upload)
+				if !upload.actorRead {
+					return false, upload.err
 				}
-				r.Body, stopReceiving = s.receiving.start(login, key, r.Body, r.ContentLength)
-				defer stopReceiving()
+				supplied = upload.input.supplied
 			}
-			if inFlight || runRefused {
-				if inFlight && s.repeatFoundInFlight != nil {
-					s.repeatFoundInFlight()
-				}
-				prepared, refusal := s.inspectRepeatedKeyedRequest(w, r, route, func(r *http.Request) error {
-					supplied, actorRead, err := s.inspectArtifactUpload(r)
-					if !actorRead {
-						return err
-					}
-					_, err = bearerSessionActor(r, caller, supplied)
-					return err
-				})
-				stopReceiving()
-				if prepared.err == nil && prepared.size <= route.BodyLimit.Bytes && refusal != nil {
-					s.writeHandlerError(w, r, refusal)
-					return
-				}
-				next(w, r.WithContext(context.WithValue(r.Context(), preparedKeyedRequestKey{}, prepared)))
-				return
-			}
-			prepared := readKeyedRequest(r, route)
-			defer prepared.close()
-			stopReceiving()
-			r = r.WithContext(context.WithValue(r.Context(), preparedKeyedRequestKey{}, prepared))
-			if prepared.err != nil || prepared.size > route.BodyLimit.Bytes {
-				next(w, r)
-				return
-			}
-			if err := prepared.restoreBody(r); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
-		prepared := &artifactUploadPreparation{}
-		defer prepared.close()
-		s.prepareArtifactUpload(w, r, prepared)
-		if !prepared.actorRead {
-			s.writeHandlerError(w, r, prepared.err)
+			_, err := bearerSessionActor(r, caller, supplied)
+			return true, err
+		})
+		defer release()
+		if !ready {
 			return
 		}
-		if _, err := bearerSessionActor(r, caller, prepared.input.supplied); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		if upload != nil {
+			r = r.WithContext(context.WithValue(r.Context(), artifactUploadPreparationKey{}, upload))
 		}
-		if keyed := preparedKeyedRequestOf(r); keyed != nil {
-			if err := keyed.restoreBody(r); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
-		r = r.WithContext(context.WithValue(r.Context(), artifactUploadPreparationKey{}, prepared))
 		next(w, r)
 	}
 }

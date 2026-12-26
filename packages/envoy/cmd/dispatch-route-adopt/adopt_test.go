@@ -1311,7 +1311,7 @@ func TestTheSplitterWritesTheCallerRuleOfEachRow(t *testing.T) {
 			t.Errorf("%s states %s with its own refusal %v, which only callerBearer may name", name, kinds[name], code)
 		}
 	}
-	want := map[string]int{"callerNone": 2, "callerSignedIn": 159, "callerBearer": 4, "callerPerson": 45, "callerPersonApprove": 12}
+	want := map[string]int{"callerNone": 2, "callerSignedIn": 158, "callerOwnSession": 1, "callerBearer": 4, "callerPerson": 45, "callerPersonApprove": 12}
 	for kind, count := range want {
 		if counts[kind] != count {
 			t.Errorf("%d routes state %s, want %d (all counts: %v)", counts[kind], kind, count, counts)
@@ -1324,6 +1324,7 @@ func TestTheSplitterWritesTheCallerRuleOfEachRow(t *testing.T) {
 		{"POST", "/api/v1/messages/{id}/reply", "callerBearer", "REPLY_FORBIDDEN"},
 		{"POST", "/api/v1/comments/{id}/reply", "callerBearer", "REPLY_FORBIDDEN"},
 		{"GET", "/api/v1/limits", "callerSignedIn", ""},
+		{"POST", "/api/v1/agents/{session_id}/artifacts", "callerOwnSession", ""},
 		{"GET", "/api/v1/users", "callerPerson", ""},
 		{"POST", "/api/v1/artifacts/{id}/reviews", "callerPersonApprove", ""},
 	} {

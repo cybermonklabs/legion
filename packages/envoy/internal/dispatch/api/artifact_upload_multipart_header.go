@@ -20,12 +20,7 @@ type artifactMultipartHeaderReader struct {
 
 func readArtifactMultipartHeader(reader *bufio.Reader, memory int64) (textproto.MIMEHeader, error) {
 	r := artifactMultipartHeaderReader{reader: reader}
-	var values []string
-	hint := r.upcomingHeaderKeys()
-	if hint > 0 {
-		values = make([]string, hint)
-	}
-	header := make(textproto.MIMEHeader, hint)
+	header := make(textproto.MIMEHeader)
 	if peek, err := reader.Peek(1); err == nil && (peek[0] == ' ' || peek[0] == '\t') {
 		line, err := r.readLine(80)
 		if err != nil {
@@ -51,21 +46,17 @@ func readArtifactMultipartHeader(reader *bufio.Reader, memory int64) (textproto.
 				return header, textproto.ProtocolError(fmt.Sprintf("malformed MIME header line: %q", line))
 			}
 		}
-		text := string(bytes.TrimLeft(value, " \t"))
-		previous := header[key]
-		if previous == nil {
+		value = bytes.TrimLeft(value, " \t")
+		_, present := header[key]
+		if !present {
 			memory -= int64(len(key)) + 200
 		}
-		memory -= int64(len(text))
+		memory -= int64(len(value))
 		if memory < 0 {
 			return header, multipart.ErrMessageTooLarge
 		}
-		if previous == nil && len(values) > 0 {
-			previous, values = values[:1:1], values[1:]
-			previous[0] = text
-			header[key] = previous
-		} else {
-			header[key] = append(previous, text)
+		if !present {
+			header[key] = []string{string(value)}
 		}
 		if err != nil {
 			return header, err
@@ -137,27 +128,6 @@ func (r *artifactMultipartHeaderReader) skipSpace() int {
 		if c != ' ' && c != '\t' {
 			_ = r.reader.UnreadByte()
 			break
-		}
-		n++
-	}
-	return n
-}
-
-func (r *artifactMultipartHeaderReader) upcomingHeaderKeys() (n int) {
-	_, _ = r.reader.Peek(1)
-	size := r.reader.Buffered()
-	if size == 0 {
-		return 0
-	}
-	peek, _ := r.reader.Peek(size)
-	for len(peek) > 0 && n < 1000 {
-		var line []byte
-		line, peek, _ = bytes.Cut(peek, []byte{'\n'})
-		if len(line) == 0 || len(line) == 1 && line[0] == '\r' {
-			break
-		}
-		if line[0] == ' ' || line[0] == '\t' {
-			continue
 		}
 		n++
 	}

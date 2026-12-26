@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -248,22 +249,6 @@ type callerCase struct {
 	message   string
 }
 
-// TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit sends each kind of caller rule a caller it
-// admits and each kind of caller it refuses, through the gate the router mounts for it: the early
-// gate (gateCallerScopes, gateCallerRule) on every rule, and the late gate (gateCallerRuleLate)
-// behind it on the rules whose refusal waits for the body, the sight gate or the project check.
-// Each rule is read from a route of the table that states it, so the test holds the rule the routes
-// declare, not a copy; the issue create's on a server with DISPATCH_ISSUE_CREATE_SCOPE off and on.
-// A refused caller never reaches the layer behind the gate; an admitted one reaches it once, with
-// the body it sent whole, a JSON upload longer than the bound of a JSON body among them, whose
-// actor the late part of the own-session rule reads from the body it prepares for the handler
-// (gateUploadActor). Of each caller the scope part admits, the rule's own parts answer the test's
-// question (callerRuleAdmits) as the whole gate answered it. Each request of a keyed write carries
-// an Idempotency-Key, which no answer
-// of the gate names back, since the keyed layer behind it never judged the key. A refusal the
-// rule's early or late part writes, in the handler's place, carries the route's Cache-Control; the
-// scope part's refusal and the session check's do not, and nor does a request the gate passes on
-// (refusingGate, gateCallerRuleLate).
 func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	routes := map[string]apiRoute{}
@@ -369,7 +354,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		}},
 		{"POST /api/v1/agents/{session_id}/artifacts", []callerCase{
 			{why: "a broker token proving another session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, refusal: apicode.SessionScope},
-			{why: "a broker token proving the path's session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: "{}", admitted: true},
+			{why: "a broker token proving the path's session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: `{"name":"note.md","content":"prepared body","actor":{"kind":"session","id":"s-1"}}`, admitted: true},
 			{why: "a broker token proving the path's session, whose body names another", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: strangerBody, refusal: apicode.ActorSessionMismatch},
 			{why: "a broker token proving the path's session, whose upload past the bound names another", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: longStrangerUpload, refusal: apicode.ActorSessionMismatch},
 			{why: "a broker token proving the path's session, whose upload declares a length past the bound and names another", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: strangerBody, length: maxJSONRequestBytes + 1, refusal: apicode.ActorSessionMismatch},
@@ -657,11 +642,15 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				t.Parallel()
 				reached := 0
 				var received []byte
-				var preparedUpload bool
+				var preparedUpload *artifactUploadPreparation
 				late := served.gateCallerRuleLate(route, func(_ http.ResponseWriter, r *http.Request) {
 					reached++
-					preparedUpload = preparedArtifactUpload(r) != nil
-					received, _ = io.ReadAll(r.Body)
+					preparedUpload = preparedArtifactUpload(r)
+					if preparedUpload != nil {
+						received = bytes.Clone(preparedUpload.input.content)
+					} else {
+						received, _ = io.ReadAll(r.Body)
+					}
 				})
 				if c.decode {
 					late = served.readV2Body(mustV2Decoder(route), late)
@@ -676,7 +665,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					if c.dpop {
 						request.Header.Set("Authorization", "DPoP presented")
 					}
-					if keyedMethod(route) {
+					if keyedMethod(route) && !(route.Caller.Kind.facts().ownSession && !route.decoded()) {
 						request.Header.Set(contracts.IdempotencyKeyHeader, callerCaseKey)
 					}
 					for name, value := range c.path {
@@ -726,7 +715,15 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					if reached != 1 {
 						t.Fatalf("the gate refused a caller the rule admits: %d %s", response.Code, response.Body.String())
 					}
-					if !preparedUpload && string(received) != c.body {
+					if preparedUpload != nil {
+						var sent jsonArtifactUpload
+						if err := json.Unmarshal([]byte(c.body), &sent); err != nil {
+							t.Fatal(err)
+						}
+						if preparedUpload.err != nil || !bytes.Equal(received, []byte(deref(sent.Content))) {
+							t.Fatalf("the prepared upload: content=%q error=%v, want content=%q", received, preparedUpload.err, deref(sent.Content))
+						}
+					} else if string(received) != c.body {
 						t.Fatalf("the layer behind the gate read %d bytes of the body, want the %d sent", len(received), len(c.body))
 					}
 					return

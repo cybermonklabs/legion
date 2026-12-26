@@ -39,6 +39,11 @@ body: |-
   deadline and immediate Expect refusal, and rejudge settled or released keys without running
   the repeat. Complete actor admission is kept separate from unrelated query or form errors;
   an unestablished or refused actor cannot receive a saved or recovered upload success.
+  Malformed keys refuse before upload parsing. A completely received different body keeps
+  `422 KEY_REUSED` when parsing cannot establish an actor, but an established wrong actor still
+  receives the caller's refusal without a key echo. Repeat MIME parsing retains only the first
+  value of each header while validating and accounting for every duplicate.
+  Standalone route adoption gives historical unscoped session uploads the own-session rule.
   Document-subscriber removal keeps a retained deleted document's `410 ARTIFACT_DELETED` before
   a different session's refusal, without preventing an admitted session's saved-success replay.
   The route indexes and the OpenAPI documents give each route the same `auth` and `scopes` as before. A caller refused in the early part

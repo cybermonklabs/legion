@@ -13,19 +13,18 @@ The repeat reader has no writer, `ReadForm`, temporary-file machinery or retaine
 Its private reader and part types expose no reusable multipart API outside the upload implementation.
 
 The generic keyed-request layer bounds original wire bytes to the route's 26 MiB limit, computes the original-body digest, applies the read deadline and drains any epilogue.
-The upload reader retains form values for the shared v1 validation and first-value policy, and only the first file part's Content-Type for upload interpretation.
+The upload reader retains the first `actor` value alone and discards every other part: a kept success exists only for a body the normal parser already accepted, so a repeat validates no other field.
 Header maps are released when the reader advances.
 Each part's MIME headers have an 11 MiB accounted-memory limit, including distinct-key overhead rather than a raw header-wire-size limit.
+Only the first value of each canonical header key is retained, including an empty value; every duplicate is still validated and charged to the text budget.
 This accepts headers that `ReadForm(1 << 20)` can accept but public `NextPart` rejects under its fixed 10 MiB bound.
 The discarded-repeat path adds no form-part or file-header count limit and does not read or change GODEBUG.
 
 The retained subset preserves the standard boundary scanner, LF compatibility, final-boundary handling, MIME-header syntax and unfolding, first duplicate values, public MIME canonicalization, filename normalization and quoted-printable decoding.
 The header subset omits the standard library's private header-count setting and string interning cache.
-Normal and repeat parsing share field validation, query-before-multipart `FormValue` precedence and API error mapping.
-Actor evidence is returned separately from upload errors.
-A complete, storable form can establish the actor even when query parsing or a later upload field fails.
-An incomplete form, invalid actor, unstorable form, body-size failure or spool failure establishes no actor.
-The normal handler retains its original error; the caller gate alone decides admission from independently established evidence.
+Normal and repeat parsing share the actor field's validation, query-before-multipart `FormValue` precedence and API error mapping.
+A query error or another field's error does not unmake an actor that a complete form establishes.
+An incomplete form, an invalid actor or, on the normal path, an unstorable form or a spool failure establishes no actor, and an unestablished actor receives no kept or recovered success.
 
 ## Updating
 

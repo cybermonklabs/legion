@@ -316,8 +316,6 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 	if prepared == nil {
 		prepared = &artifactUploadPreparation{}
 		defer prepared.close()
-	}
-	if !prepared.parsed {
 		s.prepareArtifactUpload(w, r, prepared)
 	}
 	if prepared.err != nil {

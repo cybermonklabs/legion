@@ -17,8 +17,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type agentUploadRepeatBody struct {
@@ -83,6 +85,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 		secondActor  string
 		fileActor    bool
 		headerBytes  int
+		format       string
 		seed         bool
 		expect       bool
 		different    bool
@@ -139,7 +142,25 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 		if err := writer.Close(); err != nil {
 			t.Fatal(err)
 		}
-		return body.Bytes(), writer.FormDataContentType()
+		bodyBytes := body.Bytes()
+		switch test.format {
+		case "folded":
+			bodyBytes = bytes.Replace(bodyBytes, []byte(`form-data; name="actor"`), []byte("form-data;\r\n\tname=\"actor\""), 1)
+		case "quoted-printable":
+			plain := "Content-Disposition: form-data; name=\"actor\"\r\n\r\n" + actorJSON(test.bodySession)
+			encoded := strings.NewReplacer("{", "=7B", "}", "=7D", "\"", "=22").Replace(actorJSON(test.bodySession))
+			bodyBytes = bytes.Replace(bodyBytes, []byte(plain), []byte("Content-Disposition: form-data; name=\"actor\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"+encoded), 1)
+		case "lf-only":
+			const placeholder = "agent-upload-file-placeholder"
+			bodyBytes = bytes.Replace(bodyBytes, file, []byte(placeholder), 1)
+			bodyBytes = bytes.ReplaceAll(bodyBytes, []byte("\r\n"), []byte("\n"))
+			bodyBytes = bytes.Replace(bodyBytes, []byte(placeholder), file, 1)
+		case "preamble":
+			bodyBytes = append([]byte("ignored multipart preamble\r\n"), bodyBytes...)
+		case "epilogue":
+			bodyBytes = append(bodyBytes, []byte("ignored multipart epilogue")...)
+		}
+		return bodyBytes, writer.FormDataContentType()
 	}
 	request := func(t *testing.T, path, contentType, key string, body io.Reader, size int, browser bool, run string) *http.Request {
 		t.Helper()
@@ -190,6 +211,16 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 		{name: "query-b-overrides-body-a", bodySession: sessionA, query: actorQuery(sessionB), seed: true, transition: "settle", status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
 		{name: "query-a-overrides-body-b", bodySession: sessionB, query: actorQuery(sessionA), seed: true, transition: "settle", status: http.StatusCreated},
 		{name: "header-above-nextpart-limit", bodySession: sessionA, headerBytes: (10 << 20) + (256 << 10), seed: true, transition: "settle", status: http.StatusCreated},
+		{name: "folded-actor-header-admits", bodySession: sessionA, format: "folded", seed: true, transition: "settle", status: http.StatusCreated},
+		{name: "folded-actor-header-refuses", bodySession: sessionB, format: "folded", seed: true, transition: "settle", status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
+		{name: "quoted-printable-actor-admits", bodySession: sessionA, format: "quoted-printable", seed: true, transition: "settle", status: http.StatusCreated},
+		{name: "quoted-printable-actor-refuses", bodySession: sessionB, format: "quoted-printable", seed: true, transition: "settle", status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
+		{name: "lf-only-admits", bodySession: sessionA, format: "lf-only", seed: true, transition: "settle", status: http.StatusCreated},
+		{name: "lf-only-refuses", bodySession: sessionB, format: "lf-only", seed: true, transition: "settle", status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
+		{name: "preamble-admits", bodySession: sessionA, format: "preamble", seed: true, transition: "settle", status: http.StatusCreated},
+		{name: "preamble-refuses", bodySession: sessionB, format: "preamble", seed: true, transition: "settle", status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
+		{name: "epilogue-admits", bodySession: sessionA, format: "epilogue", seed: true, transition: "settle", status: http.StatusCreated},
+		{name: "epilogue-refuses", bodySession: sessionB, format: "epilogue", seed: true, transition: "settle", status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
 		{name: "bad-query-with-admitted-actor", bodySession: sessionA, query: "x=;", seed: true, transition: "settle", status: http.StatusCreated},
 		{name: "bad-query-with-wrong-actor", bodySession: sessionB, query: "x=;", seed: true, transition: "settle", status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
 		{name: "empty-query-actor-masks-body-b", bodySession: sessionB, query: "actor=", seed: true, transition: "settle", status: http.StatusCreated},
@@ -218,6 +249,19 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 				runWindowAhead(t, rig.database, run)
 			}
 			body, contentType := multipartBody(t, test.name+".png", test, content)
+			if test.format != "" {
+				controlBody, controlType := multipartBody(t, "ordinary-"+test.name+".png", test, content)
+				control := rig.serve(request(t, target, controlType, "", bytes.NewReader(controlBody), len(controlBody), false, ""))
+				if control.Code != test.status || replayed(control) || control.Header().Get(contracts.IdempotencyKeyHeader) != "" {
+					t.Fatalf("ordinary multipart control: status=%d headers=%v body=%s, want unkeyed %d",
+						control.Code, control.Header(), control.Body.String(), test.status)
+				}
+				if test.code != "" {
+					if code, _ := refusalOf(t, control); code != test.code {
+						t.Fatalf("ordinary multipart control: code=%s, want %s", code, test.code)
+					}
+				}
+			}
 			digestRequest := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
 			digestRequest.Header.Set("Content-Type", contentType)
 			digestRequest.SetPathValue("session_id", sessionA)
@@ -411,7 +455,9 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 					made.Artifact.CreatedBy.ID != sessionA || made.Version.Number != 1 {
 					t.Fatalf("the next retry wrote %+v, want session A's version 1", made)
 				}
-				requireSessionProven(t, "the next upload's author", made.Artifact.CreatedBy, true)
+				if !made.Artifact.CreatedBy.Proven {
+					t.Fatalf("the next upload's author = %+v, want the proved session %s", made.Artifact.CreatedBy, sessionA)
+				}
 				read := rig.asPerson(t, http.MethodGet, "/api/v1/artifacts/"+made.Artifact.ID+"/versions/1", nil)
 				if read.Code != http.StatusOK || !bytes.Equal(read.Body.Bytes(), content) {
 					t.Errorf("read the next retry's file: status=%d bytes=%d, want all %d uploaded bytes", read.Code, read.Body.Len(), len(content))
@@ -421,6 +467,297 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 					t.Errorf("the next retry: artifacts=%d versions=%d puts=%d keys=%d, want exactly one new upload and its key",
 						artifacts, versions, memory.puts.Load(), countRequestKeys(t, rig.database))
 				}
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it sets the process-wide TMPDIR with t.Setenv.
+func TestAgentUploadRejectsInvalidKeyWithoutReadingBody(t *testing.T) {
+	memory := &agentUploadRepeatFiles{Memory: filestest.NewMemory()}
+	rig := newBrokerTokenRigOn(t, testServerOptions{files: memory})
+	caller := newBrokerCaller(t)
+	const token = "agent-upload-invalid-key"
+	answer := liveNamedToken(caller.jkt)
+	answer.Session = agentSession
+	rig.broker.Says(token, answer)
+	target := "/api/v1/agents/" + agentSession + "/artifacts"
+	content := pngBytes(strings.Repeat("x", (1<<20)+1))
+	body, contentType, err := apitest.MultipartUpload(map[string]string{
+		"name": "invalid-key.png", "actor": `{"kind":"session","id":"` + agentSession + `"}`,
+	}, "invalid-key.png", "image/png", content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(content) <= 1<<20 || int64(body.Len()) > keyedBodyMax {
+		t.Fatalf("multipart fixture has %d file bytes and %d wire bytes, want a file above 1 MiB within the upload limit", len(content), body.Len())
+	}
+	request := func(t *testing.T, key string, reader io.Reader) *http.Request {
+		t.Helper()
+		r := caller.presenting(t, http.MethodPost, target, token, nil)
+		r.Body = io.NopCloser(reader)
+		r.ContentLength = int64(body.Len())
+		r.Header.Set("Content-Type", contentType)
+		r.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return r
+	}
+	control := rig.serve(request(t, "agent-upload-valid-key-control", bytes.NewReader(body.Bytes())))
+	if control.Code != http.StatusCreated || replayed(control) {
+		t.Fatalf("valid-key control: status=%d headers=%v body=%s, want a new 201 for the same multipart body",
+			control.Code, control.Header(), control.Body.String())
+	}
+	beforeArtifacts := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1`, agentSession)
+	beforeVersions := countRows(t, rig.database, `select count(*) from artifact_versions`)
+	beforeKeys, beforeFiles, beforePuts := countRequestKeys(t, rig.database), memory.Len(), memory.puts.Load()
+	spool := t.TempDir()
+	blockedSpool := filepath.Join(spool, "not-a-directory")
+	const sentinel = "an invalid key must not spool an upload"
+	if err := os.WriteFile(blockedSpool, []byte(sentinel), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", blockedSpool)
+	const invalidKey = "not a key"
+	t.Run("mounted-route", func(t *testing.T) {
+		sent := &agentUploadRepeatBody{Reader: bytes.NewReader(body.Bytes())}
+		r := request(t, invalidKey, sent)
+		r.Header.Set("Expect", "100-continue")
+		response := rig.serve(r)
+		code, message := refusalOf(t, response)
+		if response.Code != http.StatusBadRequest || code != contracts.IdempotencyKeyInvalid || message == "" {
+			t.Errorf("invalid-key upload: status=%d body=%s, want 400 KEY_INVALID with an explanation", response.Code, response.Body.String())
+		}
+		if sent.reads != 0 || sent.read != 0 || sent.ended {
+			t.Errorf("invalid-key upload read calls=%d bytes=%d EOF=%v, want no body read", sent.reads, sent.read, sent.ended)
+		}
+		if echo, replay := response.Header().Get(contracts.IdempotencyKeyHeader), response.Header().Get(contracts.IdempotencyReplayedHeader); echo != "" || replay != "" {
+			t.Errorf("invalid-key upload: key=%q replay=%q, want neither header", echo, replay)
+		}
+	})
+	t.Run("no-provisional-continue", func(t *testing.T) {
+		server := httptest.NewServer(rig.handler)
+		testcleanup.Add(t, server.Close)
+		header := request(t, invalidKey, http.NoBody).Header
+		header.Set("Expect", "100-continue")
+		pending := sendPartOfBody(t, server.Listener.Addr().String(), target, header, body.Len(), nil)
+		response, received := pending.answer()
+		if response.StatusCode == http.StatusContinue {
+			t.Fatal("the invalid-key upload requested its body with a provisional 100 Continue")
+		}
+		if response.StatusCode != http.StatusBadRequest || refusalCode(received) != contracts.IdempotencyKeyInvalid {
+			t.Errorf("invalid-key wire upload: status=%d body=%s, want 400 KEY_INVALID", response.StatusCode, received)
+		}
+		if echo, replay := response.Header.Get(contracts.IdempotencyKeyHeader), response.Header.Get(contracts.IdempotencyReplayedHeader); echo != "" || replay != "" {
+			t.Errorf("invalid-key wire upload: key=%q replay=%q, want neither header", echo, replay)
+		}
+		if !response.Close || !pending.closedByServer() {
+			t.Error("the invalid-key refusal left its unsent request body on an open connection")
+		}
+	})
+	artifacts := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1`, agentSession)
+	versions := countRows(t, rig.database, `select count(*) from artifact_versions`)
+	if artifacts != beforeArtifacts || versions != beforeVersions || countRequestKeys(t, rig.database) != beforeKeys ||
+		memory.Len() != beforeFiles || memory.puts.Load() != beforePuts {
+		t.Errorf("invalid-key uploads wrote: artifacts=%d/%d versions=%d/%d keys=%d/%d files=%d/%d puts=%d/%d, want no writes",
+			artifacts, beforeArtifacts, versions, beforeVersions, countRequestKeys(t, rig.database), beforeKeys,
+			memory.Len(), beforeFiles, memory.puts.Load(), beforePuts)
+	}
+	if held, err := os.ReadFile(blockedSpool); err != nil || string(held) != sentinel {
+		t.Errorf("the no-temp sentinel: contents=%q err=%v, want its unchanged regular file", held, err)
+	}
+	if entries, err := os.ReadDir(spool); err != nil || len(entries) != 1 || entries[0].Name() != "not-a-directory" {
+		t.Errorf("the temporary directory: entries=%v err=%v, want only the no-temp sentinel", entries, err)
+	}
+}
+
+func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
+	t.Parallel()
+	memory := &agentUploadRepeatFiles{Memory: filestest.NewMemory()}
+	rig := newBrokerTokenRigOn(t, testServerOptions{files: memory})
+	rig.served.requestKeyLease = pastTheRun
+	caller := newBrokerCaller(t)
+	const token = "agent-upload-parser-errors"
+	answer := liveNamedToken(caller.jkt)
+	answer.Session = agentSession
+	rig.broker.Says(token, answer)
+	target := "/api/v1/agents/" + agentSession + "/artifacts"
+	const pattern = "/api/v1/agents/{session_id}/artifacts"
+	actor := `{"kind":"session","id":"` + agentSession + `"}`
+	valid, validType, err := apitest.MultipartUpload(map[string]string{
+		"name": "parser-control.png", "actor": actor,
+	}, "parser-control.png", "image/png", pngBytes("parser-error control"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(t *testing.T, body io.Reader, size int, contentType, key string, browser bool) *http.Request {
+		t.Helper()
+		var r *http.Request
+		if browser {
+			r = withPerson(brokerRequest(t, http.MethodPost, target, nil, "", ""), brokerTestPerson)
+		} else {
+			r = caller.presenting(t, http.MethodPost, target, token, nil)
+		}
+		r.Body = io.NopCloser(body)
+		r.ContentLength = int64(size)
+		r.Header.Set("Content-Type", contentType)
+		if key != "" {
+			r.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		return r
+	}
+	const seedKey = "agent-parser-error-saved-control"
+	seed := rig.serve(request(t, bytes.NewReader(valid.Bytes()), valid.Len(), validType, seedKey, true))
+	if seed.Code != http.StatusCreated || replayed(seed) || seed.Header().Get(contracts.IdempotencyKeyHeader) != seedKey {
+		t.Fatalf("browser control: status=%d headers=%v body=%s, want a new keyed 201", seed.Code, seed.Header(), seed.Body.String())
+	}
+	var seedDigest string
+	var savedHeaders, savedResponse []byte
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select request_digest, headers, response from request_keys where login = $1 and idempotency_key = $2
+	`, brokerTestPerson, seedKey).Scan(&seedDigest, &savedHeaders, &savedResponse); err != nil {
+		t.Fatalf("read the browser's saved upload: %v", err)
+	}
+	if seedDigest == "" || !bytes.Equal(savedResponse, seed.Body.Bytes()) {
+		t.Fatalf("browser control: digest=%q response=%s, want its original digest and saved response %s", seedDigest, savedResponse, seed.Body.String())
+	}
+	keyRow := func(t *testing.T, key string) string {
+		t.Helper()
+		var row string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select to_jsonb(k)::text from request_keys k where login = $1 and idempotency_key = $2
+		`, brokerTestPerson, key).Scan(&row); err != nil {
+			t.Fatalf("read key %s: %v", key, err)
+		}
+		return row
+	}
+	multipartActor := func(t *testing.T, value string, truncated bool) ([]byte, string) {
+		t.Helper()
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		if err := writer.SetBoundary("agent-parser-error"); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.WriteField("actor", value); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.WriteField("name", "malformed.png"); err != nil {
+			t.Fatal(err)
+		}
+		part, err := writer.CreateFormFile("file", "malformed.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write(pngBytes("truncated after the complete actor")); err != nil {
+			t.Fatal(err)
+		}
+		if !truncated {
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return body.Bytes(), writer.FormDataContentType()
+	}
+	badMultipartActor, badMultipartType := multipartActor(t, `{"kind":`, false)
+	truncated, truncatedType := multipartActor(t, actor, true)
+	for _, input := range []struct {
+		name, contentType, code string
+		body                    []byte
+	}{
+		{
+			name: "trailing-json", contentType: "application/json", code: "INVALID_JSON",
+			body: []byte(`{"name":"note.md","content":"text","actor":` + actor + `} {`),
+		},
+		{
+			name: "bad-actor-json", contentType: "application/json", code: "INVALID_JSON",
+			body: []byte(`{"name":"note.md","content":"text","actor":"not-an-actor"}`),
+		},
+		{name: "bad-multipart-actor-json", contentType: badMultipartType, code: "INVALID_JSON", body: badMultipartActor},
+		{name: "truncated-multipart-after-actor", contentType: truncatedType, code: "ARTIFACT_INPUT", body: truncated},
+	} {
+		t.Run(input.name, func(t *testing.T) {
+			digestRequest := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(input.body))
+			digestRequest.Header.Set("Content-Type", input.contentType)
+			digestRequest.SetPathValue("session_id", agentSession)
+			digest := requestDigestOf(t, digestRequest, pattern)
+			if len(input.body) == 0 || int64(len(input.body)) > keyedBodyMax || digest == seedDigest {
+				t.Fatal("the malformed body must be complete, within the upload limit and different from the saved upload")
+			}
+			baseline := rig.serve(request(t, bytes.NewReader(input.body), len(input.body), input.contentType, "", false))
+			baseCode, baseMessage := refusalOf(t, baseline)
+			if baseline.Code != http.StatusBadRequest || baseCode != input.code || baseMessage == "" {
+				t.Fatalf("unkeyed parser control: status=%d body=%s, want 400 %s with an explanation", baseline.Code, baseline.Body.String(), input.code)
+			}
+			for _, state := range []struct {
+				name      string
+				held      bool
+				saved     bool
+				different bool
+			}{
+				{name: "fresh"},
+				{name: "in-flight-different", held: true, different: true},
+				{name: "saved-different", held: true, saved: true, different: true},
+				{name: "in-flight-matching", held: true},
+				{name: "saved-matching", held: true, saved: true},
+			} {
+				t.Run(state.name, func(t *testing.T) {
+					key := "agent-parser-" + input.name + "-" + state.name
+					var beforeRow string
+					if state.held {
+						heldDigest := digest
+						if state.different {
+							heldDigest = seedDigest
+						}
+						holdKeyInFlight(t, rig.database, brokerTestPerson, key, target, heldDigest)
+						if state.saved {
+							if tag, err := rig.database.Pool.Exec(t.Context(), `
+								update request_keys set status = 201, headers = $3::jsonb, response = $4,
+									leased_at = null, committed_at = now()
+								where login = $1 and idempotency_key = $2
+							`, brokerTestPerson, key, string(savedHeaders), savedResponse); err != nil || tag.RowsAffected() != 1 {
+								t.Fatalf("keep the browser's saved success: rows=%d err=%v", tag.RowsAffected(), err)
+							}
+						}
+						beforeRow = keyRow(t, key)
+					}
+					beforeArtifacts := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1`, agentSession)
+					beforeVersions := countRows(t, rig.database, `select count(*) from artifact_versions`)
+					beforeKeys, beforeFiles, beforePuts := countRequestKeys(t, rig.database), memory.Len(), memory.puts.Load()
+					sent := &agentUploadRepeatBody{Reader: bytes.NewReader(input.body)}
+					response := rig.serve(request(t, sent, len(input.body), input.contentType, key, false))
+					wantStatus, wantCode, wantKey := http.StatusBadRequest, input.code, ""
+					if state.different {
+						wantStatus, wantCode, wantKey = http.StatusUnprocessableEntity, contracts.IdempotencyKeyReused, key
+					}
+					code, message := refusalOf(t, response)
+					if response.Code != wantStatus || code != wantCode || message == "" {
+						t.Errorf("malformed upload: status=%d headers=%v body=%s, want %d %s with an explanation",
+							response.Code, response.Header(), response.Body.String(), wantStatus, wantCode)
+					}
+					if !state.different && message != baseMessage {
+						t.Errorf("parser refusal=%q, want the unkeyed parser refusal %q", message, baseMessage)
+					}
+					if echo, replay := response.Header().Get(contracts.IdempotencyKeyHeader), response.Header().Get(contracts.IdempotencyReplayedHeader); echo != wantKey || replay != "" {
+						t.Errorf("malformed upload: key=%q replay=%q, want key=%q without replay", echo, replay, wantKey)
+					}
+					if response.Header().Get("Retry-After") != "" || bytes.Equal(response.Body.Bytes(), savedResponse) {
+						t.Errorf("malformed upload received Retry-After=%q or the saved success: %s", response.Header().Get("Retry-After"), response.Body.String())
+					}
+					if sent.read != int64(len(input.body)) || !sent.ended {
+						t.Errorf("malformed upload read %d/%d bytes, EOF=%v, want the complete within-limit body", sent.read, len(input.body), sent.ended)
+					}
+					artifacts := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1`, agentSession)
+					versions := countRows(t, rig.database, `select count(*) from artifact_versions`)
+					if artifacts != beforeArtifacts || versions != beforeVersions || countRequestKeys(t, rig.database) != beforeKeys ||
+						memory.Len() != beforeFiles || memory.puts.Load() != beforePuts {
+						t.Errorf("malformed upload wrote: artifacts=%d/%d versions=%d/%d keys=%d/%d files=%d/%d puts=%d/%d, want no writes",
+							artifacts, beforeArtifacts, versions, beforeVersions, countRequestKeys(t, rig.database), beforeKeys,
+							memory.Len(), beforeFiles, memory.puts.Load(), beforePuts)
+					}
+					if state.held {
+						if after := keyRow(t, key); after != beforeRow {
+							t.Errorf("malformed upload changed its held key:\nbefore %s\nafter %s", beforeRow, after)
+						}
+					}
+				})
 			}
 		})
 	}

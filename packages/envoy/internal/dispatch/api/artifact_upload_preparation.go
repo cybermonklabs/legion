@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"io"
 	"log/slog"
 	"mime"
@@ -17,7 +18,6 @@ type artifactUploadPreparation struct {
 	input     artifactUploadInput
 	file      multipart.File
 	form      *multipart.Form
-	parsed    bool
 	actorRead bool
 	err       error
 }
@@ -28,7 +28,6 @@ func preparedArtifactUpload(r *http.Request) *artifactUploadPreparation {
 }
 
 func (s *server) prepareArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *artifactUploadPreparation) {
-	prepared.parsed = true
 	r.Body = http.MaxBytesReader(w, r.Body, keyedBodyMax)
 	requestType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil {
@@ -64,29 +63,25 @@ func (s *server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Reque
 	return prepared.input, true
 }
 
-func (s *server) inspectArtifactUpload(r *http.Request) (supplied *model.Actor, actorRead bool, err error) {
-	r.Body = http.MaxBytesReader(maxBytesDiscarder{}, r.Body, keyedBodyMax)
-	requestType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil {
-		return nil, false, errorf(apicode.ArtifactInput, "invalid artifact input type")
-	}
-	var input artifactUploadInput
-	switch requestType {
-	case "application/json":
-		input, actorRead, err = s.jsonArtifactUpload(r)
-	case "multipart/form-data":
-		var queryErr error
-		if r.Form == nil {
-			queryErr = r.ParseForm()
+func repeatedUploadActor(r *http.Request) (*model.Actor, error) {
+	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "application/json" {
+		var body struct {
+			Actor *model.Actor `json:"actor"`
 		}
-		if err := discardMultipartFiles(r); err != nil {
-			return nil, false, multipartArtifactUploadError(err)
+		decoder := json.NewDecoder(r.Body)
+		if err := decoder.Decode(&body); err != nil {
+			return nil, errorf(apicode.InvalidJSON, "invalid JSON body")
 		}
-		input, _, actorRead, err = multipartArtifactUploadInput(r, queryErr)
-	default:
-		err = errorf(apicode.ArtifactInput, "artifact input must be JSON or multipart")
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
+		}
+		return body.Actor, nil
 	}
-	return input.supplied, actorRead, err
+	_ = r.ParseForm()
+	if err := readMultipartActor(r); err != nil {
+		return nil, multipartArtifactUploadError(err)
+	}
+	return multipartJSONField[model.Actor](r, "actor")
 }
 
 func (prepared *artifactUploadPreparation) close() {

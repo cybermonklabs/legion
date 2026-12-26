@@ -344,7 +344,7 @@ func TestAnUploadIsHeldToTheSessionTheCredentialProved(t *testing.T) {
 
 func TestAgentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T) {
 	t.Parallel()
-	memory := filestest.NewMemory()
+	memory := &agentUploadRepeatFiles{Memory: filestest.NewMemory()}
 	rig := newBrokerTokenRigOn(t, testServerOptions{files: memory})
 	caller := newBrokerCaller(t)
 	const sessionA, sessionB = agentSession, "01a1058e-f14f-7684-87eb-3dc885955552"
@@ -483,13 +483,34 @@ func TestAgentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T) {
 		storedFile(t, success, "user", brokerTestPerson)
 		before := storedKey(t, key, success)
 		requireClientDigest(t, key, body, contentType)
-		wrong := send(body, contentType, key, false)
-		refused(t, wrong)
-		if wrong.Body.String() == success.Body.String() {
-			t.Error("the other body session received the browser's saved success")
-		}
-		if after := storedKey(t, key, success); after != before {
-			t.Errorf("the refused attempt changed the stored key:\nbefore %s\nafter %s", before, after)
+		beforeArtifacts := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1`, sessionA)
+		beforeVersions := countRows(t, rig.database, `select count(*) from artifact_versions`)
+		beforeKeys, beforeFiles, beforePuts := countRequestKeys(t, rig.database), memory.Len(), memory.puts.Load()
+		for _, test := range []struct {
+			name string
+			body []byte
+		}{
+			{name: "matching-body", body: body},
+			{name: "different-body", body: bytes.ReplaceAll(body, []byte("held.png"), []byte("different.png"))},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				wrong := send(test.body, contentType, key, false)
+				refused(t, wrong)
+				if wrong.Body.String() == success.Body.String() {
+					t.Error("the other body session received the browser's saved success")
+				}
+				if after := storedKey(t, key, success); after != before {
+					t.Errorf("the refused attempt changed the stored key:\nbefore %s\nafter %s", before, after)
+				}
+				artifacts := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1`, sessionA)
+				versions := countRows(t, rig.database, `select count(*) from artifact_versions`)
+				if artifacts != beforeArtifacts || versions != beforeVersions || countRequestKeys(t, rig.database) != beforeKeys ||
+					memory.Len() != beforeFiles || memory.puts.Load() != beforePuts {
+					t.Errorf("wrong-actor upload wrote: artifacts=%d/%d versions=%d/%d keys=%d/%d files=%d/%d puts=%d/%d, want no writes",
+						artifacts, beforeArtifacts, versions, beforeVersions, countRequestKeys(t, rig.database), beforeKeys,
+						memory.Len(), beforeFiles, memory.puts.Load(), beforePuts)
+				}
+			})
 		}
 		again := send(body, contentType, key, true)
 		if again.Code != http.StatusCreated || !replayed(again) || again.Body.String() != success.Body.String() {
