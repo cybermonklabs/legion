@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -226,5 +227,41 @@ func TestGoogleSessionMinterUsesTheSharedClientAndItsOwnBindings(t *testing.T) {
 	result, err = m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
 	if calls := stub.Asked(); err != nil || result.Value == "" || len(calls) != 1 || calls[0] != version {
 		t.Fatalf("Google binding returned token %t, calls %v and error %v", result.Value != "", calls, err)
+	}
+}
+
+// Control: build the minter with no PersonDomain, or with another setting's domain. A person's
+// owner is the local part of their email, so the domain the boot gives the minter is the whole of
+// what keeps one person's subject from being asserted for a person of another domain.
+func TestGoogleSessionMinterTakesItsSignInDomainFromTheConfiguration(t *testing.T) {
+	t.Parallel()
+	const name = "SESSION"
+	const version = policytest.FixtureGoogleSessionKeyVersion
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := kmssigntest.Start(t)
+	stub.AddVersion(version, key)
+	cfg := config.Config{
+		Secrets:              awsSecretsConfig(t, policytest.Prefix),
+		GoogleSessionSecrets: map[string]string{name: version},
+		SignIn:               approval.SignIn{Domain: "example.com"},
+	}
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, &secrets.KMS{Signers: stub.Client()}, nil, nil)
+	req := secrets.MintRequest{
+		Name: name, Source: name, Type: policy.TypeGoogleSession, Value: policytest.TypeValue(policy.TypeGoogleSession),
+		Session: "Enrolled-42", Runtime: "dev-box-acme-dev", Service: "fleet", GrantEnd: time.Now().Add(time.Minute),
+	}
+	req.Person = "ada@example.com"
+	minted, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+	if err != nil || minted.Value == "" {
+		t.Fatalf("a person of the configured sign-in domain returned token %t and error %v", minted.Value != "", err)
+	}
+	signatures := len(stub.Asked())
+	req.Person = "ada@other.example"
+	refused, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+	if refused.Value != "" || secrets.MintErrorClass(err) != "refused" || len(stub.Asked()) != signatures {
+		t.Fatalf("a person of another domain returned token %t, class %s (%v) and %d new signatures", refused.Value != "", secrets.MintErrorClass(err), err, len(stub.Asked())-signatures)
 	}
 }

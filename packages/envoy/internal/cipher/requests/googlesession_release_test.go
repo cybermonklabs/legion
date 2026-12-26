@@ -89,6 +89,16 @@ func TestGoogleSessionCreateAndRelease(t *testing.T) {
 				if err != nil || unproved.State != "denied" || unproved.GrantID != nil || checks != 0 || len(kms.Asked()) != 0 {
 					t.Fatalf("Create without verified VM actor returned state %s and error %v, with %d checks and %d signatures", unproved.State, err, checks, len(kms.Asked()))
 				}
+				otherID, otherKey := insertEnrollment(t, m.Store, "session", "other-service-vm", new("ada@example.com"), new("other-service"), nil)
+				if _, err := m.Store.Pool.Exec(t.Context(), `update launcher_credentials set subject=$2, host=$3
+					where id = (select launcher_credential_id from enrollments where id=$1)`, otherID,
+					google.PersonSubject("ada@example.com", account, "other-key"), "acme-dev/us-central1-a/example-box"); err != nil {
+					t.Fatal(err)
+				}
+				other, err := m.Create(t.Context(), fixturePrincipal(t, m, otherID), signRequestFor(t, m, otherKey, 300, name), "Caller-Supplied")
+				if err != nil || other.State != "denied" || other.GrantID != nil || checks != 0 || len(kms.Asked()) != 0 {
+					t.Fatalf("Create under a service the VM's account is not listed for returned state %s and error %v, with %d checks and %d signatures", other.State, err, checks, len(kms.Asked()))
+				}
 			}
 			minter.KeyVersions[name] = strings.TrimSuffix(version, "1") + "2"
 			mismatched, err := m.Create(t.Context(), principal, signRequestFor(t, m, requester, 300, name), "Caller-Supplied")
