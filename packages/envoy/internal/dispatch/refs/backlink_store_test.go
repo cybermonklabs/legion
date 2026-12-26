@@ -259,7 +259,7 @@ func TestScopedBacklinkPartsUpgradePreservesThePreviousReaderAndWriter(t *testin
 		t.Fatalf("open the upgrade database: %v", err)
 	}
 	t.Cleanup(database.Pool.Close)
-	const previousMigration, migration = 20261224050014, 20261225212258
+	const previousMigration, migration = 20261226000014, 20261226000015
 	if err := database.MigrateThrough(ctx, previousMigration); err != nil {
 		t.Fatalf("migrate through the previous keys function: %v", err)
 	}

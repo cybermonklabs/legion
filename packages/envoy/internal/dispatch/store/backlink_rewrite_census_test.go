@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const backlinkMarksVersion = 20261224050000
+const backlinkMarksVersion = 20261226000000
 
 const backlinkCountMigrationName = "_issue_backlink_"
 

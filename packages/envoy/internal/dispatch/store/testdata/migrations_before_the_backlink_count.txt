@@ -6,7 +6,7 @@
 # Make the list again whenever the count's migrations are numbered again: keep these comment lines
 # and replace the rest with what this prints, run in packages/envoy/internal/dispatch/store with
 # first set to the count's new first version:
-#   LC_ALL=C ls migrations | awk -F_ -v first=20261224050000 '/\.up\.sql$/ && $1 + 0 < first'
+#   LC_ALL=C ls migrations | awk -F_ -v first=20261226000000 '/\.up\.sql$/ && $1 + 0 < first'
 0001_init.up.sql
 0002_ask_custom.up.sql
 0003_events_unpublished_all.up.sql
@@ -717,6 +717,7 @@
 20261221052957_deploys_commit_sha256.up.sql
 20261221052958_spec_check_run_reads_head_sha256.up.sql
 20261221052959_check_states_sha256_remark.up.sql
+20261221055911_going_requests_cancelled_at.up.sql
 20261221081300_text_trees_legacy_check.up.sql
 20261221081301_text_trees_legacy_validate.up.sql
 20261221081302_text_trees_partitioned.up.sql
@@ -728,6 +729,8 @@
 20261221211037_legion_current_tree_above.up.sql
 20261221220000_merge_bot_pull_request_claims.up.sql
 20261221220100_merge_bot_drop_person_order_journal.up.sql
+20261221224053_comment_list_scope_marks.up.sql
+20261221224054_comments_quoted_item.up.sql
 20261221234500_project_controller_status_binding.up.sql
 20261222010748_artifact_versions_text_form.up.sql
 20261222010749_artifact_version_text_functions.up.sql
@@ -773,13 +776,17 @@
 20261222194900_github_rate_limits_cause.up.sql
 20261222194901_new_issue_settings.up.sql
 20261222194902_agent_token_scopes_settings.up.sql
+20261222210429_going_plan_execution.up.sql
 20261222210717_delivery_intents.up.sql
 20261222213930_merge_bot_groups_verdicts.up.sql
 20261222235000_delivery_pull_requests_title_only_keys.up.sql
 20261223003600_github_rate_limits_shared_started_at.up.sql
 20261223010727_ask_rewrite_instructions.up.sql
 20261223015205_podview_metric_cache.up.sql
+20261223032145_pull_request_former_heads_keep_merged.up.sql
+20261223032336_check_results_carried_from.up.sql
 20261223032820_generated_status_comments_search.up.sql
+20261223035128_check_states_rekey_keep_merged_former_heads.up.sql
 20261223055133_ci_suites.up.sql
 20261223055212_ci_stub_rows.up.sql
 20261223055221_pull_request_heads_read_via_head.up.sql
@@ -789,7 +796,10 @@
 20261223055257_ci_loss_recovery.up.sql
 20261223064545_ci_check_maps.up.sql
 20261223064553_ci_check_maps_entries_workflows.up.sql
+20261223075556_item_person_mentions.up.sql
+20261223085841_project_privacy_preparations.up.sql
 20261223120055_merge_window_events.up.sql
+20261223121654_window_github_readiness.up.sql
 20261223141033_pull_request_heads_ci_versions.up.sql
 20261223141153_ci_receipt_coverage_alarm.up.sql
 20261223153001_ci_window_evidence.up.sql
@@ -798,17 +808,20 @@
 20261223215101_delivery_runs_jobs_final_attempt.up.sql
 20261223222742_merge_bot_base_runs.up.sql
 20261223223505_document_block_position.up.sql
+20261223224056_short_card_person.up.sql
 20261223224426_document_block_position_owed.up.sql
 20261223225043_merge_window_labels.up.sql
 20261223225044_delivery_merge_event_order.up.sql
 20261223225045_delivery_owed_envelopes.up.sql
 20261223225046_delivery_retired_reconcile_progress.up.sql
+20261223225152_short_card_person_index.up.sql
 20261224000932_ci_receipt_copy_stream.up.sql
 20261224021908_graph_supertags_change_request.up.sql
 20261224022140_embeddings_write_counts.up.sql
 20261224024523_file_text.up.sql
 20261224024627_artifact_versions_file_text_trigger.up.sql
 20261224031500_role_statement_timeout.up.sql
+20261224032541_going_request_sources.up.sql
 20261224033128_refs_one_source_owed.up.sql
 20261224033129_refs_forms_one_source_relay_trigger.up.sql
 20261224033130_refs_one_source_seed_cursor.up.sql
@@ -820,4 +833,8 @@
 20261224044251_check_states_owe_project_approval_requirement.up.sql
 20261224044338_parent_approval_reparent_basis.up.sql
 20261224044413_parent_approval.up.sql
+20261224044414_check_results_ci_absence.up.sql
 20261224045900_artifacts_project_order.up.sql
+20261224115352_drop_merge_bot_first_failure.up.sql
+20261224144057_version_task_run_starts.up.sql
+20261225110123_ci_attester_check_states.up.sql
