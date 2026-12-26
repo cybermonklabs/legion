@@ -71,8 +71,9 @@ func TestReportTextNamesEveryUnitThatRanWithItsReason(t *testing.T) {
 
 func TestReportSaysWhenItExaminedNoUnit(t *testing.T) {
 	t.Parallel()
+	const wantNote = "this run examined no unit"
 	empty := Report{Run: "run-9", Commit: "0123456789"}
-	if !strings.Contains(empty.Text(), noDecisionText) {
+	if !strings.Contains(empty.Text(), wantNote) {
 		t.Fatalf("the text of a report with no decision does not say so:\n%s", empty.Text())
 	}
 	data, err := empty.JSON()
@@ -86,8 +87,8 @@ func TestReportSaysWhenItExaminedNoUnit(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatalf("JSON does not parse: %v", err)
 	}
-	if got.Examined != 0 || got.Note != noDecisionText {
-		t.Fatalf("JSON of a report with no decision = %+v, want examined 0 and the note", got)
+	if got.Examined != 0 || got.Note != wantNote {
+		t.Fatalf("JSON of a report with no decision = %+v, want examined 0 and the note %q", got, wantNote)
 	}
 }
 

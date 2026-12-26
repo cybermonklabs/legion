@@ -1,6 +1,8 @@
 package reuse
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"math"
 	"slices"
@@ -116,5 +118,20 @@ func TestSampleReadsAFractionOutsideTheRangeAsTheNearestEnd(t *testing.T) {
 	}
 	if got := Sample(decisions, SamplePolicy{Fraction: math.NaN(), Seed: "audit"}); len(got) != 0 {
 		t.Fatalf("a fraction that is not a number sampled %d decisions, want none", len(got))
+	}
+}
+
+func TestShareOfEveryDigestIsBelowOne(t *testing.T) {
+	t.Parallel()
+	for name, sum := range map[string][]byte{
+		"the largest digest":  bytes.Repeat([]byte{0xff}, sha256.Size),
+		"the smallest digest": make([]byte, sha256.Size),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := digestShare(sum)
+			if got < 0 || got >= 1 {
+				t.Fatalf("%s gives the share %v, outside [0,1), so a fraction of 1 leaves its decision unsampled", name, got)
+			}
+		})
 	}
 }

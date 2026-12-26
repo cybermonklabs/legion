@@ -14,10 +14,18 @@ import (
 	"time"
 )
 
-var fileQ = Question{Kind: "file", Name: "data.json"}
+var (
+	fileQ = Question{Kind: "file", Name: "data.json"}
+	declQ = Question{Kind: "declaration", Name: "pkg.Other"}
+)
 
-func recordOf(run, hash string) Record {
-	reads := []Read{{Question: fileQ, Answer: Answer{Hash: hash}}}
+func recordOf(run, hash string) Record { return recordReading(run, hash, fileQ) }
+
+func recordReading(run, hash string, questions ...Question) Record {
+	reads := make([]Read, 0, len(questions))
+	for _, q := range questions {
+		reads = append(reads, Read{Question: q, Answer: Answer{Hash: hash}})
+	}
 	return NewRecord(testUnit(), Result{Kind: ResultPass}, run, "commit-"+run, "full-suite", reads, true)
 }
 
@@ -769,7 +777,10 @@ const (
 	scheduleStepBudget   = 400
 	maxSchedulePositions = 64
 	minSchedulePositions = 8
+	minAskedPositions    = 5
 	damagedRecordName    = "damaged.json"
+	scheduleAnswerHash   = "h"
+	scheduleOtherHash    = "x"
 )
 
 var stepBoundaries = []string{stepScan, stepListed, stepRead, stepAnswered, stepWithdraw, stepReturn}
@@ -849,32 +860,50 @@ var scheduleStores = []scheduleStore{
 }
 
 type scheduleWorld struct {
-	name    string
-	holding int
-	other   int
-	prior   bool
-	damaged bool
+	name      string
+	holding   int
+	other     int
+	prior     bool
+	damaged   bool
+	questions []Question
 }
 
+var (
+	oneRead  = []Question{fileQ}
+	twoReads = []Question{fileQ, declQ}
+)
+
 var scheduleWorlds = []scheduleWorld{
-	{name: "one record that holds", holding: 1},
-	{name: "two records that hold and one that does not", holding: 2, other: 1},
-	{name: "two records an earlier cause withdrew", holding: 2, prior: true},
-	{name: "two records and a file the store cannot read", holding: 2, damaged: true},
+	{name: "one record that holds", holding: 1, questions: oneRead},
+	{name: "two records that hold and one that does not", holding: 2, other: 1, questions: oneRead},
+	{name: "two records an earlier cause withdrew", holding: 2, prior: true, questions: oneRead},
+	{name: "two records and a file the store cannot read", holding: 2, damaged: true, questions: oneRead},
+	{name: "two records that hold, each reading two questions", holding: 2, questions: twoReads},
+}
+
+func scheduleAnswers(world scheduleWorld) AnswerMap {
+	answers := AnswerMap{}
+	for _, q := range world.questions {
+		answers[q] = Answer{Hash: scheduleAnswerHash}
+	}
+	return answers
 }
 
 type scheduleVariant struct {
 	name   string
 	cancel bool
+	atAsk  bool
 	every  bool
 	hash   string
+	least  int
 }
 
 var scheduleVariants = []scheduleVariant{
-	{name: "a record that holds arrives", hash: "h"},
-	{name: "a record that does not hold arrives", hash: "x"},
-	{name: "the context is cancelled and a record that holds arrives", cancel: true, hash: "h"},
-	{name: "a record that holds arrives at every later step of that boundary", every: true, hash: "h"},
+	{name: "a record that holds arrives", hash: scheduleAnswerHash, least: minSchedulePositions},
+	{name: "a record that does not hold arrives", hash: scheduleOtherHash, least: minSchedulePositions},
+	{name: "the context is cancelled and a record that holds arrives", cancel: true, hash: scheduleAnswerHash, least: minSchedulePositions},
+	{name: "a record that holds arrives at every later step of that boundary", every: true, hash: scheduleAnswerHash, least: minSchedulePositions},
+	{name: "the context is cancelled at the first question and a record that holds arrives", atAsk: true, hash: scheduleAnswerHash, least: minAskedPositions},
 }
 
 type scheduleResult struct {
@@ -913,12 +942,18 @@ func runSchedule(t *testing.T, kind scheduleStore, world scheduleWorld, variant 
 			kind.name, world.name, variant.name, at, run.boundary, fmt.Sprintf(form, args...)))
 	}
 	fix := kind.open(t, root, run.step)
+	holds := map[RecordID]bool{}
+	fixtureRecord := func(name, hash string) Record {
+		rec := recordReading(name, hash, world.questions...)
+		holds[rec.ID] = hash == scheduleAnswerHash
+		return rec
+	}
 	existing := []Record{}
 	for i := range world.holding {
-		existing = append(existing, recordOf("held-"+strconv.Itoa(i), "h"))
+		existing = append(existing, fixtureRecord("held-"+strconv.Itoa(i), scheduleAnswerHash))
 	}
 	for i := range world.other {
-		existing = append(existing, recordOf("other-"+strconv.Itoa(i), "x"))
+		existing = append(existing, fixtureRecord("other-"+strconv.Itoa(i), scheduleOtherHash))
 	}
 	mustAdd(t, fix.store, existing...)
 	unreadable := 0
@@ -928,7 +963,7 @@ func runSchedule(t *testing.T, kind scheduleStore, world scheduleWorld, variant 
 	}
 	before := Invalidations{}
 	if world.prior {
-		if _, err := fix.store.Invalidate(t.Context(), testUnit(), AnswerMap{fileQ: {Hash: "h"}}, firstScheduleCause); err != nil {
+		if _, err := fix.store.Invalidate(t.Context(), testUnit(), scheduleAnswers(world), firstScheduleCause); err != nil {
 			t.Fatalf("the earlier invalidation: %v", err)
 		}
 		before = mustInvalidations(t, fix.store)
@@ -940,19 +975,26 @@ func runSchedule(t *testing.T, kind scheduleStore, world scheduleWorld, variant 
 	atCancel := Invalidations{}
 	added := []Record{}
 	addedAt := []int{}
+	stop := func(step int) bool {
+		if cancelled >= 0 {
+			return true
+		}
+		cancel()
+		cancelled = step
+		held, err := fix.store.Invalidations(writing, testUnit())
+		if err != nil {
+			fail("Invalidations at the cancellation: %v", err)
+			return false
+		}
+		atCancel = held
+		return true
+	}
 	run.onBudget = cancel
 	run.act = func(step int) {
-		if variant.cancel && cancelled < 0 {
-			cancel()
-			cancelled = step
-			held, err := fix.store.Invalidations(writing, testUnit())
-			if err != nil {
-				fail("Invalidations at the cancellation: %v", err)
-				return
-			}
-			atCancel = held
+		if variant.cancel && !stop(step) {
+			return
 		}
-		rec := recordOf("late-"+strconv.Itoa(len(added)), variant.hash)
+		rec := fixtureRecord("late-"+strconv.Itoa(len(added)), variant.hash)
 		if err := fix.store.Add(writing, rec); err != nil {
 			fail("the record that arrives at that step: %v", err)
 			return
@@ -960,9 +1002,13 @@ func runSchedule(t *testing.T, kind scheduleStore, world scheduleWorld, variant 
 		added = append(added, rec)
 		addedAt = append(addedAt, step)
 	}
+	answers := &movingAnswers{answers: scheduleAnswers(world)}
+	var asking Answers = answers
+	if variant.atAsk {
+		asking = &cancellingAnswers{answers: answers, stop: func() { stop(max(len(run.trace)-1, 0)) }}
+	}
 	run.armed = true
-	answers := &movingAnswers{answers: AnswerMap{fileQ: {Hash: "h"}}}
-	marked, err := fix.store.Invalidate(ctx, testUnit(), answers, secondScheduleCause)
+	marked, err := fix.store.Invalidate(ctx, testUnit(), asking, secondScheduleCause)
 	run.armed = false
 	res.fired, res.boundary, res.trace = run.fired, run.boundary, run.trace
 	if run.fired == 0 {
@@ -970,17 +1016,17 @@ func runSchedule(t *testing.T, kind scheduleStore, world scheduleWorld, variant 
 	}
 	inv := mustInvalidations(t, fix.store)
 	set := mustRecords(t, fix.store)
-	holds := map[RecordID]bool{}
-	for _, rec := range slices.Concat(existing, added) {
-		if _, _, differs := firstDifference(rec, snapshotOf(Request{Answers: AnswerMap{fileQ: {Hash: "h"}}})); !differs {
-			holds[rec.ID] = true
-		}
-	}
 	scans, lastPassAnswered, lastListed := traceFacts(run.trace)
 	stopped := errors.Is(err, context.Canceled)
 	finished := !run.over && !stopped
 	if run.over {
 		fail("it passed %d steps without returning, so a writer that keeps adding records holds it for ever", scheduleStepBudget)
+	}
+	if stopped && cancelled < 0 && !run.over {
+		fail("it returned the error %v, and neither this schedule nor its step budget cancelled its context", err)
+	}
+	if variant.atAsk && !stopped {
+		fail("its context was cancelled at the question of step %d, and it returned the error %v, want a cancellation", cancelled, err)
 	}
 	if scans > invalidationRescans+1 {
 		fail("it scanned %d times, want at most %d", scans, invalidationRescans+1)
@@ -1032,6 +1078,9 @@ func runSchedule(t *testing.T, kind scheduleStore, world scheduleWorld, variant 
 		if cause != want {
 			fail("the cause of the record %s is %+v, want %+v", id, cause, want)
 		}
+		if !before.Has(id) && !slices.Contains(marked, id) {
+			fail("it withdrew the record %s in this call and did not name it", id)
+		}
 	}
 	for _, id := range marked {
 		if !inv.Has(id) {
@@ -1059,10 +1108,26 @@ func runSchedule(t *testing.T, kind scheduleStore, world scheduleWorld, variant 
 			fail("the store no longer holds the record of %s", rec.Run)
 		}
 	}
-	if asked := answers.asked[fileQ]; asked > 1 || (finished && asked != 1) {
-		fail("it asked the question of the records %d times, want once", asked)
+	for _, q := range world.questions {
+		if asked := answers.asked[q]; asked > 1 || (finished && asked != 1) {
+			fail("it asked the question %s of the records %d times, want once", q.Name, asked)
+		}
 	}
 	return res
+}
+
+type cancellingAnswers struct {
+	answers *movingAnswers
+	stop    func()
+	done    bool
+}
+
+func (c *cancellingAnswers) Answer(q Question) Answer {
+	if !c.done {
+		c.done = true
+		c.stop()
+	}
+	return c.answers.Answer(q)
 }
 
 func withdrewEveryHolding(held Invalidations, records []Record, holds map[RecordID]bool) bool {
@@ -1121,9 +1186,9 @@ func TestInvalidateUnderEverySchedule(t *testing.T) {
 					violations = append(violations, fmt.Sprintf("%s: %s, %s: the walk stopped at its cap of %d positions, so it enumerated no boundary past that",
 						kind.name, world.name, variant.name, maxSchedulePositions))
 				}
-				if positions < minSchedulePositions {
+				if positions < variant.least {
 					violations = append(violations, fmt.Sprintf("%s: %s, %s: the walk enumerated %d schedules, want at least %d",
-						kind.name, world.name, variant.name, positions, minSchedulePositions))
+						kind.name, world.name, variant.name, positions, variant.least))
 				}
 			}
 		}

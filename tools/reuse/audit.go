@@ -51,6 +51,9 @@ func share(seed string, id RecordID) float64 {
 	h := sha256.New()
 	writePart(h, seed)
 	writePart(h, string(id))
-	sum := h.Sum(nil)
-	return float64(binary.BigEndian.Uint64(sum[:8])) / (1 << 64)
+	return digestShare(h.Sum(nil))
+}
+
+func digestShare(sum []byte) float64 {
+	return float64(binary.BigEndian.Uint64(sum[:8])>>11) / (1 << 53)
 }
