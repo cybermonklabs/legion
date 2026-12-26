@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
+	"github.com/google/uuid"
 	gax "github.com/googleapis/gax-go/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -130,6 +131,8 @@ type Versions interface {
 type Held struct {
 	Verified int64
 	Intent   []byte
+	Claim    string
+	Against  int64
 }
 
 // State is the durable record that lets a replica decide without guessing. Every transition is a
@@ -138,16 +141,17 @@ type Held struct {
 type State interface {
 	// Publication reads the destination's row.
 	Publication(ctx context.Context, secret string) (Held, error)
-	// Claim records, before any add is sent, that this replica will add a document of this
-	// digest. It answers false where an intent is already outstanding, or where verified has
-	// moved since the caller read it.
-	Claim(ctx context.Context, secret, by string, digest []byte, verified int64, now time.Time) (bool, error)
-	// Resolve records a version read back by number holding exactly digest's bytes, and clears an
-	// intent of that digest.
-	Resolve(ctx context.Context, secret string, digest []byte, verified int64, now time.Time) error
-	// Refuse clears an intent whose add the service refused outright, the one answer that proves
-	// no version was made.
-	Refuse(ctx context.Context, secret string, digest []byte, now time.Time) error
+	// Claim records, before any add is sent, that this replica will add a document of this digest
+	// under this claim id. It answers false where an intent is already outstanding, or where
+	// verified has moved since the caller read it.
+	Claim(ctx context.Context, secret, by, claim string, digest []byte, verified int64, now time.Time) (bool, error)
+	// Resolve records a version read back by number holding exactly the published bytes, and
+	// clears the named claim, which it matches by id and by the verified value it was taken
+	// against so a replaced writer's late answer cannot clear its replacement's.
+	Resolve(ctx context.Context, secret, claim string, against, verified int64, now time.Time) error
+	// Refuse clears a claim whose add the service refused outright, the one answer that proves no
+	// version was made.
+	Refuse(ctx context.Context, secret, claim string, against int64, now time.Time) error
 }
 
 // Publisher publishes a broker's verification keys.
@@ -235,9 +239,10 @@ func (p Publisher) Publish(ctx context.Context, pub Publication) (Receipt, error
 	if err != nil {
 		return Receipt{}, err
 	}
-	outcome := Unchanged
+	outcome, claim, against := Unchanged, "", int64(0)
 	if !bytes.Equal(stored, want) {
-		if number, err = p.publish(ctx, pub, held.Verified, digest[:], want); err != nil {
+		claim, against = uuid.NewString(), held.Verified
+		if number, err = p.publish(ctx, pub, claim, against, digest[:], want); err != nil {
 			return Receipt{}, err
 		}
 		outcome = Added
@@ -248,7 +253,7 @@ func (p Publisher) Publish(ctx context.Context, pub Publication) (Receipt, error
 	if err := p.recheck(ctx, pub); err != nil {
 		return Receipt{}, err
 	}
-	if err := p.State.Resolve(ctx, pub.Secret, digest[:], number, p.now()); err != nil {
+	if err := p.State.Resolve(ctx, pub.Secret, claim, against, number, p.now()); err != nil {
 		return Receipt{}, fmt.Errorf("%w: record version %d of %s as verified: %w", ErrPublish, number, pub.Secret, err)
 	}
 	return Receipt{
@@ -274,7 +279,7 @@ func (p Publisher) settle(ctx context.Context, pub Publication, held Held) (Held
 			return held, fmt.Errorf("%w: %s holds no version above %d carrying the add recorded for it, which does not show that add did not land", ErrUncertain, pub.Secret, held.Verified)
 		}
 		if sum := sha256.Sum256(data); bytes.Equal(sum[:], held.Intent) {
-			if err := p.State.Resolve(ctx, pub.Secret, held.Intent, number, p.now()); err != nil {
+			if err := p.State.Resolve(ctx, pub.Secret, held.Claim, held.Against, number, p.now()); err != nil {
 				return held, fmt.Errorf("%w: settle the add recorded for %s at version %d: %w", ErrPublish, pub.Secret, number, err)
 			}
 			return Held{Verified: number}, nil
@@ -328,11 +333,11 @@ func (p Publisher) read(ctx context.Context, pub Publication, number int64) ([]b
 // publish claims the destination, rechecks the deployment, and sends one add. The claim is
 // committed first: a replica that stops between the claim and the add leaves an intent that only
 // evidence clears, which is the cost of never adding twice.
-func (p Publisher) publish(ctx context.Context, pub Publication, verified int64, digest, want []byte) (int64, error) {
+func (p Publisher) publish(ctx context.Context, pub Publication, claim string, verified int64, digest, want []byte) (int64, error) {
 	if err := p.recheck(ctx, pub); err != nil {
 		return 0, err
 	}
-	claimed, err := p.State.Claim(ctx, pub.Secret, p.Replica, digest, verified, p.now())
+	claimed, err := p.State.Claim(ctx, pub.Secret, p.Replica, claim, digest, verified, p.now())
 	if err != nil {
 		return 0, fmt.Errorf("%w: claim %s to publish: %w", ErrPublish, pub.Secret, err)
 	}
@@ -352,7 +357,7 @@ func (p Publisher) publish(ctx context.Context, pub Publication, verified int64,
 	}
 	code := status.Code(err)
 	if refused(code) {
-		if clearErr := p.State.Refuse(ctx, pub.Secret, digest, p.now()); clearErr != nil {
+		if clearErr := p.State.Refuse(ctx, pub.Secret, claim, verified, p.now()); clearErr != nil {
 			return 0, fmt.Errorf("%w: add to %s was refused %s and clearing the record failed: %w", ErrUncertain, pub.Secret, code, clearErr)
 		}
 		return 0, fmt.Errorf("%w: add a version of %s for %s was refused: %s", ErrPublish, pub.Secret, pub.Name, code)

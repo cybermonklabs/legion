@@ -290,18 +290,18 @@ func main() {
 	persons := newPersons(cfg, "", &secrets.OwnGoogleCredential{}, groupReader)
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()
-	var keySets *sessionKeySets
-	if len(cfg.GoogleSessionJWKS) > 0 {
-		published, openErr := gcp.NewClient(ctx)
-		fatal(openErr)
-		defer func() { _ = published.Close() }()
-		keySets = newSessionKeySets(cfg, &kmssign.Client{}, published, secretStore, registry, slog.Default())
-	}
 	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
 	address, err := servingAddress(cfg.PublicURL)
 	fatal(err)
 	replica := newPolicyReplica(st, address)
 	loader.Activation = replica
+	var keySets *sessionKeySets
+	if len(cfg.GoogleSessionJWKS) > 0 {
+		published, openErr := gcp.NewClient(ctx)
+		fatal(openErr)
+		defer func() { _ = published.Close() }()
+		keySets = newSessionKeySets(cfg, &kmssign.Client{}, published, secretStore, st, replica.row.Process, registry, slog.Default())
+	}
 	if persons != nil {
 		cfg.Identity = cfg.Identity.WithPersonPods(persons)
 	}
@@ -653,6 +653,7 @@ func main() {
 	}
 	go sweeper.Run(ctx)
 	go keySets.PublishAll(serving, current)
+	go keySets.PublishEvery(serving, current, policyRefresh)
 	close(serveStarted)
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)
