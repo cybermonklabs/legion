@@ -40,7 +40,8 @@ The script builds one `-tags e2e` test binary and hands it to all nineteen runs 
 The driver migrates one connection-disabled database template per script invocation, including each Bazel part.
 The fixture process owns the template until the case runner returns and drops it even when a case fails.
 Each case clones it into a different database and drops that clone after use; no spare clones are prepared.
-The individual Go tests still run in separate driver processes with their existing deadlines and reporting.
+Each case keeps its own driver process and deadline.
+When Bazel requests test XML, the script combines the child reports into one JUnit report rather than keeping only the last case.
 Running one Go test directly with `live_daemon_proof` does not need the shared fixture; that test prepares its own database.
 Bazel runs each of the twelve parts as a small test with a 60-second deadline, `//scripts:parent_waits_<part>_test` with `-` as `_`.
 The parts read their declared runfiles directly and write their home, databases, and evidence outside that tree.

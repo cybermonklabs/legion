@@ -82,18 +82,38 @@ if [[ -z ${LEGION_E2E_PARENT_WAITS_SCRIPT:-} ]]; then
   pass
 
   begin cases
+  reports=
+  if [[ -n ${XML_OUTPUT_FILE:-} ]]; then
+    case ${GO_TEST_WRAP-unset} in
+      0|f|F|false|False|FALSE) ;;
+      *)
+        reports=$(cd "$work" && pwd -P)/reports
+        mkdir "$reports"
+        ;;
+    esac
+  fi
+  case_status=0
   (
     unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
     original_wrap=${GO_TEST_WRAP-unset}
     LEGION_E2E_PARENT_WAITS_SCRIPT="$root/scripts/e2e/parent-waits.sh" \
       LEGION_E2E_PARENT_WAITS_PART="$part" \
       LEGION_E2E_PARENT_WAITS_WRAP="$original_wrap" \
+      LEGION_E2E_PARENT_WAITS_REPORTS="$reports" \
       LEGION_E2E_DRIVER="$parent_waits_driver" \
       PARENT_WAITS_EVIDENCE_DIR="$parent_waits_evidence" \
       GO_TEST_WRAP=0 "$parent_waits_driver" -test.count=1 -test.timeout=20m -test.v \
       -test.run '^TestParentWaitsTemplate$'
-  ) 2>&1 | tee "$parent_waits_evidence/cases.log" ||
-    fail "the template fixture or a case failed; see $parent_waits_evidence/cases.log"
+  ) 2>&1 | tee "$parent_waits_evidence/cases.log" || case_status=$?
+  if [[ -n $reports ]]; then
+    python3 "$root/scripts/e2e/lib/parent-waits-junit.py" "$reports" "$XML_OUTPUT_FILE" "$case_status" ||
+      case_status=$?
+  fi
+  if ((case_status)); then
+    printf 'FAIL %s: the template fixture, a case, or the report failed; see %s/cases.log\n' \
+      "$check" "$parent_waits_evidence" >&2
+    exit "$case_status"
+  fi
   go_tests_passed "$parent_waits_evidence/cases.log" TestParentWaitsTemplate >/dev/null ||
     fail "the template fixture did not run; see $parent_waits_evidence/cases.log"
   pass
@@ -116,6 +136,10 @@ parent_case() {
   begin "$step"
   (
     unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
+    if [[ -n ${LEGION_E2E_PARENT_WAITS_REPORTS:-} ]]; then
+      printf '%s\n' "$test" >>"$LEGION_E2E_PARENT_WAITS_REPORTS/cases.txt"
+      export XML_OUTPUT_FILE="$LEGION_E2E_PARENT_WAITS_REPORTS/$test.xml"
+    fi
     live_daemon_proof "parent waits $title" "$slug" "$test" \
       "$parent_waits_evidence/$step" "$timeout" "$parent_waits_driver"
   )
