@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
-import { mkdir, readFile, readdir, realpath, rmdir, stat, writeFile } from "node:fs/promises"
+import { mkdir, readFile, readdir, realpath, rmdir, stat, unlink, writeFile } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
 import { join, resolve } from "node:path"
 import { ROLE_KEY_FILE } from "@legion/cipher-client/environment"
@@ -210,6 +210,9 @@ export type ManagedCase =
   | "ordinary native input keeps a submitted replacement uncertain until exact confirmation"
   | "ordinary native input keeps the confirmed wait when a replacement dies before fence publication"
   | "ordinary native input keeps its accepted wait when the native fence advances"
+  | "ordinary native input accepted after A settled binds the later wait at consumption"
+  | "ordinary native input stamped with retired A never selects B during cold recovery"
+  | "ordinary native input accepted after A expiry is learned from owed binds the later wait"
   | "ordinary native input follows the published predecessor after definitive refusal"
   | "ordinary native input sees the replacement after exact owed reconciliation"
   | "ordinary native input reports a replacement confirmed before its delivery"
@@ -256,6 +259,7 @@ async function checkManagedLifecycle(
   const owedWaits = new Set<string>()
   const zeroOwed: { generation: number; waitId: string | undefined; status: number }[] = []
   const reports: z.output<typeof LegionWaitNewsRequest>[] = []
+  const settlementReplies: boolean[] = []
   const accepted: unknown[] = []
   let registrations = 0
   let generation = 1
@@ -283,6 +287,10 @@ async function checkManagedLifecycle(
   const unpublishedReplacement = variant === "ordinary native input keeps the confirmed wait when a replacement dies before fence publication"
   const confirmedReplacement = variant === "ordinary native input reports a replacement confirmed before its delivery"
   const acceptanceCrossing = variant === "ordinary native input keeps its accepted wait when the native fence advances"
+  const consumesRetiredFence = variant === "ordinary native input stamped with retired A never selects B during cold recovery"
+  const acceptedAfterSettlement = variant === "ordinary native input accepted after A settled binds the later wait at consumption" || consumesRetiredFence
+  const acceptedAfterExpiry = variant === "ordinary native input accepted after A expiry is learned from owed binds the later wait"
+  const pauseBeforeAdd = !consumesRetiredFence && (acceptanceCrossing || acceptedAfterSettlement || acceptedAfterExpiry)
   const refusedAfterOrphan = variant === "ordinary native input follows the published predecessor after definitive refusal"
   const reconcileReplacement = variant === "ordinary native input sees the replacement after exact owed reconciliation"
   const replacementWaitingOn = "the replacement check"
@@ -387,7 +395,7 @@ async function checkManagedLifecycle(
               claimToken, sessionId: threadId, secret: activeSecret,
             })
           }
-          if (zeroRecovery || observedHook) {
+          if (zeroRecovery || observedHook || acceptedAfterExpiry) {
             expect(LegionOwedRequest.parse(await request.json())).toEqual({
               claimToken, sessionId: threadId, secret: activeSecret,
             })
@@ -403,8 +411,12 @@ async function checkManagedLifecycle(
           return Response.json({ task: "" })
         case "/legion/v1/claims/wait-news": {
           const news = LegionWaitNewsRequest.parse(await request.json())
+          if (acceptedAfterSettlement) {
+            expect(news).toEqual({ claimToken, sessionId: threadId, secret: activeSecret, waitId: news.waitId })
+          }
           reports.push(news)
           const ended = waiting?.id === news.waitId
+          if (acceptedAfterSettlement) settlementReplies.push(ended)
           if (ended) waiting = undefined
           return Response.json({ ended })
         }
@@ -785,7 +797,7 @@ async function checkManagedLifecycle(
 
     if (
       pausedReplacement || unpublishedReplacement || confirmedReplacement || acceptanceCrossing ||
-      refusedAfterOrphan || reconcileReplacement || publicationRace
+      refusedAfterOrphan || reconcileReplacement || publicationRace || acceptedAfterSettlement || acceptedAfterExpiry
     ) {
       const receipts = codexPhaseNewsDirectory(home, threadId)
       const source = () => ({ home, sessionID: threadId, claimToken, generation })
@@ -799,6 +811,42 @@ async function checkManagedLifecycle(
       )
       expect(await readFile(join(receipts, "wait-declaration-sequence"), "utf8")).toBe(confirmedWire)
       expect(waiting?.id).toBe(firstWait)
+      if (acceptedAfterSettlement) {
+        const news = "The original check has returned its result."
+        const newsTurn = await startTurn(news)
+        expect(await completed(newsTurn)).toBe(true)
+        await role.send(
+          { event: "turn-started", text: news },
+          { event: "turn-ended", turnId: newsTurn, lastAssistantText: "I have the original check's result." },
+        )
+        expect(reports.splice(0)).toEqual([{
+          claimToken, sessionId: threadId, secret: activeSecret, waitId: firstWait,
+        }])
+        expect(settlementReplies.splice(0)).toEqual([true])
+        expect(waiting).toBeUndefined()
+        expect(accepted).toEqual([])
+      }
+
+      if (acceptedAfterExpiry) {
+        const finishWaitingTurn = async (prompt: string) => {
+          const id = await startTurn(prompt)
+          await role.send({ event: "turn-started" })
+          await completed(id)
+          await role.send({ event: "turn-ended", turnId: id, lastAssistantText: "Waiting for CI." })
+        }
+        await finishWaitingTurn("Observe the outstanding check without delivering any news.")
+        expect(zeroOwed).toContainEqual({ generation, waitId: firstWait, status: 200 })
+        expect(reports).toEqual([])
+        const observationsBeforeExpiry = zeroOwed.length
+        // The fixture daemon's wait timer ended A. The lifecycle sees only the next authenticated owed answer.
+        waiting = undefined
+        await finishWaitingTurn("Refresh the outstanding check after the daemon's timer fires.")
+        expect(zeroOwed.slice(observationsBeforeExpiry)).toContainEqual({
+          generation, waitId: undefined, status: 200,
+        })
+        expect(reports).toEqual([])
+        expect(accepted).toEqual([])
+      }
 
       let replacement: ReturnType<typeof declareWait> | undefined
       let symbolic: number | undefined
@@ -958,7 +1006,7 @@ globalThis.fetch = async (url, options) => {
 
         let preload: string | undefined
         const acceptanceGate = join(root, "accepted-before-native-add")
-        if (acceptanceCrossing) {
+        if (pauseBeforeAdd) {
           preload = join(root, "hold-after-ordinary-acceptance.ts")
           await writeFile(preload, `
 import { writeFileSync } from "node:fs"
@@ -975,15 +1023,22 @@ Ws.prototype.send = function (data, ...args) {
         }
         const envoy = await startEnvoy(preload)
         holdPrompt = queuedOrdinary
-        sendOrdinary()
-        await until("the real Envoy process to accept the ordinary Dispatch delivery", () => accepted.length === 1)
-        if (acceptanceCrossing) {
-          await until("the accepted A handoff to pause before native submission", () => Bun.file(acceptanceGate).exists())
+        if (consumesRetiredFence) {
+          await queueCodexRelayDelivery(native.remote, home, threadId, queuedOrdinary, undefined, AbortSignal.timeout(5_000))
+        } else {
+          sendOrdinary()
+          await until("the real Envoy process to accept the ordinary Dispatch delivery", () => accepted.length === 1)
+        }
+        if (pauseBeforeAdd) {
+          await until("the accepted handoff to pause before native submission", () => Bun.file(acceptanceGate).exists())
           const inbox = codexInboxDirectory(state, threadId)
           const [acceptedA] = await readPreparedCodexHandoffs(source(), inbox)
-          expect(acceptedA).toMatchObject({ waitId: firstWait, declaration: firstDeclaration.sequence })
-          if (acceptedA === undefined) throw new Error("the original wait's managed handoff is missing")
+          if (acceptanceCrossing) {
+            expect(acceptedA).toMatchObject({ waitId: firstWait, declaration: firstDeclaration.sequence })
+          }
+          if (acceptedA === undefined) throw new Error("the accepted managed handoff is missing")
           capturedClientId = acceptedA.clientId
+          if (acceptedAfterSettlement || acceptedAfterExpiry) expect(waiting).toBeUndefined()
           const next = await declareWait(replacementWaitingOn)
           expect(next.content).toEqual([{ type: "text", text: expect.stringContaining(replacementWait) }])
           const confirmedB = (await readCodexPhaseNews(source(), false)).wait
@@ -1005,11 +1060,14 @@ Ws.prototype.send = function (data, ...args) {
         if (clientId == null) throw new Error("the accepted native input has no client ID")
         const receipt = await readCodexRelayDelivery(home, threadId, clientId)
         expect(receipt).toMatchObject({ clientId, consumed: false, binding: undefined, deliveryKey: undefined })
-        expect(receipt?.prepared).toMatchObject({ claimToken, generation })
-        expect(waiting?.id).toBe(confirmedReplacement || acceptanceCrossing || reconcileReplacement ? replacementWait : firstWait)
+        if (!acceptedAfterSettlement && !acceptedAfterExpiry) expect(receipt?.prepared).toMatchObject({ claimToken, generation })
+        const standingAtConsumption = consumesRetiredFence ? undefined
+          : confirmedReplacement || pauseBeforeAdd || reconcileReplacement ? replacementWait : firstWait
+        expect(waiting?.id).toBe(standingAtConsumption)
+        if (consumesRetiredFence) expect(receipt?.prepared).toBeUndefined()
         if (capturedClientId !== undefined) {
           expect(clientId).toBe(capturedClientId)
-          expect(receipt?.prepared?.target).toEqual({ kind: "wait", id: firstWait })
+          if (acceptanceCrossing) expect(receipt?.prepared?.target).toEqual({ kind: "wait", id: firstWait })
         }
         if (pausedReplacement) {
           if (symbolic === undefined) throw new Error("the consumed replacement has no published sequence")
@@ -1047,10 +1105,16 @@ Ws.prototype.send = function (data, ...args) {
           const next = await settled("the paused replacement to commit", replacement)
           expect(next.content).toEqual([{ type: "text", text: expect.stringContaining(replacementWait) }])
         }
+        if (consumesRetiredFence) {
+          expect(sequence).toBe(firstDeclaration.sequence)
+          // Discard the reminder cache so a durable retirement is the only proof that can suppress A.
+          await unlink(join(home, `phase-${threadId}.json`))
+          await declareWait(replacementWaitingOn)
+        }
         const confirmed = (await readCodexPhaseNews(source(), false)).wait
         const expectedWait = unpublishedReplacement || acceptanceCrossing || refusedAfterOrphan ? firstWait : replacementWait
         const standingAtRestart = unpublishedReplacement || refusedAfterOrphan ? firstWait : replacementWait
-        const expectedSequence = refusalSequence ?? confirmed?.sequence
+        const expectedSequence = consumesRetiredFence ? firstDeclaration.sequence : refusalSequence ?? confirmed?.sequence
         if (expectedSequence === undefined) throw new Error("the captured publication has no sequence")
         expect(waiting?.id).toBe(standingAtRestart)
         holdPrompt = undefined
@@ -1065,16 +1129,18 @@ Ws.prototype.send = function (data, ...args) {
         await until("the cold lifecycle to process the input or read the standing wait", () =>
           reports.length > 0 || owedWaits.has(standingAtRestart),
         )
-        expect(reports).toEqual([{
-          claimToken, sessionId: threadId, secret: activeSecret,
-          waitId: expectedWait,
-        }])
-        expect(waiting?.id).toBe(acceptanceCrossing ? replacementWait : undefined)
+        const expectedReports = consumesRetiredFence ? [] : [{
+          claimToken, sessionId: threadId, secret: activeSecret, waitId: expectedWait,
+        }]
+        expect(reports).toEqual(expectedReports)
+        expect(waiting?.id).toBe(acceptanceCrossing || consumesRetiredFence ? replacementWait : undefined)
+        if (acceptedAfterSettlement) expect(settlementReplies).toEqual(consumesRetiredFence ? [] : [true])
+        if (acceptedAfterSettlement || acceptedAfterExpiry) expect(receipt?.prepared).toBeUndefined()
         expect(sequence).toBe(expectedSequence)
         if (unpublishedReplacement) expect(publicationAtConsumption).toBe(confirmedWire)
         expect(await readRecoverableCodexRelayDeliveries(home, threadId)).toEqual([])
         await role.send({ event: "probe" })
-        expect(reports).toHaveLength(1)
+        expect(reports).toEqual(expectedReports)
         return
       } finally {
         releaseWaitPOST.resolve()

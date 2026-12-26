@@ -130,6 +130,11 @@ async function openPhaseNews(source: Pick<PhaseSource, "home" | "sessionID">): P
         sequence INTEGER PRIMARY KEY,
         predecessor INTEGER CHECK (predecessor < sequence)
       );
+      CREATE TABLE IF NOT EXISTS retired_wait (
+        claim_token TEXT NOT NULL,
+        wait_id TEXT NOT NULL,
+        PRIMARY KEY (claim_token, wait_id)
+      );
     `)
     return database
   } catch (error) {
@@ -142,6 +147,7 @@ export interface CodexWaitDeclaration {
   readonly sequence: number
   readonly id: string | null
   readonly refused: number
+  readonly retired: number
   readonly waitingOn: string
   readonly wakeAt: string
 }
@@ -163,10 +169,6 @@ export async function prepareCodexWait(
     database.close()
   }
 }
-
-const waitDeclarationFields = `
-  sequence, wait_id AS id, settled AS refused, waiting_on AS waitingOn, wake_at AS wakeAt
-`
 
 function waitDeclarationFence(source: PhaseSource): string {
   return join(codexPhaseNewsDirectory(source.home, source.sessionID), "wait-declaration-sequence")
@@ -253,8 +255,12 @@ function readWaitDeclaration(
   database: Database, source: PhaseSource, sequence: number,
 ): CodexWaitDeclaration | null {
   return database.query<CodexWaitDeclaration, [string, number, number]>(`
-    SELECT ${waitDeclarationFields} FROM phase_input
-    WHERE claim_token = ? AND generation <= ? AND sequence = ? AND waiting_on IS NOT NULL
+    SELECT input.sequence, input.wait_id AS id, input.settled AS refused,
+      input.waiting_on AS waitingOn, input.wake_at AS wakeAt, (retired.wait_id IS NOT NULL) AS retired
+    FROM phase_input AS input
+    LEFT JOIN retired_wait AS retired ON retired.claim_token = input.claim_token
+      AND retired.wait_id = input.wait_id
+    WHERE input.claim_token = ? AND input.generation <= ? AND input.sequence = ? AND input.waiting_on IS NOT NULL
   `).get(source.claimToken, source.generation, sequence)
 }
 
@@ -401,8 +407,9 @@ const RetainedAcceptRequest = z.strictObject({
   }).optional(),
 })
 
-function readPublishedWait(database: Database, source: PhaseSource): CodexWaitDeclaration | null {
-  const published = readPublishedWaitSequence(waitDeclarationFence(source))
+function readPublishedWait(
+  database: Database, source: PhaseSource, published: number | undefined,
+): CodexWaitDeclaration | null {
   if (published === undefined) return null
   let wait = readWaitDeclaration(database, source, published)
   if (wait === null) throw new Error("The published Codex wait has no matching declaration")
@@ -411,7 +418,29 @@ function readPublishedWait(database: Database, source: PhaseSource): CodexWaitDe
     if (prior === undefined) break
     wait = prior
   }
-  return wait
+  return wait?.retired ? null : wait
+}
+
+export async function retireCodexWait(
+  source: PhaseSource, waitId: string, observed?: { publication: number; sequence: number },
+): Promise<void> {
+  const database = await openPhaseNews(source)
+  try {
+    database.transaction(() => {
+      if (observed !== undefined) {
+        const publication = readPublishedWaitSequence(waitDeclarationFence(source))
+        if (publication !== observed.publication) return
+        const current = readPublishedWait(database, source, publication)
+        if (current?.sequence !== observed.sequence || current.id !== waitId) return
+      }
+      database.run(
+        "INSERT INTO retired_wait (claim_token, wait_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+        [source.claimToken, waitId],
+      )
+    }).immediate()
+  } finally {
+    database.close()
+  }
 }
 
 export async function retainManagedCodexAcceptance(
@@ -430,7 +459,7 @@ export async function retainManagedCodexAcceptance(
       if (retained !== null) return RetainedAcceptRequest.parse(JSON.parse(retained.request))
       if (create === undefined) return undefined
       const request = create()
-      const wait = readPublishedWait(database, source)
+      const wait = readPublishedWait(database, source, readPublishedWaitSequence(waitDeclarationFence(source)))
       database.run(`
         INSERT INTO managed_acceptance (claim_token, generation, message_id, attempt, request, declaration, wait_id)
         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -490,7 +519,7 @@ export async function prepareManagedCodexHandoff(
       if (acceptanceKey !== undefined && acceptance === null) {
         throw new Error("The accepted Codex handoff has no retained Dispatch request")
       }
-      const wait = acceptance ?? readPublishedWait(database, source)
+      const wait = acceptance ?? readPublishedWait(database, source, readPublishedWaitSequence(waitDeclarationFence(source)))
       const row = database.query<{ sequence: number }, [string, number, string, string, number, string]>(`
         INSERT INTO phase_input (claim_token, generation, inbox, entry, take_generation, message_id)
         VALUES (?, ?, ?, ?, ?, ?) RETURNING sequence
@@ -661,19 +690,22 @@ export async function prepareCodexHookNews(
       )
       if (result.changes !== 1) return false
       if (take === undefined) return true
-      const wait = readPublishedWait(database, source)
-      const observedWaitId = wait === null && readPublishedWaitSequence(waitDeclarationFence(source)) === undefined
+      const publication = readPublishedWaitSequence(waitDeclarationFence(source))
+      const wait = readPublishedWait(database, source, publication)
+      const observedWaitId = publication === undefined
         ? readPrivateWaitMark(observedWaitFile(source), 128) || null
         : null
       database.run(`
         INSERT INTO hook_wait_target (sequence, declaration, observed_wait_id)
         SELECT hook.sequence, COALESCE(native.hook_declaration, native.declaration, ?),
-          CASE WHEN native.hook_declaration IS NULL AND native.declaration IS NULL THEN ? END
+          CASE WHEN native.hook_declaration IS NULL AND native.declaration IS NULL AND NOT EXISTS (
+            SELECT 1 FROM retired_wait WHERE claim_token = hook.claim_token AND wait_id = ?
+          ) THEN ? END
         FROM phase_input AS hook
         LEFT JOIN managed_handoff AS native ON native.sequence = hook.sequence
         WHERE hook.claim_token = ? AND hook.inbox = ? AND hook.entry = ?
         ON CONFLICT (sequence) DO NOTHING
-      `, [wait?.sequence ?? null, observedWaitId, source.claimToken, inbox, entry])
+      `, [wait?.sequence ?? null, observedWaitId, observedWaitId, source.claimToken, inbox, entry])
       return true
     }).immediate()
   } finally {
@@ -789,8 +821,9 @@ export interface HookNews {
 export async function readCodexPhaseNews(source: PhaseSource, includeHookTakes: boolean) {
   const database = await openPhaseNews(source)
   try {
-    const wait = readPublishedWait(database, source)
-    if (!includeHookTakes) return { wait, hooks: [] }
+    const publication = readPublishedWaitSequence(waitDeclarationFence(source))
+    const wait = readPublishedWait(database, source, publication)
+    if (!includeHookTakes) return { publication, wait, hooks: [] }
     const hooks = database.query<HookNews, [string, number]>(`
       SELECT hook.sequence, hook.inbox, hook.entry, hook.output_digest AS outputDigest,
         hook.update_mark AS updateMark,
@@ -807,7 +840,7 @@ export async function readCodexPhaseNews(source: PhaseSource, includeHookTakes: 
       WHERE hook.claim_token = ? AND hook.generation <= ? AND hook.entry IS NOT NULL AND hook.settled = 0
       ORDER BY hook.sequence
     `).all(source.claimToken, source.generation)
-    return { wait, hooks }
+    return { publication, wait, hooks }
   } finally {
     database.close()
   }
