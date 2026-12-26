@@ -196,6 +196,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/cievents/statuses.go":                         {"lockStatusRows"},
 	"internal/dispatch/cievents/suites.go":                           {"lockCheckSuiteRows"},
 	"internal/dispatch/cievents/workflow_runs.go":                    {"lockWorkflowRunRows"},
+	"internal/dispatch/conversationnodes/selection.go":               {"lockSelectedAnswers"},
 	"internal/dispatch/dashboard/dashboard.go":                       {"lockAssets", "lockAssetsShared"},
 	"internal/dispatch/delivery/changes.go":                          {"lockChangesStatement", "queueLockChanges"},
 	"internal/dispatch/delivery/ci_merged_heads.go":                  {"lockMergedHeadCI"},

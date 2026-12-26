@@ -7,6 +7,7 @@ import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../.
 import type { CheckBlock } from "../../../api/types";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
+import { AuthoredConversationProjection } from "../ConversationAuthoring";
 import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
@@ -54,19 +55,28 @@ export function ViewVerificationSlot({
     <NoTooltips>
       {}
       <div className="flex w-full min-w-0 flex-col">
-        <VerificationFilterBody
-          {...(acts === undefined ? {} : { addressActs: acts })}
-          {...(tells ? { addressed } : {})}
-          checks={checks}
-          context={view.context}
-          namesLine={names}
-          published={published}
-          reads={reads}
-          readsSettled={readsSettled}
-          {...(revealed === undefined ? {} : { reveal: revealed })}
-          view={view.root}
-          whole={whole}
-        />
+        <AuthoredConversationProjection
+          issue={issue.key}
+          kind="check"
+          visible={address.filter === ""}
+        >
+          {(hasAuthoredContent) => (
+            <VerificationFilterBody
+              {...(acts === undefined ? {} : { addressActs: acts })}
+              {...(tells ? { addressed } : {})}
+              checks={checks}
+              context={view.context}
+              hasAuthoredContent={hasAuthoredContent}
+              namesLine={names}
+              published={published}
+              reads={reads}
+              readsSettled={readsSettled}
+              {...(revealed === undefined ? {} : { reveal: revealed })}
+              view={view.root}
+              whole={whole}
+            />
+          )}
+        </AuthoredConversationProjection>
       </div>
     </NoTooltips>
   );

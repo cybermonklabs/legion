@@ -371,7 +371,7 @@ func TupleKinds() []string {
 	kinds := slices.Concat([]string{
 		TupleInDocument, "mentions", graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy,
 		graphstore.TupleFollowedBy, TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy,
-	}, storeArmPointers, storeArmPlacements, pmdoc.LinkKinds())
+	}, storeArmPointers, storeArmPlacements, conversationEdgeKinds, pmdoc.LinkKinds())
 	slices.Sort(kinds)
 	return slices.Compact(kinds)
 }
@@ -601,6 +601,7 @@ func (a backlinkArm) storedSQL(target backlinkTarget) string {
 // in the commit that registers it.
 var authoredByReasoning = backlinkArm{kind: graphstore.TupleAuthoredBy, storedFrom: []string{
 	graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindRisk,
+	graphstore.KindRequirement, graphstore.KindCheck,
 }}
 
 // lensStandsOn is the arm that counts, on a node a lens may be invoked on, the part_of tuple of
@@ -613,6 +614,10 @@ var authoredByReasoning = backlinkArm{kind: graphstore.TupleAuthoredBy, storedFr
 // no tuple is counted by two arms.
 var lensStandsOn = backlinkArm{kind: graphstore.TuplePartOf, storedFrom: []string{graphstore.KindLens}}
 
+var conversationKinds = []string{graphstore.KindRequirement, graphstore.KindCheck}
+var conversationStandsOn = backlinkArm{kind: graphstore.TuplePartOf, storedFrom: conversationKinds}
+var conversationServes = backlinkArm{kind: graphstore.TupleServes, storedFrom: conversationKinds}
+
 // changedByRun is the arm that counts, on a run's interaction node, the changed_by_run tuple of
 // each node a write made for that run created or changed (spec requirement r-interaction),
 // which the view answers from the tuples alone, out of any node. A node of each kind the store
@@ -622,6 +627,7 @@ var lensStandsOn = backlinkArm{kind: graphstore.TuplePartOf, storedFrom: []strin
 // points away from the node that changed, so it raises the count of the run alone.
 var changedByRun = backlinkArm{kind: graphstore.TupleChangedByRun, storedFrom: []string{
 	graphstore.KindArtifact, graphstore.KindAsk, BlockNodeKind, graphstore.KindComment, graphstore.KindConstraint, graphstore.KindIssue,
+	graphstore.KindRequirement, graphstore.KindCheck,
 	graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindMessage, graphstore.KindRisk,
 }}
 
@@ -654,6 +660,7 @@ var backlinkArms = map[string][]backlinkArm{
 		// graph_tuples_as_of_in: a lens invoked on the issue, and a constraint written under it,
 		// each placed there by its part_of tuple (lensStandsOn).
 		{kind: graphstore.TuplePartOf, storedFrom: []string{graphstore.KindConstraint, graphstore.KindLens}},
+		{kind: graphstore.TupleOfIssue, storedFrom: conversationKinds},
 	},
 	// The view addresses an artifact by artifacts.ref_key, so each arm starts at artifacts
 	// through the unique artifacts_ref_key_key and joins the table that points at it.
@@ -694,6 +701,7 @@ var backlinkArms = map[string][]backlinkArm{
 		{kind: "part_of", from: `ask_blocks b`, where: `b.position is not null`, toID: `b.ask_id::text`,
 			fromKind: "ask_block", fromID: `b.node_id`},
 		lensStandsOn,
+		conversationStandsOn,
 	},
 	"comment": {
 		// comments_reply_to_text.
@@ -707,6 +715,7 @@ var backlinkArms = map[string][]backlinkArm{
 		{kind: "part_of", from: `comment_blocks b`, where: `b.position is not null`, toID: `b.comment_id::text`,
 			fromKind: "comment_block", fromID: `b.node_id`},
 		lensStandsOn,
+		conversationStandsOn,
 	},
 	"message": {
 		// messages_in_reply_to_text.
@@ -716,6 +725,7 @@ var backlinkArms = map[string][]backlinkArm{
 		{kind: "part_of", from: `message_blocks b`, where: `b.position is not null`, toID: `b.message_id::text`,
 			fromKind: "message_block", fromID: `b.node_id`},
 		lensStandsOn,
+		conversationStandsOn,
 	},
 	"component": {
 		// components_parent_node, on the same expression the arm selects.
@@ -757,6 +767,7 @@ var backlinkArms = map[string][]backlinkArm{
 	graphstore.KindConstraint: {
 		{kind: graphstore.TupleConstrainedBy, storedFrom: []string{BlockNodeKind, graphstore.KindLensKind}},
 		lensStandsOn,
+		conversationStandsOn,
 	},
 	// A lens is pointed at by the part_of tuples of what stands under it - its findings and its
 	// risks, and a lens invoked on it - and by the triggered_by tuple of each lens it triggered. A
@@ -772,6 +783,8 @@ var backlinkArms = map[string][]backlinkArm{
 	graphstore.KindLensBlock: {lensStandsOn},
 	graphstore.KindRisk:      {lensStandsOn},
 	ResultNodeKind:           {lensStandsOn},
+	graphstore.KindRequirement: {lensStandsOn, conversationStandsOn, conversationServes},
+	graphstore.KindCheck:       {lensStandsOn},
 	// A run's interaction node is pointed at by the changed_by_run tuple of each node a write made
 	// for the run changed (changedByRun), an arm of the store alone. Its own authored_by points
 	// away from it, at its author, whose count holds it (authoredByReasoning).
@@ -780,7 +793,7 @@ var backlinkArms = map[string][]backlinkArm{
 	// is pointed at by mentions, a reply naming the block of an ask, a comment or a message
 	// instead, and by the tuples of the store alone - a lens invoked on it, and the prevented_by of
 	// each risk its check covers.
-	"block": {lensStandsOn, {kind: graphstore.TuplePreventedBy, storedFrom: []string{graphstore.KindRisk}}},
+	"block": {lensStandsOn, conversationStandsOn, conversationServes, {kind: graphstore.TuplePreventedBy, storedFrom: []string{graphstore.KindRisk}}},
 	// A reply names the block it answers by node id, and the prefix of that id is what tells an
 	// ask's part from a comment's block, so each of these two arms carries the test the view's
 	// own arm carries. Both read comments_replies_to_block, partial on replies_to_block is not

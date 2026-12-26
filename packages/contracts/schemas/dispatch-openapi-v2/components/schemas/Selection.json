@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "answer_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "choice": {
+      "type": "integer"
+    },
+    "occurrence": {
+      "type": "integer"
+    },
+    "quote": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "quote",
+    "occurrence",
+    "answer_at"
+  ],
+  "type": "object"
+}

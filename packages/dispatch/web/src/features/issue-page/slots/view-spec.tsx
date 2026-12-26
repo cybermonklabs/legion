@@ -6,6 +6,7 @@ import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
+import { AuthoredConversationProjection } from "../ConversationAuthoring";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { briefCounts } from "../IssueThreeThings";
 import { issueAddress } from "../issue-address";
@@ -57,23 +58,34 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
     <NoTooltips>
       {}
       <div className="mx-auto flex w-full max-w-[1080px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto">
-        <SpecFilterBody
-          {...(acts === undefined ? {} : { addressActs: acts })}
-          context={view.context}
-          counts={counts}
-          emptyLine={address.filter === "" ? EMPTY_STATE_LINES.spec : EMPTY_STATE_LINES.no_match}
-          holdsEscape={address.filter !== ""}
-          issue={issue}
-          namesLine={names}
-          onEditing={onEditing}
-          published={published}
-          reader={viewer}
-          readsSettled={readsSettled}
-          {...(request === undefined ? {} : { request })}
-          {...(revealed === undefined ? {} : { reveal: revealed })}
-          root={root}
-          view={view.root}
-        />
+        <AuthoredConversationProjection
+          issue={issue.key}
+          kind="requirement"
+          visible={address.filter === ""}
+        >
+          {(hasAuthoredContent) => (
+            <SpecFilterBody
+              {...(acts === undefined ? {} : { addressActs: acts })}
+              context={view.context}
+              counts={counts}
+              emptyLine={
+                address.filter === "" ? EMPTY_STATE_LINES.spec : EMPTY_STATE_LINES.no_match
+              }
+              hasAuthoredContent={hasAuthoredContent}
+              holdsEscape={address.filter !== ""}
+              issue={issue}
+              namesLine={names}
+              onEditing={onEditing}
+              published={published}
+              reader={viewer}
+              readsSettled={readsSettled}
+              {...(request === undefined ? {} : { request })}
+              {...(revealed === undefined ? {} : { reveal: revealed })}
+              root={root}
+              view={view.root}
+            />
+          )}
+        </AuthoredConversationProjection>
       </div>
       {panels}
     </NoTooltips>

@@ -1,5 +1,6 @@
 import { http } from "msw";
 
+import type { ConversationNodesPage } from "../api/client";
 import type {
   Artifact,
   ArtifactText,
@@ -11,6 +12,10 @@ import type {
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerRequests } from "./network";
 import { artifactRecordHandler, decisionsAndReadMarkHandlers } from "./proof-document";
+
+export const emptyConversationNodes = http.get("/api/v2/issues/:key/conversation-nodes", () =>
+  Response.json({ nodes: [] } satisfies ConversationNodesPage)
+);
 
 export function answerIssuePageReads(
   recordOf: (id: string) => Artifact | undefined,
@@ -28,6 +33,7 @@ export function answerIssuePageReads(
       } satisfies IssueCoverage)
     ),
     http.get("/api/v1/issues/:key/artifacts", () => Response.json([])),
+    emptyConversationNodes,
     http.get("/api/v1/issues/:key/references", () =>
       Response.json({
         linked_from: [],

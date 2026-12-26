@@ -12,6 +12,7 @@ export function AskOptionList({
   renderText = markdownText,
   rowClassName,
   selected,
+  selectedLabel,
   source,
 }: {
   options: AskOptionWithTrees[];
@@ -19,6 +20,7 @@ export function AskOptionList({
   renderText?: AskTextRenderer;
   rowClassName?: string;
   selected: readonly string[];
+  selectedLabel?: (index: number, children: ReactNode) => ReactNode;
   source?: TextSource;
 }): ReactNode {
   if (options.length === 0) {
@@ -34,6 +36,11 @@ export function AskOptionList({
           palette={palette}
           renderText={renderText}
           selected={selected.includes(option.label)}
+          wrapLabel={
+            selectedLabel === undefined || !selected.includes(option.label)
+              ? undefined
+              : (children) => selectedLabel(selected.indexOf(option.label), children)
+          }
           source={source}
         />
       ))}

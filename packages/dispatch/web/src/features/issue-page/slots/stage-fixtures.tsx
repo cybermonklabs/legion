@@ -12,6 +12,8 @@ import {
   useNavigate,
 } from "react-router-dom";
 
+import { emptyConversationNodes } from "../../../__tests__/issue-page-reads";
+import { answerRequests } from "../../../__tests__/network";
 import { ApiError, api } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
@@ -158,6 +160,7 @@ export function drawStage(
     preset?: Preset;
   } = {}
 ): RenderResult {
+  answerRequests(emptyConversationNodes);
   return render(
     <MemoryRouter initialEntries={[`${presetPath(KEY, preset)}${after}`]}>
       <ProvidedStage client={client} held={held} issue={issue} />
@@ -183,6 +186,7 @@ export function drawAtBrowserEntry(
   issue: IssueDetails,
   stage: StageViews = {}
 ): RenderResult & { readonly follow: (to: string) => void } {
+  answerRequests(emptyConversationNodes);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderAtBrowserEntry(
     address,

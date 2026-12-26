@@ -19,6 +19,7 @@ import {
   useAddressFallback,
   useAddressTarget,
 } from "../address-target";
+import { ConversationAuthoring } from "../ConversationAuthoring";
 import { useCurrentPoint } from "../current-point";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
@@ -120,34 +121,36 @@ export function BodySlot({
             takesFocus={takesFocus}
           />
         ) : (
-          <IssueTree
-            addressActs={acts}
-            addressKey={following}
-            artifacts={artifacts}
-            context={view.context}
-            emptyLine={
-              address.filter === ""
-                ? EMPTY_STATE_LINES.conversation
-                : namesHeld
-                  ? EMPTY_STATE_LINES.no_match
-                  : undefined
-            }
-            failedReads={failed}
-            filtering={view.filtering}
-            focusReveal
-            holdsEscape={address.filter !== ""}
-            isClosed={isClosed}
-            {...(ancestor === undefined ? {} : { landingReport: KEY_REPORTS.agents_thread })}
-            onEditing={onEditing}
-            point={point}
-            published={published}
-            readsHeld={readsHeld}
-            readsSettled={readsSettled}
-            {...(request === undefined ? {} : { request })}
-            reveal={ancestor ?? addressed.reveal}
-            root={view.root}
-            rootRow={view.rootRow}
-          />
+          <ConversationAuthoring closed={isClosed} issue={key}>
+            <IssueTree
+              addressActs={acts}
+              addressKey={following}
+              artifacts={artifacts}
+              context={view.context}
+              emptyLine={
+                address.filter === ""
+                  ? EMPTY_STATE_LINES.conversation
+                  : namesHeld
+                    ? EMPTY_STATE_LINES.no_match
+                    : undefined
+              }
+              failedReads={failed}
+              filtering={view.filtering}
+              focusReveal
+              holdsEscape={address.filter !== ""}
+              isClosed={isClosed}
+              {...(ancestor === undefined ? {} : { landingReport: KEY_REPORTS.agents_thread })}
+              onEditing={onEditing}
+              point={point}
+              published={published}
+              readsHeld={readsHeld}
+              readsSettled={readsSettled}
+              {...(request === undefined ? {} : { request })}
+              reveal={ancestor ?? addressed.reveal}
+              root={view.root}
+              rootRow={view.rootRow}
+            />
+          </ConversationAuthoring>
         )}
       </div>
       {panels}

@@ -101,6 +101,8 @@ import type {
   UserIssueState,
 } from "./types";
 
+export type ConversationNodesPage = Json200<Op<"/api/v2/issues/{key}/conversation-nodes", "get">>;
+
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
 export type IssueReferencePresentation =
@@ -2260,6 +2262,18 @@ export class DispatchApiClient {
         ...(error.retryAfter === undefined ? {} : { retry_after: error.retryAfter }),
       };
     }
+  }
+
+  listConversationNodes(
+    key: string,
+    query: { after: string; kind?: "requirement" | "check"; ancestors?: boolean },
+    signal?: AbortSignal,
+    login?: string
+  ): Promise<ConversationNodesPage> {
+    return this.read("/api/v2/issues/{key}/conversation-nodes", { key }, query, {
+      signal,
+      headers: login === undefined ? undefined : { [DISPATCH_LOGIN_HEADER]: login },
+    });
   }
 
   getReferences(reference: string, options: { kind?: string; view?: "node" } = {}) {

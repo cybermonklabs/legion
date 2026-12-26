@@ -1,0 +1,4 @@
+{
+  "basis": "The CREATE OR REPLACE VIEW reads existing tables without touching them.",
+  "mode": "transactional"
+}

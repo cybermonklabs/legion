@@ -105,6 +105,7 @@ export function VerificationFilterBody({
   addressed,
   checks,
   context,
+  hasAuthoredContent = false,
   namesLine,
   published,
   reads,
@@ -117,6 +118,7 @@ export function VerificationFilterBody({
   addressed?: { readonly named: ReadonlySet<string>; readonly tell: (drawn: boolean) => void };
   checks: readonly CheckBlock[];
   context: ReadonlySet<string>;
+  hasAuthoredContent?: boolean;
   namesLine: OutlineReads["names"];
   published: PublishedReferences;
   reads: VerificationReads;
@@ -283,9 +285,11 @@ export function VerificationFilterBody({
         tabIndex={-1}
       >
         {!answered ? null : !holds ? (
-          <p className={`text-sm leading-5 ${pageQuietText}`} role="none" {...pageChrome}>
-            {EMPTY_STATE_LINES.verification}
-          </p>
+          hasAuthoredContent ? null : (
+            <p className={`text-sm leading-5 ${pageQuietText}`} role="none" {...pageChrome}>
+              {EMPTY_STATE_LINES.verification}
+            </p>
+          )
         ) : (
           <>
             <div

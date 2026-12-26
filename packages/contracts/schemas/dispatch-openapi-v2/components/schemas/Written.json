@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "nodes": {
+      "items": {
+        "$ref": "#/components/schemas/WrittenNode"
+      },
+      "type": "array"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "nodes"
+  ],
+  "type": "object"
+}

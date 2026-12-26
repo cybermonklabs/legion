@@ -18,6 +18,9 @@ func placesLens(kind, fromKind string) bool {
 }
 
 func readInWritePhase(kind, fromKind, toKind, toID string) bool {
+	if IsConversationNode(fromKind) {
+		return true
+	}
 	return toKind != KindValue && (pointerRuleOf(kind, fromKind) != nil ||
 		placesUnderAuthorOnly(kind, toKind, toID) || placesLens(kind, fromKind))
 }

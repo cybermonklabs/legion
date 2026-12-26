@@ -1,0 +1,5 @@
+kind: Added
+body: Create requirements and checks from conversation answers. Review proposals in Conversation and follow their source from Spec and Verification.
+time: 2026-12-26T08:12:36.320869891Z
+custom:
+    Issue: INFRA-1253

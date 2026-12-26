@@ -225,6 +225,9 @@ The history of this check.
     const { checks } = await compact.json();
     expect(checks[0].compared_with).toEqual([]);
     expect(checks[0].pass_stands.subjects).toBeUndefined();
+    await page.getByRole("tab", { name: "Verification" }).click();
+    await expect(page.getByRole("button", { name: "Hide earlier results" })).toBeVisible();
+    await expect(reads).toHaveCount(12);
   } finally {
     await alice.close();
   }

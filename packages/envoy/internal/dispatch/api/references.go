@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -100,8 +101,34 @@ func (s *server) readReferences(
 		target, _ := refs.TargetOf(ref)
 		query.Kind, query.ID = target.Kind, target.ID
 	}
+	typed := graphstore.IsConversationNode(query.Kind)
+	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
+	trees := wantsDisplayTrees(r)
+	var listed graphEdgeList
 	var node model.GraphNode
-	if ref.Kind == "block" && query.Kind != graphstore.KindLensBlock {
+	if typed {
+		if who.Credential == nil {
+			viewer, err := s.requestViewer(r.Context())
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return graphReferencesRead{}, false
+			}
+			who.Viewer = &viewer
+		}
+		if readEdges && query.Since != nil {
+			safe, err := s.sinceHorizon(r.Context())
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return graphReferencesRead{}, false
+			}
+			query.Through = &safe
+		}
+		node, listed, err = s.readConversationReference(r.Context(), who, query, readEdges, trees)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return graphReferencesRead{}, false
+		}
+	} else if ref.Kind == "block" && query.Kind != graphstore.KindLensBlock {
 		if ref.Item != "" {
 			node, err = s.itemBlockReferenceNode(r.Context(), who, query, ref)
 		} else {
@@ -162,8 +189,7 @@ func (s *server) readReferences(
 			return graphReferencesRead{}, false
 		}
 	}
-	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
-	if readEdges && query.Since != nil {
+	if !typed && readEdges && query.Since != nil {
 		safe, err := s.sinceHorizon(r.Context())
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -171,10 +197,11 @@ func (s *server) readReferences(
 		}
 		query.Through = &safe
 	}
-	trees := wantsDisplayTrees(r)
-	edges := []refs.Edge{}
-	var listed graphEdgeList
-	if readEdges {
+	edges := listed.edges
+	if edges == nil {
+		edges = []refs.Edge{}
+	}
+	if !typed && readEdges {
 		read, err := s.inReferencesListRead(r.Context(), who, query, trees)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -211,6 +238,40 @@ func (s *server) readReferences(
 	answer.Node.shape(reader, footnotes, prefixes)
 	reader.resolve()
 	return answer, true
+}
+
+func (s *server) readConversationReference(
+	ctx context.Context, who model.Actor, query refs.Query, readEdges, trees bool,
+) (model.GraphNode, graphEdgeList, error) {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return model.GraphNode{}, graphEdgeList{}, err
+	}
+	// A timed-out optional excerpt leaves the transaction aborted even when the response is usable.
+	defer rollbackReferenceRead(ctx, tx)
+	if query.Direction == "in" {
+		ctx = refs.WithResultNodes(ctx)
+	}
+	node, found, err := refs.Node(ctx, tx, who, query.Kind, query.ID, query.Direction == "in")
+	if err != nil {
+		return model.GraphNode{}, graphEdgeList{}, err
+	}
+	if !found {
+		return model.GraphNode{}, graphEdgeList{}, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID)
+	}
+	if !readEdges {
+		return node, graphEdgeList{}, nil
+	}
+	if _, err := tx.Exec(ctx, "set local jit = off"); err != nil {
+		return model.GraphNode{}, graphEdgeList{}, err
+	}
+	viewer, err := access.Resolve(ctx, tx, who)
+	if err != nil {
+		return model.GraphNode{}, graphEdgeList{}, err
+	}
+	who.Viewer = &viewer
+	listed, err := referencesListRead(ctx, tx, who, query, trees, &viewer)
+	return node, listed, err
 }
 
 func (s *server) projectStatusReferenceExcerpt(edge *refs.Edge, source string, sees func(string) bool) {
@@ -1016,28 +1077,51 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 }
 
 func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query, trees bool) (graphEdgeList, error) {
-	list := graphEdgeList{edges: []refs.Edge{}}
+	var list graphEdgeList
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
-			return err
-		}
-		if query.Direction == "in" {
-			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
-				return err
-			}
-		}
-		if viewerHidesRows(ctx) {
-			if list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, list.edges); err != nil {
-				return err
-			}
-		}
-		if trees {
-			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
-		}
+		list, err = referencesListRead(ctx, tx, who, query, trees, nil)
 		return err
 	})
 	return list, err
+}
+
+func referencesListRead(
+	ctx context.Context, tx pgx.Tx, who model.Actor, query refs.Query, trees bool, viewer *model.Viewer,
+) (graphEdgeList, error) {
+	edges, err := refs.Edges(ctx, tx, who, query)
+	if err != nil {
+		return graphEdgeList{}, err
+	}
+	if viewer != nil {
+		edges = slices.DeleteFunc(edges, func(edge refs.Edge) bool {
+			return !referenceProjectVisible(*viewer, edge.Node) ||
+				(edge.Block != nil && !referenceProjectVisible(*viewer, *edge.Block))
+		})
+	}
+	list := graphEdgeList{edges: edges}
+	if query.Direction == "in" {
+		if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
+			return graphEdgeList{}, err
+		}
+	}
+	if viewerHidesRows(ctx) {
+		if list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, list.edges); err != nil {
+			return graphEdgeList{}, err
+		}
+	}
+	if trees {
+		list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
+	}
+	return list, err
+}
+
+func referenceProjectVisible(viewer model.Viewer, node model.GraphNode) bool {
+	project := node.Project
+	if project == "" && node.IssueKey != nil {
+		project, _, _ = strings.Cut(*node.IssueKey, "-")
+	}
+	return project == "" || viewerReads(viewer, project)
 }
 
 func statusReferenceBlockTexts(ctx context.Context, q store.Queryer, edges []refs.Edge) (map[string]string, error) {

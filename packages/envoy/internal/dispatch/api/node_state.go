@@ -13,12 +13,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -144,8 +146,9 @@ func stateWritten(target stateTarget, node graphstore.Node, previous string) nod
 }
 
 type nodeStateRule struct {
-	refused func(target stateTarget, stored graphstore.Node, proving model.Actor) error
-	unheld  func(target stateTarget) error
+	refused  func(target stateTarget, stored graphstore.Node, proving model.Actor) error
+	unheld   func(target stateTarget) error
+	revision *string
 }
 
 // statePlanAttempts counts the initial transaction and any replanned attempts.
@@ -182,7 +185,9 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	var writer model.Actor
-	if proving.Credential.Holds(model.ScopePerson) {
+	if asked == graphstore.StateSettled && approveOnlyRequest(resolved) && graphstore.MaySettleConversationNode(proving) {
+		writer = personActor(proving, proving.Credential.Session)
+	} else if proving.Credential.Holds(model.ScopePerson) {
 		writer, ok = s.actingPerson(w, resolved)
 	} else {
 		writer, ok = s.requireActor(w, resolved, supplied)
@@ -230,11 +235,63 @@ func (s *server) writeNodeStateAttempt(ctx context.Context, proving, writer mode
 		return nodeStateWritten{}, err
 	}
 	reader := proving.Recorded()
+	kind, _, _ := decodeNodeAddress(id)
+	typed := graphstore.IsConversationNode(kind)
+	var project, status string
+	if typed {
+		err := tx.QueryRow(ctx, `select project_key,status from issues where key=$1`, key).Scan(&project, &status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nodeStateWritten{}, errorf(apicode.IssueNotFound, "issue not found")
+		}
+		if err != nil {
+			return nodeStateWritten{}, err
+		}
+		if err := store.LockOwnersShared(ctx, tx, store.ProjectOwner(project)); err != nil {
+			return nodeStateWritten{}, err
+		}
+		viewer, err := access.Resolve(ctx, tx, proving)
+		if err != nil {
+			return nodeStateWritten{}, err
+		}
+		if !viewerReads(viewer, project) {
+			return nodeStateWritten{}, errorf(apicode.IssueNotFound, "issue not found")
+		}
+		reader.Viewer = &viewer
+	}
 	found, end, err := findWrittenNode(ctx, tx, reader, key, id)
 	if err != nil {
 		return nodeStateWritten{}, err
 	}
 	target := stateTarget{kind: found.Kind, address: cmp.Or(found.Ref, id), end: end.stored()}
+	if typed {
+		writer.Credential = proving.Credential
+		if status == "done" {
+			return nodeStateWritten{}, errorf(apicode.IssueClosed, "issue %s is done", key)
+		}
+		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			batch.RegisterGraphNode(target.end.kind, target.end.id)
+			batch.Queue("hold the reviewed conversation node", `select 1`)
+			return nil
+		}); err != nil {
+			return nodeStateWritten{}, err
+		}
+		viewer, err := access.Resolve(ctx, tx, proving)
+		if err != nil {
+			return nodeStateWritten{}, err
+		}
+		if !viewerReads(viewer, project) {
+			return nodeStateWritten{}, errorf(apicode.IssueNotFound, "issue not found")
+		}
+		if rule.revision != nil {
+			revision, err := graphstore.NodeRevision(ctx, tx, target.end.kind, target.end.id)
+			if err != nil {
+				return nodeStateWritten{}, err
+			}
+			if *rule.revision != revision {
+				return nodeStateWritten{}, errorf(apicode.NodeChanged, "%s changed since that revision; current revision %s", target.address, revision)
+			}
+		}
+	}
 	if err := resultRefusal(target, found.State, asked); err != nil {
 		return nodeStateWritten{}, err
 	}
@@ -258,8 +315,9 @@ func (s *server) writeNodeStateAttempt(ctx context.Context, proving, writer mode
 }
 
 type nodeStateInput struct {
-	Actor *model.Actor `json:"actor"`
-	State string       `json:"state" required:"true" enum:"live,gone,proposed,overtaken"`
+	Actor    *model.Actor `json:"actor"`
+	State    string       `json:"state" required:"true" enum:"live,gone,proposed,overtaken"`
+	Revision *string      `json:"revision,omitempty"`
 }
 
 func stateRefusal(target stateTarget, held, asked string) error {
@@ -270,6 +328,8 @@ func stateRefusal(target stateTarget, held, asked string) error {
 	switch {
 	case asked == graphstore.StateSettled:
 		return refused("a proposed node is settled by POST /api/v1/issues/{key}/nodes/{id}/settle alone")
+	case graphstore.IsConversationNode(target.kind) && asked != graphstore.StateProposed:
+		return refused("use the conversation node operations to edit or delete this node")
 	case asked == graphstore.StateGone && !slices.Contains(refs.StandingKinds(), target.kind):
 		return refused("a document's own write removes its block and its own routes take out an issue, a document, an ask, " +
 			"a comment or a message, so this route writes gone only on a lens, a finding, a risk or a constraint")
@@ -285,6 +345,7 @@ func (s *server) writeNodeStateRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeNodeStateAs(w, r, input.Actor, input.State, nodeStateRule{
+		revision: input.Revision,
 		refused: func(target stateTarget, stored graphstore.Node, proving model.Actor) error {
 			if err := stateRefusal(target, stored.State, input.State); err != nil {
 				return err
@@ -295,7 +356,7 @@ func (s *server) writeNodeStateRoute(w http.ResponseWriter, r *http.Request) {
 				}
 				return nil
 			}
-			if takesTheSettleRule(stored.State, input.State) && !maySettle(proving, stored.MadeBy) {
+			if takesTheSettleRule(stored.State, input.State) && !maySettle(target.kind, proving, stored.MadeBy) {
 				return errorf(apicode.StateNotPermitted,
 					"this credential may not move the %s %s from %s to %s: a person makes any move into or out of proposed or settled, and any other caller only on a node whose author is the author this credential proves",
 					target.kind, target.address, stored.State, input.State)
@@ -321,13 +382,31 @@ func takesTheSettleRule(held, asked string) bool {
 		asked == graphstore.StateProposed || asked == graphstore.StateSettled)
 }
 
-func maySettle(proving, author model.Actor) bool {
+func maySettle(kind string, proving, author model.Actor) bool {
+	if graphstore.IsConversationNode(kind) {
+		return graphstore.MaySettleConversationNode(proving)
+	}
 	return proving.Credential.Holds(model.ScopePerson) || graphstore.SameAuthor(author, proving)
 }
 
+const typedSettleRoute = "POST /api/v1/issues/{key}/nodes/{id}/settle"
+
+func allowsTypedSettlement(name, address string) bool {
+	if name != typedSettleRoute {
+		return false
+	}
+	ref, ok := text.ParseRef(address, text.Origins{})
+	return ok && graphstore.IsConversationNode(ref.Kind)
+}
+
 // is 410 ARTIFACT_DELETED, proposed or not (refuseDeletedStandingDocument); the block node of an
+type nodeSettleInput struct {
+	Actor    *model.Actor `json:"actor"`
+	Revision *string      `json:"revision,omitempty"`
+}
+
 func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
-	var input actorInput
+	var input nodeSettleInput
 	if !s.decodeOptionalJSON(w, r, &input) {
 		return
 	}
@@ -336,11 +415,15 @@ func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
 			target.kind, target.address, held)
 	}
 	s.writeNodeStateAs(w, r, input.Actor, graphstore.StateSettled, nodeStateRule{
+		revision: input.Revision,
 		refused: func(target stateTarget, stored graphstore.Node, proving model.Actor) error {
 			if stored.State != graphstore.StateProposed {
 				return notProposed(target, stored.State)
 			}
-			if !maySettle(proving, stored.MadeBy) {
+			if !maySettle(target.kind, proving, stored.MadeBy) {
+				if graphstore.IsConversationNode(target.kind) {
+					return errorf(apicode.SettleNotPermitted, "settling %s requires approve", target.address)
+				}
 				return errorf(apicode.SettleNotPermitted,
 					"this credential may not settle the %s %s: a person settles any proposal, and any other caller only a proposal whose author is the author this credential proves",
 					target.kind, target.address)
