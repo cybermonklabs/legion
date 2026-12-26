@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -98,7 +99,7 @@ type Grant struct {
 }
 
 // Create admits a queued run, records its interaction and grant, and announces it on commit.
-// The caller owns tx and has already resolved the grant and validated the request vocabulary.
+// The caller validates the request, resolves the grant and enables tx with the verified graph writer.
 func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error) {
 	if grant.Login != run.Login {
 		return Run{}, errors.New("run and grant name different people")
@@ -157,7 +158,10 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if err != nil {
 		return Run{}, fmt.Errorf("record the run: %w", err)
 	}
-	if err := writeGoingRunInteraction(ctx, tx, written.ID, run.Login, project, written.Conversation, written.CreatedAt); err != nil {
+	if err := writeGoingRunInteraction(ctx, tx, graphstore.AgentInteraction{
+		ID: written.ID, Author: graphstore.AgentRunAuthor(run.Login), Project: project,
+		Conversation: written.Conversation, At: written.CreatedAt,
+	}); err != nil {
 		return Run{}, err
 	}
 	if _, err := tx.Exec(ctx, `

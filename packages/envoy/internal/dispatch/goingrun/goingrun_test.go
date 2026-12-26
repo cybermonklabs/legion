@@ -35,6 +35,9 @@ func createRun(ctx context.Context, pool *store.Pool, login string, continues *s
 		return Run{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := store.EnableGraphTransaction(tx, store.PersonGraphWriter(login, "", "", false)); err != nil {
+		return Run{}, err
+	}
 	run, err := Create(ctx, tx, NewRun{
 		ID: uuid.NewString(), Login: login, Words: "Pelicans in spring", Level: "standard", Mode: "ask", Continues: continues,
 	}, Grant{Kind: "header", Login: login})
@@ -86,8 +89,29 @@ func TestFollowUpRequiresTheOwnersLatestEndedRun(t *testing.T) {
 func TestAnExpiredRunLeaseCanBeTakenOver(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
-	run := createTestRun(t, pool, "alice")
+	run := Run{ID: uuid.NewString()}
+	execTest(t, pool, `
+		insert into going_runs (id, author_login, words, state, shape)
+		values ($1::uuid, 'alice', 'Pelicans in spring', 'queued', 1)
+	`, run.ID)
+	var before int
+	if err := pool.QueryRow(t.Context(), `select count(*) from graph_transactions`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
 	first := claimTestRun(t, pool, "first", run.ID)
+	var revision, writer, service string
+	var personal bool
+	if err := pool.QueryRow(t.Context(), `
+		select h.last_transaction_id::text, g.writer_kind, g.service,
+		       g.person_id is not null or g.session_id is not null or g.acting_credential_id is not null or g.session_proven
+		from graph_node_heads h join graph_transactions g on g.id = h.last_transaction_id
+		where h.kind = 'interaction' and h.id = $1
+	`, run.ID).Scan(&revision, &writer, &service, &personal); err != nil {
+		t.Fatalf("read graph transaction of claimed legacy run %s: %v", run.ID, err)
+	}
+	if writer != "service" || service != "going-agent" || personal {
+		t.Fatalf("legacy claim graph writer = %s %q, personal metadata=%t", writer, service, personal)
+	}
 	if next, err := Claim(t.Context(), pool, "second", 1); err != nil || next != nil {
 		t.Fatalf("claim with live lease: %+v, %v; want no claim", next, err)
 	}
@@ -109,6 +133,17 @@ func TestAnExpiredRunLeaseCanBeTakenOver(t *testing.T) {
 	}
 	if sequence, err := Step(t.Context(), pool, run.ID, second.LeaseToken, step); err != nil || sequence != 1 {
 		t.Fatalf("retry after takeover: sequence=%d, %v; want original step's sequence", sequence, err)
+	}
+	var after int
+	var last string
+	if err := pool.QueryRow(t.Context(), `
+		select (select count(*) from graph_transactions), last_transaction_id::text
+		from graph_node_heads where kind = 'interaction' and id = $1
+	`, run.ID).Scan(&after, &last); err != nil {
+		t.Fatal(err)
+	}
+	if after != before+1 || last != revision {
+		t.Fatalf("claim and takeover added %d graph transactions, last revision %q, want one with revision %q", after-before, last, revision)
 	}
 }
 

@@ -364,6 +364,9 @@ func commandBarRunDrives(t *testing.T) []StoreDrive {
 		Drive: func(t *testing.T) {
 			ctx := t.Context()
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				if err := store.EnableGraphTransaction(tx, store.PersonGraphWriter(login, "", "", false)); err != nil {
+					return err
+				}
 				_, err := goingrun.Create(ctx, tx, goingrun.NewRun{
 					ID: id, Login: login, Words: "What changed?", Level: "standard", Mode: "ask",
 					Context: &goingrun.Context{Project: "RUNS"},

@@ -79,23 +79,26 @@ const (
 const (
 	graphOpenStatement  = `select public.graph_tx_open($1::jsonb, $2::text[], $3::text[], $4::text[], $5::text[])::text`
 	graphLockStatement  = `select public.graph_tx_lock_nodes($1::text[], $2::text[])`
-	graphHeadsStatement = `with own as (
+	graphHeadsStatement = `with own as materialized (
 	select t.id, t.seq_floor, t.xid::pg_catalog.text::pg_catalog.int8 % 4294967296 as xid32
 	from public.graph_transactions t
 	where t.xid = pg_catalog.pg_current_xact_id()
-), appended as (
-	select distinct g.from_kind, g.from_id
+), held as materialized (
+	select kind, id from rows from (pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::text[])) as keys(kind, id)
+), changed as (
+	select n.kind, n.id
+	from held join public.graph_nodes n using (kind, id), own
+	where n.xmin::pg_catalog.text::pg_catalog.int8 = own.xid32
+	union
+	select g.from_kind, g.from_id
 	from public.graph_tuples g, own
 	where g.seq > own.seq_floor and g.xmin::pg_catalog.text::pg_catalog.int8 = own.xid32
 )
 update public.graph_node_heads h
 set last_transaction_id = own.id,
 	last_changed_at = pg_catalog.clock_timestamp()
-from own, rows from (pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::text[])) as held(kind, id)
-where h.kind = held.kind and h.id = held.id
-	and ((held.kind, held.id) in (select a.from_kind, a.from_id from appended a)
-		or exists (select from public.graph_nodes n
-			where n.kind = held.kind and n.id = held.id and n.xmin::pg_catalog.text::pg_catalog.int8 = own.xid32))`
+from own, held join changed using (kind, id)
+where h.kind = held.kind and h.id = held.id`
 	graphSealStatement  = `select public.graph_tx_seal()`
 	graphFlushStatement = `do $graph_flush$
 declare
