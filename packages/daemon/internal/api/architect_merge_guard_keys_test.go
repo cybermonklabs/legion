@@ -17,6 +17,7 @@ import (
 func TestTheArchitectMergeGuardsKeysAreServedOnAnIssueRecord(t *testing.T) {
 	t.Parallel()
 	issue := Issue{
+		Check:            &CheckView{Repo: "acme/widgets", PullRequest: 5},
 		CloseWait:        &CloseWaitView{PullRequests: []CloseWaitPullRequestView{{Repo: "acme/widgets", Number: 7}}},
 		ProductionChecks: []CheckView{{Repo: "acme/widgets", PullRequest: 12}},
 	}
@@ -27,6 +28,7 @@ func TestTheArchitectMergeGuardsKeysAreServedOnAnIssueRecord(t *testing.T) {
 	served := string(body)
 	for _, want := range []string{
 		`"closeWait"`, `"pullRequests"`, `"number":7`,
+		`"check"`, `"pullRequest":5`,
 		`"productionChecks"`, `"pullRequest":12`, `"repo":"acme/widgets"`,
 	} {
 		if !strings.Contains(served, want) {
@@ -51,12 +53,22 @@ func TestAnIssueRecordNoLongerServesItsOwnPullRequestKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	served := string(body)
-	// Set, and still absent from the answer: that is what this change does, and why the guard had
-	// to be repointed rather than left.
-	if strings.Contains(served, `"pullRequest":3`) || strings.Contains(served, `"pullRequests":[{"number":3`) {
-		t.Errorf("the issue record still serves its own pull request keys; the merge guard's original wording would not have been vacuous: %s", served)
+	// Decode and read the TOP-LEVEL keys. A substring match cannot do this job, in either
+	// direction: `"pullRequest":3` never appears, because the marshal writes the key's object
+	// (`"pullRequest":{"repo":"","number":3,...}`), so an earlier version could not fail and
+	// restoring both tags left it green; and `"pullRequests":[` DOES appear on a correct record,
+	// nested under `closeWait`, so the obvious repair would fail on the answer it should accept. A
+	// guard's self-check that cannot fail is worth less than none, because it reads as cover.
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(body, &top); err != nil {
+		t.Fatal(err)
 	}
+	for _, gone := range []string{"pullRequest", "pullRequests"} {
+		if raw, served := top[gone]; served {
+			t.Errorf("the issue record still serves its own %q (%s); the merge guard's original wording would not have been vacuous", gone, raw)
+		}
+	}
+	served := string(body)
 	// And the guard's replacement keys survive the same marshal, so the test above is not passing
 	// on an empty answer.
 	if !strings.Contains(served, `"number":7`) || !strings.Contains(served, `"pullRequest":12`) {
