@@ -4,10 +4,10 @@ import { Link } from "react-router-dom";
 
 import { ApiError } from "../../../api/client";
 import { handoffsQuery } from "../../../api/queries";
+import { Timestamp } from "../../../components/list/age";
 import { HandoffFields, handoffQuery } from "../../conversation/HandoffFields";
 import { AgentName } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
-import { Timestamp } from "../../refs/Timestamp";
 import { THREADS_WORDS } from "../page-words";
 
 export const HANDOFF_PARAM = "handoff";
