@@ -143,6 +143,12 @@ stop() {
   stop_one bazel-remote 5
 }
 
+cache_prefix() {
+  if [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [[ "${GITHUB_REF_NAME:-}" == scratch/* ]]; then
+    printf 'scratch\n'
+  fi
+}
+
 start() {
   local binary=$1 version=$2 grpc http deadline pid status=0 prefix=
   require BAZEL_REMOTE_GRPC_ADDRESS BAZEL_REMOTE_HTTP_ADDRESS BAZEL_REMOTE_WAIT_SECONDS RUNNER_TEMP HOME
@@ -159,9 +165,7 @@ start() {
   [ ! -e "$RUNNER_TEMP/bazel-remote.pid" ] ||
     fail "$RUNNER_TEMP/bazel-remote.pid already exists: an earlier start in this job left bazel-remote's process state"
   trap stop EXIT
-  if [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [[ "${GITHUB_REF_NAME:-}" == scratch/* ]]; then
-    prefix=scratch
-  fi
+  prefix=$(cache_prefix)
   # bazel-remote's S3 client sends each request over HTTPS to the endpoint's own host, with the
   # bucket in the path, signed for R2's region, auto, with no proxy between. It reads the key from
   # its environment, never from its command line, and an empty session token, so a token the step
@@ -316,11 +320,24 @@ drain() {
   done
 }
 
+capture() {
+  require RUNNER_TEMP GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_JOB
+  local log="$RUNNER_TEMP/bazel-remote.log" output="$RUNNER_TEMP/bazel-bep" scope pending
+  [ -r "$log" ] || return 0
+  drain
+  pending=$(pending_uploads "$log")
+  scope=$(cache_prefix)
+  mkdir -p "$output"
+  python3 "$(dirname "${BASH_SOURCE[0]}")/cache-access.py" "$log" "$output/cache-access.jsonl" \
+    "github:$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT:$GITHUB_JOB" "${scope:-shared}" "$pending"
+}
+
 verb=${1:-}
 case "$verb" in
   decide) [ "$#" -eq 1 ] || usage; decide ;;
   start) [ "$#" -eq 3 ] || usage; start "$2" "$3" ;;
   drain) [ "$#" -eq 1 ] || usage; drain ;;
+  capture) [ "$#" -eq 1 ] || usage; capture ;;
   stop) [ "$#" -eq 1 ] || usage; stop ;;
   *) usage ;;
 esac
