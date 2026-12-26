@@ -1,0 +1,222 @@
+.overview {
+  width: min(100%, 1440px);
+  margin-inline: auto;
+  padding: 24px clamp(14px, 3.5vw, 48px) 48px;
+  color: var(--color-text);
+}
+.overview-intro,
+.overview-card-head,
+.overview-meta,
+.overview-actions {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.overview-intro {
+  justify-content: space-between;
+  margin-block-end: 15px;
+}
+.overview h1 {
+  font-size: clamp(1.45rem, 3vw, 2.15rem);
+  font-weight: 680;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+.overview-intro p {
+  margin-top: 5px;
+}
+.overview-muted,
+.overview-meta {
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+.overview-gap {
+  display: block;
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.overview time,
+.overview-kpi {
+  font-variant-numeric: tabular-nums;
+}
+.overview-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-block-end: 10px;
+}
+.overview-gaps {
+  margin-block-end: 12px;
+}
+.overview-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin-top: 4px;
+}
+.overview-reasons a {
+  font-weight: 620;
+}
+.overview-kpi,
+.overview-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  min-width: 0;
+}
+.overview-kpi {
+  padding: 12px clamp(10px, 1.5vw, 16px);
+}
+.overview-kpi strong {
+  display: block;
+  margin-block: 2px 3px;
+  font-size: clamp(1.08rem, 2vw, 1.4rem);
+  line-height: 1.22;
+  font-weight: 660;
+}
+.overview-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.overview-stack {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.overview-card {
+  padding: 0 14px;
+}
+.overview-columns,
+.overview-stack,
+.overview > .overview-card {
+  margin-block-end: 14px;
+}
+.overview-card-head {
+  justify-content: space-between;
+  border-block-end: 1px solid var(--color-border);
+  padding-block: 12px;
+}
+.overview-card h2 {
+  font-size: 1rem;
+  font-weight: 650;
+}
+.overview-card > :last-child:not(.overview-card-head) {
+  margin-block-end: 12px;
+}
+.overview-list > li + li {
+  border-block-start: 1px solid var(--color-border);
+}
+.overview-item {
+  padding-block: 9px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.overview-item-title {
+  font-weight: 580;
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+.overview-actions {
+  gap: 5px 12px;
+  margin-top: 6px;
+}
+.overview-actions a,
+.overview-actions button.text-link {
+  color: var(--color-primary);
+  font-size: 0.8125rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.overview-actions button.text-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.overview-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+}
+.overview details > summary {
+  cursor: pointer;
+}
+.overview-section-note {
+  padding-block: 9px;
+}
+.overview-group {
+  border-block-start: 1px solid var(--color-border);
+  padding-block: 9px 3px;
+}
+.overview-lagging {
+  margin: 4px 0 6px;
+  padding-inline-start: 18px;
+  font-size: 0.8125rem;
+}
+.overview-hold {
+  margin-top: 3px;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.overview-hold strong {
+  color: var(--color-attention-text);
+  font-weight: 620;
+}
+.overview-blockers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin: -2px 0 8px 28px;
+}
+.overview-source-text {
+  max-height: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-top: 9px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.overview-chart {
+  height: 155px;
+  width: 100%;
+}
+.overview-pager {
+  margin-block-start: 8px;
+}
+@media (width < 800px) {
+  .overview-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (width < 660px) {
+  .overview {
+    padding-top: 14px;
+  }
+  .overview-intro {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .overview-kpis {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 7px;
+  }
+  .overview-card {
+    padding-inline: 11px;
+  }
+  .overview-card [role="tablist"] {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+}

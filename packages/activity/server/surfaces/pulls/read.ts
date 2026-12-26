@@ -347,19 +347,25 @@ const census =
 function coverageRows(
   rows: readonly { seen: Seen }[],
   credited: readonly PullAt[],
-  captured: number
+  captured: number,
+  behind: { count: number; since: string } | null
 ): Coverage[] {
   const unloaded = credited.filter(({ prepared }) => prepared.loaded === 0).length;
+  const gaps = [
+    unloaded === 0
+      ? null
+      : `Not loaded yet: ${unloaded} of ${credited.length} credited pull requests. Their counts are unknown until a refresh reads them.`,
+    behind === null
+      ? null
+      : `Changed since their rows were read: ${behind.count} of ${credited.length} credited pull requests, the earliest at ${behind.since}. Their rows are those of the last read.`,
+  ].filter((text) => text !== null);
   return [
     {
       source: pullsCoverageSources.credit,
       host: null,
       through: iso(captured),
-      state: unloaded === 0 ? "complete" : "partial",
-      detail:
-        unloaded === 0
-          ? census
-          : `${census} Not loaded yet: ${unloaded} of ${credited.length} credited pull requests. Their counts are unknown until a refresh reads them.`,
+      state: gaps.length === 0 ? "complete" : "partial",
+      detail: [census, ...gaps].join(" "),
     },
     ...sourceRows.map(([source, column, absent, kept]): Coverage => {
       let through: number | null = null;
@@ -382,11 +388,12 @@ function withCoverage(
   receipt: Receipt,
   rows: readonly Summary[],
   credited: readonly PullAt[],
-  captured: number
+  captured: number,
+  behind: { count: number; since: string } | null
 ): Receipt {
   return {
     ...receipt,
-    coverage: [...receipt.coverage, ...coverageRows(rows, credited, captured)],
+    coverage: [...receipt.coverage, ...coverageRows(rows, credited, captured, behind)],
   };
 }
 
@@ -408,7 +415,7 @@ export function pullsCoverage(
     ...pulls.filter((pull) => !pull.moved),
     ...(moved.length === 0 ? [] : summaries(db, read, observed, moved)),
   ];
-  return coverageRows(seen, pulls, cut.captured);
+  return coverageRows(seen, pulls, cut.captured, behindIn(db, read).summary);
 }
 
 /** The credited issue keys in the selection of each pull request, as JSON arrays. */
@@ -535,7 +542,7 @@ export function list(
   const issues = issuesOf(db, read, pageRows);
   const behind = behindIn(db, read);
   return {
-    receipt: withCoverage(read.receipt, rows, atCutoff, cut.captured),
+    receipt: withCoverage(read.receipt, rows, atCutoff, cut.captured, behind.summary),
     total: rows.length,
     behind: behind.summary,
     rows: page.map(({ row, position }, index) => {
@@ -634,7 +641,7 @@ export function detail(
   }
   const behind = behindIn(db, read);
   return {
-    receipt: withCoverage(read.receipt, [summary], pulls, cut.captured),
+    receipt: withCoverage(read.receipt, [summary], pulls, cut.captured, behind.summary),
     behind: behind.summary,
     pull: pullRow({
       ...summary,
