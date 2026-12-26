@@ -303,7 +303,7 @@ func (r *outcomeRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
 	return nil
 }
 
-func (r *outcomeRig) ownerOf(t *testing.T, sessionID string) *relayRun {
+func (r *relayRig) ownerOf(t *testing.T, sessionID string) *relayRun {
 	t.Helper()
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()

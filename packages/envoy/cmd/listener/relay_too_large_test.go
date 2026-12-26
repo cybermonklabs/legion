@@ -208,7 +208,9 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		fence, fenceSeq := rig.storeEvent(t, agent)
 		requireFrames(t, standIn.receive(t, 1), fence)
 		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
+		previous := rig.ownerOf(t, sessionID)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+		awaitEnded(t, previous)
 		after, _ := rig.storeEvent(t, agent)
 
 		requireEventuallyDelivered(t, standIn, after, listenerWaitBound(t))

@@ -77,6 +77,9 @@ body: |-
   purge removes from inside the stream counts `expired{reason="stream_removed"}` once the stream's
   first sequence passes it.
   A first-handling proof write that fails logs its storage error with the session and event.
+  Dispatch's heads-read lint recognizes a separately registered composed statement, while still
+  rejecting direct statement bypasses and a stale owner that delegates through another registered
+  read. The stored-history scalar query and its database snapshot semantics are unchanged.
 time: 2026-12-24T03:45:00Z
 custom:
   Issue: INFRA-8516
