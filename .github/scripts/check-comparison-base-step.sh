@@ -1,25 +1,42 @@
 #!/usr/bin/env bash
-# The "Find the comparison base" step of ci.yaml and of main-cache.yaml reads only variables that
-# have a value, and sets each of its `env:` keys once.
+# The "Find the comparison base" step of ci.yaml and of main-cache.yaml reads no variable that
+# nothing gives a value.
 #
-# This step is the one place check-ci-workflow-steps.sh never reads: that check compares the two
-# files step by step and excludes this step by name, because each file's copy is its own. So a
-# fault here passes every check in the repository and shows up as a red run.
+# ShellCheck's SC2154, "referenced but not assigned", is the check for that, and nothing in this
+# repository runs it over a workflow step. //:workflow_lint runs ShellCheck through actionlint,
+# and actionlint suppresses SC2154 for every `run:` script it passes on, because it cannot know
+# which names the runner supplies. ShellCheck also skips capitalised names by default, under the
+# same assumption, until `check-unassigned-uppercase` is enabled.
 #
-# Both rules it holds were broken at once by cybermonklabs/legion#13945, in ci.yaml, where the
-# step is the fourth of every pull request's ci job: a `PR_NUMBER` key written twice, of which
-# YAML keeps only the last, and a read of `$PR_BASE`, which no `env:` entry defined. The step runs
-# under `set -euo pipefail`, so the second one stops it with "unbound variable" rather than
-# producing a wrong answer.
+# So this check runs ShellCheck itself. It writes each copy of the step to a file under a preamble
+# that declares exactly the names the step is entitled to -- its own `env:` keys and the names the
+# runner sets -- and asks ShellCheck which remaining names are read without a value. The shell's
+# own parser decides, so quoting, command substitution and one-command assignment prefixes are
+# read the way bash reads them rather than the way a regular expression guesses.
 #
-# It is deliberately narrow. A check over every step of every workflow would be better and is not
-# this: the repository's steps pass names to each other through $GITHUB_ENV, and reading that
-# correctly is its own piece of work.
+# cybermonklabs/legion#13945 put such a read in ci.yaml, where this step is the fourth of every
+# pull request's ci job: `$PR_BASE`, which no `env:` entry defined. The step runs under
+# `set -euo pipefail`, so it stopped the step with "unbound variable" rather than giving a wrong
+# answer, and every pull request's check went red until #14215 repaired it.
+#
+# The same change also wrote `PR_NUMBER` twice in that `env:` map. This check does NOT look for
+# that: actionlint reports a duplicated key in an `env:` section, //:workflow_lint runs it, and
+# that check fails on #13945's commit today.
+#
+# Why this step and not every step: the repository's steps pass names to each other by writing to
+# $GITHUB_ENV, so a check over all of them has to read those writes before it can say a name is
+# unset. This step is also the one place check-ci-workflow-steps.sh never reads, since that check
+# compares ci.yaml's steps against main-cache.yaml's and excludes this step by name.
 set -euo pipefail
 
+SHELLCHECK=${SHELLCHECK:-$(command -v shellcheck)}
+export SHELLCHECK
 PYTHONDONTWRITEBYTECODE=1 python3 - "${1:-.}" <<'PY'
+import os
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -30,106 +47,76 @@ FILES = (".github/workflows/ci.yaml", ".github/workflows/main-cache.yaml")
 
 # Set by the runner for every step, so the script may read them with nothing in `env:`.
 # https://docs.github.com/en/actions/reference/variables-reference
-PROVIDED = {
+PROVIDED = (
     "CI", "GITHUB_ACTION", "GITHUB_ACTIONS", "GITHUB_ACTOR", "GITHUB_API_URL", "GITHUB_BASE_REF",
     "GITHUB_ENV", "GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "GITHUB_HEAD_REF", "GITHUB_JOB",
     "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_REF", "GITHUB_REF_NAME", "GITHUB_REPOSITORY",
     "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER", "GITHUB_SERVER_URL", "GITHUB_SHA",
-    "GITHUB_STEP_SUMMARY", "GITHUB_WORKSPACE", "HOME", "IFS", "PATH", "PWD", "RUNNER_ARCH",
-    "RUNNER_OS", "RUNNER_TEMP", "RUNNER_TOOL_CACHE", "TMPDIR",
-}
-# `$1`, `$@`, `$?` and the rest belong to the shell; `${...}` holding anything but a plain name is
-# an expansion this check does not read.
-NAME = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
-ASSIGNED = re.compile(
-    r"""(?:^|[;&|(]\s*|\b(?:then|do|else|elif|if|while|until)\s+|!\s*)\s*"""
-    r"""(?:export\s+|local\s+|declare\s+(?:-\w+\s+)*|readonly\s+)?"""
-    r"""([A-Za-z_][A-Za-z0-9_]*)=|"""
-    r"""\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b|"""
-    r"""\bread\s+(?:-\w+\s+|-\w+\s*\S+\s+)*([A-Za-z_][A-Za-z0-9_ ]*)|"""
-    r"""\bmapfile\s+(?:-\w+\s+|-\w+\s*\S+\s+)*([A-Za-z_][A-Za-z0-9_]*)""",
-    re.MULTILINE,
+    "GITHUB_STEP_SUMMARY", "GITHUB_WORKSPACE", "HOME", "PATH", "RUNNER_ARCH", "RUNNER_OS",
+    "RUNNER_TEMP", "RUNNER_TOOL_CACHE", "TMPDIR",
 )
-# `$name` inside single quotes is not a shell expansion: jq reads its own.
-SINGLE_QUOTED = re.compile(r"'[^']*'", re.DOTALL)
+# GitHub resolves `${{ ... }}` before the shell sees the script; a placeholder keeps the shell
+# syntax around it intact.
 EXPRESSION = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
+FINDING = re.compile(r"^In .* line (\d+):$")
 
-
-def assigned(script):
-    found = set()
-    for match in ASSIGNED.finditer(script):
-        for group in match.groups():
-            if group:
-                found.update(group.split())
-    return found
-
-
-def env_keys_in_file(lines, step_env):
-    """The step's `env:` keys as the file lists them, so a repeat stays visible to this check.
-
-    yaml.safe_load keeps the last of a repeated key and says nothing, which is why the duplicate
-    has to be read from the file's own lines rather than from the parsed step.
-    """
-    wanted = set(step_env)
-    for number, line in enumerate(lines):
-        if line.strip() != "env:":
-            continue
-        indent, keys, end = None, [], number + 1
-        while end < len(lines):
-            if not lines[end].strip() or lines[end].lstrip().startswith("#"):
-                end += 1
-                continue
-            key = re.match(r"(\s+)([A-Za-z_][A-Za-z0-9_-]*):", lines[end])
-            if not key or (indent is not None and len(key.group(1)) != indent):
-                break
-            indent = len(key.group(1))
-            keys.append(key.group(2))
-            end += 1
-        if keys and set(keys) == wanted:
-            return keys
-    return None
-
-
+shellcheck = os.environ["SHELLCHECK"]
 problems = []
-read_steps = 0
+read_steps = {}
 for name in FILES:
     path = root / name
-    text = path.read_text()
     try:
-        doc = yaml.safe_load(text)
+        doc = yaml.safe_load(path.read_text())
     except yaml.YAMLError as error:
         sys.exit(f"::error::{name}: cannot read: {error!r}")
-    lines = text.splitlines()
+    read_steps[name] = 0
     for job_name, job in (doc.get("jobs") or {}).items():
         for step in job.get("steps") or ():
             if not isinstance(step, dict) or step.get("name") != STEP:
                 continue
-            script = step.get("run")
-            if not isinstance(script, str):
-                problems.append(f"{name}: job {job_name}'s {STEP!r} step has no run script")
-                continue
-            read_steps += 1
-            step_env = step.get("env") or {}
+            read_steps[name] += 1
             where = f"{name}: job {job_name}, {STEP!r}"
-            have = PROVIDED | set(step_env) | assigned(script)
-            shell = SINGLE_QUOTED.sub("''", EXPRESSION.sub("", script))
-            for missing in sorted(set(NAME.findall(shell)) - have):
-                problems.append(
-                    f"{where} reads ${missing}, which its env does not set and the script "
-                    f"never assigns; the step runs under `set -u`, so this stops it"
-                )
-            keys = env_keys_in_file(lines, step_env)
-            if keys is None:
-                problems.append(f"{where}: could not find its env block in the file's own lines")
+            script = step.get("run")
+            if not isinstance(script, str) or not script.strip():
+                problems.append(f"{where} has no run script to check")
                 continue
-            for repeated in sorted({key for key in keys if keys.count(key) > 1}):
-                problems.append(f"{where} sets env {repeated} more than once; YAML keeps only the last")
+            declared = list(step.get("env") or ()) + list(PROVIDED)
+            preamble = "#!/usr/bin/env bash\n" + "".join(
+                f'{given}="${{{given}:-}}"\n' for given in declared
+            )
+            with tempfile.TemporaryDirectory() as directory:
+                written = Path(directory) / "step.sh"
+                written.write_text(preamble + EXPRESSION.sub("placeholder", script))
+                found = subprocess.run(
+                    [
+                        shellcheck, "--shell=bash", "--severity=warning",
+                        "--enable=check-unassigned-uppercase", "--format=gcc", str(written),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+            for line in found.stdout.splitlines():
+                if "SC2154" not in line:
+                    continue
+                said = line.split(" warning: ", 1)[-1].split(" [SC2154]")[0]
+                problems.append(
+                    f"{where}: {said}; its env does not set it and the runner does not supply "
+                    f"it, and the step runs under `set -u`, so this stops it"
+                )
+            if found.returncode not in (0, 1):
+                problems.append(f"{where}: shellcheck exited {found.returncode}: {found.stderr.strip()[:200]}")
 
-if not read_steps:
-    sys.exit(f"::error::found no step named {STEP!r} in {', '.join(FILES)}; this check read nothing")
+# Each file must hold exactly one of these steps. Without this, renaming the step in one file
+# leaves this check reading the other and reporting clean, which is the failure it exists to stop.
+for name, found_steps in read_steps.items():
+    if found_steps != 1:
+        problems.append(
+            f"{name} holds {found_steps} steps named {STEP!r}, not 1; this check read it {found_steps} times"
+        )
+
 if problems:
     for problem in problems:
         print(f"::error::{problem}")
     sys.exit(f"{len(problems)} problem(s) in the {STEP!r} step")
-print(f"{read_steps} {STEP!r} steps: every variable read has a value, and no env key repeats")
+print(f"{sum(read_steps.values())} {STEP!r} steps: ShellCheck reports no name read without a value")
 PY

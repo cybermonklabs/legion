@@ -138,7 +138,10 @@ tool_harness_test(
         ".github/workflows/main-cache.yaml",
     ],
     tags = ["block-network"],
-    tools = ["pyyaml"],
+    tools = [
+        "pyyaml",
+        "shellcheck",
+    ],
 )
 
 # keep
