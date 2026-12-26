@@ -75,7 +75,17 @@ export function useGrowingBox(
     follow();
     const watch = new ResizeObserver(follow);
     if (inner !== null) watch.observe(inner);
-    return () => watch.disconnect();
+    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const stopMoving = (): void => {
+      if (!stillness()) return;
+      box.style.removeProperty("transition");
+      box.style.height = `${Math.max(floor.current, innerHeight())}px`;
+    };
+    motion?.addEventListener("change", stopMoving);
+    return () => {
+      motion?.removeEventListener("change", stopMoving);
+      watch.disconnect();
+    };
   }, [box, growing]);
   useLayoutEffect(() => {
     if (box === null) return undefined;
@@ -88,7 +98,7 @@ export function useGrowingBox(
       free(box);
       return undefined;
     }
-    box.style.removeProperty("overflow");
+    box.style.overflow = "clip";
     let pending = 0;
     const ease = (settled = false): void => {
       const to = naturalHeight(box);
@@ -105,6 +115,14 @@ export function useGrowingBox(
       box.getBoundingClientRect();
       easeTo(box, to);
     };
+    const fits = (): void => {
+      if (Math.abs(naturalHeight(box) - box.getBoundingClientRect().height) <= 1) {
+        box.style.removeProperty("overflow");
+      } else {
+        box.style.overflow = "clip";
+      }
+    };
+    box.addEventListener("transitionend", fits);
     const watch = new ResizeObserver(() => ease());
     const follow = (): void => {
       watch.disconnect();
@@ -126,6 +144,7 @@ export function useGrowingBox(
     motion?.addEventListener("change", stopMoving);
     return () => {
       window.clearTimeout(pending);
+      box.removeEventListener("transitionend", fits);
       motion?.removeEventListener("change", stopMoving);
       drawn.disconnect();
       watch.disconnect();

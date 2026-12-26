@@ -136,6 +136,7 @@ test("pressing w on a settled Rewrite keeps the question inside its place", asyn
     expect(samples.length, "the sampler recorded frames").toBeGreaterThan(30);
 
     const gaps = samples
+      .slice(1)
       .map((each, index) => ({
         at: Math.round(each.t - (samples[0]?.t ?? each.t)),
         ms: Math.round(each.t - (samples[index]?.t ?? each.t)),

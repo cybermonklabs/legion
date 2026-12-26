@@ -257,12 +257,13 @@ function heightChanges(samples: readonly Sample[], from: number, to: number): He
 }
 
 function easesOut(steps: readonly number[]): boolean {
-  return steps.every((step, index) => {
-    if (index < 1) return true;
-    const before = Math.abs(steps[index - 1] ?? 0);
-    const after = Math.abs(steps[index + 1] ?? 0);
-    return Math.abs(step) <= before + STILL_PX || Math.abs(step) <= after + STILL_PX;
-  });
+  const grew = steps
+    .map((step, index) => ({ index, step: Math.abs(step) }))
+    .filter(({ index, step }) => index >= 1 && step > Math.abs(steps[index - 1] ?? 0) + STILL_PX);
+  if (grew.length > 1) return false;
+  const [opening] = grew;
+  if (opening === undefined) return true;
+  return opening.index === 1 && opening.step <= Math.abs(steps[opening.index + 1] ?? 0) + STILL_PX;
 }
 
 function distinctLengths(samples: readonly Sample[], from: number, to: number): number {
@@ -342,7 +343,30 @@ function expectStationary(samples: readonly Sample[], applied: number): void {
   expect(
     Math.abs(topOverRun.px),
     `over the whole run, the question's top moves ${topOverRun.px} px in one frame`
-  ).toBeLessThanOrEqual(STEP_PX);
+  ).toBeLessThanOrEqual(STILL_PX);
+  const unread = samples
+    .slice(1, samples.length)
+    .filter(
+      (sample) => sample.options === null || sample.answer === null || sample.question === null
+    );
+  expect(
+    unread.length,
+    `${unread.length} frames read no options, answer box or question, so they measure nothing`
+  ).toBe(0);
+  for (const [name, at] of [
+    ["the first draft words", firstWordsAt(samples)],
+    ["the saved wording", savedWordingAt(samples, firstWordsAt(samples))],
+  ] as const) {
+    const move = largestMove(samples, at, at, ["options", "answer", "question"]);
+    test.info().annotations.push({
+      description: `${move.px} px of ${move.measure}`,
+      type: `move in the frame of ${name}`,
+    });
+    expect(
+      Math.abs(move.px),
+      `the frame of ${name} moves ${move.measure} by ${move.px} px`
+    ).toBeLessThanOrEqual(STILL_PX);
+  }
   const changes = heightChanges(samples, 1, samples.length - 1);
   test.info().annotations.push({
     description: changes.map((change) => change.steps.join(" ")).join(" | ") || "none",
