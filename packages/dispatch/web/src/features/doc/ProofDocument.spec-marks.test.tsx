@@ -205,7 +205,7 @@ test("the Spec tab marks stale and changed blocks through the editor, names the 
         { blockId: "p-rollout", className: changedSinceReadMark },
       ])
     );
-    expect(reads.getIssueDecisions).toHaveBeenCalledWith("CORE-1");
+    expect(reads.getIssueDecisions).toHaveBeenCalledWith("CORE-1", "spec-marks");
     expect(reads.getDocumentRead).toHaveBeenCalledWith("artifact-1");
     expect(reads.getReferences).toHaveBeenCalledWith("dispatch://CORE-1/spec", {
       kind: "part_of",

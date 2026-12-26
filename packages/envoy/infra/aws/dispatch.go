@@ -48,9 +48,9 @@ type DispatchArgs struct {
 	SecretAdministrators   []string                `pulumi:"secretAdministrators,optional"`
 	SecretPolicies         pulumi.StringArrayInput `pulumi:"secretPolicies,optional"`
 
-	VpcId     pulumi.StringInput      `pulumi:"vpcId,optional"`
-	SubnetIds pulumi.StringArrayInput `pulumi:"subnetIds,optional"`
-	Peers     []DispatchPeerArgs      `pulumi:"peers,optional"`
+	VpcId     pulumi.StringInput   `pulumi:"vpcId,optional"`
+	SubnetIds []pulumi.StringInput `pulumi:"subnetIds,optional"`
+	Peers     []DispatchPeerArgs   `pulumi:"peers,optional"`
 
 	ClusterArn pulumi.StringInput `pulumi:"clusterArn,optional"`
 
@@ -163,6 +163,8 @@ type DispatchEventStoreArgs struct {
 	Url                     pulumi.StringInput `pulumi:"url"`
 	SchemaUser              pulumi.StringInput `pulumi:"schemaUser"`
 	SchemaPasswordSecretArn pulumi.StringInput `pulumi:"schemaPasswordSecretArn"`
+	ReadUser                pulumi.StringInput `pulumi:"readUser,optional"`
+	ReadPasswordSecretArn   pulumi.StringInput `pulumi:"readPasswordSecretArn,optional"`
 }
 
 func (a *DispatchEventStoreArgs) Annotate(an infer.Annotator) {
@@ -286,16 +288,16 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 			return dispatchSettings{}, core.InputErrorf("tailnet.dnsName", "tailnet.dnsName %q is not tailnet.hostname %q's MagicDNS name, <hostname>.<tailnet>.ts.net", t.DnsName, t.Hostname)
 		}
 	}
+	if args.SubnetIds != nil && len(args.SubnetIds) == 0 {
+		return dispatchSettings{}, core.InputErrorf("subnetIds", "subnetIds names no subnet: give one entry per subnet with vpcId, or leave both unset for the component's own network")
+	}
 	if args.SubnetIds == nil && args.VpcId != nil {
 		return dispatchSettings{}, core.InputErrorf("subnetIds", "vpcId is given without subnetIds: give both, or neither for the component's own network")
 	}
-	if args.SubnetIds != nil && args.VpcId == nil {
+	if len(args.SubnetIds) > 0 && args.VpcId == nil {
 		return dispatchSettings{}, core.InputErrorf("vpcId", "subnetIds is given without vpcId: give both, or neither for the component's own network")
 	}
-	if args.Tailnet != nil && args.SubnetIds != nil {
-		return dispatchSettings{}, core.InputErrorf("tailnet", "tailnet keeps its node's state on EFS, with a mount target in each subnet, and subnetIds is a list the component cannot count before it resolves: serve on the tailnet from the component's own network (leave vpcId and subnetIds unset), or use listener")
-	}
-	if args.SubnetIds == nil {
+	if len(args.SubnetIds) == 0 {
 		for _, in := range []struct {
 			input string
 			set   bool
@@ -354,6 +356,10 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 			if !in.set {
 				return dispatchSettings{}, core.InputErrorf(in.input, "%s is required with eventStore: Dispatch applies the event schema at the URL, as the user, with the password", in.input)
 			}
+		}
+		if err := core.PairRefusal("eventStore.readUser", es.ReadUser != nil, "eventStore.readPasswordSecretArn", es.ReadPasswordSecretArn != nil,
+			"Dispatch reads the store's views as eventStore.readUser with the password in eventStore.readPasswordSecretArn; set both, or neither, and Dispatch reads none of them and says telemetry not configured"); err != nil {
+			return dispatchSettings{}, err
 		}
 	}
 	if err := checkRoleSettings(true, args.PermissionsBoundaryArn, args.IamPath, args.NamePrefix); err != nil {
@@ -439,19 +445,29 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	return s, nil
 }
 
-func refuseEventStoreValues(storeURL, user string) error {
+func refuseEventStoreValues(storeURL, schemaUser string, readUser *string) error {
 	raw := strings.TrimSpace(storeURL)
 	u, err := url.Parse(raw)
 	switch {
 	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
 		return core.InputErrorf("eventStore.url", "eventStore.url is not an http(s) URL with a host, such as http://<host>:8123, which Dispatch requires of DISPATCH_CLICKHOUSE_URL (not echoed)")
 	case u.User != nil || strings.Contains(raw, "@"):
-		return core.InputErrorf("eventStore.url", "eventStore.url holds a user name or a password, which Dispatch refuses in DISPATCH_CLICKHOUSE_URL: the schema user and its password are eventStore's own fields (not echoed)")
+		return core.InputErrorf("eventStore.url", "eventStore.url holds a user name or a password, which Dispatch refuses in DISPATCH_CLICKHOUSE_URL: the logins and their passwords are eventStore's own fields (not echoed)")
 	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#"):
 		return core.InputErrorf("eventStore.url", "eventStore.url holds a query or a fragment, which Dispatch refuses in DISPATCH_CLICKHOUSE_URL (not echoed)")
 	}
-	if user == "" || strings.ContainsFunc(user, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-		return core.InputErrorf("eventStore.schemaUser", "eventStore.schemaUser %q is blank or holds whitespace or a control character: Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank, and no login of the store holds either", user)
+	logins := []struct{ input, user, blank string }{
+		{"eventStore.schemaUser", schemaUser, "Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank"},
+	}
+	if readUser != nil {
+		logins = append(logins, struct{ input, user, blank string }{
+			"eventStore.readUser", *readUser, "Dispatch reads none of the store's views with DISPATCH_CLICKHOUSE_READ_USER blank",
+		})
+	}
+	for _, login := range logins {
+		if login.user == "" || strings.ContainsFunc(login.user, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+			return core.InputErrorf(login.input, "%s %q is blank or holds whitespace or a control character: %s, and no login of the store holds either", login.input, login.user, login.blank)
+		}
 	}
 	return nil
 }
@@ -494,10 +510,7 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 		comp.BackupAlarmName = b.backupAlarm.Name
 	}
 	comp.ClusterArn = b.cluster
-	comp.VpcId, comp.SubnetIds = b.vpcId, b.subnetIds
-	if b.network.made != nil {
-		comp.VpcId, comp.SubnetIds = b.network.exported()
-	}
+	comp.VpcId, comp.SubnetIds = b.network.exported()
 	comp.TaskSecurityGroupId = b.taskGroup
 	comp.Region = b.region
 	comp.ExecutionRoleArn = b.roles.execution.Arn

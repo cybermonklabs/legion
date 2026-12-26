@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"authelia.com/provider/oauth2"
@@ -15,8 +16,9 @@ import (
 )
 
 var (
-	ErrActorRegistrarNotAllowed = errors.New("the registrar is not configured for this actor")
-	ErrActorBindingInvalid      = errors.New("the binding requires a positive generation and a key thumbprint")
+	ErrActorRegistrarNotAllowed  = errors.New("the registrar is not configured for this actor")
+	ErrActorBindingInvalid       = errors.New("the binding requires a positive generation, a key thumbprint and a grant naming a person, a project scope and projects")
+	ErrActorGrantBeyondAuthority = errors.New("the grant gives more than the registrar holds")
 )
 
 func (p *Provider) actorBindingForRegistrar(registrar string, b *oauthstore.ActorBinding) error {
@@ -36,13 +38,18 @@ func (p *Provider) RegisterActorBinding(ctx context.Context, registrar string, b
 		return oauthstore.ActorBinding{}, err
 	}
 	thumbprint, err := base64.RawURLEncoding.Strict().DecodeString(b.Thumbprint)
-	if err != nil || len(thumbprint) != 32 {
+	if err != nil || len(thumbprint) != 32 || b.Person == "" || b.ProjectScope == "" || len(b.Projects) == 0 {
 		return oauthstore.ActorBinding{}, ErrActorBindingInvalid
 	}
-	stored, from, err := p.store.RegisterActorBinding(ctx, b, p.exchange.ActorPilot.Principal())
-	if from != "" {
+	// The pilot's settings let its registrar grant one person one named project.
+	pilot := p.exchange.ActorPilot
+	if b.Person != pilot.Person || b.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(b.Projects, []string{pilot.Project}) {
+		return oauthstore.ActorBinding{}, ErrActorGrantBeyondAuthority
+	}
+	stored, from, err := p.store.RegisterActorBinding(ctx, b, pilot.Principal())
+	if err == nil && from != "" {
 		slog.Warn("broker: the actor binding's registration took the pilot's session name from its holder",
-			"session", b.Session, "from", from, "to", p.exchange.ActorPilot.Principal(), "generation", b.Generation)
+			"session", b.Session, "from", from, "generation", b.Generation)
 	}
 	return stored, err
 }
@@ -65,28 +72,65 @@ func (p *Provider) isPilotExchange(principal, tokenType string) bool {
 	return tokenType == oauthwire.SubjectTokenTypeGoogle && p.isActorPilot(principal)
 }
 
-func (p *Provider) actorBootstrap(ctx context.Context, tokenType string, session *oauthstore.ExchangeSession, decided oauthwire.Claims) (oauthstore.ActorBinding, error) {
+// isPilotSubject reports whether a Google subject token names the pilot's account, as the Google
+// provider's lookup reads it, before any provider decides on it.
+func (p *Provider) isPilotSubject(tokenType string, subjectToken map[string]any) bool {
+	pilot := p.exchange.ActorPilot
+	return pilot != nil && tokenType == oauthwire.SubjectTokenTypeGoogle && subjectToken["email"] == pilot.Account
+}
+
+// actorBootstrap puts the grant of the pilot's live binding for the presented key in place of the
+// grant the exchange decided from the settings, before the exchange checks that grant's person and
+// projects, and holds the projects the request named to that grant alone. The mint transaction
+// then locks the binding (lockActorBinding).
+func (p *Provider) actorBootstrap(ctx context.Context, tokenType string, session *oauthstore.ExchangeSession, decided *oauthwire.Claims) (oauthstore.ActorBinding, error) {
 	if !p.isPilotExchange(session.Principal, tokenType) {
 		return oauthstore.ActorBinding{}, nil
 	}
 	pilot := p.exchange.ActorPilot
-	if session.GetSubjectToken()["sub"] != pilot.Subject || decided.Session != pilot.Session || decided.Person != pilot.Person ||
-		len(decided.Projects) != 1 || decided.Projects[0] != pilot.Project || decided.ProjectScope != oauthwire.ProjectScopeNamed || decided.Act != nil {
+	if session.GetSubjectToken()["sub"] != pilot.Subject || decided.Session != pilot.Session || decided.Act != nil {
 		return oauthstore.ActorBinding{}, actorBindingRefusal()
 	}
-	return p.lockActorBinding(ctx, session.GetDPoPJWKThumbprint())
+	b, err := p.store.ActorBindingForSession(ctx, pilot.Session)
+	if err != nil {
+		return oauthstore.ActorBinding{}, actorBindingReadRefusal(err)
+	}
+	if !p.pilotHolds(b, session.GetDPoPJWKThumbprint()) {
+		return oauthstore.ActorBinding{}, actorBindingRefusal()
+	}
+	// Registration stores only the setting's one project, so the parsed, sorted request list
+	// equals the row's list exactly when it names that project.
+	if asked := session.RequestedProjects; len(asked) > 0 && !slices.Equal(asked, b.Projects) {
+		return oauthstore.ActorBinding{}, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its actor binding grants the projects %s, and the request named %s.",
+			oauthwire.JoinProjects(b.Projects), oauthwire.JoinProjects(asked))
+	}
+	stampActorClaims(decided, b)
+	return b, nil
 }
 
-func (p *Provider) lockActorBinding(ctx context.Context, jkt string) (oauthstore.ActorBinding, error) {
+// pilotHolds reports whether b binds the key jkt for the actor, registrar, owner and session the
+// pilot's settings name.
+func (p *Provider) pilotHolds(b oauthstore.ActorBinding, jkt string) bool {
 	pilot := p.exchange.ActorPilot
-	b, err := p.store.ActorBindingForSession(ctx, pilot.Session)
-	if err != nil && !errors.Is(err, oauthstore.ErrActorBindingUnavailable) {
-		return oauthstore.ActorBinding{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
-	}
-	if err != nil || b.ActorUID != pilot.ActorUID || b.Registrar != pilot.Registrar || b.Owner != pilot.Owner || b.Thumbprint != jkt {
-		return oauthstore.ActorBinding{}, actorBindingRefusal()
+	return b.ActorUID == pilot.ActorUID && b.Registrar == pilot.Registrar && b.Owner == pilot.Owner && b.Session == pilot.Session &&
+		b.Thumbprint == jkt
+}
+
+// lockActorBinding locks the binding the mint read, in the mint transaction, and refuses the mint
+// when an end took the binding since.
+func (p *Provider) lockActorBinding(ctx context.Context, id string) (oauthstore.ActorBinding, error) {
+	b, err := p.store.LockActorBinding(ctx, id)
+	if err != nil {
+		return oauthstore.ActorBinding{}, actorBindingReadRefusal(err)
 	}
 	return b, nil
+}
+
+func actorBindingReadRefusal(err error) error {
+	if errors.Is(err, oauthstore.ErrActorBindingUnavailable) {
+		return actorBindingRefusal()
+	}
+	return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 }
 
 func actorBindingRefusal() error {
@@ -94,9 +138,12 @@ func actorBindingRefusal() error {
 }
 
 func stampActorClaims(claims *oauthwire.Claims, b oauthstore.ActorBinding) {
-	if b.ID != "" {
-		claims.ActorUID, claims.Owner, claims.BindingGeneration = b.ActorUID, b.Owner, b.Generation
+	claims.Session, claims.Person, claims.ProjectScope, claims.Projects = b.Session, b.Person, b.ProjectScope, b.Projects
+	claims.LegacyProject = ""
+	if b.ProjectScope == oauthwire.ProjectScopeNamed && len(b.Projects) == 1 {
+		claims.LegacyProject = b.Projects[0]
 	}
+	claims.ActorUID, claims.Owner, claims.BindingGeneration = b.ActorUID, b.Owner, b.Generation
 }
 
 func (p *Provider) trackActorResponse(ctx context.Context, b oauthstore.ActorBinding, response oauth2.AccessResponder) error {
@@ -133,8 +180,17 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 		p.writeError(r.Context(), w, nil, err)
 		return
 	}
-	claims := oauthwire.Claims{Session: pilot.Session, Person: pilot.Person, ProjectScope: oauthwire.ProjectScopeNamed,
-		Projects: []string{pilot.Project}, LegacyProject: pilot.Project, Introspectors: p.exchange.introspectorsOf(pilot.Principal())}
+	b, err := p.store.LiveActorBinding(ctx, id)
+	if err != nil {
+		p.writeError(ctx, w, nil, actorBindingReadRefusal(err))
+		return
+	}
+	if !p.pilotHolds(b, checked.Thumbprint) || !b.Bootstrapped {
+		p.writeError(ctx, w, nil, actorBindingRefusal())
+		return
+	}
+	claims := oauthwire.Claims{Introspectors: p.exchange.introspectorsOf(pilot.Principal())}
+	stampActorClaims(&claims, b)
 	if err := p.heldRefusal(ctx, claims.Person); err != nil {
 		p.writeError(ctx, w, nil, err)
 		return
@@ -144,7 +200,7 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 		return
 	}
 	at := p.exchange.lifetimeClock().Now()
-	request, response, err := p.renewActorBinding(ctx, id, checked.Thumbprint, claims, at)
+	request, response, err := p.renewActorBinding(ctx, b.ID, checked.Thumbprint, claims, at)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -161,12 +217,9 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 		return fail(err)
 	}
 	defer p.store.Rollback(tx)
-	b, err := p.lockActorBinding(tx, jkt)
+	b, err := p.lockActorBinding(tx, id)
 	if err != nil {
 		return nil, nil, err
-	}
-	if b.ID != id || !b.Bootstrapped {
-		return nil, nil, actorBindingRefusal()
 	}
 	client, err := p.store.GetClient(tx, oauthwire.ExchangeClientID)
 	if err != nil {
@@ -174,7 +227,6 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 	}
 	session := oauthstore.NewExchangeSession()
 	session.Subject, session.Username = p.exchange.ActorPilot.Principal(), p.exchange.ActorPilot.Principal()
-	stampActorClaims(&claims, b)
 	session.SetClaims(claims)
 	session.SetDPoPJWKThumbprint(jkt)
 	session.SetExpiresAt(oauth2.AccessToken, at.Add(p.accessLifetime))

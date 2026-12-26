@@ -433,11 +433,25 @@ func (r *Runtime) fillWaitOf(pod *corev1.Pod) fillWait {
 
 func fetchRepository(pod *corev1.Pod) (ghrepo.Repository, bool) {
 	value, named := initFlag(pod.Spec, "--repo")
+	if !named && poolGuestSpec(pod.Spec) {
+		value, named = sidecarFlag(pod.Spec, "--repo")
+	}
 	if !named {
 		return ghrepo.Repository{}, false
 	}
 	repo, err := ghrepo.Parse("--repo", value)
 	return repo, err == nil
+}
+
+// sidecarFlag is the value that follows flag in the command of spec's vws sidecar, and false
+// where that command holds no flag with a value after it.
+func sidecarFlag(spec corev1.PodSpec, flag string) (string, bool) {
+	for _, c := range spec.InitContainers {
+		if at := slices.Index(c.Command, flag); c.Name == vwsContainer && at >= 0 && at+1 < len(c.Command) {
+			return c.Command[at+1], true
+		}
+	}
+	return "", false
 }
 
 func provisionedIssue(spec corev1.PodSpec) (string, bool) {

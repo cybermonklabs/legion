@@ -52,7 +52,7 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 		owner := issueOwner(key)
 		basis, err := s.readCommentListBasis(ctx, owner)
 		if err == nil {
-			_, err = s.commentListAnswer(ctx, owner, "", key, true, basis)
+			_, err = s.commentListAnswer(ctx, everyReader, owner, "", key, true, basis)
 		}
 		if ctx.Err() != nil {
 			return

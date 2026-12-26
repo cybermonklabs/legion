@@ -20,6 +20,7 @@ import (
 	"authelia.com/provider/oauth2/token/jose"
 	"authelia.com/provider/oauth2/token/jwt"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -31,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -70,6 +70,10 @@ type ExchangeConfig struct {
 	// setting names it and compared by its own kind's provider's principal. Nil lists none, so
 	// every registration is refused.
 	PaneRegistrars []identity.Account
+	// KeysReadLimit and DispatchReadLimit replace exchangeReadLimit when positive, for a test of
+	// the keys deadline or of a Dispatch read that must not wait 3 s; no deployment sets them.
+	KeysReadLimit     time.Duration
+	DispatchReadLimit time.Duration
 }
 
 func (c *ExchangeConfig) lifetimeClock() clock.Clock {
@@ -77,6 +81,13 @@ func (c *ExchangeConfig) lifetimeClock() clock.Clock {
 		return clock.Real()
 	}
 	return c.Clock
+}
+
+func readLimit(limit time.Duration) time.Duration {
+	if limit > 0 {
+		return limit
+	}
+	return exchangeReadLimit
 }
 
 func (c ExchangeConfig) validate() error {
@@ -251,13 +262,13 @@ func keySetUnreadable(ctx context.Context, err error) *Refusal {
 	}
 }
 
-func exchangeKeysContext(ctx context.Context, arm oidc.WaitArm) context.Context {
+func exchangeKeysContext(ctx context.Context, arm oidc.WaitArm, limit time.Duration) context.Context {
 	var deadline context.Context
 	var cancel context.CancelFunc
 	if arm == nil {
-		deadline, cancel = projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+		deadline, cancel = projectaccess.ReadContext(ctx, limit, exchangeReadReserve)
 	} else {
-		deadline, cancel = arm(ctx, exchangeReadLimit)
+		deadline, cancel = arm(ctx, limit)
 	}
 	context.AfterFunc(ctx, cancel)
 	return oidc.WithKeysDeadline(ctx, deadline)
@@ -269,7 +280,7 @@ type exchangeTypes struct {
 }
 
 func (c exchangeTypes) GetRFC8693TokenTypes(ctx context.Context) map[string]oauth2.RFC8693TokenType {
-	return c.exchange.tokenTypes(exchangeKeysContext(ctx, c.exchange.KeysWaitArm))
+	return c.exchange.tokenTypes(exchangeKeysContext(ctx, c.exchange.KeysWaitArm, readLimit(c.exchange.KeysReadLimit)))
 }
 
 func (c ExchangeConfig) customJWTTypeFactory(config oauth2.Configurator, storage, strategy any) any {
@@ -352,7 +363,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		}
 	}
 	decided := session.Decided
-	held := p.heldRefusal(ctx, decided.Person)
 	holder, err := p.holderKey(ctx, r, subjectTokenType, session, read)
 	if p.isPilotExchange(session.Principal, subjectTokenType) && (read || placeholderTrade) {
 		p.writeError(ctx, w, request, oauth2.ErrInvalidScope.WithHint("The actor pilot exchanges for its configured session access token only."))
@@ -362,6 +372,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	binding, err := p.actorBootstrap(ctx, subjectTokenType, session, &decided)
+	if err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
+	held := p.heldRefusal(ctx, decided.Person)
 	if err := p.projectAccess(ctx, subjectTokenType, session.Principal, decided); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -389,12 +405,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			_ = p.store.Rollback(txCtx)
 		}
 	}()
-	binding, err := p.actorBootstrap(txCtx, subjectTokenType, session, decided)
-	if err != nil {
-		p.writeError(ctx, w, request, err)
-		return
+	if binding.ID != "" {
+		if binding, err = p.lockActorBinding(txCtx, binding.ID); err != nil {
+			p.writeError(ctx, w, request, err)
+			return
+		}
 	}
-	stampActorClaims(&decided, binding)
 	if subjectTokenType == tokenTypeAccessToken {
 		if err := p.liveCredential(txCtx, subjectClaims.CredentialID); err != nil {
 			p.writeError(ctx, w, request, err)
@@ -628,6 +644,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if err != nil {
 		return "", oauth2.ErrInvalidRequest.WithHintf("The '%s' parameter was refused: %s.", oauthwire.FormProjects, err).WithWrap(err).WithDebugError(err)
 	}
+	session.RequestedProjects = projects
 	read := oauthstore.NarrowedRequest(request)
 	cut, err := readCut(form, read, request.GetRequestedAt())
 	if err != nil {
@@ -666,8 +683,13 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 			return "", oauth2.ErrInvalidGrant.WithHint("The actor pilot account cannot sign a person in.")
 		}
 		if err == nil {
+			asked := projects
+			if p.isPilotSubject(subjectTokenType, subjectToken) {
+				// The pilot's binding row, not its setting, holds its projects (actorBootstrap).
+				asked = nil
+			}
 			claims, err = provider.Decide(identity.Trade{
-				TokenType: subjectTokenType, Subject: subjectToken, Actor: actor, Session: name, Projects: projects,
+				TokenType: subjectTokenType, Subject: subjectToken, Actor: actor, Session: name, Projects: asked,
 				Context: ctx, Token: form.Get("subject_token"),
 			})
 		}
@@ -801,6 +823,15 @@ func writeProjectScope(request oauth2.Requester, written *oauthwire.Claims, clai
 		request.GrantScope(oauthwire.ScopeResults)
 	case exchange.ProjectScopePublic:
 		word = oauthwire.ProjectScopePublic
+	case exchange.ProjectScopeDeploys:
+		if read {
+			return oauth2.ErrInvalidScope.WithHintf("A deploy entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", oauthwire.ScopeDeploys, oauthwire.ScopeRead)
+		}
+		if len(claims.Projects) > 0 {
+			return oauth2.ErrServerError.WithDebugf("the exchange decided project scope %s with the projects %s for %s, and a deploy token names no project", claims.Scope, oauthwire.JoinProjects(claims.Projects), claims.Principal)
+		}
+		word = oauthwire.ProjectScopeDeploys
+		request.GrantScope(oauthwire.ScopeDeploys)
 	default:
 		return oauth2.ErrServerError.WithDebugf("the exchange decided project scope %d (%s) for %s, which this broker writes no word for", int(claims.Scope), claims.Scope, claims.Principal)
 	}
@@ -883,7 +914,7 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 	if p.exchange.Projects == nil {
 		return exchange.ApproverUnrestricted, nil
 	}
-	read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 	kind, err := p.exchange.Projects.MemberKind(read, approver)
 	cancel()
 	switch {
@@ -932,7 +963,7 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType, principa
 		if access == nil {
 			return nil
 		}
-		read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+		read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 		err := projectaccess.ListAllowed(read, access, person, projects)
 		cancel()
 		var unseen *projectaccess.NotVisibleError
@@ -961,7 +992,7 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType, principa
 	if access == nil {
 		return oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
 	}
-	read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 	err := projectaccess.Visible(read, access, person, projects)
 	cancel()
 	var unseen *projectaccess.NotVisibleError

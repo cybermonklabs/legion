@@ -578,12 +578,12 @@ func TestForcedOrderARegistrationAfterADeleteUnderAHeldWriteDeliversEveryRequest
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_reregister")
 		ctx := testwait.Context(t)
-		var floor uint64
+		var deleted SessionConsumerDelete
 		if err := madeAgainOnceBack(ctx, func() (err error) {
-			floor, err = r.consumers.Delete(ctx, s.id, nil)
+			deleted, err = r.consumers.Delete(ctx, s.id, nil)
 			return err
-		}); err != nil || floor != s.seqs[forcedAcked] {
-			t.Fatalf("Delete = %d, %v; want the floor %d", floor, err, s.seqs[forcedAcked])
+		}); err != nil || deleted.Floor != s.seqs[forcedAcked] {
+			t.Fatalf("Delete = %+v, %v; want the floor %d", deleted, err, s.seqs[forcedAcked])
 		}
 		mark := r.Hooks.Mark()
 		var again SessionConsumerStart

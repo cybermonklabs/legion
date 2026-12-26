@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"cmp"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -33,6 +34,22 @@ func (m Model) LinkTargets(paths []string) []string {
 		targets = append(targets, m.linkTargets(p)...)
 	}
 	return targets
+}
+
+func (m Model) RebuildsLean(depth string, paths map[string]bool) bool {
+	var inputs []string
+	for _, input := range m.Inputs {
+		if input.Use == "lean-source" && InputAt(input.Depth, depth) {
+			inputs = append(inputs, filepath.Clean(input.Path))
+		}
+	}
+	inputs = append(inputs, m.LinkTargets(inputs)...)
+	for p := range paths {
+		if Within(m.Dir, p) || slices.Contains(inputs, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m Model) NestedLinkTargets() []string {
@@ -111,7 +128,10 @@ type Quint struct {
 	Tests                     []string
 }
 
-type Lean struct{ Exe, Proofs, AxiomsScript, ExeEnv string }
+type Lean struct {
+	Exe, Proofs, AxiomsScript, ExeEnv string
+	Cgo                               bool
+}
 type Property struct {
 	Name, Kind, Theorem, GoTest, Stage, Timeout string
 	Temporal                                    bool
@@ -124,7 +144,29 @@ type GoTest struct {
 	Parallel                         int
 }
 
-type Fault struct{ Name, Patch, Violates, Stage, Timeout string }
+// Timeout, when set, replaces the fault kind's TLC bound for this fault's run. Tests, when set,
+// names Quint runs of quint.tests: the fault is then checked in the test stage, and caught when one
+// of them fails on the patched model.
+type Fault struct {
+	Name, Patch, Violates, Stage, Timeout string
+	Tests                                 []string
+}
+
+// InTest reports whether the test stage checks f, by its named scripted runs, in place of a search.
+func (f Fault) InTest() bool { return len(f.Tests) != 0 }
+
+// TestStageFaults are the faults with tests that m's test stage runs at depth: those whose
+// property m selects and checks there. In a CI leg, m selects only the properties the leg decides.
+func (m Model) TestStageFaults(depth string) []Fault {
+	var faults []Fault
+	for _, f := range m.Faults {
+		if f.InTest() && slices.ContainsFunc(m.Properties, func(p Property) bool { return p.Name == f.Violates && p.ChecksAt(depth) }) {
+			faults = append(faults, f)
+		}
+	}
+	return faults
+}
+
 type Input struct {
 	Path, Depth, Use, Family, Timeout string
 	Generate                          []string
@@ -134,6 +176,7 @@ type Input struct {
 
 type Depth struct {
 	Simulate, Exhaustive *Search
+	Inductive            *Inductive
 	Faults               *FaultModule
 	Seeds                []string
 	Cases                json.Number
@@ -141,9 +184,120 @@ type Depth struct {
 	Legs                 []Leg
 }
 
+// Part names one kind of independently required check in a partitioned CI depth.
+type Part string
+
+const (
+	PartScripted  Part = "scripted"
+	PartInductive Part = "inductive"
+	PartHold      Part = "hold"
+	PartWitness   Part = "witness"
+	PartFaults    Part = "faults"
+)
+
+func (p Part) stages() []string {
+	switch p {
+	case PartScripted:
+		return []string{"typecheck", "test"}
+	case PartInductive:
+		return []string{"inductive"}
+	default:
+		return []string{"simulate"}
+	}
+}
+
+func (p Part) sharded() bool { return p == PartHold || p == PartWitness }
+
+// Obligation is one check of a partitioned inductive proof.
+type Obligation string
+
+const (
+	ObligationInit      Obligation = "init"
+	ObligationFalseInit Obligation = "false-init"
+	ObligationPreserve  Obligation = "preserve"
+	ObligationImplies   Obligation = "implies"
+)
+
+// Leg is a depth's stage selection or one separately required part of its CI checks.
 type Leg struct {
-	Name   string
-	Stages []string
+	Name          string
+	Stages        []string
+	Properties    []string
+	Part          Part
+	Members       []string
+	Obligation    Obligation
+	Step          string
+	Shard, Shards uint64
+	Seed          string
+	Samples       uint64
+}
+
+func (l Leg) SeparateObligation() bool {
+	return l.Part == PartInductive && l.Obligation != ""
+}
+
+// Select returns the properties and patches this leg executes or needs to attribute its faults.
+// Its input has already been filtered to the requested depth and properties.
+func (l Leg) Select(m Model) Model {
+	var keepProperty func(Property) bool
+	var keepFault func(Fault) bool
+	switch l.Part {
+	case "":
+		if l.Stages != nil {
+			m.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p Property) bool {
+				return (l.Properties != nil && !slices.Contains(l.Properties, p.Name)) ||
+					!slices.ContainsFunc(p.DecidingStages(), func(stage string) bool { return slices.Contains(l.Stages, stage) })
+			})
+		}
+		return m
+	case PartInductive:
+		keepProperty = func(p Property) bool {
+			return p.ChecksStage("inductive") && (!l.SeparateObligation() || slices.Contains(l.Members, p.Name))
+		}
+	case PartHold:
+		keepProperty = func(p Property) bool { return p.Kind == "hold" && p.ChecksStage("simulate") }
+	case PartWitness:
+		keepProperty = func(p Property) bool { return p.Kind == "witness" || p.ChecksStage("inductive") }
+	case PartScripted:
+		keepFault = Fault.InTest
+	case PartFaults:
+		keepFault = func(f Fault) bool { return slices.Contains(l.Members, f.Name) }
+	default:
+		m.Properties, m.Faults = nil, nil
+		return m
+	}
+	var faults []Fault
+	if keepFault != nil {
+		for _, f := range m.Faults {
+			if keepFault(f) && slices.ContainsFunc(m.Properties, func(p Property) bool { return p.Name == f.Violates }) {
+				faults = append(faults, f)
+			}
+		}
+		keepProperty = func(p Property) bool {
+			return slices.ContainsFunc(faults, func(f Fault) bool { return f.Violates == p.Name })
+		}
+	}
+	var props []Property
+	for _, p := range m.Properties {
+		if keepProperty(p) {
+			props = append(props, p)
+		}
+	}
+	m.Properties, m.Faults = props, faults
+	return m
+}
+
+// Decides reports whether the leg owes a verdict on the unpatched property, as opposed to
+// running a patch or collecting supporting observations on this sample shard.
+func (l Leg) Decides(p Property) bool {
+	switch l.Part {
+	case PartScripted, PartFaults:
+		return false
+	case PartWitness:
+		return slices.Contains(l.Members, p.Name)
+	default:
+		return true
+	}
 }
 
 func (d Depth) Leg(name string) (Leg, bool) {
@@ -159,6 +313,36 @@ type Search struct {
 	Samples, Steps, Workers                               json.Number
 	SimulateTimeout                                       time.Duration
 	Timeouts                                              map[string]string
+	View                                                  string
+}
+
+// The inductive stage's bounds where the manifest omits them.
+const (
+	DefaultInductiveTimeout = "1800s"
+	DefaultInductiveHeap    = "3G"
+)
+
+// Inductive is a depth's inductive stage: one `quint verify --inductive-invariant Invariant` in
+// Main's Module decides each hold staged `inductive`. Timeout and Heap hold their defaults where
+// the manifest omits them, and Faults is true unless the manifest sets it false.
+type Inductive struct {
+	Main, Module, Invariant, Timeout, Heap string
+	Faults                                 bool
+}
+
+// Entry resolves the inductive check's main file and module.
+func (i Inductive) Entry(config Quint) QuintEntry {
+	e := QuintEntry{Main: config.Main, Module: config.Module, ModuleField: "module"}
+	if i.Main != "" {
+		e.Main = i.Main
+	}
+	if i.Module != "" {
+		e.Module = i.Module
+	}
+	if e.Main != "" {
+		e.Main = filepath.Clean(e.Main)
+	}
+	return e
 }
 
 type FaultModule struct {
@@ -180,7 +364,8 @@ func (m Manifest) Models() []Model {
 		return Model{
 			ID: o.text("id"), Kind: o.text("kind"), Dir: o.text("dir"), Code: texts(o, "code"),
 			Quint: Quint{Main: q.text("main"), Module: q.text("module"), Tests: texts(q, "tests"), TestBackend: q.text("test_backend")},
-			Lean:  Lean{l.text("exe"), l.text("proofs"), l.text("axioms_script"), l.text("exe_env")},
+			Lean: Lean{Exe: l.text("exe"), Proofs: l.text("proofs"), AxiomsScript: l.text("axioms_script"),
+				ExeEnv: l.text("exe_env"), Cgo: l.get("cgo") == true},
 			Properties: array(o, "properties", func(p object) Property {
 				return Property{Name: p.text("name"), Kind: p.text("kind"), Theorem: p.text("theorem"), GoTest: p.text("go_test"),
 					Temporal: p.get("temporal") == true, Stage: p.text("stage"), Timeout: p.text("timeout"), Depths: texts(p, "depths")}
@@ -201,7 +386,7 @@ func (m Manifest) Models() []Model {
 				return in
 			}),
 			Faults: array(o, "faults", func(t object) Fault {
-				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage"), Timeout: t.text("timeout")}
+				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage"), Timeout: t.text("timeout"), Tests: texts(t, "tests")}
 			}),
 			Depths: profiles, root: root,
 		}
@@ -216,10 +401,11 @@ func runnerDepth(o object) Depth {
 		s := o.obj(stage)
 		bounds := &Search{Main: s.text("main"), Module: s.text("module"), TraceModule: s.text("trace_module"), TemporalModule: s.text("temporal_module"),
 			Seed: s.text("seed"), Heap: s.text("heap"), Samples: number(s, "samples"), Steps: number(s, "steps"), Workers: number(s, "workers")}
-		if stage == "simulate" {
+		switch stage {
+		case "simulate":
 			bounds.SimulateTimeout = duration(s.get("timeout"))
-		}
-		if stage == "exhaustive" {
+		case "exhaustive":
+			bounds.View = s.text("view")
 			bounds.Timeouts = make(map[string]string, len(tlcKinds))
 			for _, kind := range tlcKinds {
 				bounds.Timeouts[kind] = tlcTimeout(s, kind)
@@ -239,9 +425,43 @@ func runnerDepth(o object) Depth {
 	}
 	var legs []Leg
 	if o.has("legs") {
-		legs = array(o, "legs", func(l object) Leg { return Leg{Name: l.text("name"), Stages: texts(l, "stages")} })
+		legs = array(o, "legs", func(l object) Leg {
+			leg := Leg{Name: l.text("name"), Stages: texts(l, "stages")}
+			leg.Part, leg.Members = Part(l.text("part")), texts(l, "members")
+			leg.Obligation, leg.Step = Obligation(l.text("obligation")), l.text("step")
+			if leg.Part != "" {
+				leg.Stages = leg.Part.stages()
+			}
+			if l.has("properties") {
+				leg.Properties = texts(l, "properties")
+			}
+			return leg
+		})
+		totals, next := map[Part]uint64{}, map[Part]uint64{}
+		for _, leg := range legs {
+			totals[leg.Part]++
+		}
+		sim := o.obj("simulate")
+		base, _ := ParseSeed(sim.text("seed"))
+		total, _ := strconv.ParseUint(number(sim, "samples").String(), 10, 64)
+		for i := range legs {
+			leg := &legs[i]
+			if leg.Part.sharded() {
+				leg.Shard, leg.Shards = next[leg.Part], totals[leg.Part]
+				next[leg.Part]++
+				seed, samples, _ := SampleShard(base, total, leg.Shard, leg.Shards)
+				leg.Seed = "0x" + strconv.FormatUint(seed, 16)
+				leg.Samples = samples
+			}
+		}
 	}
-	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Faults: faults, Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
+	var inductive *Inductive
+	if o.has("inductive") {
+		i := o.obj("inductive")
+		inductive = &Inductive{Main: i.text("main"), Module: i.text("module"), Invariant: i.text("invariant"),
+			Timeout: cmp.Or(i.text("timeout"), DefaultInductiveTimeout), Heap: cmp.Or(i.text("heap"), DefaultInductiveHeap), Faults: i.get("faults") != false}
+	}
+	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Inductive: inductive, Faults: faults, Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
 }
 
 func objects[T any](values []any, convert func(object) T) []T {

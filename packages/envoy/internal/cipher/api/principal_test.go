@@ -1,6 +1,3 @@
-// This file is package api rather than api_test: it reads the route table's adapters
-// (routeHandler's authentication and hold step) and the caller each one proves, which are not
-// exported.
 package api
 
 import (
@@ -25,23 +22,16 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
-// theElevenAdapters are the authentication wrappers of routes_table.go, by name. Nine routeAuth
-// values are not eleven adapters: launcherEndAuth and sessionEndAuth share their authentication
-// with launcherAuth and sessionAuth and differ by their hold step.
 var theElevenAdapters = []string{
 	"public", "launcherAuth", "launcherEndAuth", "sessionAuth", "sessionEndAuth", "renewAuth",
 	"accountAuth", "serviceAuth", "edgeListenerAuth", "signInAuth", "operatorAuth",
 }
 
-// theSelfAuthenticatingHandlers are the two public routes whose handlers prove their own caller,
-// and the Principal they note once their proof holds.
 var theSelfAuthenticatingHandlers = map[string]string{
 	"tokenLogin":   "POST /v1/launcher-credentials/token",
 	"rereadSecret": "POST /v1/secrets/{name}/reread",
 }
 
-// adapterOf is the wrapper that built h: its authentication, and for the launcher and session
-// authentications whether it has the hold step.
 func adapterOf(h routeHandler) string {
 	switch h.auth {
 	case authNone:
@@ -72,15 +62,12 @@ func adapterOf(h routeHandler) string {
 	return fmt.Sprintf("an adapter of authentication %d", h.auth)
 }
 
-// principalRow is one adapter's normalization: the caller its authentication proves and the
-// Principal that caller is.
 type principalRow struct {
 	auth   routeAuth
 	caller caller
 	want   Principal
 }
 
-// The identities the rows below prove, each a neutral example.
 const (
 	exampleEnrollment = "33333333-4444-4555-8666-777777777777"
 	exampleSession    = "ses_example_session"
@@ -91,8 +78,6 @@ const (
 
 var exampleCredential = uuid.MustParse("11111111-2222-4333-8444-555555555555")
 
-// principalRows covers every authentication adapter. Self-authenticating handlers are exercised
-// through their routes by TestSelfAuthenticatingHandlersRecordOnlyProvedCallers.
 func principalRows() map[string]principalRow {
 	person, service := examplePerson, exampleService
 	launcher := caller{launcher: enroll.Credential{ID: exampleCredential, Operator: &person, Service: &service}}
@@ -126,11 +111,6 @@ func principalRows() map[string]principalRow {
 	}
 }
 
-// TestEveryAuthenticationAdapterHasAPrincipalRow: the adapters the broker's route table is built
-// from are the eleven, read off each row's own authentication and hold step rather than counted,
-// and each has a normalization row. The public routes whose handlers authenticate their own
-// callers are also inventoried; their answer records are exercised through the real routes.
-// A new adapter, or an unknown route adapter, fails until the inventory covers it.
 func TestEveryAuthenticationAdapterHasAPrincipalRow(t *testing.T) {
 	t.Parallel()
 	rows := principalRows()
@@ -165,19 +145,6 @@ func TestEveryAuthenticationAdapterHasAPrincipalRow(t *testing.T) {
 	}
 }
 
-// TestEachAdapterNormalizesItsPrincipal: each adapter's caller is one Principal, whole: a launcher
-// credential's id, operator and service; a session's enrollment and, apart from it, the actual
-// session its proof's verification read with that read's person, service and projects; a listed
-// caller's verified account and its name; a service login's account and service; the operator's
-// account; an edge listener's account and projects; and a signed-in person, or none. A public
-// route's is public, explicitly. The answer's record names each from that Principal, as it has
-// always named each class. One more row takes a session's caller from a real proof, as
-// sessionCaller proves it, rather than from a caller built by hand.
-//
-// Control: normalize a session's Session as its enrollment's id, and the session rows fail, a
-// session reading as its enrollment. Or drop the enrollment's row from the verified subject
-// (proof.Verifier.Verify's Subject.Enrollment), and the row through a real proof fails, its
-// session, person, service and projects empty.
 func TestEachAdapterNormalizesItsPrincipal(t *testing.T) {
 	t.Parallel()
 	for name, row := range principalRows() {

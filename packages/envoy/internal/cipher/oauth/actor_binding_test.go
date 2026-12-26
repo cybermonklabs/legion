@@ -2,6 +2,7 @@ package oauth_test
 
 import (
 	"crypto/ecdsa"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -19,7 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -36,20 +40,43 @@ func pilotFixture(t *testing.T) *signInFixture {
 	return pilotFixtureWith(t, func(*oauth.Config) {}, nil)
 }
 
+// pilotSettings is BROKER_ACTOR_PILOT for a pilot whose registrar may grant the fixture's person
+// and project.
+func pilotSettings() exchange.ActorPilot {
+	return exchange.ActorPilot{Account: signInMachine, Subject: "110" + signInMachine, ActorUID: pilotUID,
+		Registrar: registrar, Owner: pilotOwner, Session: pilotSession, Person: person, Project: project}
+}
+
+// pilotEntry is the exchange entry BROKER_ACTOR_PILOT adds for pilot.
+func pilotEntry(pilot exchange.ActorPilot) google.GoogleEntry {
+	return google.GoogleEntry{Account: pilot.Account, Service: signInFleet, Project: pilot.Project, Person: pilot.Person, Session: pilot.Session}
+}
+
 func pilotFixtureWith(t *testing.T, adjust func(*oauth.Config), accounts []kubernetes.AccountEntry) *signInFixture {
 	t.Helper()
+	pilot := pilotSettings()
 	return newSignInFixtureWith(t, func(c *oauth.Config) {
-		c.Exchange.ActorPilot = &exchange.ActorPilot{Account: signInMachine, Subject: "110" + signInMachine, ActorUID: pilotUID,
-			Registrar: registrar, Owner: pilotOwner, Session: pilotSession, Person: person, Project: project}
+		c.Exchange.ActorPilot = &pilot
 		adjust(c)
-	}, listing(accounts, nil, google.GoogleEntry{
-		Account: signInMachine, Service: signInFleet, Project: project, Person: person, Session: pilotSession,
-	}))
+	}, listing(accounts, nil, pilotEntry(pilot)))
+}
+
+// reconfigured is a second broker on f's database whose BROKER_ACTOR_PILOT and exchange settings
+// change alters, as a changed deployment would.
+func (f *signInFixture) reconfigured(t *testing.T, change func(*exchange.ActorPilot, *oauth.ExchangeConfig)) *fixture {
+	t.Helper()
+	pilot, config := pilotSettings(), f.config
+	change(&pilot, &config)
+	id := f.identities
+	id.machines = []google.GoogleEntry{pilotEntry(pilot)}
+	config.Registry, config.ActorPilot = id.registry(t), &pilot
+	config.MachineCredentials, config.PersonSignIns = recordCredential, f.record
+	return newFixtureOn(t, f.dsn, func(c *oauth.Config) { c.Exchange = config })
 }
 
 // pilotPaneFixture lists the pilot as a pane registrar beside an ordinary daemon, as a
-// misconfigured broker would, so only the pilot fences stand between the pilot and a pane trade. A
-// third entry, no registrar, fixes a session of its own.
+// misconfigured broker would, so only the pilot fences stand between the pilot and a pane trade.
+// A third entry, which is not a registrar, fixes a session of its own.
 func pilotPaneFixture(t *testing.T) *signInFixture {
 	t.Helper()
 	return pilotFixtureWith(t, func(c *oauth.Config) {
@@ -64,9 +91,8 @@ func pilotPaneFixture(t *testing.T) *signInFixture {
 }
 
 // TestPilotRegistersNoPaneSession's ordinary registration takes the name the pilot was refused,
-// which a name the refusal left bound to the pilot would refuse as held. The ordinary registrar's
-// registration of a session another entry fixes, the pilot's or another machine's, is refused
-// exchange.ErrSessionInvalid and writes no row.
+// which a name the refusal left bound to the pilot would refuse as held.
+// The ordinary registrar cannot register a name that either the pilot or another machine fixes.
 func TestPilotRegistersNoPaneSession(t *testing.T) {
 	t.Parallel()
 	f := pilotPaneFixture(t)
@@ -86,7 +112,7 @@ func TestPilotRegistersNoPaneSession(t *testing.T) {
 	for _, fixed := range []string{pilotSession, fixedSession} {
 		stored, err := f.provider.RegisterPaneSession(t.Context(), daemon, fixed, jkt, 1)
 		if !errors.Is(err, exchange.ErrSessionInvalid) {
-			t.Errorf("the ordinary registrar's pane registration of %s, a session another entry fixes = %+v, %v; want exchange.ErrSessionInvalid", fixed, stored, err)
+			t.Errorf("the ordinary registrar's pane registration of %s = %+v, %v; want exchange.ErrSessionInvalid", fixed, stored, err)
 		}
 		if bound, err := f.store.PaneSessionRegistered(t.Context(), daemon, fixed); err != nil || bound != "" {
 			t.Errorf("the refused registration of %s left a live row bound to %q (%v); want none", fixed, bound, err)
@@ -94,12 +120,9 @@ func TestPilotRegistersNoPaneSession(t *testing.T) {
 	}
 }
 
-// TestPilotPaneRowTradesNothing writes the registration rows to the store directly, as a row left
-// from before the pilot was configured, or before registration refused a session an entry fixes,
-// would be, so the trade's own fence is the one tested. The ordinary registrar's first trade
-// reserves each fixed session name for its entry; that hold has lapsed by the trade under the name,
-// so the fixed claim at mint, which the hold makes, does not refuse it. Each refused trade gets the
-// answer of a trade under a session no registration names, so a caller cannot tell them apart.
+// TestPilotPaneRowTradesNothing writes rows as an older broker could have left them. The ordinary
+// trade reserves each fixed name first. The name's hold then expires before the fixed-name trade,
+// so only the pane rule can refuse it, with the same answer as an unregistered name.
 func TestPilotPaneRowTradesNothing(t *testing.T) {
 	t.Parallel()
 	f := pilotPaneFixture(t)
@@ -121,32 +144,219 @@ func TestPilotPaneRowTradesNothing(t *testing.T) {
 		if row.session == pilotSession || row.session == fixedSession {
 			lapsed, err := f.pool.Exec(t.Context(), `update oauth_session_bindings set expires_at = now() - interval '1 second' where session = $1`, row.session)
 			if err != nil || lapsed.RowsAffected() != 1 {
-				t.Fatalf("%s: lapse the entry's hold on its session name: %d rows, %v; want 1", row.name, lapsed.RowsAffected(), err)
+				t.Fatalf("%s: lapse the entry's hold: %d rows, %v; want 1", row.name, lapsed.RowsAffected(), err)
 			}
 		}
 		status, body := f.exchange(t, exchangeForm(row.machine, oauthwire.SubjectTokenTypePaneSession, row.session), key)
 		if row.trades {
 			accessTokenOf(t, status, body)
-			_, unregistered = f.exchange(t, exchangeForm(row.machine, oauthwire.SubjectTokenTypePaneSession, "never-registered-pane"), key)
+			status, unregistered = f.exchange(t, exchangeForm(daemon, oauthwire.SubjectTokenTypePaneSession, "never-registered-pane"), key)
+			if status != http.StatusBadRequest || unregistered["error"] != "invalid_grant" || unregistered["access_token"] != nil {
+				t.Fatalf("unregistered pane trade = %d %v; want 400 invalid_grant and no access token", status, unregistered)
+			}
 			continue
 		}
 		if status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
 			t.Fatalf("%s's pane trade = %d %v; want 400 invalid_grant and no access token", row.name, status, body)
 		}
 		if !reflect.DeepEqual(body, unregistered) {
-			t.Errorf("%s's pane trade answered %v; want the answer of a trade under a session no registration names, %v", row.name, body, unregistered)
+			t.Errorf("%s's pane trade answered %v; want the unregistered pane's answer %v", row.name, body, unregistered)
 		}
 	}
 }
 
+func TestFixedPaneRefusalPrecedesLookup(t *testing.T) {
+	t.Parallel()
+	f := pilotPaneFixture(t)
+	daemon := kubernetes.Principal(daemonAccount)
+	key := newKey(t)
+	trade := func(session string) (int, map[string]any) {
+		return f.exchange(t, exchangeForm(daemon, oauthwire.SubjectTokenTypePaneSession, session), key)
+	}
+	wantStatus, wantBody := trade("never-registered-pane")
+	if wantStatus != http.StatusBadRequest || wantBody["error"] != "invalid_grant" {
+		t.Fatalf("unregistered pane trade = %d %v; want 400 invalid_grant", wantStatus, wantBody)
+	}
+	if _, err := f.pool.Exec(t.Context(), `alter table oauth_pane_sessions rename to unavailable_pane_sessions`); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := trade("ordinary-pane"); status != http.StatusInternalServerError || body["error"] != "server_error" {
+		t.Fatalf("ordinary pane with its table unavailable = %d %v; want 500 server_error", status, body)
+	}
+	for _, fixed := range []string{pilotSession, fixedSession} {
+		if status, body := trade(fixed); status != wantStatus || !reflect.DeepEqual(body, wantBody) {
+			t.Errorf("fixed pane %s with its table unavailable = %d %v; want %d %v", fixed, status, body, wantStatus, wantBody)
+		}
+	}
+}
+
+// pilotBinding is a registration of key for the pilot's session that grants what the pilot's
+// settings let its registrar grant: the pilot's person and its one project, by name.
+func pilotBinding(t *testing.T, key *ecdsa.PrivateKey, gen int64) oauthstore.ActorBinding {
+	t.Helper()
+	return oauthstore.ActorBinding{ActorUID: pilotUID, Session: pilotSession, Generation: gen, Thumbprint: thumbprint(t, key),
+		Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}
+}
+
 func registerPilot(t *testing.T, f *signInFixture, key *ecdsa.PrivateKey, gen int64) oauthstore.ActorBinding {
 	t.Helper()
-	b := oauthstore.ActorBinding{ActorUID: pilotUID, Session: pilotSession, Generation: gen, Thumbprint: thumbprint(t, key)}
-	b, err := f.provider.RegisterActorBinding(t.Context(), registrar, b)
+	b, err := f.provider.RegisterActorBinding(t.Context(), registrar, pilotBinding(t, key, gen))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestPilotRegistrationGrantsNoMoreThanItsRegistrarHolds(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	for _, row := range []struct {
+		name  string
+		grant func(*oauthstore.ActorBinding)
+		want  error
+	}{
+		{"another person", func(b *oauthstore.ActorBinding) { b.Person = otherPerson }, oauth.ErrActorGrantBeyondAuthority},
+		{"another project", func(b *oauthstore.ActorBinding) { b.Projects = []string{otherProject} }, oauth.ErrActorGrantBeyondAuthority},
+		{"a second project", func(b *oauthstore.ActorBinding) { b.Projects = []string{project, otherProject} }, oauth.ErrActorGrantBeyondAuthority},
+		{"every project its person sees", func(b *oauthstore.ActorBinding) { b.ProjectScope = oauthwire.ProjectScopePerson }, oauth.ErrActorGrantBeyondAuthority},
+		{"no grant", func(b *oauthstore.ActorBinding) { b.Person, b.ProjectScope, b.Projects = "", "", nil }, oauth.ErrActorBindingInvalid},
+	} {
+		b := pilotBinding(t, key, 1)
+		row.grant(&b)
+		if stored, err := f.provider.RegisterActorBinding(t.Context(), registrar, b); !errors.Is(err, row.want) {
+			t.Errorf("a registration granting %s = %+v, %v; want %v", row.name, stored, err, row.want)
+		}
+	}
+	if b, err := f.store.ActorBindingForSession(t.Context(), pilotSession); !errors.Is(err, oauthstore.ErrActorBindingUnavailable) {
+		t.Fatalf("the refused registrations left the binding %+v (%v); want none", b, err)
+	}
+	stored := registerPilot(t, f, key, 1)
+	if stored.Person != person || stored.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(stored.Projects, []string{project}) {
+		t.Fatalf("the registration within the registrar's authority stored %+v; want %s, %s and [%s]", stored, person, oauthwire.ProjectScopeNamed, project)
+	}
+}
+
+// TestPilotIssuesAndRenewsTheRowsGrantAfterItsSettingsChange serves the registered binding through a
+// broker whose settings no longer let the registrar grant the row's person or project, so a grant
+// derived from the settings and the row's grant differ, also where the request names projects.
+func TestPilotIssuesAndRenewsTheRowsGrantAfterItsSettingsChange(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	b := registerPilot(t, f, key, 1)
+	changed := f.reconfigured(t, func(pilot *exchange.ActorPilot, _ *oauth.ExchangeConfig) {
+		pilot.Person, pilot.Project = otherPerson, otherProject
+	})
+	token := f.machineToken(t, signInMachine, machineAudience, true)
+	issue := func(projects string) (int, map[string]any) {
+		t.Helper()
+		form := exchangeForm(token, oauthwire.SubjectTokenTypeGoogle, pilotSession)
+		if projects != "" {
+			form.Set(oauthwire.FormProjects, projects)
+		}
+		status, _, body := changed.post(t, "/token", form, key)
+		return status, body
+	}
+	status, body := issue("")
+	issued := accessTokenOf(t, status, body)
+	status, body = issue(project)
+	named := accessTokenOf(t, status, body)
+	status, _, body = changed.post(t, "/actor-bindings/"+b.ID+"/renew", nil, key)
+	renewed := accessTokenOf(t, status, body)
+	for _, minted := range []struct{ name, token string }{{"issued", issued}, {"issued for the row's project by name", named}, {"renewed", renewed}} {
+		answer := f.introspected(t, minted.token)
+		if !answer.Active || answer.Person != person || answer.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(answer.Projects, []string{project}) {
+			t.Errorf("the %s token grants %s, %s %v; want the row's %s, %s [%s]", minted.name,
+				answer.Person, answer.ProjectScope, answer.Projects, person, oauthwire.ProjectScopeNamed, project)
+		}
+	}
+	status, body = issue(otherProject)
+	expectTrade(t, "issuance naming the settings' project, which the row does not grant", status, body, http.StatusBadRequest, "invalid_request", "")
+}
+
+// TestPilotHoldAndProjectChecksReadTheRowsGrant serves the binding through a broker whose
+// settings grant another person, whom Dispatch does not hold, and another project, which that
+// person sees, so only checks of the row's person and project refuse.
+func TestPilotHoldAndProjectChecksReadTheRowsGrant(t *testing.T) {
+	t.Parallel()
+	d := newHoldDispatch(t, map[string]projectaccesstest.Row{
+		project:      {Visibility: "private", Listed: []string{person}},
+		otherProject: {Visibility: "private", Listed: []string{otherPerson}},
+	}, person, otherPerson)
+	f := pilotFixtureWith(t, d.configure, nil)
+	key := newKey(t)
+	b := registerPilot(t, f, key, 1)
+	form := exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
+	status, body := f.exchange(t, form, key)
+	accessTokenOf(t, status, body)
+	changed := f.reconfigured(t, func(pilot *exchange.ActorPilot, c *oauth.ExchangeConfig) {
+		pilot.Person, pilot.Project = otherPerson, otherProject
+		c.Projects, c.Hold = d.access, d.gate
+	})
+	trade := func(while string, wantStatus int, code string) {
+		t.Helper()
+		status, _, body := changed.post(t, "/token", form, key)
+		expectTrade(t, "issuance "+while, status, body, wantStatus, code, "")
+		status, _, body = changed.post(t, "/actor-bindings/"+b.ID+"/renew", nil, key)
+		expectTrade(t, "renewal "+while, status, body, wantStatus, code, "")
+	}
+	d.hold(person)
+	trade("while Dispatch holds the row's person", http.StatusBadRequest, oauthwire.MembershipHeld)
+	d.standIn.SetHeld(person, false)
+	d.pastCache()
+	trade("once Dispatch no longer holds the row's person", http.StatusOK, "")
+	d.standIn.SetRow(project, projectaccesstest.Row{Visibility: "private"})
+	d.pastCache()
+	trade("once the row's person no longer sees the row's project", http.StatusBadRequest, "invalid_request")
+	named := exchangeForm(form.Get("subject_token"), oauthwire.SubjectTokenTypeGoogle, pilotSession)
+	named.Set(oauthwire.FormProjects, project)
+	status, _, body = changed.post(t, "/token", named, key)
+	expectTrade(t, "issuance naming the row's project once its person no longer sees it", status, body, http.StatusBadRequest, "invalid_request", "")
+}
+
+const otherRegistrar = "system:serviceaccount:legion-system:another-registrar"
+
+func TestPilotSettingsNamingAnotherActorRegistrarOwnerOrSessionStopItsBinding(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	b := registerPilot(t, f, key, 1)
+	token := f.machineToken(t, signInMachine, machineAudience, true)
+	status, body := f.exchange(t, exchangeForm(token, oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
+	accessTokenOf(t, status, body)
+	for _, settings := range []struct {
+		name   string
+		change func(*exchange.ActorPilot)
+		issues bool
+	}{
+		{"the actor, registrar, owner and session of the binding", func(*exchange.ActorPilot) {}, true},
+		{"another actor UID", func(pilot *exchange.ActorPilot) { pilot.ActorUID = "another-actor-uid" }, false},
+		{"another registrar", func(pilot *exchange.ActorPilot) { pilot.Registrar = otherRegistrar }, false},
+		{"another owner", func(pilot *exchange.ActorPilot) { pilot.Owner = "another-owner" }, false},
+		{"another session", func(pilot *exchange.ActorPilot) { pilot.Session = "another-pilot-session" }, false},
+	} {
+		session := pilotSession
+		changed := f.reconfigured(t, func(pilot *exchange.ActorPilot, _ *oauth.ExchangeConfig) {
+			settings.change(pilot)
+			session = pilot.Session
+		})
+		for _, call := range []struct {
+			name, path string
+			form       url.Values
+		}{
+			{"issuance", "/token", exchangeForm(token, oauthwire.SubjectTokenTypeGoogle, session)},
+			{"renewal", "/actor-bindings/" + b.ID + "/renew", nil},
+		} {
+			status, _, body := changed.post(t, call.path, call.form, key)
+			what := call.name + " under settings naming " + settings.name
+			if settings.issues {
+				expectTrade(t, what, status, body, http.StatusOK, "", "")
+			} else {
+				expectTrade(t, what, status, body, http.StatusBadRequest, "invalid_grant", "")
+			}
+		}
+	}
 }
 
 func TestPilotExchangeRequiresRegisteredKey(t *testing.T) {
@@ -170,9 +380,9 @@ func TestPilotExchangeRequiresRegisteredKey(t *testing.T) {
 	}
 }
 
-// TestPilotRegistrationTakesTheSessionName gives another account a live claim on the pilot's name
-// before the registration, as the session's home before its move holds one. It then ages every
-// finite claim on the name, so a hold that ends with that claim lets another account in.
+// TestPilotRegistrationTakesTheSessionName begins with a live claim from the pilot's old home.
+// After registration the old holder and another account cannot trade, even after finite claims
+// lapse. The pilot can still exchange with the registered key.
 func TestPilotRegistrationTakesTheSessionName(t *testing.T) {
 	t.Parallel()
 	f := pilotFixtureWith(t, func(*oauth.Config) {}, []kubernetes.AccountEntry{
@@ -186,14 +396,8 @@ func TestPilotRegistrationTakesTheSessionName(t *testing.T) {
 	f.registers(t, account, "prior-pod", pilotSession)
 	f.registers(t, otherAccount, "other-pod", pilotSession)
 	pilotKey := newKey(t)
-	registerPilot(t, f, pilotKey, 1)
-	var holder string
-	var forever bool
-	if err := f.pool.QueryRow(ctx, `select principal, expires_at = 'infinity'::timestamptz from oauth_session_bindings where session = $1`,
-		pilotSession).Scan(&holder, &forever); err != nil || holder != google.Principal(signInMachine) || !forever {
-		t.Errorf("after the pilot's registration its session name is held by %q with no expiry: %t (%v); want %s with no expiry",
-			holder, forever, err, google.Principal(signInMachine))
-	}
+	binding := registerPilot(t, f, pilotKey, 1)
+	pilotHasFixedHold(t, f, "after registration")
 	refused := func(trade string, form url.Values) {
 		t.Helper()
 		if status, body := f.exchange(t, form, newKey(t)); status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
@@ -208,76 +412,80 @@ func TestPilotRegistrationTakesTheSessionName(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("another account's trade once every finite claim on the name lapsed", other)
+	aged, err := f.pool.Exec(ctx, `update oauth_session_bindings set expires_at = now() - interval '1 second' where session = $1`, pilotSession)
+	if err != nil || aged.RowsAffected() != 1 {
+		t.Fatalf("lapse the hold before the retry: %d rows, %v; want 1", aged.RowsAffected(), err)
+	}
+	if retried := registerPilot(t, f, pilotKey, 1); retried.ID != binding.ID {
+		t.Errorf("an exact retry returned binding %s; want %s", retried.ID, binding.ID)
+	}
+	pilotHasFixedHold(t, f, "after an exact retry")
 	status, body := f.exchange(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), pilotKey)
 	accessTokenOf(t, status, body)
 	if body["owner"] != pilotOwner || body["binding_generation"] != float64(1) {
 		t.Errorf("the pilot's bound exchange returned owner=%v and binding_generation=%v, want %s and 1", body["owner"], body["binding_generation"], pilotOwner)
 	}
-	if holder, err := f.store.SessionHolder(ctx, pilotSession); err != nil || holder != google.Principal(signInMachine) {
-		t.Errorf("after the pilot's bound exchange its session name is held by %q (%v), want %s", holder, err, google.Principal(signInMachine))
+	pilotHasFixedHold(t, f, "after the pilot's exchange")
+}
+
+func pilotHasFixedHold(t *testing.T, f *signInFixture, when string) {
+	t.Helper()
+	var holder string
+	var forever bool
+	if err := f.pool.QueryRow(t.Context(), `select principal, expires_at = 'infinity'::timestamptz from oauth_session_bindings where session = $1`,
+		pilotSession).Scan(&holder, &forever); err != nil || holder != google.Principal(signInMachine) || !forever {
+		t.Errorf("%s: session holder = %q, no expiry = %t (%v); want %s with no expiry", when, holder, forever, err, google.Principal(signInMachine))
 	}
 }
 
-// TestTheSweepKeepsAHoldRegisteredWhileItWaits starts the sweep while the registration that
-// replaces a lapsed claim holds its row lock, so the sweep selected the row as lapsed and deletes
-// it only after the hold commits.
+// TestTheSweepKeepsAHoldRegisteredWhileItWaits waits until the sweep tries to delete a claim
+// while the transaction that makes it permanent still holds its lock.
 func TestTheSweepKeepsAHoldRegisteredWhileItWaits(t *testing.T) {
 	t.Parallel()
 	f := pilotFixtureWith(t, func(*oauth.Config) {}, []kubernetes.AccountEntry{{Account: otherAccount, Project: project, Person: person}})
 	ctx := t.Context()
-	if _, err := f.store.BindSession(ctx, pilotSession, kubernetes.Principal(otherAccount), false, time.Now().Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
 	f.registers(t, otherAccount, "other-pod", pilotSession)
-	if _, err := f.pool.Exec(ctx, `update oauth_session_bindings set expires_at = now() - interval '1 second' where session = $1`, pilotSession); err != nil {
-		t.Fatal(err)
+	// Finish the provider's one-time reservation pass before the race, so no subsequent
+	// exchange can restore the hold the sweep is supposed to leave in place.
+	key := newKey(t)
+	status, body := f.exchange(t, exchangeForm("unregistered", oauthwire.SubjectTokenTypePaneSession, "unregistered-pane"), key)
+	expectTrade(t, "unregistered pane", status, body, http.StatusBadRequest, "invalid_grant", "")
+	aged, err := f.pool.Exec(ctx, `update oauth_session_bindings set principal = $1, expires_at = now() - interval '1 second' where session = $2`,
+		kubernetes.Principal(otherAccount), pilotSession)
+	if err != nil || aged.RowsAffected() != 1 {
+		t.Fatalf("replace the pilot hold with a lapsed claim: %d rows, %v; want 1", aged.RowsAffected(), err)
 	}
-	tx, err := f.store.BeginTX(ctx)
+	tx, err := f.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = f.store.Rollback(tx) }()
-	if _, err := f.provider.RegisterActorBinding(tx, registrar, oauthstore.ActorBinding{
-		ActorUID: pilotUID, Session: pilotSession, Generation: 1, Thumbprint: thumbprint(t, newKey(t))}); err != nil {
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := f.provider.RegisterActorBinding(oauthstore.WithTx(ctx, tx), registrar, pilotBinding(t, key, 1)); err != nil {
 		t.Fatal(err)
 	}
 	swept := make(chan error, 1)
 	go func() { swept <- f.store.Sweep(ctx) }()
-	waitForLockOn(t, f, "delete from oauth_session_bindings%")
-	if err := f.store.Commit(tx); err != nil {
+	testwait.UntilBeforeAnswer(t, "the sweep waits on the registration's lock", "the sweep", swept, func() ([]int32, bool) {
+		waiting := storetest.LockWaitersBehind(t, f.pool, tx.Conn().PgConn().PID())
+		return waiting, len(waiting) > 0
+	})
+	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-swept; err != nil {
 		t.Fatal(err)
 	}
-	var holder string
-	var forever bool
-	if err := f.pool.QueryRow(ctx, `select principal, expires_at = 'infinity'::timestamptz from oauth_session_bindings where session = $1`,
-		pilotSession).Scan(&holder, &forever); err != nil || holder != google.Principal(signInMachine) || !forever {
-		t.Errorf("after the sweep the session name is held by %q with no expiry: %t (%v); want %s with no expiry",
-			holder, forever, err, google.Principal(signInMachine))
-	}
+	pilotHasFixedHold(t, f, "after the sweep")
 	form := exchangeForm(f.podTokenOf(t, otherAccount, "other-pod"), oauthwire.SubjectTokenTypeKubernetes, pilotSession)
 	if status, body := f.exchange(t, form, newKey(t)); status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
 		t.Errorf("another account's trade after the sweep = %d %v; want 400 invalid_grant and no access token", status, body)
 	}
 }
 
-func waitForLockOn(t *testing.T, f *signInFixture, query string) {
-	t.Helper()
-	for waiting := 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
-		if err := f.pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database()
-			and wait_event_type = 'Lock' and query like $1`, query).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// TestTheRegistrationWarnsOfTheHolderAConcurrentTradeRevived holds the lapsed claim's row lock in
-// an ordinary trade's transaction while the registration starts, and revives the claim before it
-// commits, so a registration that read the holder without that lock takes the name unreported.
+// TestTheRegistrationWarnsOfTheHolderAConcurrentTradeRevived checks the warning when a claim
+// goes from lapsed to live while registration waits for its lock.
 //
-//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+//nolint:paralleltest // It captures the process's default logger.
 func TestTheRegistrationWarnsOfTheHolderAConcurrentTradeRevived(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
@@ -298,13 +506,16 @@ func TestTheRegistrationWarnsOfTheHolderAConcurrentTradeRevived(t *testing.T) {
 	if _, err := trade.Exec(ctx, `select 1 from oauth_session_bindings where session = $1 for update`, pilotSession); err != nil {
 		t.Fatal(err)
 	}
+	binding := pilotBinding(t, newKey(t), 1)
 	registered := make(chan error, 1)
 	go func() {
-		_, err := f.provider.RegisterActorBinding(ctx, registrar, oauthstore.ActorBinding{
-			ActorUID: pilotUID, Session: pilotSession, Generation: 1, Thumbprint: thumbprint(t, newKey(t))})
+		_, err := f.provider.RegisterActorBinding(ctx, registrar, binding)
 		registered <- err
 	}()
-	waitForLockOn(t, f, "%oauth_session_bindings%")
+	testwait.UntilBeforeAnswer(t, "registration waits on the claim's lock", "registration", registered, func() ([]int32, bool) {
+		waiting := storetest.LockWaitersBehind(t, f.pool, trade.Conn().PgConn().PID())
+		return waiting, len(waiting) > 0
+	})
 	if _, err := trade.Exec(ctx, `update oauth_session_bindings set expires_at = now() + interval '1 hour' where session = $1`, pilotSession); err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +548,7 @@ func TestPilotEndBeforeRegistrationCannotBeUndone(t *testing.T) {
 	t.Parallel()
 	f := pilotFixture(t)
 	key := newKey(t)
-	binding := oauthstore.ActorBinding{Session: pilotSession, ActorUID: pilotUID, Generation: 1, Thumbprint: thumbprint(t, key)}
+	binding := pilotBinding(t, key, 1)
 	if err := f.provider.EndActorBinding(t.Context(), registrar, binding); err != nil {
 		t.Fatalf("end before registration: %v", err)
 	}
@@ -407,10 +618,86 @@ func TestPilotRenewsThreeTimesWithOnlyTheBoundKey(t *testing.T) {
 	}
 	status, body = f.exchange(t, form, key)
 	token := check(status, body, 2)
+	if status, _, body := f.post(t, path, nil, key); status != http.StatusBadRequest {
+		t.Fatalf("renewal at the ended generation 1's URL while generation 2 is live = %d %v, want 400", status, body)
+	}
 	if err := f.provider.EndActorBinding(t.Context(), registrar, b); err != nil {
 		t.Fatal(err)
 	}
 	if answer := f.introspected(t, token); !answer.Active || answer.BindingGeneration != 2 {
 		t.Fatalf("ending generation 1 touched the newer token: %+v", answer)
 	}
+}
+
+// TestPilotRenewalWaitingOnAnEndIsRefused and TestPilotIssuanceWaitingOnAnEndIsRefused hold the
+// binding's row in an end that has not committed, so the first, unlocked read still finds the
+// binding live and only the mint's locking read sees the end.
+func TestPilotRenewalWaitingOnAnEndIsRefused(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	b := registerPilot(t, f, key, 1)
+	status, body := f.exchange(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
+	accessTokenOf(t, status, body)
+	status, body = waitingOnAnEnd(t, f, b, "/actor-bindings/"+b.ID+"/renew", nil, key)
+	expectTrade(t, "the renewal that waited on an end", status, body, http.StatusBadRequest, "invalid_grant", "")
+}
+
+func TestPilotIssuanceWaitingOnAnEndIsRefused(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	b := registerPilot(t, f, key, 1)
+	form := exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
+	status, body := waitingOnAnEnd(t, f, b, "/token", form, key)
+	expectTrade(t, "the issuance that waited on an end", status, body, http.StatusBadRequest, "invalid_grant", "")
+}
+
+// waitingOnAnEnd posts form to path while an end of b that has not committed holds b's row, waits
+// until the request waits on that lock, commits the end, and answers the request's reply.
+func waitingOnAnEnd(t *testing.T, f *signInFixture, b oauthstore.ActorBinding, path string, form url.Values, key *ecdsa.PrivateKey) (int, map[string]any) {
+	t.Helper()
+	end, err := f.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = end.Rollback(t.Context()) }()
+	if _, err := end.Exec(t.Context(), `update oauth_actor_bindings set ended_at = now() where id = $1`, b.ID); err != nil {
+		t.Fatalf("the end's write: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, f.url+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("DPoP", dpopProof(t, key, f.url+path))
+	type answer struct {
+		status int
+		body   map[string]any
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			answered <- answer{err: err}
+			return
+		}
+		defer resp.Body.Close()
+		var body map[string]any
+		err = json.NewDecoder(resp.Body).Decode(&body)
+		answered <- answer{resp.StatusCode, body, err}
+	}()
+	testwait.UntilBeforeAnswer(t, "the request waits on the end's lock", "the request to "+path, answered, func() ([]int32, bool) {
+		waiting := storetest.LockWaitersBehind(t, f.pool, end.Conn().PgConn().PID())
+		return waiting, len(waiting) > 0
+	})
+	if err := end.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the end: %v", err)
+	}
+	got := <-answered
+	if got.err != nil {
+		t.Fatalf("the request to %s: %v", path, got.err)
+	}
+	return got.status, got.body
 }

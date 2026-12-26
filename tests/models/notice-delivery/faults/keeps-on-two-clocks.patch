@@ -1,0 +1,16 @@
+diff --git a/tests/models/notice-delivery/notice_delivery.qnt b/tests/models/notice-delivery/notice_delivery.qnt
+--- a/tests/models/notice-delivery/notice_delivery.qnt
++++ b/tests/models/notice-delivery/notice_delivery.qnt
+@@ -170,11 +170,7 @@
+   /// and at its one bound otherwise: its first publish at the target plus the keep plus Envoy's lag.
+   def mustMove: bool = and {
+     notice.phase == WAITING,
+-    not(notice.outstanding),
+-    or {
+-      not(takes(viewOf(notice.target))),
+-      now >= notice.sent + FALLBACK,
+-    },
++    not(takes(viewOf(notice.target))) or now >= notice.sent + KEEP,
+   }
+ 
+   /// The keep a publish asks Envoy for: the time left to its first publish's keep end at the target.

@@ -598,9 +598,6 @@ func TestLookupRejectsNonUUIDWithoutError(t *testing.T) {
 	}
 }
 
-// TestLookupNamesThePersonAnEnrollmentActsFor: Lookup's row names the person a person's session
-// acts for, live and after its revocation, and names nobody for a service's pod; an id no row has
-// is no enrollment, never a person.
 func TestLookupNamesThePersonAnEnrollmentActsFor(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()

@@ -38,6 +38,10 @@ func pressedAs(t *testing.T, handler http.Handler, method, target string, body a
 	return response
 }
 
+// on every write method. The person who pressed it runs it, however their login is cased; the
+// shared token naming a login, which is no person's own token, is refused the same way; a caller
+// that resolves to nobody gets the 401 the keyed layer writes for its keyed write; a write without
+// the header, and every read, is not checked.
 func TestAWriteRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

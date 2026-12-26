@@ -9,26 +9,20 @@ import {
   withOpenedAsk,
 } from "@legion/dispatch-e2e/api";
 import { bearerCredential } from "@legion/envoy-client/bearer";
+import { until } from "@legion/test-fixtures/wait";
 import { ProductionDispatch, REQUEST_TIMEOUT_MS } from "./production-dispatch";
 
 export const PERSON = "alice";
 export const APPROVE = "Approve";
 export const IMPLEMENTER = { kind: "session", id: "01a25ca6-71d2-7c7b-954e-75a751f44b08" } as const;
 
-const SPEC_SETTLE_WAIT_MS = 30_000;
-const SPEC_SETTLE_POLL_MS = 250;
-
 type SeedSession = { kind: "session"; id: string };
 
 export async function approveSpec(artifact: string, actor: SeedSession): Promise<number> {
-  const deadline = Date.now() + SPEC_SETTLE_WAIT_MS;
-  while (((await getArtifact(artifact, { as: "agent" })).versions ?? []).length === 0) {
-    if (Date.now() > deadline)
-      throw new Error(
-        `the spec ${artifact} has no settled version after ${SPEC_SETTLE_WAIT_MS} ms, so nobody can approve it`
-      );
-    await Bun.sleep(SPEC_SETTLE_POLL_MS);
-  }
+  await until(
+    `a settled version of the spec ${artifact}, which an approval request needs`,
+    async () => ((await getArtifact(artifact, { as: "agent" })).versions ?? []).length > 0
+  );
   const requested = withOpenedAsk(await requestApproval(artifact, {}, { as: "agent", actor }));
   await answerAsk(
     requested.ask.id,

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const benchCommitEnv = "DISPATCH_BENCH_COMMIT"
@@ -153,7 +154,7 @@ func TestStatementTimings(t *testing.T) {
 	applyHeadMigrations(t, ctx, database)
 	fillIssueSessionsTimed(t, ctx, database)
 	started := time.Now()
-	if _, err := database.Pool.Exec(ctx, `analyze events, issue_sessions`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events, issue_sessions`); err != nil {
 		t.Fatalf("analyze events, issue_sessions: %v", err)
 	}
 	t.Logf("analyze events, issue_sessions: %v wall", time.Since(started).Round(time.Millisecond))
@@ -814,29 +815,6 @@ func logInsertCost(t *testing.T, r insertCostResult, commit string) {
 	for _, s := range r.trigger {
 		t.Logf("  a statement naming issue_sessions, pg_stat_statements (toplevel %t): %d calls, %.3f rows a call, %.2f shared buffers a call (%d hit, %d read), %d dirtied, %.4f ms mean:\n    %s",
 			s.toplevel, s.calls, s.rowsPerCall(), s.buffersPerCall(), s.hit, s.read, s.dirtied, s.meanExecutionMillisecond, normalizedSQL(s.query))
-	}
-}
-
-func TestInsertCostQuantiles(t *testing.T) {
-	t.Parallel()
-	times := make([]time.Duration, 0, 200)
-	for i := 200; i >= 1; i-- {
-		times = append(times, time.Duration(i)*time.Millisecond)
-	}
-	if got, want := medianTime(times), 100500*time.Microsecond; got != want {
-		t.Errorf("the median of 1..200 ms is %v, want %v", got, want)
-	}
-	if got, want := percentileTime(times, 95), 190*time.Millisecond; got != want {
-		t.Errorf("the 95th percentile of 1..200 ms is %v, want %v", got, want)
-	}
-	if got, want := medianTime(times[:3]), 199*time.Millisecond; got != want {
-		t.Errorf("the median of 200, 199, 198 ms is %v, want %v", got, want)
-	}
-	if got, want := percentileTime(times[:1], 95), 200*time.Millisecond; got != want {
-		t.Errorf("the 95th percentile of one reading is %v, want that reading, %v", got, want)
-	}
-	if times[0] != 200*time.Millisecond {
-		t.Errorf("the quantiles sorted their caller's list: it starts with %v", times[0])
 	}
 }
 

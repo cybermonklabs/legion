@@ -24,7 +24,9 @@ export interface AskCardMenu {
   readonly asksBack: boolean;
   readonly define: () => (() => void) | undefined;
   readonly handOn: AskHandOnWrite;
+  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly overlays: ReactNode;
+  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly splitButton: (state: { onRefusedPress?: () => void; reasonId?: string }) => ReactNode;
 }
 
@@ -156,7 +158,12 @@ export function useAskCardMenu({
           define,
           handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,
           hasSelection: () => wordsInCard() !== null,
-          rewrite: isApproval || !isOpen ? undefined : rewriting.start,
+          rewrite:
+            isApproval || !isOpen ? undefined : () => rewriting.start(document.activeElement),
+          rewriteWithInstructions:
+            isApproval || !isOpen
+              ? undefined
+              : () => rewriting.startWithInstructions(document.activeElement),
           send: () => {
             if (!uploading) formRef.current?.requestSubmit();
           },
@@ -175,6 +182,13 @@ export function useAskCardMenu({
                   label: ASK_MENU_WORDS.rewrite,
                   refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
                   run: rewriting.start,
+                },
+                {
+                  hotkey: "R",
+                  id: "rewrite-with-instructions",
+                  label: ASK_MENU_WORDS.rewrite_with_instructions,
+                  refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
+                  run: rewriting.startWithInstructions,
                 },
               ]),
           ...(asksBack

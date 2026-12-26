@@ -6,13 +6,11 @@ import (
 )
 
 const (
-	// CIOKJob is the roll-up job in a split CI workflow, not a result for any individual check.
 	CIOKJob = "ci-ok"
 	// CIJob is the merge verdict in the one-job CI workflow.
 	CIJob = "ci"
 )
 
-// CIVerdictJob chooses the whole-run verdict. onlyCI means the job list consists of ci alone.
 func CIVerdictJob(hasCIOK, onlyCI bool) string {
 	switch {
 	case hasCIOK:
@@ -24,10 +22,6 @@ func CIVerdictJob(hasCIOK, onlyCI bool) string {
 	}
 }
 
-// NamesCIOK reports whether name, a check run's name or a `ci_check` trimmed as the rules read it,
-// names the ci-ok job's check run: `ci-ok`, or `ci-ok (<why>)`, the name the job posts a verdict
-// under where its run tested nothing or is a dispatch, such as `ci-ok (dispatch)`. ci-ok proves no
-// one check: it judges every job of its run, and its run can test nothing at all.
 func NamesCIOK(name string) bool {
 	return name == CIOKJob || strings.HasPrefix(name, CIOKJob+" (")
 }
@@ -52,9 +46,6 @@ func NamesCIOK(name string) bool {
 // instant still decide it.
 var CIOKEvidenceEnd = time.Date(2026, time.December, 19, 2, 0, 0, 0, time.UTC)
 
-// CIOKRunProves reports whether a run of ci-ok's that started at started (zero where the read holds
-// no start) can prove a check: one that started before CIOKEvidenceEnd. A run with no start never
-// does, since nothing shows it started before the end.
 func CIOKRunProves(started time.Time) bool {
 	return !started.IsZero() && started.Before(CIOKEvidenceEnd)
 }

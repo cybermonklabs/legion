@@ -17,9 +17,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -84,11 +84,6 @@ func awaitReconnect(t *testing.T, reconnected <-chan struct{}, within time.Durat
 	}
 }
 
-// A service's keeper reads the expiry of the token its connection presented and, ServiceRenewBefore
-// ahead of it, dials a throwaway connection with the later token its file holds by then, and once
-// that is admitted reconnects once with it: the auth service is presented the later token twice,
-// by the probe and by the reconnect, the connection is cut once, after the probe was admitted, and
-// it stays up.
 func TestServiceKeeperReconnectsBeforeExpiry(t *testing.T) {
 	seen := &presented{}
 	rig := newRig(t, nil, seen.serviceToken)
@@ -134,12 +129,6 @@ func TestServiceKeeperReconnectsBeforeExpiry(t *testing.T) {
 	require.Equal(t, 1, seen.count(first))
 }
 
-// While the auth service is down at a service's renewal point, its keeper leaves the connection
-// as it is: a reconnect then is refused until the service answers again, and the user the
-// connection holds still has ServiceRenewBefore to live. It dials a throwaway connection, named for
-// the service's with " probe", with the later token until one is admitted, and only then cuts
-// over, once. The control is the keeper that reconnected unconditionally, which cut the connection
-// at the renewal point with nothing up to admit it again.
 func TestServiceKeeperHoldsTheConnectionWhileTheAuthServiceIsDown(t *testing.T) {
 	seen := &presented{}
 	rig := newRig(t, nil, seen.serviceToken)
@@ -184,16 +173,6 @@ func TestServiceKeeperHoldsTheConnectionWhileTheAuthServiceIsDown(t *testing.T) 
 	require.Equal(t, 1, seen.count(first))
 }
 
-// The operator's connection renews as the operator. Its keeper's probe presents ServiceUser and
-// the later token, as every CONNECT of Service's credential does, and is admitted as
-// operator/<account>; the reconnect the keeper then forces is a new client of the hub's, decided
-// as the operator again, with natsgrant.Operator(OperatorPhaseHeld) while the hold row reads held,
-// so JetStream answers it a stream list, which no other phase's grant publishes.
-//
-// It fails naming the probe when the probe presents another CONNECT user: the auth service
-// refuses that probe, so the keeper never moves the connection to the later token before the
-// first lapses. It fails at the reconnect when that is decided as someone other than the
-// operator, or under another phase's grant.
 func TestTheOperatorsRenewalIsDecidedAsTheOperator(t *testing.T) {
 	seen := &presented{}
 	rig := newOperatorRig(t, seen.serviceToken)
@@ -241,10 +220,6 @@ func userInfo(t *testing.T, option nats.Option) (string, string) {
 	return opts.UserInfo()
 }
 
-// The step-down credential sends the CONNECT user stepdown (StepDownUser), the one user the auth
-// service answers an account's stepdown entry for, and as the password the token its reader holds
-// at each CONNECT, retrying a refusal as Service does. The control is Service on the same reader,
-// which sends the user service and the same token.
 func TestTheStepDownCredentialSendsUserStepDownAndTheReadersToken(t *testing.T) {
 	require.Equal(t, "stepdown", natscred.StepDownUser)
 	require.Equal(t, "service", natscred.ServiceUser)
@@ -271,16 +246,6 @@ func TestTheStepDownCredentialSendsUserStepDownAndTheReadersToken(t *testing.T) 
 	})
 }
 
-// The step-down credential's Keeper probes and renews as the step-down user. The hub's auth
-// service lists the account in a stepdown entry alone, which the user service does not reach, so
-// the connection is admitted as stepdown/<account>; ServiceRenewBefore ahead of its token's expiry
-// the keeper's probe, presenting user stepdown and the later token its file holds by then, is
-// admitted as stepdown/<account>, and the keeper reconnects once with that token, decided as
-// stepdown/<account> again. No connection is refused service_not_listed.
-//
-// A probe presenting user service, whatever the credential's user, is refused service_not_listed,
-// so the keeper never moves the connection to the later token before the first lapses: the test
-// fails naming the probe and the user it was closed as.
 func TestTheStepDownKeeperProbesAndRenewsAsTheStepDownUser(t *testing.T) {
 	seen := &presented{}
 	rig := startRig(t, "stepdown/-/*="+stepdownAccount, natscallout.Deps{ServiceToken: seen.serviceToken})
@@ -401,9 +366,6 @@ func closedNames(t *testing.T, server *testnats.Server) []string {
 	return names
 }
 
-// A service whose token the auth service refuses keeps trying, and is admitted once the service
-// answers: here the first two decisions refuse it. The control is the same client without
-// IgnoreAuthErrorAbort, which nats.go closes after the same refusal twice.
 func TestServiceCredentialRetriesAfterRefusals(t *testing.T) {
 	var asked atomic.Int64
 	refuseTwice := func(_ context.Context, raw string) (identity.Caller, error) {
@@ -442,7 +404,6 @@ func TestServiceCredentialRetriesAfterRefusals(t *testing.T) {
 	})
 }
 
-// Identity names the account a platform token is for, unverified: a Kubernetes token's subject.
 func TestIdentityNamesTheTokensAccount(t *testing.T) {
 	account, err := natscred.Identity(platformToken(daemonAccount, time.Now().Add(time.Hour)))
 	require.NoError(t, err)

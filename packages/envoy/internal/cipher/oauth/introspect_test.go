@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// TestIntrospectionAnswerMapsEveryMalformedClaim verifies that introspectionAnswer maps every
-// *oauthwire.ClaimsError — not only projects — to ErrStoredClaimMalformed with malformedClaimOwner.
 func TestIntrospectionAnswerMapsEveryMalformedClaim(t *testing.T) {
 	t.Parallel()
 	const sessionName = "malformed-claim-session"
@@ -104,20 +102,6 @@ func TestIntrospectionAnswerMapsEveryMalformedClaim(t *testing.T) {
 	}
 }
 
-// TestABindingClaimThatDoesNotReadIsNotLiveToAListedCaller: a token whose introspectors claim
-// is no string or a JSON null, rows no broker wrote, is not live to a listed caller and names
-// nothing of itself to it, as a token bound to other callers is, and the refusal says why the
-// claim did not read, naming that claim alone and quoting no stored value; the NATS auth service's
-// reader, which a binding holds as it holds a listed caller, is refused it the same way. A token
-// bound to the reader is live to it, and one bound to another is not.
-//
-// Control: drop the unread-binding term of introspectionAnswer's check; both rows answer
-// ErrStoredClaimMalformed, whose text names the session, to the listed caller and to the NATS
-// auth service's reader. Hold the NATS reader to no binding; its rows answer
-// ErrStoredClaimMalformed. Read a JSON null introspectors claim as not held in
-// oauthwire.ReadClaims; the null row answers the token live.
-// Log the whole claims error as the refusal's cause; the row beside a malformed
-// credential_created_at quotes that claim's stored value.
 func TestABindingClaimThatDoesNotReadIsNotLiveToAListedCaller(t *testing.T) {
 	t.Parallel()
 	reader := identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-dispatch"}

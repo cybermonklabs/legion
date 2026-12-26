@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -15,13 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -38,9 +33,7 @@ type acceptanceRig struct {
 
 type ownerAt struct {
 	state            supervise.ClaimState
-	by               supervise.SuspendSource
 	stepped, started time.Time
-	planRows         bool
 }
 
 func newOwnerRig(t *testing.T, at ownerAt) *acceptanceRig {
@@ -49,37 +42,12 @@ func newOwnerRig(t *testing.T, at ownerAt) *acceptanceRig {
 	base := newOwnerBase(t)
 	r := &acceptanceRig{ownerBase: base, issue: issue,
 		token: mustClaimToken(t, issue.Key, claim.RoleArchitect), task: "default"}
-	if at.planRows {
-		r.task = "a"
-		r.seedPlan()
-	}
 	putOutboxIssue(t, r.pool, r.records, issue)
 	r.st = outboxTreeStore(t, r.pool, issue.Key)
-	putOwnerClaim(t, r.st, r.token, issue.Tree, issue.Key, at.state, at.by, "ses-owner")
+	putOwnerClaim(t, r.st, r.token, issue.Tree, issue.Key, at.state, "ses-owner")
 	r.exec(`update claims set step_at = $1 where token = $2`, at.stepped, string(r.token))
 	seedAcceptanceRun(t, r.pool, issue.Key, r.task, 1, r.token, record.RunOpen, at.started)
 	return r
-}
-
-func (r *acceptanceRig) seedPlan() {
-	r.t.Helper()
-	v := record.PlanVersion{Issue: r.issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-		GivenBy: r.token, GivenAt: time.Now().UTC()}
-	task := record.PlanTask{Issue: r.issue.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
-	roles := planwords.BuiltinRoles()
-	var steps []record.PlanStep
-	for i, role := range []string{"planner", "implementer", "tester", "reviewer", "acceptance"} {
-		key := ""
-		if role == "acceptance" {
-			key = "owner"
-		}
-		steps = append(steps, record.PlanStep{Issue: r.issue.Key, Generation: 1, Task: "a", Position: i + 1, Role: role, AgentKey: key, Type: roles[role].Type})
-	}
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
-	}); err != nil {
-		r.t.Fatalf("seed the plan rows: %v", err)
-	}
 }
 
 func (r *acceptanceRig) exec(sql string, args ...any) {
@@ -96,7 +64,7 @@ func ownerEngine(t *testing.T, st *store.Store, records record.Store, at time.Ti
 		t.Fatalf("read the pod tables: %v", err)
 	}
 	return workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Pods: tables, Clock: func() time.Time { return at }, WorkerSilence: ownerBound}, quietLogger(), workflowtest.Core)
+		Pods: tables, Clock: func() time.Time { return at }}, quietLogger(), workflowtest.Core)
 }
 
 func ownerRoot(at phase.Phase, status string) record.Issue {
@@ -145,11 +113,10 @@ func ownerBaseBeforeRuns(t *testing.T, issues ...record.Issue) (ownerBase, *stor
 	return b, st
 }
 
-func putOwnerClaim(t *testing.T, st *store.Store, token claim.Token, tree, issue string, state supervise.ClaimState,
-	by supervise.SuspendSource, session string) {
+func putOwnerClaim(t *testing.T, st *store.Store, token claim.Token, tree, issue string, state supervise.ClaimState, session string) {
 	t.Helper()
-	if err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue,
-		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: state, SuspendedBy: by,
+	if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue,
+		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: state,
 		Session: session, SessionFile: "/tmp/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
 		t.Fatalf("seed the claim of %s's own architect: %v", issue, err)
 	}
@@ -216,259 +183,14 @@ func architectStarts(t *testing.T, pool *store.Pool, key string) int {
 	return starts
 }
 
-func (r *acceptanceRig) release() { r.releaseWith(time.Hour) }
-
-func (r *acceptanceRig) releaseWith(backstop time.Duration) {
+func (r *acceptanceRig) told() int {
 	r.t.Helper()
-	runner := &outbox{pool: r.pool, records: r.records, project: "legion", dispatchProject: "LEGION", trees: r.st,
-		log: quietLogger(), backstop: backstop, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	if err := runner.armBackstops(r.ctx, r.issue); err != nil {
-		r.t.Fatalf("arm the release's backstops: %v", err)
+	var told int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'owner-step'`,
+		r.issue.Key).Scan(&told); err != nil {
+		r.t.Fatalf("count the owner-steps: %v", err)
 	}
-}
-
-func (r *acceptanceRig) backstops() map[int64]time.Time {
-	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select id, due_at from pod_wake_backstops where issue = $1 and role = 'architect' and not fired`, r.issue.Key)
-	if err != nil {
-		r.t.Fatalf("read the owner's backstops: %v", err)
-	}
-	defer rows.Close()
-	open := map[int64]time.Time{}
-	for rows.Next() {
-		var id int64
-		var due time.Time
-		if err := rows.Scan(&id, &due); err != nil {
-			r.t.Fatalf("read the owner's backstops: %v", err)
-		}
-		open[id] = due.UTC()
-	}
-	return open
-}
-
-func (r *acceptanceRig) fire(at time.Time) time.Time {
-	r.t.Helper()
-	open := r.backstops()
-	if len(open) != 1 {
-		r.t.Fatalf("the owner has the open backstops %v, want one to fire", open)
-	}
-	for id, due := range open {
-		if _, err := intake.ApplyFact(r.ctx, r.pool, "wake", fmt.Sprintf("pod-backstop:%d", id),
-			intake.PodBackstopDue{ID: id, Issue: r.issue.Key, Claim: mustClaimToken(r.t, r.issue.Key, claim.RoleArchitect), Role: claim.RoleArchitect},
-			ownerEngine(r.t, r.st, r.records, at)); err != nil {
-			r.t.Fatalf("fire the owner's backstop: %v", err)
-		}
-		return due
-	}
-	return time.Time{}
-}
-
-func (r *acceptanceRig) told() (told, wakes int) {
-	r.t.Helper()
-	if err := r.pool.QueryRow(r.ctx, `select
-		(select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'owner-step'),
-		(select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-			and payload->>'role' = 'architect' and payload->>'wakeKind' = 'backstop')`, r.issue.Key).Scan(&told, &wakes); err != nil {
-		r.t.Fatalf("count the owner-steps and the wakes: %v", err)
-	}
-	return told, wakes
-}
-
-func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
-	t.Parallel()
-	start := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	idle := func(issue string, role claim.Role) supervise.Claim {
-		return supervise.Claim{Token: mustClaimToken(t, issue, role), Issue: issue, Role: role, Generation: 4, State: supervise.StateIdle,
-			Step: supervise.StepRecord{At: start.Add(-time.Hour)}}
-	}
-	background := idle("LEGION-4", claim.RoleArchitect)
-	background.ActivityBackground = true
-	claims := []supervise.Claim{idle("LEGION-1", claim.RoleArchitect), idle("LEGION-2", claim.RoleArchitect), background, idle("LEGION-5", claim.RoleTester)}
-	acceptance := record.StepPlace{Task: "default", Kind: "step", Place: 5}
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	begin := func(key string) record.Run {
-		t.Helper()
-		var run record.Run
-		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			steps := slices.Clone(record.TodaysSteps)
-			for i := range steps {
-				steps[i].Issue, steps[i].Generation = key, 1
-			}
-			stored, err := records.Plan(ctx, tx, key, 1)
-			if err != nil {
-				return err
-			}
-			if stored == nil {
-				if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: start},
-					[]record.PlanTask{{Issue: key, Generation: 1, Task: "default", BlockText: "The project's default steps.", StepsByDefault: true, State: record.TaskWaiting}},
-					record.NameAgents(nil, nil, nil, steps)); err != nil {
-					return err
-				}
-				stored, err = records.Plan(ctx, tx, key, 1)
-				if err != nil {
-					return err
-				}
-			}
-			task, found := stored.TaskOf(planwords.DefaultTask)
-			if !found {
-				t.Fatalf("read task %s of %s at generation 1: the plan holds no such task", planwords.DefaultTask, key)
-			}
-			run, err = records.StartRun(ctx, tx, task.ID, record.TaskPlace{Kind: acceptance.Kind, Position: acceptance.Place}, record.RunStart{Claim: mustClaimToken(t, key, claim.RoleArchitect),
-				StartedAt: start, Record: func(record.StepRef) record.StepRecord {
-					return record.StepRecord{Task: "default", Step: 5, Kind: "step", Generation: 1}
-				}})
-			return err
-		}); err != nil {
-			t.Fatalf("start the run of %s's acceptance: %v", key, err)
-		}
-		return run
-	}
-	runs := map[string]record.Run{"LEGION-1": begin("LEGION-1"), "LEGION-4": begin("LEGION-4")}
-	clock := &heldClock{at: start.Add(ownerBound / 2)}
-	var minted []sweptFact
-	s := &supervision{cfg: config.Config{WorkerSilence: ownerBound, WorkerBackground: 4 * time.Hour}, log: quietLogger(),
-		plan: plan{clock: clock}, supervisor: &supervisor{store: outboxTreeStore(t, pool)},
-		applySweepFacts: func(_ context.Context, facts []sweptFact) error {
-			minted = append(minted, facts...)
-			return nil
-		},
-		openRuns: (&workflowRuntime{pool: pool, records: records}).openRuns,
-	}
-	ownerFacts := func() []sweptFact {
-		var owners []sweptFact
-		for _, fact := range minted {
-			if silent, ok := fact.Fact.(intake.WorkerSilent); ok && silent.Role == claim.RoleArchitect {
-				owners = append(owners, fact)
-			}
-		}
-		return owners
-	}
-
-	s.tellSilentPhaseWorkers(context.Background(), claims)
-	if owners := ownerFacts(); len(owners) != 0 {
-		t.Fatalf("the sweep within the bound of the acceptance's start minted %+v, want no owner's silence", owners)
-	}
-
-	clock.advance(ownerBound)
-	minted = nil
-	s.tellSilentPhaseWorkers(context.Background(), claims)
-	owner := claims[0]
-	want := sweptFact{ID: ownerSilentEventID(owner.Token, owner.Generation, workflow.OwnerSilentSince(owner.Step.At, runs["LEGION-1"]), runs["LEGION-1"]),
-		Fact: intake.WorkerSilent{Issue: "LEGION-1", Role: claim.RoleArchitect, Generation: owner.ServingRun(), LastStep: owner.Step.At, Bound: ownerBound}}
-	if owners := ownerFacts(); len(owners) != 1 || owners[0] != want {
-		t.Fatalf("the sweep past the bound minted the owners' silences %+v, want LEGION-1's alone, %+v", owners, want)
-	}
-	if !slices.ContainsFunc(minted, func(fact sweptFact) bool {
-		silent, ok := fact.Fact.(intake.WorkerSilent)
-		return ok && silent.Role == claim.RoleTester
-	}) {
-		t.Fatalf("the sweep minted %+v, want the tester's silence beside the owner's", minted)
-	}
-
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := records.EndRun(ctx, tx, runs["LEGION-1"].Ref, "")
-		return err
-	}); err != nil {
-		t.Fatalf("end LEGION-1's first run of its acceptance: %v", err)
-	}
-	if later := begin("LEGION-1"); later.Ref.Starts() != 2 {
-		t.Fatalf("the later run of LEGION-1's acceptance = %+v, want its second", later.Ref)
-	}
-	minted = nil
-	s.tellSilentPhaseWorkers(context.Background(), claims)
-	if owners := ownerFacts(); len(owners) != 1 || owners[0].ID == want.ID {
-		t.Fatalf("the sweep over a later run of LEGION-1's acceptance minted %+v, want one owner's silence under another id than %s", owners, want.ID)
-	}
-}
-
-func TestAReleasedOwnersAcceptanceIsWokenAndToldAgain(t *testing.T) {
-	t.Parallel()
-	base := time.Now().UTC().Truncate(time.Second)
-	r := newOwnerRig(t, ownerAt{state: supervise.StateSuspended, by: supervise.SuspendedByReleased,
-		stepped: base.Add(-2 * time.Hour), started: base.Add(-time.Hour)})
-	r.release()
-	open := r.backstops()
-	if len(open) != 1 {
-		t.Fatalf("the release armed the owner's backstops %v, want one", open)
-	}
-	r.fire(base.Add(time.Hour))
-	if told, wakes := r.told(); told != 1 || wakes != 1 {
-		t.Fatalf("the fire queued %d owner-steps and %d wakes of the owner, want one of each", told, wakes)
-	}
-}
-
-func TestAnOwnerReleasedByTheReleaseBeforeIsWokenAndToldOnce(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		planRows bool
-	}{
-		{name: "an issue with plan rows", planRows: true},
-		{name: "a run with no plan rows", planRows: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			base := time.Now().UTC().Truncate(time.Second)
-			var r *acceptanceRig
-			if tc.planRows {
-				r = newOwnerRig(t, ownerAt{state: supervise.StateSuspended, by: supervise.SuspendedByReleased,
-					stepped: base.Add(-3 * time.Hour), started: base.Add(-2 * time.Hour), planRows: true})
-			} else {
-				issue := ownerRoot(phase.Accepting, "needs_review")
-				legacy, old := ownerBaseBeforeRuns(t, issue)
-				token := mustClaimToken(t, issue.Key, claim.RoleArchitect)
-				if _, err := legacy.pool.Exec(legacy.ctx, `insert into step_starts
-					(issue, task, kind, place, starts, agent, run, started_at, record)
-					values ($1, 'default', 'step', 5, 1, $2, 'open', $3, jsonb_build_object('generation', 1))`,
-					issue.Key, string(token), base.Add(-2*time.Hour)); err != nil {
-					t.Fatalf("seed the released owner's run with no plan rows in the earlier schema: %v", err)
-				}
-				if _, err := old.Migrate(legacy.ctx); err != nil {
-					t.Fatalf("upgrade the released owner's run with no plan rows: %v", err)
-				}
-				r = &acceptanceRig{ownerBase: legacy, st: outboxTreeStore(t, legacy.pool, issue.Key), issue: issue, token: token, task: "default"}
-				putOwnerClaim(t, r.st, token, issue.Tree, issue.Key, supervise.StateSuspended, supervise.SuspendedByReleased, "ses-owner")
-				r.exec(`update claims set step_at = $1 where token = $2`, base.Add(-3*time.Hour), string(token))
-			}
-			at := base.Add(time.Minute)
-			w := &workflowRuntime{pool: r.pool, idleStore: r.st, projectID: "legion", log: quietLogger(),
-				handlers: []intake.Handler{ownerEngine(t, r.st, r.records, at)}}
-			w.wakeTick(r.ctx, at, true)
-			if told, wakes := r.told(); told != 1 || wakes != 1 {
-				t.Fatalf("the first tick after the boot queued %d owner-steps and %d wakes of the owner, want one of each", told, wakes)
-			}
-			w.wakeTick(r.ctx, at.Add(time.Minute), false)
-			if told, wakes := r.told(); told != 1 || wakes != 1 {
-				t.Fatalf("the next tick left %d owner-steps and %d wakes, want the one of each", told, wakes)
-			}
-		})
-	}
-}
-
-func TestAnOwnersBackstopDoesNotMatchAnotherClaimOfItsRole(t *testing.T) {
-	t.Parallel()
-	now := time.Now().UTC()
-	r := newOwnerRig(t, ownerAt{state: supervise.StateSuspended, by: supervise.SuspendedByReleased,
-		stepped: now, started: now})
-	other, err := claim.AgentToken("legion", r.issue.Key, "architect-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	putOwnerClaim(t, r.st, other, r.issue.Tree, r.issue.Key, supervise.StateSuspended, supervise.SuspendedByReleased, "ses-other")
-	if err := r.st.ArmPodBackstop(r.ctx, store.PodWakeBackstop{Project: "legion", Issue: r.issue.Key,
-		Claim: other, Role: claim.RoleArchitect, ArmedAt: now, DueAt: now.Add(time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	if missing, err := r.st.ReleasedOwnersWithNoBackstop(r.ctx, "legion"); err != nil ||
-		!slices.Equal(missing, []store.ReleasedOwner{{Issue: r.issue.Key, Token: r.token}}) {
-		t.Fatalf("owners with no backstop = %+v, %v; want only %s", missing, err, r.token)
-	}
-	r.exec(`insert into pod_wake_backstops (project, issue, role, due_at) values ('legion', $1, 'architect', $2)`,
-		r.issue.Key, now.Add(time.Hour))
-	if missing, err := r.st.ReleasedOwnersWithNoBackstop(r.ctx, "legion"); err != nil || len(missing) != 0 {
-		t.Fatalf("owners with no backstop after the old writer's arm = %+v, %v; want none", missing, err)
-	}
+	return told
 }
 
 func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.T) {
@@ -497,7 +219,7 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 		r := newOwnerRig(t, idle)
 		mark(r, ownerToldMarkOf(1, "ses-owner"))
 		ready(r, "ready-2", 2)
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("the ready in the session told queued %d owner-steps, want none", told)
 		}
 	})
@@ -508,7 +230,7 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 		r.exec(`update claims set session = 'ses-fresh' where token = $1`, string(r.token))
 		ready(r, "ready-2", 2)
 		ready(r, "ready-2-again", 2)
-		if told, _ := r.told(); told != 1 {
+		if told := r.told(); told != 1 {
 			t.Fatalf("the ready of a fresh session queued %d owner-steps, want one", told)
 		}
 	})
@@ -517,11 +239,11 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 		r := newOwnerRig(t, idle)
 		mark(r, record.OwnerTold{Launch: 1})
 		ready(r, "ready-1", 1)
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("the ready of the launch told queued %d owner-steps, want none", told)
 		}
 		ready(r, "ready-2", 2)
-		if told, _ := r.told(); told != 1 {
+		if told := r.told(); told != 1 {
 			t.Fatalf("the ready of a later launch queued %d owner-steps, want one", told)
 		}
 	})
@@ -535,8 +257,70 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 		}
 		ready(r, "ready-2", 2)
 		ready(r, "ready-2-again", 2)
-		if told, _ := r.told(); told != 1 {
+		if told := r.told(); told != 1 {
 			t.Fatalf("the ready after the retry queued %d owner-steps, want one", told)
+		}
+	})
+}
+
+func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
+	t.Parallel()
+	base := time.Now().UTC().Truncate(time.Second)
+	idle := ownerAt{state: supervise.StateIdle, stepped: base.Add(-time.Minute), started: base.Add(-time.Hour)}
+	ready := func(r *acceptanceRig, id string, launch uint64) {
+		t.Helper()
+		if _, err := intake.ApplyFact(r.ctx, r.pool, "supervise", id, intake.ClaimReady{Issue: r.issue.Key, Role: claim.RoleArchitect, Launch: launch},
+			ownerEngine(t, r.st, r.records, base)); err != nil {
+			t.Fatalf("apply the owner's ready %s: %v", id, err)
+		}
+	}
+	write := func(t *testing.T, r *acceptanceRig, confirmed bool) {
+		t.Helper()
+		c, found, err := r.st.ReadClaim(r.ctx, r.token)
+		if err != nil || !found {
+			t.Fatalf("read the owner's claim: found %t, %v", found, err)
+		}
+		run := supervise.OwnerStepRun{Task: r.task, Kind: "step", Place: 5, Starts: 1}
+		d := supervise.Delivery{ID: "outbox:9", Task: "Accept the widget.", Phase: phase.Accepting, Generation: 1, OwnerStep: &run,
+			MinPluginContract: 1, QueuedAt: base.Add(-time.Second)}
+		if confirmed {
+			d.ConfirmedAt = base
+		}
+		c.Pending = &d
+		if _, err := recordingOwnerTold(r.st, r.records).PutClaimAndDelivery(r.ctx, supervise.StoredClaim(c), d); err != nil {
+			t.Fatalf("write the owner's claim with its owner-step task: %v", err)
+		}
+	}
+	t.Run("a relaunch that resumed the session", func(t *testing.T) {
+		t.Parallel()
+		r := newOwnerRig(t, idle)
+		write(t, r, true)
+		ready(r, "ready-2", 2)
+		if told := r.told(); told != 0 {
+			t.Fatalf("the ready of the session that took the owner-step task queued %d owner-steps, want none", told)
+		}
+	})
+	t.Run("a fresh session", func(t *testing.T) {
+		t.Parallel()
+		r := newOwnerRig(t, idle)
+		write(t, r, true)
+		r.exec(`update claims set session = 'ses-fresh' where token = $1`, string(r.token))
+		ready(r, "ready-2", 2)
+		if told := r.told(); told != 1 {
+			t.Fatalf("the ready of a fresh session queued %d owner-steps, want one", told)
+		}
+	})
+	t.Run("a task no turn confirmed records nothing", func(t *testing.T) {
+		t.Parallel()
+		r := newOwnerRig(t, idle)
+		write(t, r, false)
+		var session string
+		if err := r.pool.QueryRow(r.ctx, `select owner_told_session from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = 1`,
+			r.issue.Key).Scan(&session); err != nil {
+			t.Fatalf("read whom the owner step reached: %v", err)
+		}
+		if session != "" {
+			t.Fatalf("the write of an unconfirmed owner-step task recorded the step reached session %q, want nobody", session)
 		}
 	})
 }
@@ -574,24 +358,9 @@ const ownerPlanSelectionMigration = 20261221115720
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_owner_told_upgrade"))
-	if err != nil {
-		t.Fatalf("open the database of the release before: %v", err)
-	}
-	t.Cleanup(st.Close)
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
-		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
-			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
-			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
-			migration.Version == ownerPlanSelectionMigration || migration.Version == attestationBlockIdentityStamp ||
-			migration.Version == treeFenceMigration || migration.Version == sharedReturnReportsFenceMigration ||
-			migration.Version == blockerMergeReadsMigration || migration.Version == workerEventsFenceMigration ||
-			migration.Version == flowRunsMigration
-	}))
+	st, _ := storeWithholding(t, "legion_owner_told_upgrade", ownerToldMigration, stepRunsMigration,
+		legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
+		ownerPlanSelectionMigration, attestationBlockIdentityStamp)
 	pool := st.Pool()
 	records := record.NewStore()
 	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
@@ -614,13 +383,13 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		t.Fatalf("boot on this release: %v", err)
 	}
 	owner := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
-	putOwnerClaim(t, st, owner, "LEGION-208", "LEGION-208", supervise.StateIdle, "", "ses-owner")
+	putOwnerClaim(t, st, owner, "LEGION-208", "LEGION-208", supervise.StateIdle, "ses-owner")
 	if _, err := pool.Exec(ctx, `update claims set step_at = $1 where token = $2`, before, string(owner)); err != nil {
 		t.Fatalf("seed the owner's last step: %v", err)
 	}
 	now := time.Now().UTC()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Clock: func() time.Time { return now }, WorkerSilence: ownerBound}, quietLogger(), workflowtest.Core)
+		Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 	apply := func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
 		result, err := intake.ApplyFact(ctx, pool, "api", id, fact, engine)
@@ -630,10 +399,10 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		return result
 	}
 
-	apply("owner-silent", intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1, LastStep: before, Bound: ownerBound})
+	apply("owner-ready", intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleArchitect, Launch: 1})
 	var told int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = 'LEGION-208' and kind = 'notice' and payload->>'kind' = 'owner-step'`).Scan(&told); err != nil || told != 1 {
-		t.Fatalf("the pass after the boot queued %d owner-steps (%v), want one", told, err)
+		t.Fatalf("the owner's ready after the boot queued %d owner-steps (%v), want one", told, err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return markOwnerStepTold(ctx, tx, records, "LEGION-208",

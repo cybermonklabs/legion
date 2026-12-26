@@ -19,6 +19,7 @@ type Lookups struct {
 	Person    Holder
 	SessionID string
 	Read      func(ctx context.Context, kind, reference string) (json.RawMessage, error)
+	Document  func(ctx context.Context, issue, artifact string) (canonicalIssue, artifactID string, err error)
 }
 
 // Call describes a request; Translate never sends it. A nil Body means no body.
@@ -35,6 +36,13 @@ func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 	tool, args, err := fieldArguments(row)
 	if err != nil {
 		return nil, err
+	}
+	if tool.Class == goingtools.DocumentEdit {
+		call, err := translateDocument(ctx, lookups, row.Tool, tool, args)
+		if err != nil {
+			return nil, err
+		}
+		return []Call{call}, nil
 	}
 	change, err := prepareFieldChange(ctx, lookups, row, tool, args, false)
 	if err != nil {
@@ -75,6 +83,16 @@ func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
 	tool, args, err := fieldArguments(row)
 	if err != nil {
 		return err
+	}
+	if tool.Class == goingtools.DocumentEdit {
+		issue, artifact, err := documentTarget(ctx, lookups, args)
+		if err != nil {
+			return err
+		}
+		if row.Item != artifact || row.Issue != issue {
+			return refusal("the target does not exist or is not available to this person")
+		}
+		return nil
 	}
 	var item, issue string
 	if tool.Class == goingtools.Link {
@@ -305,4 +323,40 @@ func resolveIssueArguments(ctx context.Context, lookups Lookups, row Row, body m
 		}
 	}
 	return nil
+}
+
+func documentTarget(ctx context.Context, lookups Lookups, args map[string]any) (issue, artifact string, err error) {
+	if lookups.Person.Kind != "user" || !hasText(lookups.Person.ID) || lookups.Document == nil {
+		return "", "", refusal("a document lookup needs an authenticated person")
+	}
+	issue, _ = args["issue"].(string)
+	artifact, _ = args["artifact"].(string)
+	return lookups.Document(ctx, issue, artifact)
+}
+
+func translateDocument(ctx context.Context, lookups Lookups, name string, tool goingtools.Tool, args map[string]any) (Call, error) {
+	issue, artifact, err := documentTarget(ctx, lookups, args)
+	if err != nil {
+		return Call{}, err
+	}
+	key, value := "id", artifact
+	var body map[string]any
+	if name == "dispatch_suggest" {
+		key, value = "key", issue
+		anchor := pickFields(args, "quote", "occurrence")
+		anchor["artifact"] = artifact
+		body = pickFields(args, "body")
+		body["anchor"] = anchor
+		body["suggestion"] = pickFields(args, "replace_with")
+	} else {
+		body = pickFields(args, "ops", "precondition", "summary")
+	}
+	for _, route := range tool.Routes {
+		if route.Path[key] == "" {
+			continue
+		}
+		payload, err := json.Marshal(body)
+		return Call{Method: route.Method, Path: strings.ReplaceAll(route.Pattern, "{"+key+"}", url.PathEscape(value)), Body: payload}, err
+	}
+	return Call{}, refusal("%q has no installed route for this document", name)
 }

@@ -1,8 +1,8 @@
-import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react";
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { Fragment, type ReactNode } from "react";
 
 import { issueStepsQuery } from "../../api/queries";
-import { ownQuery } from "../../api/query-refresh";
+import type { IssueSteps } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -26,15 +26,8 @@ import {
   textMutedOnSurface,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import {
-  type PlannedStep,
-  type ShownState,
-  type StepCommits,
-  type StepRow,
-  type StepTaskRows,
-  stepTasks,
-  stepVariant,
-} from "./steps-model";
+import { useStepsCatchUp } from "./steps-catch-up";
+import type { PlannedStep, ShownState, StepCommits, StepRow, StepTaskRows } from "./steps-model";
 
 const COLUMNS = [
   "Step",
@@ -195,22 +188,23 @@ export function noRunLine(task: string): string {
   return `No step of task ${task} has run yet.`;
 }
 
-function TaskSection({
-  first,
+export function TaskSection({
+  standalone = false,
   task: { needs, planned, rows, task },
 }: {
-  first: boolean;
+  standalone?: boolean;
   task: StepTaskRows;
 }): ReactNode {
   const needsLine = taskNeedsLine({ needs, planned });
   return (
-    <section aria-label={`Task ${task}`} className="min-w-0 space-y-2">
-      <h2
-        className={`text-sm font-semibold ${textSecondaryOnCanvas}`}
-        {...{ elementtiming: first ? "issue-panel-content" : undefined }}
-      >
-        Task {task}
-      </h2>
+    <section
+      aria-label={`Task ${task}`}
+      className="min-w-0 scroll-mt-20 space-y-2"
+      data-step-task={task}
+    >
+      {standalone ? (
+        <h2 className={`text-sm font-semibold ${textSecondaryOnCanvas}`}>Task {task}</h2>
+      ) : null}
       {needsLine === null ? null : (
         <p className={`text-xs ${textSecondaryOnCanvas}`}>{needsLine}</p>
       )}
@@ -312,63 +306,42 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
   );
 }
 
-const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as const;
-
-export function useCatchUp(issueKey: string, shown: boolean): void {
-  const queryClient = useQueryClient();
-  const visible = useSyncExternalStore(focusManager.subscribe, () => focusManager.isFocused());
-  useEffect(() => {
-    if (!shown || !visible) {
-      return;
-    }
-    let timers: number[] = [];
-    const stop = () => {
-      for (const timer of timers) {
-        window.clearTimeout(timer);
-      }
-    };
-    const start = () => {
-      stop();
-      owner.read();
-      timers = CATCH_UP_READS_MS.map((ms) => window.setTimeout(owner.read, ms));
-    };
-    const owner = ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, start);
-    start();
-    return () => {
-      owner.stop();
-      stop();
-    };
-  }, [issueKey, queryClient, shown, visible]);
+export function useStepRecords(issueKey: string, active: boolean): UseQueryResult<IssueSteps> {
+  const query = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
+  useStepsCatchUp(issueKey, active, "catch-up");
+  return query;
 }
 
-export function StepsTab({ active, issueKey }: { active: boolean; issueKey: string }): ReactNode {
-  const query = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
-  useCatchUp(issueKey, active);
-  const failure = query.isError ? (
-    <QueryError
-      message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}
-      onRetry={() => void query.refetch()}
-      retrying={query.isFetching}
-    />
-  ) : null;
-  if (query.data === undefined) {
-    return failure ?? <p className={textMutedOnCanvas}>Loading steps…</p>;
+export function StepReadNotice({
+  issueKey,
+  query,
+}: {
+  issueKey: string;
+  query: UseQueryResult<IssueSteps>;
+}): ReactNode {
+  if (query.isError) {
+    return (
+      <QueryError
+        message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}
+        onRetry={() => void query.refetch()}
+        retrying={query.isFetching}
+      />
+    );
   }
-  const tasks = stepTasks(query.data);
-  const variant = stepVariant(query.data);
-  return (
-    <div className="min-w-0 space-y-6">
-      {failure}
-      {variant === null ? null : <p className={`text-sm ${textSecondaryOnCanvas}`}>{variant}</p>}
-      {tasks.length === 0 ? (
-        <EmptyState
-          elementTiming="issue-panel-empty"
-          label="Steps empty state"
-          message="No step of this issue has run in Legion."
-        />
-      ) : (
-        tasks.map((task, index) => <TaskSection first={index === 0} key={task.task} task={task} />)
-      )}
+  return query.data === undefined ? <p className={textMutedOnCanvas}>Loading steps…</p> : null;
+}
+
+export function StepHistory({ tasks }: { tasks: readonly StepTaskRows[] }): ReactNode {
+  return tasks.length === 0 ? (
+    <EmptyState
+      label="Other task runs empty state"
+      message="No runs for tasks without a Plan card."
+    />
+  ) : (
+    <div className="min-w-0 space-y-4">
+      {tasks.map((task) => (
+        <TaskSection key={task.task} standalone task={task} />
+      ))}
     </div>
   );
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -69,7 +70,7 @@ func NewParentStatusRule(ctx context.Context, q store.Queryer, projects []string
 	return ParentStatusRule{projects: slices.Compact(sorted)}, nil
 }
 
-var parentStatusRuleActor = model.Actor{Kind: "system", ID: "parent-status-rule"}
+var parentStatusRuleActor = model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
 
 type issueWriter struct {
 	actor         model.Actor
@@ -586,7 +587,7 @@ func (s *server) planReopenAbove(
 		if err != nil {
 			return reopenAbove{}, err
 		}
-		restored, err := s.recordRestoredAsksTx(documentCtx, ledger, key, restore, parentStatusRuleActor)
+		restored, err := s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, parentStatusRuleActor)
 		if err != nil {
 			return reopenAbove{}, err
 		}

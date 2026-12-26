@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -162,7 +163,8 @@ func (s *Store) readerEnv(t testing.TB, address, clickHouse string) map[string]s
 
 func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log *os.File) *runningReader {
 	t.Helper()
-	address := freeAddress(t)
+	address, reservation := reserveReaderAddress(t)
+	defer func() { _ = syscall.Close(reservation) }()
 	command := exec.Command(s.reader.binary, "run", config)
 	command.Env = os.Environ()
 	for name, value := range s.readerEnv(t, address, clickHouse) {
@@ -207,7 +209,9 @@ func (s *Store) startReaderContainer(t testing.TB, config, clickHouse string) *r
 	t.Helper()
 	address := "0.0.0.0:4195"
 	if s.reader.store == "" {
-		address = freeAddress(t)
+		var reservation int
+		address, reservation = reserveReaderAddress(t)
+		defer func() { _ = syscall.Close(reservation) }()
 	}
 	image := cmp.Or(s.reader.image, "the store image helper's reader image")
 	started := startContainers(t, helper.StartArgs{Kind: helper.KindReader, Store: s.reader.store, ReaderImage: s.reader.image,
@@ -301,15 +305,57 @@ func awaitReader(t testing.TB, address string, ended <-chan struct{}, waited *er
 	return failed
 }
 
-func freeAddress(t testing.TB) string {
+func reserveReaderAddress(t testing.TB) (string, int) {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	fd, port, err := ReservePort(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("reserve the reader's HTTP port: %v", err)
 	}
-	address := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), fd
+}
+
+// ReservePort binds without listening, so a service that sets SO_REUSEADDR can bind
+// before the caller closes the reservation. An IPv6 hold also covers IPv4.
+func ReservePort(address syscall.Sockaddr) (fd int, port int, err error) {
+	family := syscall.AF_INET
+	if _, ipv6 := address.(*syscall.SockaddrInet6); ipv6 {
+		family = syscall.AF_INET6
 	}
-	return address
+	syscall.ForkLock.RLock()
+	fd, err = syscall.Socket(family, syscall.SOCK_STREAM, syscall.IPPROTO_TCP)
+	if err == nil {
+		syscall.CloseOnExec(fd)
+	}
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		return -1, 0, fmt.Errorf("create port reservation: %w", err)
+	}
+	defer func(sock int) {
+		if err != nil {
+			_ = syscall.Close(sock)
+		}
+	}(fd)
+	if family == syscall.AF_INET6 {
+		if err := syscall.SetsockoptInt(fd, syscall.IPPROTO_IPV6, syscall.IPV6_V6ONLY, 0); err != nil {
+			return -1, 0, fmt.Errorf("set dual-stack port reservation: %w", err)
+		}
+	}
+	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
+		return -1, 0, fmt.Errorf("set SO_REUSEADDR on port reservation: %w", err)
+	}
+	if err := syscall.Bind(fd, address); err != nil {
+		return -1, 0, fmt.Errorf("bind port reservation: %w", err)
+	}
+	bound, err := syscall.Getsockname(fd)
+	if err != nil {
+		return -1, 0, fmt.Errorf("read port reservation: %w", err)
+	}
+	switch name := bound.(type) {
+	case *syscall.SockaddrInet4:
+		return fd, name.Port, nil
+	case *syscall.SockaddrInet6:
+		return fd, name.Port, nil
+	default:
+		return -1, 0, fmt.Errorf("port reservation has non-TCP address %T", bound)
+	}
 }

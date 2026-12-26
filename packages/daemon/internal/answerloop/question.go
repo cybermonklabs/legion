@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -491,25 +492,27 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 	}
 	body := text + mark
 	var err error
-	switch origin.Kind {
-	case KindMessage:
-		err = l.cfg.Dispatch.ReplyToMessage(ctx, origin.MessageID, origin.Attempt, q.Session, body)
-	case KindMention:
-		err = l.cfg.Dispatch.ReplyToComment(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body)
-	case KindAskReply:
-		err = l.postOnAsk(ctx, q, origin, body)
-	case KindThreadReply:
-		err = l.postInThread(ctx, q, origin, body)
-	case KindEnvoy:
+	if origin.Kind == KindEnvoy {
 		err = l.cfg.Envoy.Send(ctx, notify.Message{Target: origin.Sender, SourceSession: q.Session, Text: body, InReplyTo: origin.EventID, IdempotencyKey: q.ID})
-	default:
-		err = fmt.Errorf("no route posts a %s", origin.Kind)
+	} else {
+		err = l.sendThroughNoRoute(ctx, q, func() error { return l.postOnDispatch(ctx, q, origin, body) })
 	}
-	if refusedForGood(err) {
+	refused := refusedForGood
+	if origin.Direct {
+		refused = directReplyRefused
+	}
+	if refused(err) {
+		reason := ReasonPostRefused
 		wake := l.wakes(q)
-		l.cfg.Log.Error("answers: the reply was refused for good", "question", q.ID, "session", q.Session, "released", wake, "error", err)
-		if q.PassReason != string(ReasonPostRefused) || q.Wake != wake {
-			q.PassReason, q.Wake = string(ReasonPostRefused), wake
+		if dispatch.NoRoute(err) {
+			reason = ReasonPostNoRoute
+			l.cfg.Log.Warn("answers: the reply met no route at Dispatch at every send; it is not posted, and the question goes on as post_no_route",
+				"question", q.ID, "session", q.Session, "released", wake, "sends", len(noRouteRetryDelays)+1, "error", err)
+		} else {
+			l.cfg.Log.Error("answers: the reply was refused for good", "question", q.ID, "session", q.Session, "released", wake, "error", err)
+		}
+		if q.PassReason != string(reason) || q.Wake != wake {
+			q.PassReason, q.Wake = string(reason), wake
 			if err := l.move(ctx, &q, store.QuestionAppended, store.QuestionAppended); err != nil {
 				return err
 			}
@@ -517,7 +520,7 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 		if wake {
 			return l.woken(ctx, q, origin)
 		}
-		if err := l.cfg.PassOn.PassOn(ctx, q, ReasonPostRefused, origin); err != nil {
+		if err := l.cfg.PassOn.PassOn(ctx, q, reason, origin); err != nil {
 			return err
 		}
 		return l.move(ctx, &q, store.QuestionDropped, store.QuestionAppended)
@@ -534,6 +537,42 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 		return l.move(ctx, &q, store.QuestionPosted, store.QuestionAppended)
 	}
 	return l.passOn(ctx, q, origin, store.QuestionAppended)
+}
+
+func (l *Loop) postOnDispatch(ctx context.Context, q store.AnswerQuestion, origin Origin, body string) error {
+	switch origin.Kind {
+	case KindMessage:
+		return l.cfg.Dispatch.ReplyToMessage(ctx, origin.MessageID, origin.Attempt, q.Session, body)
+	case KindMention:
+		if origin.Direct {
+			return l.cfg.Dispatch.ReplyToDirectPost(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body)
+		}
+		return l.cfg.Dispatch.ReplyToComment(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body)
+	case KindAskReply:
+		return l.postOnAsk(ctx, q, origin, body)
+	case KindThreadReply:
+		return l.postInThread(ctx, q, origin, body)
+	}
+	return fmt.Errorf("no route posts a %s", origin.Kind)
+}
+
+var noRouteRetryDelays = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+
+func (l *Loop) sendThroughNoRoute(ctx context.Context, q store.AnswerQuestion, send func() error) error {
+	err := send()
+	for i, delay := range noRouteRetryDelays {
+		if !dispatch.NoRoute(err) {
+			return err
+		}
+		wait := time.Duration(float64(delay) * (0.75 + l.cfg.Rand()/2))
+		l.cfg.Log.Info("answers: Dispatch served no route for the reply; it is sent again after a wait", "question", q.ID, "session", q.Session,
+			"send", i+1, "wait", wait, "error", err)
+		if err := l.cfg.Sleep(ctx, wait); err != nil {
+			return err
+		}
+		err = send()
+	}
+	return err
 }
 
 func withinEvent(text, mark string) string {
@@ -554,7 +593,7 @@ func withinEvent(text, mark string) string {
 func (l *Loop) toolPlace(ctx context.Context, q store.AnswerQuestion, o Origin) dispatchtool.Place {
 	switch o.Kind {
 	case KindMessage:
-		return dispatchtool.Place{Message: o.MessageID}
+		return dispatchtool.Place{Comments: []string{o.MessageID}}
 	case KindEnvoy:
 		return dispatchtool.Place{Session: o.Sender}
 	case KindMention, KindAskReply, KindThreadReply:
@@ -667,6 +706,32 @@ func (l *Loop) holdsAnswer(q store.AnswerQuestion, replies []dispatch.Comment, w
 func refusedForGood(err error) bool {
 	_, permanent := dispatch.PermanentRefusal(err)
 	return permanent || errors.Is(err, notify.ErrRefused)
+}
+
+func directReplyRefused(err error) bool {
+	var refusal *dispatch.Error
+	if !errors.As(err, &refusal) {
+		return false
+	}
+	switch {
+	case refusal.Code == "",
+		refusal.Status < 400 || refusal.Status >= 500,
+		refusal.Status == http.StatusUnauthorized, refusal.Status == http.StatusRequestTimeout, refusal.Status == http.StatusTooManyRequests,
+		refusal.Status == http.StatusConflict && (refusal.Code == dispatch.IdempotencyKeyInFlight || refusal.Code == dispatch.IdempotencyKeyCommitted):
+		return false
+	}
+	return true
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (l *Loop) drop(ctx context.Context, q *store.AnswerQuestion, because string) error {

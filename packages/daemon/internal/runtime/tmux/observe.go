@@ -70,9 +70,6 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 	return ctx.Err() == nil
 }
 
-// reports on them from now on. Under dispatch_token_broker the runtime takes up each such pane's
-// registration at the secrets broker from the record its launch left (keepAdoptedPaneSessions).
-// Under runtime.tmux.take_over, a located claim whose locator the
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	var located, foreigners []runtime.Locator
 	var retained []retainedPane

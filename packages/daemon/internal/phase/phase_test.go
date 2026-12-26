@@ -61,7 +61,8 @@ func TestParsePairReadsOnlyKnownMovesBack(t *testing.T) {
 		{name: "the phase word holding an underscore", text: "awaiting_person-planning"},
 		{name: "a forward pair of Order, which MovePairs holds", text: "retro-merging", from: Retro, to: Merging, ok: true},
 		{name: "another forward pair of Order", text: "planning-implementing", from: Planning, to: Implementing, ok: true},
-		{name: "a phase paired with itself", text: "testing-testing"},
+		{name: "a step returning to itself", text: "testing-testing", from: Testing, to: Testing, ok: true},
+		{name: "a phase whose step never returns to itself", text: "planning-planning"},
 		{name: "a phase that is no part of the line", text: "held-planning"},
 		{name: "rubbish", text: "not a pair at all"},
 		{name: "nothing", text: ""},
@@ -98,8 +99,8 @@ func TestTheStepPhaseEndsWithNoHandoffRecord(t *testing.T) {
 
 func TestMovePairsTakeTheStepPairs(t *testing.T) {
 	pairs := MovePairs()
-	if len(pairs) != 57 {
-		t.Fatalf("MovePairs has %d pairs, want 57: %q", len(pairs), pairs)
+	if len(pairs) != 60 {
+		t.Fatalf("MovePairs has %d pairs, want 60: %q", len(pairs), pairs)
 	}
 	if !slices.Equal(pairs[:21], BackwardPairs()) {
 		t.Fatalf("MovePairs begins %q, want BackwardPairs %q in their order", pairs[:21], BackwardPairs())
@@ -123,8 +124,11 @@ func TestMovePairsTakeTheStepPairs(t *testing.T) {
 		step = append(step, from+"-step")
 	}
 	step = append(step, "step-step")
-	if !slices.Equal(pairs[42:], step) {
-		t.Fatalf("MovePairs ends %q, want the pairs of step %q", pairs[42:], step)
+	if !slices.Equal(pairs[42:57], step) {
+		t.Fatalf("MovePairs goes on %q, want the pairs of step %q", pairs[42:57], step)
+	}
+	if same := []string{"implementing-implementing", "testing-testing", "reviewing-reviewing"}; !slices.Equal(pairs[57:], same) {
+		t.Fatalf("MovePairs ends %q, want the same-step returns %q", pairs[57:], same)
 	}
 	for _, tc := range []struct {
 		from, to Phase
@@ -132,8 +136,10 @@ func TestMovePairsTakeTheStepPairs(t *testing.T) {
 	}{
 		{Step, Implementing, true}, {Implementing, Step, true}, {Step, Step, true}, {Step, Merging, true}, {Planning, Step, true},
 		{Testing, Reviewing, true}, {Reviewing, Testing, true}, {Implementing, Planning, true}, {Retro, Merging, true},
-		{Testing, Testing, false}, {Held, Planning, false}, {Merging, Done, false}, {Admitted, Planning, false},
-		{Step, Held, false}, {Done, Step, false},
+		{Testing, Testing, true}, {Reviewing, Reviewing, true}, {Implementing, Implementing, true},
+		{Planning, Planning, false}, {Accepting, Accepting, false}, {Retro, Retro, false}, {Merging, Merging, false},
+		{Held, Planning, false}, {Merging, Done, false}, {Admitted, Planning, false},
+		{Step, Held, false}, {Done, Step, false}, {Held, Held, false},
 	} {
 		if got := IsMovePair(tc.from, tc.to); got != tc.want {
 			t.Fatalf("IsMovePair(%s, %s) = %t, want %t", tc.from, tc.to, got, tc.want)

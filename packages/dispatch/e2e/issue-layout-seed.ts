@@ -99,7 +99,9 @@ export interface WholeIssueSeed {
   readonly verificationArtifactId: string;
 }
 
-export async function seedWholeIssue(): Promise<WholeIssueSeed> {
+export async function seedWholeIssue({
+  keepRepositoryInstalled = false,
+} = {}): Promise<WholeIssueSeed> {
   const seeded = await seedIssueWithDocuments({
     checks: 6,
     children: 7,
@@ -160,8 +162,8 @@ export async function seedWholeIssue(): Promise<WholeIssueSeed> {
     seq: 1,
   });
 
-  await seedFakeGithub({});
-  await awaitSeededCheckStates(seeded.key, 6, false);
+  if (!keepRepositoryInstalled) await seedFakeGithub({});
+  await awaitSeededCheckStates(seeded.key, 6, keepRepositoryInstalled);
 
   return {
     answeredAskId: seeded.answeredAskId,
@@ -687,7 +689,9 @@ export interface PlanOrderSeed {
   readonly specArtifactId: string;
 }
 
-export async function seedPlanOrder(): Promise<PlanOrderSeed> {
+export async function seedPlanOrder(
+  options: { readonly sized?: boolean } = {}
+): Promise<PlanOrderSeed> {
   await createProject({ key: PROJECT, name: "Issue layout" });
   const issue = await createIssue({
     force: true,
@@ -696,7 +700,7 @@ export async function seedPlanOrder(): Promise<PlanOrderSeed> {
     title: "The plan is drawn as ordered steps",
   });
   const plan = await createIssueArtifact(issue.key, {
-    content: planOrderDocument(issue.key, true),
+    content: planOrderDocument(issue.key, true, options),
     name: "plan.md",
   });
   await editArtifact(plan.artifact.id, {

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
@@ -44,6 +45,12 @@ func newCILaneRigOn(t *testing.T, url string, change func(*nats.StreamConfig), e
 		t.Fatalf("connect the bus: %v", err)
 	}
 	js := client.JS()
+	if _, err := js.AddStream(&nats.StreamConfig{
+		Name: "ENVOY_CI_RECEIPTS", Subjects: []string{"envoy.ci.receipts.>"}, MaxAge: 72 * time.Hour,
+		Duplicates: 72 * time.Hour, Retention: nats.LimitsPolicy, Discard: nats.DiscardNew, DenyDelete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if change != nil {
 		config := ciEventsRow(t).Config()
 		config.Replicas = 1
@@ -53,7 +60,7 @@ func newCILaneRigOn(t *testing.T, url string, change func(*nats.StreamConfig), e
 		}
 	}
 	registry := metrics.New()
-	options := append([]GitHubOption{WithCILane(client, registry.NewCounter(ciLaneCounter, "test")), WithStatusApp(ciCopyStatusApp)}, extra...)
+	options := append([]GitHubOption{WithCILane(client, registry.NewCounter(ciLaneCounter, "test")), WithStatusApp(ciCopyStatusApp), WithCISessionFollowers(alwaysFollowCI)}, extra...)
 	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), options...)
 	return &ciLaneRig{client: client, js: js, handler: handler, registry: registry}
 }

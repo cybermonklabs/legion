@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
 const RendererVersion = 12
@@ -45,7 +45,7 @@ type BlockOffset struct {
 	Type       string
 	From       int
 	To         int
-	Attributes []model.BlockAttributeValue
+	Attributes []blockwire.BlockAttributeValue
 }
 
 func Render(doc *Node) (string, error) {
@@ -862,6 +862,7 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block"
 	children := node.Children
 	var out []*Node
+	var run strings.Builder
 	merged := false
 	for index, child := range children {
 		clean := writtenTree(child, childLineBreaks, alike)
@@ -874,7 +875,7 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 		mergeable := previous != nil && previous.Type == "text" && clean.Type == "text" &&
 			(marksEqual(previous.Marks, clean.Marks) || alike && sameWrittenMarks(previous.Marks, clean.Marks))
 		if mergeable && merged {
-			previous.Text += clean.Text
+			run.WriteString(clean.Text)
 			continue
 		}
 		if out == nil && (mergeable || clean != child) {
@@ -882,14 +883,23 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 			copy(out, children[:index])
 		}
 		if mergeable {
-			out[len(out)-1] = &Node{Type: "text", Attrs: previous.Attrs, Text: previous.Text + clean.Text, Marks: previous.Marks, Children: previous.Children}
+			out[len(out)-1] = &Node{Type: "text", Attrs: previous.Attrs, Marks: previous.Marks, Children: previous.Children}
+			run.WriteString(previous.Text)
+			run.WriteString(clean.Text)
 			merged = true
 			continue
 		}
-		merged = false
+		if merged {
+			out[len(out)-1].Text = run.String()
+			run.Reset()
+			merged = false
+		}
 		if out != nil {
 			out = append(out, clean)
 		}
+	}
+	if merged {
+		out[len(out)-1].Text = run.String()
 	}
 	kept := out == nil
 	if kept {

@@ -11,6 +11,7 @@ With `mergeWindowImage`, a separate Deployment runs the conflict worker.
 `mergeWindowRepos` names the repositories whose merge window Dispatch runs.
 It defaults to an empty list, which leaves the window off even if the worker runs.
 `mergeWindowQueueCaps` gives each of those repositories its merge queue cap, and no repository has one by default.
+`mergeWindowCIGateRepos` selects the repositories where Dispatch writes the `merge-window:held` label. It defaults to empty.
 `mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
 `mergeBotGroupSizes` gives each print, stage, drain or land repository its fixed maximum group size N.
 `mergeBotStacks` names the repositories whose stack route is proven; until a repository is in it, land mode leaves every layer of a GitHub stack out of its groups.
@@ -98,8 +99,9 @@ RoleBinding `<hostname>-tailnet-tls`, and no `<hostname>-serve` ConfigMap. Two D
 remain, the app and the listener, each with its Service, its NetworkPolicy and the budget its own
 input turns on, and the app's policy admits the `allowedNamespaces` alone. The Secret
 `<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_SIGNING_KEY` and `DISPATCH_PUSH_VAPID_KEY`.
-It also holds `DISPATCH_AGENT_TOKEN` unless `sharedAgentToken` is `false`, and
-`DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` with `eventStore`.
+It also holds `DISPATCH_AGENT_TOKEN` unless `sharedAgentToken` is `false`,
+`DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` with `eventStore`, and `DISPATCH_CLICKHOUSE_READ_PASSWORD` with
+its read login.
 It holds no sign-in client secret because the mode takes no sign-in input.
 A Dispatch at `publicOrigin` with the tailnet group unset builds what the sandbox builds but for its entrance's two inputs: with `networkEndpointGroupName` the app's Service carries
 the `cloud.google.com/neg` annotation, and with `loadBalancerSourceRanges` the app's policy carries

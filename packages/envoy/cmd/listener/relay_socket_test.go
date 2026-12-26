@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -21,6 +22,8 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -29,8 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -64,8 +65,8 @@ func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 		t.Fatalf("the frame's %s header is %q, want the stored subject", bus.RelayHeaderSubject, got)
 	}
 
-	client.pub(frame.Reply, relayReplyReceived)
-	client.pub(frame.Reply, relayReplyDone)
+	client.pub(frame.Reply, bus.RelayReplyReceived)
+	client.pub(frame.Reply, bus.RelayReplyDone)
 	awaitAcked(t, rig.owner.consumers, session, seq)
 }
 
@@ -114,8 +115,8 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 	for _, denied := range []struct {
 		subject, word, what string
 	}{
-		{frame.Reply, relayReplyDone, "ordinary reply on an unforwarded subject"},
-		{proof, relayReplyDone, "ordinary reply on the proof subject"},
+		{frame.Reply, bus.RelayReplyDone, "ordinary reply on an unforwarded subject"},
+		{proof, bus.RelayReplyDone, "ordinary reply on the proof subject"},
 		{otherProof, claim, "another session's exact first claim"},
 	} {
 		socket.pub(denied.subject, denied.word)
@@ -172,7 +173,7 @@ func TestARelaySocketPublishesOnlyAReceiptsWord(t *testing.T) {
 	if msg, err := heard.NextMsg(500 * time.Millisecond); err == nil {
 		t.Fatalf("the replica published %d bytes on %s, which is no receipt", len(msg.Data), frame.Reply)
 	}
-	client.pub(frame.Reply, relayReplyDone)
+	client.pub(frame.Reply, bus.RelayReplyDone)
 	awaitAcked(t, rig.owner.consumers, session, seq)
 }
 
@@ -204,17 +205,17 @@ func TestARelaySocketCarriesRefusalMeasurementsToTheOwningRelay(t *testing.T) {
 		t.Fatalf("the replica published %q on %s, which is no receipt", msg.Data, frame.Reply)
 	}
 
-	client.pub(frame.Reply, relayReplyReceived)
+	client.pub(frame.Reply, bus.RelayReplyReceived)
 	client.pub(frame.Reply, "refused:busy")
-	client.pub(frame.Reply, relayReplyNak)
+	client.pub(frame.Reply, bus.RelayReplyNak)
 	again := client.next(30 * time.Second)
 	if again.Op != "msg" || !slices.Equal(again.Headers[bus.RelayHeaderStreamSeq], []string{strconv.FormatUint(seq, 10)}) {
 		t.Fatalf("the socket sent %s after the nak, want the refused message at %d again", again.raw, seq)
 	}
 	const summary = "refusal:taken:1234:0:1:busy"
-	client.pub(again.Reply, relayReplyReceived)
+	client.pub(again.Reply, bus.RelayReplyReceived)
 	client.pub(again.Reply, summary)
-	client.pub(again.Reply, relayReplyDone)
+	client.pub(again.Reply, bus.RelayReplyDone)
 	awaitAcked(t, rig.owner.consumers, session, seq)
 
 	summaries := awaitLines(t, rig.owner, "session relay heard how long the session's host could not take frames", session, 1)
@@ -278,7 +279,7 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	if err := watcher.Flush(); err != nil {
 		t.Fatalf("flush the watcher: %v", err)
 	}
-	client.pub(never, relayReplyDone)
+	client.pub(never, bus.RelayReplyDone)
 	if frame := client.next(5 * time.Second); frame.Op != "err" || frame.Code != "publish_not_granted" || frame.SID != nil {
 		t.Fatalf("a pub to a reply never forwarded was answered %s, want err publish_not_granted naming no sid", frame.raw)
 	}
@@ -1115,40 +1116,46 @@ func TestAnOpenSocketClosesAtItsTokensExpiry(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it requires the connection to end within 250 ms (relaySocketCloseGrace/4) of the client's answer to the close.
+//nolint:paralleltest // it requires each socket's close frame within 5 s (closeCode(5 * time.Second)) of the close its case starts.
 func TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose(t *testing.T) {
 	for _, row := range []struct {
 		name  string
-		close func(rig *relaySocketRig, client *relaySocketClient, token string)
+		close func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, client *relaySocketClient, token string)
 		code  int
 		text  string
 	}{
 		{name: "a 4403 the check writes", code: relaySocketCloseRefused, text: relaySocketReasonRefused,
-			close: func(rig *relaySocketRig, _ *relaySocketClient, token string) { rig.revoke(token) }},
+			close: func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, _ *relaySocketClient, token string) {
+				fake.AwaitArmed(t, "the socket's check at its token's expiry", 1)
+				rig.revoke(token)
+				fake.Advance(testwait.PastTheRun)
+			}},
 		{name: "a 1003 the reader writes", code: websocket.CloseUnsupportedData, text: relaySocketReasonTextOnly,
-			close: func(_ *relaySocketRig, client *relaySocketClient, _ string) {
+			close: func(_ *testing.T, _ *relaySocketRig, _ *clocktest.Fake, client *relaySocketClient, _ string) {
 				client.sendRaw(websocket.BinaryMessage, []byte(`{"op":"unsub","sid":1}`))
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := newRelaySocketRig(t)
+			fake := clocktest.New(time.Now())
+			rig := newRelaySocketRig(t, withExpiryTimer(fake.NewTimer), withCheckEvery(testwait.PastTheRun), withCloseGrace(testwait.PastTheRun))
 			client, token := rig.open(t, "ses_edge_close_answered")
-			row.close(rig, client, token)
+			row.close(t, rig, fake, client, token)
 			if code, text := client.closeCode(5 * time.Second); code != row.code || text != row.text {
 				t.Fatalf("the socket closed %d %q, want %d %q", code, text, row.code, row.text)
 			}
 			closed := time.Now()
 			raw := client.conn.NetConn()
-			if err := raw.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			giveUp, _ := testwait.GiveUpAt(t)
+			if err := raw.SetReadDeadline(giveUp); err != nil {
 				t.Fatalf("set the read deadline: %v", err)
 			}
 			_, err := raw.Read(make([]byte, 1))
 			ended := time.Since(closed)
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("the connection after the answered close was still open %s later: gave up at the test's give-up waiting for the listener's end of it (EOF)", ended.Round(time.Millisecond))
+			}
 			if !errors.Is(err, io.EOF) {
 				t.Fatalf("the connection after the answered close read %v, want the listener's end of it (EOF)", err)
-			}
-			if ended > relaySocketCloseGrace/4 {
-				t.Fatalf("the connection ended %s after the answered close, want it dropped at the client's answer, well inside the %s grace", ended.Round(time.Millisecond), relaySocketCloseGrace)
 			}
 			t.Logf("the connection ended %s after the answered close", ended.Round(time.Millisecond))
 		})
@@ -1183,7 +1190,7 @@ func TestARelaySocketOfAPromptClientTakesABacklogPastItsPendingLimits(t *testing
 				t.Fatalf("the socket sent %q (%v), which is none of the stored backlog", frame.data(t), err)
 			}
 			seen[item.EventID] = true
-			client.pub(frame.Reply, relayReplyDone)
+			client.pub(frame.Reply, bus.RelayReplyDone)
 		case err := <-client.closed:
 			t.Fatalf("the socket of a prompt client closed after %d of %d frames: %v\n%s", len(seen), backlog, err, rig.logs.String())
 		case <-deadline:

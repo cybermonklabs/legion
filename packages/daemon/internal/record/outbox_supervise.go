@@ -19,6 +19,8 @@ type SuperviseRequest struct {
 	Role                 claim.Role     `json:"role"`
 	Claim                claim.Token    `json:"claim,omitempty"`
 	Task                 string         `json:"task,omitempty"`
+	MinPluginContract    int            `json:"minPluginContract,omitempty"`
+	OwnerStep            *NoticeStep    `json:"ownerStep,omitempty"`
 	WaitID               string         `json:"waitId,omitempty"`
 	PlanTask             string         `json:"planTask,omitempty"`
 	Branch               string         `json:"branch,omitempty"`
@@ -35,7 +37,6 @@ type SuperviseRequest struct {
 	ResumeTask           bool           `json:"resumeTask,omitempty"`
 	RoundNamed           bool           `json:"roundNamed,omitempty"`
 	RuleResume           bool           `json:"ruleResume,omitempty"`
-	ReleaseResume        bool           `json:"releaseResume,omitempty"`
 	NeedsSlot            bool           `json:"needsSlot,omitempty"`
 	Relaunch             bool           `json:"relaunch,omitempty"`
 	Assignment           string         `json:"assignment,omitempty"`
@@ -45,6 +46,7 @@ type SuperviseRequest struct {
 	Linger               uint64         `json:"linger,omitempty"`
 	Reason               string         `json:"reason,omitempty"`
 	TurnStart            *time.Time     `json:"turnStart,omitempty"`
+	CutsTurn             bool           `json:"cutsTurn,omitempty"`
 	CheckLook            int            `json:"checkLook,omitempty"`
 	CheckOpenedAt        time.Time      `json:"checkOpenedAt,omitzero"`
 	LookID               string         `json:"lookId,omitempty"`
@@ -57,7 +59,6 @@ type SuperviseRequest struct {
 	WakeKind             string         `json:"wakeKind,omitempty"`
 	StartAt              *StartAt       `json:"startAt,omitempty"`
 	WakeDetail           string         `json:"wakeDetail,omitempty"`
-	ExitWake             bool           `json:"exitWake,omitempty"`
 	AfterSignOff         bool           `json:"afterSignOff,omitempty"`
 	FirstMessage         bool           `json:"firstMessage,omitempty"`
 }
@@ -95,9 +96,10 @@ func signOffStart(value SuperviseRequest) bool {
 }
 
 type StartAt struct {
-	Bookmark   string `json:"bookmark"`
-	Base       string `json:"base"`
-	MergedHead string `json:"mergedHead,omitempty"`
+	Bookmark           string `json:"bookmark"`
+	Base               string `json:"base"`
+	MergedHead         string `json:"mergedHead,omitempty"`
+	ImplementationRole bool   `json:"implementationRole,omitempty"`
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
@@ -107,6 +109,8 @@ func ReleaseStoppedStart(tree string, role claim.Role, named claim.Token, genera
 }
 
 func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEntry }
+
+func (r SuperviseRequest) StartsWork() bool { return r.Op == "start" && !r.News }
 
 func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Token) (claim.Token, error) {
 	if !claim.IsIssueKey(issue) {

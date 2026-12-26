@@ -37,11 +37,6 @@ const (
 	listedOwner         = "mallory@example.com"
 )
 
-// grantLogLines are the store.GrantLogMessage lines capture holds, in the order they were
-// written, each as its attributes by key, so the test reads the attributes the broker logged
-// rather than a rendering of them. Every other line the broker logs is skipped: this is the one
-// line the access review's log pipeline keeps. The records are this test's own: logtest puts the
-// previous default logger back when it ends.
 func grantLogLines(t *testing.T, capture *logtest.Recorder) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -222,15 +217,6 @@ func eventFor(t *testing.T, events []store.GrantLogEvent, kind, requestID string
 	return found[0]
 }
 
-// TestGrantLog pins what the quarterly access review reads: the caller named access-review reads
-// every audit row of a closed period, in the order the broker wrote them, each naming the session
-// that wrote it, that session's person, the service the broker verified and the one its
-// credential merely claimed, the secrets, the decision and who decided; it pages by audit id, its
-// page is held at a thousand rows, and a period that has not closed is refused. The broker logs
-// one line per decision and grant end beside those rows, and none per row of this read. The two
-// callers that reach every other named-caller route — Dispatch's server and the Envoy listener —
-// read nothing here at all.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).

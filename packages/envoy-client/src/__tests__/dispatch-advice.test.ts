@@ -16,6 +16,8 @@ import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
 
 type AdviceFixture = WriteAdvice | DocumentWriteAdvice;
 
+const decisionSupportLine = "Before asking a person, run skill://dispatch-decision-support.";
+
 const config = {
   enabled: true,
   url: "http://dispatch.test",
@@ -54,6 +56,12 @@ interface ChainIssue {
   parent: string | null;
 }
 
+function textRead(target: URL, method: string): Response | undefined {
+  return method === "GET" && /^\/api\/v1\/artifacts\/[^/]+\/text$/.test(target.pathname)
+    ? response({ markdown: "", version: 1, token: "sha256:live" })
+    : undefined;
+}
+
 async function executeWrite(
   tool: string,
   args: Record<string, unknown>,
@@ -66,6 +74,8 @@ async function executeWrite(
     requestPaths?.push(target.pathname);
     const method = init?.method ?? "GET";
     const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
+    const text = textRead(target, method);
+    if (text !== undefined) return text;
 
     const issueRead =
       method === "GET" ? /^\/api\/v1\/issues\/([^/]+)$/.exec(target.pathname)?.[1] : undefined;
@@ -706,7 +716,8 @@ describe("Dispatch write advice", () => {
       "dispatch_issue",
       { project: "DSP", title: "Created issue" },
       `Created DSP-42: Created issue → http://dispatch.test/issues/DSP-42 ${issueSuffix}\n` +
-        "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Created issue'",
+        "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Created issue'\n" +
+        decisionSupportLine,
       { issue: "DSP-42" },
     ],
     [
@@ -733,6 +744,8 @@ describe("Dispatch write advice", () => {
       { issue: "DSP-42", question: "What should we do?" },
       "Asked ask-new on DSP-42 (urgency med): What should we do?\n" +
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'What should'\n" +
+        decisionSupportLine +
+        "\n" +
         "You follow this ask: its answer and replies reach you directly. " +
         "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>",
       { issue: "DSP-42", ask: "ask-new", follows: { ask: "ask-new" } },
@@ -818,6 +831,27 @@ async function createIssue(suggestions: Suggestions | undefined, extra: Partial<
 }
 
 describe("the related-item check", () => {
+  test("created asks and issues point to decision support without server advice", async () => {
+    for (const [tool, args] of [
+      ["dispatch_issue", { project: "DSP", title: "Created issue" }],
+      ["dispatch_ask", { issue: "DSP-42", question: "Should the billing service retry?" }],
+    ] as const) {
+      for (const serverAdvice of [
+        undefined,
+        advice({ suggestions: { outcome: "none", related: [] } }),
+      ]) {
+        const result = await executeWrite(tool, args, serverAdvice);
+        expect(
+          result.text
+            .split("\n")
+            .filter(
+              (line) => line === "Before asking a person, run skill://dispatch-decision-support."
+            )
+        ).toHaveLength(1);
+      }
+    }
+  });
+
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue lists what it found, and how it searched, right under the created line", async () => {
     const suggestions: Suggestions = {
@@ -832,6 +866,7 @@ describe("the related-item check", () => {
         createdLine,
         "Related items (searched by meaning and keywords):",
         "- DSP-7 [triage] Existing issue → http://dispatch.test/issues/DSP-7",
+        decisionSupportLine,
       ].join("\n")
     );
     expect(result.details.advice).toEqual(advice({ suggestions }));
@@ -862,7 +897,7 @@ describe("the related-item check", () => {
   ])("a search that found nothing says so: %p", async (mode, line) => {
     const result = await createIssue({ outcome: "none", related: [], ...mode });
 
-    expect(result.text).toBe([createdLine, line].join("\n"));
+    expect(result.text).toBe([createdLine, line, decisionSupportLine].join("\n"));
   });
 
   test("a check not made says why and names the search to run, quoting the server's words for a shell", async () => {
@@ -877,6 +912,7 @@ describe("the related-item check", () => {
       [
         createdLine,
         "No related-item check was made: the search behind it did not answer within 5s. Search before you rely on this being new: dispatch search --project DSP --query 'carrier'\\''s webhook retries'",
+        decisionSupportLine,
       ].join("\n")
     );
   });
@@ -907,7 +943,7 @@ describe("the related-item check", () => {
     async (_shape, suggestions, form) => {
       const result = await createIssue(suggestions as Suggestions | undefined);
 
-      expect(result.text).toBe([createdLine, form].join("\n"));
+      expect(result.text).toBe([createdLine, form, decisionSupportLine].join("\n"));
     }
   );
 
@@ -1008,6 +1044,7 @@ describe("the related-item check", () => {
         "  Closed. Open the link to read the ask.",
         "- DSP-6 [in_progress] Billing retries → http://dispatch.test/issues/DSP-6#ask-a6",
         "  Answer state not reported. Open the link to read the ask.",
+        decisionSupportLine,
       ].join("\n")
     );
   });
@@ -1034,6 +1071,7 @@ describe("the related-item check", () => {
         createdLine,
         "No related-item check was made: the search behind it failed. Search before you rely on this being new: dispatch search --project DSP --query 'Created issue'",
         "Near copy you forced past: DSP-3 [todo] Created issue → http://dispatch.test/issues/DSP-3",
+        decisionSupportLine,
       ].join("\n")
     );
   });
@@ -1059,8 +1097,9 @@ describe("the related-item check", () => {
       createdLine,
       "Related-item check searched (meaning and keywords) and found nothing.",
     ]);
-    expect(lines[2]).toStartWith("Other advice could not be shown: ");
-    expect(lines).toHaveLength(3);
+    expect(lines[2]).toBe(decisionSupportLine);
+    expect(lines[3]).toStartWith("Other advice could not be shown: ");
+    expect(lines).toHaveLength(4);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1082,6 +1121,7 @@ describe("the related-item check", () => {
         askedLine,
         "Related items (searched by meaning and keywords):",
         "- DSP-9 [in_progress] Billing retries → http://dispatch.test/issues/DSP-9",
+        decisionSupportLine,
         followsLine,
       ].join("\n")
     );
@@ -1103,9 +1143,10 @@ describe("the related-item check", () => {
     );
     const lines = result.text.split("\n");
 
-    expect(lines.slice(0, 3)).toEqual([
+    expect(lines.slice(0, 4)).toEqual([
       askedLine,
       "No related-item check was made: the search behind it did not answer within 300ms. Search before you rely on this being new: dispatch search --project DSP --query 'Should billing service'",
+      decisionSupportLine,
       followsLine,
     ]);
     expect(lines.at(-1)).toStartWith("Posted. You've sent 3 messages on DSP-42");
@@ -1334,6 +1375,8 @@ describe("a document write that superseded a person's approval", () => {
         const target = new URL(String(url));
         const method = init?.method ?? "GET";
         const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
+        const text = textRead(target, method);
+        if (text !== undefined) return text;
         if (target.pathname === "/api/v1/issues/DSP-42" && method === "GET") {
           return response({
             key: "DSP-42",
@@ -1452,6 +1495,8 @@ describe("a document write that superseded a person's approval", () => {
         const target = new URL(String(url));
         const method = init?.method ?? "GET";
         const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
+        const text = textRead(target, method);
+        if (text !== undefined) return text;
         if (target.pathname === "/api/v1/issues/DSP-42" && method === "GET") {
           return response({
             key: "DSP-42",
@@ -1919,6 +1964,7 @@ describe("the answered questions of other projects", () => {
         ...opsLines,
         "- WEB: WEB-3 [done] Webhook retries → http://dispatch.test/issues/WEB-3#ask-a3",
         "  Answered. Open the link to read the answer.",
+        decisionSupportLine,
         followsLine,
       ].join("\n")
     );
@@ -1959,6 +2005,7 @@ describe("the answered questions of other projects", () => {
         "Answered questions in other projects:",
         "- Delivery runbook (OPS/delivery-runbook) → http://dispatch.test/projects/OPS/documents/delivery-runbook?ask=a7",
         "  Answered. Open the link to read the answer.",
+        decisionSupportLine,
         followsLine,
       ].join("\n")
     );
@@ -2027,7 +2074,7 @@ describe("the answered questions of other projects", () => {
       })
     );
 
-    expect(result.text).toBe([askedLine, ...ownLines, followsLine].join("\n"));
+    expect(result.text).toBe([askedLine, ...ownLines, decisionSupportLine, followsLine].join("\n"));
   });
 
   test("an older server's past-decision field is ignored, and costs no line", async () => {
@@ -2055,6 +2102,7 @@ describe("the answered questions of other projects", () => {
         ...ownLines,
         "Answered questions in other projects:",
         ...opsLines,
+        decisionSupportLine,
         followsLine,
       ].join("\n")
     );
@@ -2081,6 +2129,7 @@ describe("the answered questions of other projects", () => {
         "Related-item check searched (meaning and keywords) and found nothing.",
         "Answered questions in other projects:",
         ...opsLines,
+        decisionSupportLine,
         followsLine,
       ].join("\n")
     );

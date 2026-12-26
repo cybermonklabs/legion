@@ -51,6 +51,10 @@
                   if (url.indexOf(`${window.location.origin}/assets/`) !== 0) {
                     return;
                   }
+                  if (typeof window.__dispatchChunkFailed === "function") {
+                    window.__dispatchChunkFailed();
+                    return;
+                  }
                   if (leaving || !navigator.onLine) {
                     return;
                   }

@@ -26,7 +26,7 @@
     "build": "bun build extensions/legion.ts --outdir dist --target bun --format esm --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils",
     "prepack": "../../scripts/pi-plugin-prepack.sh",
     "postpack": "rm -rf dist/skills",
-    "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
+    "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit",
     "analyze:patterns": "bun scripts/analyze-patterns.ts",
     "test": "bun run test:main",
     "test:main": "bun test --parallel=4 --timings=test-timings.json",
@@ -47,8 +47,8 @@
     "zod": "4.3.6"
   },
   "dependencies": {
-    "compound-engineering": "github:EveryInc/compound-engineering-plugin#compound-engineering-v3.39.0",
-    "superpowers": "github:obra/superpowers#v7.0.2"
+    "compound-engineering": "https://codeload.github.com/EveryInc/compound-engineering-plugin/legacy.tar.gz/bea80fcea450cae35de947d0e35494c80a62d81d",
+    "superpowers": "https://codeload.github.com/obra/superpowers/legacy.tar.gz/c62ffea8267a70de07583e153544d355b6748a56"
   },
   "bundledDependencies": [
     "superpowers",

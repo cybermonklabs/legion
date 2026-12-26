@@ -16,15 +16,29 @@
       "reads": "docs.ScanReview and ReviewColumns, every newest, approved and person-review read, and changesRequestedSince, which reads a given review's artifact_id, created_at, id and event_seq to ask whether a request for changes followed it and answers no review, so it drops no member; no non-test code calls it",
       "anchors": [],
       "mode": "go typed",
-      "held": [],
+      "held": [
+        [
+          "envoy/internal/dispatch/api/parent_approval_person_request_test.go",
+          "TestParentApprovalDoesNotSatisfyAPersonsApprovalRequest"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_person_request_test.go",
+          "TestCarriedPersonApprovalDoesNotSettleACombinedRequestWithParentApproval"
+        ]
+      ],
       "later": ["docs#TestReviewCarryScannersAgree"]
     },
     {
       "id": "G3",
-      "reads": "the review lists of both versions and the approval built from the latest review",
+      "reads": "the review lists of both versions and the approval built from the latest review; an open request for a person remains visible over a parent review",
       "anchors": [],
       "mode": "go typed",
-      "held": [],
+      "held": [
+        [
+          "envoy/internal/dispatch/api/parent_approval_person_request_test.go",
+          "TestDocumentShowsOpenPersonRequestAlongsideParentApproval"
+        ]
+      ],
       "later": ["api#TestApprovalReadsUseTheCommonVerdict"]
     },
     {
@@ -171,7 +185,7 @@
     },
     {
       "id": "G16",
-      "reads": "the caller's reviews made without an approval ask, GET /api/v1/me/reviews: myReviewRead embeds artifactReviewRead, which embeds model.ArtifactReview, and myReviewsRead holds its rows, and readMyReviews reads artifact_reviews with its own select and scan, not docs.ScanReview and ReviewColumns",
+      "reads": "the caller's reviews without an approval ask and parent reviews of work assigned to the caller, GET /api/v1/me/reviews. myReviewRead embeds artifactReviewRead, which embeds model.ArtifactReview. myReviewsRead holds its rows. readMyReviews uses its own artifact_reviews select and scan.",
       "anchors": [
         [
           "contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fme%2Freviews.json",
@@ -211,10 +225,19 @@
     },
     {
       "id": "G17",
-      "reads": "the list of terms' reads of a document's approvals, each with a select of artifact_reviews of its own: approvedSpecTexts takes each document's newest approved version, and definitionJoinsQuery each approval's version, event and time",
+      "reads": "only person approvals supply the root's definitions: approvedSpecTexts selects each document's newest version approved by a person, and definitionJoinsQuery orders definitions by those approvals",
       "anchors": [],
       "mode": "go typed",
-      "held": [],
+      "held": [
+        [
+          "envoy/internal/dispatch/api/parent_approval_terms_test.go",
+          "TestOnlyPersonApprovalsSupplyGoverningSpecTerms"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_terms_test.go",
+          "TestOnlyPersonApprovalsOrderGoverningSpecTerms"
+        ]
+      ],
       "later": []
     },
     {
@@ -251,10 +274,69 @@
     },
     {
       "id": "G22",
-      "reads": "the review, plan-review and approval-request routes' own holds of a review: recordReview and queueApprovalReviews hold the reviews the review routes write and answer; recordPlanReview holds the review both plan-review routes write (Ledger.QueueReview) and answers it whole, so it drops no member the review's JSON writes; and openApprovalAsk reads the latest approved review (docs.LatestApprovedReview) before it opens an approval ask",
+      "reads": "the review, plan-review and approval-request routes' own holds of a review: recordReview and queueApprovalReviews hold the reviews the review routes write and answer; recordPlanReview holds the review both plan-review routes write (Ledger.QueueReview) and answers it whole; openApprovalAsk reads the latest approval by a person (docs.LatestApprovedReview) for the request card and its diff, ignoring parent approvals",
       "anchors": [],
       "mode": "go typed",
-      "held": [],
+      "held": [
+        [
+          "envoy/internal/dispatch/api/parent_approval_person_request_test.go",
+          "TestParentApprovalDoesNotReplaceThePersonsApprovalCardBaseline"
+        ]
+      ],
+      "later": []
+    },
+    {
+      "id": "G23",
+      "reads": "result reads and writes, check settlement, and the parent approval route share the standing design version query. For Verification, all children and roots whose project gates design use the highest version whose latest authorized verdict is an approval; otherwise these consumers use the live document.",
+      "anchors": [],
+      "mode": "go typed",
+      "held": [
+        [
+          "envoy/internal/dispatch/api/check_states_settle_test.go",
+          "TestApprovingAVerificationChangeWakesCheckSettlementAtTheSameHead"
+        ],
+        [
+          "envoy/internal/dispatch/api/check_states_publish_test.go",
+          "TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestTheFormerParentApprovalDoesNotAuthorizeTheChild"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_verification_test.go",
+          "TestUngatedChildResultsUseNewestApprovedVerification"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_settlement_test.go",
+          "TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges"
+        ]
+      ],
+      "later": []
+    },
+    {
+      "id": "G24",
+      "reads": "the parent architect's review route returns stored reviews or a notice with no reviews. It reads the newest deciding verdict across versions, the standing scope, and the history of approved checks the child must keep. The write leaves open requests for a person's approval unchanged.",
+      "anchors": [],
+      "mode": "go typed",
+      "held": [
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestParentApprovalPinsTheChildVersionsWithoutAnAsk"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestParentApprovalLeavesBothPersonsApprovalRequestsOpen"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestTheParentCannotApprovePastAPersonsRequestForChanges"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestParentApprovalReportsAMissingDocumentAndTakesItWhenPublished"
+        ]
+      ],
       "later": []
     },
     {
@@ -418,7 +500,7 @@
     },
     {
       "id": "C4",
-      "reads": "WrittenArtifactReviewEventPayloadSchema, the producer's own review payload",
+      "reads": "WrittenArtifactReviewEventPayloadSchema, including the review kind and the parent issue key when present",
       "anchors": [
         [
           "contracts/src/dispatch-api-documents.ts",
@@ -433,7 +515,7 @@
     },
     {
       "id": "C5",
-      "reads": "ArtifactReviewEventPayloadSchema, the bus's reading of a review payload",
+      "reads": "ArtifactReviewEventPayloadSchema, which keeps the parent issue key and strips the review kind from the bus projection",
       "anchors": [
         [
           "contracts/src/dispatch-api-documents.ts",
@@ -514,15 +596,7 @@
     {
       "id": "T1",
       "reads": "the web app's artifact and review reads and its review write",
-      "anchors": [
-        ["dispatch/web/src/api/client.ts", "getArtifact(id: string) {"],
-        ["dispatch/web/src/api/client.ts", "listArtifactReviews(id: string) {"],
-        [
-          "dispatch/web/src/api/client.ts",
-          "createArtifactReview(id: string, input: CreateArtifactReviewInput"
-        ],
-        ["dispatch/web/src/api/types.ts", "ArtifactApproval,"]
-      ],
+      "anchors": [],
       "mode": "ts json",
       "held": [
         [
@@ -535,10 +609,7 @@
     {
       "id": "T2",
       "reads": "the web app's approval chip and review popover, and the reads a review refetches",
-      "anchors": [
-        ["dispatch/web/src/features/doc/ApprovalChip.tsx", "ArtifactApproval"],
-        ["dispatch/web/src/features/doc/review-reads.ts", "export function reviewReadKeys("]
-      ],
+      "anchors": [],
       "mode": "ts json",
       "held": [],
       "later": [
@@ -549,15 +620,7 @@
     {
       "id": "T3",
       "reads": "the web app's other readers of a document's approval",
-      "anchors": [
-        ["dispatch/web/src/features/dashboard/useWaitingItems.ts", "approval"],
-        ["dispatch/web/src/features/issue/ApprovalSteps.tsx", "approval"],
-        ["dispatch/web/src/features/issue/IssueHeader.tsx", "approval"],
-        ["dispatch/web/src/features/issue-page/IssuePropertiesRow.tsx", "approval"],
-        ["dispatch/web/src/features/doc/form-refusals.ts", "ArtifactApproval"],
-        ["dispatch/web/src/features/inbox/ApprovalRequestReview.tsx", "approval"],
-        ["dispatch/web/src/components/Pill.tsx", "ArtifactApproval"]
-      ],
+      "anchors": [],
       "mode": "ts json",
       "held": [],
       "later": [
@@ -567,11 +630,7 @@
     {
       "id": "T4",
       "reads": "the web app's event text and refresh of a review event",
-      "anchors": [
-        ["dispatch/web/src/features/activity/activity-model.ts", "case \"artifact.approved\":"],
-        ["dispatch/web/src/features/issue/event-description.ts", "case \"artifact.approved\":"],
-        ["dispatch/web/src/api/event-refresh.ts", "\"artifact.approved\""]
-      ],
+      "anchors": [],
       "mode": "ts json",
       "held": [],
       "later": ["event-refresh.test.ts#digest refreshes approval without a synthetic review"]
@@ -579,10 +638,7 @@
     {
       "id": "T5",
       "reads": "envoy-client's artifact and event reads, shared by the CLI and the plugins",
-      "anchors": [
-        ["envoy-client/src/dispatch-http.ts", "async getArtifact("],
-        ["envoy-client/src/dispatch-http.ts", "async getIssueEvents("]
-      ],
+      "anchors": [],
       "mode": "ts json",
       "held": [
         [
@@ -595,11 +651,7 @@
     {
       "id": "T6",
       "reads": "envoy-client's review, plan-review and approval-request writes and their rows",
-      "anchors": [
-        ["envoy-client/src/dispatch-write-rows.ts", "reviewArtifact: writeObject({"],
-        ["envoy-client/src/dispatch-write-rows.ts", "planApprove: writeObject({"],
-        ["envoy-client/src/dispatch-write-rows.ts", "requestApproval: writeObject({"]
-      ],
+      "anchors": [],
       "mode": "zod loose",
       "held": [
         [
@@ -612,12 +664,7 @@
     {
       "id": "T7",
       "reads": "the CLI's review output and its approval and event rendering",
-      "anchors": [
-        ["envoy-client/src/dispatch-commands/reviews.ts", "approval"],
-        ["envoy-client/src/dispatch-commands/document-targets.ts", "approval"],
-        ["envoy-client/src/dispatch-commands/render-issue.ts", "approval"],
-        ["envoy-client/src/dispatch-commands/documents.ts", "approval"]
-      ],
+      "anchors": [],
       "mode": "ts json",
       "held": [],
       "later": ["CLI approval-readers.test.ts#review provenance and digest are printed separately"],
@@ -626,13 +673,7 @@
     {
       "id": "T8",
       "reads": "the shared inbound renderer, which reads a frame through readDispatchPayload",
-      "anchors": [
-        ["envoy-client/src/delivery.ts", "const reading = readDispatchPayload(value);"],
-        [
-          "envoy-client/src/delivery.ts",
-          "ArtifactVersionEventPayloadSchema as ArtifactVersionPayloadSchema"
-        ]
-      ],
+      "anchors": [],
       "mode": "zod passthrough",
       "held": [
         [
@@ -653,10 +694,7 @@
     {
       "id": "T10",
       "reads": "claude-envoy and the Codex plugin built from it, through T8 and T5",
-      "anchors": [
-        ["claude-envoy/src/envoy-channel-server.ts", "renderInbound,"],
-        ["claude-envoy/src/codex/codex-server.ts", "return new DispatchClient("]
-      ],
+      "anchors": [],
       "mode": "zod passthrough",
       "held": [],
       "later": ["Claude and Codex baseline bundle replay of review events and CLI output"]
@@ -664,12 +702,7 @@
     {
       "id": "T11",
       "reads": "pi-legion's tools, which read Dispatch through envoy-client's DispatchClient",
-      "anchors": [
-        [
-          "pi-legion/src/tools.ts",
-          "import type { DispatchClient } from \"@legion/envoy-client/dispatch-http\";"
-        ]
-      ],
+      "anchors": [],
       "mode": "ts json",
       "held": [
         [
@@ -682,16 +715,6 @@
         ]
       ],
       "later": []
-    },
-    {
-      "id": "T12",
-      "reads": "the other transports, which carry the frame and never parse a review payload",
-      "anchors": [
-        ["envoy-client/src/consumer-delivery.ts", "export function createConsumerDelivery("]
-      ],
-      "mode": "zod passthrough",
-      "held": [],
-      "later": ["baseline transport chain test with the real outbox"]
     }
   ],
   "shape_parsers": [
@@ -706,6 +729,5 @@
     "WrittenArtifactCreatedEventPayloadSchema",
     "WrittenArtifactReviewEventPayloadSchema",
     "WrittenArtifactVersionEventPayloadSchema"
-  ],
-  "deployed_sources": []
+  ]
 }

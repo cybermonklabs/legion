@@ -39,6 +39,7 @@ go_test(
     size = "small",
     srcs = [
         "access_lifetime_test.go",
+        "actor_bindings_test.go",
         "claims_store_test.go",
         "delegation_test.go",
         "exchange_internal_test.go",
@@ -57,10 +58,10 @@ go_test(
     embed = [":oauthstore"],
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testpool",
         "@com_authelia_provider_oauth2//:oauth2",

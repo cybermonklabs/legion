@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
-	"sort"
 	"strings"
 	"testing"
 
@@ -201,7 +199,7 @@ func dispatchArgsFromValues(t *testing.T, path string) *envoyaws.DispatchArgs {
 	_, err := fmt.Sscan(v.str(t, "config.albRulePriority"), &priority)
 	require.NoError(t, err)
 	args.Listener.RulePriority = priority
-	args.SubnetIds = pulumi.ToStringArray(v.strs(t, "refs.get_list.private_subnet_ids"))
+	args.SubnetIds = subnetList(v.strs(t, "refs.get_list.private_subnet_ids")...)
 	return args
 }
 
@@ -299,23 +297,6 @@ func componentChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.
 		children[r.Name] = r
 	}
 	return children
-}
-
-func explicitDependencies(r pulumitest.Registration) []string {
-	carried := map[string]bool{}
-	for _, deps := range r.RPC.GetPropertyDependencies() {
-		for _, urn := range deps.GetUrns() {
-			carried[urn] = true
-		}
-	}
-	names := []string{}
-	for _, urn := range r.RPC.GetDependencies() {
-		if !carried[urn] {
-			names = append(names, urn[strings.LastIndex(urn, "::")+2:])
-		}
-	}
-	sort.Strings(names)
-	return slices.Compact(names)
 }
 
 // If this test fails because it is brittle, delete it.

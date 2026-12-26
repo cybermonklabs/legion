@@ -16,8 +16,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -347,6 +347,7 @@ func TestSessionConsumerKeepsTheControllerNoticeLaneAHeartbeatOmits(t *testing.T
 func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
+	other := newSessionConsumerRig(t)
 	const (
 		sessionID = "ses_cas_refilter"
 		followed  = "notifications.dispatch.issue.CAS-1.>"
@@ -357,7 +358,7 @@ func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testin
 	subscribe := `{"session_id":"` + sessionID + `","self_subscribed":true,
 		"topics":["` + followed + `","` + added + `"],"delivery":{"consumer":true,"epoch":"e"}}`
 	rig.subscribe(t, heartbeat)
-	freezeRegistrationBudgets(rig.deps)
+	freezeRegistrationBudgets(rig.deps, other.deps)
 
 	fired := false
 	rig.deps.consumers.beforeRegister = func() {
@@ -365,7 +366,7 @@ func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testin
 			return
 		}
 		fired = true
-		rig.subscribe(t, subscribe)
+		other.subscribe(t, subscribe)
 	}
 	rig.subscribe(t, heartbeat)
 	rig.deps.consumers.beforeRegister = nil
@@ -798,7 +799,7 @@ func roleClaimOverMissingRecord(t *testing.T, holdFirst bool) {
 		answer = func(frame relayedFrame) []string {
 			if first {
 				first = false
-				return []string{relayReplyReceived}
+				return []string{bus.RelayReplyReceived}
 			}
 			return answerDone(frame)
 		}
@@ -862,7 +863,7 @@ type recordingRelay struct {
 	calls []string
 }
 
-func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint64) {
+func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint64, _ relayConsumerFloor) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	call := sessionID + " same epoch"

@@ -122,23 +122,23 @@ func dispatchMergeBotGroupSizes(sizes map[string]int) string {
 	return dispatchMergeWindowQueueCaps(sizes)
 }
 
-func refuseDispatchMergeBotStacks(stacks, repos []string) error {
+func refuseDispatchRepositoryList(input string, names, repos []string) error {
 	named := map[string]bool{}
-	for i, repo := range stacks {
+	for i, repo := range names {
 		lower := strings.ToLower(repo)
 		switch {
 		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
-			return core.InputErrorf("mergeBotStacks", "mergeBotStacks[%d] %q: %s is not a repository mergeWindowRepos names", i, repo, repo)
+			return core.InputErrorf(input, "%s[%d] %q: %s is not a repository mergeWindowRepos names", input, i, repo, repo)
 		case named[lower]:
-			return core.InputErrorf("mergeBotStacks", "mergeBotStacks names %s twice", lower)
+			return core.InputErrorf(input, "%s names %s twice", input, lower)
 		}
 		named[lower] = true
 	}
 	return nil
 }
 
-func dispatchMergeBotStacks(stacks []string) string {
-	return strings.Join(slices.Sorted(slices.Values(stacks)), ",")
+func dispatchRepositoryList(names []string) string {
+	return strings.Join(slices.Sorted(slices.Values(names)), ",")
 }
 
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {

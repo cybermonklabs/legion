@@ -47,14 +47,24 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 	return excerpts
 }
 
-func RecordExcerpts(ctx context.Context, q store.Queryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+func RecordExcerpts(ctx context.Context, q BatchQueryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
-	moved, err := scanTargets(q.Query(ctx, recordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts))
-	if err != nil {
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, excerptWriteStatementTimeout)
+	var moved []Target
+	batch.Queue(recordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts).Query(func(rows pgx.Rows) error {
+		var err error
+		moved, err = scanTargets(rows, nil)
+		return err
+	})
+	restore()
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("record reference excerpts of %s: %w", fromID, err)
 	}
 	return moved, nil
 }
+
+const excerptWriteStatementTimeout = 150 * time.Second
 
 func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
@@ -371,7 +381,7 @@ func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
 }
 
 func ClearExcerpts(b *store.WriteBatch, fromID string) {
-	b.Queue("lock the reference excerpts of "+fromID, `
+	b.QueueLockWait("lock the reference excerpts of "+fromID, `
 		select 1 from refs where from_kind = 'artifact' and from_id = $1
 		order by to_kind, to_id
 		for no key update
@@ -519,6 +529,7 @@ func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size i
 	}
 	var owed int64
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		restore := b.QueueStatementTimeout(excerptWriteStatementTimeout)
 		for _, document := range documents {
 			b.Queue("owe the stale reference excerpts of "+document, markStaleDocumentStatement, document).QueryRow(func(row pgx.Row) error {
 				var marked int64
@@ -529,6 +540,7 @@ func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size i
 				return nil
 			})
 		}
+		restore()
 		return nil
 	}); err != nil {
 		return nil, 0, err

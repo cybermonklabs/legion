@@ -346,7 +346,14 @@ the cutover marker that keeps failing after the rebuild, which `/healthz` names 
 marker read` with its bucket and key), `<N>-stream-subject-dropped` (a start that
 dropped another deployment's overlapping stream subject), `<N>-durable-refused` (a start that
 refused its durable consumer, or whose NATS grant refused the durable's read, create or update),
-`<N>-subscribe-exhausted` (a start that gave up binding its durable subscription) and
+`<N>-subscribe-exhausted` (a start that gave up binding its durable subscription),
+`<N>-interest-row-held` (a rebuild of a session consumer's filter that found the session's
+interest row missing while the session is not gone, so the consumer keeps the filter it had and
+skips no followed-topic message; the hold ends within two heartbeats, or when the session is
+gone), `<N>-handover-pending` (a role handover that copies nothing because the replaced
+session has no known-session record while its subject holds unread messages: those messages wait
+until the handover record ends after the stream's retention or the replaced session registers
+again as the successor's principal, and the successor was told once) and
 `<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
 holds until the operator creates it with [`envoy-infra buckets create`](buckets.md)).
 For `envoy_known_sessions`, a WARN is logged once per start:
@@ -354,6 +361,24 @@ For `envoy_known_sessions`, a WARN is logged once per start:
 listener runs, or `the known-session bucket is not open ...` with `bucket is missing` in `error`
 if it is missing at startup.
 That WARN raises the alarm for one five-minute period; it clears even while the bucket stays missing.
+`<N>-interest-row-held` stays raised while the listener holds any session: it logs the line at the
+held rebuild and again each minute for each session it still holds. A re-check each minute drops a
+session once the buckets' leaders show its row stored or the session gone, and a relay restart of
+the session drops it once the interest bucket's leader shows its row stored. Read the session's
+registration errors and the interest bucket's health.
+Holds across many sessions at once mean `envoy_interests` lost rows (a restore, an expiry,
+damage). During a rolling release a listener of the earlier build still deletes a session's row at
+a deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a
+session such a listener deregistered holds its rebuilds on a listener of this build until its next
+registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
+`<N>-handover-pending` stays raised while the handover waits: each five-minute handover pass that
+finds the mail waiting logs the line again, naming `role`, `previous_session_id`, `session_id`,
+`record_ends_at`, when the handover record ends, and `mail_check`, `found mail`; a pass whose
+check for mail did not finish in time logs the line too, with `mail_check` `did not finish`, since
+mail may wait; a subject too long to read in time logs that line at every pass until the handover
+record ends, whether or not it holds mail. Find why `envoy_known_sessions` lost the
+replaced session's record, and write no known-session record by hand: nothing verifies that a
+written copy is the session's last registration.
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged
@@ -496,16 +521,10 @@ plugin refuses it:
 envoy-infra:aws:NatsService resource 'example-nats' has a problem: failed to copy inputs for example-nats (envoy-infra:aws:NatsService): copying input "configHeader": expected destination type to implement pulumi.Input or pulumi.Output, got []string
 ```
 
-`subnetIds` is a list of inputs, not an input of a list: each subnet ID may be an output, but the
-list itself must be known when the program runs, since each component counts the subnets to name
-their mount targets and place the service. The generated SDK accepts one output for the whole
-list, such as `subnet_ids=vpc.private_subnet_ids`, and the plugin refuses it:
-
-```text
-copying input "subnetIds": expected destination type to implement pulumi.Input or pulumi.Output, got []pulumi.StringInput
-```
-
-Pass a list with one entry per subnet, each entry a subnet's ID or its output.
+Pass `subnetIds` as one entry per subnet. Each entry may be an ID or an output.
+The NATS service and webhook listener require that form.
+Dispatch and SecretsBroker also accept one output containing the whole list if the list is known in preview, as with an existing stack reference.
+Each entry retains the list's dependencies and secrecy. An empty list or a whole list unknown in preview is refused.
 Each `clients` entry has a plain `key` and a `securityGroupId` that may be an output.
 
 ### Secrets
@@ -650,13 +669,15 @@ values and the `*.internal.example` hosts stand for your own.
 
 #### The defaults
 
-The NATS service makes its network, group, cluster, roles and namespace; the listener, serving no
-webhook, takes the NATS service's network, cluster and namespace from its outputs and makes its own
-group, roles, API token and alarm topic:
+The NATS service makes the shared network, cluster and private namespace.
+The listener takes them from the NATS service's outputs.
+Dispatch and SecretsBroker use the same network and serve on the tailnet.
+Dispatch reaches the NATS and listener ports through its `peers` rules.
 
 ```python
 import pulumi
 import pulumi_aws as aws
+import pulumi_command as command
 import pulumi_random as random
 import sjawhar_envoy_infra as envoy_infra
 
@@ -671,7 +692,9 @@ aws_provider = aws.Provider(
     ),
 )
 random_provider = random.Provider("envoy-random")
-components = pulumi.ResourceOptions(providers=[aws_provider, random_provider])
+command_provider = command.Provider("envoy-command")
+components = pulumi.ResourceOptions(providers=[aws_provider, command_provider, random_provider])
+tailnet_oauth = f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/tailnet-oauth-AbCdEf"
 
 nats = envoy_infra.aws.NatsService(
     "example-nats",
@@ -679,9 +702,7 @@ nats = envoy_infra.aws.NatsService(
     tailscale_image="example.registry/tailscale@sha256:<digest>",
     tailnet_hostname="example-bus",
     tailnet_tags=["tag:example-bus"],
-    # A secret's full ARN, with the six characters Secrets Manager adds: a role the component makes
-    # may read exactly the ARN it is given, and a partial ARN matches no secret.
-    tailnet_client_secret_arn=f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/tailnet-oauth-AbCdEf",
+    tailnet_client_secret_arn=tailnet_oauth,
     opts=components,
 )
 
@@ -705,15 +726,55 @@ listener = envoy_infra.aws.WebhookListener(
     opts=components,
 )
 
+subnet_ids = [nats.subnet_ids[0], nats.subnet_ids[1]]
+
+dispatch = envoy_infra.aws.Dispatch(
+    "example-dispatch",
+    image="example.registry/envoy@sha256:<digest>",
+    nats_url=nats.internal_url,
+    envoy_url=listener.internal_url,
+    envoy_api_token_secret_arn=listener.api_token_secret_arn,
+    tailnet=envoy_infra.aws.DispatchTailnetArgs(
+        image="example.registry/tailscale@sha256:<digest>",
+        client_secret_arn=tailnet_oauth,
+        tags=["tag:example-dispatch"],
+        hostname="example-dispatch",
+        dns_name="example-dispatch.example-tailnet.ts.net",
+    ),
+    vpc_id=nats.vpc_id,
+    subnet_ids=subnet_ids,
+    peers=[
+        envoy_infra.aws.DispatchPeerArgs(key="nats", security_group_id=nats.security_group_id, port=4222),
+        envoy_infra.aws.DispatchPeerArgs(key="envoy-listener", security_group_id=listener.security_group_id, port=9020),
+    ],
+    opts=components,
+)
+
+broker = envoy_infra.aws.SecretsBroker(
+    "example-secrets",
+    image="example.registry/envoy@sha256:<digest>",
+    tailnet=envoy_infra.aws.SecretsBrokerTailnetArgs(
+        image="example.registry/tailscale@sha256:<digest>",
+        client_secret_arn=tailnet_oauth,
+        tags=["tag:example-secrets"],
+        hostname="example-secrets",
+        dns_name="example-secrets.example-tailnet.ts.net",
+    ),
+    vpc_id=nats.vpc_id,
+    subnet_ids=subnet_ids,
+    opts=components,
+)
+
 pulumi.export("natsUrl", nats.internal_url)
 pulumi.export("listenerUrl", listener.internal_url)
 pulumi.export("apiTokenSecretArn", listener.api_token_secret_arn)
+pulumi.export("dispatchUrl", dispatch.url)
+pulumi.export("brokerUrl", broker.broker_url)
 ```
 
-`subnet_ids` takes one entry per subnet, as [Inputs that take an output](#inputs-that-take-an-output)
-says, so the listener names the NATS service's two private subnets one by one. Its outputs are
-`natsUrl: "nats://example-nats.example-nats.internal:4222"` and
-`listenerUrl: "http://example-listener.example-nats.internal:9020"`.
+The program names the NATS service's two private subnets one by one.
+The NATS and listener URLs are private to that network.
+The Dispatch and broker URLs are on the tailnet.
 
 #### Every piece named
 

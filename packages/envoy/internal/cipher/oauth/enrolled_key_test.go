@@ -288,10 +288,6 @@ func TestOnlyTheEnrolledKeyAsksTheHoldersHold(t *testing.T) {
 	refusedTheName(t, status, body, kept)
 }
 
-// TestABoxsWriteUnderItsSessionNameIsLogged: each trade the enrolled key admits writes one INFO
-// line naming the session, the holder, the trade's principal and the enrollment, after it
-// commits. Control: a refused trade under the same name writes none.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).

@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/registrywrite"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -55,6 +57,11 @@ func TestTheMirrorsWritesAreTheOnesTheFixtureHolds(t *testing.T) {
 		Store: &fakeStore{rows: []store.AgentConversation{history}}, Log: (&logs{}).logger(),
 	})
 	mirror.Put(registered)
+	mirror.Put(store.AgentConversation{
+		Session: "ses-controller", Project: legionProject, Role: claim.RoleController, Token: claim.ControllerToken(legionProject),
+		Harness: runtime.BackendOmp, Location: "/sessions/ses-controller.jsonl",
+		StartedAt: time.Date(2026, 10, 20, 9, 10, 0, 0, time.UTC), Source: store.ConversationRegistered,
+	})
 
 	ctx := context.Background()
 	mirror.beat(ctx, time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC))

@@ -104,6 +104,7 @@ async function session(
   });
   await settled(`${sessionID}'s relay subscription to reach NATS`, conn.flush());
   const answer = await registerWithRelay({
+    counts: () => true,
     relay: delivery,
     ownAgentSubject: own,
     followed: () => [],

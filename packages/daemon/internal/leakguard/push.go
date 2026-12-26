@@ -166,10 +166,11 @@ func (g *Guard) planPush(ctx context.Context, req PushRequest, what string) (*pu
 }
 
 type pushRead struct {
-	tips    []string
-	not     string
-	objects []string
-	updates [][]pushCommit
+	missing   []string
+	not       string
+	objects   []string
+	updates   [][]pushCommit
+	inventory bool
 }
 
 func (r *pushRead) held() map[string]bool {
@@ -183,25 +184,66 @@ func (r *pushRead) held() map[string]bool {
 func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string) (*pushRead, error) {
 	read := &pushRead{}
 	var parent parentHistory
+	var destination parentHistory
 	if req.addsObjects() {
-		var err error
-		if read.tips, read.not, read.objects, err = g.advertised(ctx, req.Dir, req.URL); err != nil {
+		tips, fetchable, err := g.advertised(ctx, req)
+		if err != nil {
 			return nil, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: err}
 		}
+		var refs parentRefs
 		if slug != "" {
-			parent = g.readParent(ctx, req, slug)
+			refs = g.readParentRefs(ctx, req, slug)
+		}
+		if len(tips) > 0 || len(refs.ids) > 0 {
+			read.inventory, err = g.preferTipInventory(ctx, req.Dir)
+			if err != nil {
+				return nil, &SetupFailure{What: what, Why: pushReadFailed, Err: err}
+			}
+		}
+		verified, verifiedParent, err := g.readLocalTips(ctx, req.Dir, tips, refs.ids, read.inventory)
+		if err != nil {
+			return nil, &SetupFailure{What: what, Why: pushReadFailed, Err: err}
+		}
+		if verified.err != nil {
+			return nil, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: verified.err}
+		}
+		read.not, read.objects, read.missing = verified.not, verified.objects, verified.missing
+		var missing []string
+		for _, id := range read.missing {
+			if fetchable[id] {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) > 0 {
+			scratch, not, err := g.missingDestinationHistory(ctx, req, missing)
+			if scratch != "" {
+				defer g.removeParentScratch(ctx, req, scratch)
+			}
+			if err != nil {
+				g.noteLine(ctx, req, "the destination's missing branch tips could not be fetched; only tips present locally count as held", err)
+			} else {
+				destination.scratch, destination.not = scratch, not
+				destination.env = g.historyObjects(scratch)
+			}
+		}
+		if slug != "" {
+			parent = g.readParent(ctx, req, refs, verifiedParent)
 			if parent.scratch != "" {
 				defer g.removeParentScratch(ctx, req, parent.scratch)
 			}
 		}
 	}
-	not := read.not
+	not := read.not + destination.not
+	fallback := parentHistory{env: destination.env}
+	if destination.scratch != "" {
+		parent.env = g.historyObjects(parent.scratch, destination.scratch)
+	}
 	updates, err := g.pushCommits(ctx, req, not, parent)
 	var walk *parentWalkError
 	switch {
 	case errors.As(err, &walk):
 		g.parentWarning(ctx, req, "the push is read as at main", errors.Join(parent.readErr, err))
-		updates, err = g.pushCommits(ctx, req, not, parentHistory{})
+		updates, err = g.pushCommits(ctx, req, not, fallback)
 	case parent.readErr != nil:
 		g.parentWarning(ctx, req, parent.consequence, parent.readErr)
 	}
@@ -213,10 +255,21 @@ func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string
 }
 
 func (g *Guard) relistPush(ctx context.Context, req PushRequest, read *pushRead) error {
-	not, objects, _, err := g.commitTips(ctx, req.Dir, read.tips, fetchesNothing)
-	if err != nil || not == read.not {
+	if len(read.missing) == 0 {
+		return nil
+	}
+	verified, _, err := g.readLocalTips(ctx, req.Dir, read.missing, nil, read.inventory && len(read.missing) >= inventoryRelistThreshold)
+	if err != nil {
 		return err
 	}
+	if verified.err != nil {
+		return verified.err
+	}
+	read.objects = append(read.objects, verified.objects...)
+	if verified.not == "" {
+		return nil
+	}
+	not := read.not + verified.not
 	for i, update := range req.Updates {
 		if update.deletion() || len(read.updates[i]) == 0 {
 			continue
@@ -239,7 +292,7 @@ func (g *Guard) relistPush(ctx context.Context, req PushRequest, read *pushRead)
 		}
 		read.updates[i] = slices.DeleteFunc(listed, func(commit pushCommit) bool { return !first[commit.id] })
 	}
-	read.not, read.objects = not, objects
+	read.not = not
 	return nil
 }
 

@@ -87,6 +87,9 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymod
 			issues[index].Progress.Tasks = counted
 		}
 		leaveOutRouteReach(ctx, issues[index].Route, at)
+		if issueClaimSession(issues[index].Claim) != "" {
+			leaveOut(ctx, at+"/claim_liveness")
+		}
 		if issues[index].Components.Mode == "explicit" {
 			leaveOut(ctx, at+"/components/ids", at+"/components/unknown")
 		}
@@ -137,6 +140,9 @@ func (s *server) askFieldsAtTheCut(ctx context.Context, asks []model.Ask, at fun
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut || len(asks) == 0 {
 		return nil, nil
+	}
+	if err := s.leaveOutPastWaitingOn(ctx, asks, at); err != nil {
+		return nil, err
 	}
 	ids := make([]string, len(asks))
 	var unpinned []string

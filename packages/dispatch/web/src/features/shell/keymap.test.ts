@@ -910,10 +910,33 @@ test("conflicts counts in a text field only the bindings that fire in one", () =
   }
 });
 
-const CARD_KEYS = ["r", "b", "n", "a", "d", "w", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+const CARD_KEYS = [
+  "r",
+  "Shift+R",
+  "b",
+  "n",
+  "a",
+  "d",
+  "w",
+  "1",
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "7",
+  "8",
+  "9",
+];
 
 function pressInApp(key: string): void {
-  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
+  const shifted = /^Shift\+([A-Z])$/.exec(key)?.[1];
+  const event = new KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    key: shifted ?? key,
+    ...(shifted === undefined ? {} : { code: `Key${shifted}`, shiftKey: true }),
+  });
   (document.activeElement ?? document.body).dispatchEvent(event);
   appKeymap.handleKeyDown(event);
 }
@@ -944,6 +967,7 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
       handOn: act("hand on"),
       hasSelection: () => true,
       rewrite: act("rewrite"),
+      rewriteWithInstructions: act("rewrite with instructions"),
       send: act("send"),
       toggleOriginal: act("original"),
     });
@@ -979,10 +1003,11 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
       ).toEqual([]);
     }
     first.element.focus();
-    for (const key of ["r", "b", "a", "n", "d", "w", "1"]) pressInApp(key);
+    for (const key of ["r", "Shift+R", "b", "a", "n", "d", "w", "1"]) pressInApp(key);
     pressInApp("Enter");
     expect(ran).toEqual([
       "first rewrite",
+      "first rewrite with instructions",
       "first ask back",
       "first hand on",
       "first decline",
@@ -994,8 +1019,9 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
     first.box.blur();
     ran.length = 0;
     pressInApp("r");
+    pressInApp("Shift+R");
     pressInApp("Enter");
-    expect(ran).toEqual(["page r", "page Enter"]);
+    expect(ran).toEqual(["page r", "page Shift+R", "page Enter"]);
   } finally {
     leaveAsk();
     leaveIssue();

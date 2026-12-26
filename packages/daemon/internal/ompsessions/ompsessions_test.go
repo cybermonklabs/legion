@@ -142,6 +142,76 @@ func connect(t *testing.T) (*Conn, string) {
 	return conn, dsn
 }
 
+func TestEnsureTablesNeedsNoCreatePrivilegeForExistingTables(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	testdb.RequireUnderBazel(t)
+	dsn := testdb.PlainDatabase(t, "legion_session_tables")
+	admin := connectFor(t, dsn)
+	for _, statement := range createTables {
+		if _, err := admin.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := admin.Exec(ctx, "REVOKE CREATE ON SCHEMA public FROM PUBLIC"); err != nil {
+		t.Fatal(err)
+	}
+	role, roleURL := testLogin(t, admin, dsn, "legion_session_writer",
+		"GRANT USAGE ON SCHEMA public TO %s",
+		"GRANT SELECT, INSERT, UPDATE, DELETE ON public.omp_session_files, public.omp_session_files_parts TO %s")
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "REVOKE USAGE ON SCHEMA public FROM "+role); err != nil {
+			t.Errorf("revoke the fixture's schema access: %v", err)
+		}
+	})
+	conn := tracedConn(t, roleURL, new(tracer))
+	session := raw(conn)
+	if _, err := session.Exec(ctx, createTables[0]); faultState(err) != "42501" {
+		t.Fatalf("control: a CREATE under the writer role returned %v, want insufficient privilege", err)
+	}
+	for _, create := range []bool{false, true} {
+		if err := EnsureTables(ctx, conn, create); err != nil {
+			t.Fatalf("EnsureTables with creation %t over the owner's tables: %v", create, err)
+		}
+	}
+	if _, err := admin.Exec(ctx, "DROP TABLE public.omp_session_files_parts"); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureTables(ctx, conn, false); err == nil ||
+		!strings.Contains(err.Error(), CreateTableVariable) || !strings.Contains(err.Error(), "public.omp_session_files_parts") {
+		t.Fatalf("missing parts table with creation off: %v, want the setting and missing table", err)
+	}
+	var missing bool
+	if err := admin.QueryRow(ctx, "SELECT pg_catalog.to_regclass('public.omp_session_files_parts') IS NULL").Scan(&missing); err != nil || !missing {
+		t.Fatalf("the parts table is absent after refusal: %t, %v", missing, err)
+	}
+	if _, err := admin.Exec(ctx, "CREATE VIEW public.omp_session_files_parts AS SELECT 1 AS fake"); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureTables(ctx, conn, false); err == nil || !strings.Contains(err.Error(), "public.omp_session_files_parts is a view, not a table") {
+		t.Fatalf("view in place of the parts table: %v", err)
+	}
+}
+
+func faultState(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code
+	}
+	return ""
+}
+
+func TestCreatesTablesReadsTheVariableAsOhMyPiDoes(t *testing.T) {
+	for value, want := range map[string]bool{
+		"0": false, "false": false, "FALSE": false, " 0 ": false, "\tFalse\n": false,
+		"": true, "1": true, "true": true, "off": true, "00": true,
+	} {
+		if got := CreatesTables(value); got != want {
+			t.Errorf("CreatesTables(%q) = %t, want %t", value, got, want)
+		}
+	}
+}
+
 func TestImportWritesTheRowOhMyPiReadsAsAnOlderReleases(t *testing.T) {
 	t.Parallel()
 	conn, dsn := connect(t)

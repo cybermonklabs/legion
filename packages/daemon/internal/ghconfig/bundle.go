@@ -17,9 +17,10 @@ import (
 )
 
 type Bundle struct {
-	Default string
-	Dirs    map[string]Rendered
-	Pairs   []ghrepo.Rename
+	Default            string
+	Dirs               map[string]Rendered
+	Pairs              []ghrepo.Rename
+	InstallationOwners []string
 }
 
 var ownerLogin = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,38}$`)
@@ -118,7 +119,8 @@ func RouteDir(pairs []ghrepo.Rename, owner, name string) (dir string, pair ghrep
 }
 
 func (b Bundle) RoutedByOwner(recorded ghrepo.Repository) Bundle {
-	routed := Bundle{Default: b.Default, Dirs: maps.Clone(b.Dirs), Pairs: b.Pairs}
+	routed := b
+	routed.Dirs = maps.Clone(b.Dirs)
 	for _, pair := range b.Pairs {
 		from := strings.ToLower(pair.From.Owner())
 		if lease, held := b.Dirs[strings.ToLower(pair.To.Owner())]; held {
