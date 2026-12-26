@@ -42,8 +42,9 @@ func convergeRows() []convergeRow {
 	return []convergeRow{
 		{
 			name: "a live claim behind its entry", root: "LEGION-900", key: "LEGION-901", stands: phase.Testing,
-			claimed: true, state: supervise.StateWorking, given: seededEntry - 1, started: true,
-			why: "the claim runs and holds none of this entry's work: its turn outlived the phase its task was of, and nothing but this sends the work the entry names",
+			flipRoot: "LEGION-904", flipKey: "LEGION-905", flip: func(r *convergeRow) { r.state, r.started = supervise.StateQueued, true },
+			claimed: true, state: supervise.StateWorking, given: seededEntry - 1,
+			why: "the claim's agent runs, and a live agent behind its entry is sent nothing again: the plugin's own ask recovers its task",
 		},
 		{
 			name: "a role the daemon holds no claim of", root: "LEGION-902", key: "LEGION-903", stands: phase.Testing,
@@ -53,13 +54,13 @@ func convergeRows() []convergeRow {
 		{
 			name: "a claim level with its entry", root: "LEGION-910", key: "LEGION-911", stands: phase.Testing,
 			flipRoot: "LEGION-912", flipKey: "LEGION-913", flip: func(r *convergeRow) { r.given, r.started = seededEntry-1, true },
-			claimed: true, state: supervise.StateWorking, given: seededEntry,
+			claimed: true, state: supervise.StateQueued, given: seededEntry,
 			why: "the claim was queued this entry's task already, and a second start would give the phase two tasks of one entry",
 		},
 		{
-			name: "an idle claim already holding the work of its entry", root: "LEGION-914", key: "LEGION-915", stands: phase.Testing,
+			name: "a queued claim already holding the work of its entry", root: "LEGION-914", key: "LEGION-915", stands: phase.Testing,
 			flipRoot: "LEGION-916", flipKey: "LEGION-917", flip: func(r *convergeRow) { r.given, r.started = seededEntry-1, true },
-			claimed: true, state: supervise.StateIdle, given: seededEntry, holdsTask: true,
+			claimed: true, state: supervise.StateQueued, given: seededEntry, holdsTask: true,
 			why: "the outbox held the start's task back because the claim already holds its phase's task and recorded the entry as given (supervise's EntryGiven), so the record says the work arrived and no second copy is sent",
 		},
 		{
@@ -68,26 +69,32 @@ func convergeRows() []convergeRow {
 			why: "a queued claim is a session the daemon ended, and its issue is still in the workflow: a person stops work by moving the issue to backlog or removing its label, so nothing holds this role back from its entry's work",
 		},
 		{
+			name: "a failed claim behind its entry", root: "LEGION-924", key: "LEGION-925", stands: phase.Testing,
+			flipRoot: "LEGION-926", flipKey: "LEGION-927", flip: func(r *convergeRow) { r.state, r.started = supervise.StateQueued, true },
+			claimed: true, state: supervise.StateFailed, given: seededEntry - 1,
+			why: "a claim that spent its launch budget is no missing agent: the repair starts it no more, so its launch failures stay bounded",
+		},
+		{
 			name: "a member of a tree that lingers", root: "LEGION-934", key: "LEGION-935", stands: phase.Testing,
 			flipRoot: "LEGION-936", flipKey: "LEGION-937", flip: func(r *convergeRow) { r.lingers, r.started = false, true },
-			lingers: true, claimed: true, state: supervise.StateWorking, given: seededEntry - 1,
+			lingers: true, claimed: true, state: supervise.StateQueued, given: seededEntry - 1,
 			why: "this row changes the root's own record alone, to the one a park left: nothing of a tree that has left the workflow is started again until its re-admission",
 		},
 		{
 			name: "a member in merging, the phase that was the exception", root: "LEGION-940", key: "LEGION-941", stands: phase.Merging,
-			claimed: true, state: supervise.StateWorking, given: seededEntry - 1, started: true,
+			claimed: true, state: supervise.StateQueued, given: seededEntry - 1, started: true,
 			why: "merging is a worker's phase on this release, so its merger is sent the work of the entry its run stands on as any other phase worker is (record.AtWork)",
 		},
 		{
 			name: "a child's own sub-architect", root: "LEGION-944", key: "LEGION-945", stands: phase.Accepting,
 			flipRoot: "LEGION-946", flipKey: "LEGION-947", flip: func(r *convergeRow) { r.stands, r.started = phase.Testing, true },
-			claimed: true, state: supervise.StateWorking, given: seededEntry - 1,
+			claimed: true, state: supervise.StateQueued, given: seededEntry - 1,
 			why: "this row changes the phase alone, to one a phase worker works: the member is no tree root, so its own sub-architect claim is the one claim the architect's reach leaves out (workflow.ArchitectAtWork), since its start carries no task and raises no entry",
 		},
 		{
 			name: "an issue at work holding no slot", root: "LEGION-950", key: "LEGION-951", stands: phase.Testing,
 			flipRoot: "LEGION-952", flipKey: "LEGION-953", flip: func(r *convergeRow) { r.unslotted, r.started = false, true },
-			unslotted: true, claimed: true, state: supervise.StateWorking, given: seededEntry - 1,
+			unslotted: true, claimed: true, state: supervise.StateQueued, given: seededEntry - 1,
 			why: "this row changes the member's slot alone: the convergence walks the cap's slots, so an issue the daemon holds no slot for is given no delivery whatever its entry says",
 		},
 	}
@@ -245,9 +252,20 @@ func startsNow(t *testing.T, pool *pgxpool.Pool, cases []convergeCase) map[strin
 	return held
 }
 
-func applySweep(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
+func applyLingerDeadline(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
 	t.Helper()
-	if _, err := applyRankedFact(t, context.Background(), pool, "entry-sweep", eventID, intake.EntrySweep{}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "linger", eventID, intake.LingerDeadline{}, engineStub{}, admission); err != nil {
+		t.Fatalf("ApplyFact %s: %v", eventID, err)
+	}
+}
+
+func otherIssueFact() intake.CatchUpApplied {
+	return intake.CatchUpApplied{Issue: "LEGION-9"}
+}
+
+func applyFactPass(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
+	t.Helper()
+	if _, err := applyRankedFact(t, context.Background(), pool, "catch-up", eventID, otherIssueFact(), engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}
 }
@@ -258,29 +276,15 @@ func TestAnAdmissionPassConvergesEveryRoleBehindTheEntryItsRunNames(t *testing.T
 	cases, slots := seedConvergeRows(t, pool, convergeRows())
 	admission := quiet(t, slots)
 
-	tick(t, pool, admission, "converge-pass-1")
+	applyFactPass(t, pool, admission, "converge-pass-1")
 	assertConverged(t, pool, cases)
 
 	written := startsNow(t, pool, cases)
-	tick(t, pool, admission, "converge-pass-2")
+	applyFactPass(t, pool, admission, "converge-pass-2")
 	assertNoSecondStart(t, pool, cases, written)
 }
 
-func TestTheEntrySweepConvergesEveryRoleBehindItsEntryWithNoFactArriving(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	cases, slots := seedConvergeRows(t, pool, convergeRows())
-	admission := quiet(t, slots)
-
-	applySweep(t, pool, admission, "converge-sweep-1")
-	assertConverged(t, pool, cases)
-
-	written := startsNow(t, pool, cases)
-	applySweep(t, pool, admission, "converge-sweep-2")
-	assertNoSecondStart(t, pool, cases, written)
-}
-
-func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
+func TestAFactsPassStartsAMissingAgentOnItsOpenTextlessStepObligation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -296,7 +300,7 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 		{name: "stale-assignment", given: 1, send: true},
 		{name: "other-pending-task", given: 1, send: true},
 		{name: "live", given: 1},
-		{name: "queued-claim", given: 1, send: true},
+		{name: "failed-claim", given: 1},
 		{name: "declared-wait", given: 1},
 		{name: "reported", given: 1},
 		{name: "ended", given: 1},
@@ -318,12 +322,12 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 			const subject = key + "/default/3/tester/1"
 			ctx := t.Context()
 			seedSlottedInPhase(t, pool, testProject, key, "U", phase.Testing, nil)
-			state := supervise.StateFailed
+			state := supervise.StateQueued
 			switch tc.name {
 			case "live":
 				state = supervise.StateIdle
-			case "queued-claim":
-				state = supervise.StateQueued
+			case "failed-claim":
+				state = supervise.StateFailed
 			}
 			token := putWorkerClaim(t, pool, key, key, role, generation, state)
 			if _, err := pool.Exec(ctx, `update claims set given_entry = $2, served_entry = $2 where token = $1`, token, tc.given); err != nil {
@@ -354,18 +358,18 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 				})
 			case "pending":
 				putWorkerTask(t, pool, token, generation, phase.Testing, false)
-				execSweepFixture(t, pool, `update pending_task_deliveries set plan_task = 'default', entry = 1 where claim_token = $1`, token)
+				execFixture(t, pool, `update pending_task_deliveries set plan_task = 'default', entry = 1 where claim_token = $1`, token)
 			case "pending-level-resume":
 				putWorkerTask(t, pool, token, generation, phase.Testing, false)
-				execSweepFixture(t, pool, `update pending_task_deliveries set plan_task = 'default',
+				execFixture(t, pool, `update pending_task_deliveries set plan_task = 'default',
 					phase_assignment_id = 'outbox:11', phase_assignment_entry = 1 where claim_token = $1`, token)
 			case "stale-assignment":
 				putWorkerTask(t, pool, token, generation, phase.Testing, false)
-				execSweepFixture(t, pool, `update pending_task_deliveries set plan_task = 'default',
+				execFixture(t, pool, `update pending_task_deliveries set plan_task = 'default',
 					phase_assignment_id = 'outbox:10', phase_assignment_entry = 1 where claim_token = $1`, token)
 			case "other-pending-task":
 				putWorkerTask(t, pool, token, generation, phase.Testing, false)
-				execSweepFixture(t, pool, `update pending_task_deliveries set plan_task = 'other', entry = 1 where claim_token = $1`, token)
+				execFixture(t, pool, `update pending_task_deliveries set plan_task = 'other', entry = 1 where claim_token = $1`, token)
 			case "declared-wait":
 				inTx(t, pool, func(tx pgx.Tx) {
 					if err := record.NewStore().PutRunWait(ctx, tx, run.Ref, token, record.RunWait{
@@ -384,24 +388,24 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 					}
 				})
 			case "old-generation":
-				execSweepFixture(t, pool, `update core_live_obligations set generation = 0 where issue = $1`, key)
+				execFixture(t, pool, `update core_live_obligations set generation = 0 where issue = $1`, key)
 			case "other-claim":
-				execSweepFixture(t, pool, `update core_effects set effect = jsonb_set(effect, '{Workflow,Owe,Claim}', to_jsonb($2::text))
+				execFixture(t, pool, `update core_effects set effect = jsonb_set(effect, '{Workflow,Owe,Claim}', to_jsonb($2::text))
 					where core = 'workflow' and subject = $1`, key, "legion-legion-legion-884-tester-2")
 			case "superseded-entry":
 				seedEntryRun(t, pool, key, role, record.RunEntry{Entry: 2}, fixedNow.Add(time.Second))
-				execSweepFixture(t, pool, `update claims set given_entry = 2, served_entry = 2 where token = $1`, token)
+				execFixture(t, pool, `update claims set given_entry = 2, served_entry = 2 where token = $1`, token)
 			case "closed-episode":
-				execSweepFixture(t, pool, `update core_obligation_tables set state = jsonb_set(state, '{Table,Entries}', '[]')
+				execFixture(t, pool, `update core_obligation_tables set state = jsonb_set(state, '{Table,Entries}', '[]')
 					where core = 'workflow' and project = $1`, testProject)
 			case "paused":
 				pauseTestProject(t, pool, fixedNow)
 			case "backlog":
-				execSweepFixture(t, pool, `update issues set status = 'backlog', dispatch_status = 'backlog' where key = $1`, key)
+				execFixture(t, pool, `update issues set status = 'backlog', dispatch_status = 'backlog' where key = $1`, key)
 			case "closed-tree":
-				execSweepFixture(t, pool, `update tree_lifecycles set cleanup_started = true where project = 'legion' and tree = $1`, key)
+				execFixture(t, pool, `update tree_lifecycles set cleanup_started = true where project = 'legion' and tree = $1`, key)
 			case "removed-label":
-				execSweepFixture(t, pool, `update issues set handed_over = false where key = $1`, key)
+				execFixture(t, pool, `update issues set handed_over = false where key = $1`, key)
 			}
 			before := convergeStarts(t, pool, key)
 			wantBefore := 0
@@ -414,9 +418,9 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 
 			records := record.NewStore()
 			lastMove := movedAt(t, pool, key)
-			sweepAt := lastMove.Add(time.Minute)
+			passAt := lastMove.Add(time.Minute)
 			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, LaunchFailureLimit: 1,
-				Clock: func() time.Time { return sweepAt }}, nil, workflowtest.Core)
+				Clock: func() time.Time { return passAt }}, nil, workflowtest.Core)
 			if tc.name == "loss-limit-before-delivery" {
 				applyUnsettled(t, pool, "supervise", "last-worker-loss", intake.ClaimFailed{
 					Issue: key, Role: role, Claim: token, Reason: "the launch budget ran out", StartRow: 19,
@@ -426,21 +430,20 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 				}
 			}
 			admission := New(records, engine, 1, testProject, nil)
-			admission.now = func() time.Time { return sweepAt }
-			gate := entrySweepGateOpens(t, pool, admission)
-			applyUnsettled(t, pool, "entry-sweep", "textless-owe", intake.EntrySweep{}, engine, admission)
+			admission.now = func() time.Time { return passAt }
+			applyUnsettled(t, pool, "catch-up", "textless-owe", otherIssueFact(), engine, admission)
 			rows := convergeStarts(t, pool, key)
 			if !tc.send {
-				if gate || !slices.Equal(rows, before) {
-					t.Fatalf("sweep gate open: %t, starts changed from %+v to %+v; want no replay", gate, before, rows)
+				if !slices.Equal(rows, before) {
+					t.Fatalf("starts changed from %+v to %+v; want no replay", before, rows)
 				}
 				if tc.name == "loss-limit-before-delivery" && len(gateNotices(t, pool, key, "worker-restarts-stopped")) != 1 {
-					t.Fatal("the sweep disturbed the loss-limit diagnostic")
+					t.Fatal("the pass disturbed the loss-limit diagnostic")
 				}
 				return
 			}
 			if len(rows) != 1 {
-				t.Fatalf("ordinary entry sweep queued %d starts (gate open: %t); want one for the exact open step obligation %s/%d", len(rows), gate, subject, episode)
+				t.Fatalf("the pass queued %d starts; want one for the exact open step obligation %s/%d", len(rows), subject, episode)
 			}
 			var start record.SuperviseRequest
 			if err := pool.QueryRow(ctx, `select payload from outbox where id = $1`, rows[0].id).Scan(&start); err != nil {
@@ -448,18 +451,15 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 			}
 			gotClaim, err := start.ClaimOf("legion", key)
 			want := record.ObligationRef{Kind: "step", Subject: subject, Episode: episode}
-			if !gate || err != nil || gotClaim != token || start.Generation != generation || start.PlanTask != task ||
+			if err != nil || gotClaim != token || start.Generation != generation || start.PlanTask != task ||
 				start.Role != role || start.Entry != entry || start.Phase != phase.Testing ||
 				start.OwedEffect != episode || start.ObligationGeneration != generation || start.Obligation == nil || *start.Obligation != want ||
 				!start.ResendEntry || start.ResumeTask || start.FreshSession || !strings.Contains(start.Task, "Resume the existing phase work.") {
-				t.Fatalf("ordinary entry sweep queued %+v on %s (%v), gate open: %t; want rendered same-entry work on %s carrying %+v", start, gotClaim, err, gate, token, want)
+				t.Fatalf("the pass queued %+v on %s (%v); want rendered same-entry work on %s carrying %+v", start, gotClaim, err, token, want)
 			}
-			if entrySweepGateOpens(t, pool, admission) {
-				t.Fatal("the sweep gate still sees work after the start was queued")
-			}
-			applyUnsettled(t, pool, "entry-sweep", "textless-owe-again", intake.EntrySweep{}, engine, admission)
+			applyUnsettled(t, pool, "catch-up", "textless-owe-again", otherIssueFact(), engine, admission)
 			if got := convergeStarts(t, pool, key); len(got) != 1 || got[0] != rows[0] {
-				t.Fatalf("second sweep queued or replaced the deliverable start: before %+v, after %+v", rows, got)
+				t.Fatalf("a second pass queued or replaced the deliverable start: before %+v, after %+v", rows, got)
 			}
 			var given, served int64
 			if err := pool.QueryRow(ctx, `select given_entry, served_entry from claims where token = $1`, token).Scan(&given, &served); err != nil {
@@ -526,15 +526,15 @@ func seedOpenStepObligation(t *testing.T, pool *pgxpool.Pool, run record.Run, su
 	})
 }
 
-func execSweepFixture(t *testing.T, pool *pgxpool.Pool, query string, args ...any) {
+func execFixture(t *testing.T, pool *pgxpool.Pool, query string, args ...any) {
 	t.Helper()
 	result, err := pool.Exec(t.Context(), query, args...)
 	if err != nil || result.RowsAffected() != 1 {
-		t.Fatalf("change sweep fixture: %v, %d rows changed; want one", err, result.RowsAffected())
+		t.Fatalf("change the fixture: %v, %d rows changed; want one", err, result.RowsAffected())
 	}
 }
 
-func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
+func TestAFactsPassStartsOnlyTheOwedJoinedMember(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name                          string
@@ -554,13 +554,13 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 			records := record.NewStore()
 			seedSlottedInPhase(t, pool, testProject, key, "U", phase.Testing, nil)
 			tester := putWorkerClaim(t, pool, key, key, claim.RoleTester, 1, supervise.StateIdle)
-			reviewer := putWorkerClaim(t, pool, key, key, claim.RoleReviewer, 1, supervise.StateFailed)
+			reviewer := putWorkerClaim(t, pool, key, key, claim.RoleReviewer, 1, supervise.StateQueued)
 			markGivenEntry(t, pool, reviewer, 4)
-			execSweepFixture(t, pool, `update plan_steps set together = true
+			execFixture(t, pool, `update plan_steps set together = true
 				where issue = $1 and generation = 1 and task = 'default' and position = 4`, key)
 			const head = "joined-review-head"
 			if tc.technical {
-				execSweepFixture(t, pool, `update claims set served_entry = given_entry where token = $1`, reviewer)
+				execFixture(t, pool, `update claims set served_entry = given_entry where token = $1`, reviewer)
 				requested := 0
 				pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(key),
 					HeadSHA: head, CheckedHead: head, State: record.PullRequestOpen, Base: "main", Generation: 1,
@@ -630,7 +630,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 
 			engine := twoStepsEngine()
 			admission := New(records, engine, 1, testProject, nil)
-			applyUnsettled(t, pool, "entry-sweep", "joined-entry-owe", intake.EntrySweep{}, engine, admission)
+			applyUnsettled(t, pool, "catch-up", "joined-entry-owe", otherIssueFact(), engine, admission)
 			if tc.technical {
 				var given, served int64
 				if err := pool.QueryRow(ctx, `select given_entry, served_entry from claims where token = $1`, reviewer).Scan(&given, &served); err != nil {
@@ -643,7 +643,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 			starts := convergeStarts(t, pool, key)
 			if tc.technical {
 				if !slices.Equal(starts, before) {
-					t.Fatalf("the sweep changed the joined starts for a reviewer whose completion stands on its run: before %+v, after %+v", before, starts)
+					t.Fatalf("the pass changed the joined starts for a reviewer whose completion stands on its run: before %+v, after %+v", before, starts)
 				}
 				var leadUnchanged, nothingTaken, reviewOwed, testerOwed bool
 				if err := pool.QueryRow(ctx, `select position = 3 and running_kind = 'step',
@@ -662,14 +662,14 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 						leadUnchanged, nothingTaken, reviewOwed, testerOwed)
 				}
 				if told := gateNotices(t, pool, key, "review-stuck"); len(told) != 0 {
-					t.Fatalf("the sweep told the architect of the member's round: %+v", told)
+					t.Fatalf("the pass told the architect of the member's round: %+v", told)
 				}
 				if got := issue(t, pool, key); got.Phase != phase.Testing || len(got.Running) != 2 {
-					t.Fatalf("the sweep changed the group: phase %s, running %+v", got.Phase, got.Running)
+					t.Fatalf("the pass changed the group: phase %s, running %+v", got.Phase, got.Running)
 				}
-				applyUnsettled(t, pool, "entry-sweep", "joined-entry-owe-again", intake.EntrySweep{}, engine, admission)
+				applyUnsettled(t, pool, "catch-up", "joined-entry-owe-again", otherIssueFact(), engine, admission)
 				if again := convergeStarts(t, pool, key); !slices.Equal(again, before) {
-					t.Fatalf("another sweep changed the joined starts: before %+v, after %+v", before, again)
+					t.Fatalf("another pass changed the joined starts: before %+v, after %+v", before, again)
 				}
 				return
 			}
@@ -680,7 +680,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 				return
 			}
 			if len(starts) != 2 || starts[0] != before[0] {
-				t.Fatalf("joined sweep starts = %+v; want original tester %+v and one reviewer resend", starts, before[0])
+				t.Fatalf("the joined starts = %+v; want the original tester %+v and one start of the missing reviewer", starts, before[0])
 			}
 			var start record.SuperviseRequest
 			if err := pool.QueryRow(ctx, `select payload from outbox where id = $1`, starts[1].id).Scan(&start); err != nil {
@@ -691,7 +691,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 				start.Phase != phase.Testing || start.Role != claim.RoleReviewer || start.OwedEffect != episode ||
 				start.ObligationGeneration != 1 || start.Obligation == nil || *start.Obligation != (record.ObligationRef{Kind: "step", Subject: subject, Episode: episode}) ||
 				!start.ResendEntry || !strings.Contains(start.Task, "Review the current joined work.") {
-				t.Fatalf("joined sweep queued %+v for %s (%v); want the exact reviewer obligation %s", start, token, err, subject)
+				t.Fatalf("the pass queued %+v for %s (%v); want the exact reviewer obligation %s", start, token, err, subject)
 			}
 		})
 	}

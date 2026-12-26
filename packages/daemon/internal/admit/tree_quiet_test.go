@@ -25,7 +25,6 @@ func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	admission := newAdmission(t, 1, nil)
 
 	seedSlotted(t, pool, quietRoot, "U")
 	putIssue(t, pool, record.Issue{Key: quietChild, Tree: quietRoot, Project: testProject, Title: quietChild,
@@ -41,7 +40,6 @@ func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 	base := movedAt(t, pool, quietDone).Add(time.Minute)
 	at := func(minutes int) time.Time { return base.Add(time.Duration(minutes) * time.Minute) }
 	measuredAt := at(600)
-	admission.now = func() time.Time { return measuredAt }
 
 	records, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
@@ -69,33 +67,31 @@ func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 
 	measure := func(what string) record.TreeQuiet {
 		t.Helper()
-		var trees map[string]record.TreeQuiet
+		var issues []record.Issue
 		inTx(t, pool, func(tx pgx.Tx) {
-			issues, err := record.NewStore().TreeIssues(ctx, tx, quietRoot)
-			if err != nil {
+			var err error
+			if issues, err = record.NewStore().TreeIssues(ctx, tx, quietRoot); err != nil {
 				t.Fatalf("read the issues of %s after %s: %v", quietRoot, what, err)
 			}
-			if trees, _, err = admission.quietTrees(ctx, tx, issues, admission.now()); err != nil {
-				t.Fatalf("measure the trees after %s: %v", what, err)
-			}
 		})
+		trees := record.QuietTrees(issues, record.TreeClaimsOf(storedClaims(t, pool)), measuredAt)
 		quiet, measured := trees[quietRoot]
 		if !measured {
 			t.Fatalf("the measure after %s names no tree %s, only %v", what, quietRoot, trees)
 		}
 		return quiet
 	}
-	assertQuiet := func(what string, got record.TreeQuiet, movement time.Time, atWork bool) {
+	assertQuiet := func(what string, got record.TreeQuiet, movement time.Time) {
 		t.Helper()
-		if !got.MovedAt.Equal(movement) || got.Quiet != measuredAt.Sub(movement) || got.AtWork != atWork {
-			t.Fatalf("after %s the tree %s last moved at %s and was quiet for %s, at work = %t; want the movement %s, the quiet %s and at work = %t",
-				what, quietRoot, got.MovedAt.Format(time.RFC3339Nano), got.Quiet, got.AtWork,
-				movement.Format(time.RFC3339Nano), measuredAt.Sub(movement), atWork)
+		if !got.MovedAt.Equal(movement) || got.Quiet != measuredAt.Sub(movement) {
+			t.Fatalf("after %s the tree %s last moved at %s and was quiet for %s; want the movement %s and the quiet %s",
+				what, quietRoot, got.MovedAt.Format(time.RFC3339Nano), got.Quiet,
+				movement.Format(time.RFC3339Nano), measuredAt.Sub(movement))
 		}
 	}
 
 	recorded := movedAt(t, pool, quietChild)
-	assertQuiet("the records alone", measure("the records alone"), recorded, false)
+	assertQuiet("the records alone", measure("the records alone"), recorded)
 
 	reported := claim.SessionActivity{At: at(1), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"subagent"}}}
 	if known, err := records.PutClaimActivity(ctx, implementer, 1, reported); err != nil || !known {
@@ -105,29 +101,29 @@ func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 		t.Fatalf("the activity report of %s landed at %s, which is not after the tree's movement %s: the report must be the newest fact of the tree for this to prove anything",
 			quietChild, landed.Format(time.RFC3339Nano), recorded.Format(time.RFC3339Nano))
 	}
-	assertQuiet("a claim's session activity report", measure("a claim's session activity report"), recorded, false)
+	assertQuiet("a claim's session activity report", measure("a claim's session activity report"), recorded)
 
 	stepped := supervise.StepRecord{At: at(3), TurnStartedAt: at(2), Tool: "read", CallID: "call-7"}
 	if known, err := records.PutClaimStep(ctx, implementer, stepped); err != nil || !known {
 		t.Fatalf("record the step of the implementer claim of %s = %t, %v", quietChild, known, err)
 	}
-	assertQuiet("a claim's step", measure("a claim's step"), at(3), false)
+	assertQuiet("a claim's step", measure("a claim's step"), at(3))
 	if got := movedAt(t, pool, quietChild); !got.Equal(recorded) {
 		t.Fatalf("the record of %s says it last moved at %s after its claim stepped, want %s unchanged: a step writes the claim and never the issue",
 			quietChild, got.Format(time.RFC3339Nano), recorded.Format(time.RFC3339Nano))
 	}
 
 	putClaim(implementer, quietChild, quietRoot, claim.RoleImplementer, supervise.StateWorking)
-	assertQuiet("a claim moved to working", measure("a claim moved to working"), at(3), true)
+	assertQuiet("a claim moved to working", measure("a claim moved to working"), at(3))
 	putClaim(implementer, quietChild, quietRoot, claim.RoleImplementer, supervise.StateIdle)
-	assertQuiet("a claim moved back to idle", measure("a claim moved back to idle"), at(3), false)
+	assertQuiet("a claim moved back to idle", measure("a claim moved back to idle"), at(3))
 
 	markMoved(t, pool, quietDone, at(5))
-	assertQuiet("a GitHub event on the done child's pull request", measure("a GitHub event on the done child's pull request"), at(3), false)
+	assertQuiet("a GitHub event on the done child's pull request", measure("a GitHub event on the done child's pull request"), at(3))
 
 	markMoved(t, pool, quietChild, measuredAt)
 	moved := measure("the child's own movement")
-	assertQuiet("the child's own movement", moved, measuredAt, false)
+	assertQuiet("the child's own movement", moved, measuredAt)
 	if moved.Quiet != 0 {
 		t.Fatalf("the tree %s is quiet for %s at the moment its child moved, want no time at all", quietRoot, moved.Quiet)
 	}

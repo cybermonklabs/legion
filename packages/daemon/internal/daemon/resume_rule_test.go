@@ -185,9 +185,9 @@ func TestTheLingersEndWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	}
 	clock.advance(3 * sup.deps.Timeouts.Stop)
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim().State; got != supervise.StateWorking || len(rt.CallsOf("Stop")) != 0 {
-		t.Fatalf("three stop timeouts into the turn the architect is %s after %d stops, want its turn still running",
-			got, len(rt.CallsOf("Stop")))
+	if got := machine.Claim().State; got != supervise.StateWorking || len(rt.CallsOf("Stop")) != 0 || outboxRows(t, pool) != 1 {
+		t.Fatalf("three stop timeouts into the turn the architect is %s after %d stops with %d rows queued, want its turn still running and the end's row waiting",
+			got, len(rt.CallsOf("Stop")), outboxRows(t, pool))
 	}
 	endTurn(ctx, t, machine, architect)
 	if _, err := pool.Exec(ctx, `update outbox set next_at = now()`); err != nil {
@@ -253,7 +253,7 @@ func TestTheControllerKeeperResumesAControllerSuspendedBeforeItsSourceWasRecorde
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	token := suspendedBefore0038(t, sup, "", "", claim.RoleController)
 	machine, _ := sup.Machine(token)
-	keeper := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, quietLogger())
+	keeper := newControllerKeeper(context.Background(), sup, "legion", time.Minute, quietLogger())
 	if err := keeper.keep(); err != nil {
 		t.Fatalf("keep the controller: %v", err)
 	}

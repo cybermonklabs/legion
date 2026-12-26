@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -218,7 +217,7 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	}
 }
 
-func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workflowRuntime, root record.Issue) {
+func upgradeRollForwardSendsTheLiveRoleNothing(t *testing.T, st *store.Store, w *workflowRuntime, root record.Issue) {
 	t.Helper()
 	ctx := context.Background()
 	pool := st.Pool()
@@ -301,19 +300,13 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 		return n
 	}
 	before := elsewhere()
-	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Hour))
-	starts := sweptStarts(t, pool, key)
-	if len(starts) != 1 {
-		t.Fatalf("the sweep after the roll-forward sent %s %+v, want the one start of entry 1: a role whose task that daemon lost is what the re-arm exists to send again",
+	applyFactPass(t, pool, key, "roll-forward-pass", w.handlers...)
+	if starts := sweptStarts(t, pool, key); len(starts) != 0 {
+		t.Fatalf("the pass after the roll-forward sent %s %+v, want no start: its claim is up, and the daemon sends a live agent nothing on its own",
 			key, starts)
 	}
-	want := sweptStart{id: starts[0].id, role: claim.RoleTester, task: resumeTaskOf(t, pool, w.engine, key), entry: 1}
-	if starts[0] != want {
-		t.Fatalf("the start the sweep sent %s = %+v, want %+v: the record holds no task of that entry, so what is sent is the line the daemon composes for a worker already in its phase",
-			key, starts[0], want)
-	}
 	if after := elsewhere(); after != before {
-		t.Fatalf("the sweep after the roll-forward wrote %d start rows elsewhere, want none beyond the %d standing: the recovery brought the assignment columns back empty, so the second fill passes over every shape of the first half and each stays level",
+		t.Fatalf("the pass after the roll-forward wrote %d start rows elsewhere, want none beyond the %d standing: the recovery brought the assignment columns back empty, so the second fill passes over every shape of the first half and each stays level",
 			after-before, before)
 	}
 }

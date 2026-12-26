@@ -577,19 +577,11 @@ func assertSpared(t *testing.T, pool *pgxpool.Pool, key string, mark int64, role
 	}
 }
 
-func assertRunRetroOpen(t *testing.T, pool *pgxpool.Pool, key string, run uint64, agent string, bound time.Time, mark int64) {
+func assertRunRetroOpen(t *testing.T, pool *pgxpool.Pool, key string, run uint64, agent string, mark int64) {
 	t.Helper()
-	bounds := rowsSince(t, pool, key, string(record.OutboxKindRetroBound), mark)
-	if len(bounds) != 1 || !bounds[0].nextAt.Equal(bound) {
-		t.Fatalf("retro_bound rows of %s since its close = %+v, want one due at %s", key, bounds, bound)
-	}
-	var payload record.RetroBound
-	if err := json.Unmarshal(bounds[0].payload, &payload); err != nil || payload.Generation != run {
-		t.Fatalf("the retro_bound row of %s = %s (%v), want it of run %d", key, bounds[0].payload, err, run)
-	}
 	row, found := runRetroOf(t, pool, key, run)
-	if !found || !row.open() || row.boundAt == nil || !row.boundAt.Equal(bound) || row.agent != agent {
-		t.Fatalf("the run_retros row of %s run %d = %+v (found %t), want a retro after its close open, by %s, bound at %s", key, run, row, found, agent, bound)
+	if !found || !row.open() || row.agent != agent {
+		t.Fatalf("the run_retros row of %s run %d = %+v (found %t), want a retro after its close open, by %s", key, run, row, found, agent)
 	}
 }
 
@@ -602,7 +594,7 @@ func assertRetroOwed(t *testing.T, pool *pgxpool.Pool, key string, run uint64, m
 		t.Fatalf("the retro step rows of %s since its close: starts %+v, ends %+v; want one start, by %s, of run %d, and no end", key, steps, ends, agent, run)
 	}
 	assertSpared(t, pool, key, mark, claim.RoleImplementer)
-	assertRunRetroOpen(t, pool, key, run, agent, steps[0].StartedAt.Add(RetroAfterCloseBound), mark)
+	assertRunRetroOpen(t, pool, key, run, agent, mark)
 	return start
 }
 
@@ -632,9 +624,6 @@ func assertNoRetroQueued(t *testing.T, pool *pgxpool.Pool, key string, mark int6
 	}
 	if steps, _, _ := retroStepsSince(t, pool, key, mark); len(steps) != 0 {
 		t.Fatalf("retro step starts of %s since its close = %+v, want none", key, steps)
-	}
-	if bounds := rowsSince(t, pool, key, string(record.OutboxKindRetroBound), mark); len(bounds) != 0 {
-		t.Fatalf("retro_bound rows of %s since its close = %d, want none", key, len(bounds))
 	}
 }
 
@@ -674,7 +663,6 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 		seedOutboxRow(t, r.pool, "LEGION-209", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer,
 			Generation: 3, Phase: phase.Retro, News: true})
 	}
-	started := retroStartedAt(t, r.pool, "LEGION-209")
 	r.at(2 * time.Hour)
 	mark := lastOutboxID(t, r.pool)
 	r.person(t, "LEGION-209", "done")
@@ -687,7 +675,7 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 		t.Fatalf("the running retro's step row at the close: starts %+v, ends %+v; want neither: the retro keeps its turn and its row", starts, ends)
 	}
 	assertSpared(t, r.pool, "LEGION-209", mark, claim.RoleImplementer)
-	assertRunRetroOpen(t, r.pool, "LEGION-209", 3, treeRoleToken(t, "LEGION-209", claim.RoleImplementer), started.Add(RetroAfterCloseBound), mark)
+	assertRunRetroOpen(t, r.pool, "LEGION-209", 3, treeRoleToken(t, "LEGION-209", claim.RoleImplementer), mark)
 	var entry int64
 	if err := r.pool.QueryRow(t.Context(), `select entry from step_starts where issue = 'LEGION-209' and kind = 'retro' and run = 'open'`).Scan(&entry); err != nil {
 		t.Fatalf("read the open retro run of the child: %v", err)
@@ -1012,7 +1000,6 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			if queued := phaseStartsOf(superviseRowsOf(t, r.pool, "LEGION-209", "start"), phase.Retro); len(queued) != 1 {
 				t.Fatalf("queued starts of the retro = %+v, want the one the move into retro queued", queued)
 			}
-			started := retroStartedAt(t, r.pool, "LEGION-209")
 			r.at(2 * time.Hour)
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-209", "done")
@@ -1022,7 +1009,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			}
 			agent := treeRoleToken(t, "LEGION-209", claim.RoleImplementer)
 			assertSpared(t, r.pool, "LEGION-209", mark, claim.RoleImplementer)
-			assertRunRetroOpen(t, r.pool, "LEGION-209", 3, agent, started.Add(RetroAfterCloseBound), mark)
+			assertRunRetroOpen(t, r.pool, "LEGION-209", 3, agent, mark)
 		}},
 		row{"c23 a member of a lingering tree in merging whose pull request merges, closed on its checks", func(t *testing.T) {
 			r := newRetroRig(t)
@@ -1073,11 +1060,15 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.runTo(t, "LEGION-208", phase.Merging)
 			r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: headOne, MergedAt: retroOpened})
 			issueStandsIn(t, r.pool, "LEGION-208", phase.Verifying)
-			bound := RetroAfterCloseBound + time.Minute
+			mustTake(t, "the merger's completion", r.apply("merger-complete:LEGION-208", intake.HandoffComplete{Issue: "LEGION-208",
+				Role: claim.RoleMerger, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleMerger)), Generation: 1,
+				Summary: "merged", Commit: headOne}))
+			bound := time.Hour
 			r.at(bound)
-			r.apply("retro-bound:LEGION-208:1", intake.RetroBoundEnded{Issue: "LEGION-208", Generation: 1})
+			r.apply("claim-failed:LEGION-208:implementer", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer,
+				Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer)), Reason: "the pod ended", Cause: supervise.CauseDied})
 			if open := openRunsNow(t, r.pool, "LEGION-208"); len(open) != 0 {
-				t.Fatalf("the open runs of the root after the merger's completion and the retro's bound = %+v, want none", open)
+				t.Fatalf("the open runs of the root after the merger's completion and its retro agent's failed claim = %+v, want none", open)
 			}
 			r.at(bound + time.Minute)
 			r.readChecks("read-the-fail:LEGION-208", "LEGION-208", 1, failing("c-after", "merge-42"))
@@ -1119,9 +1110,10 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 				t.Fatalf("the retro's report was refused: %+v", result.Refusal)
 			}
 		}},
-		{"stopped at its bound", record.RetroOutcomeStopped, func(t *testing.T, r *retroRig) {
-			r.at(RetroAfterCloseBound + time.Hour)
-			r.apply("retro-bound:LEGION-209:3", intake.RetroBoundEnded{Issue: "LEGION-209", Generation: 3})
+		{"stopped with its agent gone", record.RetroOutcomeStopped, func(t *testing.T, r *retroRig) {
+			r.at(25 * time.Hour)
+			r.apply("claim-failed:LEGION-209:implementer", intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleImplementer,
+				Claim: claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleImplementer)), Reason: "the pod ended", Cause: supervise.CauseDied})
 		}},
 	} {
 		rows = append(rows, row{"s13 a retro after a close that ended " + end.name + ", then a move to backlog and a done again", func(t *testing.T) {
@@ -1324,53 +1316,48 @@ func TestABackwardMoveOfAClosedIssueIsRefusedWhileItsRetroRuns(t *testing.T) {
 	}
 }
 
-func TestARetroAfterACloseThatNobodyReportsEndsAtItsBound(t *testing.T) {
+func TestARetroAfterACloseThatNobodyReportsEndsWhenItsAgentsClaimFails(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
 	r.root(t, phase.Implementing)
 	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 	r.runTo(t, "LEGION-209", phase.Implementing)
 	r.person(t, "LEGION-209", "done")
-	bound := retroOpened.Add(RetroAfterCloseBound)
-	ended := intake.RetroBoundEnded{Issue: "LEGION-209", Generation: 3}
-
-	r.at(RetroAfterCloseBound - time.Hour)
-	early := lastOutboxID(t, r.pool)
-	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", "retro-bound:LEGION-209:3", ended, r.engine, admissionStub{})
-	if !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("the bound's fact an hour before the bound = %v, want a wait", err)
-	}
-	if at, ok := wait.UntilAt(err); !ok || !at.Equal(bound) {
-		t.Fatalf("the wait names %s (%t), want the bound %s, 24 hours after the retro's start", at, ok, bound)
-	}
-	if got := lastOutboxID(t, r.pool); got != early {
-		t.Fatalf("the bound's fact before the bound wrote outbox rows up to %d past %d, want none", got, early)
-	}
-
-	r.at(RetroAfterCloseBound)
-	mark := lastOutboxID(t, r.pool)
-	r.apply("retro-bound:LEGION-209:3", ended)
 	agent := treeRoleToken(t, "LEGION-209", claim.RoleImplementer)
+
+	r.at(72 * time.Hour)
+	waited := lastOutboxID(t, r.pool)
+	if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || !row.open() {
+		t.Fatalf("the run_retros row three days after the close = %+v (found %t), want the retro still open: no bound ends it", row, found)
+	}
+
+	mark := lastOutboxID(t, r.pool)
+	if mark != waited {
+		t.Fatalf("the open retro wrote outbox rows up to %d past %d with nothing applied, want none", mark, waited)
+	}
+	r.apply("claim-failed:LEGION-209:implementer", intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleImplementer,
+		Claim: claim.Token(agent), Reason: "the pod ended", Cause: supervise.CauseDied})
 	_, ends, rated := retroStepsSince(t, r.pool, "LEGION-209", mark)
 	if len(ends) != 1 || resultOf(ends[0]) != string(ResultStopped) || ends[0].Agent != agent || len(rated) != 0 {
-		t.Fatalf("the retro's step row at its bound: ends %+v, ratings %+v; want one end, stopped, by %s, and no rating", ends, rated, agent)
+		t.Fatalf("the retro's step row at its agent's failure: ends %+v, ratings %+v; want one end, stopped, by %s, and no rating", ends, rated, agent)
 	}
 	if closes := stopsOf(supervisesSince(t, r.pool, "LEGION-209", mark), claim.RoleImplementer); len(closes) != 1 || closes[0].Op != "issue_close" {
-		t.Fatalf("stops of the retro's agent at its bound = %+v, want its claim closed", closes)
+		t.Fatalf("stops of the retro's agent at its failure = %+v, want its claim closed", closes)
 	}
 	if got := rowsSince(t, r.pool, "LEGION-209", string(record.OutboxKindIssueSuspend), mark); len(got) != 1 {
-		t.Fatalf("issue_suspend rows at the bound = %d, want the one that takes the pod", len(got))
+		t.Fatalf("issue_suspend rows at the failure = %d, want the one that takes the pod", len(got))
 	}
-	if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || row.ended == nil || row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndBound {
-		t.Fatalf("the run_retros row at the bound = %+v (found %t), want it ended stopped by the bound", row, found)
+	if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || row.ended == nil || row.outcome != record.RetroOutcomeStopped ||
+		row.endedBy != record.RetroEndAgentGone {
+		t.Fatalf("the run_retros row at the failure = %+v (found %t), want it ended stopped by its agent's going", row, found)
 	}
 
 	late := lastOutboxID(t, r.pool)
 	if result := r.report(t, "LEGION-209", 3); result.Refusal == nil {
-		t.Fatalf("a report after the bound was taken, want it refused")
+		t.Fatalf("a report after the agent's failure was taken, want it refused")
 	}
 	if _, ends, rated := retroStepsSince(t, r.pool, "LEGION-209", late); len(ends) != 0 || len(rated) != 0 {
-		t.Fatalf("a refused report after the bound wrote ends %+v and ratings %+v, want nothing", ends, rated)
+		t.Fatalf("a refused report after the agent's failure wrote ends %+v and ratings %+v, want nothing", ends, rated)
 	}
 }
 
@@ -1439,7 +1426,6 @@ func TestARootClosedInItsRetroKeepsItsTurn(t *testing.T) {
 	r.root(t, phase.Admitted)
 	r.runTodaysLineTo(t, "LEGION-208", phase.Retro)
 	deliverRetro(t, r.pool, "LEGION-208", 1)
-	started := retroStartedAt(t, r.pool, "LEGION-208")
 	r.at(2 * time.Hour)
 	mark := lastOutboxID(t, r.pool)
 	r.person(t, "LEGION-208", "done")
@@ -1458,7 +1444,7 @@ func TestARootClosedInItsRetroKeepsItsTurn(t *testing.T) {
 	if starts, ends, _ := retroStepsSince(t, r.pool, "LEGION-208", mark); len(starts) != 0 || len(ends) != 0 {
 		t.Fatalf("the root's retro step row at its close: starts %+v, ends %+v; want neither", starts, ends)
 	}
-	assertRunRetroOpen(t, r.pool, "LEGION-208", 1, treeRoleToken(t, "LEGION-208", claim.RoleImplementer), started.Add(RetroAfterCloseBound), mark)
+	assertRunRetroOpen(t, r.pool, "LEGION-208", 1, treeRoleToken(t, "LEGION-208", claim.RoleImplementer), mark)
 	reported := lastOutboxID(t, r.pool)
 	if result := r.report(t, "LEGION-208", 1); result.Refusal != nil {
 		t.Fatalf("the root's retro completion while its tree lingers was refused: %+v", result.Refusal)
@@ -1892,7 +1878,7 @@ type retroEnd string
 
 const (
 	endReport    retroEnd = "the report"
-	endBound     retroEnd = "the bound"
+	endBound     retroEnd = "its agent going"
 	endChildTodo retroEnd = "a child's todo"
 	endRootTodo  retroEnd = "the root's own todo"
 )
@@ -2027,9 +2013,6 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 				t.Fatalf("%s's run_retros row of run %d before the end = %+v (found %t), want its retro after the close open in %s's tree", key, run, retro, found, root)
 			}
 			h.clock.now = h.clock.now.Add(10 * time.Minute)
-			if tc.end == endBound && h.clock.now.Before(*retro.boundAt) {
-				h.clock.now = retro.boundAt.Add(time.Minute)
-			}
 			if tc.wake {
 				h.wakeArchitect(t, "finding")
 			}
@@ -2041,7 +2024,8 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 					t.Fatalf("the report of %s's retro was refused: %+v", key, result.Refusal)
 				}
 			case tc.end == endBound:
-				h.apply(fmt.Sprintf("retro-bound:%s:%d", key, run), intake.RetroBoundEnded{Issue: key, Generation: run})
+				h.apply(fmt.Sprintf("claim-failed:%s:%d", key, run), intake.ClaimFailed{Issue: key, Role: claim.RoleImplementer,
+					Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)), Reason: "the pod ended", Cause: supervise.CauseDied})
 			case tc.end == endChildTodo && !tc.left:
 				h.person(t, key, "todo")
 			default:

@@ -811,6 +811,25 @@ func TestANewsOnlyStartForAnAcceptingMemberReachesItsOwningArchitectInTheHolderF
 	}
 }
 
+func TestTheBootQueuesTheReconcileOfATreeOwedNews(t *testing.T) {
+	t.Parallel()
+	r := newNewsReconcileRig(t)
+	r.member(reconcileRoot, "", phase.Reviewing)
+	r.told(reconcileRoot, record.AudienceHolder, 4)
+	booting := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(), dispatchProject: "LEGION",
+		log: quietLogger()}
+	if queued := r.reconcilesQueued(); queued != 0 {
+		t.Fatalf("design_changes rows before the boot = %d, want none: the case's own premise", queued)
+	}
+
+	if err := booting.reconcileDesignNewsAtBoot(r.ctx, time.Minute); err != nil {
+		t.Fatalf("the boot's reconcile of the news each tree is owed: %v", err)
+	}
+	if queued := r.reconcilesQueued(); queued != 1 {
+		t.Fatalf("design_changes rows after the boot = %d, want one: the tree is owed its news, and no ticker queues it", queued)
+	}
+}
+
 func TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)

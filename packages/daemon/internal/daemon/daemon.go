@@ -297,7 +297,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		var cancelAfterMint context.CancelFunc
 		boot, cancelAfterMint = bootBudget(ctx)
 		defer cancelAfterMint()
-		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
+		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry = o.controllerFirstWake, o.idleTick, o.mergeStateRetry
 		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
 		if workflow.rateEvents != nil {
 			workflow.rateEvents.firstTick = o.rateEventsFirstTick
@@ -569,7 +569,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if err := workflow.replayTerminal(settling, s.claims, bootTimeoutOf(settling)); err != nil {
 				return err
 			}
-			return workflow.recoverLateCounts(settling, bootTimeoutOf(settling))
+			if err := workflow.recoverLateCounts(settling, bootTimeoutOf(settling)); err != nil {
+				return err
+			}
+			return workflow.reconcileDesignNewsAtBoot(settling, bootTimeoutOf(settling))
 		}
 	}
 	go func() {

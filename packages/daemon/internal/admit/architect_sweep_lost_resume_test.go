@@ -42,7 +42,7 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 				seedGate(t, pool, *tc.gate)
 			}
 			putArchitectRow(t, pool, root, seededEntry, handedBackAt)
-			token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
+			token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateQueued)
 			markGivenEntry(t, pool, token, seededEntry)
 
 			applyFact(t, pool, admission, "answer", tc.answer)
@@ -57,7 +57,7 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 			}
 
 			runStart(t, pool, root)
-			applySweep(t, pool, admission, "resume-lost")
+			applyFactPass(t, pool, admission, "resume-lost")
 			starts := architectStartsOf(t, pool, root)
 			if len(starts) != 1 || starts[0].Entry != resumed.Entry {
 				t.Fatalf("the architect starts of %s after the sweep = %+v, want one at the entry %d the resume raised", root, starts, resumed.Entry)
@@ -86,7 +86,7 @@ func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted
 	admission := quiet(t, 1)
 	awaitingRoot(t, pool, record.Awaiting{GateVersion: 4, Since: seqMark(10)})
 	putArchitectRow(t, pool, root, seededEntry, handedBackAt)
-	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
+	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateQueued)
 	markGivenEntry(t, pool, token, seededEntry)
 
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",
@@ -115,7 +115,7 @@ func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted
 		t.Fatalf("the architect starts of %s after the delete = %+v, want none", root, starts)
 	}
 
-	applySweep(t, pool, admission, "resume-lost-past-admitted")
+	applyFactPass(t, pool, admission, "resume-lost-past-admitted")
 
 	starts := architectSweepStarts(t, pool, root)
 	if len(starts) != 1 || starts[0].entry != resumed.Entry {
@@ -131,7 +131,7 @@ func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted
 			"work this entry owes, and nothing the resume read has moved since", resumed.Entry, sent, resumed.EntryTask)
 	}
 
-	applySweep(t, pool, admission, "resume-lost-past-admitted-again")
+	applyFactPass(t, pool, admission, "resume-lost-past-admitted-again")
 
 	if again := architectSweepStarts(t, pool, root); len(again) != 1 || again[0] != starts[0] {
 		t.Fatalf("the architect starts of %s after a second sweep = %+v, want only the %+v the first wrote: that row is still on its way",

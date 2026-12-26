@@ -86,7 +86,6 @@ legion config check --config legion.yaml
 | `runtime.tmux.pane_user is <name>, and that user can read <setting> (<path>), which is a key of this daemon's own: every pane would read it. …` (or `<setting> names <path>, which the pane user <name> could not read (<why>): …`) | Boot asks the pane user which of the daemon's own keys it can read, and refuses the boot naming each one it reads: the `legion.yaml` that holds `postgres_dsn` or an inline `private_key`, each of the daemon's own NATS seed and service token files (`nats_daemon_nkey_seed_file` or `NATS_DAEMON_NKEY_SEED_FILE`, `nats_daemon_service_token_file` or `NATS_DAEMON_SERVICE_TOKEN_FILE`; the pane seed is every pane's and no key of the daemon's), `operator_token_file`, the machine identity token file the daemon trades at the secrets broker (`AGENT_SECRETS_MACHINE_TOKEN_FILE` in its environment: a pane that read it could trade as the daemon), the file of the PostgreSQL service the connection names (the DSN's `servicefile`, `PGSERVICEFILE`, else the daemon user's `~/.pg_service.conf`), the database password file (`passfile`, the service's `passfile`, `PGPASSFILE`, else the daemon user's `~/.pgpass`), the client key (`sslkey`, the service's `sslkey`, `PGSSLKEY`, else `~/.postgresql/postgresql.key`) and `/proc/<the daemon's pid>/environ`. Make the file unreadable to that user, as the message says, and start the daemon again. The same call reads the other way for the overlays a pane loads: an entry of `pi_config_files`, `role_config_files` or an experiment arm that the pane user cannot read refuses the boot too, since a pane's Oh My Pi will not start on an overlay it cannot read. No key is asked about by a path the daemon has not already read as a regular file, so a secret pasted where a path goes is never sent to the pane user's helper, which reads the paths from the request the daemon writes on its input. |
 | `runtime.tmux.pane_user is <name> (uid <n>), and the <what> <path> belongs to uid <n>: …` | Under a pane user every shared clone and every issue workspace is made by that user's own helper and belongs to it, and one an earlier daemon made belongs to the daemon's user, which that helper may not write. Stop the daemon and run the one `chown -R` the message names, as root, then start it again: it names what lies below `<state_dir>/repos/github.com` and `<state_dir>/workspaces` and never one of those two, which the daemon makes and gives its mode and its group at every boot, and a `repos/github.com` of the pane user's is an entry the next boot renames aside, stranding every clone under it. The daemon re-owns nothing itself: a walk of every clone at each boot is a walk of the whole volume, and one stopped partway leaves a tree half of each user's. |
 | `runtime.kubernetes.pod.env sets <NAME>, which …` | An entry of the operator's pod env names a variable Legion's runtime, the worker image, every launch or the pod baseline sets, or one that moves where Oh My Pi keeps the session a resume reads (`PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`, `OMP_CONFIG_ROOT`, `OMP_SESSION_STORAGE`, `OMP_SESSION_SQL_DSN_FILE`, `OMP_SESSION_SQL_DSN`). The message says who sets it. Take the entry out: a pod's disk dies with the pod, so every session a resume reads is a row in the database `runtime.kubernetes.session_store` names, and a variable set twice reaches the agent's container twice. |
-| `worker_stall_backstop_hours.<role> (<bound>) is below the whole stall ladder the <role>'s own plugin runs (<longest call> + <grace> + 2 × <step> = <ladder>, where the first number is …): …` (or, for a bound the message does not print, `worker_stall_backstop_hours.<role> is below the whole stall ladder the <role>'s own plugin runs (<longest call> + <grace> + 2 × <step> = <ladder>, where the first number is …): …`) | Raise that role's bound to the ladder the message names, or set `0` to switch the backstop off for that role. The daemon's backstop is there for a worker whose own stall watch is itself broken, and the daemon cannot see that watch running, so a bound below the ladder would end a turn the plugin it backs up is still recovering. The ladder is the longest one call of that worker can legitimately run, plus the grace over a deadline a call declared for itself (`LEGION_STALL_CALL_GRACE_MS`, 5 minutes), plus the two gaps between the recovery steps (`LEGION_STALL_STEP_MS`, 2 minutes each). The longest call is the larger of two numbers, and the message says which one it took: the bound a tool call no deadline judges gets (`LEGION_STALL_CALL_BOUND_MS`, by default 4 hours for an implementer and a reviewer and 1 hour for every other role and the controller, and that default again where the deployment sets `0`, which switches the worker's watch off rather than bounding its calls at zero), and the hour the host clamps a deadline a call declares for itself to ([legion.yaml](/legion/legion/running-legion/#legionyaml)). The message omits any number whose text contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case. It leaves the bound's `(<bound>)` out, names `LEGION_STALL_CALL_BOUND_MS`, `LEGION_STALL_CALL_GRACE_MS` or `LEGION_STALL_STEP_MS` in place of the number that variable set, and writes `their sum` in place of the ladder. |
 | `projects.<KEY>.memory.mode must be off, on, or random (got "…")` | The mode is one of three words: `off` (the default, and what a project with no `memory` block gets), `on`, or `random`. |
 | `projects.<KEY>.memory is <mode> and names no config_files: …` | A mode other than `off` draws new trees into the memory group, and those trees read their overlays from that key: name at least one, or set `mode: off`. |
 | `projects.<KEY>.memory names config_files, and worker_backends.<role> is claude, which reads no PI_CONFIG_FILES: …` | A block that names overlays hands them to every memory-group tree's roles whatever the mode is, and Claude Code reads no `PI_CONFIG_FILES`: put every issue role on Oh My Pi, or take the overlays out of the block. |
@@ -956,9 +955,10 @@ the store made itself has no SQLSTATE and names the store's rule as the constrai
 store refused before it sent a statement, or `other-delivery`, a retirement the store refused
 because the claim's row holds another delivery than the one the retirement deletes. The daemon
 keeps none of the refused decision: it reads the claim again from the store,
-so its memory holds what the store holds, and it asks the agent for its state before it sends the
-agent anything (`supervise: a claim write the store refused` and `supervise: the claim was read
-again from the store after a refused write`, in [A pod does not come up](#a-pod-does-not-come-up)).
+so its memory holds what the store holds, and before it sends a ready or idle claim a task no turn
+has confirmed, it asks the agent for its state (`supervise: a claim write the store refused` and
+`supervise: the claim was read again from the store after a refused write`, in
+[A pod does not come up](#a-pod-does-not-come-up)).
 A refusal of a phase worker's claim is told to the architect that owns the issue, and a refusal
 of a child's own architect's claim to the architect above that child. Each refusal of an issue's
 claim, including the tree root architect's claim, also produces an alert keyed by its outbox row.
@@ -1196,11 +1196,9 @@ read, are refused `CLAIM_UNSETTLED` instead, each left exactly as the request fo
 nobody read whether a turn of it runs. A claim stored working that no process stands behind is
 refused
 `CLAIM_NOT_RUNNING`, naming `--fresh-session` as what starts it again, because this command has
-no agent to ask; for the project's own controller claim, which `--fresh-session` refuses and
-whose keeper ends its turn only once that turn has stayed open longer than
-`controller_turn_bound_minutes` (90 by default, `0` off), it names
-`legion claims stop --claim <token>`, which waits for no bound, after which the keeper retries
-the stopped controller.
+no agent to ask; for the project's own controller claim, which `--fresh-session` refuses, it
+names `legion claims stop --claim <token>`, after which the keeper launches the queued
+controller.
 A handoff Oh My Pi refused — one asked for in a turn, a session with nothing to hand off — or
 answered with no document, or with a result that is not an object (`Oh My Pi gave a handoff
 result that is not an object. The daemon cannot say if the session changed.`), is printed with
@@ -1501,24 +1499,22 @@ the controller's `fresh_session` are among such starts.
 
 The daemon may miss GitHub's close delivery.
 A report from the merger or a push to the pull request's base branch makes the daemon read GitHub and record the merge.
-If neither arrives, the controller's existing tick lists overdue merge tasks in `stalledMerges`, including a recorded-open pull request that holds the merge.
-The controller asks the merger to check that pull request on GitHub.
-The list comes from the daemon's record, so a listed pull request is not proof that it is still open on GitHub.
 
 ## A worker that stopped taking turns
 
 The issue stands in its phase, its worker does nothing, and the daemon's record of it reads like a healthy one.
 The claim is up and the state shows the tree at work.
 The daemon sends no task to such a worker on its own because it is silent, and it writes no notice about it.
-The worker's own plugin asks the daemon for the task instead, and the project's controller reads the issue in the `silent` list of its periodic tick.
+The worker's own plugin asks the daemon for the task instead.
 
 While its phase is open, a phase worker's plugin keeps a reminder timer: five minutes after a turn that did not complete the phase (`LEGION_STALL_REMINDER_MS`), and two minutes after a resume (`LEGION_STALL_RESUME_MS`).
 When the timer comes due between turns, the plugin asks for the claim's current task (`POST /legion/v1/claims/task`), for a phase worker and an architect alike and whatever the owed answer (`POST /legion/v1/claims/owed`) says, unless a wait the worker declared stands.
 The daemon answers from its record: the task delivery the claim holds that no turn has confirmed, or else the phase's resume task (`Engine.ResumeTask`).
+A phase worker, or a tree root's own architect, behind the entry it stands on is answered no task; its ask queues it that entry's start, which comes as a delivery.
 The reminder carries that task, so a delivery that never reached a turn is recovered without a new attempt.
 While a wait the worker declared stands, the plugin asks for no task, and the daemon answers none before the wait's time ([A worker has declared a wait](#a-worker-has-declared-a-wait)).
 
-So for a worker that stays quiet, check three things:
+So for a worker that stays quiet, check two things:
 
 - The worker's session: each reminder shows in it, with the task the daemon answered.
 - The claim's plugin contract, `pluginContract` on `legion claims list` and in `legion state --json`.
@@ -1526,18 +1522,8 @@ So for a worker that stays quiet, check three things:
   The daemon relaunches such a session onto its own plugin with the work the session owes: a task the workflow's start builder queues for a phase worker's step, and the boot's owner step for an architect, names that entry as its floor, so its send relaunches a session registered below the floor with that task (a task queued elsewhere, at a wait's due time or by a wake, carries no floor), and at each boot a live claim registered below the floor that holds an open step and runs no turn is given its recorded task the same way ([Contract discipline](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/contract-discipline.md#contract-discipline)).
   The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor.
   The stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
-- The controller's tick: its `silent` list names the worker by the rule below.
 
-The tick's rule is this: the claim's process is up and between turns, it holds no task and no start of the daemon's is queued for it, its session's last report names no background work and no reminder due later, and its agent's last recorded step is older than `worker_silence_minutes`.
-That bound is 30 minutes by default, and the configuration refuses a value under 6 minutes when it loads, which leaves room for the plugin's 5-minute reminder before the tick lists a worker.
-A plugin that runs reports each reminder it arms, which explains the quiet until that reminder is due, so a worker the list names is most often one whose plugin's timer stopped: a dead or hung process, or a plugin that does not ask.
-The same rule and bound decide which workers the stalled-tree measure behind `stalled_tree_notice_hours` counts as no work under way.
-Neither the list nor the measure sends the worker anything.
-
-An issue the daemon records as waiting on another issue — one that gave its admission slot back for an unfinished Dispatch blocker or an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`, so the tick names its worker only past the 24 hours.
-At the first tick after the issue takes a slot again the normal bound applies.
-
-For a worker the tick names, have the architect message the role and the controller start its session again with `fresh_session`.
+For a worker that stays quiet after both checks, have the architect message the role and the controller start its session again with `fresh_session`.
 
 A worker whose process comes back is given its phase's task at its ready, unless a rule says it needs none.
 The daemon then logs `workflow: a ready phase worker is given no phase task`, with `reason` naming that rule.
@@ -1952,7 +1938,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   row it read, as a daemon start builds it. Until `writesWaitUntil`, one probe interval on, no write
   of that claim reaches the store. Each such write is owed, and the first decision after that time
   makes it, so a claim whose every write is refused tries one write in each probe interval and
-  starts no process. The daemon asks the claim's agent for its state before it sends it anything.
+  starts no process. Before it sends a ready or idle claim a task no turn has confirmed, the
+  daemon asks the claim's agent for its state.
   An end the operator or the controller asks for inside that window is the one write it does not
   hold back: `legion claims stop` and the operator's close of a tree,
   whose stops of the tree's other claims are part of it. Such a request is not what the pacing is
@@ -2019,6 +2006,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   An end names no `delivery=` though its start named one when an answer took the task back during
   the turn (a busy answer, a refusal, or a prompt that ran no turn): the turn was another input's,
   and the task is sent again at its end.
+  A turn whose `agent_end` the worker stream lost when its connection broke still ends: the shim
+  holds each turn end until the daemon acknowledges it (`turn_end_ack`), and after its next hello
+  it sends again each end the daemon did not acknowledge, unless a later turn has started since.
   When Oh My Pi begins a new run while the daemon still holds the earlier turn open (no
   `agent_end` for it reached the daemon: a background job's wake or a queued follow-up started the
   next run), the daemon writes an end with `endRead=false` for the earlier turn and a start with
@@ -2028,6 +2018,13 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   send of its task again, and writes neither line.
   A claim a daemon restart restored in a turn writes neither line for its first start, which may
   be the start of the turn the earlier daemon recorded.
+- **`supervise: the shim sent again a turn end this claim's machine has taken; it ends no later
+  turn`** at Info, with `turnEnd=` (the shim's number of the end) and `state=`, means the daemon
+  recorded that turn end before the connection broke and its acknowledgement did not reach the
+  shim, which sent the end again after its hello. The daemon acknowledges it again and does
+  nothing else. **`supervise: the shim was not told that this turn end is recorded; it sends the
+  end again when it next connects`** at Info, with `turnEnd=` and `error=`, is that
+  acknowledgement failing to go out. Nothing to do for either.
 - **`supervise: an answer of the task reached its send before the prompt was written; the prompt
   is not sent`** at Info, with the `delivery`, is a send whose prompt an answer of an earlier
   prompt of the task made moot while the send was still starting. The daemon writes no prompt and
@@ -2044,15 +2041,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   delivery, and its task is held for that turn's end rather than sent again at every sweep and
   hello. When the turn's start arrives, **`supervise: the turn the agent reported has begun`**
   records the delivery it confirms, if any. The daemon logs no second start.
-  When no start or end arrives, the next sweep asks the agent.
-  **`supervise: the agent is in no prompt; the turn it reported is over`** ends the turn.
-  **`supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again`** keeps it open.
-- **`supervise: the agent is in no prompt; a turn that held an unread phase task is over`** at Info,
-  with the `delivery` and `phase`, means the sweep found the worker idle without reading the end of
-  its turn. The daemon ends the turn so the phase task can be sent under the same delivery ID.
-  If a suspension was waiting for the turn to end, it takes effect first.
-  If the worker is still streaming or does not answer, the claim stays working and the next sweep
-  asks again while the task is still eligible.
+  The turn ends at its end on the agent's stream or at the end of the process.
 - **`supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of
   this task, whose result settles the task`** is a re-send of a task whose first prompt Oh My Pi
   acknowledged and is still preparing: its pre-turn work, such as a memory recall, outlasted the

@@ -107,7 +107,6 @@ postgres_dsn: postgres://legion:fixture-dsn-password@127.0.0.1:5432/legion
 state_dir: /var/lib/legion
 omp_invocation: /opt/legion/bin/omp
 omp_launch_prefix: [/usr/bin/env, OMP_FIXTURE=1]
-worker_stall_backstop_hours: {implementer: 6, tester: 8}
 role_config_files:
   implementer: [/etc/legion/implementer-overlay.yml]
 projects:
@@ -270,8 +269,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren, record.HoldPlanSinks}
 	roleWords := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 		claim.RoleReviewer, claim.RoleMerger}
-	stallWords := []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable,
-		record.ArchitectSlowBeforeGate}
 	cacheWords := []string{"cloning", "failing", "ready", "refused", "starting"}
 	reasonWords := []record.IntakeGiveUpReason{record.GiveUpBound, record.GiveUpDidNotEnd, record.GiveUpRetention,
 		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast, record.GiveUpGone}
@@ -343,10 +340,9 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 				PartPlace: 1, PartLength: 1, HoldsSlot: &notSlot,
 				Reason: "It stands in the line so that the body carries this kind and this part.",
 			},
-			Why:             &WhyView{State: whyWords[i%len(whyWords)], Reason: "The body carries this state."},
-			MemoryGroup:     groupWords[i%len(groupWords)],
-			MemoryDrawMode:  string(modeWords[i%len(modeWords)]),
-			ArchitectStalls: []record.ArchitectStallArm{stallWords[i%len(stallWords)]},
+			Why:            &WhyView{State: whyWords[i%len(whyWords)], Reason: "The body carries this state."},
+			MemoryGroup:    groupWords[i%len(groupWords)],
+			MemoryDrawMode: string(modeWords[i%len(modeWords)]),
 		}
 		if i < len(roleWords) {
 			wakes = append(wakes, WakeWaiting{Claim: claim.Token("legion-values-" + key), Issue: key, Role: roleWords[i],
@@ -1166,6 +1162,11 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:   heldPodsNoLongerWritten,
 	{answer: AnswerRefusal, path: "heldPods.*.claims"}:   heldPodsNoLongerWritten,
 	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}: heldPodsNoLongerWritten,
+
+	{answer: AnswerState, path: "issues.*.architectStalls"}:   architectStallsNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.architectStalls.*"}: architectStallsNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "architectStalls"}:      architectStallsNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "architectStalls.*"}:    architectStallsNoLongerWritten,
 }
 
 const heldPodsNoLongerWritten = "idle-release-removed (20261225163405): no pause holds a pod after the project's resume, so no " +
@@ -1173,6 +1174,10 @@ const heldPodsNoLongerWritten = "idle-release-removed (20261225163405): no pause
 	"(api.PauseFailure's `heldPods,omitempty`), and every reader since projectReleaseContract takes it as optional " +
 	"(heldPods: z.array(legionPauseHeldPod).optional() in the contracts' LegionPauseFailureResponse; the daemon client " +
 	"reads a refusal's code and sentence alone)"
+
+const architectStallsNoLongerWritten = "engine-timers-removed (20261225053325): the daemon marks no architect stall, so no issue " +
+	"carries the key; an issue that held no arm always left it out (api.Issue's `architectStalls,omitempty`), and every " +
+	"reader since entryTimesContract takes it as optional (architectStalls: z.array(...).optional() in the contracts' legionIssue)"
 
 func TestEveryOptionalKeyNoLongerWrittenIsDescribedAndUnwritten(t *testing.T) {
 	records := shapeRecordsOfBuild(t)
@@ -1336,6 +1341,9 @@ var keyPathsNoLongerWritten = map[string]string{
 	"strandedClaims.*.state": "claim-suspension-removed (20261225163407)",
 	"suspendedBy":            "claim-suspension-removed (20261225163407)",
 	"suspensionHeldBy":       "claim-suspension-removed (20261225163407)",
+
+	"issues.*.architectStalls.*": "engine-timers-removed (20261225053325)",
+	"architectStalls.*":          "engine-timers-removed (20261225053325)",
 }
 
 func sortedAnswerFields[V any](fields map[answerField]V) []answerField {

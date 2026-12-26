@@ -150,8 +150,7 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 		if err := records.MarkRetroStarted(ctx, tx, key, 1, observedAt); err != nil {
 			return err
 		}
-		return records.OpenRetroAfterClose(ctx, tx, key, 1, "LEGION-300", observedAt.Add(time.Minute),
-			observedAt.Add(time.Hour), token, 2)
+		return records.OpenRetroAfterClose(ctx, tx, key, 1, "LEGION-300", observedAt.Add(time.Minute), token, 2)
 	})
 	held.release <- struct{}{}
 	assertRecord := func(response *httptest.ResponseRecorder, standing, completion string, retroReport bool) {

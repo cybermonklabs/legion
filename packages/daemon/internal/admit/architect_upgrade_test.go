@@ -29,8 +29,6 @@ const (
 	architectUpgradeGeneration = 1
 )
 
-var upgradeMarks = []record.ArchitectStallArm{record.ArchitectSlowBeforeGate, record.ArchitectTookNothing}
-
 func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -75,12 +73,6 @@ func upgradedRoot(key string, state supervise.ClaimState) architectWakeFixture {
 	return f
 }
 
-func sweepAt(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, at time.Time) {
-	t.Helper()
-	admission.now = func() time.Time { return at }
-	applySweep(t, pool, admission, eventID)
-}
-
 func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
@@ -98,112 +90,6 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 		t.Fatalf("read the claims: %v", err)
 	}
 	return claims
-}
-
-func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	registerController(t, pool)
-	admission := quiet(t, 3)
-	const working, writing, holding = "LEGION-830", "LEGION-831", "LEGION-832"
-
-	underWay := upgradedRoot(working, supervise.StateIdle)
-	underWay.stands, underWay.carried = phase.Implementing, true
-	seedArchitectWakeRoot(t, pool, underWay)
-	seedStandingEntry(t, pool, record.PhaseRow{Issue: working, Role: claim.RoleImplementer, Claim: "legion-" + working + "-implementer"},
-		seededEntry, seededEntryTask(working), fixedNow)
-	worker := putWorkerClaim(t, pool, working, working, claim.RoleImplementer, architectUpgradeGeneration,
-		supervise.StateWorking)
-
-	markGivenEntry(t, pool, worker, seededEntry)
-	putWorkerTask(t, pool, worker, architectUpgradeGeneration, phase.Implementing, true)
-
-	seedArchitectWakeRoot(t, pool, upgradedRoot(writing, supervise.StateWorking))
-	seedArchitectWakeRoot(t, pool, upgradedRoot(holding, supervise.StateIdle))
-
-	applyArchitectUpgrade(t, pool)
-
-	for _, pass := range []struct {
-		id string
-		at time.Time
-	}{
-		{id: "upgrade-1", at: fixedNow},
-		{id: "upgrade-2", at: fixedNow.Add(30 * time.Minute)},
-		{id: "upgrade-3", at: fixedNow.Add(insideTheGate)},
-		{id: "upgrade-4", at: fixedNow.Add(pastTheGate)},
-		{id: "upgrade-5", at: fixedNow.Add(pastTheGate + time.Hour)},
-	} {
-		sweepAt(t, pool, admission, pass.id, pass.at)
-	}
-
-	for _, root := range []string{working, writing, holding} {
-		if starts := convergeStarts(t, pool, root); len(starts) != 0 {
-			t.Fatalf("the starts written for %s = %+v, want none: the fill settled every role of it at the entry its row names", root, starts)
-		}
-		if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
-			t.Fatalf("the controller stall notices of %s = %q, want none", root, reasons)
-		}
-		assertDesignGateOverdue(t, pool, root, 0, "the fill already marked the slow arm")
-		marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration)
-		if !slices.Equal(marks, upgradeMarks) {
-			t.Fatalf("the arms %s is marked told for = %v, want the first and the third the fill wrote", root, marks)
-		}
-		row := architectRow(t, pool, root)
-		if row.Entry != 1 || row.EntryTask != "" || !row.EntryRaisedAt.IsZero() {
-			t.Fatalf("the architect row of %s = entry %d, task %q, raised at %s; want entry 1 with no task and no moment",
-				root, row.Entry, row.EntryTask, row.EntryRaisedAt)
-		}
-	}
-	for _, root := range []string{working, writing, holding} {
-		inTx(t, pool, func(tx pgx.Tx) {
-			reached, err := workflow.ArchitectAtWork(context.Background(), tx, record.NewStore(), issue(t, pool, root),
-				record.PhaseEntry{}, record.RoleRun{})
-			if err != nil || !reached {
-				t.Fatalf("the architect reach over %s = %t, %v, want the root inside it", root, reached, err)
-			}
-		})
-	}
-}
-
-func TestTheArchitectUpgradeStillShowsAClaimThatFailsAndNotOneWhoseSessionEnded(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		state supervise.ClaimState
-		woken bool
-		why   string
-	}{
-		{name: "a claim that failed", state: supervise.StateFailed, woken: true,
-			why: "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach"},
-		{name: "a claim whose session ended", state: supervise.StateQueued,
-			why: "a message wakes a queued claim, which holds its role: only a wake that failed shows in state"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			registerController(t, pool)
-			admission := quiet(t, 1)
-			const root = "LEGION-833"
-			seedArchitectWakeRoot(t, pool, upgradedRoot(root, supervise.StateIdle))
-			applyArchitectUpgrade(t, pool)
-			setArchitectState(t, pool, root, tc.state)
-
-			for _, pass := range []string{"failed-1", "failed-2", "failed-3"} {
-				applySweep(t, pool, admission, pass)
-			}
-
-			assertNoArchitectWakes(t, pool, root)
-			var want []record.ArchitectStallArm
-			if tc.woken {
-				want = []record.ArchitectStallArm{record.ArchitectClaimUnreachable}
-			}
-			if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
-				t.Fatalf("stall arms for %s = %v, want %v: %s", root, arms, want, tc.why)
-			}
-			if marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration); !slices.Equal(marks, upgradeMarks) {
-				t.Fatalf("stall marks for %s = %v, want only the upgrade's %v", root, marks, upgradeMarks)
-			}
-		})
-	}
 }
 
 func TestTheArchitectUpgradeLeavesTheStateCarryingTwoEntriesAndNoTimes(t *testing.T) {
@@ -246,7 +132,7 @@ func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
 	const settled, fresh, window = "LEGION-835", "LEGION-836", "LEGION-838"
 	seedArchitectWakeRoot(t, pool, upgradedRoot(settled, supervise.StateIdle))
 	applyArchitectUpgrade(t, pool)
-	seedArchitectWakeRoot(t, pool, upgradedRoot(window, supervise.StateIdle))
+	seedArchitectWakeRoot(t, pool, upgradedRoot(window, supervise.StateQueued))
 
 	apply(t, pool, admission, "admitted-after", intake.DispatchIssue{Key: fresh, ResolvedRepo: "acme/widgets", Seq: 1,
 		Type: "issue.created", Status: "todo", Title: "new", Rank: "B", HandedOver: true}, admission.engine)
@@ -254,9 +140,6 @@ func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
 	start := assertArchitectEntry(t, pool, fresh, 1)
 	if start.Task == "" {
 		t.Fatalf("the architect start of %s carries no task, want the first act the derivation composes", fresh)
-	}
-	if marks := architectWakeMarks(t, pool, fresh, 1); len(marks) != 0 {
-		t.Fatalf("%s is marked told for %v, want no arm: the fill marked the roots standing when it ran and no other", fresh, marks)
 	}
 	if starts := convergeStarts(t, pool, settled); len(starts) != 0 {
 		t.Fatalf("the starts written for the settled %s = %+v, want none", settled, starts)
@@ -269,64 +152,14 @@ func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
 	if row := architectRow(t, pool, window); row.EntryTask != opened.Task {
 		t.Fatalf("the architect row of %s carries %q while its start carries %q, want the one text on both", window, row.EntryTask, opened.Task)
 	}
-	if marks := architectWakeMarks(t, pool, window, architectUpgradeGeneration); len(marks) != 0 {
-		t.Fatalf("%s is marked told for %v, want no arm: the fill ran before that root was admitted", window, marks)
-	}
 
 	first := architectSweepStarts(t, pool, window)
-	applySweep(t, pool, admission, "window-again")
+	applyFactPass(t, pool, admission, "window-again")
 
 	assertArchitectEntry(t, pool, window, 1)
 	if again := architectSweepStarts(t, pool, window); len(again) != 1 || !slices.Equal(again, first) {
 		t.Fatalf("the architect start rows of %s after a second pass = %+v, want the one row %+v the first wrote: a row written again "+
 			"is a row of its own", window, again, first)
-	}
-}
-
-func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	registerController(t, pool)
-	admission := newAdmission(t, 1, nil)
-	const root = "LEGION-837"
-	until := fixedNow.Add(72 * time.Hour)
-	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Done,
-		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until,
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
-	applyArchitectUpgrade(t, pool)
-	if row := architectRow(t, pool, root); row.Entry != 1 {
-		t.Fatalf("the architect row of the parked %s = entry %d, want the 1 the fill wrote", root, row.Entry)
-	}
-
-	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5,
-		Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
-
-	start := assertArchitectEntry(t, pool, root, 2)
-	if start.Task == "" {
-		t.Fatalf("the re-admission's architect start of %s carries no task, want this run's own work", root)
-	}
-	readmitted := issue(t, pool, root)
-	if readmitted.Generation != 2 {
-		t.Fatalf("the re-admitted %s stands at generation %d, want 2: the marks of the run before say nothing of this one",
-			root, readmitted.Generation)
-	}
-
-	sweepAt(t, pool, admission, "readmitted-inside", fixedNow.Add(insideTheGate))
-	assertNoArchitectWakes(t, pool, root)
-	assertDesignGateOverdue(t, pool, root, 0, "the re-admitted root is inside its own bound")
-	sweepAt(t, pool, admission, "readmitted-past", fixedNow.Add(pastTheGate))
-
-	assertDesignGateOverdue(t, pool, root, 1, "the new run has spent ninety minutes at admitted without a registered design-gate step")
-	if marks := architectWakeMarks(t, pool, root, 2); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}) {
-		t.Fatalf("the arms the re-admitted %s is marked told for = %v, want the gate arm once for its own run", root, marks)
-	}
-	if marks := architectWakeMarks(t, pool, root, 1); len(marks) != 2 {
-		t.Fatalf("the arms the run before is marked told for = %v, want the fill's two, left where they are", marks)
-	}
-	if starts := architectStartsOf(t, pool, root); len(starts) != 1 {
-		t.Fatalf("%s holds %d architect starts after its passes, want the one its re-admission wrote: a start already on its way is "+
-			"not written again (workflow.ArchitectStartPending)", root, len(starts))
 	}
 }
 
@@ -461,7 +294,7 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 			registerController(t, pool)
 			inTx(t, pool, func(tx pgx.Tx) {
 				row, err := record.NewOutboxRow(settled, record.ControllerNotice{Kind: record.ArchitectStalledNotice,
-					Role: claim.RoleArchitect, Reason: record.ArchitectTookNothing.Words() + ": unsent when the daemon stopped"}, fixedNow)
+					Role: claim.RoleArchitect, Reason: "the architect took nothing: unsent when the daemon stopped"}, fixedNow)
 				if err != nil {
 					t.Fatalf("build the unsent architect wake of %s: %v", settled, err)
 				}
@@ -520,8 +353,6 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 						"migrations but those the blocks delete, and the highest of them, %d: recorded and not wanted %v, wanted "+
 						"and not recorded %v", len(recorded), version, len(standing), standing[len(standing)-1], extra, missing)
 				}
-				t.Logf("after the three ways back the store records %d versions and reports %d, the highest embedded migration "+
-					"no block deletes", len(recorded), version)
 				var marksTable, handshakeColumn, markColumn bool
 				if err := pool.QueryRow(ctx, `select to_regclass('architect_stalled_notices') is not null`).Scan(&marksTable); err != nil {
 					t.Fatalf("look for the marks' table after the way back: %v", err)
@@ -558,46 +389,23 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 			if applied != want {
 				t.Fatalf("the roll-forward applied %d migrations, want %d: each way back re-arms its own migrations and no other", applied, want)
 			}
-
-			admission := quiet(t, 3)
-			sweepAt(t, pool, admission, "roll-forward", fixedNow.Add(pastTheGate))
-
-			for _, root := range []struct {
-				key        string
-				generation uint64
-			}{{settled, 1}, {readmitted, 2}} {
-				starts := convergeStarts(t, pool, root.key)
-				if !tc.rearmed {
-					if len(starts) == 0 {
-						t.Fatalf("the pass wrote no start for %s with every way back run but contract 146's, want the first task that "+
-							"way back exists to prevent: the control proves nothing", root.key)
-					}
-					continue
-				}
-				if len(starts) != 0 {
-					t.Fatalf("the starts written for %s after the roll-forward = %+v, want none: its architect is settled again", root.key, starts)
-				}
-				if reasons := architectWakes(t, pool, root.key); len(reasons) != 0 {
-					t.Fatalf("the architect wakes of %s after the roll-forward = %q, want none of any arm", root.key, reasons)
-				}
-				marks := architectWakeMarks(t, pool, root.key, root.generation)
-				if !slices.Equal(marks, upgradeMarks) {
-					t.Fatalf("the arms %s is marked told for at generation %d = %v, want the first and the third the second run wrote",
-						root.key, root.generation, marks)
-				}
-				if row := architectRow(t, pool, root.key); row.Entry != 1 || row.EntryAwaiting != nil {
+			if !tc.rearmed {
+				return
+			}
+			for _, root := range []string{settled, readmitted} {
+				if row := architectRow(t, pool, root); row.Entry != 1 || row.EntryAwaiting != nil {
 					t.Fatalf("the architect row of %s after the roll-forward = entry %d, keeping the wait %+v; want the 1 the second run "+
-						"wrote and no wait, which the derivation's send reads", root.key, row.Entry, row.EntryAwaiting)
+						"wrote and no wait", root, row.Entry, row.EntryAwaiting)
 				}
 				var given, served, handshakeEntry int64
 				var handshakeQueued *time.Time
 				if err := pool.QueryRow(ctx, `select given_entry, served_entry, handshake_entry, handshake_queued_at from claims where token = $1`,
-					string(architectToken(t, root.key))).Scan(&given, &served, &handshakeEntry, &handshakeQueued); err != nil {
-					t.Fatalf("read the architect claim of %s: %v", root.key, err)
+					string(architectToken(t, root))).Scan(&given, &served, &handshakeEntry, &handshakeQueued); err != nil {
+					t.Fatalf("read the architect claim of %s: %v", root, err)
 				}
 				if given != 1 || served != 1 || handshakeEntry != 0 || handshakeQueued != nil {
 					t.Fatalf("the architect claim of %s after the roll-forward = given %d, served %d, handshake of entry %d queued at %v; "+
-						"want 1 and 1 and no handshake, which the re-added columns hold at their defaults", root.key, given, served, handshakeEntry, handshakeQueued)
+						"want 1 and 1 and no handshake, which the re-added columns hold at their defaults", root, given, served, handshakeEntry, handshakeQueued)
 				}
 			}
 		})

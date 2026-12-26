@@ -1,0 +1,25 @@
+kind: Removed
+body: |-
+  The daemon no longer judges an agent by how long it has gone without a turn or a step. It
+  ends no worker turn for silence (the stall backstop) and no controller turn for its length,
+  reminds no architect of an overdue design gate, tells the controller of no stalled tree,
+  and its tick lists no silent workers and no overdue merges. An admission pass no longer
+  sends a live agent the work of its entry again: a live phase worker, or a tree root's own
+  architect, behind its entry that asks for its task (`POST /legion/v1/claims/task`) has that
+  entry's start queued, which reaches it as a delivery. A role whose agent is missing (no
+  claim, or a queued claim) is started on a pass that a fact naming an issue causes,
+  including the later pass that pays such a fact's owed pass, and at boot and the listing's
+  reconcile; a pass only the controller tick causes starts nothing, and a failed claim stays
+  failed. A claim restored in `working` is no longer asked at each probe whether its turn
+  still runs: it leaves `working` on its turn's end or its process's end. A release's
+  first-turn wait no longer adds a margin to the claim's first-turn bound. The keys
+  `worker_stall_backstop_hours`, `controller_turn_bound_minutes`, `worker_silence_minutes`,
+  `worker_background_hours` and `stalled_tree_notice_hours` still load, configure nothing and
+  log one line naming the key. A production check's look no longer ends two hours after it
+  starts: it ends at its agent's report, a failure of the agent's claim, a held start or the
+  check's close, so a checking agent in a turn finishes that turn, on the last look too. The
+  release's migration deletes the queued notices of the removed kinds and the queued
+  `check_look` rows, and takes the removed lists off queued ticks.
+time: 2026-12-25T06:27:57Z
+custom:
+  Issue: INFRA-3570

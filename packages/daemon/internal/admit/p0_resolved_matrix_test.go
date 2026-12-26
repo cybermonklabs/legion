@@ -14,15 +14,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type p0Kind struct {
@@ -89,11 +84,6 @@ func echoOf(t *testing.T, stored record.Issue, seq int64, title string, own reco
 		t.Fatalf("the event of %s decoded to %#v, want a Dispatch issue: is %s an issue key of %s?", stored.Key, fact, stored.Key, testProject)
 	}
 	return decoded
-}
-
-func engineAt(at time.Time) *workflow.Engine {
-	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return at }}, nil, workflowtest.Core)
 }
 
 func lineEntryOf(t *testing.T, pool *pgxpool.Pool, key string) (record.LineEntry, bool) {
@@ -579,7 +569,7 @@ func holdersNow(t *testing.T, pool *pgxpool.Pool) record.SlotHolders {
 	return held
 }
 
-func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candidate string) (lets, canMove bool) {
+func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candidate string) (lets bool) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -597,7 +587,7 @@ func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candida
 			t.Fatalf("read the line facts: %v", err)
 		}
 		own := record.OwnSlots(issues, slots)
-		rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, own, facts, nil, admission.now())
+		_, facts, line, _, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, own, facts, nil, admission.now())
 		if err != nil {
 			t.Fatalf("judge the waiting line: %v", err)
 		}
@@ -610,9 +600,8 @@ func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candida
 		if !found {
 			t.Fatalf("%s stands in no waiting line, want it waiting for a row", candidate)
 		}
-		canMove = admission.lineCanMove(issues, facts, lineHoldsOf(issues, facts, slots, line, dropped), nil, rows, passGate{})
 	})
-	return lets, canMove
+	return lets
 }
 
 func TestTheFourReadersOfTheCapCountTheSameHolders(t *testing.T) {
@@ -658,12 +647,8 @@ func TestTheFourReadersOfTheCapCountTheSameHolders(t *testing.T) {
 				t.Errorf("slotFree = %t, want %t: record.HoldersOf counts %+v under a cap of 1", got, room, held)
 			}
 			p0Queued(t, pool, candidate, "C", record.P2, nil)
-			lets, canMove := capReadings(t, pool, admission, candidate)
-			if lets != room {
+			if lets := capReadings(t, pool, admission, candidate); lets != room {
 				t.Errorf("capLets for %s = %t, want %t: record.HoldersOf counts %+v", candidate, lets, room, held)
-			}
-			if canMove != room {
-				t.Errorf("lineCanMove = %t, want %t: record.HoldersOf counts %+v and the holder waits by design", canMove, room, held)
 			}
 			if got := stateBody(t, pool)["admission"].(map[string]any)["p0Holders"]; got != float64(held.P0) {
 				t.Errorf("admission.p0Holders = %v, want %d", got, held.P0)
@@ -813,111 +798,6 @@ func TestAnEqualSequenceTodoEchoOfARunningMemberRefreshesItsPriorityAndKeepsItsS
 			}
 			assertRowHolders(t, pool, member, "LEGION-9")
 		})
-	}
-}
-
-func TestAResolvedOnlyUpdateMovesNoTreeClock(t *testing.T) {
-	t.Parallel()
-	const root, child = "LEGION-600", "LEGION-601"
-	pool := migratedPool(t)
-	bound := deploymentBound(t, "")
-	admission := quiet(t, 4)
-	admission.UseStalledTreeNotice(bound)
-	registerController(t, pool)
-	seedQuietRoot(t, pool, root, "A", phase.Implementing)
-	held := record.Issue{Key: child, Tree: root, Parent: new(root), Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: testProject, Title: child, Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated},
-		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, Resolved: resolvedFrom(record.P2)}
-	putIssue(t, pool, held)
-	if record.KeepsSlot(held) {
-		takeSlot(t, pool, child)
-	}
-	records := claimStore(t, pool)
-	seedClaim(t, records, root, root, claim.RoleArchitect, supervise.StateIdle)
-	seedClaim(t, records, root, child, claim.RoleImplementer, supervise.StateIdle)
-	settled := settleMovements(t, pool, root, child)
-	now := settled.Add(7 * time.Hour)
-	admission.now = func() time.Time { return now }
-	tick(t, pool, admission, "stall-1")
-	if got := stalledRoots(t, pool); !reflect.DeepEqual(got, []string{root}) {
-		t.Fatalf("the controller was told of %v, want %s: the case is about a tree already told as stopped", got, root)
-	}
-	publishStalledNotices(t, pool)
-
-	assertClocks := func(t *testing.T, what string, moved, told time.Time) {
-		t.Helper()
-		if got := issue(t, pool, child).MovedAt; !got.Equal(moved) {
-			t.Fatalf("after %s %s last moved at %s, want %s", what, child, got.Format(time.RFC3339Nano), moved.Format(time.RFC3339Nano))
-		}
-		var trees map[string]record.TreeQuiet
-		inTx(t, pool, func(tx pgx.Tx) {
-			issues, err := record.NewStore().TreeIssues(context.Background(), tx, root)
-			if err != nil {
-				t.Fatalf("read the issues of %s: %v", root, err)
-			}
-			if trees, _, err = admission.quietTrees(context.Background(), tx, issues, admission.now()); err != nil {
-				t.Fatalf("measure the trees: %v", err)
-			}
-		})
-		if got := trees[root].MovedAt; !got.Equal(moved) {
-			t.Fatalf("after %s the tree %s last moved at %s, want %s", what, root, got.Format(time.RFC3339Nano), moved.Format(time.RFC3339Nano))
-		}
-		if got := issue(t, pool, root).TreeStalledToldAt; got == nil || !got.Equal(told) {
-			t.Fatalf("after %s %s carries the stall mark %v, want %s", what, root, got, told.Format(time.RFC3339Nano))
-		}
-	}
-	assertClocks(t, "the first notice", settled, settled)
-
-	seq := int64(1)
-	for i, update := range []struct {
-		changed  string
-		resolved record.Resolved
-	}{
-		{changed: `["resolved_priority"]`, resolved: resolvedFrom(record.P0)},
-		{changed: `["priority_from"]`, resolved: record.Resolved{Priority: record.P0, From: "OTHER-6", Known: true}},
-		{changed: `["resolved_priority","priority_from"]`, resolved: record.Resolved{Priority: record.P1, From: "OTHER-7", Known: true}},
-	} {
-		seq++
-		stored := issue(t, pool, child)
-		at := now.Add(time.Duration(i+1) * time.Hour)
-		apply(t, pool, admission, "resolved-only-"+strconv.Itoa(i), echoOf(t, stored, seq, stored.Title, record.NoPriority, update.resolved, update.changed), engineAt(at))
-		if got := issue(t, pool, child).Resolved; got != update.resolved {
-			t.Fatalf("%s after the update whose changed is %s holds %s, want %s: the update must reach the record", child, update.changed,
-				resolvedName(got), resolvedName(update.resolved))
-		}
-		assertClocks(t, "the update whose changed is "+update.changed, settled, settled)
-	}
-	now = now.Add(4 * time.Hour)
-	tick(t, pool, admission, "stall-2")
-	if got := stalledRoots(t, pool); got != nil {
-		t.Fatalf("the pass after the updates of the resolved priority told the controller of %v, want nothing: the stall was already told", got)
-	}
-
-	for i, edit := range []struct {
-		name, title, changed string
-		own                  record.Priority
-		resolved             record.Resolved
-	}{
-		{name: "a title edit", title: "renamed", changed: `["title"]`, resolved: record.Resolved{Priority: record.P1, From: "OTHER-7", Known: true}},
-		{name: "an own-priority edit", title: "renamed", changed: `["priority","resolved_priority","priority_from"]`, own: record.P1,
-			resolved: record.Resolved{Priority: record.P1, Known: true}},
-		{name: "an update with no changed list", title: "renamed", own: record.P1, resolved: record.Resolved{Priority: record.P2, Known: true}},
-		{name: "an update whose changed list is empty", title: "renamed", changed: `[]`, own: record.P1, resolved: record.Resolved{Priority: record.P3, Known: true}},
-		{name: "an update of the resolved priority and the title", title: "renamed again", changed: `["resolved_priority","title"]`,
-			own: record.P1, resolved: record.Resolved{Priority: record.P1, Known: true}},
-	} {
-		seq++
-		stored := issue(t, pool, child)
-		at := now.Add(time.Hour)
-		apply(t, pool, admission, "edit-"+strconv.Itoa(i), echoOf(t, stored, seq, edit.title, edit.own, edit.resolved, edit.changed), engineAt(at))
-		assertClocks(t, edit.name, at, *issue(t, pool, root).TreeStalledToldAt)
-		now = at.Add(7 * time.Hour)
-		tick(t, pool, admission, "stall-after-"+strconv.Itoa(i))
-		if got := stalledRoots(t, pool); !reflect.DeepEqual(got, []string{root}) {
-			t.Fatalf("the controller was told of %v after %s and a quiet past the bound, want %s again: the edit moved the tree", got, edit.name, root)
-		}
-		assertClocks(t, "the notice after "+edit.name, at, at)
-		publishStalledNotices(t, pool)
 	}
 }
 

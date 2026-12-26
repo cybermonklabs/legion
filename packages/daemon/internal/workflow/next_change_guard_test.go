@@ -82,7 +82,7 @@ func parkWaitRoot(t *testing.T, rig *waitRig) {
 	seedIssue(t, rig.pool, root)
 }
 
-func TestARunStillOpenAnHourAfterTheMergeHoldsTheNextChange(t *testing.T) {
+func TestARunStillOpenAfterTheMergeHoldsTheNextChange(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	r := newRetroRig(t)
@@ -100,14 +100,17 @@ func TestARunStillOpenAnHourAfterTheMergeHoldsTheNextChange(t *testing.T) {
 		t.Fatalf("the open runs of %s after the merge = %+v, want the retro beside the merge alone: the merge ends the merger's run", key, open)
 	}
 
-	r.at(time.Hour + time.Minute)
+	mustTake(t, "the merger's completion", r.apply("merger-complete:"+key, intake.HandoffComplete{Issue: key,
+		Role: claim.RoleMerger, Claim: claim.Token(treeRoleToken(t, key, claim.RoleMerger)), Generation: 1,
+		Summary: "merged", Commit: headOne}))
+	r.at(time.Minute)
 	r.readChecks("read-the-fail:"+key, key, 1, failing("c-after", "merge-42"))
 	if root := issueRecord(t, r.pool, key); root.Generation != 1 || root.NextChange != 0 {
-		t.Fatalf("%s after the read past the hour stands at generation %d with next change %d; want the change held at generation 1 while the retro's run is open",
+		t.Fatalf("%s after the read stands at generation %d with next change %d; want the change held at generation 1 while the retro's run is open",
 			key, root.Generation, root.NextChange)
 	}
 
-	r.at(time.Hour + 2*time.Minute)
+	r.at(2 * time.Minute)
 	if result := r.report(t, key, 1); result.Refusal != nil {
 		t.Fatalf("the retro beside the merge's report was refused: %+v", result.Refusal)
 	}

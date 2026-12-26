@@ -355,6 +355,8 @@ var openTables = map[string]string{
 	"legacy_agent_waits_migrated": "the migration's rollback record, not read or written by facts",
 	"phase_completed_at_backfill": "the migration's rollback record, not read or written by facts",
 	"claims_queued_from_retired":  "the migration's rollback record, not read or written by facts",
+	"daemon_task_writes_removed":  "migration 20261224031636 keeps deleted outbox rows for rollback only, including the saved heads for implementation joins",
+	"task_branch_rows_removed":    "migration 20261224031758 keeps the remaining task_branch outbox rows and their saved heads for rollback only",
 }
 
 func TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason(t *testing.T) {

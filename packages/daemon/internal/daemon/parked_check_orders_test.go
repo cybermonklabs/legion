@@ -52,7 +52,6 @@ func TestAParkAResultAndAResumeInAnyOrderLeaveOneCheckerOnTheLastLook(t *testing
 				case "park":
 					r.moves("backlog")
 					r.drain()
-					r.lookBoundComes()
 					parked = true
 				case "result":
 					r.fact(intake.DispatchResultChanged{Key: parkOrderChild, Seq: r.seq(), ResultID: "result-late", Check: "c-after", Verdict: "fail"})
@@ -140,7 +139,6 @@ func newParkOrderRig(t *testing.T) *parkOrderRig {
 	}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "start", Tree: child.Tree, Role: check.Role, Generation: child.Generation,
 		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.LookID, Task: "Production check of " + child.Key + ". Look 2."}, time.Now()))
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, child.Key, record.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}, time.Now().Add(workflow.CheckLookBound)))
 	r.drain()
 	machine, found := r.sup.Machine(r.token)
 	if !found {
@@ -230,14 +228,6 @@ func (r *parkOrderRig) personMoves(status string) {
 	}); err != nil {
 		r.t.Fatalf("record a person's %s of %s as admission does: %v", status, parkOrderChild, err)
 	}
-}
-
-func (r *parkOrderRig) lookBoundComes() {
-	r.t.Helper()
-	if _, err := r.pool.Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = 'check_look'`, parkOrderChild); err != nil {
-		r.t.Fatalf("bring the look bound of %s due: %v", parkOrderChild, err)
-	}
-	r.drain()
 }
 
 func (r *parkOrderRig) launches() int {

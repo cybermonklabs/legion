@@ -309,7 +309,7 @@ func TestEventsCarryTheTurnInWireOrderAndNoAck(t *testing.T) {
 		TurnStart{Claim: testClaim},
 		ToolStep{Claim: testClaim, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: conn.Sequence()},
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		Closed{Claim: testClaim},
 	}
 	var got []Event
@@ -449,7 +449,7 @@ func TestAPromptResultNamesTheDeliveryItsRequestIDCarries(t *testing.T) {
 	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true})
 	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: false, Error: &shimwire.PromptError{Message: "no model"}})
 	want := []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Status: "completed", Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Status: "aborted", Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Generation: testGeneration},
@@ -475,7 +475,7 @@ func TestATurnThatEndedInAProviderErrorStillReportsItsResult(t *testing.T) {
 		`"error":{"message":"429 Too Many Requests","provider":"anthropic","model":"claude-opus-4-5","httpStatus":429,"retryable":true},` +
 		"\"sessionSettled\":true}\n")
 	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "error", Error: "429 Too Many Requests",
 			Retryable: true, HTTPStatus: 429, Provider: "anthropic", Model: "claude-opus-4-5", Generation: testGeneration},
 	} {
@@ -505,7 +505,7 @@ func TestAPromptResultCarriesTheTurnSequenceTheBridgeNames(t *testing.T) {
 	p.send(shimwire.AgentEnd{})
 	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"completed","turnSequence":7}` + "\n")
 	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "completed", TurnSequence: 7, Generation: testGeneration},
 	} {
 		if got := h.next(); got != want {
@@ -526,7 +526,7 @@ func TestAPromptResultCarriesItsCodeToTheSupervisor(t *testing.T) {
 	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"error","sessionSettled":true,` +
 		`"error":{"message":"503 cyber_policy: synthetic refusal text","provider":"openai","model":"gpt-5.5","retryable":false,"code":"cyber_policy","httpStatus":503}}` + "\n")
 	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "error", Error: "503 cyber_policy: synthetic refusal text",
 			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy", Generation: testGeneration},
 	} {
@@ -901,7 +901,7 @@ func TestChunkSequencesInterleavedWithWholeFramesReassemble(t *testing.T) {
 		if !state.IsStreaming {
 			t.Fatal("GetState lost the chunked answer's isStreaming")
 		}
-		want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}}
+		want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim, Generation: testGeneration}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim, Generation: testGeneration}}
 		var got []Event
 		for range want {
 			got = append(got, h.next())
@@ -932,12 +932,37 @@ func TestAWholeFrameInterruptingASequenceDropsTheSequence(t *testing.T) {
 	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
 		t.Fatalf("event = %#v, want the interrupting TurnStart", event)
 	}
-	if event := h.next(); event != (TurnEnd{Claim: testClaim}) {
+	if event := h.next(); event != (TurnEnd{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want the plain agent_end's TurnEnd and nothing from the dropped sequence", event)
 	}
 	logs := h.logs.Lines()
 	if len(logs) == 0 || !strings.Contains(logs[0], "abandoned after 2 of") {
 		t.Fatalf("logs = %q, want the abandoned sequence named first", logs)
+	}
+}
+
+func TestTheHelloAckAnnouncesTurnEndAcksAndANumberedTurnEndIsAcknowledged(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.dial()
+	p.send(shimwire.Hello2{BootToken: testToken})
+	if ack := p.expect(shimwire.TypeHelloAck).(shimwire.HelloAck); !ack.TurnEndAcks {
+		t.Fatalf("hello_ack = %#v, want it to say the daemon acknowledges turn ends", ack)
+	}
+	if event, ok := h.next().(Hello); !ok {
+		t.Fatalf("first event = %#v, want Hello", event)
+	}
+	p.send(shimwire.AgentEnd{TurnEnd: 7})
+	p.send(shimwire.AgentEnd{})
+	for _, want := range []Event{TurnEnd{Claim: testClaim, Number: 7, Generation: testGeneration}, TurnEnd{Claim: testClaim, Generation: testGeneration}} {
+		if event := h.next(); event != want {
+			t.Fatalf("event = %#v, want %#v", event, want)
+		}
+	}
+	if err := h.conn().AckTurnEnd(context.Background(), 7); err != nil {
+		t.Fatalf("AckTurnEnd: %v", err)
+	}
+	if ack := p.expect(shimwire.TypeTurnEndAck).(shimwire.TurnEndAck); ack.TurnEnd != 7 {
+		t.Fatalf("turn_end_ack = %#v, want turn end 7", ack)
 	}
 }
 

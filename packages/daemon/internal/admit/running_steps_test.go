@@ -281,7 +281,7 @@ func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
 			record.RunEntry{Entry: seededEntry}, fixedNow)
 	})
 
-	tick(t, pool, quiet(t, 1), "converge-pass-1")
+	applyFactPass(t, pool, quiet(t, 1), "converge-pass-1")
 	starts := roleStarts(t, pool, key, claim.RoleReviewer)
 	if len(starts) != 1 || starts[0].Phase != phase.Reviewing || starts[0].Entry != seededEntry ||
 		starts[0].PlanTask != "b" || starts[0].Branch != "legion/LEGION-751.b" ||

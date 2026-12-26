@@ -27,7 +27,7 @@ func TestAPendingTaskOfNewsAloneIsNoTaskOfItsPhase(t *testing.T) {
 			worker := aSilentImplementer()
 			worker.run.Claim.Pending = &tc.pending
 			if got := worker.answer(); got == tc.works {
-				t.Errorf("SilentPhaseWorker = %t holding %s, want %t: a worker holding no task of its phase is silent", got, tc.name, !tc.works)
+				t.Errorf("unpromptedPhaseWorker = %t holding %s, want %t: a worker holding no task of its phase is unprompted", got, tc.name, !tc.works)
 			}
 
 			architect := record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateIdle, Tree: silent.root.Key, Pending: &tc.pending}}

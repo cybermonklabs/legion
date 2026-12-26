@@ -195,7 +195,6 @@ The table below lists the default steps. A role keeps its session between its as
 after its issue leaves the workflow, so its next task reaches
 the same session.
 Under the Kubernetes runtime the pod is shorter-lived than the session: an issue's pod stands while a claim of the issue is live, until the issue leaves the workflow, a launch finds the pod gone or ended, or an update round replaces it.
-The daemon releases a pod for idle time only once every claim of its issue has stopped and the pod has stood quiet for ten minutes, and only where its workspace read finds neither a working-copy change nor a commit that origin does not hold under a working copy, bookmark, local tag or locally made side head.
 A release that retains the disk follows its retained-volume rule.
 The next start of one of its roles brings a new pod and resumes the same sessions where they stopped.
 A commit that an origin fetch left visible after origin rewrote or deleted its branch may not be kept.
@@ -1377,19 +1376,23 @@ A time at or after the check's own bound starts no look of its own, because the 
 Nothing else starts a look of an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
 no daemon boot, and the daemon reads no deployment's production workflows at all.
 A boot can reissue the current look if its only saved task cannot reach the role that reports it.
-A look is bounded at two hours, and a look nobody reported — its two hours or a hold the
-operator or the controller put on the agent — starts the next look two hours later. An agent
-whose claim fails, in a look or after it ended, backs the check off: the next look comes two
-hours later after the first such look, and twice as long after each failed look in a row after it
-(four hours, eight, and so on, never past the check's bound), until a look the agent reports sets
-it back to two hours. That look tries the agent once more, with one attempt left of the budget its
-failure spent, so an agent that cannot start is launched once a look rather than a whole budget's
-worth of times; a failure that spent no budget, a provider error's, starts a fresh run. The
-architect is told of each such failure, with its cause, how the agent's last pod ended and when the
-next look tries it. An operator's `legion claims retry`, or the controller's retry or fresh session,
-gives the agent its whole budget again. A look that began before a pause of the project ended
-counts its two hours from the resume, or from its agent's last ready after the resume where that is
-later, and counts nothing while that agent is still starting.
+No time ends a look:
+it ends when its agent reports it, when the agent's claim fails, when its start is held as above,
+or when the check closes,
+so an agent in a turn finishes that turn.
+A look whose start is held starts the next look two hours later.
+An agent whose claim fails, in a look or after it ended, backs the check off:
+the next look comes two hours later after the first such look,
+and twice as long after each failed look in a row after it
+(four hours, eight, and so on, never past the check's bound),
+until a look the agent reports sets it back to two hours.
+That look tries the agent once more, with one attempt left of the budget its failure spent,
+so an agent that cannot start is launched once a look rather than a whole budget's worth of times;
+a failure that spent no budget, a provider error's, starts a fresh run.
+The architect is told of each such failure, with its cause, how the agent's last pod ended
+and when the next look tries it.
+An operator's `legion claims retry`, or the controller's retry or fresh session,
+gives the agent its whole budget again.
 The whole check is bounded at `production_check_hours` (336, fourteen days, by default), counted
 from its open: the look at that bound, if it starts, is the last.
 On the last look, a requirement still unobserved is `pending`, which closes the check as not run,
@@ -1549,11 +1552,9 @@ in — the tool, the call id the stream's start and end frames pair by, when the
 once it has, when it ended, with the arguments' length and a fingerprint of them, never their
 text, since a shell command routinely holds a credential. It is what says a worker mid-turn is
 still moving, and a call that carries a start and no end is the shape a turn that stopped moving
-leaves behind. The daemon's own backstop reads that record and nothing else before it ends such a
-turn (`worker_stall_backstop_hours` in
-[legion.yaml](/legion/legion/running-legion/#legionyaml)), and a person reads the same record
-three ways: `legion state`'s `agents in a tool call` line, which names each working claim in an
-open call by issue and role ([Observe](/legion/legion/running-legion/#observe)); `legion claims
+leaves behind. A person reads that record three ways: `legion state`'s `agents in a tool call`
+line, which names each working claim in an open call by issue and role
+([Observe](/legion/legion/running-legion/#observe)); `legion claims
 list`, whose last column is that call for each claim, the project controller's — which is on no
 issue, and so on no part of the `legion state` line — included; and `GET /legion/v1/state`, the
 bytes `legion state --json` prints, under `issues.<KEY>.architect.step` and

@@ -111,10 +111,12 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	})
 
 	rig.clock.advance(podUpdateSilence + time.Minute)
+	now := rig.clock.Now()
 	if c := rig.storedClaimOf(quiet, implementer); (c.State != supervise.StateReady && c.State != supervise.StateIdle) || supervise.HoldsTask(c.Pending) ||
-		!workflow.PastBound(c.Step.LastStep(), rig.s.cfg.WorkerSilence, rig.clock.Now()) {
-		t.Fatalf("the implementer as the store holds it = %s holding %+v, its last step at %s, want it between turns holding no task, past the former silence deadline of %s at %s",
-			c.State, c.Pending, c.Step.LastStep(), rig.s.cfg.WorkerSilence, rig.clock.Now())
+		c.Step.At.IsZero() && c.Step.TurnStartedAt.IsZero() ||
+		!c.Step.At.Add(podUpdateSilence).Before(now) || !c.Step.TurnStartedAt.Add(podUpdateSilence).Before(now) {
+		t.Fatalf("the implementer as the store holds it = %s holding %+v, its last step at %s in a turn begun at %s, want it between turns holding no task, past the former silence deadline of %s at %s",
+			c.State, c.Pending, c.Step.At, c.Step.TurnStartedAt, podUpdateSilence, now)
 	}
 	rig.orphanSweepPasses()
 	if queued := rig.superviseRequestsOf(""); len(queued) != 0 {
@@ -197,7 +199,6 @@ func (r *fleetRig) daemonWorkflow() *workflow.Engine {
 		Pool: r.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(r.pool, engine), Record: r.records,
 		Grants: r.grants, Log: quietLogger(), Dispatch: r.handoffs, ClaimTasks: engine, Now: r.clock.Now,
 	}).Handler
-	r.s.cfg.WorkerSilence = podUpdateSilence
 	r.s.olderPluginTasks = (&workflowRuntime{pool: r.pool, records: r.records, dispatchProject: "LEGION", log: quietLogger(),
 		engine: engine, handlers: []intake.Handler{engine}}).olderPluginTasks
 	return engine

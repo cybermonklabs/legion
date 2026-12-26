@@ -88,10 +88,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			}})
 			return err
 		},
-		"record Postgres.ArchitectStallsUntold": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{{Issue: "TEST-1", Tree: "TEST-1", Generation: 1}})
-			return err
-		},
 		"record Postgres.ReleaseHeldDecisions": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ReleaseHeldDecisions(ctx, tx, "legion-test-test-1-implementer", "delivery-1", []DecisionMark{{Ref: "ref-1"}})
 			return err
@@ -316,7 +312,6 @@ var silentEmpty = []string{
 	"record Postgres.ClaimKeptDecisions",
 	"record Postgres.ClearWaitShown",
 	"record Postgres.ClearWaitWithdrawals",
-	"record Postgres.ControllerNoticesPending",
 	"record Postgres.DesignChangesOf",
 	"record Postgres.DesignHistoryUnreadOf",
 	"record Postgres.DispatchChildren",
@@ -334,7 +329,6 @@ var silentEmpty = []string{
 	"record Postgres.PlanVersionsInUse",
 	"record Postgres.PlansOf",
 	"record Postgres.ProjectionPullRequests",
-	"record Postgres.ProjectClaims",
 	"record Postgres.ProveCarriedUnmergedHeads",
 	"record Postgres.PullRequestSetsAndMergesOf",
 	"record Postgres.PullRequestSetsOf",
@@ -352,7 +346,6 @@ var silentEmpty = []string{
 	"record Postgres.SubmittedReviewsOf",
 	"record Postgres.SweepPassedFailures",
 	"record Postgres.TaskPullRequestRowsOf",
-	"record Postgres.TellArchitectsStalled",
 	"record Postgres.TreeLifecycles",
 	"store PodRecords.ClaimByToken",
 	"store Store.GrantClaim",

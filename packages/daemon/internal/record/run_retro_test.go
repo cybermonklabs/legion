@@ -16,7 +16,6 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 	started := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	retro := started.Add(time.Hour)
 	opened := started.Add(2 * time.Hour)
-	bound := retro.Add(24 * time.Hour)
 	ended := opened.Add(30 * time.Minute)
 	for _, tc := range []struct {
 		name                         string
@@ -35,20 +34,20 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 		{
 			name: "a retro opened after the close, not yet reported",
 			row: RunRetro{Issue: "LEGION-208", Generation: 2, Tree: "LEGION-200", StartedAt: started, RetroStartedAt: &retro,
-				OpenedAt: &opened, BoundAt: &bound, Agent: "legion-legion-legion-208-implementer"},
+				OpenedAt: &opened, Agent: "legion-legion-legion-208-implementer"},
 			retroHad: true, afterClose: true, isOpen: true,
 		},
 		{
 			name: "a retro after the close that its report ended",
 			row: RunRetro{Issue: "LEGION-208", Generation: 2, Tree: "LEGION-200", StartedAt: started, RetroStartedAt: &retro,
-				OpenedAt: &opened, BoundAt: &bound, Agent: "legion-legion-legion-208-implementer",
+				OpenedAt: &opened, Agent: "legion-legion-legion-208-implementer",
 				EndedAt: &ended, Outcome: RetroOutcomePassed, EndedBy: RetroEndReport},
 			retroHad: true, afterClose: true,
 		},
 		{
 			name: "a retro beside the merge that the merger's return stopped",
 			row: RunRetro{Issue: "LEGION-208", Generation: 2, Tree: "LEGION-200", StartedAt: started, RetroStartedAt: &retro,
-				OpenedAt: &opened, BoundAt: &bound, Agent: "legion-legion-legion-208-implementer",
+				OpenedAt: &opened, Agent: "legion-legion-legion-208-implementer",
 				EndedAt: &ended, Outcome: RetroOutcomeStopped, EndedBy: RetroEndReturn},
 			retroHad: true, afterClose: true,
 		},

@@ -385,7 +385,7 @@ func TestAChunkedAgentEndEndsTheTurnForTheDedupe(t *testing.T) {
 	p.send(t, shimwire.Prompt{ID: "r2", DeliveryID: "d1", Message: "hold"})
 	p.expect(t, ack("r2"))
 	p.expect(t, shimwire.AgentStart{DeliveryID: "d1"})
-	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.AgentEnd{TurnEnd: 2})
 }
 
 func TestADeliverySentAgainDuringAChunkedAgentEndIsAnsweredBeforeTheEnd(t *testing.T) {

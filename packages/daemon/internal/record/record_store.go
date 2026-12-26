@@ -63,8 +63,6 @@ type Store interface {
 
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
-	MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root string, at time.Time) error
-
 	UnfilledIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	FillIssueRepository(ctx context.Context, tx pgx.Tx, key, repo, defaultBranch, githubRepo string) error
 
@@ -216,7 +214,7 @@ type Store interface {
 	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
 
 	OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string,
-		openedAt, boundAt time.Time, agent claim.Token, entry int64) error
+		openedAt time.Time, agent claim.Token, entry int64) error
 	EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
 		endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
 	DropRetroQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -240,8 +238,6 @@ type Store interface {
 	SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 
 	SessionClaim(ctx context.Context, tx pgx.Tx, project, session string) (SessionClaim, bool, error)
-
-	ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error)
 
 	ProjectReleasedClaims(ctx context.Context, tx pgx.Tx, project string) ([]SuspendedClaim, error)
 
@@ -279,12 +275,6 @@ type Store interface {
 	ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error)
 
 	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error)
-
-	TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error)
-
-	ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error)
-
-	DropDesignGateReminder(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) error
 
 	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
 
@@ -619,9 +609,7 @@ type Store interface {
 
 	ControllerSession(ctx context.Context, tx pgx.Tx, project string) (string, error)
 
-	ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error)
-
-	ControllerNoticesPending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issues []string, role claim.Role) (map[string]struct{}, error)
+	ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind) (bool, error)
 
 	PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 

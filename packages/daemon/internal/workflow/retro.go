@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-const RetroAfterCloseBound = 24 * time.Hour
-
-func retroBoundFrom(at time.Time) time.Time {
-	return at.Add(RetroAfterCloseBound).Truncate(time.Microsecond)
-}
-
 func LingerEventID(root string, generation uint64) string {
 	return fmt.Sprintf("linger:%s:%d", root, generation)
 }
@@ -82,7 +76,6 @@ type retroClosePlan struct {
 	role        claim.Role
 	agent       claim.Token
 	entry       int64
-	retroStart  time.Time
 	retroRun    record.StepRef
 	besideMerge bool
 	mergeTaken  bool
@@ -124,14 +117,10 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return plan, nil
 	}
 	w := rs.walk
-	plan.retroStart = *newest.RetroStartedAt
 	if step, ok := retroStep(w, issue); ok {
 		latest, ran, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
 		if err != nil {
 			return retroClosePlan{}, err
-		}
-		if ran && !latest.StartedAt.IsZero() {
-			plan.retroStart = latest.StartedAt
 		}
 		if ran && latest.Ref.Generation() == plan.run {
 			plan.retroRun = latest.Ref
@@ -178,7 +167,6 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 
 func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, rs TaskScope, pr *record.PullRequest) error {
 	w := rs.walk
-	retroStart := plan.retroStart
 	if plan.kind == retroCloseOwed {
 		step, ok := retroStep(w, rs.issue)
 		if !ok {
@@ -202,13 +190,8 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		if run == nil || run.RetroStartedAt == nil {
 			return fmt.Errorf("open the retro of %s run %d: its start is not recorded on the run", issue.Key, plan.run)
 		}
-		retroStart = *run.RetroStartedAt
 	}
-	bound := retroBoundFrom(retroStart)
-	if err := e.store.OpenRetroAfterClose(ctx, tx, issue.Key, plan.run, issue.Tree, e.now().Truncate(time.Microsecond), bound, plan.agent, plan.entry); err != nil {
-		return err
-	}
-	if err := e.enqueueAt(ctx, tx, issue.Key, record.RetroBound{Generation: plan.run}, bound); err != nil {
+	if err := e.store.OpenRetroAfterClose(ctx, tx, issue.Key, plan.run, issue.Tree, e.now().Truncate(time.Microsecond), plan.agent, plan.entry); err != nil {
 		return err
 	}
 	opened := "workflow: the retro after the close opened"
@@ -216,7 +199,7 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		opened = "workflow: the retro beside the merge opened"
 	}
 	e.logOnCommit(ctx, opened, "issue", issue.Key, "run", plan.run, "agent", plan.agent,
-		"bound", bound, "running", plan.kind == retroCloseRunning)
+		"running", plan.kind == retroCloseRunning)
 	if !plan.handsTask() {
 		return nil
 	}
@@ -456,26 +439,29 @@ func retroNotOpen(issue string, generation uint64, run *record.RunRetro, name st
 	return fmt.Sprintf("the %s of %s run %d ended %s %s; this report changed nothing", name, issue, generation, run.Outcome, run.EndedHow())
 }
 
-func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.RetroBoundEnded) (intake.Result, error) {
-	run, err := e.store.RunRetro(ctx, tx, fact.Issue, fact.Generation)
-	if err != nil || run == nil || !run.Open() {
-		return intake.Result{}, err
+func (e *Engine) endRetroOfFailedClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed) (bool, error) {
+	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
+	if err != nil || open == nil {
+		return false, err
 	}
-	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil {
-		return intake.Result{}, err
-	}
-	name := record.RetroName(*issue, fact.Generation)
-	if e.now().Before(*run.BoundAt) {
-		return intake.Result{}, wait.Until(*run.BoundAt, fmt.Sprintf("the %s of %s run %d is bound at %s", name, fact.Issue, fact.Generation, run.BoundAt.Format(time.RFC3339)))
-	}
-	ended, _, err := e.stopRetro(ctx, tx, *issue, run.Generation, record.RetroEndBound)
+	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
-		return intake.Result{}, err
+		return false, err
 	}
-	e.warnOnCommit(ctx, "workflow: the "+name+" ended at its bound with no report", "issue", issue.Key, "run", run.Generation,
-		"agent", run.Agent, "bound", *run.BoundAt)
-	return intake.Result{}, e.finishRetroAfterClose(ctx, tx, *issue, ended)
+	named, err := record.SuperviseClaimNamed(project, issue.Key, fact.Role, fact.Claim)
+	if err != nil {
+		return false, err
+	}
+	if open.Agent != fact.Claim && open.Agent != named {
+		return false, nil
+	}
+	ended, ok, err := e.stopRetro(ctx, tx, issue, open.Generation, record.RetroEndAgentGone)
+	if err != nil || !ok {
+		return false, err
+	}
+	e.warnOnCommit(ctx, "workflow: the "+record.RetroName(issue, open.Generation)+" ended when its agent's claim failed, with no report",
+		"issue", issue.Key, "run", open.Generation, "agent", open.Agent)
+	return true, e.finishRetroAfterClose(ctx, tx, issue, ended)
 }
 
 func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, cause record.RetroEndCause) error {
@@ -579,7 +565,7 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 	}
 	stops := ended.EndedBy != record.RetroEndTodo && ended.EndedBy != record.RetroEndNextChange &&
 		ended.EndedBy != record.RetroEndMergeMoved && !InWorkflow(issue)
-	if !stops && (ended.EndedBy == record.RetroEndReport || ended.EndedBy == record.RetroEndBound) && !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !stops && (ended.EndedBy == record.RetroEndReport || ended.EndedBy == record.RetroEndAgentGone) && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if stops, err = record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil {
 			return err
 		}

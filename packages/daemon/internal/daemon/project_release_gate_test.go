@@ -272,7 +272,7 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 
 	t.Run("the controller keeper", func(t *testing.T) {
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-		keeper := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, quietLogger())
+		keeper := newControllerKeeper(context.Background(), sup, "legion", time.Minute, quietLogger())
 		keeper.release = releasedMark(t)
 		if err := keeper.keep(); err != nil {
 			t.Fatalf("keep while the release holds: %v", err)
@@ -345,7 +345,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindMergeQueueRemoval: {{"a merge-queue removal", record.MergeQueueRemoval{}, true}},
 		record.OutboxKindConflictConfirm:   {{"a conflicting head's second read", record.ConflictConfirm{}, true}},
 		record.OutboxKindCheckWake:         {{"a check's wake", record.CheckWakeDue{}, true}},
-		record.OutboxKindCheckLook:         {{"a check's look", record.CheckLook{}, true}},
 		record.OutboxKindCheckBound:        {{"a check's bound", record.CheckBound{}, true}},
 		record.OutboxKindWaitDue:           {{"the time of a worker's declared wait", record.WaitDue{}, true}},
 		record.OutboxKindIssueBundle:       {{"a left pod close's workspace check", record.IssueWorkspaceCheck{}, true}},
@@ -380,7 +379,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindStateAdmission:           {{"an admission block's event", record.StateAdmission{}, false}},
 		record.OutboxKindStateBoot:                {{"a boot's event", record.StateBoot{}, false}},
 		record.OutboxKindWorkerEvent:              {{"a worker event publish that starts no role", record.WorkerEvent{}, false}},
-		record.OutboxKindRetroBound:               {{"the bound of a retro after a close", record.RetroBound{Generation: 1}, false}},
 		record.OutboxKindCoreOutage:               {{"the open or close of the project's outage issue", record.CoreOutage{}, false}},
 		record.OutboxKindCorePoint:                {{"a point of an obligation the workflow core keeps", record.CorePoint{}, false}},
 		record.OutboxKindGatewayClass:             {{"a gateway-class mark that starts no role", record.GatewayClass{}, false}},

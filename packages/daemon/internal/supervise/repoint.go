@@ -16,8 +16,7 @@ func (m *Machine) repoint(ctx context.Context, observation runtime.Observation) 
 	}
 	m.log.Warn("supervise: the process is alive at a stale address; replacing it with one at the current address",
 		"incarnation", incarnation, "detail", observation.Detail)
-	_, err := m.replaceProcess(ctx, "the process at a stale address is replaced mid-turn", ordinaryEnd, endRepointed)
-	return err
+	return m.replaceProcess(ctx, "the process at a stale address is replaced mid-turn", ordinaryEnd, endRepointed)
 }
 
 func (m *Machine) holdRepoint(observation runtime.Observation) {
@@ -38,8 +37,7 @@ func (m *Machine) displaced(ctx context.Context, observation runtime.Observation
 		return err
 	}
 	written := m.persist(ctx)
-	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endDisplaced)
-	return errors.Join(written, err)
+	return errors.Join(written, m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endDisplaced))
 }
 
 func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Observation, cause string, fromOutside bool) {
@@ -54,6 +52,8 @@ func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Obser
 }
 
 const displacedMidTurn = "the process was displaced mid-turn, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over"
+
+const noProcessRecorded = "no process the claim records"
 
 var ErrPodReplacementStale = errors.New("the claim no longer records the process or the round the pod replacement read")
 
@@ -131,8 +131,7 @@ func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Obse
 		m.markFromOutside()
 		written = m.persist(ctx)
 	}
-	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endFromOutside)
-	return errors.Join(written, err)
+	return errors.Join(written, m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endFromOutside))
 }
 
 func (m *Machine) markFromOutside() {
@@ -204,56 +203,9 @@ func (c Claim) judgedDeath() bool {
 
 const continuedFromOutsideLine = "supervise: the claim's pod ended from outside it; continued in its own session and charged nothing"
 
-type ProcessEnd string
-
-const (
-	EndNotMade             ProcessEnd = "not made"
-	EndRelaunched          ProcessEnd = "relaunched"
-	EndRelaunchParked      ProcessEnd = "relaunch parked"
-	EndRelaunchWaitsForPod ProcessEnd = "relaunch waits for its pod"
-	EndRelaunchPending     ProcessEnd = "relaunch pending"
-	EndFailed              ProcessEnd = "failed"
-)
-
-func ProcessEnds() []ProcessEnd {
-	return []ProcessEnd{EndNotMade, EndRelaunched, EndRelaunchParked, EndRelaunchWaitsForPod, EndRelaunchPending, EndFailed}
-}
-
-func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
-
-func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOfMemory bool, ending string) (ProcessEnd, error) {
-	found := ""
-	if loc := m.claim.Locator; loc != nil {
-		found = loc.Incarnation
-	}
-	parked := m.wake
-	m.stopUnconfirmed = false
-	err := m.replaceNow(ctx, interruption, outOfMemory, ending)
-	return m.endReached(found, parked), err
-}
-
-func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemory bool, ending string) error {
+func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOfMemory bool, ending string) error {
 	if err := m.interrupted(ctx, interruption, outOfMemory); err != nil {
 		return err
 	}
 	return m.launch(ctx, ending)
-}
-
-func (m *Machine) endReached(found string, parked *wake) ProcessEnd {
-	if m.wake != nil && m.wake != parked {
-		if m.wake.park != nil {
-			return EndRelaunchWaitsForPod
-		}
-		return EndRelaunchParked
-	}
-	if loc := m.claim.Locator; loc != nil {
-		if loc.Incarnation == found {
-			return EndNotMade
-		}
-		return EndRelaunched
-	}
-	if m.claim.State == StateFailed {
-		return EndFailed
-	}
-	return EndRelaunchPending
 }

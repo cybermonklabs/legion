@@ -113,8 +113,6 @@ type workflowRuntime struct {
 	releaseMark                                                        *projectRelease
 	releaseStopped                                                     *releaseStoppedClaims
 	now                                                                func() time.Time
-	entrySweep                                                         time.Duration
-	entrySweepTicks                                                    <-chan time.Time
 	lingerWake                                                         *lingerWake
 	rankWake                                                           chan struct{}
 	rankClock                                                          legionclock.Clock

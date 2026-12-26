@@ -29,7 +29,7 @@ func TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 			rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
 			seedSnapshotReader(t, rig.database)
 			requireTaken(t, "name "+brokerTestProject+"'s daemon", rig.asPerson(t, http.MethodPut,
-				"/api/v1/projects/"+brokerTestProject+"/legion/daemon", map[string]any{"state_url": "http://legion-brk.internal:13370"}),
+				"/api/v1/projects/"+brokerTestProject+"/legion/daemon", map[string]any{"state_url": "http://legion-brk.invalid:13370"}),
 				http.StatusOK)
 			held := rig.issue(t, brokerTestProject, "Held by work of another project", nil)
 			blocker := rig.issue(t, privateTestProject, "The work that holds it", nil)

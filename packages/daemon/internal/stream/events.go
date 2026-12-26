@@ -26,7 +26,9 @@ type TurnStart struct {
 }
 
 type TurnEnd struct {
-	Claim claim.Token
+	Claim      claim.Token
+	Number     uint64
+	Generation uint64
 }
 
 type ToolStep struct {

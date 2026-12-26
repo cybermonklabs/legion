@@ -34,9 +34,8 @@ func TestALooksRetirementReachesTheClaimItsStartReached(t *testing.T) {
 		t.Fatalf("look 1's starts reach %v, want one start: the case's premise", started)
 	}
 
-	rig.clock.now = checkOpened.Add(CheckLookBound)
-	if res := rig.apply("look-bound", intake.CheckLookEnded{Issue: "LEGION-209", Look: 1, OpenedAt: checkOpened, Cause: "look bound"}); res.Refusal != nil {
-		t.Fatalf("look bound refused: %+v", res.Refusal)
+	if res := rig.apply("tester-failed", failedClaim("LEGION-209", claim.RoleTester)); res.Refusal != nil {
+		t.Fatalf("failed claim refused: %+v", res.Refusal)
 	}
 	retires := superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look")
 	if len(retires) != 1 {

@@ -7,10 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -44,18 +41,6 @@ func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 		if got := claims[0]; got.ActivityBackground != background || !got.ActivityBackgroundSince.Equal(since) {
 			t.Errorf("the claim read %s says background %t since %s, want %t since %s",
 				when, got.ActivityBackground, got.ActivityBackgroundSince, background, since)
-		}
-		var held *record.RoleClaim
-		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-			claims, err := record.NewStore().RoleClaims(ctx, tx, []claim.Token{c.Token})
-			held = claims[c.Token]
-			return err
-		}); err != nil || held == nil {
-			t.Fatalf("read the role claim %s: %+v, %v", when, held, err)
-		}
-		if held.ActivityBackground != background || !held.ActivityBackgroundSince.Equal(since) {
-			t.Errorf("the role-claim read %s says background %t since %s, want %t since %s",
-				when, held.ActivityBackground, held.ActivityBackgroundSince, background, since)
 		}
 		got, reported, err := st.ClaimActivity(ctx, c.Token, c.Generation)
 		if err != nil {

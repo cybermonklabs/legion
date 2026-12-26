@@ -80,8 +80,8 @@ func TestALateResultWhileParkedBeforeTheChecksBoundOpensItsLookAtTheResume(t *te
 
 func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing.T) {
 	t.Parallel()
-	lookBound := func(rig *waitRig, check record.ProductionCheck) {
-		rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+	reportPending := func(rig *waitRig, check record.ProductionCheck) {
+		rig.report(waitChild, check.Looks, "pending", "the requirement is still unobserved", nil)
 	}
 	lateResult := func(rig *waitRig) {
 		rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "fail"})
@@ -93,12 +93,9 @@ func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing
 		resultAfter bool
 		told        func(rig *waitRig) string
 	}{
-		{name: "its look bound ends it", ends: lookBound},
-		{name: "a result comes while it is open, then its look bound ends it", result: true, ends: lookBound},
-		{name: "its look bound ends it, then a result comes", ends: lookBound, resultAfter: true},
-		{name: "its checker reports pending", ends: func(rig *waitRig, check record.ProductionCheck) {
-			rig.report(waitChild, check.Looks, "pending", "the requirement is still unobserved", nil)
-		}},
+		{name: "a result comes while it is open, then its checker reports pending", result: true, ends: reportPending},
+		{name: "its checker reports pending, then a result comes", ends: reportPending, resultAfter: true},
+		{name: "its checker reports pending", ends: reportPending},
 		{name: "its checker's claim fails", ends: checkerClaimFails, told: (*waitRig).workerDied},
 		{name: "its checker's start is held", ends: checkerStartHeld, told: (*waitRig).heldNotices},
 	} {
@@ -155,7 +152,7 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 			rig.controllerMoves(parkedIn, 2)
 			rig.stands(waitChild, phase.Verifying, parkedIn)
 			check := rig.check(waitChild)
-			rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+			rig.report(waitChild, check.Looks, "pending", "the requirement is still unobserved", nil)
 		}
 	}
 	lastLookEnded := lastLookEndedIn("backlog")
@@ -256,7 +253,7 @@ func TestAParkedRootsCheckStartsAgainWhenASessionThatClaimsNoTreeMovesItIntoTheW
 		DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2})
 	rig.stands(waitRoot, phase.Verifying, "backlog")
 	check := rig.check(waitRoot)
-	rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+	rig.report(waitRoot, check.Looks, "pending", "the requirement is still unobserved", nil)
 	looks := len(rig.lookStarts(waitRoot))
 	rig.observe(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "in_progress", Title: "root", Rank: "U", ActorSession: "ses-outside"})
 	if left := rig.issue(waitRoot); left.Status != "in_progress" || record.VerificationParked(left) {
@@ -306,7 +303,7 @@ func checkerClaimFails(rig *waitRig, _ record.ProductionCheck) {
 }
 
 func checkerStartHeld(rig *waitRig, check record.ProductionCheck) {
-	rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "the pod cannot start.", OpenedAt: check.OpenedAt, StartHeld: true})
+	rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "the pod cannot start.", OpenedAt: check.OpenedAt})
 }
 
 func (r *waitRig) workerDied() string {

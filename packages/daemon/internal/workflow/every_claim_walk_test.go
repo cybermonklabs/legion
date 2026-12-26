@@ -283,8 +283,7 @@ func retroEndSparesSecondClaim(t *testing.T) {
 		if err := records.MarkRetroStarted(t.Context(), tx, child.Key, child.Generation, checkOpened); err != nil {
 			return err
 		}
-		return records.OpenRetroAfterClose(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened,
-			checkOpened.Add(RetroAfterCloseBound), want, 0)
+		return records.OpenRetroAfterClose(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened, want, 0)
 	})
 	mark := lastOutboxID(t, rig.pool)
 	if res := rig.apply("retro-report", intake.RetroReport{Issue: child.Key, Claim: want, Generation: child.Generation,

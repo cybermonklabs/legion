@@ -375,7 +375,7 @@ func TestAWorkerInNoTurnIsSentAtOnce(t *testing.T) {
 	}
 }
 
-func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T) {
+func TestABusyRecordedClaimEndsAtItsStreamsTurnEnd(t *testing.T) {
 	t.Parallel()
 	t.Run("an agent still streaming stays working", func(t *testing.T) {
 		h := newHarness(t)
@@ -395,7 +395,7 @@ func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T
 		}
 	})
 
-	t.Run("an agent in no prompt ends the turn at the sweep", func(t *testing.T) {
+	t.Run("an agent in no prompt stays working at the sweep and ends at its stream's turn end", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		h.busyRecorded()
@@ -405,18 +405,18 @@ func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T
 		h.conn.SetStreaming(false)
 		h.conn.FailPrompt(nil)
 		h.observe(runtime.Alive)
+		h.wantState(StateWorking)
+		h.wantPrompts(1)
 
-		if lines := h.logs.lines("the turn it reported is over"); len(lines) != 1 {
-			t.Fatalf("lines of the sweep's end = %v, want one", lines)
-		}
+		h.must(StreamTurnEnd{Claim: testToken})
 		if ends := h.logs.lines(turnEndedLine); len(ends) != 1 {
-			t.Fatalf("turn ends = %v, want the one the sweep found", ends)
+			t.Fatalf("turn ends = %v, want the one the stream reported", ends)
 		}
 		if c := h.claim(); c.LastTurnEnd.IsZero() {
-			t.Fatal("the turn the sweep ended has no end time")
+			t.Fatal("the turn the stream ended has no end time")
 		}
 		if sent := h.wantPrompts(2)[1]; sent.Message != "the task" || sent.DeliveryID != h.pending().ID {
-			t.Fatalf("sent %+v at the sweep's end of the turn, want the task under its pending id %s", sent, h.pending().ID)
+			t.Fatalf("sent %+v at the end of the turn, want the task under its pending id %s", sent, h.pending().ID)
 		}
 		h.wantState(StateIdle)
 		if busy, _ := h.marks(); busy {
@@ -424,28 +424,7 @@ func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T
 		}
 	})
 
-	t.Run("an ask the agent leaves unanswered is asked again", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateReady)
-		h.busyRecorded()
-
-		h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
-		h.observe(runtime.Alive)
-		h.wantState(StateWorking)
-		h.wantPrompts(1)
-		if lines := h.logs.lines("did not say whether the turn it reported is over"); len(lines) != 1 {
-			t.Fatalf("lines of the unanswered ask = %v, want one", lines)
-		}
-
-		h.conn.FailGetState(nil)
-		h.conn.SetStreaming(false)
-		h.conn.FailPrompt(nil)
-		h.observe(runtime.Alive)
-		h.wantState(StateIdle)
-		h.wantPrompts(2)
-	})
-
-	t.Run("an outstanding prompt of the task goes with the turn", func(t *testing.T) {
+	t.Run("an outstanding prompt of the task stays outstanding in the turn the shim reported", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
@@ -458,24 +437,10 @@ func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T
 		if got := h.outstanding(); !slices.Equal(got, []string{first}) {
 			t.Fatalf("outstanding after the shim's answer = %v, want the first prompt %s", got, first)
 		}
-
-		h.conn.SetStreaming(false)
-		h.observe(runtime.Alive)
-		h.wantState(StateIdle)
-		if lines := h.logs.lines("the turn it reported is over"); len(lines) != 1 {
-			t.Fatalf("lines of the sweep's end = %v, want one", lines)
-		}
-		if third := h.wantPrompts(3)[2].DeliveryID; third != first {
-			t.Fatalf("the send at the sweep's end went under %s, want the task's own id %s", third, first)
-		}
-		if !h.armed(TimerTurn) {
-			t.Fatal("the send at the sweep's end arms no wait for its turn: the forgotten prompt still holds the task")
-		}
-		h.wantBudgets(Budgets{PromptFailures: 1})
 	})
 }
 
-func TestABusyRecordedClaimIsRestoredWorkingAndAskedAgain(t *testing.T) {
+func TestABusyRecordedClaimIsRestoredWorkingUntilItsTurnEnds(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -496,15 +461,9 @@ func TestABusyRecordedClaimIsRestoredWorkingAndAskedAgain(t *testing.T) {
 
 	h.restart()
 	h.wantState(StateWorking)
-	if _, askFirst := h.marks(); !askFirst {
-		t.Fatal("the restored claim has no question armed for its agent")
-	}
 	h.observe(runtime.Alive)
 	h.wantState(StateWorking)
 	h.wantPrompts(1)
-	if _, askFirst := h.marks(); askFirst {
-		t.Fatalf("marks after the sweep: question armed %v, want the question asked and answered streaming", askFirst)
-	}
 
 	h.conn.SetStreaming(false)
 	h.conn.FailPrompt(nil)

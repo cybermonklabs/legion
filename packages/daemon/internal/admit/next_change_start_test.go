@@ -189,7 +189,7 @@ func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
 		t.Fatalf("the worker starts of %s before the pass = %+v, want none: the fixture's own premise", key, starts)
 	}
 
-	tick(t, pool, quiet(t, 1), "tick")
+	applyFactPass(t, pool, quiet(t, 1), "fact")
 
 	starts := taskedStarts(t, pool, key)
 	if len(starts) != 1 || starts[0].Task != firstEntryTask(key) || starts[0].Entry != seededEntry {
@@ -226,7 +226,7 @@ func TestALaterEntryOfTheSameRoleStartsAtTheBranchToo(t *testing.T) {
 		}
 	}
 
-	tick(t, pool, admission, "tick")
+	applyFactPass(t, pool, admission, "fact")
 
 	for _, row := range rows {
 		if !row.retried {

@@ -94,10 +94,9 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		"launch_failure_limit", "prompt_failure_limit", "prompt_retire_limit",
 		"worker_wakes_per_minute", "worker_wake_burst", "envoy_url", "nats_urls",
 		"dispatch_url", "projects", "gates", "github_apps", "linger_hours", "production_check_hours",
-		"pod_update_grace_minutes", "stalled_tree_notice_hours", "goal_check_interval_minutes", "worker_silence_minutes",
-		"worker_background_hours",
+		"pod_update_grace_minutes", "goal_check_interval_minutes",
 		"pod_update_max_open_rounds", "pod_update_rounds_per_minute",
-		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours", "consumer_names",
+		"controller", "controller_session_max_age_hours", "consumer_names",
 		"capabilities", "worker_backends", "role_config_files", "repository_renames",
 		"hooks", "role_types", "models",
 	}

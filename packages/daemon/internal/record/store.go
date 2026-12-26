@@ -97,7 +97,7 @@ func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, ev
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
+var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
@@ -258,7 +258,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var answeredStep string
 	var repoBefore, repoChangePending, repoChangeReason string
 	var sinceSeq *int64
-	var since, declaredAt, repoCorrectedAt, treeStalledToldAt, releasedForWaitAt, childrenWaitSince, childrenWaitedAt, heldSince *time.Time
+	var since, declaredAt, repoCorrectedAt, releasedForWaitAt, childrenWaitSince, childrenWaitedAt, heldSince *time.Time
 	var childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitOwner *string
 	var childrenWaitChildren []string
 	var childrenWaitPull PullRequestSnapshot
@@ -279,7 +279,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&awaitingAsk, &awaitingGate, &awaitingArtifact, &answeredAt, &answeredBy, &answeredDetail,
 		&answeredFenced, &answeredDocument.Version, &answeredDocument.Artifact, &answeredStep,
 		&sinceSeq, &since, &issue.HandoutSeq, &issue.DeclaredSeq, &declaredAt, &issue.Ancestry, &issue.HandedOverFrom,
-		&issue.ToldParent, &issue.MovedAt, &treeStalledToldAt, &releasedForWaitAt,
+		&issue.ToldParent, &issue.MovedAt, &releasedForWaitAt,
 		&issue.ViewOf, &childrenWaitStart, &childrenWaitTask, &childrenWaitReason, &childrenWaitSince, &childrenWaitChildren,
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
@@ -322,10 +322,6 @@ func scanIssue(row scanner) (*Issue, error) {
 		issue.RepoChange = &RepositoryChange{Pending: repoChangePending, Reason: repoChangeReason}
 	}
 	issue.MovedAt = issue.MovedAt.UTC()
-	if treeStalledToldAt != nil {
-		utc := treeStalledToldAt.UTC()
-		issue.TreeStalledToldAt = &utc
-	}
 	if releasedForWaitAt != nil {
 		utc := releasedForWaitAt.UTC()
 		issue.ReleasedForWaitAt = &utc
@@ -623,93 +619,6 @@ func (s *Postgres) TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree
 	return tag.RowsAffected() == 1, nil
 }
 
-func (s *Postgres) TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error) {
-	told := make([]bool, len(stalls))
-	if len(stalls) == 0 {
-		return told, nil
-	}
-	issues, trees, generations, arms := architectStallKeys(stalls)
-	at := make([]time.Time, len(stalls))
-	for i, stall := range stalls {
-		at[i] = stall.At
-	}
-	rows, err := tx.Query(ctx, `insert into architect_stalled_notices (issue, tree, generation, arm, told_at)
-		select * from unnest($1::text[], $2::text[], $3::bigint[], $4::text[], $5::timestamptz[])
-		on conflict (issue, tree, generation, arm) do nothing
-		returning issue, tree, generation, arm`, issues, trees, generations, arms, at)
-	if err != nil {
-		return nil, fmt.Errorf("mark %d architect stalls as told: %w", len(stalls), err)
-	}
-	defer rows.Close()
-	written := make(map[ArchitectStall]bool, len(stalls))
-	for rows.Next() {
-		var mark ArchitectStall
-		var generation int64
-		var arm string
-		if err := rows.Scan(&mark.Issue, &mark.Tree, &generation, &arm); err != nil {
-			return nil, fmt.Errorf("scan an architect stall marked told: %w", err)
-		}
-		mark.Generation, mark.Arm = uint64(generation), ArchitectStallArm(arm)
-		written[mark] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("mark %d architect stalls as told: %w", len(stalls), err)
-	}
-	for i, stall := range stalls {
-		key := ArchitectStall{Issue: stall.Issue, Tree: stall.Tree, Generation: stall.Generation, Arm: stall.Arm}
-		told[i] = written[key]
-		delete(written, key)
-	}
-	return told, nil
-}
-
-func (s *Postgres) ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error) {
-	if len(stalls) == 0 {
-		return false, nil
-	}
-	issues, trees, generations, arms := architectStallKeys(stalls)
-	var untold bool
-	if err := tx.QueryRow(ctx, `select exists (
-		select 1 from unnest($1::text[], $2::text[], $3::bigint[], $4::text[]) as w (issue, tree, generation, arm)
-		where not exists (select 1 from architect_stalled_notices n
-			where n.issue = w.issue and n.tree = w.tree and n.generation = w.generation and n.arm = w.arm))`,
-		issues, trees, generations, arms).Scan(&untold); err != nil {
-		return false, fmt.Errorf("read whether any of %d architect stalls is untold: %w", len(stalls), err)
-	}
-	return untold, nil
-}
-
-func (s *Postgres) DropDesignGateReminder(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) error {
-	const mark = `where issue = $1 and tree = $1 and generation = $2 and arm = $3`
-	// The original and a re-held copy can overlap. Lock the mark before deleting a row so
-	// two drops cannot both see the other copy and leave a mark with no reminder queued.
-	if _, err := tx.Exec(ctx, `select 1 from architect_stalled_notices `+mark+` for update`,
-		row.Issue, int64(generation), string(ArchitectSlowBeforeGate)); err != nil {
-		return fmt.Errorf("lock the design-gate reminder mark for %s: %w", row.Issue, err)
-	}
-	if err := s.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `delete from architect_stalled_notices `+mark+`
-		and not exists (select 1 from outbox where issue = $1 and kind = 'notice'
-			and payload->>'kind' = $4 and payload->'treeGeneration' = to_jsonb($2::bigint))`,
-		row.Issue, int64(generation), string(ArchitectSlowBeforeGate), string(DesignGateOverdueNotice)); err != nil {
-		return fmt.Errorf("clear the design-gate reminder mark for %s: %w", row.Issue, err)
-	}
-	return nil
-}
-
-func architectStallKeys(stalls []ArchitectStall) (issues, trees []string, generations []int64, arms []string) {
-	issues = make([]string, len(stalls))
-	trees = make([]string, len(stalls))
-	generations = make([]int64, len(stalls))
-	arms = make([]string, len(stalls))
-	for i, stall := range stalls {
-		issues[i], trees[i], generations[i], arms[i] = stall.Issue, stall.Tree, int64(stall.Generation), string(stall.Arm)
-	}
-	return issues, trees, generations, arms
-}
-
 func (s *Postgres) ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error) {
 	err = tx.QueryRow(ctx, "select approved_version, latest_version from readmitted_approvals where issue = $1", root).Scan(&approved, &latest)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1004,7 +913,7 @@ var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
 	OutboxKindTaskAttestationRead,
-	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
+	OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue}
 
 var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
 

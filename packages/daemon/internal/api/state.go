@@ -462,7 +462,6 @@ type Issue struct {
 	PhaseEntryRole        claim.Role                     `json:"phaseEntryRole,omitempty"`
 	EntryQueuedAt         *time.Time                     `json:"entryQueuedAt,omitempty"`
 	EntryConfirmedAt      *time.Time                     `json:"entryConfirmedAt,omitempty"`
-	ArchitectStalls       []record.ArchitectStallArm     `json:"architectStalls,omitempty"`
 	TreeMovedAt           *time.Time                     `json:"treeMovedAt,omitempty"`
 	QuietHours            *float64                       `json:"quietHours,omitempty"`
 	Assignments           []AssignmentView               `json:"assignments,omitempty"`

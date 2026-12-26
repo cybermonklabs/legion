@@ -148,7 +148,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			claimed: true, state: supervise.StateWorking, session: "ses-802", delivery: "a-802",
 			wantGiven: 1},
 		{key: "UPGRADE-803", title: "the claim never given it", assignment: "a-803-entered-again",
-			claimed: true, serving: "a-803-handed-out", state: supervise.StateReady, session: "ses-803", wantResume: true},
+			claimed: true, serving: "a-803-handed-out", state: supervise.StateReady, session: "ses-803"},
 		{key: "UPGRADE-805", title: "the claim whose session ended", assignment: "a-805",
 			claimed: true, state: supervise.StateQueued, session: "ses-805", wantResume: true},
 		{key: "UPGRADE-806", title: "the role with no claim row", assignment: "a-806", wantResume: true},
@@ -324,7 +324,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	}
 
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: upgradeProject, bootID: "test-boot",
-		log: log, entrySweep: 10 * time.Millisecond}
+		log: log}
 	engine := workflow.New(records, workflow.Config{Project: upgradeProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
 	admission := admit.New(records, engine, len(shapes), upgradeProject, log)
@@ -332,24 +332,8 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	if err := w.openUncountedRuns(ctx); err != nil {
 		t.Fatalf("open the uncounted runs of the upgraded record at boot: %v", err)
 	}
-	swept := func() (n int) {
-		t.Helper()
-		if err := pool.QueryRow(ctx, `select count(*) from processed_events
-			where event_id like 'entry-sweep:UPGRADE:test-boot:%'`).Scan(&n); err != nil {
-			t.Fatalf("read the sweeps applied: %v", err)
-		}
-		return n
-	}
-
-	sweeping, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
-	testwait.Eventually(t, "the entry sweep's fact applied", func() bool { return swept() >= 1 })
-	stop()
-	testwait.Receive(t, "the entry sweep's loop to end", done)
-	sweeps := swept()
-	for i := range 3 {
-		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+1)*time.Second))
+	for i := range 4 {
+		applyFactPass(t, pool, upgradeRoot, fmt.Sprintf("upgrade-pass-%d", i), w.handlers...)
 	}
 
 	for i, shape := range shapes {
@@ -366,40 +350,37 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		}
 		if shape.wantTask == "" {
 			if len(starts) != 0 {
-				t.Fatalf("the sweep sent %s (%s) %+v, want nothing: the claim given entry %d under a row at entry 1 is owed no second task",
+				t.Fatalf("the passes sent %s (%s) %+v, want nothing: a claim given entry %d under a row at entry 1, or a claim that is up, is sent no task",
 					shape.key, shape.title, starts, shape.wantGiven)
 			}
 			continue
 		}
 		if len(starts) != 1 {
-			t.Fatalf("the sweep sent %s (%s) %+v, want the one start carrying the work of entry 1", shape.key, shape.title, starts)
+			t.Fatalf("the passes sent %s (%s) %+v, want the one start carrying the work of entry 1", shape.key, shape.title, starts)
 		}
 		want := sweptStart{id: starts[0].id, role: claim.RoleTester, task: shape.wantTask, entry: 1}
 		if starts[0] != want {
-			t.Fatalf("the start the sweep sent %s (%s) = %+v, want %+v: the upgrade put that role at entry 1 with that work",
+			t.Fatalf("the start the passes sent %s (%s) = %+v, want %+v: the upgrade put that role at entry 1 with that work",
 				shape.key, shape.title, starts[0], want)
 		}
 		if owed, owes := owedRows[shape.key]; owes && starts[0].id != owed {
-			t.Fatalf("the start %s holds is row %d, not the row %d its issue already owed: the row owed is the start of entry 1, so the sweep writes no second one",
+			t.Fatalf("the start %s holds is row %d, not the row %d its issue already owed: the row owed is the start of entry 1, so a pass writes no second one",
 				shape.key, starts[0].id, owed)
 		}
-	}
-	if n := swept(); n != sweeps {
-		t.Fatalf("sweeps applied = %d, want the %d the ticker applied: a later sweep must be read as writing nothing more, and one owed nothing takes no fact", n, sweeps)
 	}
 
 	held := claimsByToken(t, st)
 	if c := held[tokens["UPGRADE-805"]]; c.State != supervise.StateQueued || c.Session != "ses-805" {
-		t.Fatalf("the claim of UPGRADE-805 = state %q on session %q, want %q on ses-805: the sweep writes a start, and only that start resumes the session the claim kept",
+		t.Fatalf("the claim of UPGRADE-805 = state %q on session %q, want %q on ses-805: a pass writes a start, and only that start resumes the session the claim kept",
 			c.State, c.Session, supervise.StateQueued)
 	}
 
 	upgradeOwedStartGivesItsEntry(t, st, issues["UPGRADE-807"], held[tokens["UPGRADE-807"]], owedRows["UPGRADE-807"], false)
 	for i := range 2 {
-		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+5)*time.Second))
+		applyFactPass(t, pool, upgradeRoot, fmt.Sprintf("after-owed-pass-%d", i), w.handlers...)
 	}
 	if starts := sweptStarts(t, pool, "UPGRADE-807"); len(starts) != 1 || starts[0].id != owedRows["UPGRADE-807"] {
-		t.Fatalf("the start rows of UPGRADE-807 once the row it owed had run = %+v, want that one row %d: its claim was given that entry, so the sweep sends no second task",
+		t.Fatalf("the start rows of UPGRADE-807 once the row it owed had run = %+v, want that one row %d: its claim was given that entry, so a pass sends no second task",
 			starts, owedRows["UPGRADE-807"])
 	}
 
@@ -409,7 +390,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 
 	upgradeCompletionAccepted(t, st, engine, issues["UPGRADE-803"], held[tokens["UPGRADE-803"]])
 	upgradeRecoveryReadsAnswer(t, pool, tokens["UPGRADE-802"], "UPGRADE-802")
-	upgradeRollForwardSweepsTheLostTask(t, st, w, root)
+	upgradeRollForwardSendsTheLiveRoleNothing(t, st, w, root)
 }
 
 func claimsByToken(t *testing.T, st *store.Store) map[claim.Token]supervise.Claim {
@@ -492,7 +473,7 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 		t.Fatalf("read the entry the record holds %s's tester as given: %v", issue.Key, err)
 	}
 	if given != 1 {
-		t.Fatalf("the claim of %s was given entry %d once the start it owed ran, want 1: a claim at its role's entry is holding that entry's work, and the sweep sends it nothing",
+		t.Fatalf("the claim of %s was given entry %d once the start it owed ran, want 1: a claim at its role's entry is holding that entry's work, and a pass sends it nothing",
 			issue.Key, given)
 	}
 }

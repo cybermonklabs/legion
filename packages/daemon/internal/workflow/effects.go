@@ -57,49 +57,6 @@ func (e *Engine) phaseFinished(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return PhaseFinished(ctx, e.store, e.cfg.RepositoryRenames, tx, issue)
 }
 
-func PastBound(at time.Time, bound time.Duration, now time.Time) bool {
-	if at.IsZero() || bound <= 0 {
-		return false
-	}
-	return at.Add(bound).Before(now)
-}
-
-func ReportExplainsQuiet(background bool, nextReminder time.Time, now time.Time) bool {
-	return background || nextReminder.After(now)
-}
-
-const WaitSilenceBound = 24 * time.Hour
-
-func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
-	if issue.ReleasedForWaitAt != nil {
-		return WaitSilenceBound
-	}
-	return configured
-}
-
-func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
-	bound time.Duration, now time.Time,
-) bool {
-	if !unpromptedPhaseWorker(issue, root, gate, role, current, run) {
-		return false
-	}
-	c := run.Claim
-	if ReportExplainsQuiet(c.ActivityBackground, c.ActivityNextReminderAt, now) {
-		return false
-	}
-	return PastBound(c.Step.LastStep(), SilenceBound(issue, bound), now)
-}
-
-func BackgroundStalledWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
-	bound time.Duration, now time.Time,
-) bool {
-	if !unpromptedPhaseWorker(issue, root, gate, role, current, run) {
-		return false
-	}
-	c := run.Claim
-	return c.ActivityBackground && PastBound(c.ActivityBackgroundSince, bound, now)
-}
-
 func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun) bool {
 	if run.Claim == nil {
 		return false

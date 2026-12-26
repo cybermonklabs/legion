@@ -432,7 +432,9 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 					3, "", fixedNow.Add(-time.Hour))
 				return pwAdmission(t, 2)
 			},
-			move: spPass},
+			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				applyFactPass(t, pool, admission, "pass")
+			}},
 	}
 }
 
@@ -544,7 +546,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			}
 		}
 		spPass(t, pool, admission)
-		applySweep(t, pool, admission, "sweep")
+		applyFactPass(t, pool, admission, "sweep")
 		if starts := startsOf(t, pool, spParent); len(starts) != 0 {
 			t.Fatalf("starts of %s during the wait = %+v, want none", spParent, starts)
 		}
@@ -1382,28 +1384,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("admission.held names %s as %+v (listed %t), want tree_parked held by %s", member, row, listed, root)
 		}
 		pnInNeitherList(t, state, member)
-	})
-
-	t.Run("a tree whose root waits only on a child filed and not released, quiet past the measure's bound, raises no stalled notice", func(t *testing.T) {
-		t.Parallel()
-		const (
-			root    = "LEGION-950"
-			child   = "LEGION-951"
-			working = "LEGION-960"
-		)
-		pool, admission := awaitingRun(t)
-		seedMirrorChild(t, pool, child, "backlog", root)
-		seedQuietRoot(t, pool, working, "B", phase.Implementing)
-		seedMirror(t, pool, working, "in_progress")
-		seedClaim(t, claimStore(t, pool), working, working, claim.RoleImplementer, supervise.StateWorking)
-		for pass, roots := range waitPasses(t, pool, admission, nil, root, working) {
-			if roots != nil {
-				t.Fatalf("pass %d told the controller of %v, want nothing: %s waits by design on its child", pass+1, roots, root)
-			}
-		}
-		if got := issue(t, pool, root); got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the passes = %s, want it waiting still", root, got.Phase)
-		}
 	})
 }
 

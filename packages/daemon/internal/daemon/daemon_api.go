@@ -50,7 +50,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var githubAPI string
 	var consumerLag func(context.Context) []intake.ConsumerLag
 	var streamPoint func(context.Context) (intake.StreamPoint, error)
-	var architectStalls architectStallReader
 	var stateRun string
 	var catchUps *catchUpPacing
 	var pauses api.PauseService
@@ -72,7 +71,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		consumerLag = workflow.consumers.Lag
 		streamPoint = workflow.streamAt
 		pauses = workflow.pauses.service
-		architectStalls = workflow.admission
 		replayRecords := workflow.consumers.Records()
 		replayRecords.Held = workflow.admission.HoldsIssue
 		replays, err := intake.NewGiveUps(replayRecords, workflow.handlers...)
@@ -88,7 +86,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	}
 	var keeper *controllerKeeper
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
-		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
+		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, s.log)
 		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
 	}
@@ -98,7 +96,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	}
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
-	state := stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun)
+	state := stateSource(cfg, st, records, startedAt, s, p, catchUps, stateRun)
 	if workflow != nil {
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion

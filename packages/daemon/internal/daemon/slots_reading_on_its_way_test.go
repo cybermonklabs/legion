@@ -296,7 +296,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 		}},
 		{name: "gone under a live repoint keeps the original replacement raise", seed: goneUnderReplacement("repoint", runtime.Gone)},
 		{name: "not recorded under a live repoint keeps the original replacement raise", seed: goneUnderReplacement("repoint", runtime.NotRecordedProcess)},
-		{name: "gone under a live stall backstop keeps the original replacement raise", seed: goneUnderReplacement("stall", runtime.Gone)},
 		{name: "gone under an idle plugin replacement keeps the original replacement raise", seed: goneUnderReplacement("plugin", runtime.Gone)},
 		{name: "gone under a stale registration replacement keeps the original replacement raise", seed: goneUnderReplacement("registration", runtime.Gone)},
 		{name: "gone under a reviewer replacement keeps the original replacement raise", seed: goneUnderReplacement("reviewer", runtime.Gone)},
@@ -328,8 +327,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 		{name: "a live turn's forgotten replacement does not date its death after restart", seed: liveReplacementRestartDatesLaterDeath(supervise.StateWorking)},
 		{name: "a live idle process's forgotten replacement does not date its death after restart", seed: liveReplacementRestartDatesLaterDeath(supervise.StateIdle)},
 		{name: "a canceled live replacement does not date a later death after restart", seed: canceledLiveReplacementDoesNotDateLaterWork},
-		{name: "a stall replacement forgotten after the turn ends does not date a later death", seed: forgottenStallReplacementDoesNotDateLaterWork(runtime.Gone)},
-		{name: "a stall replacement forgotten after the turn ends does not date a later launch", seed: forgottenStallReplacementDoesNotDateLaterWork(runtime.StaleAddress)},
 		{name: "a store outage at a dead process's parked relaunch keeps its original raise", seed: parkedDeathRelaunchSurvivesStoreOutage},
 		{name: "an idle claim holding a task a turn confirmed, whose result is pending, is idle since that turn's end", seed: func(r *onItsWayRig) (string, time.Time) {
 			end := r.before(time.Hour)

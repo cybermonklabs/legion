@@ -56,21 +56,6 @@ func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t
 			h.specs.setReviewHead("head-2")
 			return h, func() { h.must(ReviewHeadMoved{Claim: h.token, Generation: h.generation(), Head: "head-2"}) }
 		}},
-		{"the stall backstop", func(t *testing.T) (*harness, func()) {
-			h := newHarness(t)
-			h.workingOnATask("implement the plan")
-			h.advance(time.Minute)
-			h.stepped("bash", "toolu_turn1_0", toolArgs, false)
-			last := h.clock.Now()
-			h.advance(backstopBound + time.Minute)
-			return h, func() { h.must(h.backstop(last)) }
-		}},
-		{"a controller turn past its bound", func(t *testing.T) (*harness, func()) {
-			h := controllerUp(t)
-			start := h.inATurn()
-			h.advance(turnBound + time.Minute)
-			return h, func() { h.must(TurnPastBound{Claim: h.token, Bound: turnBound, TurnStart: start}) }
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, raise := tc.up(t)
@@ -134,12 +119,6 @@ func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart
 	}
 	if warned := h.logs.lines("level=WARN", "did not confirm the stop of the running process this launch replaces", refused.Error()); len(warned) != 1 {
 		t.Fatalf("warned %v, want the refused stop logged once at Warn", warned)
-	}
-	h.m.mu.Lock()
-	unconfirmed := h.m.stopUnconfirmed
-	h.m.mu.Unlock()
-	if unconfirmed {
-		t.Fatal("the start that came up left the refused stop recorded as unconfirmed")
 	}
 	h.relaunched()
 	h.wantState(StateReady)
@@ -273,4 +252,60 @@ func TestAStaleRoleProfileHeldForATurnIsDroppedWithItsProcess(t *testing.T) {
 		t.Errorf("the relaunch still waits for a turn of a process the claim no longer runs: %+v", *h.m.turnRepoint)
 	}
 	h.wantCalls("Resume", 0)
+}
+
+func TestAProcessReplacementLogsAClaimThatRecordsNoProcess(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, line string
+		act        func(h *harness, m *Machine) error
+	}{
+		{
+			name: "the replacement of a process at a stale address",
+			line: "the process is alive at a stale address",
+			act: func(h *harness, m *Machine) error {
+				return h.insideDecision(m, func() error {
+					return m.repoint(h.ctx, runtime.Observation{Kind: runtime.StaleAddress,
+						At: h.clock.Now(), Detail: "the worker stream moved"})
+				})
+			},
+		},
+		{
+			name: "the replacement of a process the daemon displaced",
+			line: "the process was displaced through no fault of its own",
+			act: func(h *harness, m *Machine) error {
+				return h.insideDecision(m, func() error {
+					return m.displaced(h.ctx, runtime.Observation{Kind: runtime.Gone, Displaced: true,
+						At: h.clock.Now(), Detail: "the daemon replaced the pod"})
+				})
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			stepped := h.clock.Now().Add(-time.Hour)
+			working := queuedClaim()
+			working.State, working.Locator = StateWorking, nil
+			working.Step = StepRecord{At: stepped, TurnStartedAt: stepped, Tool: "bash",
+				CallID: "toolu_turn1_0", StartedAt: stepped}
+			m := h.machineFor(working)
+
+			if err := tc.act(h, m); err != nil {
+				t.Fatalf("the recovery over a claim that records no process = %v, want it to run", err)
+			}
+
+			if lines := h.logs.lines(tc.line, noProcessRecorded); len(lines) != 1 {
+				t.Fatalf("the lines of this recovery naming the claim's process = %v, want the one saying %q", lines, noProcessRecorded)
+			}
+		})
+	}
+}
+
+func (h *harness) insideDecision(m *Machine, step func() error) error {
+	h.t.Helper()
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "insideDecision"
+	return step()
 }

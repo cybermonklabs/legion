@@ -1485,30 +1485,12 @@ What each part is for:
   issue's production check runs, counted from its open, before its last look, 14 days by default,
   decimals allowed. The merge puts the issue in `verifying`, and the issue closes when its checks
   pass, as [the close](/legion/legion/concepts/#the-close) says),
+  `goal_check_interval_minutes` (60: how many minutes apart the daemon wakes a root's architect for a goal check while the root's goal is open; positive decimals allowed),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
-  absent key is no limit at all, `stalled_tree_notice_hours` (6: how long a tree the daemon runs
-  may be quiet — no issue of it moving and no agent of it stepping — before the project's
-  controller is told once about that tree, decimals allowed; a tree with a role at work is never
-  told, nor is one every quiet issue of which waits by design — on a person, on a `blocked_by`
-  link, on its open children (before its first phase or in `awaiting_children`), or for a slot it
-  needs and does not hold — while the project's line
-  can still move — some issue of the project holds a slot and waits by no such rule, some claim of it is
-  at work, or an issue of the line that waits on no other issue can start — nor, whether or not
-  the line can move, one whose only quiet issues wait in `verifying` for the checks of their goal
-  or gave their slot back to wait on work outside their tree: a `blocked_by` link to an
-  unfinished issue of any project, or an open child the daemon has released. So a root that
-  waits in `verifying` is never told, whatever else the project runs. Its tree is still told
-  where an issue beneath it has stopped. A wait on a child an architect has not released is no such wait. Where
-  the issue waited on is in this project and its own tree has stopped, that tree is told; a
-  wait on a blocker no tree runs (parked, never admitted, in `icebox`) brings no stall notice,
-  and the waiting issue stands in `admission.waiting`, its `waitingLine` kind `waiting_on_issue`,
-  under `admission.blocked` and in the tick notice's `blocked` list.
-  No value turns the notice off,
-  so a deployment that wants fewer notices raises the number, to 596 at most),
-  `goal_check_interval_minutes` (60: how many minutes apart the daemon wakes a root's architect for a goal check while the root's goal is open; positive decimals allowed),
-  `controller_wake_interval_seconds` (3600), and the supervision budgets `launch_failure_limit`
-  (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2). `launch_failure_limit` also
+  absent key is no limit at all, `controller_wake_interval_seconds` (3600), and the supervision
+  budgets `launch_failure_limit` (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2).
+  `launch_failure_limit` also
   bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
   more, and takes no turn of the wake pacing, until the oldest of them is an hour old, whatever the
   workflow retries, unless the agent comes up ready, a person or the controller retries the claim,
@@ -1652,43 +1634,11 @@ What each part is for:
   pod, and a controller pod with no role running is replaced at the first launch into it. So add a
   file for the controller when it is not mid-turn; no issue role loses a turn to it. The
   repository's `docs/kubernetes/operator-configuration.md` ("Operator configuration") shows the overlay and its mount.
-- **`worker_stall_backstop_hours`** (optional) is the daemon's own backstop under a worker whose
-  turn has stopped: how long after a role's last recorded step the daemon ends the turn that step
-  belongs to, so the task that turn was serving goes back to waiting and the session comes back
-  and is sent it again. It is a mapping, the shape `worker_backends` and `role_config_files` give
-  a per-role key:
-
-  ```yaml
-  worker_stall_backstop_hours:
-    implementer: 6
-    controller: 1.5
-  ```
-
-  Each key is a Legion role (`architect`, `planner`, `implementer`, `tester`, `reviewer`,
-  `merger`, or `controller`), each value a decimal number of hours, and `0` switches the backstop
-  off for that role, which nothing else does. The last recorded step is the last the daemon
-  received from that agent, or the turn's own start when nothing has come since the turn began; a
-  claim whose record holds neither is judged from nothing and left alone, as is a claim in no turn
-  and a claim in an open pod-update round, whose replacement that round owns. The stop re-reads
-  the claim's own record before it acts, and charges nothing — neither a launch failure nor a
-  death with work outstanding — so a worker it ends keeps its supervision budgets. The architect
-  that owns the issue is told what the record held: how long the agent was silent, the bound it
-  passed, when the turn began, and the call the record names, if any. The stall of a child's own
-  architect is told to the architect above that child. A root architect's own stall is told to
-  the controller as well only when the replacement failed that architect's claim.
-
-  A role the file leaves out runs on twice its own worker's bound for a tool call no deadline
-  judges — 8 hours for an implementer and a reviewer, 2 for every other role and the controller —
-  so the worker acts first wherever it can act at all, and never on less than the floor under any
-  bound you set: the whole stall ladder that worker's plugin runs, which on the shipped numbers is
-  the shorter of the two, and which a bound below about 35 minutes makes the default itself. The
-  ladder is the longest one of its calls can legitimately run — the larger of that bound and the
-  hour the host clamps a deadline a call declares for itself to — plus the grace over it and the
-  two gaps between the plugin's three recovery steps. The loader refuses a bound below it, naming
-  the role and that arithmetic
-  ([Troubleshooting](/legion/legion/troubleshooting/#the-daemon-will-not-start)), because the
-  daemon cannot see that ladder running and a shorter bound would end a turn the plugin it backs
-  up is still recovering, or a call still inside the deadline it declared for itself.
+- **A worker's own stall watch** is its plugin's, not the daemon's. The plugin runs three
+  recovery steps on a tool call that is overdue, and its whole ladder is the longest one of its
+  calls can legitimately run — the larger of the bound for a call no deadline judges and the hour
+  the host clamps a deadline a call declares for itself to — plus the grace over it and the two
+  gaps between the three steps.
 
   Which calls that watch judges is the call's own business. One is overdue when it has been open
   past the deadline its arguments declared, or its tool's default where they declared none, plus
@@ -1699,7 +1649,7 @@ What each part is for:
   60.0 s), which closes the call's own record, and what runs on after it belongs to the session
   rather than to the call. The shell call this watch does reach is a `pty: true` one, which stays
   in the foreground and writes nothing at all after its start (measured twice, at 170 s and
-  100 s); that is the shape the watch and this backstop were built for.
+  100 s); that is the shape the watch was built for.
 
   The ladder's three numbers are no key of this file: the daemon reads them from its own
   environment and passes each one it holds to every session it starts, the controller's included,
@@ -1707,9 +1657,7 @@ What each part is for:
   judges, whose default is the role's — 14400000 (4 hours) for an implementer and a reviewer,
   which wait inside one call on a subagent of their own, and 3600000 (1 hour) for every other role
   and for the controller — and `0` there switches that worker's call watch off altogether: no
-  call of it is judged overdue and none of its recovery steps runs, and the daemon's own backstop
-  then reckons its default and its floor from the role's default bound above, since a worker that
-  runs no ladder leaves the daemon nothing to wait for.
+  call of it is judged overdue and none of its recovery steps runs.
   `LEGION_STALL_CALL_GRACE_MS` is the grace over a deadline a call declared for itself, 300000
   (5 minutes). `LEGION_STALL_STEP_MS` is the gap between the ladder's steps, 120000 (2 minutes).
   The worker checks its open calls every quarter of that gap, but never more often than once a
@@ -1725,6 +1673,11 @@ What each part is for:
   millisecond values is a whole number of 0 or
   more; a value that is not is ignored, the default stands, and the worker's log carries one
   `warn` line naming the variable.
+- **`worker_stall_backstop_hours`** is accepted and ignored: the daemon logs one line naming it.
+- **`controller_turn_bound_minutes`** is accepted and ignored: the daemon logs one line naming it.
+- **`worker_silence_minutes`** is accepted and ignored: the daemon logs one line naming it.
+- **`worker_background_hours`** is accepted and ignored: the daemon logs one line naming it.
+- **`stalled_tree_notice_hours`** is accepted and ignored: the daemon logs one line naming it.
 
 The loader refuses any key it does not know, naming it, and refuses `omp_invocation` and
 `omp_launch_prefix` under Kubernetes, since every pod runs the image's Oh My Pi.
@@ -2462,8 +2415,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   the call id the stream's start and end frames pair by, and when the daemon received that start
   (`none` when no agent is in one). A claim out of a turn, queued or running between turns, keeps
   the call it was last in on its record, and the line leaves it out, since no turn of that claim is in flight. It is the
-  shape a stalled turn leaves behind, which is what `worker_stall_backstop_hours` above acts on,
-  so a call that has been open for hours is the one to look at. The call's arguments are in no
+  shape a stalled turn leaves behind, so a call that has been open for hours is the one to look
+  at. The call's arguments are in no
   column of this surface or any other: the daemon keeps their length and a fingerprint alone,
   because a shell command routinely holds a credential. The project controller's claim is on no
   issue and so on no part of this line; `legion claims list` prints each claim's open call in the
@@ -2667,7 +2620,7 @@ Closing the terminal leaves the project without one, and the daemon logs
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
 A failed watched run has the key `run/<owner>/<repo>/<run id>/<attempt>` of the first failed run
 of its workflow within 15 minutes, which may be the run itself. Each `claim-write-refused`,
-`session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key
+`session-store-fault` or `stall-stopped` notice has the key
 `outbox/<row id>/<created_at>`: the id and the created_at of its outbox row, in integer
 microseconds since the epoch. A store made afresh, restored or cloned counts its row ids on from a
 number the old store used, and the created_at gives each of its alerts a line of its own on the

@@ -173,7 +173,7 @@ func TestAMergingIssueStartsItsMerger(t *testing.T) {
 	token := putWorkerClaim(t, pool, root, key, claim.RoleMerger, 1, supervise.StateQueued)
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleMerger, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 
-	tick(t, pool, quiet(t, 1), "tick")
+	applyFactPass(t, pool, quiet(t, 1), "fact")
 
 	if !claimableStart(t, pool, key) {
 		t.Fatalf("no merger of %s was started; starts = %#v", key, startsOf(t, pool, key))

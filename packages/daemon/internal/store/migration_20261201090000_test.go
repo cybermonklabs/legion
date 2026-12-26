@@ -239,9 +239,11 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffItsRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedStore(t)
+	store := emptyStore(t)
+	migrateThrough(t, store, lastVersionWithRetroBounds)
 	records := record.NewStore()
 	given := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	openedAt, boundAt := given.Add(time.Hour), given.Add(25*time.Hour)
 	agent := func(key string) claim.Token { return claim.Token("legion-" + key + "-implementer") }
 	issue := func(key string, generation uint64, at phase.Phase, hold *record.Hold, status string) record.Issue {
 		return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: at, Hold: hold, Generation: generation, Status: status,
@@ -299,11 +301,12 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			if err := records.MarkRunStarted(ctx, tx, key, 1, key, given, true); err != nil {
 				return err
 			}
-			if err := records.MarkRetroStarted(ctx, tx, key, 1, given.Add(time.Hour)); err != nil {
+			if err := records.MarkRetroStarted(ctx, tx, key, 1, openedAt); err != nil {
 				return err
 			}
-			if err := records.OpenRetroAfterClose(ctx, tx, key, 1, key, given.Add(time.Hour), given.Add(25*time.Hour), agent(key), 0); err != nil {
-				return err
+			if _, err := tx.Exec(ctx, `update run_retros set opened_at = $2, bound_at = $3, agent = $4
+				where issue = $1 and generation = 1`, key, openedAt, boundAt, string(agent(key))); err != nil {
+				return fmt.Errorf("seed the opened retro of %s: %w", key, err)
 			}
 			if seed.ended != "" {
 				outcome := record.RetroOutcomeStopped
@@ -330,21 +333,24 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			}}); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+			('retro_bound', 'LEGION-214', '{"generation":1}', 0, $1, ''),
+			('retro_bound', 'LEGION-216', '{"generation":1}', 0, $1, ''),
+			('retro_bound', 'LEGION-217', '{"generation":1}', 0, $1, '')`, boundAt); err != nil {
+			return fmt.Errorf("seed the queued retro bounds: %w", err)
+		}
 		for _, queued := range []struct {
 			key     string
 			payload record.OutboxPayload
 		}{
-			{"LEGION-214", record.RetroBound{Generation: 1}},
 			{"LEGION-214", record.SuperviseRequest{Op: "start", Tree: "LEGION-214", Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging,
 				Task: "Merge LEGION-214."}},
 			{"LEGION-215", record.SuperviseRequest{Op: "start", Tree: "LEGION-215", Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing,
 				Task: "Implement LEGION-215."}},
 			{"LEGION-215", record.SuperviseRequest{Op: "start", Tree: "LEGION-215", Role: claim.RoleImplementer, Generation: 1, RetroRun: 1,
 				Task: "The retro beside the merge of LEGION-215."}},
-			{"LEGION-216", record.RetroBound{Generation: 1}},
 			{"LEGION-216", record.SuperviseRequest{Op: "start", Tree: "LEGION-216", Role: claim.RoleImplementer, Generation: 1, RetroRun: 1,
 				Task: "The retro after the close of LEGION-216."}},
-			{"LEGION-217", record.RetroBound{Generation: 1}},
 			{"LEGION-217", record.SuperviseRequest{Op: "start", Tree: "LEGION-217", Role: claim.RoleImplementer, Generation: 1, RetroRun: 1,
 				Task: "The retro after the close of LEGION-217's first run."}},
 		} {
@@ -444,6 +450,10 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 	wayBackDroppedTheMark(t, store)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
+	}
+	if got, want := rowsAsText(t, store, queued), []string{"LEGION-214 supervise merger generation 1", "LEGION-215 supervise implementer generation 1",
+		"LEGION-216 supervise implementer retro 1", "LEGION-217 supervise implementer retro 1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the queued rows after roll-forward = %v, want only the preserved supervise starts %v", got, want)
 	}
 	forward := rowsByFirstWord(t, store, runs)
 	for _, run := range []string{"LEGION-219/1", "LEGION-220/1"} {

@@ -63,7 +63,7 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 	t.Parallel()
 	type run func(*testing.T, *waitRig, record.ProductionCheck, record.ProductionCheck)
 	end := func(rig *waitRig, first record.ProductionCheck) {
-		rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, Cause: "look bound"})
+		rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, Verdict: "pending", Summary: "the deploy has not carried the merge"})
 	}
 	unchanged := func(t *testing.T, rig *waitRig, second record.ProductionCheck) {
 		t.Helper()
@@ -95,11 +95,20 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 		name      string
 		act, want run
 	}{
-		{"check_look",
-			func(_ *testing.T, rig *waitRig, first, _ record.ProductionCheck) { end(rig, first) },
+		{"held start",
+			func(_ *testing.T, rig *waitRig, first, _ record.ProductionCheck) {
+				rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, Cause: heldStartCause})
+			},
 			func(t *testing.T, rig *waitRig, first, second record.ProductionCheck) {
-				if got := readNamedCheck(t, rig, first); got.LookOpen || !got.Open() || got.WakeAt == nil {
-					t.Fatalf("first check after its look bound = %+v", got)
+				if got := readNamedCheck(t, rig, first); got.LookOpen || !got.Open() || got.WakeAt != nil {
+					t.Fatalf("first check after its held start = %+v", got)
+				}
+				row := onlyWake(t, rig.pool, waitRoot)
+				if wake := decodeWake(t, row); !row.nextAt.Equal(rig.now.Add(CheckLookBound)) || !wake.RecheckHold || wake.Look != 1 || !wake.OpenedAt.Equal(first.OpenedAt) {
+					t.Fatalf("the check_wake row = %+v due %s, want the first check's hold recheck due at %s", wake, row.nextAt, rig.now.Add(CheckLookBound))
+				}
+				if got := rig.controllerNotices(waitRoot, string(record.ProductionCheckHeldNotice)); got != 1 {
+					t.Fatalf("%s controller notices = %d, want one", record.ProductionCheckHeldNotice, got)
 				}
 				unchanged(t, rig, second)
 			}},
@@ -516,10 +525,10 @@ func TestAFailedClaimNamingALookThatNoLongerHoldsChargesNoCheck(t *testing.T) {
 			look func(t *testing.T, rig *waitRig, first record.ProductionCheck) supervise.CheckLook
 		}{
 			{"a stale look number", func(t *testing.T, rig *waitRig, first record.ProductionCheck) supervise.CheckLook {
-				rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, Cause: "look bound"})
+				rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, Verdict: "pending", Summary: "the deploy has not carried the merge"})
 				ended := readNamedCheck(t, rig, first)
 				if ended.WakeAt == nil {
-					t.Fatal("the first check named no wake after its look bound")
+					t.Fatal("the first check named no wake after its pending")
 				}
 				rig.now = *ended.WakeAt
 				rig.fact(intake.CheckWakeDue{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, WakeAt: *ended.WakeAt})

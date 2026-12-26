@@ -21,8 +21,6 @@ const obligationOutboxSweep = time.Second
 
 const obligationSweepWait = time.Minute + obligationOutboxSweep
 
-const bootOnlySweepPeriod = 24 * time.Hour
-
 type obligationSweepRig struct {
 	*stepRecordsRig
 	clock *hourClock
@@ -33,7 +31,7 @@ type obligationWorkPoint struct {
 	due time.Time
 }
 
-func newObligationSweepRig(t *testing.T, entrySweep time.Duration, clock supervise.Clock, tune func(*overrides)) *obligationSweepRig {
+func newObligationSweepRig(t *testing.T, clock supervise.Clock, tune func(*overrides)) *obligationSweepRig {
 	t.Helper()
 	r := newStepRecordsRigSeeded(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
 		func(r *stepRecordsRig, created createdIssue, spec string) bool {
@@ -41,7 +39,7 @@ func newObligationSweepRig(t *testing.T, entrySweep time.Duration, clock supervi
 			r.clock = clock
 			r.tune = func(o *overrides) {
 				o.holdOutbox = func(row record.OutboxRow) bool { return implementerStartOf(row, key) }
-				o.entrySweep = entrySweep
+
 				if tune != nil {
 					tune(o)
 				}
@@ -163,7 +161,7 @@ func pointLane(r *stepRecordsRig, now func() time.Time) {
 
 func TestADueWorkPointTellsTheOwnerInARunningDaemon(t *testing.T) {
 	t.Parallel()
-	r := newObligationSweepRig(t, 0, &hourClock{}, func(o *overrides) { o.outboxSweep = obligationOutboxSweep })
+	r := newObligationSweepRig(t, &hourClock{}, func(o *overrides) { o.outboxSweep = obligationOutboxSweep })
 	point := implementerWorkPoint(r.stepRecordsRig)
 	r.passTo(point.due.Add(time.Second))
 
@@ -176,7 +174,7 @@ func TestADueWorkPointTellsTheOwnerInARunningDaemon(t *testing.T) {
 
 func TestAWorkPointDueAcrossARestartTellsTheOwnerWithinRAfterTheOutboxsFirstSweep(t *testing.T) {
 	t.Parallel()
-	r := newObligationSweepRig(t, bootOnlySweepPeriod, &hourClock{}, func(o *overrides) { o.outboxSweep = time.Hour })
+	r := newObligationSweepRig(t, &hourClock{}, func(o *overrides) { o.outboxSweep = time.Hour })
 	point := implementerWorkPoint(r.stepRecordsRig)
 	if before := r.bootFacts(); len(before) != 1 {
 		t.Fatalf("boot facts recorded before the restart = %v, want the first boot's: the case's own premise", before)
@@ -195,7 +193,7 @@ func TestAWorkPointDueAcrossARestartTellsTheOwnerWithinRAfterTheOutboxsFirstSwee
 func TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance(t *testing.T) {
 	t.Parallel()
 	clock := &heldClock{}
-	r := newObligationSweepRig(t, bootOnlySweepPeriod, clock, func(o *overrides) { o.outboxSweep = time.Hour })
+	r := newObligationSweepRig(t, clock, func(o *overrides) { o.outboxSweep = time.Hour })
 	point := implementerWorkPoint(r.stepRecordsRig)
 	testwait.Eventually(t, "the point's lane to arm its timer on the daemon's clock for the work point", func() bool { return clock.liveAt(corePointLaneTimer, point.due) == 1 })
 	clock.advance(0)
@@ -229,7 +227,7 @@ func (c *heldClock) liveAt(kind supervise.TimerKind, at time.Time) int {
 
 func TestThePointLaneTellsTheOwnerAtTheWorkPointAndNotBefore(t *testing.T) {
 	t.Parallel()
-	r := newObligationSweepRig(t, 0, &hourClock{}, nil)
+	r := newObligationSweepRig(t, &hourClock{}, nil)
 	point := implementerWorkPoint(r.stepRecordsRig)
 
 	r.passTo(point.due.Add(-30 * time.Second))

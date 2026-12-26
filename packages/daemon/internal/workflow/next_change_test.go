@@ -744,19 +744,28 @@ func TestTheMergersCompletionLandsBeforeTheNextChange(t *testing.T) {
 		}
 	})
 
-	t.Run("no completion, the hour after the merge", func(t *testing.T) {
+	t.Run("no completion: the hour after the merge starts nothing, and the completion does", func(t *testing.T) {
 		rig := setUp(t)
 		rig.ranOut(waitRoot, "close_read")
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		rig.noChange(waitRoot, waitGeneration)
-		reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
-		if len(reads) != 1 || !reads[0].nextAt.Equal(waitMergedAt.Add(time.Hour)) {
-			t.Fatalf("the close_read rows = %+v, want one due an hour after the merge, at %s", reads, waitMergedAt.Add(time.Hour))
-		}
 		rig.now = waitMergedAt.Add(time.Hour)
 		rig.ranOut(waitRoot, "close_read")
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-		rig.started(waitRoot, changeGeneration, 1)
+		rig.noChange(waitRoot, waitGeneration)
+		rig.now = waitMergedAt.Add(72 * time.Hour)
+		rig.ranOut(waitRoot, "close_read")
+		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+		rig.noChange(waitRoot, waitGeneration)
+
+		if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleMerger, Claim: mergerClaim, Generation: waitGeneration,
+			Summary: "merged", Commit: headOne}); result.Refusal != nil {
+			t.Fatalf("the merger's completion three days after the merge = %+v, want it recorded", result.Refusal)
+		}
+		got := rig.started(waitRoot, changeGeneration, 1)
+		if got.MergerCompletionOwed {
+			t.Fatalf("%s still owes the merger's completion after it landed", waitRoot)
+		}
 	})
 }
 
@@ -773,8 +782,8 @@ func TestTheWithdrawalOfTheLastDefectAsksForARead(t *testing.T) {
 	rig.ranOut(waitRoot, "close_read")
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	rig.noChange(waitRoot, waitGeneration)
-	if reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(reads) != 1 || !reads[0].nextAt.After(rig.now) {
-		t.Fatalf("the close_read rows before the withdrawal = %+v, want one due later than now: the fixture holds no read due now", reads)
+	if reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(reads) != 0 {
+		t.Fatalf("the close_read rows before the withdrawal = %+v, want none: the fixture holds no read due now", reads)
 	}
 	rig.withdraw(waitRoot, result.Defect.Defect, "The retry was the fixture's.")
 	reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
@@ -940,13 +949,15 @@ func TestAMergeWithNoMergedAtWaitsForTheMergersCompletion(t *testing.T) {
 	rig.ranOut(waitRoot, "close_read")
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	rig.noChange(waitRoot, waitGeneration)
-	due := entered.Add(MergerCompletionBound)
-	if reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(reads) != 1 || !reads[0].nextAt.Equal(due) {
-		t.Fatalf("the close_read rows = %+v, want one due an hour after the entry into verifying, at %s", reads, due)
-	}
-	rig.now = due
+	rig.now = entered.Add(72 * time.Hour)
 	rig.ranOut(waitRoot, "close_read")
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	rig.noChange(waitRoot, waitGeneration)
+
+	if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleMerger, Claim: mergerClaim, Generation: waitGeneration,
+		Summary: "merged", Commit: headOne}); result.Refusal != nil {
+		t.Fatalf("the merger's completion of a merge with no merged_at = %+v, want it recorded", result.Refusal)
+	}
 	rig.started(waitRoot, changeGeneration, 1)
 }
 
@@ -1115,7 +1126,11 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].carriedBy != 0 || rows[0].merged || rows[0].withdrawn {
 			t.Fatalf("the defects after the merge = %+v, want defect %d open and uncarried: no start named it, so the merge leaves it open", rows, id)
 		}
-		rig.now = merged.Add(time.Hour)
+		if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleMerger, Claim: mergerClaim,
+			Generation: waitGeneration, Summary: "merged", Commit: own.HeadSHA}); result.Refusal != nil {
+			t.Fatalf("the merger's completion after the merge = %+v, want it recorded", result.Refusal)
+		}
+		rig.now = merged.Add(time.Minute)
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		rig.noChange(waitRoot, waitGeneration)
 		if result := rig.fact(intake.RetroReport{Issue: waitRoot, Claim: claim.Token(treeRoleToken(t, waitRoot, claim.RoleImplementer)),
@@ -1993,9 +2008,8 @@ func TestAnOldProductionReportCannotFinishTheNewAssessment(t *testing.T) {
 		t.Fatalf("the change's check = %+v, want generation %d's own look 1 open", fresh, changeGeneration)
 	}
 
-	rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: 1, Cause: "look bound", OpenedAt: earlier.OpenedAt})
+	rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: earlier.OpenedAt, Verdict: "pending", Summary: "the earlier look's report"})
 	rig.fact(intake.CheckWakeDue{Issue: waitRoot, Look: 1, OpenedAt: earlier.OpenedAt, Reason: "the earlier look's wake"})
-	rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: 1, Cause: "look bound"})
 
 	if got := rig.check(waitRoot); !reflect.DeepEqual(got, fresh) {
 		t.Fatalf("the change's check after the earlier check's facts = %+v, want it as it stood, %+v", got, fresh)
@@ -2726,7 +2740,7 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 	}{
 		{name: "a superseded look", want: phase.Planning, told: true,
 			pending: func(_ *testing.T, rig *waitRig, _ record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery {
-				rig.fact(intake.CheckLookEnded{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, Cause: "look bound"})
+				rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: oldLook.OpenedAt, Verdict: "pending", Summary: "the retained merge is still unobserved"})
 				wake := *rig.check(waitRoot).WakeAt
 				rig.now = wake
 				rig.fact(intake.CheckWakeDue{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, WakeAt: wake})
@@ -2734,7 +2748,7 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 			}},
 		{name: "a superseded look while its claim works a testing step", want: phase.Testing, told: true,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery {
-				rig.fact(intake.CheckLookEnded{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, Cause: "look bound"})
+				rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: oldLook.OpenedAt, Verdict: "pending", Summary: "the retained merge is still unobserved"})
 				wake := *rig.check(waitRoot).WakeAt
 				rig.now = wake
 				rig.fact(intake.CheckWakeDue{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, WakeAt: wake})

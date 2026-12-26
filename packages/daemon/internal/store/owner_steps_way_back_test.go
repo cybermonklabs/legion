@@ -58,7 +58,7 @@ var (
 	controllerKindsBeforeOwnerSteps = []record.NoticeKind{
 		record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice, "unslotted",
 		"awaiting-person", record.ParkedDecisionNotice, record.UpdateStalledNotice, record.ProviderErrorsNotice,
-		record.TreeStalledNotice, record.ArchitectStalledNotice,
+		"tree-stalled", "architect-stalled",
 	}
 	superviseOpsBeforeOwnerSteps = []record.SuperviseOp{"start", "suspend", "release", "tree_close", "issue_close", "pause_stop"}
 )

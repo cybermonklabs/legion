@@ -296,7 +296,6 @@
 ["TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued"]	300
 ["TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting"]	300
 ["TestDueRowsListsOnlyTheRowsALaneMayRunNow"]	300
-["TestEachArchitectWakeArmSaysWordsOfItsOwn"]	300
 ["TestEachClearOfAGenerationDeletesTheReviewAssignment"]	300
 ["TestEachGiveUpIsCountedInExactlyOneNotice"]	300
 ["TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask"]	300
@@ -420,7 +419,6 @@
 ["TestPlanTaskReadsRunRequiresItsStoredIdentityPlaceAndEntry"]	300
 ["TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery"]	300
 ["TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree"]	300
-["TestProjectClaimsSelectsRequestedIssuesAndProject"]	300
 ["TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites"]	300
 ["TestPutDispatchIssueTakesOnlyAFresherObservation"]	300
 ["TestPutDispatchIssueWritesNothingWithoutASequence"]	300
@@ -500,7 +498,6 @@
 ["TestTheAncestryFenceHoldsNoHeadOfAnAttesterThatReadsTheTask"]	300
 ["TestTheArchitectEntryWaitRoundTrips"]	300
 ["TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds"]	300
-["TestTheArchitectWakeMarkTellsOncePerArmAndRun"]	300
 ["TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised"]	300
 ["TestTheAssignmentsOfAProjectLeaveEveryOtherProjectsOut"]	300
 ["TestTheAwaitingChildrenWordNamesTheStartedParentsOpenChildren"]	300

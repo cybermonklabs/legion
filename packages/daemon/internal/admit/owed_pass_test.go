@@ -118,7 +118,7 @@ func (settleOwer) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, er
 func (settleOwer) OpenFact(ctx context.Context) context.Context { return ctx }
 
 func (s settleOwer) SettleFact(ctx context.Context, _ pgx.Tx) error {
-	s.a.oweOnce(ctx, true)
+	s.a.oweOnce(ctx, true, false)
 	return nil
 }
 
@@ -307,7 +307,6 @@ const (
 	runsItsPass passRule = iota
 	owesItsPass
 	judgesTheBlock
-	sweepsTheEntries
 )
 
 const inventoryRoot = "LEGION-101"
@@ -340,7 +339,6 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		"SignalDeadline": {rule: runsItsPass, arrange: waiting(intake.SignalDeadline{})},
 		"P0BoundChanged": {rule: runsItsPass, arrange: waiting(intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}})},
 		"LingerDeadline": {rule: judgesTheBlock, arrange: waiting(intake.LingerDeadline{})},
-		"EntrySweep":     {rule: sweepsTheEntries, arrange: waiting(intake.EntrySweep{})},
 		"MergeRead":      {rule: runsItsPass, arrange: waiting(intake.MergeRead{})},
 		"RankDecisionRead": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
@@ -416,7 +414,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.ControllerMemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimReady{},
 		intake.ClaimLaunched{}, intake.OlderPluginTask{},
 		intake.GateRequestFound{}, intake.LingerExpired{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},
-		intake.CheckWakeDue{}, intake.CheckLookEnded{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{},
+		intake.CheckWakeDue{}, intake.CheckLookEnded{}, intake.CheckBound{}, intake.RetroReport{}, intake.ListenerWake{},
 		intake.DefectReport{}, intake.DefectWithdrawal{},
 	} {
 		rows[factName(fact)] = row{rule: owesItsPass, arrange: waiting(fact)}
@@ -477,7 +475,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 				if owed, paid := owedCounts(admission); owed != 2 || paid != 2 {
 					t.Fatalf("the owed pass after %s left the owed count %d and the count paid %d, want both 2", kind, owed, paid)
 				}
-			case judgesTheBlock, sweepsTheEntries:
+			case judgesTheBlock:
 				if holdsSlot(t, pool, root) {
 					t.Fatalf("%s admitted %s, want it to promote nothing", kind, root)
 				}
@@ -609,10 +607,10 @@ func TestAnOwingFactJudgesNoBlockAndThePayingPassWritesIt(t *testing.T) {
 	seedWaiting(t, pool, first, "A")
 	seedMirror(t, pool, first, "todo")
 	seedMirror(t, pool, blocker, "in_progress")
-	applySweep(t, pool, admission, "sweep")
+	applyLingerDeadline(t, pool, admission, "deadline")
 	before := admissionEvents(t, pool)
 	if len(before) == 0 {
-		t.Fatal("the sweep wrote no first block")
+		t.Fatal("the linger deadline wrote no first block")
 	}
 	reads.live = 0
 
@@ -690,7 +688,7 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 			seedMirror(t, pool, blocker, "in_progress")
 			seedNoRankRoute(t, pool)
 			admission.HoldForCatchUp(held)
-			applySweep(t, pool, admission, "sweep")
+			applyLingerDeadline(t, pool, admission, "deadline")
 			if tc.paused {
 				pauseTestProject(t, pool, fixedNow)
 			}
@@ -701,7 +699,7 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 			}
 			before := admissionEvents(t, pool)
 			if len(before) == 0 {
-				t.Fatal("the sweep wrote no first block")
+				t.Fatal("the linger deadline wrote no first block")
 			}
 			reads.live = 0
 
@@ -747,7 +745,7 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	admission.log = slog.New(slog.NewJSONHandler(&logged, nil))
 	timer := timed(admission)
 	seedNoRankRoute(t, pool)
-	applySweep(t, pool, admission, "sweep")
+	applyLingerDeadline(t, pool, admission, "deadline")
 	before := len(admissionEvents(t, pool))
 
 	applyUnsettled(t, pool, "dispatch", "arrive", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",

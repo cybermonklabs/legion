@@ -244,16 +244,11 @@ func defaultsFor(port int) Config {
 		Linger:                  72 * time.Hour,
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          30 * time.Minute,
-		StalledTreeNotice:       6 * time.Hour,
 		GoalCheckInterval:       time.Hour,
-		WorkerSilence:           30 * time.Minute,
-		WorkerBackground:        4 * time.Hour,
 		ControllerLaunch:        ControllerLaunchOperator,
 		ConsumerNames:           consumernames.ModeFixed,
-		ControllerTurnBound:     90 * time.Minute,
 		ControllerSessionMaxAge: 72 * time.Hour,
 		Hooks:                   DefaultHooks(),
-		StallLimits:             StallLimits{CallGrace: StallCallGrace, Step: StallStep},
 	}
 }
 
@@ -402,7 +397,6 @@ github_apps:
     private_key: review-key
 linger_hours: 96
 production_check_hours: 48
-worker_silence_minutes: 45
 hooks:
   - name: back-to-implementing
     on: work_back
@@ -440,9 +434,6 @@ hooks:
 	}
 	if cfg.Linger != 96*time.Hour || cfg.ProductionCheckBound != 48*time.Hour {
 		t.Errorf("Linger=%s ProductionCheckBound=%s, want 96h and 48h", cfg.Linger, cfg.ProductionCheckBound)
-	}
-	if cfg.WorkerSilence != 45*time.Minute {
-		t.Errorf("WorkerSilence = %s, want the file's 45m", cfg.WorkerSilence)
 	}
 	if want := []Hook{{
 		Name: "back-to-implementing", On: HookEventWorkBack, Every: 2,
@@ -2565,7 +2556,6 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "state_token_file", line: "state_token_file: /var/run/legion/STATE_TOKEN", class: modelled},
 		{key: "worker_wakes_per_minute", line: "worker_wakes_per_minute: 8", class: modelled},
 		{key: "worker_wake_burst", line: "worker_wake_burst: 1", class: modelled},
-		{key: "controller_turn_bound_minutes", line: "controller_turn_bound_minutes: 90", class: modelled},
 		{key: "controller_session_max_age_hours", line: "controller_session_max_age_hours: 72", class: modelled},
 
 		{key: "dispatch_url", line: "dispatch_url: https://dispatch.example", class: modelled},
@@ -2579,8 +2569,6 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "production_check_hours", line: "production_check_hours: 336", class: modelled},
 		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
 		{key: "goal_check_interval_minutes", line: "goal_check_interval_minutes: 0.05", class: modelled},
-		{key: "worker_silence_minutes", line: "worker_silence_minutes: 45", class: modelled},
-		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
 		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
 		{key: "review_round_cap", line: "review_round_cap: 3", class: warned},
 		{
@@ -2811,7 +2799,6 @@ func TestAnUnknownKeyOfNoKeyShapeIsNamedByItsLine(t *testing.T) {
 			"the controller configuration": {controller, requiredControllerKeys + token + ": 1\n", ", whose name"},
 			"worker_backends":              {load, minimalFile + "worker_backends: {" + token + ": claude}\n", " under worker_backends, whose name"},
 			"role_config_files":            {load, minimalFile + "role_config_files: {" + token + ": [/etc/a.yml]}\n", " under role_config_files, whose name"},
-			"worker_stall_backstop_hours":  {load, minimalFile + "worker_stall_backstop_hours: {" + token + ": 6}\n", " under worker_stall_backstop_hours, whose name"},
 			"runtime.kubernetes.resources": {validate, kubernetesFile + "    resources: {" + token + ": {cpu: 1}}\n", " under runtime.kubernetes.resources, whose name"},
 			"an experiment":                {load, strings.Replace(minimalFile, "DEMO: {}", "DEMO: { experiments: {"+token+": {variants: [{name: only}]}} }", 1), " under projects.DEMO.experiments, whose name"},
 			"a project's key":              {load, strings.Replace(minimalFile, "DEMO: {}", token+": {}", 1), " under projects, whose name"},

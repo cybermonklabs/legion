@@ -62,8 +62,7 @@
 ["TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt"]	120
 ["TestABreakingDriftOpensARoundAtOnce"]	120
 ["TestABurstOfLaunchWordsIsQueuedInFull"]	120
-["TestABusyRecordedClaimIsNotBackstopped"]	120
-["TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay"]	120
+["TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsAtItsStreamsEnd"]	120
 ["TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot"]	120
 ["TestACatchUpCopyCommittedAfterTheFreshOneIsNotPublished"]	120
 ["TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds"]	120
@@ -76,8 +75,6 @@
 ["TestAChainEndsBeforeItsFirstAncestorOfAnotherProject"]	120
 ["TestAChangeSetIsReadOnceAndReusedByTwoMembers"]	120
 ["TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession"]	120
-["TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady"]	120
-["TestACheckLookRowOfNoCheckOrAReplacedOneAppliesNothing"]	120
 ["TestACheckStartOfAnIssueWaitingInVerifyingRunsItsLook"]	120
 ["TestACheckStartWhoseLookIDIsNotTheStoredOneFinishesWithoutActing"]	120
 ["TestACheckThatNamesNoBranchIsReadAtItsOwnPullRequestAtClose"]	120
@@ -127,7 +124,6 @@
 ["TestAContextReadStopKeepsBatchAnswersAndLeavesLaterQueriesOwed"]	120
 ["TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass"]	120
 ["TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn"]	120
-["TestAControllerTurnOpenPastItsBoundIsEnded"]	120
 ["TestACrashBeforeSettlementKeepsOneMerge"]	120
 ["TestACreateOfASupervisedClaimDoesNotReadOrWriteTheStore"]	120
 ["TestACreateThatWaitsOnTheStoreHoldsNoOtherClaim"]	120
@@ -175,6 +171,8 @@
 ["TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay"]	120
 ["TestAFactNakedBehindItsOpenedIsKeptAndApplied"]	120
 ["TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound"]	120
+["TestAFactsPassSendsALiveRoleNothing"]	120
+["TestAFactsPassSendsAMissingRootArchitectTheWorkOfItsEntry"]	120
 ["TestAFailedBootReadOfAPodlessRoundDecidesNothing"]	120
 ["TestAFailedChunkKeepsTheChunksReadBeforeIt"]	120
 ["TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait"]	120
@@ -689,7 +687,7 @@
 ["TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade"]	120
 ["TestATerminalAttemptEndedByCtrlCIsInterrupted"]	120
 ["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]	120
-["TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic"]	120
+["TestATickAndAPodWaitHeldNoticeGoToTheControllersRoleTopic"]	120
 ["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]	120
 ["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]	120
 ["TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld"]	120
@@ -875,8 +873,6 @@
 ["TestControllerAgentActionsMatchBeforeAndAfterEviction"]	120
 ["TestControllerNoticeReadReturnsOnlyTheDaemonsOwnProjectNotice"]	120
 ["TestControllerPublicationSendsTheSessionOnlyUnderControllerP0"]	120
-["TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker"]	120
-["TestControllerTickOfABootedWorkflowNamesTheSilentWorker"]	120
 ["TestControllerTickReadsChildrenOfAnotherProject"]	120
 ["TestCoreObligationNoticeKeepsItsOriginalOwner"]	120
 ["TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood"]	120
@@ -1202,7 +1198,6 @@
 ["TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain"]	120
 ["TestTheAnswerOfAHandoffSaysWhetherTheSessionWasShortened"]	120
 ["TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt"]	120
-["TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry"]	120
 ["TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository"]	120
 ["TestTheBackfillNamesTheFirstEntriesAPaneLeftAndCountsTheRest"]	120
 ["TestTheBackfillUnderAPaneUserPassesWhatAPaneLeftBelowTheClones"]	120
@@ -1259,7 +1254,6 @@
 ["TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow"]	120
 ["TestTheControllerReadsNothingOfGitHubBetweenPushes"]	120
 ["TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember"]	120
-["TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries"]	120
 ["TestTheControllerTickQueuesOneWakeWhileASlotIsFree"]	120
 ["TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout"]	120
 ["TestTheControllersLaunchNamesTheProjectsSlackChannels"]	120
@@ -1289,7 +1283,6 @@
 ["TestTheDesignGateAnswersABootsResetMovedReachTheLaneThoughTheBootFailsAfterItsRecord"]	120
 ["TestTheEarlierCloneReadPassesEachEntryAPaneLeftOfItsOwn"]	120
 ["TestTheEngineAndTheOutboxReadTheDaemonsOneClock"]	120
-["TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry"]	120
 ["TestTheFactoryGivesTheRuntimeAReaderOfOriginWithTheImplementLease"]	120
 ["TestTheFailedClaimFactNamesTheFailure"]	120
 ["TestTheFirstRateReadingStartsWithoutLiveRepositories"]	120
@@ -1323,7 +1316,6 @@
 ["TestTheLoadProbeHoldsTheEnvoyPluginToAManifestOfItsName"]	120
 ["TestTheLoadProbeQuotesNoWordOfTheLaunchPrefix"]	120
 ["TestTheLoadProbeRefusesAPluginAtAnotherEnvoyInterface"]	120
-["TestTheLookBoundRowOfEachOfTwoChecksEndsThatChecksLook"]	120
 ["TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision"]	120
 ["TestTheMergeQueueReadAppliesNoSynchronize"]	120
 ["TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown"]	120
@@ -1406,11 +1398,6 @@
 ["TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead"]	120
 ["TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting"]	120
 ["TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve"]	120
-["TestTheStallBackstopCountsALaunchFailureChargedOnTheWayToARelaunch"]	120
-["TestTheStallBackstopEndsAStalledTurnAndTellsTheOwnerOnce"]	120
-["TestTheStallBackstopTellsAReplacementWaitingForItsIssuePod"]	120
-["TestTheStallBackstopTellsNobodyOfATurnItDidNotEnd"]	120
-["TestTheStallBackstopTellsTheOwnerOfAnEndTheStoreWouldNotWrite"]	120
 ["TestTheStartCallerHandsTheMergedHeadToTheTask"]	120
 ["TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne"]	120
 ["TestTheStartOfALookOfTheFirstCheckActsWhileASecondIsOpen"]	120

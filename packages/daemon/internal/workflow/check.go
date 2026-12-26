@@ -231,9 +231,6 @@ func (e *Engine) startLook(ctx context.Context, tx pgx.Tx, issue record.Issue, c
 	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 		return err
 	}
-	if err := e.enqueueAt(ctx, tx, issue.Key, record.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}, now.Add(CheckLookBound)); err != nil {
-		return err
-	}
 	e.logOnCommit(ctx, "workflow: production check look started", "issue", issue.Key, "mergeCommit", check.MergeSHA, "look", check.Looks,
 		"role", check.Role, "cause", cause, "detail", detail, "last", last, "checks", checks, "unread", unread)
 	return nil
@@ -867,38 +864,35 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 	if err != nil || check == nil || !check.Open() || !check.LookOpen || check.Looks != fact.Look {
 		return intake.Result{}, err
 	}
-	if fact.StartHeld {
-		first, err := e.store.MarkProcessed(ctx, tx, string(record.ProductionCheckHeldNotice), check.Issue+":"+check.ID())
+	first, err := e.store.MarkProcessed(ctx, tx, string(record.ProductionCheckHeldNotice), check.Issue+":"+check.ID())
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if first {
+		issue, err := e.store.Issue(ctx, tx, check.Issue)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if first {
-			issue, err := e.store.Issue(ctx, tx, check.Issue)
-			if err != nil {
-				return intake.Result{}, err
-			}
-			parked := issue != nil && record.VerificationParked(*issue)
-			next := "The check closes as not run."
-			switch {
-			case parked && check.Last:
-				next = "The issue is parked, so the check stays open, and its last look starts again when the issue resumes."
-			case !check.Last:
-				next = fmt.Sprintf("Legion checks again at its ordinary retry time and starts %s if it can run. The final look is due at %s.",
-					check.Role, check.BoundAt.UTC().Format(time.RFC3339))
-			}
-			if parked && !check.Last {
+		parked := issue != nil && record.VerificationParked(*issue)
+		next := "The check closes as not run."
+		switch {
+		case parked && check.Last:
+			next = "The issue is parked, so the check stays open, and its last look starts again when the issue resumes."
+		case !check.Last:
+			next = fmt.Sprintf("Legion checks again at its ordinary retry time and starts %s if it can run. The final look is due at %s.",
+				check.Role, check.BoundAt.UTC().Format(time.RFC3339))
+			if parked {
 				next += " While the issue is parked no look starts, and the next one waits for its resume."
 			}
-			notice := record.ControllerNotice{Kind: record.ProductionCheckHeldNotice, Role: check.Role,
-				Reason: fmt.Sprintf("Production check of %s#%d on %s: %s %s",
-					check.Repo, check.Number, check.Issue, fact.Cause, next)}
-			if err := e.enqueue(ctx, tx, check.Issue, notice); err != nil {
-				return intake.Result{}, err
-			}
 		}
-		return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, time.Time{}, true)
+		notice := record.ControllerNotice{Kind: record.ProductionCheckHeldNotice, Role: check.Role,
+			Reason: fmt.Sprintf("Production check of %s#%d on %s: %s %s",
+				check.Repo, check.Number, check.Issue, fact.Cause, next)}
+		if err := e.enqueue(ctx, tx, check.Issue, notice); err != nil {
+			return intake.Result{}, err
+		}
 	}
-	return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, e.lookRetry(), false)
+	return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, time.Time{}, true)
 }
 
 func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckWakeDue) (intake.Result, error) {

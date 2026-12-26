@@ -41,6 +41,7 @@ func (a *Admission) OwedPasses() (owed, paid uint64, last PassReport) {
 type factRun struct {
 	name     string
 	owedPass bool
+	repairs  bool
 	began    time.Time
 	owes     bool
 	wrote    bool
@@ -49,7 +50,9 @@ type factRun struct {
 
 func startFact(fact intake.Fact, now time.Time) factRun {
 	_, owedPass := fact.(intake.OwedPass)
-	return factRun{name: fmt.Sprintf("%T", fact), owedPass: owedPass, began: now}
+	_, named := intake.IssueOf(fact)
+	_, booted := fact.(intake.DaemonBooted)
+	return factRun{name: fmt.Sprintf("%T", fact), owedPass: owedPass, repairs: named || booted, began: now}
 }
 
 type factReadsKey struct{}
@@ -57,6 +60,7 @@ type factReadsKey struct{}
 type passRun struct {
 	report    PassReport
 	paysWrite bool
+	repairs   bool
 	reads     int
 	paused    bool
 	admitted  int
@@ -75,10 +79,10 @@ func (a *operation) beginPass() *passRun {
 		return a.fact.pass
 	}
 	a.mu.Lock()
-	seen, paysWrite := a.owed, a.owedByWrite > a.paid
+	seen, paysWrite, paysRepair := a.owed, a.owedByWrite > a.paid, a.owedByRepair > a.paid
 	a.mu.Unlock()
 	a.fact.pass = &passRun{report: PassReport{Fact: a.fact.name, Owed: a.fact.owedPass, Began: a.fact.began, Paid: seen},
-		paysWrite: paysWrite}
+		paysWrite: paysWrite, repairs: a.fact.repairs || paysRepair}
 	return a.fact.pass
 }
 
@@ -100,7 +104,7 @@ func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.Ow
 }
 
 func (a *Admission) holdTodoWake(ctx context.Context, tx pgx.Tx, issue string, now time.Time) error {
-	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TodoNotice, "", "", "")
+	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TodoNotice)
 	if err != nil || pending {
 		return err
 	}
@@ -143,7 +147,7 @@ func (a *operation) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func()
 
 func (a *operation) endFact(ctx context.Context) {
 	if a.fact.owes {
-		a.oweOnce(ctx, a.fact.wrote)
+		a.oweOnce(ctx, a.fact.wrote, a.fact.repairs)
 	}
 	if run := a.fact.pass; run != nil {
 		if reads, ok := ctx.Value(factReadsKey{}).(*int); ok {
@@ -161,21 +165,21 @@ func (a *operation) endFact(ctx context.Context) {
 type factDebtKey struct{ admission *Admission }
 
 type factDebt struct {
-	owes, wrote bool
-	on          pgx.Tx
+	owes, wrote, repairs bool
+	on                   pgx.Tx
 }
 
-func (a *Admission) addDebt(ctx context.Context, wrote bool) bool {
+func (a *Admission) addDebt(ctx context.Context, wrote, repairs bool) bool {
 	debt, ok := ctx.Value(factDebtKey{a}).(*factDebt)
 	if ok {
-		debt.owes, debt.wrote = true, debt.wrote || wrote
+		debt.owes, debt.wrote, debt.repairs = true, debt.wrote || wrote, debt.repairs || repairs
 	}
 	return ok
 }
 
-func (a *Admission) oweOnce(ctx context.Context, wrote bool) {
-	if !a.addDebt(ctx, wrote) {
-		afterCommitBeforeNextFact(ctx, func() { a.owe(wrote) })
+func (a *Admission) oweOnce(ctx context.Context, wrote, repairs bool) {
+	if !a.addDebt(ctx, wrote, repairs) {
+		afterCommitBeforeNextFact(ctx, func() { a.owe(wrote, repairs) })
 	}
 }
 
@@ -185,8 +189,8 @@ func (a *Admission) settleDebt(ctx context.Context, tx pgx.Tx) {
 		return
 	}
 	debt.on = tx
-	wrote := debt.wrote
-	afterCommitBeforeNextFact(ctx, func() { a.owe(wrote) })
+	wrote, repairs := debt.wrote, debt.repairs
+	afterCommitBeforeNextFact(ctx, func() { a.owe(wrote, repairs) })
 }
 
 func sameTx(left, right pgx.Tx) bool {
@@ -195,11 +199,14 @@ func sameTx(left, right pgx.Tx) bool {
 		l.Type() == r.Type() && l.Pointer() == r.Pointer()
 }
 
-func (a *Admission) owe(wrote bool) {
+func (a *Admission) owe(wrote, repairs bool) {
 	a.mu.Lock()
 	a.owed++
 	if wrote {
 		a.owedByWrite = a.owed
+	}
+	if repairs {
+		a.owedByRepair = a.owed
 	}
 	owed, timer := a.owed, a.owedTimer
 	a.mu.Unlock()

@@ -202,6 +202,9 @@ func (c *Conn) Prompt(ctx context.Context, send runtime.Send, message string) er
 
 func (c *Conn) Sequence() uint64 { return c.seq }
 
+// Generation is the run of the claim whose shim opened this connection.
+func (c *Conn) Generation() uint64 { return c.generation }
+
 func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	if err := c.Negotiate(ctx); err != nil {
 		return runtime.ConnState{}, err
@@ -515,6 +518,12 @@ func (c *Conn) writeWithin(ctx context.Context, frame shimwire.Frame) error {
 	return nil
 }
 
+// AckTurnEnd tells the shim that the daemon has recorded its turn ends numbered up to turnEnd,
+// so it holds them no longer to send again after a reconnect.
+func (c *Conn) AckTurnEnd(ctx context.Context, turnEnd uint64) error {
+	return c.writeWithin(ctx, shimwire.TurnEndAck{TurnEnd: turnEnd})
+}
+
 func (c *Conn) read(src io.Reader) {
 	reader := shimwire.NewReader(src)
 	var chunks shimwire.Reassembler
@@ -567,7 +576,7 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 		c.mu.Lock()
 		c.acked = nil
 		c.mu.Unlock()
-		c.events.push(TurnEnd{Claim: c.claim})
+		c.events.push(TurnEnd{Claim: c.claim, Number: frame.TurnEnd, Generation: c.generation})
 	case shimwire.ToolExecutionStart:
 		c.events.push(ToolStep{Claim: c.claim, Tool: paneuser.CutText(frame.ToolName), CallID: paneuser.CutText(frame.ToolCallID),
 			ArgsBytes: len(frame.Args), ArgsHash: stepArgsHash(frame.Args), ConnSequence: c.seq})
