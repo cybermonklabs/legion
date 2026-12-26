@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -52,7 +53,14 @@ func (f *createdDocuments) create(t *testing.T, issue, slug, markdown string) (m
 	if err := joinedWrite(f.service, func(ctx context.Context) error {
 		var err error
 		artifact, written, err = CreateDocument(ctx, f.service, row, markdown)
-		return err
+		if err != nil {
+			return err
+		}
+		tx, _ := txFromContext(ctx)
+		if err := causeInWritePhase(ctx, tx, written.Node, graphstore.NoEvent); err != nil {
+			return err
+		}
+		return causeInWritePhase(ctx, tx, written.Blocks, graphstore.NoEvent)
 	}); err != nil {
 		t.Fatalf("create %s: %v", slug, err)
 	}
